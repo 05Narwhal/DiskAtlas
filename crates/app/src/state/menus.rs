@@ -582,6 +582,7 @@ mod tests {
         for item in items {
             match item {
                 MenuItem::Separator => out.push("-".into()),
+                MenuItem::IconButton { tip, .. } => out.push(format!("[{tip}]")),
                 MenuItem::Action {
                     label,
                     checked,

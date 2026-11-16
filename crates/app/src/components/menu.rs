@@ -36,7 +36,7 @@ use crate::assets::icon;
 use crate::components::sidebar::tooltip;
 use crate::keymap::{MENU, menu};
 use crate::theme::{
-    Colors, Glyph, Theme, metrics, motion,
+    Colors, Glyph, Icon, Theme, metrics, motion,
     scale::{elevation, radius, space, text},
 };
 
@@ -55,7 +55,7 @@ pub enum MenuItem {
         label: SharedString,
         /// Dispatched to the element that was focused before the menu opened.
         action: Box<dyn Action>,
-        glyph: Option<Glyph>,
+        glyph: Option<&'static str>,
         /// `Some(true)` draws a check mark; `Some(false)` and `None` draw nothing.
         checked: Option<bool>,
         enabled: Enabled,
@@ -65,8 +65,16 @@ pub enum MenuItem {
     /// Opens a menu to the right (or left, at the window's edge). One level deep only.
     Submenu {
         label: SharedString,
-        glyph: Option<Glyph>,
+        glyph: Option<&'static str>,
         items: Vec<MenuItem>,
+    },
+    /// An icon button. Consecutive ones draw as one action row at the top of a menu; `tip` is the
+    /// tooltip (the shortcut is added to it). Left and Right move along the row.
+    IconButton {
+        icon: Icon,
+        tip: SharedString,
+        action: Box<dyn Action>,
+        enabled: Enabled,
     },
     Separator,
 }
@@ -93,15 +101,33 @@ impl MenuItem {
         }
     }
 
-    /// Puts `glyph` in the glyph column.
-    #[allow(
-        dead_code,
-        reason = "no menu item has a glyph yet; the column is drawn"
-    )]
-    pub fn glyph(mut self, new: Glyph) -> Self {
+    /// An icon button of the action row.
+    #[allow(dead_code, reason = "the context menus of E2 use it")]
+    pub fn icon_button(icon: Icon, tip: impl Into<SharedString>, action: impl Action) -> Self {
+        MenuItem::IconButton {
+            icon,
+            tip: tip.into(),
+            action: Box::new(action),
+            enabled: Enabled::Yes,
+        }
+    }
+
+    /// Puts a kind glyph in the icon column.
+    #[allow(dead_code, reason = "the context menus of E2 use it")]
+    pub fn glyph(self, new: Glyph) -> Self {
+        self.with_icon_path(new.path())
+    }
+
+    /// Puts `icon` in the icon column.
+    #[allow(dead_code, reason = "the context menus of E2 use it")]
+    pub fn icon(self, icon: Icon) -> Self {
+        self.with_icon_path(icon.path())
+    }
+
+    fn with_icon_path(mut self, path: &'static str) -> Self {
         match &mut self {
-            MenuItem::Action { glyph, .. } | MenuItem::Submenu { glyph, .. } => *glyph = Some(new),
-            MenuItem::Separator => {}
+            MenuItem::Action { glyph, .. } | MenuItem::Submenu { glyph, .. } => *glyph = Some(path),
+            MenuItem::IconButton { .. } | MenuItem::Separator => {}
         }
         self
     }
@@ -124,7 +150,7 @@ impl MenuItem {
 
     /// Greys the item; `reason` is its tooltip.
     pub fn disabled(mut self, reason: impl Into<SharedString>) -> Self {
-        if let MenuItem::Action { enabled, .. } = &mut self {
+        if let MenuItem::Action { enabled, .. } | MenuItem::IconButton { enabled, .. } = &mut self {
             *enabled = Enabled::No {
                 reason: reason.into(),
             };
@@ -135,14 +161,20 @@ impl MenuItem {
     fn label(&self) -> Option<&str> {
         match self {
             MenuItem::Action { label, .. } | MenuItem::Submenu { label, .. } => Some(label),
-            MenuItem::Separator => None,
+            MenuItem::IconButton { .. } | MenuItem::Separator => None,
         }
+    }
+
+    fn is_icon_button(&self) -> bool {
+        matches!(self, MenuItem::IconButton { .. })
     }
 
     /// True when the keyboard can stop on the item.
     fn is_selectable(&self) -> bool {
         match self {
-            MenuItem::Action { enabled, .. } => matches!(enabled, Enabled::Yes),
+            MenuItem::Action { enabled, .. } | MenuItem::IconButton { enabled, .. } => {
+                matches!(enabled, Enabled::Yes)
+            }
             MenuItem::Submenu { .. } => true,
             MenuItem::Separator => false,
         }
@@ -225,6 +257,54 @@ fn step(selectable: &[bool], from: Option<usize>, forward: bool, wrap: bool) -> 
     }
 }
 
+/// Where a vertical step lands when it leaves the action row: `row[i]` is true for an icon button.
+/// The row is one stop for Up and Down, so a step from inside it starts from its edge.
+fn step_edge(row: &[bool], from: usize, forward: bool) -> usize {
+    let mut at = from;
+    if forward {
+        while row.get(at + 1).copied().unwrap_or(false) {
+            at += 1;
+        }
+    } else {
+        while at > 0 && row.get(at - 1).copied().unwrap_or(false) {
+            at -= 1;
+        }
+    }
+    at
+}
+
+/// The neighbour of icon button `from` in the row (Left or Right), or `None` at the row's end.
+fn row_neighbour(row: &[bool], selectable: &[bool], from: usize, right: bool) -> Option<usize> {
+    let mut at = from;
+    loop {
+        at = if right { at + 1 } else { at.checked_sub(1)? };
+        if !row.get(at).copied().unwrap_or(false) {
+            return None;
+        }
+        if selectable.get(at).copied().unwrap_or(false) {
+            return Some(at);
+        }
+    }
+}
+
+/// The height each item adds to a panel: the action row counts once, on its first button.
+fn row_heights(items: &[MenuItem], item: f32, separator: f32) -> Vec<f32> {
+    let mut previous_button = false;
+    items
+        .iter()
+        .map(|it| {
+            let button = it.is_icon_button();
+            let h = match it {
+                MenuItem::Separator => separator,
+                _ if button && previous_button => 0.0,
+                _ => item,
+            };
+            previous_button = button;
+            h
+        })
+        .collect()
+}
+
 /// The next selectable row after `from` (wrapping, `from` last) whose label starts with `typed`,
 /// ignoring case.
 fn jump_letter(
@@ -268,13 +348,9 @@ fn submenu_side(
     }
 }
 
-/// Distance from the top of a menu's content to the top of row `index`.
-fn item_top(separators: &[bool], index: usize, item: f32, separator: f32) -> f32 {
-    separators
-        .iter()
-        .take(index)
-        .map(|is_separator| if *is_separator { separator } else { item })
-        .sum()
+/// Distance from the top of a menu's content to the top of row `index`, given each item's height.
+fn item_top(heights: &[f32], index: usize) -> f32 {
+    heights.iter().take(index).sum()
 }
 
 /// A keystroke as shown at the right of an item: "Ctrl+Shift+C", or "⌃⇧C" on macOS.
@@ -338,7 +414,8 @@ fn shortcuts_for(
     items
         .iter()
         .map(|item| {
-            let MenuItem::Action { action, .. } = item else {
+            let (MenuItem::Action { action, .. } | MenuItem::IconButton { action, .. }) = item
+            else {
                 return None;
             };
             let bindings = match target {
@@ -432,6 +509,9 @@ pub struct Menu {
     /// True while the keyboard works in the submenu.
     in_sub: bool,
     wrap: bool,
+    /// True once the keyboard moved the highlight: only then does the focus ring draw (a mouse
+    /// hover is a fill, never a ring).
+    keyboard: bool,
     reduced_motion: bool,
     closed: bool,
     /// Where the top-level panel was last drawn, for placing a submenu.
@@ -478,6 +558,7 @@ impl Menu {
             sub_cursor: None,
             in_sub: false,
             wrap: true,
+            keyboard: false,
             reduced_motion: motion::reduced(cx),
             closed: false,
             bounds: Rc::new(Cell::new(Bounds::default())),
@@ -583,9 +664,31 @@ impl Menu {
     }
 
     fn move_cursor(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let selectable = Self::selectable(self.level(self.in_sub));
-        if let Some(next) = step(&selectable, self.current(), forward, self.wrap) {
-            self.set_current(Some(next));
+        let items = self.level(self.in_sub);
+        let selectable = Self::selectable(items);
+        let row: Vec<bool> = items.iter().map(MenuItem::is_icon_button).collect();
+        // The action row is one stop: leave it from its edge in the direction of travel.
+        let from = self.current().map(|at| {
+            if row.get(at).copied().unwrap_or(false) {
+                step_edge(&row, at, forward)
+            } else {
+                at
+            }
+        });
+        if let Some(mut next) = step(&selectable, from, forward, self.wrap) {
+            // Arriving from below lands on the row's first button, as arriving from above does.
+            if forward || !row.get(next).copied().unwrap_or(false) {
+                self.set_current(Some(next));
+            } else {
+                while let Some(prev) = next.checked_sub(1) {
+                    if !row.get(prev).copied().unwrap_or(false) || !selectable[prev] {
+                        break;
+                    }
+                    next = prev;
+                }
+                self.set_current(Some(next));
+            }
+            self.keyboard = true;
             cx.notify();
         }
     }
@@ -599,6 +702,7 @@ impl Menu {
         };
         if target.is_some() {
             self.set_current(target);
+            self.keyboard = true;
             cx.notify();
         }
     }
@@ -613,6 +717,7 @@ impl Menu {
         self.cursor = Some(index);
         self.open_sub = Some(index);
         if keyboard {
+            self.keyboard = true;
             self.in_sub = true;
             self.sub_cursor = first;
         }
@@ -626,8 +731,31 @@ impl Menu {
         cx.notify();
     }
 
+    /// Left or Right on an icon button: the neighbour in the action row. False when the cursor is
+    /// not on one (the key then works on submenus).
+    fn move_along_row(&mut self, right: bool, cx: &mut Context<Self>) -> bool {
+        let items = self.level(self.in_sub);
+        let Some(at) = self.current() else {
+            return false;
+        };
+        if !items.get(at).is_some_and(MenuItem::is_icon_button) {
+            return false;
+        }
+        let row: Vec<bool> = items.iter().map(MenuItem::is_icon_button).collect();
+        let selectable = Self::selectable(items);
+        if let Some(next) = row_neighbour(&row, &selectable, at, right) {
+            self.set_current(Some(next));
+            self.keyboard = true;
+            cx.notify();
+        }
+        true
+    }
+
     /// Right: into the submenu of the row under the cursor.
     fn on_right(&mut self, cx: &mut Context<Self>) {
+        if self.move_along_row(true, cx) {
+            return;
+        }
         if !self.in_sub
             && let Some(index) = self.cursor
         {
@@ -637,6 +765,9 @@ impl Menu {
 
     /// Left: out of an open submenu.
     fn on_left(&mut self, cx: &mut Context<Self>) {
+        if self.move_along_row(false, cx) {
+            return;
+        }
         if self.open_sub.is_some() {
             self.close_submenu(cx);
         }
@@ -667,6 +798,11 @@ impl Menu {
                 keep_open,
                 ..
             }) => (action.boxed_clone(), *keep_open),
+            Some(MenuItem::IconButton {
+                action,
+                enabled: Enabled::Yes,
+                ..
+            }) => (action.boxed_clone(), false),
             Some(MenuItem::Submenu { .. }) if !in_sub => {
                 self.open_submenu(index, true, cx);
                 return;
@@ -686,6 +822,7 @@ impl Menu {
 
     /// The pointer moved over top-level row `index`.
     fn hover_top(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.keyboard = false;
         let selectable = self.items.get(index).is_some_and(MenuItem::is_selectable);
         if !selectable {
             if self.cursor.is_some() || self.in_sub {
@@ -722,6 +859,7 @@ impl Menu {
 
     /// The pointer moved over row `index` of the open submenu.
     fn hover_sub(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.keyboard = false;
         let selectable = self
             .level(true)
             .get(index)
@@ -753,6 +891,7 @@ impl Menu {
         let selectable = Self::selectable(items);
         if let Some(found) = jump_letter(&labels, &selectable, self.current(), typed) {
             self.set_current(Some(found));
+            self.keyboard = true;
             cx.stop_propagation();
             cx.notify();
         }
@@ -785,6 +924,8 @@ impl Menu {
                 ..
             } => (label, glyph, *checked == Some(true), Some(enabled)),
             MenuItem::Submenu { label, glyph, .. } => (label, glyph, false, None),
+            // Drawn by `render_action_row`, never as a row of its own.
+            MenuItem::IconButton { .. } => return div().into_any_element(),
         };
         let usable = !matches!(enabled, Some(Enabled::No { .. }));
         let id = (if in_sub { "menu-sub-item" } else { "menu-item" }, index);
@@ -801,7 +942,7 @@ impl Menu {
         } else if let Some(glyph) = glyph {
             mark = mark.child(
                 svg()
-                    .path(glyph.path())
+                    .path(*glyph)
                     .size(metrics::MENU_CHECK_WIDTH)
                     .text_color(colors.ink2),
             );
@@ -844,6 +985,9 @@ impl Menu {
                 // `hover` is the same shade as `raised` at night, so the row under the cursor
                 // would not show: `field` is darker than the panel in both themes.
                 .when(highlighted, |row| row.bg(colors.field))
+                .when(highlighted && self.keyboard, |row| {
+                    row.border_1().border_color(colors.ink)
+                })
                 .active(|style| style.bg(colors.line))
                 .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
                     if in_sub {
@@ -873,6 +1017,78 @@ impl Menu {
         row.into_any_element()
     }
 
+    /// The action row: the icon buttons `range` of `items`, side by side, equal widths, with a
+    /// tooltip each. A keyboard-focused button draws the ring; a hovered one only fills.
+    #[allow(clippy::too_many_arguments)]
+    fn render_action_row(
+        &self,
+        in_sub: bool,
+        range: std::ops::Range<usize>,
+        items: &[MenuItem],
+        shortcuts: &[Option<SharedString>],
+        cursor: Option<usize>,
+        colors: &Colors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let buttons: Vec<AnyElement> = range
+            .map(|index| {
+                let MenuItem::IconButton {
+                    icon, tip, enabled, ..
+                } = &items[index]
+                else {
+                    return div().into_any_element();
+                };
+                let usable = matches!(enabled, Enabled::Yes);
+                let lit = usable && cursor == Some(index);
+                let tip = match (enabled, shortcuts.get(index).and_then(Option::as_ref)) {
+                    (Enabled::No { reason }, _) => reason.clone(),
+                    (Enabled::Yes, Some(keys)) => SharedString::from(format!("{tip} ({keys})")),
+                    (Enabled::Yes, None) => tip.clone(),
+                };
+                let mut button = div()
+                    .id(("menu-action", index))
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(metrics::MENU_ITEM_HEIGHT)
+                    .rounded(radius::ROW)
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .text_color(if usable { colors.ink } else { colors.ink3 })
+                    .child(svg().path(icon.path()).size(metrics::MENU_CHECK_WIDTH))
+                    .tooltip(move |_, cx| tooltip(tip.clone(), cx));
+                if usable {
+                    let hover = colors.field;
+                    let pressed = colors.line;
+                    button = button
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover))
+                        .active(move |style| style.bg(pressed))
+                        .when(lit, |b| b.bg(colors.field))
+                        .when(lit && self.keyboard, |b| b.border_color(colors.ink))
+                        .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
+                            if in_sub {
+                                this.hover_sub(index, cx);
+                            } else {
+                                this.hover_top(index, cx);
+                            }
+                        }))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.choose(in_sub, index, window, cx);
+                        }));
+                }
+                button.into_any_element()
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_row()
+            .gap(space::S4)
+            .children(buttons)
+            .into_any_element()
+    }
+
     /// One panel: the card with its rows.
     fn render_panel(
         &self,
@@ -884,15 +1100,31 @@ impl Menu {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let appearance = Theme::get(cx).appearance;
-        let rows: Vec<AnyElement> = items
-            .iter()
-            .enumerate()
-            .map(|(index, item)| {
-                let shortcut = shortcuts.get(index).and_then(Option::as_ref);
-                let lit = cursor == Some(index);
-                self.render_row((in_sub, index), item, shortcut, lit, colors, cx)
-            })
-            .collect();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut index = 0;
+        while index < items.len() {
+            if items[index].is_icon_button() {
+                let end = items[index..]
+                    .iter()
+                    .position(|item| !item.is_icon_button())
+                    .map_or(items.len(), |n| index + n);
+                rows.push(self.render_action_row(
+                    in_sub,
+                    index..end,
+                    items,
+                    shortcuts,
+                    cursor,
+                    colors,
+                    cx,
+                ));
+                index = end;
+                continue;
+            }
+            let shortcut = shortcuts.get(index).and_then(Option::as_ref);
+            let lit = cursor == Some(index);
+            rows.push(self.render_row((in_sub, index), &items[index], shortcut, lit, colors, cx));
+            index += 1;
+        }
         div()
             .id(if in_sub { "menu-sub" } else { "menu" })
             .occlude()
@@ -973,16 +1205,13 @@ impl Menu {
             return None;
         };
         let bounds = self.bounds.get();
-        let separators: Vec<bool> = self
-            .items
-            .iter()
-            .map(|item| matches!(item, MenuItem::Separator))
-            .collect();
         let item = f32::from(metrics::MENU_ITEM_HEIGHT);
         let separator = f32::from(metrics::HAIRLINE + space::S4 + space::S4);
         let inside = space::S4;
-        let top =
-            bounds.origin.y + inside + px(item_top(&separators, parent, item, separator)) - inside;
+        let top = bounds.origin.y
+            + inside
+            + px(item_top(&row_heights(&self.items, item, separator), parent))
+            - inside;
         let side = submenu_side(
             f32::from(bounds.left()),
             f32::from(bounds.right()),
@@ -1179,11 +1408,34 @@ mod tests {
 
     #[test]
     fn a_row_sits_below_the_rows_and_separators_before_it() {
-        let separators = [false, true, false];
-        assert_eq!(item_top(&separators, 0, 28., 9.), 0.);
-        assert_eq!(item_top(&separators, 1, 28., 9.), 28.);
-        assert_eq!(item_top(&separators, 2, 28., 9.), 37.);
-        assert_eq!(item_top(&separators, 9, 28., 9.), 65.);
+        let heights = [28., 9., 28.];
+        assert_eq!(item_top(&heights, 0), 0.);
+        assert_eq!(item_top(&heights, 1), 28.);
+        assert_eq!(item_top(&heights, 2), 37.);
+        assert_eq!(item_top(&heights, 9), 65.);
+    }
+
+    #[test]
+    fn the_action_row_is_one_stop_and_one_height() {
+        // [btn btn btn][Open][sep][Paste]
+        let row = [true, true, true, false, false, false];
+        let selectable = [true, true, true, true, false, true];
+        // Down from the middle button leaves from the row's end.
+        assert_eq!(step_edge(&row, 1, true), 2);
+        assert_eq!(
+            step(&selectable, Some(step_edge(&row, 1, true)), true, false),
+            Some(3)
+        );
+        // Up from the middle leaves from the row's start (nothing above: stays).
+        assert_eq!(step_edge(&row, 1, false), 0);
+        // Left and Right stop at the row's ends and skip disabled buttons.
+        assert_eq!(row_neighbour(&row, &selectable, 0, true), Some(1));
+        assert_eq!(row_neighbour(&row, &selectable, 2, true), None);
+        assert_eq!(row_neighbour(&row, &selectable, 0, false), None);
+        assert_eq!(
+            row_neighbour(&row, &[true, false, true, true, false, true], 0, true),
+            Some(2)
+        );
     }
 
     #[test]

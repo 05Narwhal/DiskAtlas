@@ -114,6 +114,91 @@ impl From<KindClass> for Glyph {
     }
 }
 
+/// Defines [`Icon`] and the embedded files of the UI icon set (`assets/icons/ui_*.svg`): one 16 px
+/// grid, 1.4 px round strokes, like the kind glyphs above. One name per icon, here and nowhere else.
+macro_rules! ui_icons {
+    ($($variant:ident => $file:literal,)*) => {
+        /// An icon of the UI set (menus, command bar, sidebar, window controls).
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum Icon {
+            $($variant,)*
+        }
+
+        impl Icon {
+            /// Every icon.
+            pub const ALL: &'static [Icon] = &[$(Icon::$variant,)*];
+
+            /// Path of the embedded SVG, for `gpui::svg().path(..)`.
+            pub const fn path(self) -> &'static str {
+                match self {
+                    $(Icon::$variant => concat!("icons/ui_", $file, ".svg"),)*
+                }
+            }
+        }
+
+        /// The embedded files, served by `assets::Assets`.
+        pub static ICON_ASSETS: &[(&str, &[u8])] = &[$((
+            concat!("icons/ui_", $file, ".svg"),
+            include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/icons/ui_", $file, ".svg")) as &[u8],
+        ),)*];
+    };
+}
+
+ui_icons! {
+    Check => "check",
+    ChevronDown => "chevron_down",
+    ChevronUp => "chevron_up",
+    CloseSmall => "close_small",
+    Cloud => "cloud",
+    Compress => "compress",
+    Copy => "copy",
+    CopyPath => "copy_path",
+    CopyTo => "copy_to",
+    Cut => "cut",
+    Delete => "delete",
+    Desktop => "desktop",
+    Documents => "documents",
+    Downloads => "downloads",
+    Drive => "drive",
+    Eject => "eject",
+    Filter => "filter",
+    FolderOpen => "folder_open",
+    Fullscreen => "fullscreen",
+    FullscreenExit => "fullscreen_exit",
+    Home => "home",
+    Label => "label",
+    More => "more",
+    MoveTo => "move_to",
+    NewFile => "new_file",
+    NewFolder => "new_folder",
+    NewWindow => "new_window",
+    Open => "open",
+    OpenWith => "open_with",
+    Paste => "paste",
+    Pin => "pin",
+    Plus => "plus",
+    Properties => "properties",
+    QuickLook => "quick_look",
+    Redo => "redo",
+    Refresh => "refresh",
+    Rename => "rename",
+    RestoreDeleted => "restore_deleted",
+    RotateLeft => "rotate_left",
+    RotateRight => "rotate_right",
+    Search => "search",
+    SelectAll => "select_all",
+    Settings => "settings",
+    Share => "share",
+    Sidebar => "sidebar",
+    Sort => "sort",
+    Star => "star",
+    Undo => "undo",
+    Unpin => "unpin",
+    Up => "up",
+    Wallpaper => "wallpaper",
+    Warning => "warning",
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,6 +238,21 @@ mod tests {
             assert!(!text.contains("fill=\"#"), "{} has a fill", glyph.path());
         }
         assert_eq!(paths.len(), 12);
+    }
+
+    #[test]
+    fn every_ui_icon_is_embedded_once_and_well_formed() {
+        let mut paths = HashSet::new();
+        for icon in Icon::ALL {
+            assert!(paths.insert(icon.path()), "{icon:?} shares a path");
+            let bytes = Assets.load(icon.path()).unwrap().expect("embedded");
+            let text = std::str::from_utf8(&bytes).expect("utf-8 svg");
+            assert!(text.starts_with("<svg") && text.ends_with("</svg>"));
+            assert!(text.contains(r#"viewBox="0 0 16 16""#));
+            assert!(text.contains(r#"stroke-width="1.4""#));
+            assert!(!text.contains("fill=\"#") || text.contains(r#"fill="none""#));
+        }
+        assert_eq!(ICON_ASSETS.len(), Icon::ALL.len());
     }
 
     #[test]
