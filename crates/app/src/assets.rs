@@ -107,6 +107,7 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         Ok(ICONS
             .iter()
+            .chain(crate::theme::glyphs::ICON_ASSETS)
             .find(|(name, _)| *name == path)
             .map(|(_, bytes)| Cow::Borrowed(*bytes)))
     }
@@ -114,6 +115,7 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         Ok(ICONS
             .iter()
+            .chain(crate::theme::glyphs::ICON_ASSETS)
             .filter(|(name, _)| name.starts_with(path))
             .map(|(name, _)| SharedString::from(*name))
             .collect())
@@ -146,6 +148,7 @@ mod tests {
         ];
         let glyphs = crate::theme::Glyph::ALL.map(|glyph| glyph.path());
         assert_eq!(all.len() + glyphs.len(), ICONS.len());
+        assert!(!crate::theme::glyphs::ICON_ASSETS.is_empty());
         for path in all.into_iter().chain(glyphs) {
             let bytes = Assets.load(path).unwrap().unwrap_or_default();
             assert!(!bytes.is_empty(), "{path} is empty or missing");
@@ -161,7 +164,10 @@ mod tests {
 
     #[test]
     fn list_returns_icons() {
-        assert_eq!(Assets.list("icons/").unwrap().len(), ICONS.len());
+        assert_eq!(
+            Assets.list("icons/").unwrap().len(),
+            ICONS.len() + crate::theme::glyphs::ICON_ASSETS.len()
+        );
         assert!(Assets.list("fonts/").unwrap().is_empty());
     }
 }

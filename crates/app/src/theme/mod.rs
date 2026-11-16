@@ -31,7 +31,7 @@ pub mod scale;
 use gpui::{App, Global, WindowAppearance};
 
 pub use colors::Colors;
-pub use glyphs::Glyph;
+pub use glyphs::{Glyph, Icon};
 
 /// Which of the two palettes is in use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
