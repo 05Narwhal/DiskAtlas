@@ -213,3 +213,7 @@ Designed and approved, not cancelled: each comes back as its own lane once the c
 - R17.8 "As arranged" (cut, decision 35).
 - Multi-byte Mac scripts (decision 8).
 - Small carried items in the done lines above (R7 arrow keys and region menu, R14's "not watched" tooltip and refocus issue, R15's ellipsized labels): picked up only when a lane is already in that file.
+
+## X. Explorer parity (2026-11-16)
+
+Julian's list of 33 features and fixes. Spec: `design/x1-explorer-parity.md`. Plan, lanes W, E and Q, session rules and start prompts: `x-lanes.md`. Not started.
