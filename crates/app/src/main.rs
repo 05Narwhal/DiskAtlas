@@ -20,6 +20,7 @@ mod elevation;
 mod format;
 mod frame_trace;
 mod keymap;
+mod logging;
 mod ops;
 mod platform;
 mod preview;
@@ -31,7 +32,6 @@ use gpui::{
     App, AppContext, Application, Bounds, Pixels, Size, TitlebarOptions,
     WindowBackgroundAppearance, WindowBounds, WindowOptions, point, px, size,
 };
-use tracing_subscriber::EnvFilter;
 
 use crate::app::Workspace;
 
@@ -51,13 +51,8 @@ fn main() {
     Application::new()
         .with_assets(assets::Assets)
         .run(|cx: &mut App| {
-            let filter =
-                EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-            // A subscriber may already be installed; that is fine.
-            tracing_subscriber::fmt()
-                .with_env_filter(filter)
-                .try_init()
-                .ok();
+            // Standard error, the log file and the ring, and the panic hook.
+            logging::init();
 
             // One small synchronous read, before the first window opens.
             cx.set_global(state::settings::Settings::load());

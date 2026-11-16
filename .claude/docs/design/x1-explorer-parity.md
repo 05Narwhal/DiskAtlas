@@ -257,3 +257,5 @@ All durations and curves are `theme::motion` tokens (add a token when one is mis
 ## Changes during build
 
 (Each lane appends here: one line per change that alters how later work is done.)
+- W1 (§2.2 cause): GPUI 0.2.2 on Windows removes a window from the app before `DestroyWindow`. A close by the system (Alt+F4, caption ✕) destroys the HWND first, so GPUI's `Drop` then calls `RevokeDragDrop`/`DestroyWindow` on a dead handle (`0x80040102`, `0x80070578`); every close also delivers the deactivation (a task GPUI queues, `window.rs:1110`) after removal (`window not found`). Fix in app code: `aux_window::close_from_system` refuses the system close and every close goes through `close_window`, which hides the window (`platform::hide`), yields once so GPUI's queued activation task runs, then removes it. Any new window must install `close_from_system` (or `aux_window`'s frame) as its `on_window_should_close`. Hypotheses 2 to 4 not needed; the drag crash (item 31) did not reproduce in Julian's hand check after the fix.
+- W1: logs go to `<cache>/logs/disk-atlas.log` with file and line; `logging::ring()` and `logging::log_dir()` are the log console's data source.

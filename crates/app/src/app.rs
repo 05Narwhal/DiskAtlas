@@ -815,7 +815,7 @@ fn confirm_quit_while_copying(
     let asking = Rc::new(Cell::new(false));
     window.on_window_should_close(cx, move |window, cx| {
         if !transfers.read(cx).busy() {
-            return true;
+            return crate::views::aux_window::close_from_system(window, cx);
         }
         if asking.replace(true) {
             return false;
