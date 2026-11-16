@@ -163,7 +163,7 @@ pub fn close_all(cx: &mut App) {
         handle
             .update(cx, |_, window, cx| {
                 remember(cx, key, window.window_bounds().get_bounds());
-                window.remove_window();
+                remove(window, cx);
             })
             .ok();
     }
@@ -181,7 +181,45 @@ pub fn close_window(window: &mut Window, cx: &mut App) {
     if let Some(key) = key {
         remember(cx, key, window.window_bounds().get_bounds());
     }
-    window.remove_window();
+    remove(window, cx);
+}
+
+/// Refuses the system's own close (Alt+F4, the caption's close button) and closes through
+/// [`close_window`] instead; install it as the window's `on_window_should_close`. When the system
+/// destroys a window itself, GPUI 0.2.2's teardown afterwards runs on a dead handle (spec x1
+/// §2.2, `platform::hide`).
+pub fn close_from_system(window: &mut Window, cx: &mut App) -> bool {
+    close_window(window, cx);
+    false
+}
+
+/// Removes the window being updated. On Windows it is hidden first, from a task outside any
+/// update, so the deactivation reaches a window GPUI still has (`platform::hide`); elsewhere, and
+/// in tests, it goes at once.
+fn remove(window: &mut Window, cx: &mut App) {
+    if crate::platform::hide::native(window).is_none() {
+        window.remove_window();
+        return;
+    }
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        // Read and used in one synchronous step: the handle cannot go stale in between.
+        let native = handle
+            .update(cx, |_, window, _| crate::platform::hide::native(window))
+            .ok()
+            .flatten();
+        if let Some(native) = native {
+            native.hide();
+            // GPUI delivers the deactivation from a task it queued during the hide; let it run
+            // while the window still exists.
+            YieldOnce(false).await;
+        }
+        // Gone already when two closes raced; nothing to do then.
+        handle
+            .update(cx, |_, window, _| window.remove_window())
+            .ok();
+    })
+    .detach();
 }
 
 /// The rule for what a closed window means; install it once with `App::on_window_closed`. It
@@ -198,6 +236,25 @@ pub fn window_closed(cx: &mut App) -> bool {
         close_all(cx);
     }
     cx.windows().is_empty()
+}
+
+/// Pending once, waking itself, so tasks already queued on the foreground executor run first.
+struct YieldOnce(bool);
+
+impl std::future::Future for YieldOnce {
+    type Output = ();
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        if self.0 {
+            return std::task::Poll::Ready(());
+        }
+        self.0 = true;
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    }
 }
 
 /// The origin of the newest open window of `key`.
@@ -398,12 +455,9 @@ impl<V: Render + Focusable> AuxFrame<V> {
         let subscription = cx.observe_window_bounds(window, |this, window, cx| {
             this.bounds_changed(window, cx);
         });
-        // The system's own close (Alt+F4, the caption's close button) does not pass through
-        // `close_window`.
-        window.on_window_should_close(cx, move |window, cx| {
-            remember(cx, bounds_key, window.window_bounds().get_bounds());
-            true
-        });
+        // The system's own close (Alt+F4, the caption's close button) is routed through
+        // `close_window`, which remembers the bounds.
+        window.on_window_should_close(cx, close_from_system);
         Self {
             bounds_key,
             title,
