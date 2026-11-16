@@ -84,6 +84,8 @@ raw-window-handle = "0.6"
 # Julian on 2026-11-15. MIT OR Apache-2.0, already in the lock file through GPUI (the 0.25 line
 # GPUI uses); only the decoders the preview providers recognise.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff"] }
+# Markdown parser for the rendered preview (MIT, 0.13.6 current as of 2026-11-16). Lane Q, X12.
+pulldown-cmark = { version = "0.13", default-features = false }
 
 # Windows FFI for physical disk queries (DeviceIoControl) and the app's
 # "Restart as administrator" (ShellExecuteExW, token elevation). Already in

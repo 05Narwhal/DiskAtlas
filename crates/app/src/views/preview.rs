@@ -43,9 +43,11 @@ use gpui::{
 
 use crate::assets::icon;
 use crate::components::details::display_line;
+use crate::components::markdown as markdown_view;
 use crate::format;
 use crate::keymap::{self, QUICK_LOOK, QUICK_LOOK_BUTTON, controls, quick_look as actions};
 use crate::platform::keep_on_top;
+use crate::preview::markdown::{self, Doc};
 use crate::preview::{ImagePreview, MAX_TEXT_BYTES, Preview, TextPreview};
 use crate::state::facts::{DetailRow, kind_text, tab_rows};
 use crate::state::listing::Motion;
@@ -143,6 +145,12 @@ pub struct QuickLookPanel {
     fork_focus: [FocusHandle; 2],
     close_focus: FocusHandle,
     fullscreen_focus: FocusHandle,
+    /// The Rendered / Source control of a Markdown file.
+    view_focus: [FocusHandle; 2],
+    /// Rendered (true) or Source for Markdown files; kept while the window lives.
+    rendered: bool,
+    /// The parsed Markdown, with the generation it was parsed for.
+    markdown: Option<(u64, Arc<Doc>)>,
     /// The keep-on-top state last given to the window.
     on_top: bool,
     text_scroll: UniformListScrollHandle,
@@ -176,6 +184,9 @@ impl QuickLookPanel {
             fork_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             close_focus: cx.focus_handle().tab_stop(true),
             fullscreen_focus: cx.focus_handle().tab_stop(true),
+            view_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            rendered: true,
+            markdown: None,
             on_top: false,
             text_scroll: UniformListScrollHandle::new(),
             details_scroll: UniformListScrollHandle::new(),
@@ -195,12 +206,26 @@ impl QuickLookPanel {
         if self.quick_look.read(cx).has_resource_fork() {
             order.extend(self.fork_focus.iter().cloned());
         }
+        if self.shows_markdown(cx) {
+            order.extend(self.view_focus.iter().cloned());
+        }
         if self.quick_look.read(cx).tab() == Tab::Bytes {
             order.push(self.bytes.read(cx).focus_stop());
         }
         order.push(self.fullscreen_focus.clone());
         order.push(self.close_focus.clone());
         order
+    }
+
+    /// Whether the Preview tab shows a Markdown file's text, so the Rendered / Source control
+    /// is on screen.
+    fn shows_markdown(&self, cx: &Context<Self>) -> bool {
+        let quick_look = self.quick_look.read(cx);
+        quick_look.tab() == Tab::Preview
+            && matches!(quick_look.state(), LoadState::Ready(Preview::Text(text)) if !text.text().is_empty())
+            && quick_look
+                .subject()
+                .is_some_and(|subject| markdown::is_markdown_name(&subject.name))
     }
 
     /// Tab (or Shift+Tab) in the window: moves focus to the next stop of the panel and wraps, so
@@ -645,11 +670,87 @@ impl QuickLookPanel {
             LoadState::Ready(Preview::Text(text)) if text.text().is_empty() => {
                 message("This file is empty.", None, colors).into_any_element()
             }
+            LoadState::Ready(Preview::Text(text)) if self.shows_markdown(cx) => {
+                self.markdown_tab(&text, generation, colors, cx)
+            }
             LoadState::Ready(Preview::Text(text)) => self
                 .text_tab(&text, generation, colors, cx)
                 .into_any_element(),
             LoadState::Ready(Preview::Image(image)) => Self::image_tab(&image).into_any_element(),
         }
+    }
+
+    /// A Markdown file: the Rendered / Source control over either the rendered document or the
+    /// plain text list.
+    fn markdown_tab(
+        &mut self,
+        text: &TextPreview,
+        generation: u64,
+        colors: &Colors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let views = [(true, "Rendered"), (false, "Source")];
+        let buttons = views
+            .into_iter()
+            .enumerate()
+            .map(|(index, (rendered, label))| {
+                Self::button(
+                    ("quick-look-view", index),
+                    &self.view_focus[index],
+                    self.rendered == rendered,
+                    colors.hover,
+                    colors,
+                    move |this, _, cx| {
+                        this.rendered = rendered;
+                        cx.notify();
+                    },
+                    cx,
+                )
+                .debug_selector(|| format!("quick-look-view-{index}"))
+                .h(metrics::QUICK_LOOK_FORK_HEIGHT)
+                .px(space::S8)
+                .text_size(text::SMALL.size)
+                .child(label)
+            })
+            .collect::<Vec<_>>();
+        let bar = div()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .px(space::S16)
+            .py(space::S4)
+            .border_b_1()
+            .border_color(colors.line)
+            .child(div().flex().flex_row().gap(space::S4).children(buttons));
+        let body = if self.rendered {
+            let doc = match &self.markdown {
+                Some((held, doc)) if *held == generation => Arc::clone(doc),
+                _ => {
+                    let doc = Arc::new(markdown::parse(text.text()));
+                    self.markdown = Some((generation, Arc::clone(&doc)));
+                    doc
+                }
+            };
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(markdown_view::render("quick-look-markdown", &doc, colors))
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(self.text_tab(text, generation, colors, cx))
+                .into_any_element()
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(bar)
+            .child(body)
+            .into_any_element()
     }
 
     /// Text: the notice when cut, a virtualized list of lines that scrolls sideways, and the
