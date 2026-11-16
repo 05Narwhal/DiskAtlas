@@ -50,6 +50,7 @@ use disk_atlas_lib::io::block::BlockSource;
 use gpui::{App, ImageFormat, RenderImage, SharedString};
 
 pub mod image;
+pub mod markdown;
 pub mod structure;
 pub mod text;
 
