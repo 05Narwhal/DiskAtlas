@@ -14,12 +14,18 @@ Spec: `.claude/docs/design/x1-explorer-parity.md` §2, §6, §7. Plan: `.claude/
   - §2.3 drag: cause found and fixed (spec "Changes during build"). `aux_window::caption_drag` shared by the main bar and every aux bar. Verified on the running main window: a real drag on empty bar moved it by the drag distance; double click maximizes and restores. Aux bars use the same helper; not driven (no input scripts, see Surprises).
   - §2.4 controls (sonnet-builder, reviewed): gear, pin (`window.main.on_top`), full screen (F11, `workspace::ToggleFullscreen`), divider, Min/Max/Close at 46x32, `caption_close_hover` token, icons gear/pin/pin_filled/expand/contract. Settings aux window minimizable; Quick Look pin (Windows). Dark screenshot checked.
 
+- W2 (rest, 2026-11-17) ◆:
+  - Log console (sonnet-builder, reviewed): `views/log_console.rs`, aux window "Log" (`window.log_console`), uniform list from `logging::ring()` polled every 250 ms copying only new lines, level chips, find, Follow, Copy, Open log folder; all chip/toggle changes cross-fade (`motion::QUICK`, reduced form). Ctrl+Shift+L (`OpenLogConsole`), Settings › Advanced "Open the log". `DISK_ATLAS_OPEN_LOG=1` opens it in debug builds. 3 filter tests.
+  - Review fixes: incremental ring copy (was cloning 5,000 lines under the logging lock); `window.log_console` registered as a hidden setting (bounds were not saved); `keep_on_top::set` no-op under `cfg(test)` (GPUI test windows panic on native handles; 11 Quick Look tests failed).
+  - Checkpoint: fmt, clippy `-D warnings` clean, workspace tests 758 + 1124 passed; log console screenshotted day and night (scratch APPDATA with `theme = day|night`). W1 and W2 fast-forwarded to `dev`.
+
 ## Left
 
-- W2 remainder: **log console** (§2.1 second bullet, `views/log_console.rs`, from `logging::ring()`/`log_dir()`), then the ◆ checkpoint (fmt, clippy, workspace tests, light+dark screenshots of the bar and aux bars, rebase, ff `dev`). Julian to hand-check: dragging Quick Look, Properties, Settings bars; pin and full-screen buttons.
+- W3 next (missing drive; `shell.rs` real bodies for `quick_access`, `known_folder`, `icon`, `thumbnail`; ff `dev` when they work).
+- Julian to hand-check: dragging Quick Look, Properties, Settings bars; pin and full-screen buttons; the main bar in light (only the log console was screenshotted in both themes this session).
 - Caveats from §2.4: Linux close button bypasses the "copy still running" prompt (`close_from_system`); caption buttons are 32 px top-aligned in the 48 px bar, a few px above the view buttons. Julian to judge.
+- Log console polish if Julian wants it: red/amber level colours need new theme tokens; chips are mouse-only (not tab stops); long lines clip.
 
-- W1 is committed on `lane-w-window`, not on `dev` yet (only the stubs are). It goes to `dev` with W2's checkpoint.
 - Item 31 (drag crash) did not reproduce after the close fix; no cause was proven. If it recurs, the log file now holds the panic or the last lines before it; look for `device lost`/`GPU_DEVICE_LOST` (hypothesis 4).
 
 ## Asks for other lanes
@@ -27,6 +33,8 @@ Spec: `.claude/docs/design/x1-explorer-parity.md` §2, §6, §7. Plan: `.claude/
 - E, Q: any new window must use `aux_window` (its frame installs `close_from_system`) or call `window.on_window_should_close(cx, aux_window::close_from_system)`; closing a window in code goes through `aux_window::close_window`, never `window.remove_window()` directly.
 
 ## Surprises
+
+- 2026-11-17: `tools/screenshot/shot.ps1` fails under pwsh 7 (`System.Threading.Thread` missing in Add-Type); run it with `powershell.exe -File`. Theme for screenshots: set `APPDATA` to a scratch folder holding `DiskAtlas/settings` with `theme = day|night`; capture-only, no input.
 
 - 2026-11-17: Defender showed "Review files that Microsoft Defender will send" prompts while three lanes build. No detections; sample-submission prompts on fresh unsigned binaries and on runtime-compiled input scripts (`Add-Type` + `mouse_event`) in Temp. Do not drive the app with such scripts; screen capture only. Julian was given the admin `Add-MpPreference -ExclusionPath` command for the repo.
 
