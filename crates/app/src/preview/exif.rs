@@ -164,6 +164,97 @@ pub fn parse(bytes: &[u8]) -> Option<Metadata> {
     (!md.is_empty()).then_some(md)
 }
 
+/// The JPEG a picture carries as its own thumbnail (EXIF IFD1, or a RAW file's sub-IFD), as a
+/// slice of `bytes`. `None` when there is none, or it lies outside what was read.
+pub fn embedded_thumbnail(bytes: &[u8]) -> Option<&[u8]> {
+    let bytes = bytes.get(..MAX_BYTES).unwrap_or(bytes);
+    let tiff_bytes = if bytes.starts_with(&[0xFF, 0xD8]) {
+        let mut at = 2usize;
+        let mut found = None;
+        for _ in 0..MAX_SEGMENTS {
+            while bytes.get(at) == Some(&0xFF) && bytes.get(at + 1) == Some(&0xFF) {
+                at += 1;
+            }
+            let (Some(0xFF), Some(&marker)) = (bytes.get(at), bytes.get(at + 1)) else {
+                break;
+            };
+            at += 2;
+            if marker == 0xD9 || marker == 0xDA {
+                break;
+            }
+            if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+                continue;
+            }
+            let len = usize::from(be16(bytes, at)?);
+            if len < 2 {
+                break;
+            }
+            let seg = body(bytes, at + 2, len - 2);
+            if marker == 0xE1 && seg.starts_with(b"Exif\0\0") {
+                found = Some(&seg[6..]);
+                break;
+            }
+            at = at.checked_add(len)?;
+        }
+        found?
+    } else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+        bytes
+    } else {
+        return None;
+    };
+    let le = tiff_bytes.starts_with(b"II");
+    let t = Tiff { b: tiff_bytes, le };
+    // IFD0's successor (IFD1) first, then the sub-IFDs of RAW files.
+    let first = t.u32(4)? as usize;
+    let mut queue: Vec<usize> = Vec::new();
+    let count = usize::from(t.u16(first)?).min(MAX_ENTRIES);
+    let next_at = first.checked_add(2)?.checked_add(count.checked_mul(12)?)?;
+    if let Some(ifd1) = t.u32(next_at).filter(|&o| o != 0) {
+        queue.push(ifd1 as usize);
+    }
+    for i in 0..count {
+        let entry = first + 2 + i * 12;
+        if t.u16(entry) == Some(0x014A) {
+            let n = t.u32(entry + 4).unwrap_or(0).min(4) as usize;
+            let base = if n == 1 {
+                Some(entry + 8)
+            } else {
+                t.u32(entry + 8).map(|o| o as usize)
+            };
+            for k in 0..n {
+                if let Some(p) = base.and_then(|base| t.u32(base.checked_add(k * 4)?)) {
+                    queue.push(p as usize);
+                }
+            }
+        }
+    }
+    for ifd in queue.into_iter().take(MAX_IFDS) {
+        let Some(count) = t.u16(ifd).map(usize::from) else {
+            continue;
+        };
+        let (mut offset, mut length) = (None, None);
+        for i in 0..count.min(MAX_ENTRIES) {
+            let entry = ifd + 2 + i * 12;
+            match t.u16(entry) {
+                Some(0x0201) => offset = t.u32(entry + 8),
+                Some(0x0202) => length = t.u32(entry + 8),
+                _ => {}
+            }
+        }
+        if let (Some(offset), Some(length)) = (offset, length) {
+            let start = offset as usize;
+            let end = start.checked_add(length as usize)?;
+            if length >= 4
+                && let Some(jpeg) = tiff_bytes.get(start..end)
+                && jpeg.starts_with(&[0xFF, 0xD8])
+            {
+                return Some(jpeg);
+            }
+        }
+    }
+    None
+}
+
 // ---------------------------------------------------------------------------------------------
 // Containers
 
@@ -1245,6 +1336,55 @@ mod tests {
         let mut md = Metadata::default();
         iptc(&app13, &mut md);
         assert_eq!(md.value_of("City"), Some("Sydney"));
+    }
+
+    /// A JPEG whose EXIF block carries a (fake) thumbnail in IFD1.
+    fn jpeg_with_thumbnail(thumb: &[u8]) -> Vec<u8> {
+        let mut tiff = b"II* ".to_vec();
+        tiff.extend_from_slice(&8u32.to_le_bytes());
+        tiff.extend_from_slice(&0u16.to_le_bytes()); // IFD0: no entries
+        tiff.extend_from_slice(&14u32.to_le_bytes()); // IFD1 follows
+        tiff.extend_from_slice(&2u16.to_le_bytes());
+        let data_at = 14 + 2 + 2 * 12 + 4;
+        for (tag, value) in [(0x0201u16, data_at as u32), (0x0202, thumb.len() as u32)] {
+            tiff.extend_from_slice(&tag.to_le_bytes());
+            tiff.extend_from_slice(&4u16.to_le_bytes());
+            tiff.extend_from_slice(&1u32.to_le_bytes());
+            tiff.extend_from_slice(&value.to_le_bytes());
+        }
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        tiff.extend_from_slice(thumb);
+        let mut seg = b"Exif  ".to_vec();
+        seg.extend_from_slice(&tiff);
+        let mut out = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        out.extend_from_slice(&(seg.len() as u16 + 2).to_be_bytes());
+        out.extend_from_slice(&seg);
+        out.extend_from_slice(&[0xFF, 0xD9]);
+        out
+    }
+
+    #[test]
+    fn the_embedded_thumbnail_is_found_and_hostile_files_give_nothing() {
+        let thumb = [0xFF, 0xD8, 1, 2, 3, 4, 0xFF, 0xD9];
+        let file = jpeg_with_thumbnail(&thumb);
+        assert_eq!(embedded_thumbnail(&file), Some(&thumb[..]));
+        // Every truncation is handled, none panics.
+        for cut in 0..file.len() {
+            let _ = embedded_thumbnail(&file[..cut]);
+        }
+        // A length that runs past the file, and an offset into nowhere.
+        let mut long = file.clone();
+        let at = long.windows(2).position(|w| w == [0x02, 0x02]).unwrap_or(0);
+        if at > 0 {
+            long[at + 8..at + 12].copy_from_slice(&u32::MAX.to_le_bytes());
+            assert_eq!(embedded_thumbnail(&long), None);
+        }
+        assert_eq!(embedded_thumbnail(b"not a picture"), None);
+        assert_eq!(embedded_thumbnail(&[]), None);
+        assert_eq!(
+            embedded_thumbnail(&[0xFF, 0xD8, 0xFF, 0xE1, 0xFF, 0xFF]),
+            None
+        );
     }
 
     #[test]

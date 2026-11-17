@@ -76,3 +76,24 @@ Left:
 - Section expand/collapse motion is the existing Properties one; no new animation.
 
 Asks for other lanes: none.
+
+## Q4 (2026-11-17): Thumbnails. Built, seen running in dark (PNG, SVG, folder fan).
+
+Done:
+- `preview/exif.rs::embedded_thumbnail`: the JPEG in EXIF IFD1 or a RAW file's sub-IFD, as a slice (bounded, truncation-tested). Used for JPEG at edge 128 or less (only when at least 3/4 of the edge) and for RAW (CR2, NEF, NRW, ARW, DNG, ORF, PEF, SRW).
+- `state/thumbnails.rs`: providers in order: disk cache, freedesktop cache (Linux, checks `Thumb::MTime`), embedded thumbnail, in-app decoders (raster, ICO/CUR via the `image` `ico` feature, ICNS through the lib's `Icns`, SVG through `resvg` 0.45 with no default features; SVG capped at 4 MiB), then `shell::thumbnail` for host files (video, PDF, Office, HEIF; Windows only; the stub returns None until W3). Folder tiles fan up to 3 child pictures (rotated, white mount) when the tile side is 96 px or more (icon view only); a custom folder icon wins over the fan. `Key.fan`, `Want.path/size` added; `Thumbnails::is_fresh` drives the fade.
+- `state/thumb_cache.rs`: `<cache>/thumbs/<128-bit hash of path, edge, mtime, size>.png`, 256 MB cap, swept every 64 stores, oldest first; reads are size-limited (4 MiB), edge-checked, decoded with limits. In-house MD5 (RFC vectors tested) for freedesktop names. `state/search.rs` gained `cache_sibling`.
+- Fade in on arrival: `IconTile::fresh` / `FileRow::fresh` (lane E's files, two small builder additions plus the animated `img`); motion is `QUICK` through `timing_for` (reduced-motion form).
+- Dependency: `resvg` 0.45 (Apache-2.0 OR MIT, already in the lock through GPUI), `image` `ico` feature.
+- fmt, clippy `-D warnings`, `cargo test --workspace` pass (789 + 1124).
+- Seen running (dark): PNG and SVG thumbnails in the icon view, PNG served from the disk cache on the second launch, a folder with three pictures shows the fan.
+
+Left:
+- **Light-theme screenshot not taken** (thumbnails carry no theme colours).
+- **Shell provider is wired but untested**: `platform::shell::thumbnail` is still W3's stub on `dev`; it works the moment W3's body lands. Ask for lane W: none beyond W3.
+- HEIC/AVIF embedded EXIF thumbnails (ISOBMFF) not done; they go to the shell provider on Windows. macOS Quick Look provider: later, per spec.
+- Cache is not keyed for files inside disks or images (no host path): those are decoded each time; the in-memory cache still applies.
+- Fans are not cached on disk (they are cheap given cached children... only after those children are cached; first scan decodes up to 3 pictures per visible folder).
+- SVG text is not drawn (no fonts loaded); freedesktop thumbnails are used only when their `Thumb::MTime` matches.
+
+Asks for other lanes: none.

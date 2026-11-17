@@ -22,8 +22,9 @@ use disk_atlas_lib::fs::NodeKind;
 use disk_atlas_lib::mac::SystemItem;
 use disk_atlas_lib::search::kind::classify_entry;
 use gpui::{
-    App, ElementId, ImageSource, IntoElement, MouseButton, MouseDownEvent, ObjectFit, Pixels,
-    RenderImage, RenderOnce, SharedString, StyledImage, Window, div, img, prelude::*, px, svg,
+    AnimationExt, App, ElementId, ImageSource, IntoElement, MouseButton, MouseDownEvent, ObjectFit,
+    Pixels, RenderImage, RenderOnce, SharedString, StyledImage, Window, div, img, prelude::*, px,
+    svg,
 };
 
 use crate::state::icon_grid::LABEL_HEIGHT;
@@ -42,6 +43,8 @@ pub struct IconTile {
     glyph: Glyph,
     /// Decoded picture of the file, when the thumbnail pipeline has one.
     thumbnail: Option<Arc<RenderImage>>,
+    /// The thumbnail just arrived: it fades in.
+    fresh: bool,
     link: bool,
     editing: Option<crate::state::rename::RenameEdit>,
     selected: bool,
@@ -61,6 +64,7 @@ impl IconTile {
             name: SharedString::from(entry.name.to_owned()),
             glyph: Glyph::from_class(classify_entry(entry.name, entry.is_browsable(), None)),
             thumbnail: None,
+            fresh: false,
             link: entry.kind == NodeKind::Symlink,
             editing: None,
             selected: row.selected,
@@ -76,6 +80,12 @@ impl IconTile {
     /// Draws `image` in place of the glyph.
     pub fn thumbnail(mut self, image: Option<Arc<RenderImage>>) -> Self {
         self.thumbnail = image;
+        self
+    }
+
+    /// Fades the thumbnail in (it arrived a moment ago).
+    pub fn fresh(mut self, fresh: bool) -> Self {
+        self.fresh = fresh;
         self
     }
 
@@ -129,13 +139,28 @@ impl RenderOnce for IconTile {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(
-                    img(ImageSource::Render(image))
+                .child({
+                    let picture = img(ImageSource::Render(image))
                         .max_w(well)
                         .max_h(well)
                         .object_fit(ObjectFit::Contain)
-                        .rounded(radius::MARK),
-                ),
+                        .rounded(radius::MARK);
+                    if self.fresh {
+                        let timing = crate::theme::motion::timing_for(
+                            crate::theme::motion::QUICK,
+                            crate::theme::motion::reduced(cx),
+                        );
+                        picture
+                            .with_animation(
+                                ElementId::from(("icon-thumb", self.position)),
+                                timing.animation(),
+                                |picture, delta| picture.opacity(delta),
+                            )
+                            .into_any_element()
+                    } else {
+                        picture.into_any_element()
+                    }
+                }),
             None => div()
                 .size(well)
                 .flex()

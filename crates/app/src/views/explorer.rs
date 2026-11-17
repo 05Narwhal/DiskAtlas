@@ -329,20 +329,25 @@ fn paste_job(items: &[HostPath], dir: &HostPath, cut: bool, conflict: Conflict) 
     outcome
 }
 
+/// The tile side, in pixels, from which a folder tile fans its pictures (spec 4.4).
+const FAN_FROM: f32 = 96.0;
+
 /// The thumbnail of `row` when it is a picture and the listing is a plain folder; a miss is
 /// added to `wants` for the pipeline.
 fn thumbnail_of(
     listing: &Listing,
     thumbnails: &Thumbnails,
     row: &crate::state::listing::Row<'_>,
-    edge: u32,
+    (position, edge, fan): (usize, u32, bool),
     wants: &mut Vec<Want>,
-) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    cx: &App,
+) -> (Option<std::sync::Arc<gpui::RenderImage>>, bool) {
     let entry = &row.entry;
     if listing.in_results() {
-        return None;
+        return (None, false);
     }
-    let origin = if thumbnails::eligible(entry.name, entry.kind, entry.size) {
+    let shell = thumbnails::shell_eligible(entry.name, entry.kind);
+    let origin = if shell || thumbnails::eligible(entry.name, entry.kind, entry.size) {
         Origin::Picture
     } else if entry.kind == NodeKind::Directory {
         if bundle::is_package(entry.name, entry.kind, entry.flags) {
@@ -351,22 +356,36 @@ fn thumbnail_of(
             Origin::FolderIcon
         }
     } else {
-        return None;
+        return (None, false);
     };
-    let location = listing.location()?;
+    let Some(location) = listing.location() else {
+        return (None, false);
+    };
     let key = Key {
         source: location.source(),
         node: entry.node,
         edge,
         modified: entry.modified.map(|time| time.unix_nanos()),
+        fan: fan && origin == Origin::FolderIcon,
+    };
+    let found = thumbnails.image(&key);
+    // The path is built only for what is not made yet: it is what the disk cache and the shell
+    // need, and rows already cached are only marked as used.
+    let path = if found.is_none() && origin == Origin::Picture {
+        listing.host_path_of(position, cx)
+    } else {
+        None
     };
     wants.push(Want {
         key,
         fs: std::sync::Arc::clone(location.fs()),
         name: SharedString::from(entry.name.to_owned()),
         origin,
+        path,
+        size: entry.size.unwrap_or(0),
     });
-    thumbnails.image(&key)
+    let fresh = found.is_some() && thumbnails.is_fresh(&key);
+    (found, fresh)
 }
 
 fn row_text(listing: &Listing, position: usize, kind: CopyKind, cx: &App) -> Option<String> {
@@ -1219,10 +1238,19 @@ impl Explorer {
                         .hover_paint
                         .and_then(|(at, amount)| (at == position).then_some(amount));
                     let under_plate = self.glide_paint.is_some_and(|(to, _)| to == position);
+                    let (picture, fresh) = thumbnail_of(
+                        listing,
+                        thumbs,
+                        &row,
+                        (position, edge, false),
+                        &mut wants,
+                        cx,
+                    );
                     let mut file_row =
                         FileRow::new(&row, position, resource_column, listing.local_times())
                             .system(listing.system_of(&row))
-                            .thumbnail(thumbnail_of(listing, thumbs, &row, edge, &mut wants))
+                            .thumbnail(picture)
+                            .fresh(fresh)
                             .hover(hover)
                             .under_plate(under_plate)
                             .editing(self.edit_of(position));
@@ -1634,9 +1662,18 @@ impl Explorer {
                 let tiles = icon_grid::positions(grid_row, columns, len)
                     .filter_map(|position| {
                         let row = listing.row(position)?;
+                        let (picture, fresh) = thumbnail_of(
+                            listing,
+                            thumbs,
+                            &row,
+                            (position, edge, side >= FAN_FROM),
+                            &mut wants,
+                            cx,
+                        );
                         Some(
                             IconTile::new(&row, position, px(side))
-                                .thumbnail(thumbnail_of(listing, thumbs, &row, edge, &mut wants))
+                                .thumbnail(picture)
+                                .fresh(fresh)
                                 .system(listing.system_of(&row))
                                 .editing(self.edit_of(position))
                                 .on_mouse_down(cx.listener(
