@@ -176,3 +176,6 @@ E9 ◆ (labels, Rotate and Compress, last motion pass). Asks for W: unchanged.
 
 ## Left
 E9 remainder (sidebar Labels section after Q7, label name editing, tile dots, motion pass) as a second E9 session; then lane E is done.
+
+## E9 merge: BLOCKED (2026-11-17)
+`lane-e-explorer` (E9 on top of E8, rebased on `dev`, gates passed: fmt, clippy -D warnings, workspace tests) cannot fast-forward into `dev`: the main checkout holds uncommitted lane Q work (`search.rs`, `search_field.rs`, `state/mod.rs`, `search_tags.rs`, `picture_meta.rs`, `lib/search/query.rs`). When Q commits: `git rebase dev` here, then `git -C <main> merge --ff-only lane-e-explorer` (expect a `state/mod.rs` module-list conflict only).
