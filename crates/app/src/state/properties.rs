@@ -106,17 +106,17 @@ impl PropertiesTarget {
 ///
 /// A section that turns out to have nothing to show ends up `Absent` and is not drawn.
 pub fn sections_for(target: &PropertiesTarget, host: bool, folder: bool) -> Vec<SectionId> {
-    use SectionId::{Checksum, General, Inside, Mac, OnDisk, Permissions, Volume, Xattrs};
+    use SectionId::{Checksum, General, Image, Inside, Mac, OnDisk, Permissions, Volume, Xattrs};
     match target {
         // The host's folder sizes are R14: "What is inside" waits there, listed but empty.
         PropertiesTarget::Item { .. } if host && folder => vec![General, Inside, Permissions],
         // A file also gets a Checksum; the metadata drops it for a link, a device or a socket.
-        PropertiesTarget::Item { .. } if host => vec![General, Permissions, Checksum],
+        PropertiesTarget::Item { .. } if host => vec![General, Image, Permissions, Checksum],
         PropertiesTarget::Item { .. } if folder => {
             vec![General, Inside, Mac, Permissions, Xattrs]
         }
         PropertiesTarget::Item { .. } => {
-            vec![General, Mac, OnDisk, Permissions, Xattrs, Checksum]
+            vec![General, Image, Mac, OnDisk, Permissions, Xattrs, Checksum]
         }
         PropertiesTarget::Items { .. } => vec![General, Inside],
         PropertiesTarget::Volume { .. } => {
@@ -128,6 +128,30 @@ pub fn sections_for(target: &PropertiesTarget, host: bool, folder: bool) -> Vec<
             sections
         }
         PropertiesTarget::Disk { .. } => vec![SectionId::Disk],
+    }
+}
+
+/// The Image details of a file: nothing unless its first bytes are a picture this reads.
+fn image_section(fs: &dyn FileSystem, node: NodeId) -> SectionState {
+    use crate::preview::exif;
+    let read = || -> anyhow::Result<Option<exif::Metadata>> {
+        let source = fs.open(node, Stream::Data)?;
+        let mut head = [0u8; 12];
+        let want = usize::try_from(source.len())
+            .unwrap_or(usize::MAX)
+            .min(head.len());
+        source.read_at(0, &mut head[..want])?;
+        if !exif::is_picture(&head[..want]) {
+            return Ok(None);
+        }
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let bytes = crate::preview::read_prefix(source.as_ref(), exif::MAX_BYTES, &never)?;
+        Ok(bytes.and_then(|bytes| exif::parse(&bytes)))
+    };
+    match read() {
+        Ok(Some(md)) => crate::state::facts::image_item(&md),
+        Ok(None) => SectionState::Absent,
+        Err(_) => SectionState::Absent,
     }
 }
 
@@ -258,8 +282,9 @@ impl Sheet {
 }
 
 /// Every section, in the order the window draws them.
-const ORDER: [SectionId; 9] = [
+const ORDER: [SectionId; 10] = [
     SectionId::General,
+    SectionId::Image,
     SectionId::Inside,
     SectionId::Mac,
     SectionId::OnDisk,
@@ -282,6 +307,7 @@ fn section_key(id: SectionId) -> &'static str {
         SectionId::Checksum => "checksum",
         SectionId::Volume => "volume",
         SectionId::Disk => "disk",
+        SectionId::Image => "image",
     }
 }
 
@@ -1105,8 +1131,13 @@ impl Properties {
     /// A click on a fact that leads somewhere: shows the place in the main window and brings it
     /// forward.
     pub fn go(&self, link: &FactLink, cx: &mut Context<Self>) {
+        if let FactLink::Url(url) = link {
+            cx.open_url(url);
+            return;
+        }
         let place: Option<Place> = match link {
             FactLink::Folder { source, node } => self.places.get(&(*source, *node)).cloned(),
+            FactLink::Url(_) => None,
             FactLink::Disk(id) => {
                 let sources = self.env.sources.read(cx);
                 sources
@@ -1536,6 +1567,16 @@ impl Properties {
             self.sheet
                 .apply(generation, SectionId::Mac, mac_item(&metadata, None));
         }
+        // Picture details: the first megabyte of a picture, read off the UI thread.
+        if metadata.kind == NodeKind::File && metadata.size.is_some_and(|size| size > 0) {
+            let fs = Arc::clone(&fs);
+            self.spawn_section(cx, SectionId::Image, move || {
+                image_section(fs.as_ref(), node)
+            });
+        } else {
+            self.sheet
+                .apply(generation, SectionId::Image, SectionState::Absent);
+        }
         // Permissions: the host's attributes are read from the disk.
         if host {
             let metadata = Arc::clone(&metadata);
@@ -1688,7 +1729,7 @@ mod tests {
         use SectionId::*;
         assert_eq!(
             sections_for(&item(5), false, false),
-            [General, Mac, OnDisk, Permissions, Xattrs, Checksum]
+            [General, Image, Mac, OnDisk, Permissions, Xattrs, Checksum]
         );
     }
 
@@ -1706,7 +1747,7 @@ mod tests {
         use SectionId::*;
         assert_eq!(
             sections_for(&item(5), true, false),
-            [General, Permissions, Checksum]
+            [General, Image, Permissions, Checksum]
         );
         assert_eq!(
             sections_for(&item(5), true, true),

@@ -40,3 +40,20 @@ State in the tree:
 - fmt, clippy `-D warnings` and `preview::` tests pass. Not merged to `dev` (checkpoint skipped: nothing visible to screenshot).
 
 Screenshot tooling: `shot.ps1 -Title "=Disk Atlas"` (leading `=` means exact match) is safe against the lane terminals. The app has no path argument yet, so to reach a file I put a test file in Home and used End then Space; remove such files afterwards.
+
+## Q3 (2026-11-17): Image details in Properties. Built, not yet seen in the running window.
+
+Done:
+- `preview/exif.rs`: in-house, dependency-free reader over the first 1 MiB: JPEG (SOF size/depth, JFIF dpi, EXIF, XMP, IPTC), PNG (IHDR, pHYs, eXIf, iTXt XMP), WebP (VP8X, EXIF, XMP), TIFF and TIFF-based RAW (IFD0, Exif, GPS, SubIFDs). Groups Camera, Lens, Exposure, Date, Location, Software, Other; unknown tags show as "Tag 0x…". GPS to decimal degrees plus an OpenStreetMap URL. Every offset checked, IFD/entry/segment/text bounds, truncation-at-every-length and random-garbage tests. 5 tests.
+- `state/facts.rs`: `SectionId::Image` ("Image details"), `Fact.hint` (raw tag, tooltip) and `Fact.heading` (group head), `FactLink::Url` ("Open in maps"), `image_item`. 1 test.
+- `state/properties.rs`: the section is listed for every file (host or disk), loaded on the background executor after a 12-byte magic check, so non-pictures read 12 bytes and show nothing. Added to the collapsed-sections setting key list ("image").
+- `views/properties.rs`: tag on hover, click copies the value (right-click menu as before), group heads.
+- fmt, clippy `-D warnings`, 768 tests pass.
+
+Left:
+- **No screenshot.** Open Properties on a JPEG with EXIF in dark and light.
+- The Details pane (`components/details.rs`) does not show the picture rows yet; `exif::Metadata::value_of` is test-only until it does. Plan: a Camera / Taken / Dimensions line in `fact_rows`, loaded like the Properties section.
+- Spec items not done: audio/video container facts (no small crate chosen; spec says skip if none), HEIC/AVIF EXIF (ISOBMFF), CR3. Folder "counts and saved size" and the allocated size/alternate streams rows already exist in General/On the disk.
+- Section expand/collapse motion is the existing Properties one; no new animation.
+
+Asks for other lanes: none.

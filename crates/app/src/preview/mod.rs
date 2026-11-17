@@ -49,6 +49,7 @@ use disk_atlas_lib::fs::{FileSystem, FinderCodes, NodeId, Stream};
 use disk_atlas_lib::io::block::BlockSource;
 use gpui::{App, ImageFormat, RenderImage, SharedString};
 
+pub mod exif;
 pub mod html;
 pub mod image;
 pub mod markdown;
