@@ -244,6 +244,36 @@ impl Hits {
     pub fn by_entry(&self) -> &[u32] {
         &self.by_entry
     }
+
+    /// These hits without the entries not in `keep` (ascending by entry),
+    /// in the same order. For a refine step that decides entries after the
+    /// scan (metadata tags): the result is a valid narrowing base again.
+    pub fn retain(&self, keep: &[u32]) -> Self {
+        let wanted = |entry: u32| keep.binary_search(&entry).is_ok();
+        let mut sorted = 0usize;
+        let mut keys = Vec::with_capacity(keep.len().min(self.keys.len()));
+        for (at, &key) in self.keys.iter().enumerate() {
+            if wanted(entry_of(key)) {
+                keys.push(key);
+                if at < self.sorted {
+                    sorted = sorted.saturating_add(1);
+                }
+            }
+        }
+        let by_entry = self
+            .by_entry
+            .iter()
+            .copied()
+            .filter(|&e| wanted(e))
+            .collect();
+        Self {
+            keys,
+            sorted,
+            by_entry,
+            planned: self.planned,
+            elapsed: self.elapsed,
+        }
+    }
 }
 
 /// The entry number in a rank key.
@@ -1227,6 +1257,20 @@ mod tests {
         fn check<T: Send + Sync + Clone>() {}
         check::<Hits>();
         check::<Query>();
+    }
+
+    #[test]
+    fn retain_keeps_order_and_narrowing_base() {
+        let index = sample();
+        let hits = index
+            .search(&q("photo"), None, &AtomicBool::new(false))
+            .unwrap();
+        let kept = hits.retain(&[2, 7, 8]);
+        let order: Vec<u32> = kept.entries_in_order().to_vec();
+        assert_eq!(order, vec![7, 2, 8]);
+        assert_eq!(kept.by_entry(), &[2, 7, 8]);
+        assert_eq!(kept.sorted_len(), 3);
+        assert!(hits.retain(&[]).is_empty());
     }
 
     #[test]

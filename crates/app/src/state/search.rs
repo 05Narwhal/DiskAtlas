@@ -21,18 +21,22 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Write};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use disk_atlas_lib::error::Error;
 use disk_atlas_lib::fs::{FileSystem, NodeId, VolumeIdentity};
 use disk_atlas_lib::search::kind::KindSet;
-use disk_atlas_lib::search::{Hits, Index, Query, build, persist, terms};
+use disk_atlas_lib::search::{
+    FileMeta, Hits, Index, MetaCache, MetaProgress, MetaQuery, MetaSource, Query, build, persist,
+    refine, terms,
+};
 use gpui::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 
 use super::listing::{Listing, ListingEvent, LoadState};
 use super::navigation::{Location, Navigation, NavigationEvent};
+use super::search_tags::{Chip, Spec};
 use super::settings::Settings;
 use super::sources::{Source, SourceId, SourceKind, Sources, SourcesEvent};
 use super::visibility::Visibility;
@@ -71,12 +75,93 @@ pub struct Filters {
     pub modified: Option<RangeInclusive<i64>>,
     /// Also admit hidden entries. A view option, not a filter.
     pub include_hidden: bool,
+    /// The tags shown as chips in the search field, in the order they were added. Kind, Size,
+    /// Modified and Location chips are also reflected in the fields above; the rest are read
+    /// from here by [`Filters::extensions`] and [`Filters::meta_query`].
+    pub chips: Vec<Chip>,
 }
 
 impl Filters {
     /// True when anything but `include_hidden` is set.
     pub fn is_active(&self) -> bool {
-        self.this_folder || !self.kinds.is_empty() || self.size.is_some() || self.modified.is_some()
+        self.this_folder
+            || !self.kinds.is_empty()
+            || self.size.is_some()
+            || self.modified.is_some()
+            || !self.chips.is_empty()
+    }
+
+    /// Adds a chip and applies it. The same tag twice is one; a tag of a single-valued group
+    /// (Size, Modified, Location) replaces the chip of that group.
+    pub fn add_chip(&mut self, chip: Chip) {
+        if self.chips.iter().any(|c| c.same(&chip)) {
+            return;
+        }
+        if chip.spec.single() {
+            while let Some(at) = self.chips.iter().position(|c| c.same_group(&chip)) {
+                self.remove_chip(at);
+            }
+        }
+        match &chip.spec {
+            Spec::Kind(class) => self.kinds = self.kinds.with(*class),
+            Spec::Size(range) => self.size = Some(range.clone()),
+            Spec::Modified(range) => self.modified = Some(range.clone()),
+            Spec::Where(folder) => self.this_folder = *folder,
+            _ => {}
+        }
+        self.chips.push(chip);
+    }
+
+    /// Removes chip `at` and undoes what it applied.
+    pub fn remove_chip(&mut self, at: usize) {
+        if at >= self.chips.len() {
+            return;
+        }
+        match self.chips.remove(at).spec {
+            Spec::Kind(class) => self.kinds = self.kinds.without(class),
+            Spec::Size(_) => self.size = None,
+            Spec::Modified(_) => self.modified = None,
+            Spec::Where(_) => self.this_folder = false,
+            _ => {}
+        }
+    }
+
+    /// The extensions the chips ask for.
+    pub fn extensions(&self) -> Vec<String> {
+        self.chips
+            .iter()
+            .filter_map(|c| match &c.spec {
+                Spec::Extension(e) => Some(e.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// What the chips ask of file metadata (Created and the picture tags). Two Dimensions chips
+    /// combine their widths and heights separately, so they are a little looser than "either".
+    pub fn meta_query(&self) -> MetaQuery {
+        let mut q = MetaQuery::default();
+        for chip in &self.chips {
+            match &chip.spec {
+                Spec::Created(r) => q.created.push(r.clone()),
+                Spec::Taken(r) => q.taken.push(r.clone()),
+                Spec::Camera(t) => q.camera.push(t.clone()),
+                Spec::Lens(t) => q.lens.push(t.clone()),
+                Spec::Iso(r) => q.iso.push(r.clone()),
+                Spec::Focal(r) => q.focal_x100.push(r.clone()),
+                Spec::Dimensions { width, height } => {
+                    if *width > 0 {
+                        q.width.push(*width..=u32::MAX);
+                    }
+                    if *height > 0 {
+                        q.height.push(*height..=u32::MAX);
+                    }
+                }
+                Spec::Gps(g) => q.has_gps = Some(*g),
+                _ => {}
+            }
+        }
+        q
     }
 }
 
@@ -121,6 +206,14 @@ pub struct Search {
     /// `show_hidden` as last seen: a search starts with its Hidden items filter at this, and
     /// follows it when it changes.
     show_hidden: bool,
+    /// The metadata cache of files (Created and picture tags), loaded on first use.
+    meta_cache: Arc<Mutex<Option<MetaCache>>>,
+    /// Progress of the metadata read of the running query, while it runs.
+    meta_progress: Option<Arc<MetaProgress>>,
+    /// Redraws the field while the metadata read runs.
+    progress_task: Option<Task<()>>,
+    /// Why the results are what they are, for the field (tags that cannot apply here).
+    notice: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -201,6 +294,10 @@ impl Search {
             active: false,
             origin: None,
             show_hidden: Visibility::current(cx).show_hidden,
+            meta_cache: Arc::default(),
+            meta_progress: None,
+            progress_task: None,
+            notice: None,
             _subscriptions: subscriptions,
         };
         search.sync_sources(cx);
@@ -249,6 +346,18 @@ impl Search {
     /// True while a search is under way.
     pub fn is_active(&self) -> bool {
         self.active
+    }
+
+    /// `(done, total)` of the file metadata read of the running query; `None` when none runs.
+    pub fn meta_progress(&self) -> Option<(usize, usize)> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let progress = self.meta_progress.as_ref()?;
+        Some((progress.done.load(Relaxed), progress.total.load(Relaxed)))
+    }
+
+    /// A line for the field about why the results are what they are, when there is one.
+    pub fn notice(&self) -> Option<&SharedString> {
+        self.notice.as_ref()
     }
 
     /// The text typed in the search field.
@@ -332,6 +441,8 @@ impl Search {
         self.cancel = Arc::default();
         self.generation += 1;
         self.query_task = None;
+        self.meta_progress = None;
+        self.notice = None;
         self.text = SharedString::default();
         self.filters = Filters::default();
         self.active = false;
@@ -564,6 +675,8 @@ impl Search {
             self.cancel = Arc::default();
             self.generation += 1;
             self.query_task = None;
+            self.meta_progress = None;
+            self.notice = None;
             self.listing
                 .update(cx, |listing, cx| listing.leave_results(cx));
             return;
@@ -605,41 +718,93 @@ impl Search {
             .filter(|last| Arc::ptr_eq(&last.index, &index))
             .map(|last| (last.query.clone(), Arc::clone(&last.hits)));
 
+        // Created and the picture tags are read from the files, after the scan.
+        let meta = filters.meta_query();
+        let host_root = if host {
+            self.sources
+                .read(cx)
+                .host_root(source)
+                .map(Path::to_path_buf)
+        } else {
+            None
+        };
+        let progress = Arc::new(MetaProgress::default());
+        self.meta_progress = (!meta.is_empty()).then(|| Arc::clone(&progress));
+        self.notice =
+            (!meta.is_empty() && host_root.is_none()).then(|| "Not available inside disks".into());
+        let cache = Arc::clone(&self.meta_cache);
+        self.progress_task = (!meta.is_empty()).then(|| {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(PROGRESS_INTERVAL).await;
+                    let go = this
+                        .update(cx, |this, cx| {
+                            if this.generation != generation || this.meta_progress.is_none() {
+                                return false;
+                            }
+                            cx.emit(SearchEvent::Changed);
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !go {
+                        break;
+                    }
+                }
+            })
+        });
+
         self.query_task = Some(cx.spawn(async move |this, cx| {
             let search_index = Arc::clone(&index);
-            let (query, hits) = cx
+            let found = cx
                 .background_executor()
                 .spawn(async move {
                     // A scope that is not in the index gives no hits.
                     let scope = origin.map(|scope| scope.entry(&search_index));
                     let query = make_query(&text, &filters, scope);
                     let previous = last.as_ref().map(|(query, hits)| (query, hits.as_ref()));
-                    let hits = search_index.search(&query, previous, &cancel);
-                    (query, hits)
+                    let raw = search_index.search(&query, previous, &cancel)?;
+                    let shown = if meta.is_empty() {
+                        None
+                    } else {
+                        Some(refine_hits(
+                            &search_index,
+                            &raw,
+                            &meta,
+                            host_root,
+                            &cache,
+                            &cancel,
+                            &progress,
+                        )?)
+                    };
+                    Some((query, raw, shown))
                 })
                 .await;
-            let Some(hits) = hits else {
+            let Some((query, hits, shown)) = found else {
                 return;
             };
             this.update(cx, |this, cx| {
-                this.apply_hits(generation, index, query, hits, cx)
+                this.apply_hits(generation, index, query, hits, shown, cx)
             })
             .ok();
         }));
     }
 
-    /// Hands the hits of the query of `generation` to the listing; older ones are dropped.
+    /// Hands the hits of the query of `generation` to the listing; older ones are dropped. `hits`
+    /// are what the scan found (the base the next keystroke narrows); `shown` are those the
+    /// metadata tags kept, when there are any.
     fn apply_hits(
         &mut self,
         generation: u64,
         index: Arc<Index>,
         query: Query,
         hits: Hits,
+        shown: Option<Hits>,
         cx: &mut Context<Self>,
     ) {
         if generation != self.generation || !self.active {
             return;
         }
+        self.meta_progress = None;
         let hits = Arc::new(hits);
         let shown_terms: Arc<[String]> = Arc::from(terms(&self.text));
         self.last = Some(LastSearch {
@@ -647,11 +812,172 @@ impl Search {
             query,
             hits: Arc::clone(&hits),
         });
+        let shown = shown.map_or(hits, Arc::new);
         self.listing.update(cx, |listing, cx| {
-            listing.show_results(index, hits, shown_terms, cx)
+            listing.show_results(index, shown, shown_terms, cx)
         });
         cx.emit(SearchEvent::Changed);
     }
+}
+
+/// The file the saved metadata cache is in, under `<cache>/meta`.
+const META_FILE: &str = "files.meta";
+
+/// The most bytes of a picture read for its details.
+const META_HEAD: u64 = 1 << 20;
+
+/// Reads the files of a host index for [`refine`].
+struct HostMeta {
+    index: Arc<Index>,
+    root: PathBuf,
+}
+
+impl HostMeta {
+    /// The host path of `entry`: the root of the source, the folders down from the index root
+    /// (which is the source root itself), then the name. `None` for a chain that is too deep.
+    fn file(&self, entry: u32) -> Option<PathBuf> {
+        if entry == 0 || entry >= self.index.len() {
+            return None;
+        }
+        let mut names = vec![self.index.name(entry)];
+        let mut at = entry;
+        for _ in 0..4096 {
+            let parent = self.index.parent(at)?;
+            if parent == 0 {
+                let mut path = self.root.clone();
+                path.extend(names.iter().rev());
+                return Some(path);
+            }
+            names.push(self.index.name(parent));
+            at = parent;
+        }
+        None
+    }
+}
+
+impl MetaSource for HostMeta {
+    fn path(&self, entry: u32) -> Option<String> {
+        Some(self.file(entry)?.to_string_lossy().into_owned())
+    }
+
+    fn read(&self, entry: u32) -> Option<FileMeta> {
+        use std::io::Read as _;
+        let path = self.file(entry)?;
+        let md = fs::metadata(&path).ok()?;
+        let created = md
+            .created()
+            .ok()
+            .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .and_then(|d| i64::try_from(d.as_nanos()).ok());
+        let mut meta = FileMeta::default();
+        if self.index.kind_class(entry) == disk_atlas_lib::search::kind::KindClass::Image
+            && !online_only(&md)
+        {
+            let mut bytes = Vec::new();
+            File::open(&path)
+                .ok()?
+                .take(META_HEAD)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            if let Some(md) = crate::preview::exif::parse(&bytes) {
+                meta = super::picture_meta::from_exif(&md);
+            }
+        }
+        meta.created = created;
+        Some(meta)
+    }
+}
+
+/// True for a file whose data is not on this computer (a OneDrive or iCloud placeholder):
+/// reading it would download it, so its picture details are left unread.
+fn online_only(md: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        // OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS.
+        const ONLINE_ONLY: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
+        md.file_attributes() & ONLINE_ONLY != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = md;
+        false
+    }
+}
+
+/// `raw` narrowed by the metadata tags, in the same order; `None` when `cancel` was set. Inside
+/// a disk (`root` is `None`) nothing can be read, so nothing passes. Loads the cache on first
+/// use and saves it when this read added to it.
+fn refine_hits(
+    index: &Arc<Index>,
+    raw: &Hits,
+    meta: &MetaQuery,
+    root: Option<PathBuf>,
+    cache: &Mutex<Option<MetaCache>>,
+    cancel: &AtomicBool,
+    progress: &MetaProgress,
+) -> Option<Hits> {
+    let Some(root) = root else {
+        return Some(raw.retain(&[]));
+    };
+    let source = HostMeta {
+        index: Arc::clone(index),
+        root,
+    };
+    let file = cache_sibling("meta").map(|dir| (dir.join(META_FILE), dir));
+    let mut guard = cache.lock().ok()?;
+    let cache = guard.get_or_insert_with(|| {
+        file.as_ref()
+            .and_then(|(path, _)| load_meta(path))
+            .unwrap_or_default()
+    });
+    let before = cache.len();
+    let kept = refine(
+        index,
+        &raw.entries_in_order(),
+        meta,
+        cache,
+        &source,
+        cancel,
+        progress,
+    );
+    if cache.len() != before
+        && let Some((path, dir)) = &file
+        && let Err(error) = save_meta(dir, path, cache)
+    {
+        tracing::warn!(%error, "saving the file metadata cache failed");
+    }
+    let mut keep = kept?;
+    keep.sort_unstable();
+    Some(raw.retain(&keep))
+}
+
+/// The saved metadata cache at `path`; `None` when it is missing, from another version or bad.
+fn load_meta(path: &Path) -> Option<MetaCache> {
+    let file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    MetaCache::load(&mut BufReader::new(file), len)
+        .ok()
+        .flatten()
+}
+
+/// Writes the metadata cache through a temporary file and a rename, inside the cache folder.
+fn save_meta(dir: &Path, path: &Path, cache: &MetaCache) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let temp = path.with_extension("tmp");
+    let written = (|| {
+        let mut out = BufWriter::new(File::create(&temp)?);
+        cache
+            .save(&mut out)
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        out.flush()?;
+        drop(out);
+        fs::rename(&temp, path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    written
 }
 
 /// The folder a "This folder" search is limited to, before it is found in an index.
@@ -754,7 +1080,7 @@ fn make_query(text: &str, filters: &Filters, scope: Option<u32>) -> Query {
         modified: filters.modified.clone(),
         include_hidden: filters.include_hidden,
         include_system: false,
-        extensions: Vec::new(),
+        extensions: filters.extensions(),
     }
 }
 
@@ -1023,6 +1349,32 @@ fn run_job(
 mod tests {
     use super::*;
     use disk_atlas_lib::error::Result;
+
+    #[test]
+    fn chips_apply_replace_and_undo() {
+        use super::super::search_tags::typed;
+        let now = chrono::Local::now();
+        let chip = |k: &str, v: &str| typed(k, v, now).unwrap();
+        let mut f = Filters::default();
+        f.add_chip(chip("kind", "picture"));
+        f.add_chip(chip("kind", "picture"));
+        f.add_chip(chip("size", ">1MB"));
+        f.add_chip(chip("size", "<10MB")); // replaces
+        f.add_chip(chip("ext", "jpg"));
+        f.add_chip(chip("camera", "x-t5"));
+        f.add_chip(chip("created", "2025"));
+        assert_eq!(f.chips.len(), 5);
+        assert_eq!(f.size, Some(0..=(10 << 20) - 1));
+        assert_eq!(f.extensions(), ["jpg"]);
+        let q = f.meta_query();
+        assert_eq!((q.camera.len(), q.created.len()), (1, 1));
+        assert!(f.is_active());
+        while !f.chips.is_empty() {
+            f.remove_chip(0);
+        }
+        f.remove_chip(7); // out of range is a no-op
+        assert_eq!(f, Filters::default());
+    }
     use disk_atlas_lib::fs::native::NativeFs;
     use disk_atlas_lib::fs::{
         DirStream, EntryFlags, Metadata, NodeId, NodeKind, ScanEntry, ScanSummary, VolumeInfo,
@@ -1340,6 +1692,7 @@ mod tests {
             size: Some(5..=50),
             modified: Some(-3..=7),
             include_hidden: true,
+            chips: Vec::new(),
         };
         assert_eq!(
             make_query("report", &filters, Some(12)),
@@ -1351,7 +1704,7 @@ mod tests {
                 modified: Some(-3..=7),
                 include_hidden: true,
                 include_system: false,
-                extensions: Vec::new(),
+                extensions: filters.extensions(),
             }
         );
         // The scope comes from the caller, not from `this_folder`.

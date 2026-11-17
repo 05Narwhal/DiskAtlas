@@ -158,3 +158,24 @@ Left for Q7 (needs the UI, not built):
 - Dimensions tag: engine takes width and height range lists separately; Q7 decides the chip wording.
 
 Asks for other lanes: none.
+
+## Q7 (2026-11-17): Search tags, UI. DONE, seen running in dark and light (suggestions, chips, Created/Camera refine with live progress).
+
+Done:
+- lib `Hits::retain(keep)` (+1 test): hits narrowed to an ascending entry list, order kept.
+- `state/search_tags.rs` (new, pure, 3 tests): `Chip{label, Spec}`, typed forms (`kind: ext: size: modified: created: taken: camera: lens: iso: focal: dim: gps: where:`, quoted values, `>`/`<`/`A-B`/`A..B`, years, `YYYY-MM[-DD]`, today/week/month/year/lastyear), `take_typed` (finished words only; bad values stay text), `suggest` (typed form, catalogue by word prefix, free text as extension/year/camera/lens) and `highlight` (bold runs).
+- `Filters.chips` + `add_chip` / `remove_chip` / `extensions()` / `meta_query()` (+1 test). Kind, Size, Modified, Location chips also set the old fields, so the filter row (toolbar) stays in sync (seen: Kind chip lights the Kind button). A second Size/Modified/Location chip replaces the first; other groups are OR.
+- `state/search.rs`: after the scan, Created and picture tags run `refine` on the background executor (host sources only; `HostMeta` = stat for created + first 1 MiB through `exif::parse` for pictures; cloud placeholders are not read, so nothing downloads). The cache loads once, saves to `<cache>/meta/files.meta` (tmp + rename) after a read that added to it. `LastSearch` keeps the unrefined hits (narrowing stays correct); the listing gets the refined ones. `meta_progress()` and `notice()` feed the field ("Reading details… 47,934 / 383,589"; "Not available inside disks").
+- `components/search_field.rs`: chips before the text (fade in, close button, Backspace at the start removes the last; the field grows with its first two chips), suggestion list under the field (deferred popover, fade in, bold matched word starts), typed forms become chips as you type the space after them. Keys (appended in `keymap.rs`, context `SearchField && Suggesting`): Down/Up highlight, Tab accepts the highlighted or first, Enter accepts the highlighted (else goes to the list as before), Esc closes the list.
+- fmt, clippy `-D warnings` pass; tests: see the hand-off.
+
+Left / limits:
+- **`label:` tag not done**: lane E's `Labels` (E9) is not merged. Ask for lane E: `Labels::matches(path, colour)`; Q then adds `Spec::Label`, a suggestion row per colour and the `label:` typed form.
+- Chip removal has no animation (adding fades in).
+- Inside disks and images the Created and picture tags are not available (the field says so; results are empty). A provider-based `MetaSource` would fix it.
+- First picture-tag search over a big tree is slow (about 6,000 pictures a second here: 383,000 pictures took over a minute); later ones come from the cache. The tail of the read stalled near the end on this machine's home folder (a few slow files); not chased.
+- Dimensions chips mean "at least this size". Two Dimensions chips combine widths and heights separately.
+- `shot.ps1 type` still does not reach the field; the shots used `key` per letter.
+- While testing I switched the app theme to Light in the real settings file and set it back to `system`.
+
+Asks for other lanes: lane E, `Labels::matches` (see above).
