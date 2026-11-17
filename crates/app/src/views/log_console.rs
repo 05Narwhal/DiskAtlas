@@ -128,6 +128,13 @@ pub fn open(cx: &mut App) {
     }
 }
 
+/// Debug builds: `DISK_ATLAS_OPEN_LOG` (any value) opens the console at start, for screenshots.
+pub fn open_from_env(cx: &mut App) {
+    if cfg!(debug_assertions) && std::env::var_os("DISK_ATLAS_OPEN_LOG").is_some() {
+        open(cx);
+    }
+}
+
 /// The body of the log window.
 pub struct LogConsole {
     focus: FocusHandle,
