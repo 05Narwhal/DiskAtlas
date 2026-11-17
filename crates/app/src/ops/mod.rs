@@ -59,6 +59,11 @@ impl HostPath {
         &self.0
     }
 
+    /// A path the operating system handed over in a drop from another program: a host path.
+    pub fn external(path: PathBuf) -> Self {
+        Self(path)
+    }
+
     /// For undo, which only ever holds paths this module made or was given.
     pub(in crate::ops) fn new_unchecked(path: PathBuf) -> Self {
         Self(path)

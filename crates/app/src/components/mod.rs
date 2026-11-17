@@ -20,6 +20,7 @@ pub mod command_bar;
 pub mod copy_ui;
 pub mod details;
 pub mod disk_strip;
+pub mod drag_ghost;
 pub mod file_row;
 pub mod html_pane;
 pub mod icon_tile;

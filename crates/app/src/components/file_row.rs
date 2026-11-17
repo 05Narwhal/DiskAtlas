@@ -41,6 +41,7 @@ use crate::theme::{
     scale::{Density, radius},
 };
 
+type Decorate = Box<dyn FnOnce(gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div>>;
 type MouseDownHandler = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
 type HoverHandler = Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
 
@@ -242,6 +243,8 @@ pub struct FileRow {
     /// True while the gliding selection plate under the list draws this row's fill.
     under_plate: bool,
     on_mouse_down: Option<MouseDownHandler>,
+    /// Last word on the element: the explorer hangs drag and drop on it.
+    decorate: Option<Decorate>,
     on_context_menu: Option<MouseDownHandler>,
     on_hover: Option<HoverHandler>,
 }
@@ -290,6 +293,7 @@ impl FileRow {
             hover: None,
             under_plate: false,
             on_mouse_down: None,
+            decorate: None,
             on_context_menu: None,
             on_hover: None,
         }
@@ -355,6 +359,15 @@ impl FileRow {
         handler: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_context_menu = Some(Box::new(handler));
+        self
+    }
+
+    /// Runs `decorate` on the finished element (drag source, drop target).
+    pub fn decorate(
+        mut self,
+        decorate: impl FnOnce(gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> + 'static,
+    ) -> Self {
+        self.decorate = Some(Box::new(decorate));
         self
     }
 
@@ -551,7 +564,10 @@ impl RenderOnce for FileRow {
         if let Some(handler) = self.on_context_menu {
             frame = frame.on_mouse_down(MouseButton::Right, handler);
         }
-        frame
+        match self.decorate {
+            Some(decorate) => decorate(frame),
+            None => frame,
+        }
     }
 }
 

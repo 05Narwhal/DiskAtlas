@@ -19,6 +19,7 @@ pub mod byte_tools;
 pub mod byte_view;
 pub mod bytes;
 pub mod checksum;
+pub mod dnd;
 pub mod facts;
 pub mod goto;
 pub mod icon_grid;

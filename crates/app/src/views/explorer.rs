@@ -36,6 +36,7 @@ use gpui::{
 
 use crate::assets::icon;
 use crate::components::command_bar::{self, BarFacts, Cmd, Press};
+use crate::components::drag_ghost::DragGhost;
 use crate::components::file_row::{
     FileRow, FolderCache, columns, folder_cell, kind_cell, modified_cell, name_cell, resource_cell,
     row_frame, size_cell,
@@ -50,6 +51,7 @@ use crate::keymap::{
     quick_look,
 };
 use crate::ops::{self, Conflict, DeletePlan, HostPath, Step, UndoStack};
+use crate::state::dnd::{self, DragPaths};
 use crate::state::icon_grid;
 use crate::state::listing::{Click, Listing, ListingEvent, LoadState, Motion};
 use crate::state::menus::{BUILT, MAX_ROW_FACTS, MenuState, MenuTarget, RowFacts, build};
@@ -59,11 +61,14 @@ use crate::state::search::{Search, SearchEvent};
 use crate::state::sources::{Availability, SourceId};
 use crate::state::thumbnails::{self, Key, Origin, Thumbnails, Want};
 use crate::state::view::{ViewEvent, ViewMode, ViewState};
+use crate::theme::Glyph;
 use crate::theme::{
     Colors, Theme, metrics,
     motion::{self, Entrance, Tween},
     scale::{Density, radius, size, space, text},
 };
+use disk_atlas_lib::search::kind::classify_entry;
+use gpui::{ExternalPaths, Stateful};
 
 /// How long a pause ends the name being typed: a keystroke later than this starts a new one.
 const TYPE_TO_SELECT_TIMEOUT: Duration = Duration::from_secs(1);
@@ -342,6 +347,15 @@ fn paste_job(items: &[HostPath], dir: &HostPath, cut: bool, conflict: Conflict) 
 /// The tile side, in pixels, from which a folder tile fans its pictures (spec 4.4).
 const FAN_FROM: f32 = 96.0;
 
+/// A folder under a drag: the selection fill at low opacity and a 1 px outline (§9).
+fn drop_style(style: gpui::StyleRefinement, cx: &App) -> gpui::StyleRefinement {
+    let colors = Theme::get(cx).colors;
+    style
+        .bg(colors.mark.opacity(0.16))
+        .border_1()
+        .border_color(colors.mark)
+}
+
 /// The thumbnail of `row` when it is a picture and the listing is a plain folder; a miss is
 /// added to `wants` for the pipeline.
 fn thumbnail_of(
@@ -472,6 +486,9 @@ pub struct Explorer {
     prompt_open: bool,
     /// What Ctrl+C or Ctrl+X remembered.
     ops_clipboard: Option<OpsClipboard>,
+    /// A plain press on a row of a multiple selection waits for the release: a drag takes the
+    /// whole selection, a click narrows it to the row.
+    collapse_on_release: Option<usize>,
     /// The last operation's failure, shown under the list until the next action.
     ops_notice: Option<SharedString>,
     /// The toast over the bottom of the list ("Moved to Recycle Bin · Undo").
@@ -579,6 +596,7 @@ impl Explorer {
             undo: UndoStack::default(),
             prompt_open: false,
             ops_clipboard: None,
+            collapse_on_release: None,
             ops_notice: None,
             toast: None,
             pending_select: None,
@@ -1289,6 +1307,15 @@ impl Explorer {
                 .update(cx, |listing, cx| listing.activate(position, cx));
             return;
         }
+        self.collapse_on_release = None;
+        let in_selection = {
+            let listing = self.listing.read(cx);
+            listing.selected_count() > 1 && listing.row(position).is_some_and(|row| row.selected)
+        };
+        if in_selection && !modifiers.shift && !modifiers.secondary() {
+            self.collapse_on_release = Some(position);
+            return;
+        }
         let click = if modifiers.shift {
             Click::Extend
         } else if modifiers.secondary() {
@@ -1349,6 +1376,9 @@ impl Explorer {
                         let folder = self.folder_cache.fit(window, folder, folder_width);
                         file_row = file_row.in_results(folder, self.ranges.clone());
                     }
+                    if let Some(decorate) = self.dnd_decorate(position, cx) {
+                        file_row = file_row.decorate(decorate);
+                    }
                     file_row
                         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                             this.hover_row(position, *hovered, cx);
@@ -1388,6 +1418,116 @@ impl Explorer {
     // ---------------------------------------------------------------------------------------
     // Host file operations (R8)
     // ---------------------------------------------------------------------------------------
+
+    // ---------------------------------------------------------------------------------------
+    // Drag and drop (x1 3.7)
+    // ---------------------------------------------------------------------------------------
+
+    /// What to hang on a row or tile: it drags the selection (host rows only) and, when it is a
+    /// folder, takes drops.
+    fn dnd_decorate(
+        &self,
+        position: usize,
+        cx: &Context<Self>,
+    ) -> Option<impl FnOnce(Stateful<Div>) -> Stateful<Div> + 'static> {
+        let listing = self.listing.read(cx);
+        HostPath::of(listing, position, cx)?;
+        let row = listing.row(position)?;
+        let folder = row.entry.kind == NodeKind::Directory;
+        let name = SharedString::from(row.entry.name.to_owned());
+        let glyph = if folder {
+            Glyph::Folder
+        } else {
+            Glyph::from_class(classify_entry(row.entry.name, false, None))
+        };
+        let this = cx.entity();
+        let on_drop = cx.listener(move |this, dragged: &DragPaths, window, cx| {
+            let target = HostPath::of(this.listing.read(cx), position, cx);
+            if let Some(target) = target {
+                this.drop_into(dragged.get(), target, window, cx);
+            }
+        });
+        let on_external = cx.listener(move |this, dropped: &ExternalPaths, window, cx| {
+            let target = HostPath::of(this.listing.read(cx), position, cx);
+            if let Some(target) = target {
+                let items = dropped.paths().iter().cloned().map(HostPath::external);
+                this.drop_into(items.collect(), target, window, cx);
+            }
+        });
+        let on_release = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+            this.release_row(position, cx);
+        });
+        Some(move |element: Stateful<Div>| {
+            let dragged = DragPaths::default();
+            let mut element =
+                element
+                    .on_click(on_release)
+                    .on_drag(dragged.clone(), move |dragged, _, _, cx| {
+                        let paths = this.update(cx, |this, cx| this.drag_start(position, cx));
+                        let count = paths.len().max(1);
+                        dragged.set(paths);
+                        cx.new(|_| DragGhost {
+                            name: name.clone(),
+                            glyph,
+                            count,
+                        })
+                    });
+            if folder {
+                element = element
+                    .drag_over::<DragPaths>(|style, _, _, cx| drop_style(style, cx))
+                    .drag_over::<ExternalPaths>(|style, _, _, cx| drop_style(style, cx))
+                    .on_drop(on_drop)
+                    .on_drop(on_external);
+            }
+            element
+        })
+    }
+
+    /// The release of a plain press that waited (see `collapse_on_release`).
+    fn release_row(&mut self, position: usize, cx: &mut Context<Self>) {
+        if self.collapse_on_release.take() == Some(position) {
+            self.listing.update(cx, |listing, cx| {
+                listing.click(position, Click::Replace, cx)
+            });
+        }
+    }
+
+    /// A drag starts on `position`: the selection travels, or the row alone when it is not in it.
+    fn drag_start(&mut self, position: usize, cx: &mut Context<Self>) -> Vec<HostPath> {
+        let selected = self.listing.read(cx).selected_positions(MAX_OP_ITEMS);
+        if !selected.contains(&position) {
+            self.listing.update(cx, |listing, cx| {
+                listing.click(position, Click::Replace, cx)
+            });
+        }
+        self.selected_host_paths(cx)
+    }
+
+    /// Drop of `items` onto the folder `target`: move on one volume, copy across, Ctrl copies,
+    /// Shift moves; refused with a sentence when it makes no sense.
+    fn drop_into(
+        &mut self,
+        items: Vec<HostPath>,
+        target: HostPath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        let modifiers = window.modifiers();
+        let paths: Vec<std::path::PathBuf> =
+            items.iter().map(|item| item.path().to_path_buf()).collect();
+        match dnd::decide(&paths, target.path(), modifiers.control, modifiers.shift) {
+            Ok(effect) => {
+                self.transfer(items, target, effect == dnd::Effect::Move, window, cx);
+            }
+            Err(refusal) => {
+                self.ops_notice = Some(refusal.message().into());
+                cx.notify();
+            }
+        }
+    }
 
     /// The selected rows as host paths; empty in a folder that is not the host's.
     fn selected_host_paths(&self, cx: &App) -> Vec<HostPath> {
@@ -1977,7 +2117,23 @@ impl Explorer {
             return;
         };
         let (items, cut) = (clipboard.items.clone(), clipboard.cut);
-        if self.listing.read(cx).in_results() || !self.guard_open(&items, cx) {
+        if self.listing.read(cx).in_results() {
+            return;
+        }
+        self.transfer(items, dir, cut, window, cx);
+    }
+
+    /// Copies (or moves, when `cut`) `items` into `dir`, asking once about names that are taken.
+    /// Shared by paste and by drag and drop.
+    fn transfer(
+        &mut self,
+        items: Vec<HostPath>,
+        dir: HostPath,
+        cut: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.guard_open(&items, cx) {
             return;
         }
         cx.spawn_in(window, async move |this, cx| {
@@ -2046,6 +2202,7 @@ impl Explorer {
                 let tiles = icon_grid::positions(grid_row, columns, len)
                     .filter_map(|position| {
                         let row = listing.row(position)?;
+<<<<<<< HEAD
                         let (picture, fresh) = thumbnail_of(
                             listing,
                             thumbs,
@@ -2054,8 +2211,10 @@ impl Explorer {
                             &mut wants,
                             cx,
                         );
+                        let decorate = self.dnd_decorate(position, cx);
                         Some(
                             IconTile::new(&row, position, px(side))
+                                .decorate_with(decorate)
                                 .thumbnail(picture)
                                 .fresh(fresh)
                                 .system(listing.system_of(&row))
@@ -2559,6 +2718,17 @@ impl Render for Explorer {
         }
         .track_scroll(self.scroll.clone())
         .size_full()
+        .on_drop(cx.listener(|this, dragged: &DragPaths, window, cx| {
+            if let Some(dir) = HostPath::folder_of(this.listing.read(cx), cx) {
+                this.drop_into(dragged.get(), dir, window, cx);
+            }
+        }))
+        .on_drop(cx.listener(|this, dropped: &ExternalPaths, window, cx| {
+            if let Some(dir) = HostPath::folder_of(this.listing.read(cx), cx) {
+                let items = dropped.paths().iter().cloned().map(HostPath::external);
+                this.drop_into(items.collect(), dir, window, cx);
+            }
+        }))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _: &MouseDownEvent, _, cx| {
