@@ -566,7 +566,7 @@ mod win {
     }
 
     /// Requires process `pid` to be running the helper executable `exe`.
-    fn require_helper(pid: u32, exe: &Path) -> Result<(), HelperError> {
+    pub(super) fn require_helper(pid: u32, exe: &Path) -> Result<(), HelperError> {
         let image = image_path_of_pid(pid).map_err(|_| HelperError::NotHelper)?;
         match (canonical(Path::new(&image)), canonical(exe)) {
             (Some(got), Some(want)) if same_image(&got, &want) => Ok(()),
@@ -625,22 +625,28 @@ mod win {
         }
     }
 
-    fn open_service_pipe() -> io::Result<Pipe> {
+    fn open_service_pipe(name: &str) -> io::Result<Pipe> {
         let file = OpenOptions::new()
             .access_mode(SERVICE_PIPE_ACCESS)
             .custom_flags(FILE_FLAG_OVERLAPPED)
             // Identification level: a squatter on the name cannot impersonate us.
             .security_qos_flags(SECURITY_IDENTIFICATION)
-            .open(SERVICE_PIPE)?;
+            .open(name)?;
         Ok(Pipe(OwnedHandle::from(file), AtomicBool::new(false)))
     }
 
     pub(super) fn connect_service() -> Result<Arc<HelperSession>, HelperError> {
         let exe = helper_exe().ok_or(HelperError::HelperMissing)?;
+        connect_at(SERVICE_PIPE, &exe)
+    }
+
+    /// Opens the service pipe `name` and starts a session, but only when the
+    /// process serving it runs `exe`. Split out so a test can serve a squatter.
+    pub(super) fn connect_at(name: &str, exe: &Path) -> Result<Arc<HelperSession>, HelperError> {
         let deadline = Instant::now() + SERVICE_PIPE_WAIT;
         let mut started = false;
         let pipe = loop {
-            match open_service_pipe() {
+            match open_service_pipe(name) {
                 Ok(p) => break p,
                 Err(e) => {
                     let code = os_code(&e);
@@ -667,7 +673,7 @@ mod win {
         if unsafe { GetNamedPipeServerProcessId(pipe.0.as_raw_handle(), &mut pid) } == 0 {
             return Err(HelperError::Io(io::Error::last_os_error()));
         }
-        require_helper(pid, &exe)?;
+        require_helper(pid, exe)?;
         start_session(pipe)
     }
 
@@ -892,7 +898,7 @@ mod win {
         }
     }
 
-    fn declined_or_io(e: io::Error) -> HelperError {
+    pub(super) fn declined_or_io(e: io::Error) -> HelperError {
         if os_code(&e) == Some(ERROR_CANCELLED) {
             HelperError::Declined
         } else {
@@ -1001,6 +1007,38 @@ mod tests {
         assert!(pkexec::declined(Some(127)));
         assert!(!pkexec::declined(Some(1)));
         assert!(!pkexec::declined(None));
+    }
+
+    /// A pipe served by anything but the helper image is refused before a byte
+    /// is sent: here the test process squats the name, as malware could before
+    /// the service starts.
+    #[cfg(windows)]
+    #[test]
+    fn squatted_service_pipe_is_refused() {
+        let name = win::random_pipe_name().unwrap();
+        let sid = win::current_user_sid().unwrap();
+        let _squatter = win::create_launch_pipe(&name, &win::launch_sddl(&sid)).unwrap();
+        // The expected image is a real executable, just not the one serving.
+        let helper = std::path::Path::new(r"C:\Windows\System32\cmd.exe");
+        assert!(matches!(
+            win::connect_at(&name, helper),
+            Err(HelperError::NotHelper)
+        ));
+        // The same check accepts the process that really serves the pipe.
+        let me = std::env::current_exe().unwrap();
+        assert!(win::require_helper(std::process::id(), &me).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_dismissed_prompt_is_declined() {
+        let cancelled = std::io::Error::from_raw_os_error(1223); // ERROR_CANCELLED
+        assert!(matches!(
+            win::declined_or_io(cancelled),
+            HelperError::Declined
+        ));
+        let denied = std::io::Error::from_raw_os_error(5);
+        assert!(matches!(win::declined_or_io(denied), HelperError::Io(_)));
     }
 
     #[cfg(windows)]
