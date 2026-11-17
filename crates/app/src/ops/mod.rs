@@ -21,7 +21,8 @@
 //! only from a row of a listing whose source is the host, so no operation here can be handed a
 //! node of a disk or image Disk Atlas reads itself.
 //!
-//! There is no permanent delete.
+//! Permanent delete exists only behind Shift+Delete and the alert shown when the Recycle Bin
+//! refuses an item (`x1-explorer-parity.md` X9); it is never undone.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -243,6 +244,65 @@ pub fn trash(paths: &[HostPath]) -> Result<(), String> {
     trash::delete_all(paths.iter().map(HostPath::path)).map_err(|error| error.to_string())
 }
 
+/// Deletes `paths` for good: files and links are unlinked, folders are removed with everything
+/// in them. Links are never followed. Stops at the first failure and says which item it was.
+/// Not undoable; the caller asks first.
+pub fn delete_permanently(paths: &[HostPath]) -> Result<(), String> {
+    for item in paths {
+        let path = item.path();
+        let fail = |error: io::Error| {
+            format!(
+                "Could not delete \u{201c}{}\u{201d}: {error}",
+                name_of(path)
+            )
+        };
+        let metadata = path.symlink_metadata().map_err(fail)?;
+        if metadata.is_dir() {
+            std::fs::remove_dir_all(path).map_err(fail)?;
+        } else {
+            std::fs::remove_file(path).map_err(fail)?;
+        }
+    }
+    Ok(())
+}
+
+/// Splits `items` after a failed move to the bin into those that are gone (the bin took them,
+/// which undo must know) and those still in place (which the alert offers to delete for good).
+pub fn split_by_presence(items: &[HostPath]) -> (Vec<HostPath>, Vec<HostPath>) {
+    items
+        .iter()
+        .cloned()
+        .partition(|item| item.path().symlink_metadata().is_err())
+}
+
+/// What Delete does (X9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeletePlan {
+    /// Straight to the Recycle Bin, then a toast with Undo.
+    Straight,
+    /// Ask first, then to the Recycle Bin (the setting "Confirm before recycling").
+    AskThenRecycle,
+    /// Shift+Delete: always ask, then delete for good.
+    AskThenDelete,
+}
+
+/// Decides what a Delete press does from the setting and Shift.
+pub fn plan_delete(confirm_recycle: bool, shift: bool) -> DeletePlan {
+    if shift {
+        DeletePlan::AskThenDelete
+    } else if confirm_recycle {
+        DeletePlan::AskThenRecycle
+    } else {
+        DeletePlan::Straight
+    }
+}
+
+/// The name of the last component, for sentences.
+fn name_of(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+}
+
 /// Copies the file or folder `from` into the folder `dir`, applying `conflict` when the name is
 /// taken. Links are not followed and not copied. Returns the new path, or `None` when skipped.
 pub fn copy_into(
@@ -369,6 +429,51 @@ pub(crate) mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
+
+    #[test]
+    fn delete_plan_follows_setting_and_shift() {
+        assert_eq!(plan_delete(false, false), DeletePlan::Straight);
+        assert_eq!(plan_delete(true, false), DeletePlan::AskThenRecycle);
+        // Shift+Delete asks whatever the setting says.
+        assert_eq!(plan_delete(false, true), DeletePlan::AskThenDelete);
+        assert_eq!(plan_delete(true, true), DeletePlan::AskThenDelete);
+    }
+
+    #[test]
+    fn permanent_delete_removes_trees_and_stops_at_a_missing_item() {
+        let temp = Temp::new("perm");
+        let tree = temp.0.join("tree");
+        std::fs::create_dir_all(tree.join("a/b")).unwrap();
+        std::fs::write(tree.join("a/b/f.txt"), b"x").unwrap();
+        let file = temp.0.join("one.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let kept = temp.0.join("kept.txt");
+        std::fs::write(&kept, b"x").unwrap();
+        let items = [
+            HostPath::new_unchecked(tree.clone()),
+            HostPath::new_unchecked(file.clone()),
+        ];
+        delete_permanently(&items).unwrap();
+        assert!(!tree.exists() && !file.exists() && kept.exists());
+        // The second run finds nothing and says so, naming the item.
+        let error = delete_permanently(&items).unwrap_err();
+        assert!(error.contains("tree"), "{error}");
+    }
+
+    #[test]
+    fn split_by_presence_separates_taken_from_left() {
+        let temp = Temp::new("split");
+        let left = temp.0.join("left.txt");
+        std::fs::write(&left, b"x").unwrap();
+        let gone = temp.0.join("gone.txt");
+        let items = [
+            HostPath::new_unchecked(left.clone()),
+            HostPath::new_unchecked(gone.clone()),
+        ];
+        let (taken, still) = split_by_presence(&items);
+        assert_eq!(taken, vec![HostPath::new_unchecked(gone)]);
+        assert_eq!(still, vec![HostPath::new_unchecked(left)]);
+    }
 
     /// A fresh empty folder under the system's temp folder, removed on drop.
     pub struct Temp(pub PathBuf);

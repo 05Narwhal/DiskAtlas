@@ -30,6 +30,7 @@ pub mod path_input;
 pub mod picture_meta;
 pub mod properties;
 pub mod quick_look;
+pub mod recycle;
 pub mod rename;
 pub mod search;
 pub mod selection;
