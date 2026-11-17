@@ -223,6 +223,20 @@ impl Workspace {
                                 .update(cx, |navigation, cx| navigation.navigate(first, cx));
                         }
                     }
+                    // A disk read through the helper replaced the one that needed permission: if
+                    // that one is showing, show the replacement.
+                    SourcesEvent::Replaced { old, new } => {
+                        let showing = this
+                            .navigation
+                            .read(cx)
+                            .current()
+                            .is_some_and(|here| old.contains(&here.source()));
+                        let to = new.and_then(|id| sources.read(cx).source(id).map(Location::root));
+                        if let (true, Some(to)) = (showing, to) {
+                            this.navigation
+                                .update(cx, |navigation, cx| navigation.navigate(to, cx));
+                        }
+                    }
                     // An image the user opened: show it.
                     SourcesEvent::Selected(id) => {
                         let to = sources.read(cx).source(*id).map(Location::root);

@@ -48,6 +48,7 @@ use crate::keymap;
 use crate::keymap::workspace::{FocusNext, FocusPrev};
 use crate::keymap::{BUTTON, SETTINGS_SECTIONS, SETTINGS_SEGMENTS, SETTINGS_WINDOW};
 use crate::keymap::{controls, settings as keys};
+use crate::state::device_access::DeviceAccess;
 use crate::state::keybinds::{self, Saved};
 use crate::state::settings::{SETTINGS, Section, SettingDef, SettingKind, SettingValue, Settings};
 use crate::theme::{
@@ -376,6 +377,15 @@ fn about_matches(query: &str) -> bool {
     contains_all(&about_lines().join(" "), query)
 }
 
+/// The words the permission row answers to in the search.
+const PERMISSION_WORDS: &str =
+    "Permission to read disks Allow Always allow Remove permission administrator";
+
+/// True when the permission row is shown for `query` on this platform.
+fn permission_matches(query: &str) -> bool {
+    (cfg!(windows) || cfg!(target_os = "linux")) && contains_all(PERMISSION_WORDS, query)
+}
+
 /// How many things of `section` answer `query`.
 pub fn count_in(section: Section, query: &str) -> usize {
     let own = rows_of(section, query).len();
@@ -393,6 +403,7 @@ pub fn count_in(section: Section, query: &str) -> usize {
         }
         Section::Advanced | Section::Browsing => actions_for(section, query).len(),
         Section::About => usize::from(about_matches(query)),
+        Section::Disks => usize::from(permission_matches(query)),
         _ => 0,
     }
 }
@@ -578,6 +589,8 @@ pub struct SettingsView {
     sections_focus: FocusHandle,
     section_reset_focus: FocusHandle,
     action_focus: [FocusHandle; 5],
+    /// Remove permission and Always allow.
+    permission_focus: [FocusHandle; 2],
     query: String,
     section: Section,
     /// One tab stop per setting, made when its row is first drawn.
@@ -613,6 +626,7 @@ pub struct SettingsView {
     #[cfg(test)]
     extra: Vec<&'static SettingDef>,
     _settings: Subscription,
+    _access: Subscription,
 }
 
 impl SettingsView {
@@ -623,6 +637,7 @@ impl SettingsView {
             sections_focus: cx.focus_handle().tab_stop(true),
             section_reset_focus: cx.focus_handle().tab_stop(true),
             action_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            permission_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             query: clean_query(query, MAX_QUERY_BYTES),
             section: section.unwrap_or(Section::General),
             controls: HashMap::new(),
@@ -642,6 +657,7 @@ impl SettingsView {
             #[cfg(test)]
             extra: Vec::new(),
             _settings: cx.observe_global::<Settings>(|_, cx| cx.notify()),
+            _access: cx.observe_global::<DeviceAccess>(|_, cx| cx.notify()),
         }
     }
 
@@ -1919,6 +1935,86 @@ impl SettingsView {
         list
     }
 
+    /// The "Permission to read disks" row: where it stands, and the button that changes it.
+    fn render_permission(&mut self, colors: Colors, cx: &mut Context<Self>) -> Div {
+        let offer = DeviceAccess::offer(cx);
+        let busy = offer.busy;
+        let mut side = div().flex().flex_row().gap(space::S8);
+        if offer.remove {
+            let button = Self::text_button(
+                "settings-permission-remove",
+                if busy {
+                    "Waiting\u{2026}"
+                } else {
+                    "Remove permission"
+                },
+                &self.permission_focus[0],
+                colors,
+                !busy,
+                false,
+            );
+            side = side.child(if busy {
+                button
+            } else {
+                Self::pressable(button, cx, |_, _, cx| DeviceAccess::remove(cx))
+            });
+        } else if offer.always {
+            let button = Self::text_button(
+                "settings-permission-always",
+                if busy {
+                    "Waiting\u{2026}"
+                } else {
+                    "Always allow"
+                },
+                &self.permission_focus[1],
+                colors,
+                !busy,
+                false,
+            );
+            side = side.child(if busy {
+                button
+            } else {
+                Self::pressable(button, cx, |_, _, cx| DeviceAccess::always_allow(cx))
+            });
+        }
+        let mut help = div().flex().flex_col().child(
+            div()
+                .text_size(text::SMALL.size)
+                .text_color(colors.ink2)
+                .child(offer.state_line),
+        );
+        if let Some(error) = offer.error {
+            help = help.child(
+                div()
+                    .text_size(text::SMALL.size)
+                    .text_color(colors.ink2)
+                    .child(error),
+            );
+        }
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(space::S12)
+            .min_h(ROW_HEIGHT)
+            .py(space::S8)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(text::BODY.size)
+                            .text_color(colors.ink)
+                            .child("Permission to read disks"),
+                    )
+                    .child(help),
+            )
+            .child(div().flex_none().child(side))
+    }
+
     fn render_about(colors: Colors) -> Div {
         let lines = about_lines();
         div()
@@ -1980,6 +2076,9 @@ impl SettingsView {
                 body = body.child(self.render_actions(section, colors, cx));
             }
             Section::About => body = body.child(Self::render_about(colors)),
+            Section::Disks if permission_matches(&self.query) => {
+                body = body.child(self.render_permission(colors, cx));
+            }
             _ => {}
         }
         if has_table_rows {

@@ -13,47 +13,11 @@
 //
 // See the LICENSE file for the full license text.
 
-//! Restarting with administrator rights, for reading physical disks.
+//! Running a program with administrator rights, for the device helper.
 //!
-//! Windows relaunches the app through the UAC prompt. Linux and macOS have no
-//! button until the read-only helper process exists; the interface shows
-//! [`manual_hint`] instead.
-
-/// What became of a restart request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-// Only the Windows implementation constructs these; the others never restart.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub enum Restart {
-    /// The elevated copy is starting. The caller quits this one.
-    Started,
-    /// The user declined the prompt. Nothing changed.
-    Declined,
-}
-
-/// True where the app can relaunch itself with administrator rights.
-pub fn can_restart_elevated() -> bool {
-    #[cfg(windows)]
-    {
-        win::can_restart_elevated()
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
-}
-
-/// Starts a new copy of the app with administrator rights. Blocks until the
-/// system prompt is answered, so call it from the background executor.
-pub fn restart_elevated() -> anyhow::Result<Restart> {
-    #[cfg(windows)]
-    {
-        win::restart_elevated()
-    }
-    #[cfg(not(windows))]
-    {
-        anyhow::bail!("restarting with administrator rights is not supported on this platform")
-    }
-}
+//! Windows starts the helper through the UAC prompt ([`run_elevated`]). Where the interface has
+//! no button (macOS, and Linux without `pkexec`), it shows [`manual_hint`] instead. Giving the
+//! app permission to read disks is `state::device_access`.
 
 /// What to tell the user where there is no button.
 pub fn manual_hint() -> &'static str {
@@ -149,20 +113,13 @@ mod win {
     use std::ffi::OsStr;
     use std::io;
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
 
-    use windows_sys::Win32::Foundation::{ERROR_CANCELLED, HANDLE};
-    use windows_sys::Win32::Security::{
-        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
-    };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     use windows_sys::Win32::UI::Shell::{
         SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
         ShellExecuteExW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-    use super::{Restart, join_command_line};
 
     /// `runas`, NUL-terminated UTF-16: the verb that asks UAC for elevation.
     /// A `static`, not a `const`, so the pointer handed to the shell refers to
@@ -175,72 +132,6 @@ mod win {
         b's' as u16,
         0,
     ];
-
-    pub(super) fn can_restart_elevated() -> bool {
-        match process_is_elevated() {
-            Ok(elevated) => !elevated,
-            Err(err) => {
-                // Offering a restart that turns out unnecessary is harmless;
-                // hiding the only way to read disks is not.
-                tracing::warn!(%err, "could not read the process token's elevation");
-                true
-            }
-        }
-    }
-
-    pub(super) fn restart_elevated() -> anyhow::Result<Restart> {
-        let exe = std::env::current_exe()?;
-        let args: Vec<Vec<u16>> = std::env::args_os()
-            .skip(1)
-            .map(|a| a.encode_wide().collect())
-            .collect();
-        let params = join_command_line(&args);
-        match shell_execute_runas(exe.as_os_str(), &params, false) {
-            Ok(_) => Ok(Restart::Started),
-            Err(err) if err.raw_os_error() == Some(ERROR_CANCELLED as i32) => Ok(Restart::Declined),
-            Err(err) => {
-                Err(anyhow::Error::new(err).context("could not restart with administrator rights"))
-            }
-        }
-    }
-
-    /// True when this process runs with an elevated (full administrator) token.
-    #[allow(unsafe_code)]
-    fn process_is_elevated() -> io::Result<bool> {
-        let mut raw: HANDLE = std::ptr::null_mut();
-        // SAFETY: GetCurrentProcess returns a pseudo-handle that is always
-        // valid in this process and needs no closing. `raw` is a live local
-        // HANDLE the call writes the new token handle into.
-        let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: OpenProcessToken succeeded, so `raw` is an open token handle
-        // that nothing else owns or closes. OwnedHandle takes sole ownership
-        // and closes it exactly once, on every return path.
-        let token = unsafe { OwnedHandle::from_raw_handle(raw) };
-
-        let mut elevation = TOKEN_ELEVATION::default();
-        const SIZE: u32 = size_of::<TOKEN_ELEVATION>() as u32;
-        let mut returned = 0u32;
-        // SAFETY: `token` is open with TOKEN_QUERY access and borrowed for the
-        // whole call. The buffer pointer and SIZE describe the live, writable
-        // `elevation` local, which is exactly the TOKEN_ELEVATION that the
-        // TokenElevation class writes; `returned` is a live u32.
-        let ok = unsafe {
-            GetTokenInformation(
-                token.as_raw_handle(),
-                TokenElevation,
-                (&raw mut elevation).cast(),
-                SIZE,
-                &mut returned,
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(elevation.TokenIsElevated != 0)
-    }
 
     /// Runs `file` with `params` through the `runas` verb. Blocks while the
     /// UAC prompt is up. With `want_process` the new process's handle comes
@@ -422,14 +313,6 @@ mod tests {
         for args in cases {
             let line = join(args);
             assert_eq!(split(&line), *args, "line: {line}");
-        }
-    }
-
-    #[test]
-    fn can_restart_elevated_does_not_panic() {
-        let can = can_restart_elevated();
-        if cfg!(not(windows)) {
-            assert!(!can);
         }
     }
 }

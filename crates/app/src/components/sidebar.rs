@@ -42,11 +42,13 @@ use gpui::{
 use crate::assets::icon;
 use crate::components::drag_ghost::DragGhost;
 use crate::components::menu::{CloseReason, MenuSlot};
-use crate::elevation::{self, Restart};
+use crate::components::permission;
+use crate::elevation;
 use crate::format;
 use crate::keymap::workspace::Search;
 use crate::keymap::{SIDEBAR, context, menu as menu_keys};
 use crate::platform::shell;
+use crate::state::device_access::DeviceAccess;
 use crate::state::dnd::{DragPaths, DragPin, accept_drops};
 use crate::state::goto;
 use crate::state::menus::{BUILT, DiskFacts, MenuState, MenuTarget, VolumeFacts, build};
@@ -249,8 +251,6 @@ pub struct Sidebar {
     fold_heights: Rc<RefCell<HashMap<Fold, Pixels>>>,
     /// The clock of the frame being drawn, so every fold reads the same time.
     frame_now: Instant,
-    /// A restart with administrator rights is being asked for.
-    restarting: bool,
     /// Holds the focus while a context menu opened here is open, so a chosen item reaches this
     /// view.
     focus: FocusHandle,
@@ -281,6 +281,7 @@ impl Sidebar {
             cx.observe(&view, |_, _, cx| cx.notify()),
             cx.observe_global::<Settings>(|_, cx| cx.notify()),
             cx.observe_global::<SyncRequests>(|this, cx| this.look_for_cloud(cx)),
+            cx.observe_global::<DeviceAccess>(|_, cx| cx.notify()),
             cx.observe_in(&navigation, window, |this, _, window, cx| {
                 // A menu belongs to the place it was opened in.
                 this.menu.dismiss(window, cx);
@@ -304,7 +305,6 @@ impl Sidebar {
             folds: HashMap::new(),
             fold_heights: Rc::new(RefCell::new(HashMap::new())),
             frame_now: Instant::now(),
-            restarting: false,
             _subscriptions: subscriptions,
         };
         this.look_for_cloud(cx);
@@ -346,32 +346,6 @@ impl Sidebar {
         .detach();
     }
 
-    /// Relaunches the app with administrator rights. The prompt blocks, so it runs on the
-    /// background executor; the app quits once the new copy has started.
-    fn restart_elevated(&mut self, cx: &mut Context<Self>) {
-        if self.restarting {
-            return;
-        }
-        self.restarting = true;
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async { elevation::restart_elevated() })
-                .await;
-            match result {
-                Ok(Restart::Started) => {
-                    cx.update(|cx| cx.quit()).ok();
-                }
-                Ok(Restart::Declined) => {}
-                Err(error) => {
-                    tracing::warn!(%error, "could not restart with administrator rights");
-                }
-            }
-            this.update(cx, |this, _| this.restarting = false).ok();
-        })
-        .detach();
-    }
-
     // ---- context menus ----
 
     /// The menu target for `hit`.
@@ -380,7 +354,7 @@ impl Sidebar {
         let disk_facts = |disk: &Disk| DiskFacts {
             image: disk.group == SourceGroup::DiskImages,
             can_show: disk.first_source().is_some(),
-            can_ask_permission: elevation::can_restart_elevated()
+            can_ask_permission: DeviceAccess::offer(cx).allow_once
                 && disk
                     .whole
                     .and_then(|id| sources.source(id))
@@ -602,7 +576,7 @@ impl Sidebar {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.restart_elevated(cx);
+        DeviceAccess::allow_once(cx);
     }
 
     fn context_copy_device_path(
@@ -1386,14 +1360,13 @@ impl Sidebar {
 
     /// The notice under Disks: how many disks need permission, and the way to give it.
     fn permission_notice(&self, count: usize, colors: &Colors, cx: &Context<Self>) -> Div {
-        let can_restart = elevation::can_restart_elevated();
-        let text = if can_restart {
+        let offer = DeviceAccess::offer(cx);
+        let text = if offer.any_button() {
             permission_notice(count)
         } else {
             format!("{} {}", permission_notice(count), elevation::manual_hint())
         };
-        let (hover, pressed, line, ink) = (colors.hover, colors.field, colors.line, colors.ink);
-        let notice = div()
+        div()
             .flex()
             .flex_col()
             .flex_none()
@@ -1405,28 +1378,14 @@ impl Sidebar {
                     .text_size(text::SMALL.size)
                     .text_color(colors.ink2)
                     .child(text),
-            );
-        if !can_restart {
-            return notice;
-        }
-        notice.child(
-            div()
-                .id("sidebar-allow-disks")
-                .flex()
-                .items_center()
-                .justify_center()
-                .w_full()
-                .h(size::CONTROL)
-                .rounded(radius::ROW)
-                .border_1()
-                .border_color(line)
-                .text_color(ink)
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover))
-                .active(move |style| style.bg(pressed))
-                .on_click(cx.listener(|this, _, _, cx| this.restart_elevated(cx)))
-                .child("Allow reading disks"),
-        )
+            )
+            .child(permission::actions(
+                "sidebar",
+                &offer,
+                *colors,
+                motion::reduced(cx),
+                None,
+            ))
     }
 }
 

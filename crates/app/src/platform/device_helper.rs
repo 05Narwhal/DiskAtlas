@@ -125,6 +125,7 @@ pub enum ServiceState {
     /// Installed. It may be stopped: it starts on demand.
     Installed,
     /// This platform has no helper service.
+    #[cfg_attr(windows, allow(dead_code))] // Only non-Windows systems report it.
     Unsupported,
 }
 
