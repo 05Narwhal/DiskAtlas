@@ -65,6 +65,7 @@ use std::time::{Duration, Instant};
 use crate::search::index::MAX_DEPTH;
 use crate::search::kind::{KindClass, classify};
 use crate::sizes::index::{ClassBytes, Totals};
+use crate::sizes::saved::{self, SavedTree};
 
 /// Most folders one tree holds. Past it the walk stops, and the folders
 /// whose sub-folders could not be added read [`SizeState::AtLeast`].
@@ -581,6 +582,9 @@ struct Job {
     /// How many trailing components (the folder itself first) were guessed
     /// by `request` and must be checked before the read.
     check: usize,
+    /// A read of an already measured folder that only keeps its saved numbers right
+    /// (`HostSizes::refresh_saved`): its sub-folders are queued the same way afterwards.
+    quiet: bool,
 }
 
 /// The arena, the queues and the notification state. One lock.
@@ -599,6 +603,9 @@ struct State {
     tree_classes: [u64; CLASS_SLOTS],
     /// One stack per priority: within a priority, the last queued goes first.
     stacks: [Vec<(u32, u32)>; 3],
+    /// Folders read only to keep saved numbers right, behind every priority. A folder here is
+    /// measured and not pending, so its state never leaves `Exact` while it is read.
+    quiet: Vec<(u32, u32)>,
     scratch_old: Vec<u32>,
     scratch_new: Vec<u32>,
     scratch_queue: Vec<u32>,
@@ -628,6 +635,7 @@ impl State {
             classes_garbage: 0,
             tree_classes: [0; CLASS_SLOTS],
             stacks: [Vec::new(), Vec::new(), Vec::new()],
+            quiet: Vec::new(),
             scratch_old: Vec::new(),
             scratch_new: Vec::new(),
             scratch_queue: Vec::new(),
@@ -1145,7 +1153,51 @@ impl State {
                 }
             }
         }
+        while let Some((slot, generation)) = self.quiet.pop() {
+            let usable = self
+                .live_node(slot, generation)
+                .is_some_and(|n| n.has(F_READ) && !n.has(F_PENDING | F_BUSY));
+            if !usable {
+                continue;
+            }
+            if let Some(n) = self.nodes.get_mut(slot) {
+                n.set(F_BUSY, true);
+            }
+            match self.job_for(slot, root) {
+                Some(mut job) => {
+                    job.quiet = true;
+                    return Some(job);
+                }
+                None => {
+                    if let Some(n) = self.nodes.get_mut(slot) {
+                        n.set(F_BUSY, false);
+                    }
+                }
+            }
+        }
         None
+    }
+
+    /// Queues the measured, settled sub-folders of `slot` for a quiet read. Returns how many.
+    fn quiet_kids(&mut self, slot: u32) -> usize {
+        let mut pushed = 0usize;
+        let mut kids = std::mem::take(&mut self.scratch_queue);
+        kids.clear();
+        kids.extend_from_slice(self.kids_of(slot));
+        for &c in &kids {
+            if let Some(n) = self.nodes.get(c)
+                && !n.has(F_FREE)
+                && n.has(F_READ)
+                && !n.has(F_PENDING)
+            {
+                let entry = (c, n.generation);
+                self.quiet.push(entry);
+                pushed = pushed.saturating_add(1);
+            }
+        }
+        kids.clear();
+        self.scratch_queue = kids;
+        pushed
     }
 
     /// The path of `slot` and how much of it was guessed.
@@ -1182,6 +1234,7 @@ impl State {
             generation,
             path,
             check,
+            quiet: false,
         })
     }
 
@@ -1235,6 +1288,9 @@ impl State {
                 };
                 pushed = self.finish_listing(slot, l, prio, matched);
             }
+        }
+        if job.quiet && l.status == Status::Ok {
+            pushed = pushed.saturating_add(self.quiet_kids(slot));
         }
         if self.nodes.get(slot).is_some_and(|n| n.has(F_AGAIN)) {
             let mut d = Delta::default();
@@ -1520,6 +1576,221 @@ impl State {
             walk.extend_from_slice(run_at(&self.kids, n.kids));
         }
         sum
+    }
+
+    /// Copies every folder met for saving: preorder, so a parent comes before its children and
+    /// siblings stay in name order. Folders guessed by `request` are left out, with what is
+    /// below them.
+    fn export(&self) -> SavedTree {
+        let mut out = SavedTree::new();
+        let mut stack: Vec<(u32, u32)> = vec![(ROOT, 0)];
+        let limit = ix(self.nodes.len).saturating_add(1);
+        for _ in 0..limit {
+            let Some((slot, parent)) = stack.pop() else {
+                break;
+            };
+            let Some(n) = self.nodes.get(slot).copied() else {
+                continue;
+            };
+            if n.has(F_FREE) || (slot != ROOT && n.has(F_GUESS)) {
+                continue;
+            }
+            let read = n.has(F_READ);
+            let (own_bytes, own_files) = if read {
+                (n.own_bytes, n.own_files)
+            } else {
+                (0, 0)
+            };
+            let mut classes = if read {
+                self.decode_classes(&n)
+            } else {
+                [0; CLASS_SLOTS]
+            };
+            // The classes of a folder always add up to its bytes; if they ever do not (a sum
+            // that saturated), the bytes go to "Other" rather than into a file that would be
+            // refused.
+            let sum = classes.iter().try_fold(0u64, |a, &v| a.checked_add(v));
+            if sum != Some(own_bytes) {
+                classes = [0; CLASS_SLOTS];
+                if let Some(first) = classes.first_mut() {
+                    *first = own_bytes;
+                }
+            }
+            let mut flags = 0u8;
+            if !read {
+                flags |= saved::UNREAD;
+            } else if n.has(F_BAD) {
+                flags |= saved::BAD;
+            }
+            let Ok(index) = u32::try_from(out.len()) else {
+                break;
+            };
+            if !out.push(
+                parent,
+                self.name_of(slot),
+                own_bytes,
+                own_files,
+                flags,
+                &classes,
+            ) {
+                continue;
+            }
+            for &c in self.kids_of(slot).iter().rev() {
+                stack.push((c, index));
+            }
+        }
+        out
+    }
+
+    /// Fills a tree that has not been touched from `saved`. Totals are summed here, from the
+    /// per-folder values; nothing is queued. Returns false, changing nothing, when the tree is
+    /// not fresh or `saved` does not fit this tree's limits.
+    fn seed(&mut self, saved: &SavedTree) -> bool {
+        let n = saved.len();
+        let untouched = self.live == 1
+            && self.stacks.iter().all(Vec::is_empty)
+            && self
+                .nodes
+                .get(ROOT)
+                .is_some_and(|r| !r.has(F_READ | F_QUEUED | F_BUSY) && r.kids == NONE);
+        if n == 0 || !untouched || n > ix(self.max_folders) {
+            return false;
+        }
+        let arrays = saved.class_arrays();
+        if arrays.len() != n {
+            return false;
+        }
+        let mut fresh = State::new(self.max_folders, self.max_depth);
+        let mut slots: Vec<u32> = Vec::with_capacity(n);
+        let mut depth: Vec<usize> = Vec::with_capacity(n);
+        let mut parents: Vec<usize> = Vec::with_capacity(n);
+        for (i, classes) in arrays.iter().enumerate() {
+            let Some(f) = saved.folder(i) else {
+                return false;
+            };
+            let read = f.flags & saved::UNREAD == 0;
+            let slot = if i == 0 {
+                depth.push(0);
+                parents.push(0);
+                ROOT
+            } else {
+                let p = ix(f.parent);
+                let (Some(&parent_slot), Some(&parent_depth)) = (slots.get(p), depth.get(p)) else {
+                    return false;
+                };
+                let d = parent_depth.saturating_add(1);
+                if d > self.max_depth {
+                    return false;
+                }
+                depth.push(d);
+                parents.push(p);
+                let mut flags = if read { F_READ } else { F_PENDING };
+                if read && f.flags & saved::BAD != 0 {
+                    flags |= F_BAD;
+                }
+                let Some(slot) = fresh.alloc(parent_slot, f.name, flags) else {
+                    return false;
+                };
+                slot
+            };
+            slots.push(slot);
+            let class_ref = if read {
+                fresh.store_classes(classes)
+            } else {
+                NO_CLASSES
+            };
+            if read {
+                for (t, v) in fresh.tree_classes.iter_mut().zip(classes) {
+                    *t = t.saturating_add(*v);
+                }
+            }
+            if let Some(m) = fresh.nodes.get_mut(slot) {
+                if i == 0 && read {
+                    m.set(F_PENDING, false);
+                    m.set(F_READ, true);
+                    m.set(F_BAD, f.flags & saved::BAD != 0);
+                    m.pending = 0;
+                }
+                if read {
+                    m.own_bytes = f.own_bytes;
+                    m.own_files = f.own_files;
+                    m.classes = class_ref;
+                    m.bad = u32::from(m.has(F_BAD));
+                }
+            }
+        }
+
+        // Children runs: the file keeps siblings in name order, so ascending index is name
+        // order. Counting sort by parent.
+        let mut start = vec![0usize; n.saturating_add(1)];
+        for &p in parents.iter().skip(1) {
+            if let Some(c) = start.get_mut(p.saturating_add(1)) {
+                *c = c.saturating_add(1);
+            }
+        }
+        for i in 1..start.len() {
+            let before = start.get(i.saturating_sub(1)).copied().unwrap_or(0);
+            if let Some(c) = start.get_mut(i) {
+                *c = c.saturating_add(before);
+            }
+        }
+        let mut fill = start.clone();
+        let mut order = vec![0u32; n.saturating_sub(1)];
+        for (i, &p) in parents.iter().enumerate().skip(1) {
+            let (Some(at), Some(&slot)) = (fill.get_mut(p), slots.get(i)) else {
+                return false;
+            };
+            if let Some(cell) = order.get_mut(*at) {
+                *cell = slot;
+            }
+            *at = at.saturating_add(1);
+        }
+        for (p, &slot) in slots.iter().enumerate() {
+            let (a, b) = (
+                start.get(p).copied().unwrap_or(0),
+                start.get(p.saturating_add(1)).copied().unwrap_or(0),
+            );
+            if b > a
+                && let Some(run) = order.get(a..b)
+            {
+                fresh.set_kids(slot, run);
+            }
+        }
+
+        // Totals, children before parents: every child has a larger index than its parent.
+        for (i, &slot) in slots.iter().enumerate().rev() {
+            let own = saved
+                .folder(i)
+                .map_or((0, 0), |f| (f.own_bytes, f.own_files));
+            let Some(node) = fresh.nodes.get_mut(slot) else {
+                return false;
+            };
+            node.sub_bytes = bump64(node.sub_bytes, own.0, 0);
+            node.sub_files = bump32(node.sub_files, u64::from(own.1), 0);
+            let done = *node;
+            if i == 0 {
+                continue;
+            }
+            let p = parents.get(i).copied().unwrap_or(0);
+            let Some(parent) = slots
+                .get(p)
+                .and_then(|&parent_slot| fresh.nodes.get_mut(parent_slot))
+            else {
+                return false;
+            };
+            parent.sub_bytes = bump64(parent.sub_bytes, done.sub_bytes, 0);
+            parent.sub_files = bump32(parent.sub_files, u64::from(done.sub_files), 0);
+            parent.sub_folders = bump32(
+                parent.sub_folders,
+                u64::from(done.sub_folders).saturating_add(1),
+                0,
+            );
+            parent.pending = bump32(parent.pending, u64::from(done.pending), 0);
+            parent.bad = bump32(parent.bad, u64::from(done.bad), 0);
+        }
+        fresh.changed = true;
+        *self = fresh;
+        true
     }
 
     fn invalidate_all(&mut self) -> usize {
@@ -1873,6 +2144,53 @@ impl HostSizes {
     pub fn heap_bytes(&self) -> usize {
         let st = lock(&self.inner.state);
         st.heap_bytes().saturating_add(self.inner.root.capacity())
+    }
+
+    /// Copies the tree for saving ([`SavedTree::write`]): every folder met, with its own bytes,
+    /// files and bytes per kind. Holds the tree's lock for O(folders), so call it off the UI
+    /// thread; the workers wait that long.
+    pub fn snapshot(&self) -> SavedTree {
+        lock(&self.inner.state).export()
+    }
+
+    /// Fills a tree no one has asked anything of yet from a saved one, so every folder it holds
+    /// reads [`SizeState::Exact`] (or `AtLeast`) at once. Returns false, changing nothing, when
+    /// the tree was already in use or `saved` does not fit it. The numbers may be out of date:
+    /// follow it with [`refresh_saved`](Self::refresh_saved).
+    pub fn seed(&self, saved: &SavedTree) -> bool {
+        if self.stopped() {
+            return false;
+        }
+        lock(&self.inner.state).seed(saved)
+    }
+
+    /// Reads every folder that was seeded or measured again, behind all other work, and passes
+    /// the differences up. Unlike [`invalidate_all`](Self::invalidate_all) it does not mark
+    /// anything as being measured: a folder keeps reading `Exact` with its old numbers until its
+    /// own read lands, and only a change shows. New folders it finds are measured as usual.
+    /// `first`, a folder the user is looking at, is read before the walk from the root.
+    pub fn refresh_saved(&self, first: Option<&Path>) {
+        if self.stopped() {
+            return;
+        }
+        let pushed = {
+            let mut st = lock(&self.inner.state);
+            let root = st.nodes.get(ROOT).map(|n| (ROOT, n.generation));
+            let first = first
+                .and_then(|dir| self.rel(dir))
+                .and_then(|rel| st.find(rel))
+                .and_then(|slot| st.nodes.get(slot).map(|n| (slot, n.generation)));
+            let mut pushed = 0usize;
+            for entry in root.into_iter().chain(first) {
+                st.quiet.push(entry);
+                pushed = pushed.saturating_add(1);
+            }
+            pushed
+        };
+        if pushed > 0 {
+            self.start_workers();
+            self.inner.work.notify_all();
+        }
     }
 
     /// The direct entries of `dir` changed: read it again and pass the
@@ -3402,6 +3720,7 @@ mod tests {
                 generation,
                 path: PathBuf::new(),
                 check: 0,
+                quiet: false,
             };
             st.finish(&job, &listing, false);
         }
@@ -3609,5 +3928,183 @@ also broken on /Volumes/X (
         // is not, this says so rather than failing.
         let local = !is_network_drive(&std::env::temp_dir());
         assert!(local || cfg!(not(any(windows, target_os = "linux", target_os = "macos"))));
+    }
+
+    // --- saved trees -----------------------------------------------------------
+
+    /// A measured tree of `root`.
+    fn measured(root: &Path) -> HostSizes {
+        let s = sizes(root);
+        s.request(root, Priority::Visible);
+        wait_done(&s, root);
+        s
+    }
+
+    #[test]
+    fn a_snapshot_seeds_a_tree_that_reads_the_same_at_once() {
+        let tmp = TempDir::new();
+        sample_tree(tmp.path());
+        let first = measured(tmp.path());
+        let saved = first.snapshot();
+        let mut file = Vec::new();
+        saved.write(&mut file, [1; 16], 1_000).unwrap();
+        let len = u64::try_from(file.len()).unwrap();
+        let back = SavedTree::read(&mut std::io::Cursor::new(&file), len, [1; 16], 1_000)
+            .unwrap()
+            .unwrap();
+
+        let second = sizes(tmp.path());
+        assert!(second.seed(&back));
+        // Nothing was asked and nothing was read, and every number is there.
+        let r = reference(tmp.path());
+        assert_eq!(exact(second.state(tmp.path())), r.totals);
+        assert_eq!(second.classes(tmp.path()).by_class, r.classes);
+        assert_eq!(second.measured_bytes(), r.totals.bytes);
+        for sub in [
+            "photos",
+            "photos/raw",
+            "music/album",
+            "code/target/debug",
+            "empty",
+        ] {
+            let dir = tmp.path().join(sub);
+            assert_eq!(exact(second.state(&dir)), exact(first.state(&dir)), "{sub}");
+            assert_eq!(second.own(&dir), first.own(&dir), "{sub}");
+            assert_eq!(
+                second.classes(&dir).by_class,
+                first.classes(&dir).by_class,
+                "{sub}"
+            );
+        }
+        assert_eq!(second.children(tmp.path()), first.children(tmp.path()));
+        // The seeded tree saves as the same tree, and cannot be seeded twice.
+        assert_eq!(second.snapshot(), saved);
+        assert!(!second.seed(&back));
+    }
+
+    #[test]
+    fn unread_folders_survive_a_save_and_are_measured_when_asked() {
+        let tmp = TempDir::new();
+        sample_tree(tmp.path());
+        let full = measured(tmp.path()).snapshot();
+        // The same tree with "photos" known but never read, and nothing below it: what a walk
+        // cut short leaves.
+        let arrays = full.class_arrays();
+        let mut cut = SavedTree::new();
+        let mut remap: Vec<Option<u32>> = Vec::new();
+        for i in 0..full.len() {
+            let f = full.folder(i).unwrap();
+            let up = usize::try_from(f.parent).unwrap();
+            let parent = remap.get(up).copied().flatten();
+            let under_photos = full.folder(up).unwrap().name == b"photos";
+            if i > 0 && (parent.is_none() || under_photos) {
+                remap.push(None);
+                continue;
+            }
+            let unread = f.name == b"photos";
+            let (bytes, files, flags, classes) = if unread {
+                (0, 0, saved::UNREAD, [0u64; CLASS_SLOTS])
+            } else {
+                (f.own_bytes, f.own_files, f.flags, arrays[i])
+            };
+            remap.push(Some(u32::try_from(cut.len()).unwrap()));
+            assert!(cut.push(parent.unwrap_or(0), f.name, bytes, files, flags, &classes));
+        }
+
+        let t = sizes(tmp.path());
+        let photos = tmp.path().join("photos");
+        assert!(t.seed(&cut));
+        assert_eq!(t.state(&photos), SizeState::Unknown);
+        assert!(!done(t.state(tmp.path())));
+        assert!(matches!(
+            t.state(&tmp.path().join("music")),
+            SizeState::Exact(_)
+        ));
+        // Asking for the rest measures it and lands on the true total.
+        t.request(tmp.path(), Priority::Visible);
+        assert_eq!(
+            exact(wait_done(&t, tmp.path())),
+            reference(tmp.path()).totals
+        );
+        assert_eq!(exact(t.state(&photos)), reference(&photos).totals);
+    }
+
+    #[test]
+    fn a_seed_that_does_not_fit_changes_nothing() {
+        let tmp = TempDir::new();
+        sample_tree(tmp.path());
+        let saved = measured(tmp.path()).snapshot();
+        // Too deep for the tree's limit.
+        let shallow = HostSizes::with_config(
+            tmp.path().to_path_buf(),
+            quiet(),
+            Config {
+                max_depth: 1,
+                ..config(1)
+            },
+        );
+        assert!(!shallow.seed(&saved));
+        assert_eq!(shallow.state(tmp.path()), SizeState::Unknown);
+        // Too many folders.
+        let small = HostSizes::with_config(
+            tmp.path().to_path_buf(),
+            quiet(),
+            Config {
+                max_folders: 3,
+                ..config(1)
+            },
+        );
+        assert!(!small.seed(&saved));
+        // A tree already asked about.
+        let used = sizes(tmp.path());
+        used.request(tmp.path(), Priority::Visible);
+        wait_done(&used, tmp.path());
+        assert!(!used.seed(&saved));
+        assert_eq!(exact(used.state(tmp.path())), reference(tmp.path()).totals);
+    }
+
+    #[test]
+    fn the_quiet_walk_corrects_old_numbers_without_a_running_state() {
+        let tmp = TempDir::new();
+        sample_tree(tmp.path());
+        let saved = measured(tmp.path()).snapshot();
+        // The disk changes while the app is closed: a file grows, a folder appears, another
+        // goes.
+        put(&tmp.path().join("photos/raw/c.tiff"), 9_000);
+        put(&tmp.path().join("new/deep/file.txt"), 777);
+        fs::remove_dir_all(tmp.path().join("code/target")).unwrap();
+        fs::remove_file(tmp.path().join("archive.zip")).unwrap();
+
+        let s = sizes(tmp.path());
+        assert!(s.seed(&saved));
+        let want = reference(tmp.path());
+        assert_ne!(exact(s.state(tmp.path())), want.totals);
+        s.refresh_saved(Some(&tmp.path().join("photos")));
+        let start = Instant::now();
+        loop {
+            // The folders that were saved never read as being measured, whatever else is going
+            // on: only their numbers change.
+            for dir in ["photos", "photos/raw", "music", "code", "code/src", "empty"] {
+                let state = s.state(&tmp.path().join(dir));
+                assert!(
+                    matches!(state, SizeState::Exact(_)),
+                    "{dir} read {state:?} during the refresh"
+                );
+            }
+            if s.state(tmp.path()) == SizeState::Exact(want.totals) {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "never settled: {:?}",
+                s.state(tmp.path())
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(s.classes(tmp.path()).by_class, want.classes);
+        assert_eq!(s.own(tmp.path()), reference_own(tmp.path()));
+        let new = tmp.path().join("new");
+        assert_eq!(exact(wait_done(&s, &new)), reference(&new).totals);
+        assert_eq!(s.state(&tmp.path().join("code/target")), SizeState::Unknown);
     }
 }
