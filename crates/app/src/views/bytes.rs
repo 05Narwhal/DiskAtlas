@@ -34,27 +34,29 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use disk_atlas_lib::fs::{NodeId, Stream};
 use disk_atlas_lib::io::block::BlockSource;
 use gpui::{
-    AnyElement, Bounds, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Render, ScrollStrategy,
-    SharedString, Subscription, Task, TextRun, UniformListScrollHandle, Window, div, point,
-    prelude::*, px, transparent_black, uniform_list,
+    AnimationExt as _, AnyElement, Bounds, ClipboardItem, Context, Div, Entity, FocusHandle,
+    Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
+    Render, ScrollStrategy, SharedString, Subscription, Task, TextRun, UniformListScrollHandle,
+    Window, div, point, prelude::*, px, relative, transparent_black, uniform_list,
 };
 
 use crate::components::copy_ui::measure;
-use crate::keymap::{BYTES_GO_TO, BYTES_GRID, bytes as actions};
+use crate::keymap::{BYTES_FIND, BYTES_GO_TO, BYTES_GRID, bytes as actions};
 use crate::preview::structure::{Structure, describe};
 use crate::state::byte_tools::{self, CopyAs, INSPECT_MAX};
+use crate::state::byte_view::{self, ByteClass, FindMode, GROUPS, PerRow, ScanError};
 use crate::state::bytes::{
-    self, BYTES_PER_ROW, ByteWindow, GO_TO_MAX_CHARS, HEX_ROW_CHARS, Item, Mark, Page, PageCache,
-    Selection, Shift, Step, TextColumn,
+    self, ByteWindow, GO_TO_MAX_CHARS, Item, MAX_ROW, Mark, Page, PageCache, Selection, Shift,
+    Step, TextColumn,
 };
 use crate::state::quick_look::{LoadState, QuickLook};
 use crate::theme::{
-    Colors, Theme, fonts, metrics,
+    Colors, Theme, fonts, metrics, motion,
     scale::{radius, space, text},
 };
 
@@ -91,6 +93,8 @@ struct Data {
     touched: Vec<Range<u64>>,
     column: TextColumn,
     digits: usize,
+    /// Byte class of each strip of the minimap; empty until sampled.
+    minimap: Vec<ByteClass>,
 }
 
 /// Where the opening of the stream stands.
@@ -108,6 +112,18 @@ struct GoTo {
     error: Option<String>,
 }
 
+/// The Find field and what its last search said.
+struct FindState {
+    text: String,
+    mode: FindMode,
+    /// What to say next to the field: an error, "No match", "Searching...".
+    note: Option<String>,
+    /// Matches in the whole stream, once counted, and whether the count stopped at its cap.
+    count: Option<(u64, bool)>,
+    /// The pattern the count was started for.
+    counting: Option<Vec<u8>>,
+}
+
 /// The Bytes tab.
 pub struct BytesView {
     quick_look: Entity<QuickLook>,
@@ -121,6 +137,20 @@ pub struct BytesView {
     go_to_focus: FocusHandle,
     /// Ctrl+G came before the stream was read.
     go_to_pending: bool,
+    /// Bytes to a row: Auto, 8, 16 or 32.
+    per_row: PerRow,
+    /// Bytes grouped in the hex column: 1, 2, 4 or 8.
+    group: u8,
+    find: Option<FindState>,
+    find_focus: FocusHandle,
+    /// Set to stop the search in flight; replaced by a fresh flag for the next one.
+    find_cancel: Arc<AtomicBool>,
+    count_cancel: Arc<AtomicBool>,
+    find_serial: u64,
+    find_task: Option<Task<()>>,
+    count_task: Option<Task<()>>,
+    minimap_bounds: Rc<Cell<Bounds<Pixels>>>,
+    minimap_dragging: bool,
     scroll: UniformListScrollHandle,
     /// Where the grid was last drawn, for turning a mouse position into a byte.
     grid_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -146,6 +176,17 @@ impl BytesView {
             go_to: None,
             go_to_focus: cx.focus_handle(),
             go_to_pending: false,
+            per_row: PerRow::Auto,
+            group: 1,
+            find: None,
+            find_focus: cx.focus_handle(),
+            find_cancel: Arc::new(AtomicBool::new(false)),
+            count_cancel: Arc::new(AtomicBool::new(false)),
+            find_serial: 0,
+            find_task: None,
+            count_task: None,
+            minimap_bounds: Rc::new(Cell::new(Bounds::default())),
+            minimap_dragging: false,
             scroll: UniformListScrollHandle::new(),
             grid_bounds: Rc::new(Cell::new(Bounds::default())),
             char_width: None,
@@ -212,6 +253,7 @@ impl BytesView {
                 self.serial += 1;
                 self.open_task = None;
                 self.go_to = None;
+                self.close_find_state();
             }
             self.state = failed.map_or(Load::Idle, Load::Failed);
             return;
@@ -222,6 +264,7 @@ impl BytesView {
         self.key = Some(key.clone());
         self.state = Load::Opening;
         self.go_to = None;
+        self.close_find_state();
         self.dragging = false;
         self.serial += 1;
         let serial = self.serial;
@@ -254,6 +297,9 @@ impl BytesView {
                         Load::Failed(format!("The bytes could not be read ({error}).").into())
                     }
                 };
+                if matches!(this.state, Load::Ready(_)) {
+                    this.start_minimap(cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -336,7 +382,7 @@ impl BytesView {
         };
         let moved = !data.window.contains(offset);
         if moved {
-            data.window = ByteWindow::around(data.len, offset);
+            data.window = ByteWindow::around(data.len, offset).with_row(data.window.row_bytes());
         }
         if let Some(index) = data.window.index_of(offset) {
             if moved || strict {
@@ -383,7 +429,7 @@ impl BytesView {
             self.set_selection(Selection::at(first), cx);
             return;
         };
-        let next = current.moved(step, extend, data.len);
+        let next = current.moved(step, extend, data.len, data.window.row_bytes());
         let forward = matches!(step, Step::Right | Step::Down);
         self.set_selection(next, cx);
         let strategy = if forward {
@@ -410,7 +456,7 @@ impl BytesView {
             self.set_selection(Selection::at(first), cx);
             return;
         };
-        let by = rows.saturating_mul(BYTES_PER_ROW);
+        let by = rows.saturating_mul(data.window.row_bytes());
         let head = if down {
             current.head.saturating_add(by).min(data.len - 1)
         } else {
@@ -515,16 +561,18 @@ impl BytesView {
             Item::Later if clamp => data.window.end().saturating_sub(1),
             _ => return None,
         };
+        let per_row = data.window.row_bytes() as usize;
+        let group = usize::from(self.group);
         let x = position.x - bounds.origin.x - space::S16;
         let hex_start = ch * (data.digits + GAP_CHARS) as f32;
-        let hex_end = hex_start + ch * HEX_ROW_CHARS as f32;
+        let hex_end = hex_start + ch * bytes::hex_row_chars(per_row, group) as f32;
         let text_start = hex_end + ch * GAP_CHARS as f32;
         let column = if x >= hex_start && x < hex_end {
-            bytes::hex_column_at(((x - hex_start) / ch).floor() as usize)
-        } else if x >= text_start && x < text_start + ch * BYTES_PER_ROW as f32 {
-            (((x - text_start) / ch).floor() as usize).min(15)
+            bytes::hex_column_at(((x - hex_start) / ch).floor() as usize, group, per_row)
+        } else if x >= text_start && x < text_start + ch * per_row as f32 {
+            (((x - text_start) / ch).floor() as usize).min(per_row - 1)
         } else if clamp {
-            if x < hex_start { 0 } else { 15 }
+            if x < hex_start { 0 } else { per_row - 1 }
         } else {
             return None;
         };
@@ -578,6 +626,319 @@ impl BytesView {
                 cx,
             );
         }
+    }
+
+    // ---- layout ----------------------------------------------------------------------------
+
+    fn set_per_row(&mut self, choice: PerRow, cx: &mut Context<Self>) {
+        self.per_row = choice;
+        cx.notify();
+    }
+
+    fn set_group(&mut self, group: u8, cx: &mut Context<Self>) {
+        self.group = group;
+        cx.notify();
+    }
+
+    // ---- Find ------------------------------------------------------------------------------
+
+    /// Ctrl+F: opens the Find field, when there is a stream to search.
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(&self.state, Load::Ready(data) if data.len > 0) {
+            return;
+        }
+        if self.find.is_none() {
+            self.find = Some(FindState {
+                text: String::new(),
+                mode: FindMode::Text,
+                note: None,
+                count: None,
+                counting: None,
+            });
+        }
+        window.focus(&self.find_focus);
+        cx.notify();
+    }
+
+    /// Stops the searches in flight and forgets the field.
+    fn close_find_state(&mut self) {
+        self.stop_searches();
+        self.find = None;
+    }
+
+    fn stop_searches(&mut self) {
+        self.find_cancel.store(true, Ordering::Relaxed);
+        self.count_cancel.store(true, Ordering::Relaxed);
+        self.find_cancel = Arc::new(AtomicBool::new(false));
+        self.count_cancel = Arc::new(AtomicBool::new(false));
+        self.find_serial += 1;
+        self.find_task = None;
+        self.count_task = None;
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.is_some() {
+            self.close_find_state();
+            window.focus(&self.focus);
+            cx.notify();
+        }
+    }
+
+    /// The pattern changed: whatever was found or counted is no longer about it.
+    fn find_edited(&mut self, cx: &mut Context<Self>) {
+        self.stop_searches();
+        if let Some(find) = &mut self.find {
+            find.note = None;
+            find.count = None;
+            find.counting = None;
+        }
+        cx.notify();
+    }
+
+    fn find_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else {
+            return;
+        };
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.control || keystroke.modifiers.platform || keystroke.modifiers.alt {
+            return;
+        }
+        let mode = find.mode;
+        if keystroke.key == "backspace" {
+            find.text.pop();
+        } else if let Some(typed) = &keystroke.key_char {
+            for c in typed.chars().filter(|&c| byte_view::find_accepts(c, mode)) {
+                if find.text.chars().count() < byte_view::FIND_MAX_CHARS {
+                    find.text.push(c);
+                }
+            }
+        } else {
+            return;
+        }
+        self.find_edited(cx);
+    }
+
+    fn find_paste(&mut self, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else {
+            return;
+        };
+        let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        let mode = find.mode;
+        for c in pasted.chars().filter(|&c| byte_view::find_accepts(c, mode)) {
+            if find.text.chars().count() < byte_view::FIND_MAX_CHARS {
+                find.text.push(c);
+            }
+        }
+        self.find_edited(cx);
+    }
+
+    fn toggle_find_mode(&mut self, cx: &mut Context<Self>) {
+        if let Some(find) = &mut self.find {
+            find.mode = match find.mode {
+                FindMode::Text => FindMode::Hex,
+                FindMode::Hex => FindMode::Text,
+            };
+            // Characters hex mode does not take do not carry over.
+            let mode = find.mode;
+            find.text.retain(|c| byte_view::find_accepts(c, mode));
+            self.find_edited(cx);
+        }
+    }
+
+    /// Next or Previous: from the selection, round the ends of the stream. The scan runs on the
+    /// background executor and stops when the pattern changes or the field closes.
+    fn find_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let first = self.first_visible_byte();
+        let Load::Ready(data) = &self.state else {
+            return;
+        };
+        let Some(find) = &mut self.find else {
+            return;
+        };
+        let pattern = match byte_view::parse_pattern(&find.text, find.mode) {
+            Ok(pattern) => pattern,
+            Err(error) => {
+                find.note = Some(error.message().to_owned());
+                cx.notify();
+                return;
+            }
+        };
+        let len = data.len;
+        let source = Arc::clone(&data.source);
+        // Forward goes past the start of the selected match, backward stops before it. With no
+        // selection it starts from the top of the grid.
+        let from = match data.selection {
+            Some(selection) => selection.range().start,
+            None if forward => first.checked_sub(1).unwrap_or(len.saturating_sub(1)),
+            None => first,
+        };
+        find.note = Some("Searching\u{2026}".to_owned());
+        let start_count = find.counting.as_ref() != Some(&pattern);
+        if start_count {
+            find.counting = Some(pattern.clone());
+            find.count = None;
+        }
+        self.find_cancel.store(true, Ordering::Relaxed);
+        self.find_cancel = Arc::new(AtomicBool::new(false));
+        self.find_serial += 1;
+        let (serial, cancel) = (self.find_serial, Arc::clone(&self.find_cancel));
+        let pattern_len = pattern.len() as u64;
+        self.find_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut read = |at: u64, out: &mut [u8]| {
+                        source.read_at(at, out).map_err(|e| e.to_string())
+                    };
+                    byte_view::find_next(
+                        &mut read,
+                        len,
+                        &pattern,
+                        from,
+                        forward,
+                        byte_view::CHUNK,
+                        &cancel,
+                    )
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.find_serial == serial {
+                    this.find_done(pattern_len, result, cx);
+                }
+            })
+            .ok();
+        }));
+        if start_count {
+            self.start_count(cx);
+        }
+        cx.notify();
+    }
+
+    fn find_done(
+        &mut self,
+        len: u64,
+        result: Result<Option<u64>, ScanError>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(find) = &mut self.find else {
+            return;
+        };
+        match result {
+            Ok(Some(hit)) => {
+                find.note = None;
+                // The whole match is selected.
+                let head = hit.saturating_add(len.saturating_sub(1));
+                self.set_selection(Selection { anchor: hit, head }, cx);
+                self.reveal(hit, ScrollStrategy::Center, true);
+            }
+            Ok(None) => find.note = Some("No match".to_owned()),
+            Err(ScanError::Cancelled) => {}
+            Err(ScanError::Read(error)) => {
+                find.note = Some(format!("The bytes could not be read ({error})"));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Counts the matches of the pattern the field is searching for, in the background.
+    fn start_count(&mut self, cx: &mut Context<Self>) {
+        let (Load::Ready(data), Some(find)) = (&self.state, &self.find) else {
+            return;
+        };
+        let Some(pattern) = find.counting.clone() else {
+            return;
+        };
+        let (len, source) = (data.len, Arc::clone(&data.source));
+        self.count_cancel.store(true, Ordering::Relaxed);
+        self.count_cancel = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::clone(&self.count_cancel);
+        self.count_task = Some(cx.spawn(async move |this, cx| {
+            let wanted = pattern.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut read = |at: u64, out: &mut [u8]| {
+                        source.read_at(at, out).map_err(|e| e.to_string())
+                    };
+                    byte_view::count(
+                        &mut read,
+                        len,
+                        &pattern,
+                        byte_view::COUNT_CAP,
+                        byte_view::CHUNK,
+                        &cancel,
+                    )
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if let Some(find) = &mut this.find
+                    && find.counting.as_ref() == Some(&wanted)
+                    && let Ok(count) = result
+                {
+                    find.count = Some(count);
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    // ---- the minimap -----------------------------------------------------------------------
+
+    /// Samples the start of each strip of the stream, on the background executor, and keeps the
+    /// classes. A strip that cannot be read stays unknown.
+    fn start_minimap(&mut self, cx: &mut Context<Self>) {
+        let Load::Ready(data) = &self.state else {
+            return;
+        };
+        let (source, len, serial) = (Arc::clone(&data.source), data.len, data.serial);
+        if len == 0 {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let classes = cx
+                .background_executor()
+                .spawn(async move {
+                    (0..byte_view::MINIMAP_STRIPS)
+                        .map(|strip| {
+                            let at = byte_view::strip_offset(strip, byte_view::MINIMAP_STRIPS, len);
+                            let n = len.saturating_sub(at).min(byte_view::MINIMAP_SAMPLE as u64);
+                            let mut buf = vec![0u8; n as usize];
+                            match source.read_at(at, &mut buf) {
+                                Ok(()) => byte_view::classify(&buf),
+                                Err(_) => ByteClass::Unknown,
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if let Load::Ready(data) = &mut this.state
+                    && data.serial == serial
+                {
+                    data.minimap = classes;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// A click or drag on the minimap: the grid scrolls to that part of the stream.
+    fn minimap_to(&mut self, position: gpui::Point<Pixels>) {
+        let bounds = self.minimap_bounds.get();
+        let Load::Ready(data) = &self.state else {
+            return;
+        };
+        if bounds.size.height <= Pixels::ZERO {
+            return;
+        }
+        let at = (position.y - bounds.origin.y) / bounds.size.height;
+        let offset = byte_view::offset_at(at, data.len);
+        self.reveal(offset, ScrollStrategy::Top, true);
     }
 
     // ---- Go to byte ------------------------------------------------------------------------
@@ -654,6 +1015,7 @@ impl Data {
             touched: Vec::new(),
             column,
             digits: bytes::offset_digits(len),
+            minimap: Vec::new(),
         }
     }
 
@@ -683,6 +1045,7 @@ fn piece(text: &str, mark: Mark, colors: &Colors) -> Div {
     match mark {
         Mark::None => piece,
         Mark::Field => piece.bg(colors.field),
+        Mark::Same => piece.bg(colors.hover),
         Mark::Selected => piece.bg(colors.mark).text_color(colors.on_mark),
     }
 }
@@ -745,13 +1108,24 @@ impl BytesView {
         let mut wanted: Vec<u64> = Vec::new();
         let mut shift = None;
         let mut rows = Vec::with_capacity(range.len());
+        let group = usize::from(self.group);
         if let Load::Ready(data) = &mut self.state {
+            let per_row = data.window.row_bytes() as usize;
+            let hex_chars = bytes::hex_row_chars(per_row, group);
+            // The value of the byte under the cursor: equal bytes are marked.
+            let same = data
+                .selection
+                .filter(|selection| selection.anchor == selection.head)
+                .and_then(|selection| {
+                    let mut one = [0u8; 1];
+                    data.pages.copy(selection.head, &mut one).then_some(one[0])
+                });
             if !self.shifting {
                 shift = data.window.edge(range.start, range.end);
             }
             let selection = data.selection.map(|selection| selection.range());
-            let mut hex = String::with_capacity(HEX_ROW_CHARS);
-            let mut text = String::with_capacity(BYTES_PER_ROW as usize);
+            let mut hex = String::with_capacity(hex_chars);
+            let mut text = String::with_capacity(per_row);
             for index in range.clone() {
                 let Some(item) = data.window.item(index) else {
                     continue;
@@ -813,25 +1187,26 @@ impl BytesView {
                     Some(Page::Ready(page_bytes)) => {
                         let from = (offset % bytes::PAGE) as usize;
                         let row_bytes = page_bytes.get(from..).unwrap_or(&[]);
-                        let row_bytes = &row_bytes[..row_bytes.len().min(BYTES_PER_ROW as usize)];
+                        let row_bytes = &row_bytes[..row_bytes.len().min(per_row)];
                         hex.clear();
                         text.clear();
-                        bytes::write_hex_row(row_bytes, &mut hex);
-                        let mut starts = [0usize; 17];
+                        bytes::write_hex_row(row_bytes, per_row, group, &mut hex);
+                        let mut starts = [0usize; MAX_ROW + 1];
                         bytes::write_text_row(row_bytes, data.column, &mut text, &mut starts);
                         let marks = bytes::row_marks(
                             offset,
-                            row_bytes.len(),
+                            row_bytes,
                             selection.as_ref(),
                             &data.touched,
+                            same,
                         );
                         let runs = bytes::mark_runs(&marks[..row_bytes.len()]);
                         let hex_pieces = pieces(
                             &hex,
                             &runs,
                             |columns| {
-                                bytes::hex_column_start(columns.start)
-                                    ..bytes::hex_column_start(columns.end - 1) + 2
+                                bytes::hex_column_start(columns.start, group)
+                                    ..bytes::hex_column_start(columns.end - 1, group) + 2
                             },
                             &colors,
                         );
@@ -844,7 +1219,7 @@ impl BytesView {
                         row.child(
                             div()
                                 .flex_none()
-                                .w(ch * HEX_ROW_CHARS as f32)
+                                .w(ch * hex_chars as f32)
                                 .h_full()
                                 .flex()
                                 .flex_row()
@@ -855,7 +1230,7 @@ impl BytesView {
                         .child(
                             div()
                                 .flex_none()
-                                .w(ch * BYTES_PER_ROW as f32)
+                                .w(ch * per_row as f32)
                                 .h_full()
                                 .flex()
                                 .flex_row()
@@ -878,10 +1253,11 @@ impl BytesView {
     }
 
     /// "Offset   00 01 02 ... 0F   Text" above the grid.
-    fn render_head(&self, ch: Pixels, digits: usize, colors: &Colors) -> Div {
+    fn render_head(&self, ch: Pixels, digits: usize, per_row: usize, colors: &Colors) -> Div {
+        let group = usize::from(self.group);
         let mut hex = String::new();
-        let columns: Vec<u8> = (0..BYTES_PER_ROW as u8).collect();
-        bytes::write_hex_row(&columns, &mut hex);
+        let columns: Vec<u8> = (0..per_row as u8).collect();
+        bytes::write_hex_row(&columns, per_row, group, &mut hex);
         div()
             .flex_none()
             .w_full()
@@ -903,11 +1279,292 @@ impl BytesView {
             .child(
                 div()
                     .flex_none()
-                    .w(ch * HEX_ROW_CHARS as f32)
+                    .w(ch * bytes::hex_row_chars(per_row, group) as f32)
                     .child(SharedString::from(hex)),
             )
             .child(div().flex_none().w(ch * GAP_CHARS as f32))
             .child(div().flex_none().child("Text"))
+    }
+
+    /// A small button of a segmented control or the Find bar: `selected` takes the raised fill.
+    fn chip(
+        id: SharedString,
+        label: SharedString,
+        selected: bool,
+        colors: &Colors,
+    ) -> gpui::Stateful<Div> {
+        div()
+            .id(id)
+            .px(space::S8)
+            .h(metrics::QUICK_LOOK_FORK_HEIGHT)
+            .flex()
+            .items_center()
+            .rounded(radius::ROW)
+            .cursor_pointer()
+            .font(fonts::ui_font())
+            .text_size(text::SMALL.size)
+            .when(selected, |chip| {
+                chip.bg(colors.raised).text_color(colors.ink)
+            })
+            .when(!selected, |chip| {
+                chip.text_color(colors.ink2)
+                    .hover(|style| style.text_color(colors.ink))
+            })
+            .child(label)
+    }
+
+    /// "Per row  Auto 8 16 32   Group  1 2 4 8   Find" above the grid.
+    fn render_options(&self, colors: &Colors, cx: &mut Context<Self>) -> Div {
+        let track = |children: Vec<gpui::Stateful<Div>>| {
+            div()
+                .flex()
+                .flex_row()
+                .gap(space::S2)
+                .p(space::S2)
+                .rounded(radius::ROW)
+                .bg(colors.field)
+                .children(children)
+        };
+        let label = |text: &'static str| div().text_color(colors.ink3).child(text);
+        let per_row = PerRow::ALL.into_iter().map(|choice| {
+            Self::chip(
+                SharedString::from(format!("bytes-per-row-{}", choice.label())),
+                choice.label().into(),
+                self.per_row == choice,
+                colors,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.set_per_row(choice, cx)))
+        });
+        let group = GROUPS.into_iter().map(|group| {
+            Self::chip(
+                SharedString::from(format!("bytes-group-{group}")),
+                group.to_string().into(),
+                self.group == group,
+                colors,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.set_group(group, cx)))
+        });
+        div()
+            .flex_none()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(space::S8)
+            .px(space::S16)
+            .py(space::S4)
+            .border_b_1()
+            .border_color(colors.line)
+            .text_size(text::SMALL.size)
+            .font(fonts::ui_font())
+            .child(label("Per row"))
+            .child(track(per_row.collect()))
+            .child(label("Group"))
+            .child(track(group.collect()))
+            .child(div().flex_1())
+            .child(
+                Self::chip("bytes-find-open".into(), "Find".into(), false, colors)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx))),
+            )
+    }
+
+    /// The Find field above the grid: the text, Text / Hex, Previous and Next, and what the last
+    /// search said or how many matches there are.
+    fn render_find(&self, find: &FindState, colors: &Colors, cx: &mut Context<Self>) -> AnyElement {
+        let ink = colors.ink;
+        let typed = if find.text.is_empty() {
+            div().text_color(colors.ink3).child(match find.mode {
+                FindMode::Text => "Text to find",
+                FindMode::Hex => "Hex bytes, like DE AD BE EF",
+            })
+        } else {
+            div().child(SharedString::from(find.text.clone()))
+        };
+        let status = match (&find.note, find.count) {
+            (Some(note), _) => Some(note.clone()),
+            (None, Some((n, true))) => Some(format!("{}+ matches", crate::format::grouped(n))),
+            (None, Some((1, false))) => Some("1 match".to_owned()),
+            (None, Some((n, false))) => Some(format!("{} matches", crate::format::grouped(n))),
+            (None, None) if find.counting.is_some() => Some("Counting\u{2026}".to_owned()),
+            (None, None) => None,
+        };
+        let mode_chip = |mode: FindMode, label: &'static str| {
+            Self::chip(
+                SharedString::from(format!("bytes-find-{label}")),
+                label.into(),
+                find.mode == mode,
+                colors,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.find.as_ref().is_some_and(|find| find.mode != mode) {
+                    this.toggle_find_mode(cx);
+                }
+            }))
+        };
+        div()
+            .id("bytes-find-bar")
+            .flex_none()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(space::S8)
+            .px(space::S16)
+            .py(space::S8)
+            .border_b_1()
+            .border_color(colors.line)
+            .text_size(text::SMALL.size)
+            .child(div().flex_none().text_color(colors.ink2).child("Find"))
+            .child(
+                div()
+                    .id("bytes-find")
+                    .key_context(BYTES_FIND)
+                    .track_focus(&self.find_focus)
+                    .on_action(cx.listener(|this, _: &actions::FindNext, _, cx| {
+                        this.find_step(true, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &actions::FindPrevious, _, cx| {
+                        this.find_step(false, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &actions::FindClose, window, cx| {
+                        this.close_find(window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &actions::FindMode, _, cx| {
+                        this.toggle_find_mode(cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &actions::FindPaste, _, cx| {
+                        this.find_paste(cx);
+                    }))
+                    .on_action(cx.listener(|_, _: &actions::Ignore, _, _| {}))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        this.find_key(event, cx);
+                    }))
+                    .flex_1()
+                    .min_w_0()
+                    .h(metrics::QUICK_LOOK_FORK_HEIGHT)
+                    .px(space::S8)
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .rounded(radius::ROW)
+                    .bg(colors.field)
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus(move |style| style.border_color(ink))
+                    .child(typed),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(space::S2)
+                    .p(space::S2)
+                    .rounded(radius::ROW)
+                    .bg(colors.field)
+                    .child(mode_chip(FindMode::Text, "Text"))
+                    .child(mode_chip(FindMode::Hex, "Hex")),
+            )
+            .child(
+                Self::chip("bytes-find-prev".into(), "Previous".into(), false, colors)
+                    .on_click(cx.listener(|this, _, _, cx| this.find_step(false, cx))),
+            )
+            .child(
+                Self::chip("bytes-find-next".into(), "Next".into(), false, colors)
+                    .on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))),
+            )
+            .children(status.map(|status| {
+                div()
+                    .flex_none()
+                    .text_color(colors.ink2)
+                    .child(SharedString::from(status))
+            }))
+            .with_animation(
+                "bytes-find-bar-in",
+                motion::QUICK.animation(),
+                |bar, delta| bar.opacity(delta),
+            )
+            .into_any_element()
+    }
+
+    /// The strip beside the grid: one band per slice of the stream coloured by what its sample
+    /// holds, with the part the grid shows marked.
+    fn render_minimap(
+        &self,
+        data: &Data,
+        first: u64,
+        shown: u64,
+        colors: &Colors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let class_color = |class: ByteClass| match class {
+            ByteClass::Unknown => transparent_black(),
+            ByteClass::Zero => colors.track,
+            ByteClass::Text => colors.ink3.opacity(0.55),
+            ByteClass::Ones => colors.water_line,
+            ByteClass::Binary => colors.ink2,
+        };
+        let top = byte_view::fraction(first, data.len);
+        let height = byte_view::fraction(shown, data.len);
+        div()
+            .id(SharedString::from(format!(
+                "bytes-minimap-{}",
+                data.minimap.is_empty()
+            )))
+            .relative()
+            .flex_none()
+            .w(metrics::BYTES_MINIMAP_WIDTH)
+            .h_full()
+            .flex()
+            .flex_col()
+            .border_l_1()
+            .border_color(colors.line)
+            .cursor_pointer()
+            .children(
+                data.minimap
+                    .iter()
+                    .map(|&class| div().w_full().flex_1().bg(class_color(class))),
+            )
+            .child(measure(Rc::clone(&self.minimap_bounds)))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .w_full()
+                    .top(relative(top))
+                    .h(relative(height))
+                    .min_h(px(3.))
+                    .border_1()
+                    .border_color(colors.pin)
+                    .bg(colors.pin.opacity(0.18)),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.minimap_dragging = true;
+                    this.minimap_to(event.position);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if this.minimap_dragging && event.pressed_button == Some(MouseButton::Left) {
+                    this.minimap_to(event.position);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.minimap_dragging = false),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.minimap_dragging = false),
+            )
+            .with_animation(
+                SharedString::from(format!("bytes-minimap-in-{}", data.minimap.is_empty())),
+                motion::QUICK.animation(),
+                |strip, delta| strip.opacity(delta),
+            )
+            .into_any_element()
     }
 
     /// The "Go to byte" field above the grid.
@@ -1158,6 +1815,44 @@ impl Render for BytesView {
                 .text_color(colors.ink3)
                 .child(SharedString::from(text.to_owned()))
         };
+        let digits = match &self.state {
+            Load::Ready(data) => data.digits,
+            _ => 8,
+        };
+        let ch = self.char_width.unwrap_or(FALLBACK_CHAR_WIDTH);
+        // How many bytes a row holds, and whether the side column fits beside it.
+        let group = usize::from(self.group);
+        let room = window.viewport_size().width - metrics::QUICK_LOOK_WELL_MARGIN * 2.0;
+        let minimap = metrics::BYTES_MINIMAP_WIDTH;
+        let chars_in = |width: Pixels| ((width - space::S16 * 2.0) / ch).floor().max(0.0) as usize;
+        let need = |n: usize| {
+            space::S16 * 2.0
+                + ch * (digits + GAP_CHARS + bytes::hex_row_chars(n, group) + GAP_CHARS + n) as f32
+                + minimap
+        };
+        let beside = byte_view::per_row(
+            self.per_row,
+            chars_in(room - metrics::BYTES_SIDE_WIDTH - minimap),
+            digits,
+            group,
+        );
+        let (per_row, show_side) = if need(beside) + metrics::BYTES_SIDE_WIDTH <= room {
+            (beside, true)
+        } else {
+            let alone = byte_view::per_row(self.per_row, chars_in(room - minimap), digits, group);
+            (alone, false)
+        };
+        if matches!(&self.state, Load::Ready(data) if data.window.row_bytes() != per_row as u64) {
+            // The same bytes stay at the top when the rows change width.
+            let first = self.first_visible_byte();
+            if let Load::Ready(data) = &mut self.state {
+                data.window = data.window.with_row(per_row as u64);
+                if let Some(index) = data.window.index_of(first) {
+                    self.scroll
+                        .scroll_to_item_strict(index, ScrollStrategy::Top);
+                }
+            }
+        }
         let (count, digits) = match &self.state {
             Load::Idle => return message("Reading the file\u{2026}").into_any_element(),
             Load::Opening => return message("Opening the bytes\u{2026}").into_any_element(),
@@ -1167,7 +1862,6 @@ impl Render for BytesView {
             }
             Load::Ready(data) => (data.window.list_len(), data.digits),
         };
-        let ch = self.char_width.unwrap_or(FALLBACK_CHAR_WIDTH);
         let ink2 = colors.ink2;
 
         let list = uniform_list("bytes-grid", count, cx.processor(Self::render_rows))
@@ -1206,6 +1900,26 @@ impl Render for BytesView {
             .on_action(cx.listener(|this, _: &actions::Start, _, cx| this.jump(false, cx)))
             .on_action(cx.listener(|this, _: &actions::End, _, cx| this.jump(true, cx)))
             .on_action(cx.listener(|this, _: &actions::Copy, _, cx| this.copy(cx)))
+            .on_action(cx.listener(|this, _: &actions::CopyHex, _, cx| {
+                this.copy_as(CopyAs::Hex, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::CopyCArray, _, cx| {
+                this.copy_as(CopyAs::CArray, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::CopyBase64, _, cx| {
+                this.copy_as(CopyAs::Base64, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::CopyText, _, cx| {
+                this.copy_as(CopyAs::Text, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::Find, window, cx| {
+                this.open_find(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::FindNext, _, cx| this.find_step(true, cx)))
+            .on_action(
+                cx.listener(|this, _: &actions::FindPrevious, _, cx| this.find_step(false, cx)),
+            )
+            .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -1236,11 +1950,20 @@ impl Render for BytesView {
             .as_ref()
             .map(|go_to| self.render_go_to(go_to, &colors, cx));
         // The side column gives way when the window is too narrow for the whole grid.
-        let grid_need =
-            space::S16 * 2.0 + ch * (digits + GAP_CHARS + HEX_ROW_CHARS + GAP_CHARS + 16) as f32;
-        let room = window.viewport_size().width - metrics::QUICK_LOOK_WELL_MARGIN * 2.0;
-        let side =
-            (room >= grid_need + metrics::BYTES_SIDE_WIDTH).then(|| self.render_side(&colors, cx));
+        let side = show_side.then(|| self.render_side(&colors, cx));
+        let find = self
+            .find
+            .as_ref()
+            .map(|find| self.render_find(find, &colors, cx));
+        let first = self.first_visible_byte();
+        let shown = ((self.grid_bounds.get().size.height / metrics::BYTES_ROW_HEIGHT).ceil()
+            as u64)
+            .saturating_mul(per_row as u64);
+        let map = match &self.state {
+            Load::Ready(data) => Some(self.render_minimap(data, first, shown, &colors, cx)),
+            _ => None,
+        };
+        let options = self.render_options(&colors, cx);
 
         div()
             .size_full()
@@ -1258,9 +1981,19 @@ impl Render for BytesView {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
+                    .child(options)
+                    .children(find)
                     .children(go_to)
-                    .child(self.render_head(ch, digits, &colors))
-                    .child(grid),
+                    .child(self.render_head(ch, digits, per_row, &colors))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_row()
+                            .child(grid)
+                            .children(map),
+                    ),
             )
             .children(side.map(|side| side.font(fonts::ui_font())))
             .into_any_element()

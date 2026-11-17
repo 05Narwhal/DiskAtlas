@@ -117,3 +117,23 @@ Left (spec 4.6, not started):
 - Buttons do not fade; hover is a colour change only.
 
 Asks for other lanes: none.
+
+## Q5 second half (2026-11-17): Find, row layout, minimap, equal bytes, Copy-as keys. DONE, seen running in dark and light.
+
+Done:
+- `state/byte_view.rs` (new, pure, 4 tests): `PerRow` (Auto/8/16/32) and `per_row()` for Auto, Find pattern parsing (text or hex, 64 bytes), chunked `find_first` / `find_last` / `find_next` (wraps both ways) / `count` (cap 10,000) over a reader closure, all cancellable and bounded, minimap classes (`classify`, 160 strips of 64 sampled bytes).
+- `state/bytes.rs`: `BYTES_PER_ROW` is now the default only; `ByteWindow` carries its row width, `Selection::moved` takes it, hex rows take bytes per row and group (1/2/4/8; a group boundary is one space, every eighth byte one more), `row_marks` takes the row bytes and marks bytes equal to the cursor byte (`Mark::Same`, `hover` tone, below Selected and Field). Tests updated and extended to every layout.
+- `views/bytes.rs`: an options bar (Per row, Group segmented controls, Find), a Find bar (Ctrl+F; Text/Hex, Previous/Next, match count "420 matches" or "10,000+", "No match", errors in words; whole match selected; background, cancelled on edit, close or file change), a minimap strip beside the grid (click and drag scrolls; the viewport is marked in `pin`), the grid re-anchors on the same top byte when the row width changes, Auto drops the side column only when 8 per row does not fit with it.
+- Keys (`keymap.rs`, appended in the `bytes` block, new `BytesFind` context): Ctrl+F Find, F3 / Shift+F3 and Enter / Shift+Enter next and previous, Esc closes, Alt+H toggles Text/Hex, Ctrl+V pastes into the field; Ctrl+Shift+C hex, Ctrl+Alt+C C array, Ctrl+Shift+B Base64, Ctrl+Shift+T text (Ctrl+C stays spaced hex).
+- `theme/mod.rs` (lane E file, appended): `BYTES_MINIMAP_WIDTH`.
+- fmt, clippy `-D warnings`, `cargo test --workspace` (804 + 11) pass. Seen in the running Quick Look on a 140 KB test file: dark and light (Find with 420 matches, equal-byte marks, minimap with the viewport mark, 32 per row with groups of 4).
+
+Left / limits:
+- Find is case-sensitive (no "ignore case" toggle); the match count scans the whole stream up to 10,000 hits and is not progressive on a huge disk (it reads every byte until it finishes or the field changes).
+- Minimap samples 64 bytes per strip, so a narrow feature between strips is missed; it is per stream, not live.
+- Per-row and group choices live in the view (reset with Quick Look); a persisted setting is E's Settings table: ask lane E for `bytes.per_row` and `bytes.group` keys (optional).
+- Motion: the Find bar and the minimap fade in (`QUICK`); chip selection and hover are instant colour changes (no cross-fade). Not checked with reduced motion on.
+- The `shot.ps1 type` command does not reach the Find field (VK_PACKET carries no key char); `key shift+<letter>` does. Run it with Windows PowerShell, not pwsh.
+- The `lane-q` worktree is stale (stops at Q2); Q3 to Q5 were built on `dev` in the main tree.
+
+Asks for other lanes: lane E, optional settings keys above.

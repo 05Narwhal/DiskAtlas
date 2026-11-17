@@ -59,6 +59,9 @@ pub const BYTES_GRID: &str = "BytesGrid";
 /// panel binds are bound to nothing here, so the field can take typing.
 pub const BYTES_GO_TO: &str = "BytesGoTo";
 
+/// Key context of the bytes view's Find field, bound like [`BYTES_GO_TO`].
+pub const BYTES_FIND: &str = "BytesFind";
+
 /// Key context of a focusable button.
 pub const BUTTON: &str = "Button";
 
@@ -379,6 +382,26 @@ pub mod bytes {
             GoToClose,
             /// A key the "Go to byte" field swallows so the panel does not act on it.
             Ignore,
+            /// Open the Find field.
+            Find,
+            /// Go to the next match (Enter in the field, F3 in the grid).
+            FindNext,
+            /// Go to the previous match.
+            FindPrevious,
+            /// Close the Find field.
+            FindClose,
+            /// Switch the Find field between text and hex.
+            FindMode,
+            /// Paste the clipboard's text into the Find field.
+            FindPaste,
+            /// Copy the selected bytes as plain hex.
+            CopyHex,
+            /// Copy the selected bytes as a C array.
+            CopyCArray,
+            /// Copy the selected bytes as Base64.
+            CopyBase64,
+            /// Copy the selected bytes as text.
+            CopyText,
         ]
     );
 }
@@ -658,6 +681,33 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("home", bytes::Start, grid),
         KeyBinding::new("end", bytes::End, grid),
         KeyBinding::new("secondary-c", bytes::Copy, grid),
+        KeyBinding::new("secondary-shift-c", bytes::CopyHex, grid),
+        KeyBinding::new("secondary-alt-c", bytes::CopyCArray, grid),
+        KeyBinding::new("secondary-shift-b", bytes::CopyBase64, grid),
+        KeyBinding::new("secondary-shift-t", bytes::CopyText, grid),
+        KeyBinding::new("secondary-f", bytes::Find, grid),
+        KeyBinding::new("f3", bytes::FindNext, grid),
+        KeyBinding::new("shift-f3", bytes::FindPrevious, grid),
+    ]);
+    let find = Some(BYTES_FIND);
+    cx.bind_keys([
+        KeyBinding::new("enter", bytes::FindNext, find),
+        KeyBinding::new("shift-enter", bytes::FindPrevious, find),
+        KeyBinding::new("f3", bytes::FindNext, find),
+        KeyBinding::new("shift-f3", bytes::FindPrevious, find),
+        KeyBinding::new("escape", bytes::FindClose, find),
+        KeyBinding::new("alt-h", bytes::FindMode, find),
+        KeyBinding::new("secondary-v", bytes::FindPaste, find),
+        KeyBinding::new("secondary-f", bytes::Ignore, find),
+        KeyBinding::new("space", bytes::Ignore, find),
+        KeyBinding::new("left", bytes::Ignore, find),
+        KeyBinding::new("right", bytes::Ignore, find),
+        KeyBinding::new("up", bytes::Ignore, find),
+        KeyBinding::new("down", bytes::Ignore, find),
+        KeyBinding::new("home", bytes::Ignore, find),
+        KeyBinding::new("end", bytes::Ignore, find),
+        KeyBinding::new("pageup", bytes::Ignore, find),
+        KeyBinding::new("pagedown", bytes::Ignore, find),
     ]);
     let go_to = Some(BYTES_GO_TO);
     cx.bind_keys([
