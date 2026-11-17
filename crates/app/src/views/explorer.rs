@@ -43,14 +43,16 @@ use crate::components::file_row::{
 };
 use crate::components::icon_tile::IconTile;
 use crate::components::menu::MenuSlot;
+use crate::components::permission;
 use crate::components::toast::Toast;
 use crate::components::toolbar::FilterRow;
-use crate::elevation::{self, Restart};
+use crate::elevation;
 use crate::keymap::{
     BUTTON, FILE_LIST, RENAMING, context, controls, file_list, host_ops, menu as menu_keys,
     quick_look,
 };
 use crate::ops::{self, Conflict, DeletePlan, HostPath, Step, UndoStack};
+use crate::state::device_access::DeviceAccess;
 use crate::state::dnd::{self, DragPaths};
 use crate::state::icon_grid;
 use crate::state::listing::{Click, Listing, ListingEvent, LoadState, Motion};
@@ -261,6 +263,9 @@ fn empty_folder_detail(folder: &str, volume: &str, at_root: bool) -> String {
         format!("Nothing is stored in {folder} on {volume}.")
     }
 }
+
+/// Widest the permission buttons grow in the unavailable state.
+const PERMISSION_WIDTH: Pixels = px(360.);
 
 /// What a source that needs permission says (`ui-design.md` 1.8). Windows has its own reason.
 fn permission_detail() -> &'static str {
@@ -516,11 +521,8 @@ pub struct Explorer {
     shown: Option<(SourceId, NodeId)>,
     /// What the user has typed to jump to a row.
     typed: TypeBuffer,
-    /// Focus of the "Restart as administrator" button, a tab stop while it is shown.
-    restart_focus: FocusHandle,
-    /// True from the click on "Restart as administrator" until the prompt is answered, so a
-    /// second click does not raise a second prompt.
-    restarting: bool,
+    /// Focus of "Allow once" and "Always allow", tab stops while they are shown.
+    allow_focus: [FocusHandle; 2],
     /// The context menu, while one is open.
     menu: MenuSlot,
     /// The row the pointer is over and when it got there, for the hover fade. Only this row is
@@ -575,6 +577,7 @@ impl Explorer {
                     this.drop_into(items, HostPath::external(target), window, cx);
                 }
             }),
+            cx.observe_global::<DeviceAccess>(|_, cx| cx.notify()),
             cx.subscribe(&view, |this, _, _: &ViewEvent, cx| {
                 // The other layout has other row heights: start at the top.
                 this.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -625,8 +628,7 @@ impl Explorer {
             focus: cx.focus_handle(),
             shown: None,
             typed: TypeBuffer::default(),
-            restart_focus: cx.focus_handle().tab_stop(true),
-            restarting: false,
+            allow_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             menu: MenuSlot::default(),
             hover: None,
             hover_paint: None,
@@ -2436,36 +2438,6 @@ impl Explorer {
         window.focus(&self.focus);
     }
 
-    /// Relaunches the app with administrator rights. The prompt blocks, so it runs on the
-    /// background executor; the app quits once the new copy has started.
-    fn restart_elevated(&mut self, cx: &mut Context<Self>) {
-        if self.restarting {
-            return;
-        }
-        self.restarting = true;
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async { elevation::restart_elevated() })
-                .await;
-            match result {
-                Ok(Restart::Started) => {
-                    cx.update(|cx| cx.quit()).ok();
-                }
-                Ok(Restart::Declined) => {}
-                Err(error) => {
-                    tracing::warn!(%error, "could not restart with administrator rights");
-                }
-            }
-            this.update(cx, |this, _| this.restarting = false).ok();
-        })
-        .detach();
-    }
-
-    fn press(&mut self, _: &controls::Press, _: &mut Window, cx: &mut Context<Self>) {
-        self.restart_elevated(cx);
-    }
-
     /// The designed state for a source that cannot be browsed, centred in the content area.
     /// `label` names the volume or disk.
     fn render_unavailable(
@@ -2499,44 +2471,28 @@ impl Explorer {
                     .child(text.clone()),
             ),
             Availability::NeedsElevation => {
-                let can_restart = elevation::can_restart_elevated();
-                let detail: SharedString = if can_restart {
+                let offer = DeviceAccess::offer(cx);
+                let detail: SharedString = if offer.any_button() {
                     permission_detail().into()
                 } else {
                     format!("{} {}", permission_detail(), elevation::manual_hint()).into()
                 };
-                let state = state.child(state_message(
-                    format!("{label} needs permission").into(),
-                    Some(detail),
-                    &colors,
-                ));
-                if can_restart {
-                    state.child(
-                        div()
-                            .id("restart-elevated")
-                            .key_context(BUTTON)
-                            .track_focus(&self.restart_focus)
-                            .on_action(cx.listener(Self::press))
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .h(size::CONTROL)
-                            .px(space::S16)
-                            .rounded(radius::FIELD)
-                            .border_1()
-                            .border_color(colors.line)
-                            .text_color(colors.ink)
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(colors.hover))
-                            .active(move |style| style.bg(colors.field))
-                            .focus(move |style| style.border_color(colors.ink))
-                            .on_click(cx.listener(|this, _, _, cx| this.restart_elevated(cx)))
-                            .child("Allow reading disks"),
+                state
+                    .child(state_message(
+                        format!("{label} needs permission").into(),
+                        Some(detail),
+                        &colors,
+                    ))
+                    .child(
+                        permission::actions(
+                            "explorer",
+                            &offer,
+                            colors,
+                            motion::reduced(cx),
+                            Some(&self.allow_focus),
+                        )
+                        .max_w(PERMISSION_WIDTH),
                     )
-                } else {
-                    state
-                }
             }
         }
     }

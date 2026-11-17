@@ -16,7 +16,6 @@
 //! Small questions to the operating system that GPUI 0.2.2 does not answer. Each is blocking and
 //! runs on the background executor.
 
-#[allow(dead_code)] // Called from the UI in W5 piece 3.
 pub mod device_helper;
 pub mod hide;
 pub mod keep_on_top;

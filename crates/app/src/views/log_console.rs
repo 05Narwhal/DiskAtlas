@@ -335,7 +335,7 @@ impl LogConsole {
 }
 
 /// `a` to `b` by `t`, component by component (the theme's colours are near-greys, so no hue wrap).
-fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
+pub(crate) fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
     hsla(
         motion::lerp(a.h, b.h, t),
         motion::lerp(a.s, b.s, t),

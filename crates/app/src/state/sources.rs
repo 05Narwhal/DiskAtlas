@@ -26,8 +26,9 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
+use crate::state::device_access::DeviceAccess;
 use disk_atlas_lib::error::{Error, Result as EngineResult};
 use disk_atlas_lib::fs::native::{self, NativeFs};
 use disk_atlas_lib::fs::probe::{
@@ -39,10 +40,11 @@ use disk_atlas_lib::image;
 use disk_atlas_lib::io::block::{BlockSource, Slice};
 use disk_atlas_lib::io::cache::{CachedSource, ChunkCache, DEFAULT_BUDGET};
 use disk_atlas_lib::io::device::{self, DeviceInfo, HostVolume};
+use disk_atlas_lib::ipc::{Device, HelperSession};
 use disk_atlas_lib::mac::sidecar_fs::SidecarFs;
 use disk_atlas_lib::mac::trash::{TrashFolder, find_trash};
 use disk_atlas_lib::partition::{self, Guid, Partition, PartitionType, Scheme, TypeHint};
-use gpui::{Context, EventEmitter, SharedString, Task};
+use gpui::{Context, EventEmitter, SharedString, Subscription, Task};
 
 /// Names a source for as long as the app runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -364,6 +366,12 @@ pub enum SourcesEvent {
     Changed,
     /// The user asked for this source (opening an image) and it is ready to be shown.
     Selected(SourceId),
+    /// A disk that needed permission was read through the helper and replaced: the sources in
+    /// `old` are gone. `new` is the first source of the replacement, when it has one.
+    Replaced {
+        old: Vec<SourceId>,
+        new: Option<SourceId>,
+    },
 }
 
 impl EventEmitter<SourcesEvent> for Sources {}
@@ -719,8 +727,30 @@ fn cached(
         })
 }
 
-/// Opens one physical disk and works out what it holds. Blocking.
-fn scan_device(info: &DeviceInfo, cache: &Arc<ChunkCache>) -> PreparedDisk {
+/// The entry of a helper's device list that is the disk at `path`.
+fn find_device<'a>(devices: &'a [Device], path: &Path) -> Option<&'a Device> {
+    let path = path.to_str()?;
+    devices.iter().find(|device| device.path == path)
+}
+
+/// Opens the disk at `path` through the helper session. Blocking.
+fn open_through_helper(
+    session: &Arc<HelperSession>,
+    path: &Path,
+) -> EngineResult<Arc<dyn BlockSource>> {
+    let devices = session.list_devices()?;
+    let device = find_device(&devices, path)
+        .ok_or(Error::Unsupported("a disk the helper does not list".into()))?;
+    Ok(Arc::new(session.open_device(&device.path)?))
+}
+
+/// Opens one physical disk and works out what it holds. A disk that needs permission is read
+/// through `helper` when there is a live session. Blocking.
+fn scan_device(
+    info: &DeviceInfo,
+    cache: &Arc<ChunkCache>,
+    helper: Option<Arc<HelperSession>>,
+) -> PreparedDisk {
     let label = info
         .model
         .as_deref()
@@ -729,7 +759,16 @@ fn scan_device(info: &DeviceInfo, cache: &Arc<ChunkCache>) -> PreparedDisk {
         .map_or_else(|| info.path.display().to_string(), str::to_owned);
     let opened = match device::open(&info.path) {
         Ok(device) => cached(Arc::new(device), cache, "disk"),
-        Err(Error::AccessDenied { .. }) => Err(Availability::NeedsElevation),
+        Err(Error::AccessDenied { .. }) => match helper {
+            Some(session) => match open_through_helper(&session, &info.path) {
+                Ok(remote) => cached(remote, cache, "disk"),
+                Err(error) => {
+                    tracing::warn!(%error, path = %info.path.display(), "the helper could not open a disk");
+                    Err(Availability::NeedsElevation)
+                }
+            },
+            None => Err(Availability::NeedsElevation),
+        },
         Err(error) => Err(Availability::Failed(
             format!("This disk could not be opened ({error}).").into(),
         )),
@@ -826,7 +865,15 @@ pub struct Sources {
     snapshot_sources: HashMap<(SourceId, u64), SourceId>,
     /// Counts snapshot openings; only the latest selects its source when it is ready.
     snapshot_request: u64,
+    /// The helper session the disks below were last rescanned for.
+    helper_session: Option<Weak<HelperSession>>,
+    /// The disks already tried through `helper_session`, so a failure is not retried on every
+    /// change of the permission.
+    helper_tried: Vec<PathBuf>,
+    /// Counts rescans; only the latest applies its result.
+    helper_scan: u64,
     _tasks: Vec<Task<()>>,
+    _access: Subscription,
 }
 
 impl Sources {
@@ -876,17 +923,26 @@ impl Sources {
                 };
                 for info in devices {
                     let cache = Arc::clone(&cache);
+                    let Ok(helper) = this.update(cx, |_, cx| DeviceAccess::live_session(cx)) else {
+                        return;
+                    };
                     let prepared = cx
                         .background_executor()
-                        .spawn(async move { scan_device(&info, &cache) })
+                        .spawn(async move { scan_device(&info, &cache, helper) })
                         .await;
-                    if this
-                        .update(cx, |this, cx| this.add_disk(prepared, cx))
-                        .is_err()
-                    {
+                    // A session that arrived while this disk was being read was
+                    // missed by the observer (the disk was not listed yet): the
+                    // rescan picks it up; without a session it returns at once.
+                    let added = this.update(cx, |this, cx| {
+                        this.add_disk(prepared, cx);
+                        this.rescan_with_helper(cx);
+                    });
+                    if added.is_err() {
                         return;
                     }
                 }
+                // A grant that came while the disks were being read.
+                this.update(cx, |this, cx| this.rescan_with_helper(cx)).ok();
             }
         });
         // Which disk each drive letter is on: a quick query that needs no rights.
@@ -922,7 +978,11 @@ impl Sources {
             snapshots: HashMap::new(),
             snapshot_sources: HashMap::new(),
             snapshot_request: 0,
+            helper_session: None,
+            helper_tried: Vec::new(),
+            helper_scan: 0,
             _tasks: vec![home_task, roots_task, disks_task, volumes_task],
+            _access: cx.observe_global::<DeviceAccess>(|this, cx| this.rescan_with_helper(cx)),
         }
     }
 
@@ -1228,6 +1288,91 @@ impl Sources {
         .detach();
     }
 
+    /// When a live helper session exists, reads every disk that waits for permission through
+    /// it and replaces the disk with the result. Each disk is tried once per session.
+    fn rescan_with_helper(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = DeviceAccess::live_session(cx) else {
+            return;
+        };
+        let same = self
+            .helper_session
+            .as_ref()
+            .is_some_and(|seen| seen.ptr_eq(&Arc::downgrade(&session)));
+        if !same {
+            self.helper_session = Some(Arc::downgrade(&session));
+            self.helper_tried.clear();
+        }
+        let waiting: Vec<PathBuf> = self
+            .disks
+            .iter()
+            .filter(|disk| {
+                disk.group == SourceGroup::Disks
+                    && !self.helper_tried.contains(&disk.path)
+                    && disk
+                        .whole
+                        .and_then(|id| self.source(id))
+                        .is_some_and(|source| source.availability == Availability::NeedsElevation)
+            })
+            .map(|disk| disk.path.clone())
+            .collect();
+        if waiting.is_empty() {
+            return;
+        }
+        self.helper_tried.extend(waiting.iter().cloned());
+        self.helper_scan = self.helper_scan.wrapping_add(1);
+        let scan = self.helper_scan;
+        let cache = Arc::clone(&self.cache);
+        cx.spawn(async move |this, cx| {
+            let scanned = cx
+                .background_executor()
+                .spawn(async move {
+                    let listed = device::list().unwrap_or_default();
+                    listed
+                        .into_iter()
+                        .filter(|info| waiting.contains(&info.path))
+                        .map(|info| scan_device(&info, &cache, Some(Arc::clone(&session))))
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.helper_scan != scan {
+                    // A newer rescan started meanwhile: let it try these disks again.
+                    this.helper_tried.clear();
+                    this.rescan_with_helper(cx);
+                    return;
+                }
+                for prepared in scanned {
+                    if prepared.whole == Some(Availability::NeedsElevation) {
+                        continue;
+                    }
+                    let path = prepared.found.path.clone();
+                    let old = this.remove_disk(&path);
+                    let new = this.add_disk(prepared, cx);
+                    cx.emit(SourcesEvent::Replaced { old, new });
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Removes the physical disk at `path` and its sources. Returns the removed source ids.
+    fn remove_disk(&mut self, path: &Path) -> Vec<SourceId> {
+        let Some(at) = self
+            .disks
+            .iter()
+            .position(|disk| disk.group == SourceGroup::Disks && disk.path == path)
+        else {
+            return Vec::new();
+        };
+        let disk = self.disks.remove(at);
+        let ids: Vec<SourceId> = disk.volumes.iter().copied().chain(disk.whole).collect();
+        self.items.retain(|source| !ids.contains(&source.id));
+        self.trash.retain(|(id, _)| !ids.contains(id));
+        self.snapshots.retain(|id, _| !ids.contains(id));
+        ids
+    }
+
     /// Opens the disk image at `path` in the background and adds it to Disk images; then
     /// [`SourcesEvent::Selected`] names its first source. An image already listed is not added
     /// again: it is selected.
@@ -1404,6 +1549,20 @@ impl Sources {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_helpers_list_is_matched_by_exact_device_path() {
+        let device = |path: &str| Device {
+            path: path.to_owned(),
+            model: None,
+            size: 1,
+            sector_size: 512,
+            removable: false,
+        };
+        let list = [device(r"\.PhysicalDrive1"), device(r"\.PhysicalDrive10")];
+        let found = find_device(&list, Path::new(r"\.PhysicalDrive1"));
+        assert_eq!(found.map(|d| d.path.as_str()), Some(r"\.PhysicalDrive1"));
+        assert!(find_device(&list, Path::new(r"\.PhysicalDrive2")).is_none());
+    }
     use disk_atlas_lib::io::block::MemSource;
     use disk_atlas_lib::partition::Guid;
 
