@@ -97,3 +97,23 @@ Left:
 - SVG text is not drawn (no fonts loaded); freedesktop thumbnails are used only when their `Thumb::MTime` matches.
 
 Asks for other lanes: none.
+
+## Q5 (2026-11-17): Byte viewer additions, first half. Built, not yet seen in the running window.
+
+Already there before Q5 (not touched): Ctrl+G Go to, selection with offset/length in the side column, Ctrl+C as spaced hex, structure overlay, integer/type-code/HFS-date inspector for 1/2/4/8 bytes, Mac Roman text column option.
+
+Done (`state/byte_tools.rs`, new, pure, 4 tests; wired in `views/bytes.rs`):
+- Inspector now reads up to 16 bytes: f32/f64 BE+LE, FILETIME, FAT date, Unix seconds (4 bytes), GUID (16), UTF-8, UTF-16 BE/LE, Mac OS Roman.
+- Go to byte: `+N` / `-N` relative to the caret, `N%` of the length, plus the old decimal/hex. Dead `go_to_target` and `has_value` removed.
+- "Copy as" buttons in the side column: Hex, Spaced, C array, Base64 (in-house), Text. Ctrl+C is still spaced hex. Capped at 1 MiB as before.
+- fmt, clippy `-D warnings`, `cargo test --workspace` (793 + 1124) pass.
+
+Left (spec 4.6, not started):
+- **No screenshot** (dark or light) of the side column and the Go to field.
+- **Find** bytes/text with next/previous and match count (background, cancellable).
+- Bytes per row 8/16/32/auto and grouping 1/2/4/8 (`BYTES_PER_ROW` is a const used by `ByteWindow` and the row writers).
+- Minimap strip coloured by byte class; highlight of equal bytes under the cursor.
+- Copy-as buttons have no key path yet (needs bound actions in `keymap.rs`, an E-owned file: append at the end of the `bytes` block).
+- Buttons do not fade; hover is a colour change only.
+
+Asks for other lanes: none.
