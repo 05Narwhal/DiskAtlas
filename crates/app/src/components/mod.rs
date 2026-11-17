@@ -32,4 +32,5 @@ pub mod sidebar;
 pub mod statusbar;
 pub mod storage_bar;
 pub mod titlebar;
+pub mod toast;
 pub mod toolbar;

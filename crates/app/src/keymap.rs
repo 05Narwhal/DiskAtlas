@@ -279,6 +279,8 @@ pub mod host_ops {
             NewTextFile,
             /// Move the selected items to the Recycle Bin (Delete).
             MoveToTrash,
+            /// Delete the selected items for good, after asking (Shift+Delete).
+            DeletePermanently,
             /// Take back the last operation (Ctrl+Z).
             Undo,
             /// Remember the selected items to copy (Ctrl+C).
@@ -579,6 +581,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("f2", host_ops::Rename, list),
         KeyBinding::new("secondary-shift-n", host_ops::NewFolder, list),
         KeyBinding::new("delete", host_ops::MoveToTrash, list),
+        KeyBinding::new("shift-delete", host_ops::DeletePermanently, list),
         KeyBinding::new("secondary-z", host_ops::Undo, list),
         KeyBinding::new("secondary-c", host_ops::CopyItems, list),
         KeyBinding::new("secondary-x", host_ops::CutItems, list),

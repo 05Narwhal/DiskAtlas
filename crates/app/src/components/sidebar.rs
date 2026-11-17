@@ -600,6 +600,55 @@ impl Sidebar {
         }
     }
 
+    /// The Recycle Bin row, fixed under the places (`x1-explorer-parity.md` 3.5).
+    fn bin_row(&self, colors: &Colors, cx: &Context<Self>) -> Stateful<Div> {
+        let shown = self.view.read(cx).recycle();
+        let (hover, pressed) = (colors.hover, colors.field);
+        let row = div()
+            .id("sidebar-recycle-bin")
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_none()
+            .h(Density::default().sidebar_row_height())
+            .mx(space::S8)
+            .mb(space::S8)
+            .pl(metrics::ROW_PADDING)
+            .pr(space::S8)
+            .gap(space::S8)
+            .rounded(radius::ROW)
+            .cursor_pointer()
+            .text_color(colors.ink)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.view.update(cx, |view, cx| view.show_recycle(cx));
+            }))
+            .child(
+                gpui::svg()
+                    .path(crate::theme::Icon::Delete.path())
+                    .flex_none()
+                    .size(metrics::MENU_CHECK_WIDTH)
+                    .text_color(colors.ink2),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(shown, |label| label.font_weight(FontWeight::BOLD))
+                    .child(if cfg!(target_os = "windows") {
+                        "Recycle Bin"
+                    } else {
+                        "Trash"
+                    }),
+            );
+        if shown {
+            row.bg(colors.hover)
+        } else {
+            row.hover(move |style| style.bg(hover))
+                .active(move |style| style.bg(pressed))
+        }
+    }
+
     /// A Trash or Desktop row under a volume: it opens that folder of the volume.
     fn trash_row(
         &self,
@@ -1363,6 +1412,7 @@ impl Render for Sidebar {
             );
         }
 
+        let bin_row = crate::state::recycle::SUPPORTED.then(|| self.bin_row(&colors, cx));
         div()
             .id("sidebar")
             .key_context(SIDEBAR)
@@ -1377,6 +1427,7 @@ impl Render for Sidebar {
             .flex()
             .flex_col()
             .child(list)
+            .children(bin_row)
             .children(self.menu.entity())
     }
 }

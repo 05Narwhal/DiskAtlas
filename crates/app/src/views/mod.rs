@@ -22,5 +22,6 @@ pub mod explorer;
 pub mod log_console;
 pub mod preview;
 pub mod properties;
+pub mod recycle_bin;
 pub mod settings;
 pub mod space_map;

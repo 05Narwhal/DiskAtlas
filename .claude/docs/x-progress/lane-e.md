@@ -43,3 +43,18 @@ E3 onward. Ask for lane W: none. Merge ◆ pending as above.
 
 ## Left
 E4 onward. Asks for W: `Sources::open_host_folder`; a `LogConsole` action to add to "more".
+
+## E4 done (2026-11-17)
+- Verified the `trash` 5.3 crate (Windows): flags `FOF_NO_UI | FOF_ALLOWUNDO | FOF_WANTNUKEWARNING`; an item the bin refuses (too large, no bin on the drive) is skipped and returned as an `Err` naming it, never deleted. That error drives the fallback alert.
+- Delete (`views/explorer.rs`): `ops::plan_delete(confirm_recycle, shift)`. Default goes straight to the bin and shows a toast "Moved to Recycle Bin · Undo" (`components/toast.rs`: slide 12 px + fade, 5 s, same on leaving, reduced = fade only; Undo = Ctrl+Z). Setting on asks first. On a bin error, `ops::split_by_presence` records what the bin did take (undoable) and one alert offers permanent delete of the rest. Shift+Delete (`host_ops::DeletePermanently`) always asks, then `ops::delete_permanently` (links not followed). `ops` doc no longer says "no permanent delete".
+- Recycle Bin: `state/recycle.rs` (list/restore/purge/empty over `trash::os_limited`, ids re-matched at action time; `SUPPORTED` false on macOS), `views/recycle_bin.rs` (Name, Original location, Date deleted, Size; Restore, Delete permanently, Empty; Ctrl-click toggles; slide+fade entrance), `ViewState::show_recycle`/`recycle()` (any navigation ends it), fixed sidebar row at the bottom of the sidebar, drawn in `app.rs` main area.
+- Tests: delete plan, permanent delete, split by presence, toast frames, bin sort/size/hostile times. fmt, clippy `-D warnings`, `cargo test --workspace` pass.
+
+## E4 not done / deviations
+- **No screenshots** (same shot-tool risk); light and dark of the toast, the bin view and the sidebar row need eyes. **Merge to `dev` not done** for that reason (E2, E3, E4 all pending).
+- Recycle Bin row is a fixed row at the sidebar's bottom, not under pinned folders (pinned is E5): move it then. No count badge (off by default anyway, no setting yet).
+- Bin view: no keyboard handling (Delete/Enter), no sorting by column, title bar and status bar still show the previous folder while it is open. Buttons dim without a fade.
+- macOS/Linux: Linux uses the same crate path; macOS shows no row (Finder owns Trash; the volume Trash rows remain).
+
+## Left
+E5 onward. Asks for W: unchanged.

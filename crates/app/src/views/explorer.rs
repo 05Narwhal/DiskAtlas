@@ -42,13 +42,14 @@ use crate::components::file_row::{
 };
 use crate::components::icon_tile::IconTile;
 use crate::components::menu::MenuSlot;
+use crate::components::toast::Toast;
 use crate::components::toolbar::FilterRow;
 use crate::elevation::{self, Restart};
 use crate::keymap::{
     BUTTON, FILE_LIST, RENAMING, context, controls, file_list, host_ops, menu as menu_keys,
     quick_look,
 };
-use crate::ops::{self, Conflict, HostPath, Step, UndoStack};
+use crate::ops::{self, Conflict, DeletePlan, HostPath, Step, UndoStack};
 use crate::state::icon_grid;
 use crate::state::listing::{Click, Listing, ListingEvent, LoadState, Motion};
 use crate::state::menus::{BUILT, MAX_ROW_FACTS, MenuState, MenuTarget, RowFacts, build};
@@ -455,6 +456,8 @@ struct OpOutcome {
     select: Option<(String, bool)>,
     /// Paste: the items were moved, so the remembered ones are used up.
     spent_clipboard: bool,
+    /// A toast to show: what happened, with Undo.
+    toast: Option<String>,
 }
 
 pub struct Explorer {
@@ -471,6 +474,8 @@ pub struct Explorer {
     ops_clipboard: Option<OpsClipboard>,
     /// The last operation's failure, shown under the list until the next action.
     ops_notice: Option<SharedString>,
+    /// The toast over the bottom of the list ("Moved to Recycle Bin · Undo").
+    toast: Option<Toast>,
     /// A name to select (and start renaming) when the folder has been read again.
     pending_select: Option<(String, bool)>,
     /// Pictures' thumbnails, for tiles and list rows.
@@ -575,6 +580,7 @@ impl Explorer {
             prompt_open: false,
             ops_clipboard: None,
             ops_notice: None,
+            toast: None,
             pending_select: None,
             thumbnails,
             grid_width: Rc::new(Cell::new(Pixels::ZERO)),
@@ -1417,6 +1423,10 @@ impl Explorer {
         }
         self.ops_notice = outcome.error.map(SharedString::from);
         self.pending_select = outcome.select;
+        match outcome.toast {
+            Some(text) => self.show_toast(text, cx),
+            None => self.dismiss_toast(cx),
+        }
         self.listing.update(cx, |listing, cx| listing.refresh(cx));
         cx.notify();
     }
@@ -1673,7 +1683,60 @@ impl Explorer {
         }
     }
 
-    /// Delete: asks, then moves the selected items to the Recycle Bin.
+    /// The toast and its frame for this render; clears it once it has left and asks for the next
+    /// frame while it moves.
+    fn toast_frame(
+        &mut self,
+        window: &mut Window,
+    ) -> Option<(Toast, crate::components::toast::Frame)> {
+        let toast = self.toast.as_ref()?;
+        match toast.frame(Instant::now()) {
+            Some(frame) => {
+                if frame.moving {
+                    window.request_animation_frame();
+                }
+                Some((toast.clone(), frame))
+            }
+            None => {
+                self.toast = None;
+                None
+            }
+        }
+    }
+
+    /// Shows `text` with an Undo button, and arranges for it to leave after its lifetime.
+    fn show_toast(&mut self, text: String, cx: &mut Context<Self>) {
+        let toast = Toast::new(text, Some("Undo"), Instant::now(), motion::reduced(cx));
+        let wait = toast.gone_at().saturating_duration_since(Instant::now());
+        self.toast = Some(toast);
+        // One redraw when it is gone; frames in between come from the render itself.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Starts the toast on its way out.
+    fn dismiss_toast(&mut self, cx: &mut Context<Self>) {
+        if let Some(toast) = self.toast.as_mut() {
+            toast.dismiss(Instant::now());
+            cx.notify();
+        }
+    }
+
+    /// The Recycle Bin or Trash, as the user knows it.
+    fn bin_name() -> &'static str {
+        if cfg!(target_os = "windows") {
+            "Recycle Bin"
+        } else {
+            "Trash"
+        }
+    }
+
+    /// Delete: straight to the Recycle Bin with a toast, or after a question when the setting
+    /// asks for one (`x1-explorer-parity.md` X9).
     fn move_to_trash(
         &mut self,
         _: &host_ops::MoveToTrash,
@@ -1684,48 +1747,157 @@ impl Explorer {
         if items.is_empty() || !self.guard_open(&items, cx) {
             return;
         }
-        let bin = if cfg!(target_os = "windows") {
-            "Recycle Bin"
-        } else {
-            "Trash"
-        };
-        let question = match items.as_slice() {
-            [one] => format!(
-                "Move \u{201c}{}\u{201d} to the {bin}?",
-                one.path()
-                    .file_name()
-                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+        let confirm = crate::state::settings::Settings::get(cx).bool_of("confirm_recycle");
+        match ops::plan_delete(confirm, false) {
+            DeletePlan::Straight => self.recycle(items, window, cx),
+            _ => {
+                let bin = Self::bin_name();
+                let question = match items.as_slice() {
+                    [one] => format!("Move \u{201c}{}\u{201d} to the {bin}?", leaf(one)),
+                    many => format!("Move {} items to the {bin}?", many.len()),
+                };
+                let move_label = format!("Move to the {bin}");
+                let answer = window.prompt(
+                    gpui::PromptLevel::Warning,
+                    &question,
+                    Some("You can put them back with Ctrl+Z, or from the bin."),
+                    &[move_label.as_str(), "Cancel"],
+                    cx,
+                );
+                self.after_prompt(answer, window, cx, move |this, window, cx| {
+                    this.recycle(items, window, cx);
+                });
+            }
+        }
+    }
+
+    /// Shift+Delete: always asks, then deletes for good.
+    fn delete_permanently(
+        &mut self,
+        _: &host_ops::DeletePermanently,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = self.selected_host_paths(cx);
+        if items.is_empty() || !self.guard_open(&items, cx) {
+            return;
+        }
+        self.ask_permanent(items, None, window, cx);
+    }
+
+    /// The one alert for deleting `items` for good; `reason` is why the bin did not take them.
+    fn ask_permanent(
+        &mut self,
+        items: Vec<HostPath>,
+        reason: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let bin = Self::bin_name();
+        let question = match (items.as_slice(), &reason) {
+            ([one], None) => format!("Delete \u{201c}{}\u{201d} permanently?", leaf(one)),
+            (many, None) => format!("Delete {} items permanently?", many.len()),
+            ([one], Some(_)) => format!(
+                "\u{201c}{}\u{201d} cannot go to the {bin}. Delete it permanently?",
+                leaf(one)
             ),
-            many => format!("Move {} items to the {bin}?", many.len()),
+            (many, Some(_)) => format!(
+                "{} items cannot go to the {bin}. Delete them permanently?",
+                many.len()
+            ),
         };
-        let move_label = format!("Move to the {bin}");
+        let detail = match reason {
+            Some(reason) if !reason.is_empty() => format!("{reason}\n\nThis cannot be undone."),
+            _ => "This cannot be undone.".to_owned(),
+        };
         let answer = window.prompt(
-            gpui::PromptLevel::Warning,
+            gpui::PromptLevel::Critical,
             &question,
-            Some("You can put them back with Ctrl+Z, or from the bin."),
-            &[move_label.as_str(), "Cancel"],
+            Some(detail.as_str()),
+            &["Delete permanently", "Cancel"],
             cx,
         );
+        self.after_prompt(answer, window, cx, move |this, window, cx| {
+            this.run_op(window, cx, move || match ops::delete_permanently(&items) {
+                Ok(()) => OpOutcome::default(),
+                Err(error) => OpOutcome {
+                    error: Some(error),
+                    ..OpOutcome::default()
+                },
+            });
+        });
+    }
+
+    /// Waits for an alert; runs `then` when the first button was chosen.
+    fn after_prompt<E: 'static>(
+        &mut self,
+        answer: impl std::future::Future<Output = Result<usize, E>> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         self.prompt_open = true;
         cx.spawn_in(window, async move |this, cx| {
             let answer = answer.await;
             this.update(cx, |this, _| this.prompt_open = false).ok();
-            if answer != Ok(0) {
+            if !matches!(answer, Ok(0)) {
                 return;
             }
-            this.update_in(cx, |this, window, cx| {
-                this.run_op(window, cx, move || match ops::trash(&items) {
-                    Ok(()) => OpOutcome {
-                        steps: vec![Step::Trashed {
-                            originals: items.iter().map(|item| item.path().to_path_buf()).collect(),
-                        }],
-                        ..OpOutcome::default()
-                    },
-                    Err(error) => OpOutcome {
-                        error: Some(format!("Could not move to the bin: {error}")),
-                        ..OpOutcome::default()
-                    },
-                });
+            this.update_in(cx, |this, window, cx| then(this, window, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Moves `items` to the bin on a background thread. A refusal from the system (a file too
+    /// large for the bin, a drive with none) turns into the one alert that offers a permanent
+    /// delete of what is left; what the bin did take stays undoable.
+    fn recycle(&mut self, items: Vec<HostPath>, window: &mut Window, cx: &mut Context<Self>) {
+        self.ops_notice = None;
+        cx.spawn_in(window, async move |this, cx| {
+            let background = items.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = ops::trash(&background);
+                    let split = result.is_err().then(|| ops::split_by_presence(&background));
+                    (result, split)
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| match result {
+                (Ok(()), _) => {
+                    let toast = Some(format!("Moved to {}", Self::bin_name()));
+                    this.finish_op(
+                        OpOutcome {
+                            steps: vec![Step::Trashed {
+                                originals: paths_of(&items),
+                            }],
+                            toast,
+                            ..OpOutcome::default()
+                        },
+                        cx,
+                    );
+                }
+                (Err(error), split) => {
+                    let (taken, left) = split.unwrap_or_default();
+                    let steps = if taken.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![Step::Trashed {
+                            originals: paths_of(&taken),
+                        }]
+                    };
+                    this.finish_op(
+                        OpOutcome {
+                            steps,
+                            ..OpOutcome::default()
+                        },
+                        cx,
+                    );
+                    if !left.is_empty() {
+                        this.ask_permanent(left, Some(error), window, cx);
+                    }
+                }
             })
             .ok();
         })
@@ -1740,6 +1912,7 @@ impl Explorer {
         let Some(step) = self.undo.pop() else {
             return;
         };
+        self.dismiss_toast(cx);
         self.run_op(window, cx, move || match step.undo() {
             Ok(()) => OpOutcome::default(),
             Err(error) => OpOutcome {
@@ -2269,6 +2442,18 @@ impl Focusable for Explorer {
     }
 }
 
+/// The last component of a path, for sentences.
+fn leaf(item: &HostPath) -> String {
+    item.path()
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
+/// The plain paths of `items`.
+fn paths_of(items: &[HostPath]) -> Vec<std::path::PathBuf> {
+    items.iter().map(|item| item.path().to_path_buf()).collect()
+}
+
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = Theme::get(cx).colors;
@@ -2368,6 +2553,15 @@ impl Render for Explorer {
             }),
         );
 
+        let toast_view = self.toast_frame(window).map(|(toast, frame)| {
+            toast.view(
+                frame,
+                cx.listener(|this, _, window, cx| {
+                    this.undo(&host_ops::Undo, window, cx);
+                }),
+                cx,
+            )
+        });
         let list_area = div()
             .relative()
             .flex_1()
@@ -2377,6 +2571,7 @@ impl Render for Explorer {
             })
             .children(plate)
             .child(list)
+            .children(toast_view)
             .when(icons, |area| {
                 // Measures the width the tiles flow in; a change draws the next frame again.
                 let width = self.grid_width.clone();
@@ -2448,6 +2643,7 @@ impl Render for Explorer {
             .on_action(cx.listener(Self::new_folder))
             .on_action(cx.listener(Self::new_text_file))
             .on_action(cx.listener(Self::move_to_trash))
+            .on_action(cx.listener(Self::delete_permanently))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::paste_items))
             .on_action(cx.listener(|this, _: &host_ops::CopyItems, _, cx| {

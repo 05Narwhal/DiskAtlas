@@ -81,6 +81,7 @@ pub struct Workspace {
     view_state: Entity<ViewState>,
     map_view: Entity<SpaceMapView>,
     disk_view: Entity<DiskView>,
+    recycle_view: Entity<crate::views::recycle_bin::RecycleBinView>,
     statusbar: Entity<StatusBar>,
     /// The copies out of disks (M5): one runs at a time, the footer reports them.
     transfers: Entity<Transfers>,
@@ -152,6 +153,8 @@ impl Workspace {
         let map_view = cx.new(|cx| SpaceMapView::new(space_map.clone(), view_state.clone(), cx));
         let disk_view =
             cx.new(|cx| DiskView::new(sources.clone(), view_state.clone(), map_view.clone(), cx));
+        let recycle_view =
+            cx.new(|cx| crate::views::recycle_bin::RecycleBinView::new(view_state.clone(), cx));
         let strip =
             cx.new(|cx| Strip::new(sources.clone(), navigation.clone(), listing.clone(), cx));
         let disk_strip =
@@ -348,6 +351,7 @@ impl Workspace {
             view_state,
             map_view,
             disk_view,
+            recycle_view,
             statusbar,
             transfers,
             details,
@@ -707,7 +711,9 @@ impl Render for Workspace {
         // The folder as a list, as the space map, or inside the disk view.
         let main_area: AnyElement = {
             let view = self.view_state.read(cx);
-            if view.disk().is_some() {
+            if view.recycle() {
+                self.recycle_view.clone().into_any_element()
+            } else if view.disk().is_some() {
                 self.disk_view.clone().into_any_element()
             } else if view.mode() == ViewMode::SpaceMap {
                 self.map_view.clone().into_any_element()

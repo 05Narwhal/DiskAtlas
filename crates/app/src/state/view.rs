@@ -59,6 +59,8 @@ pub struct ViewState {
     highlight: Option<KindClass>,
     /// The disk view shows the Layout drawing of the bar (R15.2), not Contents.
     layout_mode: bool,
+    /// The Recycle Bin is shown in place of the folder.
+    recycle: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -79,6 +81,11 @@ impl ViewState {
                 .read(cx)
                 .current()
                 .map(|location| (location.source(), location.node()));
+            // Choosing any place or folder leaves the Recycle Bin.
+            if this.recycle {
+                this.recycle = false;
+                this.changed(cx);
+            }
             if this.disk.is_some() && leaves_disk_view(this.expected, here) {
                 this.disk = None;
                 this.layout_mode = false;
@@ -96,6 +103,7 @@ impl ViewState {
             expected: None,
             highlight: None,
             layout_mode: false,
+            recycle: false,
             _subscriptions: subscriptions,
         }
     }
@@ -108,6 +116,21 @@ impl ViewState {
     /// The mode chosen with Ctrl+1 and Ctrl+3.
     pub fn mode(&self) -> ViewMode {
         self.mode
+    }
+
+    /// The Recycle Bin is open in the main area.
+    pub fn recycle(&self) -> bool {
+        self.recycle
+    }
+
+    /// Opens the Recycle Bin in place of the folder.
+    pub fn show_recycle(&mut self, cx: &mut Context<Self>) {
+        if !self.recycle {
+            self.recycle = true;
+            self.disk = None;
+            self.expected = None;
+            self.changed(cx);
+        }
     }
 
     /// The disk whose view is open.
@@ -141,13 +164,14 @@ impl ViewState {
 
     /// Chooses a mode; that leaves the disk view and any kind being emphasised.
     pub fn set_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
-        if self.mode == mode && self.disk.is_none() && self.highlight.is_none() {
+        if self.mode == mode && self.disk.is_none() && self.highlight.is_none() && !self.recycle {
             return;
         }
         self.mode = mode;
         self.disk = None;
         self.highlight = None;
         self.layout_mode = false;
+        self.recycle = false;
         self.changed(cx);
     }
 
@@ -188,6 +212,7 @@ impl ViewState {
             }
         };
         self.highlight = None;
+        self.recycle = false;
         self.layout_mode = layout;
         self.disk = Some(disk);
         if let Some(target) = target {
@@ -209,6 +234,7 @@ impl ViewState {
     pub fn show_kind_on_map(&mut self, kind: KindClass, cx: &mut Context<Self>) {
         self.mode = ViewMode::SpaceMap;
         self.disk = None;
+        self.recycle = false;
         self.highlight = Some(kind);
         self.changed(cx);
     }
