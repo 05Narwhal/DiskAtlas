@@ -33,6 +33,7 @@ pub mod picture_meta;
 pub mod pins;
 pub mod properties;
 pub mod quick_look;
+pub mod keybinds;
 pub mod recycle;
 pub mod rename;
 pub mod saved_sizes;

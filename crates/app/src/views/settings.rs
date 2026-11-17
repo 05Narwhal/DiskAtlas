@@ -44,9 +44,11 @@ use gpui::{
 
 use crate::assets::icon;
 use crate::components::menu::{CloseReason, MenuItem, MenuSlot};
+use crate::keymap;
 use crate::keymap::workspace::{FocusNext, FocusPrev};
 use crate::keymap::{BUTTON, SETTINGS_SECTIONS, SETTINGS_SEGMENTS, SETTINGS_WINDOW};
 use crate::keymap::{controls, settings as keys};
+use crate::state::keybinds::{self, Saved};
 use crate::state::settings::{SETTINGS, Section, SettingDef, SettingKind, SettingValue, Settings};
 use crate::theme::{
     Colors, Glyph, Theme, metrics, motion,
@@ -175,60 +177,34 @@ const fn shortcut(keys: &'static str, action: &'static str) -> Shortcut {
     Shortcut { keys, action }
 }
 
-/// The shortcuts `keymap.rs` binds, grouped as `ui-design.md` groups them. Kept by hand: the
-/// keymap is a list of GPUI bindings without names a person can read.
-static KEYBOARD: &[ShortcutGroup] = &[
-    ShortcutGroup {
-        name: "Moving around",
-        shortcuts: &[
-            shortcut(
-                "Up, Down, Home, End, Page Up, Page Down",
-                "Move the selection",
-            ),
-            shortcut("Enter", "Open the folder under the cursor"),
-            shortcut("Backspace, Alt+Up", "Go to the enclosing folder"),
-            shortcut("Alt+Left, Alt+Right", "Go back, go forward"),
-            shortcut("Shift+Enter", "Open a file of this computer in its app"),
-            shortcut("F5", "Read this folder again"),
-        ],
-    },
-    ShortcutGroup {
-        name: "Searching",
-        shortcuts: &[
-            shortcut("Ctrl+F", "Search this volume"),
-            shortcut(
-                "Down, Enter",
-                "From the search field, go to the first result",
-            ),
-            shortcut("Ctrl+Enter", "Show a search result in its folder"),
-            shortcut("Escape", "Leave the search"),
-        ],
-    },
-    ShortcutGroup {
-        name: "Quick Look",
-        shortcuts: &[
-            shortcut("Space", "Open or close Quick Look"),
-            shortcut("Ctrl+Tab, Ctrl+Shift+Tab", "Next tab, previous tab"),
-            shortcut("Ctrl+G", "Go to a byte"),
-        ],
-    },
-    ShortcutGroup {
-        name: "Window",
-        shortcuts: &[
-            shortcut("Ctrl+I", "Show or hide the details pane"),
-            shortcut("Ctrl+Shift+.", "Show or hide hidden items"),
-            shortcut("Ctrl+O", "Open a disk image"),
-            shortcut("Ctrl+Shift+O", "Open a disk image that is a folder"),
-            shortcut(
-                "Menu key, Shift+F10",
-                "Open the menu of the item under the cursor",
-            ),
-            shortcut("Ctrl+,", "Open Settings"),
-            shortcut("Ctrl+Shift+L", "Open the log"),
-            shortcut("Escape, Ctrl+W", "Close Settings or Quick Look"),
-        ],
-    },
-];
+/// The keys that cannot be changed: the arrows and the keys of a panel's own text fields. The
+/// keys a person can change are the commands of `state::keybinds`, listed above these.
+static KEYBOARD: &[ShortcutGroup] = &[ShortcutGroup {
+    name: "Fixed keys",
+    shortcuts: &[
+        shortcut(
+            "Up, Down, Home, End, Page Up, Page Down",
+            "Move the selection",
+        ),
+        shortcut("Enter", "Open the folder under the cursor"),
+        shortcut("Backspace", "Go to the enclosing folder"),
+        shortcut(
+            "Down, Enter",
+            "From the search field, go to the first result",
+        ),
+        shortcut("Escape", "Leave the search"),
+        shortcut(
+            "Ctrl+Tab, Ctrl+Shift+Tab",
+            "Next Quick Look tab, previous tab",
+        ),
+        shortcut("Ctrl+G", "Go to a byte"),
+        shortcut(
+            "Menu key, Shift+F10",
+            "Open the menu of the item under the cursor",
+        ),
+        shortcut("Escape, Ctrl+W", "Close Settings or Quick Look"),
+    ],
+}];
 
 /// One of the buttons of the Advanced section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -337,7 +313,7 @@ pub fn rows_of(section: Section, query: &str) -> Vec<&'static SettingDef> {
         .collect()
 }
 
-/// The groups of shortcuts that answer `query`, each with only the shortcuts that do.
+/// The groups of fixed shortcuts that answer `query`, each with only the shortcuts that do.
 fn shortcuts_for(query: &str) -> Vec<(&'static str, Vec<&'static Shortcut>)> {
     KEYBOARD
         .iter()
@@ -350,6 +326,40 @@ fn shortcuts_for(query: &str) -> Vec<(&'static str, Vec<&'static Shortcut>)> {
             (!found.is_empty()).then_some((group.name, found))
         })
         .collect()
+}
+
+/// True when `command` answers `query` by its group, its label or any of the chords it has now
+/// (`chords`) or ships with.
+fn command_matches(command: &keybinds::Command, chords: &[String], query: &str) -> bool {
+    let mut haystack = format!("{} {}", command.group, command.label);
+    for chord in chords
+        .iter()
+        .map(String::as_str)
+        .chain(command.defaults.iter().copied())
+    {
+        haystack.push(' ');
+        haystack.push_str(&keybinds::display(chord, false));
+    }
+    contains_all(&haystack, query)
+}
+
+/// The commands of each group that answer `query`, in table order.
+fn commands_for(
+    query: &str,
+    saved_of: &dyn Fn(&str) -> keybinds::Saved,
+) -> Vec<(&'static str, Vec<&'static keybinds::Command>)> {
+    let mut groups: Vec<(&'static str, Vec<&'static keybinds::Command>)> = Vec::new();
+    for command in keybinds::COMMANDS {
+        let chords = keybinds::chords(command, &saved_of(command.id));
+        if !command_matches(command, &chords, query) {
+            continue;
+        }
+        match groups.iter_mut().find(|(name, _)| *name == command.group) {
+            Some((_, list)) => list.push(command),
+            None => groups.push((command.group, vec![command])),
+        }
+    }
+    groups
 }
 
 /// The actions of the Advanced section that answer `query`.
@@ -370,7 +380,17 @@ fn about_matches(query: &str) -> bool {
 pub fn count_in(section: Section, query: &str) -> usize {
     let own = rows_of(section, query).len();
     own + match section {
-        Section::Keyboard => shortcuts_for(query).iter().map(|(_, s)| s.len()).sum(),
+        Section::Keyboard => {
+            let defaults = |_: &str| keybinds::Saved::Default;
+            shortcuts_for(query)
+                .iter()
+                .map(|(_, s)| s.len())
+                .sum::<usize>()
+                + commands_for(query, &defaults)
+                    .iter()
+                    .map(|(_, c)| c.len())
+                    .sum::<usize>()
+        }
         Section::Advanced | Section::Browsing => actions_for(section, query).len(),
         Section::About => usize::from(about_matches(query)),
         _ => 0,
@@ -460,6 +480,15 @@ pub fn reset_all(cx: &mut App) {
     for def in SETTINGS.iter().filter(|def| is_shown(def)) {
         Settings::reset(cx, def.key);
     }
+    reset_keys(cx);
+}
+
+/// Puts every command back on its own keys.
+fn reset_keys(cx: &mut App) {
+    for command in keybinds::COMMANDS {
+        Settings::set_dynamic(cx, &keybinds::setting_key(command.id), None);
+    }
+    keymap::reload(cx);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -570,6 +599,16 @@ pub struct SettingsView {
     /// What the content area last changed by: when, and whether the section changed (slides)
     /// or only the filter (fades).
     content_moved: Option<(Instant, u64, bool)>,
+    /// The command whose new key is being recorded (Keyboard section).
+    recording: Option<&'static str>,
+    /// Why the last recorded key was refused, and for which command.
+    key_notice: Option<(&'static str, SharedString)>,
+    /// When the notice or the prompt last changed, for its fade.
+    key_moved: Option<(Instant, u64)>,
+    /// The Change and Reset button of each command.
+    key_focus: HashMap<&'static str, (FocusHandle, FocusHandle)>,
+    /// Takes every key while one is being recorded, so a bound key is recorded, not run.
+    recorder: Option<Subscription>,
     /// Rows added by tests, to draw kinds the table has none of.
     #[cfg(test)]
     extra: Vec<&'static SettingDef>,
@@ -595,6 +634,11 @@ impl SettingsView {
             moved: HashMap::new(),
             moves: 0,
             content_moved: None,
+            recording: None,
+            key_notice: None,
+            key_moved: None,
+            key_focus: HashMap::new(),
+            recorder: None,
             #[cfg(test)]
             extra: Vec::new(),
             _settings: cx.observe_global::<Settings>(|_, cx| cx.notify()),
@@ -662,6 +706,119 @@ impl SettingsView {
             self.content_moved = Some((Instant::now(), self.moves, true));
         }
         self.section = section;
+        cx.notify();
+    }
+
+    // Keyboard ---------------------------------------------------------------------------------
+
+    fn saved_keys(cx: &App) -> HashMap<&'static str, Saved> {
+        let settings = Settings::get(cx);
+        keybinds::COMMANDS
+            .iter()
+            .map(|c| {
+                (
+                    c.id,
+                    keybinds::read_saved(settings.dynamic(&keybinds::setting_key(c.id))),
+                )
+            })
+            .collect()
+    }
+
+    fn stop_recording(&mut self) {
+        self.recording = None;
+        self.recorder = None;
+    }
+
+    fn note_key_move(&mut self) {
+        self.moves += 1;
+        self.key_moved = Some((Instant::now(), self.moves));
+    }
+
+    /// Starts listening for the next key as the new key of command `id`.
+    fn start_recording(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_recording();
+        self.recording = Some(id);
+        self.key_notice = None;
+        self.note_key_move();
+        let view = cx.entity().downgrade();
+        let handle = window.window_handle();
+        self.recorder = Some(cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() != handle {
+                return;
+            }
+            cx.stop_propagation();
+            let keystroke = event.keystroke.clone();
+            view.update(cx, |this, cx| this.record(keystroke, cx)).ok();
+        }));
+        cx.notify();
+    }
+
+    /// One key arrived while recording.
+    fn record(&mut self, keystroke: gpui::Keystroke, cx: &mut Context<Self>) {
+        let Some(id) = self.recording else { return };
+        let Some(command) = keybinds::command(id) else {
+            self.stop_recording();
+            return;
+        };
+        if keystroke.key == "escape" && !keystroke.modifiers.modified() {
+            self.stop_recording();
+            self.key_notice = None;
+            self.note_key_move();
+            cx.notify();
+            return;
+        }
+        // A modifier pressed on its own is the start of a chord.
+        if matches!(
+            keystroke.key.as_str(),
+            "shift" | "control" | "alt" | "platform" | "function"
+        ) {
+            return;
+        }
+        let Some(chord) = keybinds::chord_of(&keystroke) else {
+            self.key_notice = Some((
+                id,
+                "Hold Ctrl, Alt or Cmd with the key, or use a function key. Escape cancels.".into(),
+            ));
+            self.note_key_move();
+            cx.notify();
+            return;
+        };
+        let saved = Self::saved_keys(cx);
+        let saved_of = |other: &str| saved.get(other).cloned().unwrap_or(Saved::Default);
+        if let Some(other) = keybinds::conflict(command, &chord, &saved_of) {
+            self.key_notice = Some((
+                id,
+                format!(
+                    "{} is already used for \u{201c}{}\u{201d}. Press another key, or Escape to cancel.",
+                    keybinds::display(&chord, cfg!(target_os = "macos")),
+                    other.label
+                )
+                .into(),
+            ));
+            self.note_key_move();
+            cx.notify();
+            return;
+        }
+        // The shipped key is "no change", not an override.
+        let value = if command.defaults == [chord.as_str()] {
+            None
+        } else {
+            Some(chord)
+        };
+        self.stop_recording();
+        self.key_notice = None;
+        self.note_key_move();
+        Settings::set_dynamic(cx, &keybinds::setting_key(id), value);
+        keymap::reload(cx);
+        cx.notify();
+    }
+
+    fn reset_key(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        self.stop_recording();
+        self.key_notice = None;
+        self.note_key_move();
+        Settings::set_dynamic(cx, &keybinds::setting_key(id), None);
+        keymap::reload(cx);
         cx.notify();
     }
 
@@ -1464,65 +1621,192 @@ impl SettingsView {
             .child(name)
     }
 
-    fn render_keyboard(&self, colors: Colors) -> Div {
-        let mac = cfg!(target_os = "macos");
-        let groups = shortcuts_for(&self.query);
+    fn key_handles(
+        &mut self,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> (FocusHandle, FocusHandle) {
+        self.key_focus
+            .entry(id)
+            .or_insert_with(|| {
+                (
+                    cx.focus_handle().tab_stop(true),
+                    cx.focus_handle().tab_stop(true),
+                )
+            })
+            .clone()
+    }
+
+    /// A line of the keyboard lists: the name on the left, the keys on the right.
+    fn key_line(colors: Colors, name: &'static str, keys: Div) -> Div {
         div()
             .flex()
-            .flex_col()
-            .children(
-                groups
-                    .into_iter()
-                    .enumerate()
-                    .map(|(at, (name, shortcuts))| {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(Self::group_head(name, at == 0, colors))
-                            .children(shortcuts.into_iter().map(|s| {
-                                let keys = if mac {
-                                    s.keys.replace("Ctrl", "Cmd")
-                                } else {
-                                    s.keys.to_owned()
-                                };
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(space::S12)
-                                    .min_h(sizes::CONTROL)
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_size(text::BODY.size)
-                                            .text_color(colors.ink)
-                                            .child(s.action),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .flex()
-                                            .flex_row()
-                                            .flex_wrap()
-                                            .justify_end()
-                                            .gap(space::S4)
-                                            .children(keys.split(", ").map(|key| {
-                                                div()
-                                                    .px(space::S8)
-                                                    .py(space::S2)
-                                                    .rounded(radius::MARK)
-                                                    .bg(colors.field)
-                                                    .text_size(text::SMALL.size)
-                                                    .text_color(colors.ink2)
-                                                    .whitespace_nowrap()
-                                                    .child(key.to_owned())
-                                            })),
-                                    )
-                            }))
-                    }),
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(space::S12)
+            .min_h(sizes::CONTROL)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(text::BODY.size)
+                    .text_color(colors.ink)
+                    .child(name),
             )
+            .child(keys)
+    }
+
+    /// A stable small number per command, for element ids.
+    fn key_slot(id: &str) -> usize {
+        keybinds::COMMANDS
+            .iter()
+            .position(|c| c.id == id)
+            .unwrap_or(0)
+    }
+
+    fn render_keyboard(&mut self, colors: Colors, cx: &mut Context<Self>) -> Div {
+        let mac = cfg!(target_os = "macos");
+        let saved = Self::saved_keys(cx);
+        let saved_of = |id: &str| saved.get(id).cloned().unwrap_or(Saved::Default);
+        let reduced = motion::reduced(cx);
+        let fade = motion::timing_for(motion::QUICK, reduced);
+        let mut body = div().flex().flex_col();
+        let mut first = true;
+        for (group, commands) in commands_for(&self.query, &saved_of) {
+            let mut block = div()
+                .flex()
+                .flex_col()
+                .child(Self::group_head(group, first, colors));
+            first = false;
+            for command in commands {
+                let id = command.id;
+                let slot = Self::key_slot(id);
+                let (change_focus, reset_focus) = self.key_handles(id, cx);
+                let state = saved_of(id);
+                let recording = self.recording == Some(id);
+                let label = if recording {
+                    "Press the new keys".to_owned()
+                } else {
+                    let chords = keybinds::chords(command, &state);
+                    if chords.is_empty() {
+                        "Not set".to_owned()
+                    } else {
+                        chords
+                            .iter()
+                            .map(|c| keybinds::display(c, mac))
+                            .collect::<Vec<_>>()
+                            .join("  ")
+                    }
+                };
+                let change = Self::text_button(
+                    ("settings-key", slot),
+                    label,
+                    &change_focus,
+                    colors,
+                    true,
+                    recording,
+                );
+                let change = Self::pressable(change, cx, move |this, window, cx| {
+                    if this.recording == Some(id) {
+                        this.stop_recording();
+                        this.key_notice = None;
+                        cx.notify();
+                    } else {
+                        this.start_recording(id, window, cx);
+                    }
+                });
+                let mut side = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(space::S8)
+                    .child(change);
+                if state != Saved::Default {
+                    let reset = Self::text_button(
+                        ("settings-key-reset", slot),
+                        "Reset",
+                        &reset_focus,
+                        colors,
+                        true,
+                        false,
+                    )
+                    .h(sizes::CONTROL_SEGMENT)
+                    .bg(transparent_black())
+                    .text_size(text::SMALL.size)
+                    .text_color(colors.ink2);
+                    side = side.child(Self::pressable(reset, cx, move |this, _, cx| {
+                        this.reset_key(id, cx)
+                    }));
+                }
+                let mut line =
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(Self::key_line(colors, command.label, side));
+                if let Some((who, why)) = &self.key_notice
+                    && *who == id
+                {
+                    let note = div()
+                        .id(("settings-key-note", slot))
+                        .pb(space::S8)
+                        .text_size(text::SMALL.size)
+                        .text_color(colors.ink2)
+                        .child(why.clone());
+                    let recent = self
+                        .key_moved
+                        .filter(|(at, _)| at.elapsed() < fade.duration);
+                    line = line.child(match recent {
+                        Some((_, n)) => note
+                            .with_animation(
+                                ("settings-key-note-fade", n as usize),
+                                fade.animation(),
+                                |note, delta| note.opacity(delta),
+                            )
+                            .into_any_element(),
+                        None => note.into_any_element(),
+                    });
+                }
+                block = block.child(line);
+            }
+            body = body.child(block);
+        }
+        // The keys that cannot be changed.
+        for (name, shortcuts) in shortcuts_for(&self.query) {
+            let mut block = div()
+                .flex()
+                .flex_col()
+                .child(Self::group_head(name, first, colors));
+            first = false;
+            for s in shortcuts {
+                let keys = if mac {
+                    s.keys.replace("Ctrl", "Cmd")
+                } else {
+                    s.keys.to_owned()
+                };
+                let pills = div()
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap(space::S4)
+                    .children(keys.split(", ").map(|key| {
+                        div()
+                            .px(space::S8)
+                            .py(space::S2)
+                            .rounded(radius::MARK)
+                            .bg(colors.field)
+                            .text_size(text::SMALL.size)
+                            .text_color(colors.ink2)
+                            .whitespace_nowrap()
+                            .child(key.to_owned())
+                    }));
+                block = block.child(Self::key_line(colors, s.action, pills));
+            }
+            body = body.child(block);
+        }
+        body
     }
 
     fn render_actions(&mut self, section: Section, colors: Colors, cx: &mut Context<Self>) -> Div {
@@ -1691,7 +1975,7 @@ impl SettingsView {
             .any(|def| def.section == section && is_shown(def));
         let mut body = div().flex().flex_col().children(rows);
         match section {
-            Section::Keyboard => body = body.child(self.render_keyboard(colors)),
+            Section::Keyboard => body = body.child(self.render_keyboard(colors, cx)),
             Section::Advanced | Section::Browsing => {
                 body = body.child(self.render_actions(section, colors, cx));
             }
@@ -1871,6 +2155,7 @@ mod tests {
     #[test]
     fn the_sections_without_table_rows_answer_the_search_too() {
         assert_eq!(sections_with_matches("Alt+Up"), [(Section::Keyboard, 1)]);
+        assert_eq!(sections_with_matches("F2"), [(Section::Keyboard, 1)]);
         assert_eq!(
             sections_with_matches("cache folder"),
             [(Section::Advanced, 1)]
