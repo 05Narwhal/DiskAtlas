@@ -63,6 +63,8 @@ pub struct Colors {
     pub water_line: Hsla,
     /// The sheet's one-pixel outline at elevation 1 (`line` by day, `#22303A` by night).
     pub sheet_edge: Hsla,
+    /// Close caption button under the pointer: the one fixed system red, the same in both themes.
+    pub caption_close_hover: Hsla,
     /// Tint per kind glyph, indexed by `Glyph`; read through [`Colors::tint`].
     kind_tints: [Hsla; 12],
     /// Alpha of a kind's wash: 12 percent by day, 13 by night.
@@ -188,6 +190,7 @@ impl Colors {
             water: c(p.water),
             water_line: c(p.water_line),
             sheet_edge: c(p.sheet_edge),
+            caption_close_hover: c(0xC42B1C),
             kind_tints: p.kinds.map(c),
             wash_alpha: p.wash_alpha,
         }

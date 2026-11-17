@@ -156,7 +156,13 @@ pub mod metrics {
     /// Height of the breadcrumb separator.
     pub const CHEVRON_HEIGHT: Pixels = px(10.);
     /// Width of a window caption button (minimize, maximize, close).
-    pub const CAPTION_BUTTON_WIDTH: Pixels = px(42.);
+    pub const CAPTION_BUTTON_WIDTH: Pixels = px(46.);
+    /// Height of a window caption button.
+    pub const CAPTION_BUTTON_HEIGHT: Pixels = px(32.);
+    /// Height of the hairline between the window controls and the caption buttons.
+    pub const CAPTION_DIVIDER_HEIGHT: Pixels = px(16.);
+    /// Width of that hairline.
+    pub const CAPTION_DIVIDER_WIDTH: Pixels = px(1.);
     /// Height of the strip along the top edge that resizes the window on Windows. Matches the
     /// band GPUI hit-tests as the top resize edge (`SM_CYFRAME` at 100% scale).
     pub const WINDOW_RESIZE_BAND: Pixels = px(4.);

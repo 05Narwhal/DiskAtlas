@@ -41,6 +41,16 @@ pub mod icon {
     pub const MAXIMIZE: &str = "icons/maximize.svg";
     /// Window restore.
     pub const RESTORE: &str = "icons/restore.svg";
+    /// Settings button of the top bar.
+    pub const GEAR: &str = "icons/gear.svg";
+    /// Keep on top, off.
+    pub const PIN: &str = "icons/pin.svg";
+    /// Keep on top, on.
+    pub const PIN_FILLED: &str = "icons/pin_filled.svg";
+    /// Enter full screen.
+    pub const EXPAND: &str = "icons/expand.svg";
+    /// Leave full screen.
+    pub const CONTRACT: &str = "icons/contract.svg";
     /// Window close.
     pub const CLOSE: &str = "icons/close.svg";
     /// Folder row icon.
@@ -68,6 +78,11 @@ static ICONS: &[(&str, &[u8])] = embed![
     "maximize",
     "restore",
     "close",
+    "gear",
+    "pin",
+    "pin_filled",
+    "expand",
+    "contract",
     "folder",
     "file",
     "kind_application",
@@ -121,6 +136,11 @@ mod tests {
             icon::MAXIMIZE,
             icon::RESTORE,
             icon::CLOSE,
+            icon::GEAR,
+            icon::PIN,
+            icon::PIN_FILLED,
+            icon::EXPAND,
+            icon::CONTRACT,
             icon::FOLDER,
             icon::FILE,
         ];

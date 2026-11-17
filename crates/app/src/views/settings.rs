@@ -483,6 +483,8 @@ pub fn show(cx: &mut App, section: Option<Section>, query: &str) {
         size: size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)),
         min_size: size(px(MIN_SIZE.0), px(MIN_SIZE.1)),
         cascade: false,
+        minimizable: true,
+        pin_setting: None,
     };
     let query = query.to_owned();
     match aux_window::open(options, cx, move |_, cx| {

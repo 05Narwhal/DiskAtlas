@@ -10,7 +10,14 @@ Spec: `.claude/docs/design/x1-explorer-parity.md` §2, §6, §7. Plan: `.claude/
   - §2.2 fixed: cause and fix in the spec's "Changes during build". `platform/hide.rs` (one `unsafe` `ShowWindow`, reviewed), `aux_window::{close_from_system, remove}`, main window routed in `app.rs`. Verified: before, Alt+F4 logged `window not found` + `0x80040102` + `0x80070578` and Esc logged `window not found`; after, Quick Look and Properties 20 closes each (Esc and Alt+F4) logged nothing, and Julian's hand check (Quick Look, Properties, Settings, drags, main close) logged no warning or error. `cargo test -p disk-atlas` 754 passed; clippy clean.
   - `tools/screenshot/shot.ps1`: `comma` key name.
 
+- W2 (part, 2026-11-17):
+  - §2.3 drag: cause found and fixed (spec "Changes during build"). `aux_window::caption_drag` shared by the main bar and every aux bar. Verified on the running main window: a real drag on empty bar moved it by the drag distance; double click maximizes and restores. Aux bars use the same helper; not driven (no input scripts, see Surprises).
+  - §2.4 controls (sonnet-builder, reviewed): gear, pin (`window.main.on_top`), full screen (F11, `workspace::ToggleFullscreen`), divider, Min/Max/Close at 46x32, `caption_close_hover` token, icons gear/pin/pin_filled/expand/contract. Settings aux window minimizable; Quick Look pin (Windows). Dark screenshot checked.
+
 ## Left
+
+- W2 remainder: **log console** (§2.1 second bullet, `views/log_console.rs`, from `logging::ring()`/`log_dir()`), then the ◆ checkpoint (fmt, clippy, workspace tests, light+dark screenshots of the bar and aux bars, rebase, ff `dev`). Julian to hand-check: dragging Quick Look, Properties, Settings bars; pin and full-screen buttons.
+- Caveats from §2.4: Linux close button bypasses the "copy still running" prompt (`close_from_system`); caption buttons are 32 px top-aligned in the 48 px bar, a few px above the view buttons. Julian to judge.
 
 - W1 is committed on `lane-w-window`, not on `dev` yet (only the stubs are). It goes to `dev` with W2's checkpoint.
 - Item 31 (drag crash) did not reproduce after the close fix; no cause was proven. If it recurs, the log file now holds the panic or the last lines before it; look for `device lost`/`GPU_DEVICE_LOST` (hypothesis 4).
@@ -20,6 +27,8 @@ Spec: `.claude/docs/design/x1-explorer-parity.md` §2, §6, §7. Plan: `.claude/
 - E, Q: any new window must use `aux_window` (its frame installs `close_from_system`) or call `window.on_window_should_close(cx, aux_window::close_from_system)`; closing a window in code goes through `aux_window::close_window`, never `window.remove_window()` directly.
 
 ## Surprises
+
+- 2026-11-17: Defender showed "Review files that Microsoft Defender will send" prompts while three lanes build. No detections; sample-submission prompts on fresh unsigned binaries and on runtime-compiled input scripts (`Add-Type` + `mouse_event`) in Temp. Do not drive the app with such scripts; screen capture only. Julian was given the admin `Add-MpPreference -ExclusionPath` command for the repo.
 
 - `shot.ps1 -Title "Disk Atlas"` matches Claude Code's own window when the session name contains "Disk Atlas" and sends keys to it. Do not drive the app by title; Julian does hand checks and the session reads the log.
 - GPUI logs through `log`, not `tracing`; the subscriber's `tracing-log` bridge carries it. Its `log_err` lines have an empty target.
