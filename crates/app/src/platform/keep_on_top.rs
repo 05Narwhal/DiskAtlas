@@ -25,6 +25,10 @@ use gpui::Window;
 /// Puts `window` above all other windows (`on`), or back among them. A no-op off Windows (the setting is
 /// hidden there); a failure is logged, never fatal.
 pub fn set(window: &Window, on: bool) {
+    // GPUI's test windows panic when asked for a native handle (as in `hide::native`).
+    if cfg!(test) {
+        return;
+    }
     #[cfg(windows)]
     windows::set(window, on);
     #[cfg(not(windows))]
