@@ -19,9 +19,15 @@ Spec: `.claude/docs/design/x1-explorer-parity.md` §2, §6, §7. Plan: `.claude/
   - Review fixes: incremental ring copy (was cloning 5,000 lines under the logging lock); `window.log_console` registered as a hidden setting (bounds were not saved); `keep_on_top::set` no-op under `cfg(test)` (GPUI test windows panic on native handles; 11 Quick Look tests failed).
   - Checkpoint: fmt, clippy `-D warnings` clean, workspace tests 758 + 1124 passed; log console screenshotted day and night (scratch APPDATA with `theme = day|night`). W1 and W2 fast-forwarded to `dev`.
 
+- W3 (2026-11-17):
+  - §2.5 item 2: not a merge. Both Lexar NM790 4TB disks were listed but identical. Twins now show their drive letters or device number (sidebar detail "C: · 3.7 TB"; headers "Model · C:"). sonnet-builder built it, lead moved the note to the detail column after a screenshot showed it clipped. Screenshotted day and night. 2 tests.
+  - §6.6: `quick_access`, `known_folder`, `icon`, `thumbnail` real on Windows (opus-engineer; lead reviewed all 21 `unsafe` blocks: every handle/PWSTR/DC freed once, checked sizes, COM init balanced). Live on this machine: 7 pinned folders with icons, both known-folder forms, icons at size, 640x320 PNG -> 128x64. `windows` 0.61 added (already in the lock through GPUI). 5 tests + ignored `shell_live_report`.
+  - `shot.ps1`: `-ProcId` (target by process, never by title) and `-Print` (PrintWindow only, so other processes' windows on top do not show).
+  - `dev` fast-forwarded: E3/E5 and Q3/Q4 can use the four functions.
+
 ## Left
 
-- W3 next (missing drive; `shell.rs` real bodies for `quick_access`, `known_folder`, `icon`, `thumbnail`; ff `dev` when they work).
+- W4 next (helper crate). High effort.
 - Julian to hand-check: dragging Quick Look, Properties, Settings bars; pin and full-screen buttons; the main bar in light (only the log console was screenshotted in both themes this session).
 - Caveats from §2.4: Linux close button bypasses the "copy still running" prompt (`close_from_system`); caption buttons are 32 px top-aligned in the 48 px bar, a few px above the view buttons. Julian to judge.
 - Log console polish if Julian wants it: red/amber level colours need new theme tokens; chips are mouse-only (not tab stops); long lines clip.
@@ -33,6 +39,8 @@ Spec: `.claude/docs/design/x1-explorer-parity.md` §2, §6, §7. Plan: `.claude/
 - E, Q: any new window must use `aux_window` (its frame installs `close_from_system`) or call `window.on_window_should_close(cx, aux_window::close_from_system)`; closing a window in code goes through `aux_window::close_window`, never `window.remove_window()` directly.
 
 ## Surprises
+
+- 2026-11-17: lane Q's running app keeps a Quick Look webview window on top of the screen; `shot.ps1 -Print` captures past it. Screenshots for a clean state: scratch `APPDATA` with `DiskAtlas/settings` holding `theme = night|day`.
 
 - 2026-11-17: `tools/screenshot/shot.ps1` fails under pwsh 7 (`System.Threading.Thread` missing in Add-Type); run it with `powershell.exe -File`. Theme for screenshots: set `APPDATA` to a scratch folder holding `DiskAtlas/settings` with `theme = day|night`; capture-only, no input.
 
