@@ -139,3 +139,6 @@ Asks for other lanes: none. Julian: review the one new `unsafe` call (volume ser
 
 ## Left
 E8 onward. Asks for W: `Sources::open_host_folder`; a `LogConsole` action for "more" (unchanged).
+
+## E2–E7 merged into `dev` (2026-11-17, E7 session)
+The E6 merge is no longer blocked: main was clean after Q5, lane E rebased onto `dev` (Q6 on top; conflicts were only the spec notes and the `state/mod.rs` module list, both kept), gates passed on the result (fmt, clippy `-D warnings`, `cargo test --workspace`: 1999 passed), and `dev` was fast-forwarded to `lane-e-explorer`. Light and dark screenshots of the E2–E4 surfaces (menus, action row, Settings, command bar, path field, toast, Recycle Bin) are still owed to the final verification pass: none were taken.
