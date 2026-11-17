@@ -21,7 +21,6 @@
 //! midnight.
 
 // Q7 wires the tag chips to this; until then only the tests call it.
-#![allow(dead_code)]
 
 use disk_atlas_lib::search::FileMeta;
 

@@ -28,15 +28,19 @@
 use std::ops::Range;
 use std::time::Duration;
 
+use chrono::Local;
+
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    GlobalElementId, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render, ShapedLine, SharedString,
-    Style, Subscription, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill, point,
-    prelude::*, relative, size, transparent_black,
+    AnimationExt, AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase,
+    ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, FontWeight, GlobalElementId, HighlightStyle, InspectorElementId, IntoElement,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
+    Render, ShapedLine, SharedString, Style, StyledText, Subscription, TextRun, UTF16Selection,
+    UnderlineStyle, Window, deferred, div, fill, point, prelude::*, relative, size, svg,
+    transparent_black,
 };
 
+use crate::assets::icon;
 use crate::components::menu::MenuSlot;
 use crate::format::grouped;
 use crate::keymap::{SEARCH_FIELD, menu as menu_keys, search_field as actions};
@@ -45,9 +49,10 @@ use crate::state::menus::{BUILT, MenuState, MenuTarget, build};
 use crate::state::navigation::Navigation;
 use crate::state::order::SortSpec;
 use crate::state::search::{IndexState, Search, SearchEvent};
+use crate::state::search_tags::{Chip, highlight, suggest, take_typed};
 use crate::theme::{
-    Theme, metrics,
-    scale::{radius, size, space, text},
+    Theme, metrics, motion,
+    scale::{elevation, radius, size, space, text},
 };
 
 /// Most bytes the field holds. A query this long is already far beyond anything searched for,
@@ -337,7 +342,7 @@ impl LineBuffer {
 // ---------------------------------------------------------------------------------------------
 
 /// What the field says at its right edge.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Status {
     /// The index of the current source is being built.
     Indexing { entries: u64 },
@@ -345,6 +350,10 @@ enum Status {
     Results { count: usize, elapsed: Duration },
     /// The index could not be built.
     Unavailable,
+    /// File details (Created, picture tags) are being read: files done, files to do.
+    Reading { done: usize, total: usize },
+    /// The tags cannot apply here.
+    Notice(String),
 }
 
 /// "1 item", "312,000 items".
@@ -378,6 +387,14 @@ fn status_text(status: Status) -> String {
             format!("{results} · {}", elapsed_text(elapsed))
         }
         Status::Unavailable => "Unavailable".to_string(),
+        Status::Reading { done, total } => {
+            format!(
+                "Reading details… {} / {}",
+                grouped(done as u64),
+                grouped(total as u64)
+            )
+        }
+        Status::Notice(text) => text,
     }
 }
 
@@ -421,6 +438,13 @@ pub struct SearchField {
     navigation: Entity<Navigation>,
     /// The Cut, Copy, Paste menu, while it is open.
     menu: MenuSlot,
+    /// The tags offered for what is typed, and the byte offset in the text they replace.
+    suggestions: Vec<Chip>,
+    suggest_from: usize,
+    /// The highlighted suggestion, once the user moved to one.
+    selected: Option<usize>,
+    /// Set by Escape: the list stays shut until the text changes.
+    dismissed: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -450,6 +474,10 @@ impl SearchField {
             listing,
             navigation,
             menu: MenuSlot::default(),
+            suggestions: Vec::new(),
+            suggest_from: 0,
+            selected: None,
+            dismissed: false,
             _subscriptions: subscriptions,
         }
     }
@@ -510,11 +538,152 @@ impl SearchField {
         }
     }
 
-    /// Redraws, and tells the workspace when the text changed.
+    /// Redraws, and tells the workspace when the text changed. Typed forms in the text
+    /// (`kind:picture `) become chips first.
     fn finish(&mut self, changed: bool, cx: &mut Context<Self>) {
         if changed {
+            self.read_typed_forms(cx);
+            self.dismissed = false;
+            self.selected = None;
+            self.refresh_suggestions();
             cx.emit(SearchFieldEvent::Edited(self.buffer.text.clone()));
         }
+        cx.notify();
+    }
+
+    /// Turns every finished `key:value` word of the text into a chip.
+    fn read_typed_forms(&mut self, cx: &mut Context<Self>) {
+        let (chips, rest) = take_typed(&self.buffer.text, Local::now());
+        if chips.is_empty() {
+            return;
+        }
+        let rest = if rest.is_empty() {
+            String::new()
+        } else {
+            format!("{rest} ")
+        };
+        self.buffer.set_text(&rest);
+        self.add_chips(chips, cx);
+    }
+
+    /// Adds chips to the search's filters, starting the search when it is not under way.
+    fn add_chips(&mut self, chips: Vec<Chip>, cx: &mut Context<Self>) {
+        self.search.update(cx, |search, cx| {
+            if !search.is_active() {
+                search.activate(cx);
+            }
+            let mut filters = search.filters().clone();
+            for chip in chips {
+                filters.add_chip(chip);
+            }
+            search.set_filters(filters, cx);
+        });
+    }
+
+    /// Removes chip `at` (its close button, or Backspace at the start of the text).
+    fn remove_chip(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.search.update(cx, |search, cx| {
+            let mut filters = search.filters().clone();
+            filters.remove_chip(at);
+            search.set_filters(filters, cx);
+        });
+        cx.notify();
+    }
+
+    /// The suggestions for the text: for all of it, else for its last word.
+    fn refresh_suggestions(&mut self) {
+        let text = self.buffer.text.clone();
+        let now = Local::now();
+        self.suggest_from = 0;
+        self.suggestions = suggest(&text, now);
+        if self.suggestions.is_empty()
+            && let Some(space) = text.trim_end().rfind(char::is_whitespace)
+        {
+            let from = space + 1;
+            self.suggestions = suggest(&text[from..], now);
+            self.suggest_from = from;
+        }
+    }
+
+    /// Whether the list is open.
+    fn suggesting(&self, focused: bool) -> bool {
+        focused && !self.dismissed && !self.suggestions.is_empty()
+    }
+
+    /// Turns suggestion `at` into a chip and removes what it was suggested for from the text.
+    fn accept(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(chip) = self.suggestions.get(at).cloned() else {
+            return;
+        };
+        let keep = self
+            .buffer
+            .text
+            .get(..self.suggest_from)
+            .unwrap_or("")
+            .trim_end();
+        let text = if keep.is_empty() {
+            String::new()
+        } else {
+            format!("{keep} ")
+        };
+        self.buffer.set_text(&text);
+        self.add_chips(vec![chip], cx);
+        self.selected = None;
+        self.refresh_suggestions();
+        cx.emit(SearchFieldEvent::Edited(self.buffer.text.clone()));
+        cx.notify();
+    }
+
+    fn suggestion_next(
+        &mut self,
+        _: &actions::SuggestionNext,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let last = self.suggestions.len().saturating_sub(1);
+        self.selected = Some(self.selected.map_or(0, |at| (at + 1).min(last)));
+        cx.notify();
+    }
+
+    fn suggestion_previous(
+        &mut self,
+        _: &actions::SuggestionPrevious,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected = self.selected.and_then(|at| at.checked_sub(1));
+        cx.notify();
+    }
+
+    fn accept_suggestion(
+        &mut self,
+        _: &actions::AcceptSuggestion,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.accept(self.selected.unwrap_or(0), cx);
+    }
+
+    fn confirm_suggestion(
+        &mut self,
+        _: &actions::ConfirmSuggestion,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.selected {
+            Some(at) => self.accept(at, cx),
+            None => cx.emit(SearchFieldEvent::ToList),
+        }
+    }
+
+    fn dismiss_suggestions(
+        &mut self,
+        _: &actions::DismissSuggestions,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismissed = true;
+        self.selected = None;
         cx.notify();
     }
 
@@ -522,6 +691,14 @@ impl SearchField {
     fn status(&self, cx: &App) -> Option<Status> {
         let search = self.search.read(cx);
         let active = search.is_active();
+        if active {
+            if let Some((done, total)) = search.meta_progress() {
+                return Some(Status::Reading { done, total });
+            }
+            if let Some(notice) = search.notice() {
+                return Some(Status::Notice(notice.to_string()));
+            }
+        }
         if active && let Some(IndexState::Building { entries }) = search.current_index_state(cx) {
             return Some(Status::Indexing { entries: *entries });
         }
@@ -590,6 +767,14 @@ impl SearchField {
     }
 
     fn backspace(&mut self, _: &actions::Backspace, _: &mut Window, cx: &mut Context<Self>) {
+        // At the start of the text, Backspace takes the last chip off.
+        if self.buffer.cursor() == 0 && self.buffer.selected_text().is_empty() {
+            let chips = self.search.read(cx).filters().chips.len();
+            if chips > 0 {
+                self.remove_chip(chips - 1, cx);
+                return;
+            }
+        }
         let changed = self.buffer.delete_backward();
         self.finish(changed, cx);
     }
@@ -1017,9 +1202,143 @@ impl Render for SearchField {
             self.placeholder = placeholder.into();
         }
         let status = self.status(cx).map(status_text);
+        let suggesting = self.suggesting(focused);
+        let chip_count = self.search.read(cx).filters().chips.len();
+        let theme = Theme::get(cx);
+        let appearance = theme.appearance;
+        let chips: Vec<AnyElement> = self
+            .search
+            .read(cx)
+            .filters()
+            .chips
+            .iter()
+            .enumerate()
+            .map(|(at, chip)| {
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(space::S4)
+                    .pl(space::S8)
+                    .pr(space::S4)
+                    .py(space::S2)
+                    .rounded(radius::MARK)
+                    .bg(colors.well)
+                    .text_size(text::SMALL.size)
+                    .text_color(colors.ink)
+                    .whitespace_nowrap()
+                    .child(SharedString::from(chip.label.clone()))
+                    .child(
+                        div()
+                            .id(("tag-chip-close", at))
+                            .flex_none()
+                            .cursor(CursorStyle::Arrow)
+                            .rounded(radius::MARK)
+                            .hover(|style| style.bg(colors.hover))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.remove_chip(at, cx);
+                                }),
+                            )
+                            .child(
+                                svg()
+                                    .path(icon::CLOSE)
+                                    .w(space::S12)
+                                    .h(space::S12)
+                                    .text_color(colors.ink3),
+                            ),
+                    )
+                    .with_animation(
+                        SharedString::from(format!("tag-chip-in-{}", chip.label)),
+                        motion::QUICK.animation(),
+                        |chip, delta| chip.opacity(delta),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let query = self
+            .buffer
+            .text
+            .get(self.suggest_from..)
+            .unwrap_or("")
+            .to_owned();
+        let list = suggesting.then(|| {
+            let rows: Vec<AnyElement> = self
+                .suggestions
+                .iter()
+                .enumerate()
+                .map(|(at, chip)| {
+                    let mut runs = Vec::new();
+                    let mut offset = 0;
+                    for (part, bold) in highlight(&chip.label, &query) {
+                        let end = offset + part.len();
+                        if bold {
+                            runs.push((
+                                offset..end,
+                                HighlightStyle {
+                                    font_weight: Some(FontWeight::BOLD),
+                                    ..HighlightStyle::default()
+                                },
+                            ));
+                        }
+                        offset = end;
+                    }
+                    div()
+                        .id(("tag-suggestion", at))
+                        .px(space::S8)
+                        .py(space::S4)
+                        .rounded(radius::ROW)
+                        .text_size(text::SMALL.size)
+                        .text_color(colors.ink)
+                        .whitespace_nowrap()
+                        .when(self.selected == Some(at), |row| row.bg(colors.hover))
+                        .hover(|style| style.bg(colors.hover))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.accept(at, cx);
+                            }),
+                        )
+                        .child(StyledText::new(chip.label.clone()).with_highlights(runs))
+                        .into_any_element()
+                })
+                .collect();
+            deferred(
+                div()
+                    .absolute()
+                    .top(relative(1.))
+                    .left_0()
+                    .mt(space::S4)
+                    .w_full()
+                    .p(space::S4)
+                    .flex()
+                    .flex_col()
+                    .rounded(radius::WELL)
+                    .bg(colors.raised)
+                    .border_1()
+                    .border_color(colors.line)
+                    .shadow(elevation::popover(appearance, &colors))
+                    .occlude()
+                    .children(rows)
+                    .with_animation(
+                        "tag-suggestions-in",
+                        motion::QUICK.animation(),
+                        |list, delta| list.opacity(delta),
+                    ),
+            )
+            .with_priority(2)
+        });
 
         div()
-            .key_context(SEARCH_FIELD)
+            .key_context(if suggesting {
+                "SearchField Suggesting"
+            } else {
+                SEARCH_FIELD
+            })
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::left))
@@ -1039,6 +1358,11 @@ impl Render for SearchField {
             .on_action(cx.listener(Self::open_menu))
             .on_action(cx.listener(Self::escape))
             .on_action(cx.listener(Self::move_to_list))
+            .on_action(cx.listener(Self::suggestion_next))
+            .on_action(cx.listener(Self::suggestion_previous))
+            .on_action(cx.listener(Self::accept_suggestion))
+            .on_action(cx.listener(Self::confirm_suggestion))
+            .on_action(cx.listener(Self::dismiss_suggestions))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(
                 MouseButton::Right,
@@ -1049,12 +1373,14 @@ impl Render for SearchField {
             )
             // Out of the row's flow, so the gap does not open while the menu is shown.
             .children(self.menu.entity().map(|menu| div().absolute().child(menu)))
+            .children(list)
             .flex()
             .flex_row()
             .flex_none()
             .items_center()
             .gap(space::S8)
-            .w(metrics::SEARCH_FIELD_WIDTH)
+            // Room for the chips: the field grows with the first two.
+            .w(metrics::SEARCH_FIELD_WIDTH * (1.0 + 0.6 * chip_count.min(2) as f32))
             .h(size::CONTROL)
             .px(space::S8)
             .rounded(radius::FIELD)
@@ -1071,6 +1397,18 @@ impl Render for SearchField {
             })
             .text_size(text::BODY.size)
             .text_color(colors.ink)
+            .when(!chips.is_empty(), |field| {
+                field.child(
+                    div()
+                        .flex_none()
+                        .max_w(relative(0.6))
+                        .flex()
+                        .flex_row()
+                        .gap(space::S4)
+                        .overflow_hidden()
+                        .children(chips),
+                )
+            })
             .child(
                 div()
                     .flex_1()
