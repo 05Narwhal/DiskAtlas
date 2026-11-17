@@ -1310,6 +1310,85 @@ impl Explorer {
         .detach();
     }
 
+    /// Label the selection with `colour` (1 to 7), or clear it (0). The table is in memory; the
+    /// file is written off the UI thread.
+    fn label_selection(&mut self, colour: u8, cx: &mut Context<Self>) {
+        let paths: Vec<std::path::PathBuf> = self
+            .selected_host_paths(cx)
+            .iter()
+            .map(|item| item.path().to_path_buf())
+            .collect();
+        if paths.is_empty() || !crate::state::labels::set(&paths, colour) {
+            return;
+        }
+        cx.background_executor()
+            .spawn(async { crate::state::labels::save() })
+            .detach();
+        cx.notify();
+    }
+
+    /// Rotate the picture under the cursor a quarter turn, off the UI thread.
+    fn rotate(&mut self, quarters: i8, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.listing.read(cx).host_path_of_cursor(cx) else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let done = cx
+                .background_executor()
+                .spawn(async move { ops::rotate::rotate_file(&path, quarters) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.ops_notice = done
+                    .err()
+                    .map(|e| format!("Could not rotate the picture: {e}").into());
+                // The thumbnail and the modified time changed: read the folder again.
+                this.listing.update(cx, |listing, cx| listing.refresh(cx));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Compress the selection to a ZIP beside it, off the UI thread, then select the archive.
+    fn compress_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.selected_host_paths(cx);
+        if items.is_empty() || !self.guard_open(&items, cx) {
+            return;
+        }
+        let paths: Vec<std::path::PathBuf> =
+            items.iter().map(|item| item.path().to_path_buf()).collect();
+        let Some(archive) = ops::zip_up::archive_path(&paths) else {
+            return;
+        };
+        let name = archive
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.ops_notice = Some(format!("Compressing to \u{201c}{name}\u{201d}\u{2026}").into());
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let done = cx
+                .background_executor()
+                .spawn(async move { ops::zip_up::compress(&paths, &archive) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match done {
+                    Ok(_) => {
+                        this.ops_notice = None;
+                        this.pending_select = Some((name.clone(), false));
+                        this.show_toast(format!("Created {name}"), cx);
+                    }
+                    Err(e) => {
+                        this.ops_notice = Some(format!("Could not compress: {e}").into());
+                    }
+                }
+                this.listing.update(cx, |listing, cx| listing.refresh(cx));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// A left press on the row at `position`.
     fn press_row(&mut self, position: usize, event: &MouseDownEvent, cx: &mut Context<Self>) {
         // The empty area below the rows clears the selection; a row press must not reach it.
@@ -1359,6 +1438,10 @@ impl Explorer {
         let thumbs = self.thumbnails.read(cx);
         let mut wants = Vec::new();
         let edge = thumbnails::edge_for(f32::from(Density::default().icon_size()));
+        // Disk Atlas's own labels live on host files; the folder is looked up once per paint.
+        let label_folder = (!in_results)
+            .then(|| listing.host_folder_path(cx))
+            .flatten();
         let rows = range
             .map(|position| match listing.row(position) {
                 Some(row) => {
@@ -1377,6 +1460,9 @@ impl Explorer {
                     let mut file_row =
                         FileRow::new(&row, position, resource_column, listing.local_times())
                             .system(listing.system_of(&row))
+                            .label(label_folder.as_ref().map_or(0, |folder| {
+                                crate::state::labels::get(&folder.join(row.entry.name))
+                            }))
                             .thumbnail(picture)
                             .fresh(fresh)
                             .hover(hover)
@@ -2922,6 +3008,35 @@ impl Render for Explorer {
             .on_action(cx.listener(Self::share))
             .on_action(cx.listener(Self::open_with))
             .on_action(cx.listener(Self::set_wallpaper))
+            .on_action(cx.listener(|this, _: &context::RotateLeft, w, cx| this.rotate(-1, w, cx)))
+            .on_action(cx.listener(|this, _: &context::RotateRight, w, cx| this.rotate(1, w, cx)))
+            .on_action(cx.listener(|this, _: &context::Compress, w, cx| {
+                this.compress_selection(w, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &context::LabelRed, _, cx| this.label_selection(6, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &context::LabelOrange, _, cx| this.label_selection(7, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &context::LabelYellow, _, cx| this.label_selection(5, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &context::LabelGreen, _, cx| this.label_selection(2, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &context::LabelBlue, _, cx| this.label_selection(4, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &context::LabelPurple, _, cx| this.label_selection(3, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &context::LabelGray, _, cx| this.label_selection(1, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &context::ClearLabel, _, cx| this.label_selection(0, cx)),
+            )
             .on_action(cx.listener(|this, _: &context::CopyName, _, cx| {
                 this.copy_rows(CopyKind::Name, cx);
             }))

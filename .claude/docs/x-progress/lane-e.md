@@ -158,3 +158,21 @@ The E6 merge is no longer blocked: main was clean after Q5, lane E rebased onto 
 
 ## Left
 E9 ◆ (labels, Rotate and Compress, last motion pass). Asks for W: unchanged.
+
+## E9 partly done (2026-11-17) — handed off at the context budget
+- **Labels** (`state/labels.rs`): Disk Atlas's own colour labels on host paths, one process-wide table (Finder numbers 1–7), file `<config>/labels` (header + `colour\tpath` lines; 16 MiB / 100k entries / 4096-char caps, bad lines skipped, no line breaks stored), loaded at start in `main.rs`, saved off the UI thread after each change. `ops::rename`, `move_into` (both paths) and `delete_permanently` keep it right (`labels::moved/removed`). Rows on host folders draw the dot (`FileRow::label`, via the existing `label_dots` setting). Menu: **Label ›** submenu (Red…Gray, Clear label) on host file rows, actions `context::Label*`/`ClearLabel`. Q's hook: `labels::matches(path, colour)`, `labels::colour_named(name)`, `labels::paths_with(colour)`, `labels::counts()` (all in place, `dead_code` allowed until used). 4 tests.
+- **Rotate** (`ops/rotate.rs`): JPEG never re-compressed: orientation tag edited in place, or a 36-byte minimal EXIF inserted after a leading JFIF; an EXIF block with no orientation tag is refused with a message. Other formats decode, turn, re-encode in the same format (temp file then rename). Command-bar context buttons Rotate left/right (pictures), menu rows, `context::RotateLeft/Right`. 4 tests incl. truncation at every length.
+- **Compress to ZIP** (`ops/zip_up.rs`): new dependency **`zip` 9 (MIT, deflate only)**, recorded in `Cargo.toml`. New unique name beside the first item, links skipped, half-archive removed on error, runs on the background executor, selects the archive and toasts "Created …". Menu row `context::Compress`. 2 tests.
+- Gates: fmt, clippy `--workspace --all-targets -D warnings`, `cargo test --workspace` pass (859 app, 1144 lib).
+
+## E9 not done
+- **Labels sidebar section** (one row per colour in use, runs `label:<name>`): not built; needs lane Q's `label:` tag (Q7) to be on `dev`, then a sidebar section calling `labels::counts()` and starting the search.
+- **Settings › Appearance label-name editing**: not built (names are the defaults in `labels::default_name`). Label row of seven dots became a submenu (no coloured menu row exists).
+- Labels on icon tiles (dot beside name in icon view); labels shown on the Properties window.
+- **Compress** is not on the transfers queue/progress UI (spec 3.3): it shows a notice while it runs; **Rotate** is not undoable and works on one picture; Rotate/Compress have no keyboard shortcut (rebindable list unchanged).
+- **Motion pass over E surfaces (§9) not done**, nor the E7 leftover (number cross-fade on a changed folder size). Known gaps from earlier units: Settings help-text reveal, bin view buttons dim without a fade, menu scale 0.98 (GPUI `Div` has no scale).
+- No screenshots (shot-tool risk); light and dark of the Label submenu, rotate buttons and dots still owed to the final pass.
+- E9 ◆ merge: see below.
+
+## Left
+E9 remainder (sidebar Labels section after Q7, label name editing, tile dots, motion pass) as a second E9 session; then lane E is done.

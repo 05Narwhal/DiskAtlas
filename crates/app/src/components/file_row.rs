@@ -335,6 +335,14 @@ impl FileRow {
         self
     }
 
+    /// Overrides the label colour (0 to 7): Disk Atlas's own label on a host file.
+    pub fn label(mut self, colour: u8) -> Self {
+        if colour != 0 {
+            self.label = colour;
+        }
+        self
+    }
+
     /// Marks the row as a housekeeping item: its Kind column says what it is, and it is drawn at
     /// [`metrics::SYSTEM_ITEM_OPACITY`].
     pub fn system(mut self, item: Option<SystemItem>) -> Self {

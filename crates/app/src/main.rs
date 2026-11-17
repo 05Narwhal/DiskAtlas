@@ -58,6 +58,7 @@ fn main() {
             // One small synchronous read, before the first window opens.
             cx.set_global(state::settings::Settings::load());
             state::device_access::DeviceAccess::start(cx);
+            state::labels::load();
             // Reduced motion: the environment variable now, the system's answer shortly after.
             theme::motion::init(cx);
             frame_trace::init(cx);

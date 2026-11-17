@@ -25,6 +25,7 @@ pub mod facts;
 pub mod goto;
 pub mod icon_grid;
 pub mod keybinds;
+pub mod labels;
 pub mod listing;
 pub mod loader;
 pub mod menus;
