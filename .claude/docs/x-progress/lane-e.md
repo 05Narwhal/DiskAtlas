@@ -142,3 +142,19 @@ E8 onward. Asks for W: `Sources::open_host_folder`; a `LogConsole` action for "m
 
 ## E2–E7 merged into `dev` (2026-11-17, E7 session)
 The E6 merge is no longer blocked: main was clean after Q5, lane E rebased onto `dev` (Q6 on top; conflicts were only the spec notes and the `state/mod.rs` module list, both kept), gates passed on the result (fmt, clippy `-D warnings`, `cargo test --workspace`: 1999 passed), and `dev` was fast-forwarded to `lane-e-explorer`. Light and dark screenshots of the E2–E4 surfaces (menus, action row, Settings, command bar, path field, toast, Recycle Bin) are still owed to the final verification pass: none were taken.
+
+## E8 done (2026-11-17)
+- `state/keybinds.rs` (pure + tests): `COMMANDS` table of 28 rebindable commands (id, group, label, default chords, scope App/List, binder), `read_saved`/`chords`/`normalize`/`chord_of` (modifier-less letters, Tab, Escape, lone modifiers refused), `conflict` (scope-aware, counts saved keys and unbound commands), `display`, `bindings`. Override = setting `key.<id> = <chord>` or `none` (family prefix `key.` added in `settings.rs`); a bad value reads as the defaults.
+- `keymap::init` binds the table from the settings; `keymap::reload(cx)` = `clear_key_bindings` + `init` (GPUI cannot remove one binding). The literal bindings that moved into the table were removed from `init`.
+- Menus and tooltips already read the live keymap (`menu.rs::shortcuts_for` via `Window::bindings_for_action`), so a rebinding shows there with no further change; no hardcoded "Ctrl+" strings remain outside the fixed-keys list and two help sentences (bytes view "Ctrl+G", toast "Ctrl+Z").
+- Settings > Keyboard: the table grouped and searchable (matches label, group, current and shipped chords), a button per command shows its keys; click records the next key (app-wide `intercept_keystrokes` while recording, so a bound key is recorded not run), Escape cancels, a conflict shows "<keys> is already used for “<command>”" and keeps recording, Reset appears when changed; "Fixed keys" group lists the arrows and panel keys. "Reset every setting" also clears key overrides. Notice fades with `motion::QUICK` (reduced-aware).
+- Checks: `cargo test -p disk-atlas` 853 passed; fmt; clippy fails only in other lane's uncommitted `state/search.rs` / `search_tags.rs` (collapsible_if), none in E8 files.
+
+## E8 not done / deviations
+- Not in the audit list because the feature does not exist: Ctrl+N new window, Ctrl+W on the main window (no multi-window), Ctrl+Y redo (the undo stack has no redo). Add the commands to `COMMANDS` when those land.
+- Only one chord per command once changed (shipped extras like Alt+D are replaced). Backspace, Enter, arrows, Space-in-Quick-Look and panel keys are fixed (listed under "Fixed keys").
+- No screenshot and no live recorder test (shot-tool risk; GPUI keystroke interception is app-wide, guarded by window handle). Julian's end check: rebind a key, see it in the right-click menu, conflict notice, Reset, light and dark.
+- The working tree held another session's uncommitted work (`search_tags.rs`, `search.rs`, `search_field.rs`, `lib/search/query.rs`); not touched or committed here. `cargo fmt --all` may have reformatted those files.
+
+## Left
+E9 ◆ (labels, Rotate and Compress, last motion pass). Asks for W: unchanged.

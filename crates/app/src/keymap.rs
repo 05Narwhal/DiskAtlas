@@ -20,6 +20,16 @@
 
 use gpui::{App, KeyBinding};
 
+use crate::state::keybinds;
+use crate::state::settings::Settings;
+
+/// Binds every key again after a key was changed in Settings: GPUI cannot remove one binding, so
+/// the whole keymap is cleared and installed from the settings.
+pub fn reload(cx: &mut App) {
+    cx.clear_key_bindings();
+    init(cx);
+}
+
 /// Key context of the file list (`views/explorer.rs`).
 pub const FILE_LIST: &str = "FileList";
 
@@ -218,6 +228,16 @@ pub mod search_field {
             Escape,
             /// Move focus to the first result in the list.
             ToList,
+            /// Highlight the previous search tag suggestion.
+            SuggestionPrevious,
+            /// Highlight the next search tag suggestion.
+            SuggestionNext,
+            /// Turn the highlighted (or first) suggestion into a chip (Tab).
+            AcceptSuggestion,
+            /// Turn the highlighted suggestion into a chip; with none highlighted, go to the list.
+            ConfirmSuggestion,
+            /// Close the suggestion list.
+            DismissSuggestions,
         ]
     );
 }
@@ -557,11 +577,20 @@ pub mod controls {
     );
 }
 
-/// Installs every key binding. Call once at startup.
+/// Installs every key binding. Call once at startup, after the settings are loaded: the keys a
+/// person changed in Settings > Keyboard (`key.<command> = <chord>`) are read from them.
 pub fn init(cx: &mut App) {
     use controls::*;
     use file_list::*;
     use workspace::*;
+
+    // The rebindable commands: the defaults, or what the settings say.
+    let saved = |id: &str| match cx.try_global::<Settings>() {
+        Some(settings) => keybinds::read_saved(settings.dynamic(&keybinds::setting_key(id))),
+        None => keybinds::Saved::Default,
+    };
+    let bindings = keybinds::bindings(&saved);
+    cx.bind_keys(bindings);
 
     let list = Some(FILE_LIST);
     cx.bind_keys([
@@ -582,22 +611,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-home", SelectToFirst, list),
         KeyBinding::new("shift-end", SelectToLast, list),
         KeyBinding::new("enter", Open, list),
-        KeyBinding::new("secondary-a", SelectAll, list),
         // Backspace is the file list's own, so a text field can keep it.
         KeyBinding::new("backspace", GoUp, list),
-        KeyBinding::new("secondary-enter", ShowInFolder, list),
-        KeyBinding::new("shift-enter", OpenInApp, list),
-        KeyBinding::new("secondary-shift-c", CopyToComputer, list),
-        KeyBinding::new("f2", host_ops::Rename, list),
-        KeyBinding::new("secondary-shift-n", host_ops::NewFolder, list),
-        KeyBinding::new("delete", host_ops::MoveToTrash, list),
-        KeyBinding::new("shift-delete", host_ops::DeletePermanently, list),
-        KeyBinding::new("secondary-z", host_ops::Undo, list),
-        KeyBinding::new("secondary-c", host_ops::CopyItems, list),
-        KeyBinding::new("secondary-x", host_ops::CutItems, list),
-        KeyBinding::new("secondary-v", host_ops::PasteItems, list),
-        // The list hands Space back when it continues a name being typed.
-        KeyBinding::new("space", quick_look::Toggle, list),
         KeyBinding::new("menu", menu::Open, list),
         KeyBinding::new("shift-f10", menu::Open, list),
     ]);
@@ -620,30 +635,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-f10", menu::Open, Some(SIDEBAR)),
     ]);
     cx.bind_keys([
-        KeyBinding::new("alt-left", GoBack, None),
-        KeyBinding::new("alt-right", GoForward, None),
-        KeyBinding::new("alt-up", GoUp, None),
-        // Alt+Enter and Ctrl+I (Cmd+I, "Get Info", on macOS) open Properties; the details pane's
-        // toggle moved to Ctrl+Shift+I (decision 36).
-        KeyBinding::new("alt-enter", Properties, None),
-        KeyBinding::new("secondary-i", Properties, None),
-        KeyBinding::new("secondary-shift-i", ToggleDetails, None),
-        KeyBinding::new("secondary-o", OpenImage, None),
-        KeyBinding::new("secondary-shift-o", OpenImageFolder, None),
         KeyBinding::new("tab", FocusNext, None),
         KeyBinding::new("shift-tab", FocusPrev, None),
-        KeyBinding::new("secondary-f", Search, None),
-        KeyBinding::new("secondary-l", EditPath, None),
-        KeyBinding::new("alt-d", EditPath, None),
-        KeyBinding::new("f5", Refresh, None),
-        KeyBinding::new("secondary-shift-.", ToggleHidden, None),
-        KeyBinding::new("secondary-,", OpenSettings, None),
-        KeyBinding::new("secondary-shift-l", OpenLogConsole, None),
         // Quick Look's own F11 binding below is more specific, so it wins in that window.
         KeyBinding::new("f11", ToggleFullscreen, None),
-        KeyBinding::new("secondary-1", ShowList, None),
-        KeyBinding::new("secondary-2", ShowIcons, None),
-        KeyBinding::new("secondary-3", ShowSpaceMap, None),
         // Ctrl on every platform, as the design says: Cmd+Tab is the system's.
         KeyBinding::new("ctrl-tab", quick_look::NextTab, None),
         KeyBinding::new("ctrl-shift-tab", quick_look::PreviousTab, None),
@@ -771,6 +766,32 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", field::ToList, field_context),
         KeyBinding::new("menu", menu::Open, field_context),
         KeyBinding::new("shift-f10", menu::Open, field_context),
+        // While the suggestion list is open (the field's context then also says `Suggesting`).
+        KeyBinding::new(
+            "down",
+            field::SuggestionNext,
+            Some("SearchField && Suggesting"),
+        ),
+        KeyBinding::new(
+            "up",
+            field::SuggestionPrevious,
+            Some("SearchField && Suggesting"),
+        ),
+        KeyBinding::new(
+            "tab",
+            field::AcceptSuggestion,
+            Some("SearchField && Suggesting"),
+        ),
+        KeyBinding::new(
+            "enter",
+            field::ConfirmSuggestion,
+            Some("SearchField && Suggesting"),
+        ),
+        KeyBinding::new(
+            "escape",
+            field::DismissSuggestions,
+            Some("SearchField && Suggesting"),
+        ),
     ]);
     let menu_context = Some(MENU);
     cx.bind_keys([
