@@ -35,6 +35,7 @@ pub mod properties;
 pub mod quick_look;
 pub mod recycle;
 pub mod rename;
+pub mod saved_sizes;
 pub mod search;
 pub mod selection;
 pub mod settings;

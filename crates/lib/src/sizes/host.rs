@@ -3983,6 +3983,7 @@ also broken on /Volumes/X (
     }
 
     #[test]
+    #[allow(clippy::needless_range_loop)] // `i` also indexes `full` and the remap
     fn unread_folders_survive_a_save_and_are_measured_when_asked() {
         let tmp = TempDir::new();
         sample_tree(tmp.path());

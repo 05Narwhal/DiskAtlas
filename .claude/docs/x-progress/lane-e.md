@@ -125,3 +125,17 @@ Committed `3c2a6f0`. Engine (`crates/lib/src/sizes/`):
 6. App tests: identity differs with serial and with root; file name is stable and hex; prune plan; cadence; load of a missing, truncated or other-drive file gives `None` without panicking; a seeded `HostSizes` read through `RowSize::Live`/`SizeState::from_host` shows `Exact`, not `Running`. One GPUI test if the harness in `sizes.rs` (`TestAppContext`) makes it cheap: seed a file in a temp cache dir, open a folder, size is `Exact` before any walk.
 7. Then the E7 gates (fmt, clippy `-D warnings`, `cargo test --workspace`) and commit.
 Asks for other lanes: none. Julian: review the one new `unsafe` call (volume serial) when it lands.
+
+## E7 done (2026-11-17, app side)
+- `platform/volume.rs`: `serial(path) -> Option<u64>` (Windows `GetVolumePathNameW` + `GetVolumeInformationW`, the one new `unsafe`, SAFETY comments, bounded buffers, path length and NUL checked; Unix `dev()`). **Julian: review this `unsafe`.**
+- `state/saved_sizes.rs`: cache folder `sizes/` (sibling of `index/`), identity = FNV of the lower-cased root + serial, file name = 16 hex of the root hash + `.dsz` (serial not in the name, so a changed drive overwrites its stale file), `load`/`save` (tmp + rename, inside the cache folder only), prune (not ours / older than 30 days / more than 16), `wait_before_save` (5 min pacing). 6 tests incl. truncation at every length, wrong serial, far-future clock, junk bytes, and a fresh tree seeded from a saved one reads `Exact` before any request.
+- `state/sizes.rs`: `create_host` loads and seeds on the background executor (not when `folder_sizes` is Off, not without a serial); `host_created` then runs `refresh_saved(shown folder)` on the background executor, so there is no "calculating" state; `drain` marks changed host sources unsaved and arms one 5-minute timer; `save_unsaved` snapshots and writes on the background executor; `cx.on_app_quit` runs the same (GPUI waits only 100 ms; the timer is the backstop). Skipped (network) drives never reach `Ready`, so they are never saved.
+- Engine test lint fixed (`needless_range_loop`). Gates: fmt, clippy `-D warnings`, `cargo test --workspace` (1991 passed).
+
+## E7 not done
+- **Cross-fade of a changed number is not built.** Rows are stateless elements; a GPUI animation keyed by text would also fade whenever a row scrolls in. It needs the previous value per row (e.g. `Listing` noting which rows' size changed on a `host_tick`). Left to E9's motion pass.
+- No screenshot (no new UI; shot-tool risk). To see it work: open a big folder, quit, relaunch: sizes show at once. Files are in `<cache>/sizes/*.dsz`.
+- Fuzz target `saved_sizes` has no seeds and was not run (Windows).
+
+## Left
+E8 onward. Asks for W: `Sources::open_host_folder`; a `LogConsole` action for "more" (unchanged).
