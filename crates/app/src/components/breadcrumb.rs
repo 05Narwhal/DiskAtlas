@@ -33,12 +33,16 @@ type SelectHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 /// What a right press on a segment does: gets the segment's depth and the pointer's place.
 type ContextHandler = Rc<dyn Fn(usize, Point<Pixels>, &mut Window, &mut App)>;
 
+/// What a click beside the segments does.
+type EmptyHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// The breadcrumb: one segment per folder of the path, root first.
 #[derive(IntoElement)]
 pub struct Breadcrumb {
     names: Vec<SharedString>,
     on_select: SelectHandler,
     on_context_menu: Option<ContextHandler>,
+    on_empty_click: Option<EmptyHandler>,
 }
 
 impl Breadcrumb {
@@ -52,7 +56,14 @@ impl Breadcrumb {
             names,
             on_select: Rc::new(on_select),
             on_context_menu: None,
+            on_empty_click: None,
         }
+    }
+
+    /// Called on a click on the bar between and beside the segments (the editable path).
+    pub fn on_empty_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_empty_click = Some(Rc::new(handler));
+        self
     }
 
     /// Called on a right press on any segment, the current folder's included.
@@ -121,14 +132,24 @@ impl RenderOnce for Breadcrumb {
                     // A clickable segment must not count as part of the bar's drag area.
                     .occlude()
                     .on_mouse_down(MouseButton::Right, on_right)
-                    .on_click(move |_, window, cx| on_select(depth, window, cx))
+                    .on_click(move |_, window, cx| {
+                        // The click is the segment's, not the bar's.
+                        cx.stop_propagation();
+                        on_select(depth, window, cx);
+                    })
                     .child(name)
                     .into_any_element()
             };
             path = path.child(segment);
         }
 
+        let on_empty = self.on_empty_click;
         div()
+            .id("crumb-bar")
+            .when_some(on_empty, |bar, handler| {
+                bar.occlude()
+                    .on_click(move |_, window, cx| handler(window, cx))
+            })
             .flex_1()
             .min_w_0()
             .h_full()

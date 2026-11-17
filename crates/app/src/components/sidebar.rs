@@ -21,9 +21,8 @@
 //! mount sit behind a quiet "N other partitions" row. A disk whose volumes the host already
 //! mounts is left out of Disks; its volumes show under This computer with the disk's model. A
 //! device that could not be opened is one selectable row, and a notice under Disks offers to
-//! restart with the rights to read it (`r1-redesign.md` 3.1 and 3.2). Host folders and drives are plain rows. "Open disk image" sits at the bottom,
-//! with "Open disk image folder" under it where the platform's file prompt cannot pick files and
-//! folders together.
+//! restart with the rights to read it (`r1-redesign.md` 3.1 and 3.2). Host folders and drives are plain rows. Opening a disk image lives in the command
+//! bar's "more" menu, in `Ctrl+O`, and in dropping a file on the window.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -32,17 +31,17 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    Action, AnyElement, AnyView, ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle,
-    FontWeight, HighlightStyle, IntoElement, MouseButton, MouseDownEvent, Pixels, Point, Render,
-    SharedString, Stateful, StyledText, Subscription, Transformation, Window, canvas, div,
-    prelude::*, radians, relative, svg,
+    AnyElement, AnyView, ClipboardItem, Context, Div, Entity, FocusHandle, FontWeight,
+    HighlightStyle, IntoElement, MouseButton, MouseDownEvent, Pixels, Point, Render, SharedString,
+    Stateful, StyledText, Subscription, Transformation, Window, canvas, div, prelude::*, radians,
+    relative, svg,
 };
 
 use crate::assets::icon;
 use crate::components::menu::{CloseReason, MenuSlot};
 use crate::elevation::{self, Restart};
 use crate::format;
-use crate::keymap::workspace::{OpenImage, OpenImageFolder, Search};
+use crate::keymap::workspace::Search;
 use crate::keymap::{SIDEBAR, context, menu as menu_keys};
 use crate::state::menus::{BUILT, DiskFacts, MenuState, MenuTarget, VolumeFacts, build};
 use crate::state::navigation::{Location, Navigation};
@@ -1276,7 +1275,6 @@ impl Render for Sidebar {
         let groups: Vec<SourceGroup> = entries.iter().map(Entry::group).collect();
         // Sparse bundles are folders: where the prompt cannot pick files and folders together,
         // they need a control of their own.
-        let folder_button = !cx.can_select_mixed_files_and_dirs();
 
         let mut list = div()
             .id("sidebar-list")
@@ -1379,67 +1377,8 @@ impl Render for Sidebar {
             .flex()
             .flex_col()
             .child(list)
-            .child(open_image_buttons(&colors, folder_button, cx))
             .children(self.menu.entity())
     }
-}
-
-/// The controls at the bottom of the sidebar: "Open disk image" (Ctrl+O) and, when
-/// `with_folder` is set, "Open disk image folder" (Ctrl+Shift+O) directly under it.
-fn open_image_buttons(colors: &Colors, with_folder: bool, cx: &Context<Sidebar>) -> Div {
-    let mut buttons = div()
-        .flex_none()
-        .flex()
-        .flex_col()
-        .gap(space::S4)
-        .px(space::S8)
-        .pb(space::S8)
-        .child(image_button(
-            "open-disk-image",
-            "Open disk image",
-            OpenImage,
-            colors,
-            cx,
-        ));
-    if with_folder {
-        buttons = buttons.child(image_button(
-            "open-disk-image-folder",
-            "Open disk image folder",
-            OpenImageFolder,
-            colors,
-            cx,
-        ));
-    }
-    buttons
-}
-
-/// A plain full-width control that dispatches `action` when clicked.
-fn image_button(
-    id: &'static str,
-    label: &'static str,
-    action: impl Action,
-    colors: &Colors,
-    cx: &Context<Sidebar>,
-) -> Stateful<Div> {
-    let (hover, pressed) = (colors.hover, colors.field);
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .w_full()
-        .h(size::CONTROL)
-        .rounded(radius::ROW)
-        .border_1()
-        .border_color(colors.line)
-        .text_color(colors.ink)
-        .cursor_pointer()
-        .hover(move |style| style.bg(hover))
-        .active(move |style| style.bg(pressed))
-        .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {
-            window.dispatch_action(action.boxed_clone(), cx);
-        }))
-        .child(label)
 }
 
 #[cfg(test)]

@@ -413,6 +413,22 @@ fn folder_menu(source: &SourceFacts, in_search: bool, state: &MenuState) -> Vec<
         }
     }
     let mut first = Vec::new();
+    let view = view_items(state);
+    if !view.is_empty() {
+        first.push(MenuItem::submenu("View", view).icon(Icon::Sidebar));
+    }
+    first.push(sort);
+    vec![
+        first,
+        host,
+        folder,
+        properties_group(state, workspace::Properties),
+    ]
+}
+
+/// The View entries: layouts and the two visibility toggles. Shared by the folder menu and the
+/// command bar.
+pub fn view_items(state: &MenuState) -> Vec<MenuItem> {
     let mut view = Vec::new();
     if state.built.space_map {
         view.push(MenuItem::action("List", workspace::ShowList));
@@ -432,21 +448,12 @@ fn folder_menu(source: &SourceFacts, in_search: bool, state: &MenuState) -> Vec<
                 .checked(state.show_system),
         );
     }
-    if !view.is_empty() {
-        first.push(MenuItem::submenu("View", view).icon(Icon::Sidebar));
-    }
-    first.push(sort);
-    vec![
-        first,
-        host,
-        folder,
-        properties_group(state, workspace::Properties),
-    ]
+    view
 }
 
 /// The columns to sort by and the direction, with the current ones checked. `relevance` adds the
 /// two columns only search results have.
-fn sort_items(
+pub fn sort_items(
     state: &MenuState,
     relevance: bool,
     resource_fork: bool,

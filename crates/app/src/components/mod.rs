@@ -16,6 +16,7 @@
 //! Interface components.
 
 pub mod breadcrumb;
+pub mod command_bar;
 pub mod copy_ui;
 pub mod details;
 pub mod disk_strip;
@@ -24,6 +25,7 @@ pub mod html_pane;
 pub mod icon_tile;
 pub mod markdown;
 pub mod menu;
+pub mod path_field;
 pub mod rename_text;
 pub mod search_field;
 pub mod sidebar;

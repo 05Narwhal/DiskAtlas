@@ -29,6 +29,8 @@ pub enum Step {
     Moved { from: PathBuf, to: PathBuf },
     /// An empty folder was made.
     NewFolder { path: PathBuf },
+    /// An empty text file was made.
+    NewFile { path: PathBuf },
     /// Items were copied; the copies are `created`.
     Copied { created: Vec<PathBuf> },
     /// Items that were at these paths went to the Recycle Bin.
@@ -59,6 +61,21 @@ impl Step {
                     name_of(path)
                 )
             }),
+            Self::NewFile { path } => {
+                // Only an empty file goes: what was typed into it since is not ours to delete.
+                if std::fs::metadata(path).is_ok_and(|meta| meta.len() > 0) {
+                    return Err(format!(
+                        "\u{201c}{}\u{201d} has text in it now, so it stays.",
+                        name_of(path)
+                    ));
+                }
+                std::fs::remove_file(path).map_err(|error| {
+                    format!(
+                        "Could not remove \u{201c}{}\u{201d}: {error}",
+                        name_of(path)
+                    )
+                })
+            }
             Self::Copied { created } => {
                 let paths: Vec<HostPath> = created
                     .iter()
@@ -152,6 +169,19 @@ mod tests {
                 path: PathBuf::from("10")
             }
         );
+    }
+
+    #[test]
+    fn a_new_text_file_is_only_undone_while_empty() {
+        let dir = Temp::new("undofile");
+        let path = dir.0.join("New text file.txt");
+        std::fs::write(&path, b"typed").unwrap();
+        let step = Step::NewFile { path: path.clone() };
+        assert!(step.undo().is_err());
+        assert!(path.exists());
+        std::fs::write(&path, b"").unwrap();
+        step.undo().unwrap();
+        assert!(!path.exists());
     }
 
     #[test]
