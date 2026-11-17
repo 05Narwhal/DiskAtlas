@@ -347,14 +347,6 @@ fn paste_job(items: &[HostPath], dir: &HostPath, cut: bool, conflict: Conflict) 
 /// The tile side, in pixels, from which a folder tile fans its pictures (spec 4.4).
 const FAN_FROM: f32 = 96.0;
 
-/// A folder under a drag: the selection fill at low opacity and a 1 px outline (§9).
-fn drop_style(style: gpui::StyleRefinement, cx: &App) -> gpui::StyleRefinement {
-    let colors = Theme::get(cx).colors;
-    style
-        .bg(colors.mark.opacity(0.16))
-        .border_1()
-        .border_color(colors.mark)
-}
 
 /// The thumbnail of `row` when it is a picture and the listing is a plain folder; a miss is
 /// added to `wants` for the pipeline.
@@ -548,8 +540,20 @@ pub struct Explorer {
     shown_depth: usize,
     /// The new folder's listing coming in.
     slide: Option<Slide>,
+    /// The folder row a drag has hovered over, which opens after [`SPRING_DELAY`].
+    spring: Option<usize>,
+    /// When the list last auto-scrolled under a drag.
+    last_edge_scroll: Option<Instant>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// How long a drag hovers over a folder before it opens (spring-loading).
+const SPRING_DELAY: Duration = Duration::from_millis(700);
+
+/// The band at the list's top and bottom edge where a drag scrolls it, and the pause between
+/// steps.
+const EDGE_BAND: f32 = 28.0;
+const EDGE_STEP: Duration = Duration::from_millis(70);
 
 impl Explorer {
     /// Shows the rows of `listing`, with the filter controls of `filter_row` above them while
@@ -566,6 +570,12 @@ impl Explorer {
         let subscriptions = vec![
             cx.subscribe(&search, |_, _, _: &SearchEvent, cx| cx.notify()),
             cx.observe(&thumbnails, |_, _, cx| cx.notify()),
+            cx.observe_global_in::<dnd::DropRequests>(window, |this, window, cx| {
+                for (items, target) in dnd::DropRequests::take(cx) {
+                    let items = items.into_iter().map(HostPath::external).collect();
+                    this.drop_into(items, HostPath::external(target), window, cx);
+                }
+            }),
             cx.subscribe(&view, |this, _, _: &ViewEvent, cx| {
                 // The other layout has other row heights: start at the top.
                 this.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -626,6 +636,8 @@ impl Explorer {
             last_step: None,
             shown_depth: 0,
             slide: None,
+            spring: None,
+            last_edge_scroll: None,
             _subscriptions: subscriptions,
         }
     }
@@ -1454,6 +1466,16 @@ impl Explorer {
                 this.drop_into(items.collect(), target, window, cx);
             }
         });
+        let on_hover = cx.listener(
+            move |this, event: &gpui::DragMoveEvent<DragPaths>, window, cx| {
+                this.spring_hover(
+                    position,
+                    event.bounds.contains(&event.event.position),
+                    window,
+                    cx,
+                );
+            },
+        );
         let on_release = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
             this.release_row(position, cx);
         });
@@ -1474,13 +1496,67 @@ impl Explorer {
                     });
             if folder {
                 element = element
-                    .drag_over::<DragPaths>(|style, _, _, cx| drop_style(style, cx))
-                    .drag_over::<ExternalPaths>(|style, _, _, cx| drop_style(style, cx))
+                    .drag_over::<DragPaths>(|style, _, _, cx| dnd::drop_style(style, cx))
+                    .drag_over::<ExternalPaths>(|style, _, _, cx| dnd::drop_style(style, cx))
+                    .on_drag_move(on_hover)
                     .on_drop(on_drop)
                     .on_drop(on_external);
             }
             element
         })
+    }
+
+    /// A drag is over (or has left) the folder row `position`: after [`SPRING_DELAY`] over it
+    /// the folder opens.
+    fn spring_hover(
+        &mut self,
+        position: usize,
+        inside: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !inside {
+            if self.spring == Some(position) {
+                self.spring = None;
+            }
+            return;
+        }
+        if self.spring == Some(position) {
+            return;
+        }
+        self.spring = Some(position);
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(SPRING_DELAY).await;
+            this.update(cx, |this, cx| {
+                if this.spring == Some(position) && cx.has_active_drag() {
+                    this.spring = None;
+                    this.listing
+                        .update(cx, |listing, cx| listing.activate(position, cx));
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// A drag moves over the list: near its top or bottom edge the list scrolls.
+    fn edge_scroll(&mut self, event: &gpui::DragMoveEvent<DragPaths>, cx: &mut Context<Self>) {
+        let (bounds, at) = (event.bounds, event.event.position);
+        let band = gpui::px(EDGE_BAND);
+        let up = at.y < bounds.top() + band;
+        let down = at.y > bounds.bottom() - band;
+        if !(up || down)
+            || self
+                .last_edge_scroll
+                .is_some_and(|last| last.elapsed() < EDGE_STEP)
+        {
+            return;
+        }
+        self.last_edge_scroll = Some(Instant::now());
+        let top = self.scroll.0.borrow().base_handle.logical_scroll_top().0;
+        let target = if up { top.saturating_sub(1) } else { top + 1 };
+        self.scroll.scroll_to_item(target, ScrollStrategy::Top);
+        cx.notify();
     }
 
     /// The release of a plain press that waited (see `collapse_on_release`).
@@ -2202,7 +2278,6 @@ impl Explorer {
                 let tiles = icon_grid::positions(grid_row, columns, len)
                     .filter_map(|position| {
                         let row = listing.row(position)?;
-<<<<<<< HEAD
                         let (picture, fresh) = thumbnail_of(
                             listing,
                             thumbs,
@@ -2718,6 +2793,11 @@ impl Render for Explorer {
         }
         .track_scroll(self.scroll.clone())
         .size_full()
+        .on_drag_move(
+            cx.listener(|this, event: &gpui::DragMoveEvent<DragPaths>, _, cx| {
+                this.edge_scroll(event, cx);
+            }),
+        )
         .on_drop(cx.listener(|this, dragged: &DragPaths, window, cx| {
             if let Some(dir) = HostPath::folder_of(this.listing.read(cx), cx) {
                 this.drop_into(dragged.get(), dir, window, cx);

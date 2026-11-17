@@ -39,6 +39,83 @@ impl DragPaths {
     }
 }
 
+/// Drops that landed on a part of the window that is not the explorer (a breadcrumb crumb, a
+/// sidebar row). The explorer owns the transfer queue, so it drains this when it changes.
+#[derive(Default)]
+pub struct DropRequests {
+    seq: u64,
+    pending: Vec<(Vec<PathBuf>, PathBuf)>,
+}
+
+impl gpui::Global for DropRequests {}
+
+impl DropRequests {
+    /// Queues `items` for a drop onto the folder `target` and wakes the explorer.
+    pub fn push(cx: &mut gpui::App, items: Vec<PathBuf>, target: PathBuf) {
+        if items.is_empty() {
+            return;
+        }
+        let mut requests = cx
+            .try_global::<Self>()
+            .map_or_else(Self::default, |held| Self {
+                seq: held.seq,
+                pending: held.pending.clone(),
+            });
+        requests.seq = requests.seq.wrapping_add(1);
+        requests.pending.push((items, target));
+        cx.set_global(requests);
+    }
+
+    /// Takes what is queued, without waking anyone.
+    pub fn take(cx: &mut gpui::App) -> Vec<(Vec<PathBuf>, PathBuf)> {
+        if cx
+            .try_global::<Self>()
+            .is_none_or(|held| held.pending.is_empty())
+        {
+            return Vec::new();
+        }
+        let mut taken = Vec::new();
+        gpui::BorrowAppContext::update_global::<Self, _>(cx, |held, _| {
+            taken = std::mem::take(&mut held.pending);
+        });
+        taken
+    }
+}
+
+/// A folder under a drag: the selection fill at low opacity and a 1 px outline (§9).
+pub fn drop_style(style: gpui::StyleRefinement, cx: &gpui::App) -> gpui::StyleRefinement {
+    use gpui::prelude::*;
+    let colors = crate::theme::Theme::get(cx).colors;
+    style
+        .bg(colors.mark.opacity(0.16))
+        .border_1()
+        .border_color(colors.mark)
+}
+
+/// Makes `element` take drops of rows and files from other programs into the host folder
+/// `target`, through [`DropRequests`].
+pub fn accept_drops(
+    element: gpui::Stateful<gpui::Div>,
+    target: PathBuf,
+) -> gpui::Stateful<gpui::Div> {
+    use gpui::prelude::*;
+    let (a, b) = (target.clone(), target);
+    element
+        .drag_over::<DragPaths>(|style, _, _, cx| drop_style(style, cx))
+        .drag_over::<gpui::ExternalPaths>(|style, _, _, cx| drop_style(style, cx))
+        .on_drop(move |dragged: &DragPaths, _, cx| {
+            let items = dragged
+                .get()
+                .iter()
+                .map(|item| item.path().to_path_buf())
+                .collect();
+            DropRequests::push(cx, items, a.clone());
+        })
+        .on_drop(move |dropped: &gpui::ExternalPaths, _, cx| {
+            DropRequests::push(cx, dropped.paths().to_vec(), b.clone());
+        })
+}
+
 /// A pinned sidebar row being dragged, for reordering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DragPin(pub usize);

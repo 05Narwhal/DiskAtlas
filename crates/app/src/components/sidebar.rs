@@ -40,12 +40,14 @@ use gpui::{
 };
 
 use crate::assets::icon;
+use crate::components::drag_ghost::DragGhost;
 use crate::components::menu::{CloseReason, MenuSlot};
 use crate::elevation::{self, Restart};
 use crate::format;
 use crate::keymap::workspace::Search;
 use crate::keymap::{SIDEBAR, context, menu as menu_keys};
 use crate::platform::shell;
+use crate::state::dnd::{DragPaths, DragPin, accept_drops};
 use crate::state::goto;
 use crate::state::menus::{BUILT, DiskFacts, MenuState, MenuTarget, VolumeFacts, build};
 use crate::state::navigation::{Location, Navigation};
@@ -58,6 +60,7 @@ use crate::state::sources::{
     is_quiet_role,
 };
 use crate::state::view::ViewState;
+use crate::theme::Glyph;
 use crate::theme::{
     Colors, Theme, metrics,
     motion::{self, Disclosure, Reveal},
@@ -725,6 +728,7 @@ impl Sidebar {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let (hover, pressed) = (colors.hover, colors.field);
+        let drop_path = path.clone();
         let row = div()
             .id(id)
             .flex()
@@ -767,11 +771,30 @@ impl Sidebar {
                     .when(current, |label| label.font_weight(FontWeight::BOLD))
                     .child(SharedString::from(name.to_owned())),
             );
-        if current {
+        let row = if current {
             row.bg(colors.hover)
         } else {
             row.hover(move |style| style.bg(hover))
                 .active(move |style| style.bg(pressed))
+        };
+        // Files dropped on a place go into that folder; a pinned row also reorders by drag.
+        let row = accept_drops(row, drop_path);
+        match hit {
+            Hit::Pin(index) => {
+                let ghost_name = SharedString::from(name.to_owned());
+                row.on_drag(DragPin(index), move |_, _, _, cx| {
+                    cx.new(|_| DragGhost {
+                        name: ghost_name.clone(),
+                        glyph: Glyph::Folder,
+                        count: 1,
+                    })
+                })
+                .drag_over::<DragPin>(|style, _, _, cx| crate::state::dnd::drop_style(style, cx))
+                .on_drop(move |from: &DragPin, _, cx| {
+                    pins::edit(cx, from.0, Some(index));
+                })
+            }
+            _ => row,
         }
     }
 
@@ -1564,7 +1587,21 @@ impl Render for Sidebar {
                     .into_any_element()
                 })
                 .collect();
-            list = list.child(Self::section("Pinned", rows, &colors));
+            list = list.child(
+                Self::section("Pinned", rows, &colors)
+                    .id("sidebar-pinned")
+                    .drag_over::<DragPaths>(|style, _, _, cx| {
+                        crate::state::dnd::drop_style(style, cx)
+                    })
+                    .on_drop(|dragged: &DragPaths, _, cx| {
+                        // A folder dropped on the header (or between rows) is pinned.
+                        for item in dragged.get() {
+                            if item.path().is_dir() {
+                                pins::pin(cx, item.path());
+                            }
+                        }
+                    }),
+            );
         }
         if !self.cloud.is_empty() {
             let rows: Vec<AnyElement> = self
@@ -1608,6 +1645,10 @@ impl Render for Sidebar {
                             &colors,
                             cx,
                         );
+                        let row = match sources.host_root(source.id) {
+                            Some(root) => accept_drops(row, root.to_path_buf()),
+                            None => row,
+                        };
                         rows.push(row.into_any_element());
                     }
                     Entry::Disk(disk) => {

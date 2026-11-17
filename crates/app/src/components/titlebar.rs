@@ -202,6 +202,28 @@ impl TitleBar {
         );
     }
 
+    /// The host folder of every segment, when the folder shown is on the host.
+    fn crumb_host_paths(&self, cx: &App) -> Vec<Option<std::path::PathBuf>> {
+        let Some(location) = self.navigation.read(cx).current() else {
+            return Vec::new();
+        };
+        let Some(root) = self.sources.read(cx).host_root(location.source()) else {
+            return vec![None; location.crumbs().len()];
+        };
+        let mut path = root.to_path_buf();
+        location
+            .crumbs()
+            .iter()
+            .enumerate()
+            .map(|(depth, crumb)| {
+                if depth > 0 {
+                    path.push(crumb.name.as_ref());
+                }
+                Some(path.clone())
+            })
+            .collect()
+    }
+
     /// "Open": goes to the segment's folder.
     fn context_open(&mut self, _: &context::Open, _: &mut Window, cx: &mut Context<Self>) {
         let depth = self.depth;
@@ -757,6 +779,7 @@ impl Render for TitleBar {
                 self.path_field.clone().into_any_element()
             } else {
                 Breadcrumb::new(names, go_to_crumb)
+                    .drop_targets(self.crumb_host_paths(cx))
                     .on_context_menu(on_crumb_menu)
                     .on_empty_click(on_empty)
                     .into_any_element()
