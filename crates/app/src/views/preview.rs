@@ -136,11 +136,8 @@ fn message(text: &str, hint: Option<&str>, colors: &Colors) -> Div {
         .children(hint.map(|hint| SharedString::from(hint.to_owned())))
 }
 
-/// Whether HTML files get the webview page view. Off: GPUI 0.2.2 on Windows presents through
-/// DirectComposition, which draws over child windows, so the webview is created, sized and
-/// visible but never seen (2026-11-17, `x-progress/lane-q.md`). HTML files show as source text
-/// until Julian decides how to place the webview.
-const HTML_WEBVIEW: bool = false;
+/// Whether HTML files get the webview page view. On Windows the webview sits in an owned popup /// window over the body (GPUI draws through DirectComposition, which hides child windows; see /// `components/html_pane.rs`). Where no backend exists the pane reports a failure and the panel /// shows the source with a notice. Kept as a switch to turn the feature off in one place.
+const HTML_WEBVIEW: bool = true;
 
 /// The Quick Look panel.
 pub struct QuickLookPanel {
