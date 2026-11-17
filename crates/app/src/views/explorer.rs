@@ -50,9 +50,7 @@ use crate::keymap::{
 use crate::ops::{self, Conflict, HostPath, Step, UndoStack};
 use crate::state::icon_grid;
 use crate::state::listing::{Click, Listing, ListingEvent, LoadState, Motion};
-use crate::state::menus::{
-    BUILT, MAX_ROW_FACTS, MenuState, MenuTarget, RowFacts, build, file_manager_name,
-};
+use crate::state::menus::{BUILT, MAX_ROW_FACTS, MenuState, MenuTarget, RowFacts, build};
 use crate::state::order::{SortColumn, SortSpec};
 use crate::state::rename::RenameEdit;
 use crate::state::search::{Search, SearchEvent};
@@ -276,6 +274,16 @@ enum CopyKind {
 }
 
 /// A disk image or sparse bundle by its name: what "Open in Disk Atlas" can take.
+/// A picture the system can use as a desktop background.
+fn is_picture(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp", ".tif", ".tiff",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+}
+
 fn is_disk_image(name: &str, folder: bool) -> bool {
     if folder {
         name.to_ascii_lowercase().ends_with(".sparsebundle")
@@ -969,7 +977,7 @@ impl Explorer {
             built: BUILT,
             can_paste: false,
             sort: self.listing.read(cx).sort(),
-            file_manager: file_manager_name(),
+            can_paste_files: self.ops_clipboard.is_some(),
             show_hidden: visibility.show_hidden,
             show_system: visibility.show_system,
         };
@@ -1002,6 +1010,7 @@ impl Explorer {
                     disk_image: is_disk_image(row.entry.name, folder),
                     package: listing.is_package_row(position, cx),
                     original: listing.is_link_row(position),
+                    picture: !folder && is_picture(row.entry.name),
                 }
             })
             .collect();
@@ -1174,21 +1183,53 @@ impl Explorer {
         }
     }
 
-    /// "Show in Explorer": the selected row, or the folder when nothing is selected.
-    fn show_in_file_manager(
+    /// "Share": the system share sheet for the selected host files.
+    fn share(&mut self, _: &context::Share, window: &mut Window, cx: &mut Context<Self>) {
+        let paths: Vec<std::path::PathBuf> = self
+            .selected_host_paths(cx)
+            .iter()
+            .map(|item| item.path().to_path_buf())
+            .collect();
+        if !paths.is_empty() && !crate::platform::shell::share(window, &paths) {
+            self.ops_notice = Some("Sharing is not available here yet.".into());
+            cx.notify();
+        }
+    }
+
+    /// "Open with": the system chooser of apps for the file under the cursor.
+    fn open_with(&mut self, _: &context::OpenWith, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = self.listing.read(cx).host_path_of_cursor(cx)
+            && !crate::platform::shell::open_with(window, &path)
+        {
+            self.ops_notice = Some("The app chooser is not available here yet.".into());
+            cx.notify();
+        }
+    }
+
+    /// "Set as desktop background": the picture under the cursor, set off the UI thread.
+    fn set_wallpaper(
         &mut self,
-        _: &context::ShowInFileManager,
-        _: &mut Window,
+        _: &context::SetWallpaper,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let listing = self.listing.read(cx);
-        let path = match listing.selected_positions(1).first() {
-            Some(&position) => listing.host_path_of(position, cx),
-            None => listing.host_folder_path(cx),
+        let Some(path) = self.listing.read(cx).host_path_of_cursor(cx) else {
+            return;
         };
-        if let Some(path) = path {
-            cx.reveal_path(&path);
-        }
+        cx.spawn_in(window, async move |this, cx| {
+            let done = cx
+                .background_executor()
+                .spawn(async move { crate::platform::shell::set_wallpaper(&path) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.ops_notice = Some(match done {
+                    Ok(()) => "Desktop background changed.".into(),
+                    Err(e) => format!("Could not change the desktop background: {e}").into(),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// A left press on the row at `position`.
@@ -2306,7 +2347,9 @@ impl Render for Explorer {
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::open_menu))
             .on_action(cx.listener(Self::copy_folder_path))
-            .on_action(cx.listener(Self::show_in_file_manager))
+            .on_action(cx.listener(Self::share))
+            .on_action(cx.listener(Self::open_with))
+            .on_action(cx.listener(Self::set_wallpaper))
             .on_action(cx.listener(|this, _: &context::CopyName, _, cx| {
                 this.copy_rows(CopyKind::Name, cx);
             }))

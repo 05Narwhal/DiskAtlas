@@ -44,9 +44,7 @@ use crate::elevation::{self, Restart};
 use crate::format;
 use crate::keymap::workspace::{OpenImage, OpenImageFolder, Search};
 use crate::keymap::{SIDEBAR, context, menu as menu_keys};
-use crate::state::menus::{
-    BUILT, DiskFacts, MenuState, MenuTarget, VolumeFacts, build, file_manager_name,
-};
+use crate::state::menus::{BUILT, DiskFacts, MenuState, MenuTarget, VolumeFacts, build};
 use crate::state::navigation::{Location, Navigation};
 use crate::state::order::SortSpec;
 use crate::state::properties::{PropertiesTarget, PropertiesWindows, Request};
@@ -364,7 +362,7 @@ impl Sidebar {
             built: BUILT,
             can_paste: false,
             sort: SortSpec::default(),
-            file_manager: file_manager_name(),
+            can_paste_files: false,
             show_hidden: false,
             show_system: false,
         };
@@ -510,28 +508,6 @@ impl Sidebar {
             .and_then(|id| self.sources.read(cx).disk(id).map(|disk| disk.path.clone()));
         if let Some(path) = path {
             cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
-        }
-    }
-
-    /// "Show in Explorer": a place's folder, or the file of a disk image.
-    fn context_reveal(
-        &mut self,
-        _: &context::ShowInFileManager,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let path = match self.hit {
-            Some(Hit::Source(id)) if self.menu_disk(cx).is_none() => self
-                .sources
-                .read(cx)
-                .host_root(id)
-                .map(std::path::Path::to_path_buf),
-            _ => self
-                .menu_disk(cx)
-                .and_then(|id| self.sources.read(cx).disk(id).map(|disk| disk.path.clone())),
-        };
-        if let Some(path) = path {
-            cx.reveal_path(&path);
         }
     }
 
@@ -1399,7 +1375,6 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::context_properties))
             .on_action(cx.listener(Self::context_allow))
             .on_action(cx.listener(Self::context_copy_device_path))
-            .on_action(cx.listener(Self::context_reveal))
             .size_full()
             .flex()
             .flex_col()

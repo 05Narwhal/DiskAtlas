@@ -139,8 +139,6 @@ pub mod context {
             /// Open the Properties window of the place the menu was opened on (sidebar,
             /// breadcrumb).
             Properties,
-            /// Show the item in the host's file manager.
-            ShowInFileManager,
             /// Open a volume and start a search in it.
             SearchVolume,
             /// Restart with the rights to read whole disks.
@@ -163,6 +161,12 @@ pub mod context {
             SortAscending,
             /// Sort descending.
             SortDescending,
+            /// Share the selected files through the system's share sheet.
+            Share,
+            /// Choose an app for the selected file.
+            OpenWith,
+            /// Use the selected picture as the desktop background.
+            SetWallpaper,
         ]
     );
 }

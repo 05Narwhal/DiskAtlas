@@ -29,7 +29,7 @@ use crate::components::breadcrumb::Breadcrumb;
 use crate::components::menu::{CloseReason, MenuSlot};
 use crate::components::search_field::SearchField;
 use crate::keymap::context;
-use crate::state::menus::{BUILT, MenuState, MenuTarget, build, file_manager_name};
+use crate::state::menus::{BUILT, MenuState, MenuTarget, build};
 use crate::state::navigation::Navigation;
 use crate::state::order::SortSpec;
 use crate::state::properties::{PropertiesTarget, PropertiesWindows, Request};
@@ -149,7 +149,7 @@ impl TitleBar {
             built: BUILT,
             can_paste: false,
             sort: SortSpec::default(),
-            file_manager: file_manager_name(),
+            can_paste_files: false,
             show_hidden: false,
             show_system: false,
         };

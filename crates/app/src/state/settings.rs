@@ -209,15 +209,15 @@ pub static SETTINGS: &[SettingDef] = &[
         Section::General,
         "Confirm before recycling",
         "Ask before moving things to the Recycle Bin",
-        true,
+        false,
     ),
     // Appearance
     choice(
         "theme",
         Section::Appearance,
         "Theme",
-        "Follow the system, or always use the day or night colours",
-        &[("system", "System"), ("day", "Day"), ("night", "Night")],
+        "Follow the system, or always use the light or dark colours",
+        &[("system", "System"), ("light", "Light"), ("dark", "Dark")],
         "system",
     ),
     choice(
@@ -441,14 +441,14 @@ pub static SETTINGS: &[SettingDef] = &[
         Section::Copying,
         "Keep resource forks",
         "Keep Mac resource forks and Finder info when copying out of a disk",
-        false,
+        true,
     ),
     boolean(
         "copy_system_items",
         Section::Copying,
         "Copy housekeeping files",
         "Also copy housekeeping files found inside folders",
-        false,
+        true,
     ),
     choice(
         "conflicts",
@@ -529,11 +529,19 @@ fn parse_value(def: &SettingDef, text: &str) -> Result<SettingValue, String> {
             "false" => Ok(SettingValue::Bool(false)),
             _ => Err("not `true` or `false`".to_owned()),
         },
-        SettingKind::Choice { options, .. } => options
-            .iter()
-            .find(|(value, _)| *value == text)
-            .map(|(value, _)| SettingValue::Choice(value))
-            .ok_or_else(|| "not one of its options".to_owned()),
+        SettingKind::Choice { options, .. } => {
+            // `day` and `night` were the first names of the two palettes; they are read as these forever.
+            let text = match (def.key, text) {
+                ("theme", "day") => "light",
+                ("theme", "night") => "dark",
+                _ => text,
+            };
+            options
+                .iter()
+                .find(|(value, _)| *value == text)
+                .map(|(value, _)| SettingValue::Choice(value))
+                .ok_or_else(|| "not one of its options".to_owned())
+        }
         SettingKind::Int { min, max, .. } => {
             let number = text
                 .parse::<i64>()
@@ -1164,7 +1172,9 @@ mod tests {
         let s = Settings::defaults();
         assert_eq!(s.choice_of("folder_sizes"), "open_folders");
         assert_eq!(s.choice_of("size_units"), "system");
-        assert!(s.bool_of("confirm_recycle"));
+        assert!(!s.bool_of("confirm_recycle"));
+        assert!(s.bool_of("copy_system_items") && s.bool_of("keep_forks_on_copy"));
+        assert!(s.bool_of("watch_changes") && s.bool_of("details_pane"));
         assert!(!s.bool_of("show_hidden"));
         assert_eq!(s.int_of("cache_megabytes"), 256);
         assert_eq!(s.text_of("columns"), Some("modified,size,kind"));
@@ -1217,10 +1227,10 @@ mod tests {
         let (mut s, warnings) = Settings::parse(text);
         assert!(warnings.is_empty());
         assert_eq!(s.render(), text);
-        assert!(s.apply("theme", SettingValue::Choice("day")));
+        assert!(s.apply("theme", SettingValue::Choice("light")));
         assert_eq!(
             s.render(),
-            "# my settings\n\nfuture_key = 7\ntheme = day\n# end\n"
+            "# my settings\n\nfuture_key = 7\ntheme = light\n# end\n"
         );
         assert!(s.apply("view", SettingValue::Choice("icons")));
         assert!(s.render().starts_with("# my settings\n"));
@@ -1352,6 +1362,25 @@ mod tests {
     }
 
     #[test]
+    fn the_first_theme_names_are_read_as_the_new_ones() {
+        let (s, warnings) = Settings::parse(
+            "theme = day
+",
+        );
+        assert!(warnings.is_empty());
+        assert_eq!(s.choice_of("theme"), "light");
+        assert_eq!(
+            Settings::parse(
+                "theme = night
+"
+            )
+            .0
+            .choice_of("theme"),
+            "dark"
+        );
+    }
+
+    #[test]
     fn load_reads_the_file_and_a_missing_one_gives_defaults() {
         let root = temp_folder();
         let cfg = root.join("cfg");
@@ -1366,7 +1395,7 @@ mod tests {
         std::fs::create_dir_all(cfg.join("disk-atlas")).unwrap();
         std::fs::write(cfg.join("disk-atlas").join(FILE_NAME), "theme = night\n").unwrap();
         let loaded = Settings::load_with(Os::Other, env);
-        assert_eq!(loaded.choice_of("theme"), "night");
+        assert_eq!(loaded.choice_of("theme"), "dark");
         let none = Settings::load_with(Os::Other, env_of(&[]));
         assert!(none.path.is_none());
         let _ = std::fs::remove_dir_all(root);

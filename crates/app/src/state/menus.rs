@@ -29,8 +29,9 @@
 //! field on, so no field here is written and never read.
 
 use crate::components::menu::MenuItem;
-use crate::keymap::{context, file_list, quick_look, search_field, workspace};
+use crate::keymap::{context, file_list, host_ops, quick_look, search_field, workspace};
 use crate::state::order::{SortColumn, SortSpec};
+use crate::theme::Icon;
 
 /// Which features this build has. The milestone that builds a feature turns its field on in the
 /// same change; an item whose feature is off is left out.
@@ -67,7 +68,7 @@ pub struct Built {
 /// What this build has: only what works today.
 pub const BUILT: Built = Built {
     properties: true,
-    host_operations: false,
+    host_operations: true,
     space_map: true,
     layout_mode: true,
     pins: false,
@@ -98,6 +99,8 @@ pub struct RowFacts {
     pub package: bool,
     /// A symbolic link or a classic alias: "Show original" (R17.5).
     pub original: bool,
+    /// A picture the system can use as a desktop background.
+    pub picture: bool,
 }
 
 /// What a disk heading or a failed whole-disk row offers.
@@ -115,6 +118,10 @@ pub struct DiskFacts {
 #[derive(Debug, Clone, Copy)]
 pub struct VolumeFacts {
     /// The volume lies in a disk image.
+    #[allow(
+        dead_code,
+        reason = "\"Show in folder\" for an image reads it once the path field can go to a host folder"
+    )]
     pub image: bool,
     /// The volume can be browsed (so it can be searched).
     pub browsable: bool,
@@ -168,23 +175,12 @@ pub struct MenuState {
     pub can_paste: bool,
     /// The list's current sort.
     pub sort: SortSpec,
-    /// "Explorer", "Finder" or "Files".
-    pub file_manager: &'static str,
+    /// The remembered items of a copy or cut can be pasted into the folder shown.
+    pub can_paste_files: bool,
     /// The `show_hidden` setting, for the View menu.
     pub show_hidden: bool,
     /// The `show_system_items` setting, for the View menu.
     pub show_system: bool,
-}
-
-/// The name of the host's file manager, for "Show in ...".
-pub const fn file_manager_name() -> &'static str {
-    if cfg!(target_os = "windows") {
-        "Explorer"
-    } else if cfg!(target_os = "macos") {
-        "Finder"
-    } else {
-        "Files"
-    }
 }
 
 /// The menu of `target`. Groups are separated by one separator; an empty group leaves none. An
@@ -204,22 +200,16 @@ pub fn build(target: &MenuTarget, state: &MenuState) -> Vec<MenuItem> {
         MenuTarget::SidebarDisk(facts) => disk_menu(facts, state),
         MenuTarget::SidebarVolume(facts) => volume_menu(facts, state),
         MenuTarget::SidebarPlace => vec![
-            vec![
-                MenuItem::action("Open", context::Open),
-                MenuItem::action(
-                    format!("Show in {}", state.file_manager),
-                    context::ShowInFileManager,
-                ),
-            ],
+            vec![MenuItem::action("Open", context::Open).icon(Icon::Open)],
             properties_group(state, context::Properties),
         ],
         MenuTarget::Crumb { current } => vec![
             if *current {
                 Vec::new()
             } else {
-                vec![MenuItem::action("Open", context::Open)]
+                vec![MenuItem::action("Open", context::Open).icon(Icon::Open)]
             },
-            vec![MenuItem::action("Copy path", context::CopyFolderPath)],
+            vec![MenuItem::action("Copy as path", context::CopyFolderPath).icon(Icon::CopyPath)],
             properties_group(state, context::Properties),
         ],
         MenuTarget::TextField { has_selection } => text_menu(*has_selection, state),
@@ -231,7 +221,7 @@ pub fn build(target: &MenuTarget, state: &MenuState) -> Vec<MenuItem> {
 /// has no Properties window.
 fn properties_group(state: &MenuState, action: impl gpui::Action) -> Vec<MenuItem> {
     if state.built.properties {
-        vec![MenuItem::action("Properties", action)]
+        vec![MenuItem::action("Properties", action).icon(Icon::Properties)]
     } else {
         Vec::new()
     }
@@ -264,124 +254,162 @@ fn rows_menu(
     // without a walk, so the host-only items wait for the hit to be opened in its folder.
     let on_host = source.host && !in_search;
 
+    // The icon row: the everyday actions of the host's own files.
+    let mut actions = Vec::new();
+    if on_host && state.built.host_operations {
+        actions.push(MenuItem::icon_button(Icon::Cut, "Cut", host_ops::CutItems));
+        actions.push(MenuItem::icon_button(
+            Icon::Copy,
+            "Copy",
+            host_ops::CopyItems,
+        ));
+        if single {
+            actions.push(MenuItem::icon_button(
+                Icon::Rename,
+                "Rename",
+                host_ops::Rename,
+            ));
+        }
+        actions.push(MenuItem::icon_button(Icon::Share, "Share", context::Share));
+        actions.push(MenuItem::icon_button(
+            Icon::Delete,
+            "Delete",
+            host_ops::MoveToTrash,
+        ));
+    }
+
     let mut open = Vec::new();
     if single && let Some(row) = first {
         if on_host && row.disk_image {
-            open.push(MenuItem::action(
-                "Open in Disk Atlas",
-                context::OpenInDiskAtlas,
-            ));
+            open.push(
+                MenuItem::action("Open in Disk Atlas", context::OpenInDiskAtlas).icon(Icon::Open),
+            );
         }
         if row.package {
-            open.push(MenuItem::action("Quick Look", quick_look::Toggle));
+            open.push(MenuItem::action("Quick Look", quick_look::Toggle).icon(Icon::QuickLook));
             if !in_search {
-                open.push(MenuItem::action(
-                    "Show package contents",
-                    file_list::ShowPackageContents,
-                ));
+                open.push(
+                    MenuItem::action("Show package contents", file_list::ShowPackageContents)
+                        .icon(Icon::FolderOpen),
+                );
             }
         } else if row.folder {
-            open.push(MenuItem::action("Open", file_list::Open));
+            open.push(MenuItem::action("Open", file_list::Open).icon(Icon::Open));
         } else if on_host {
-            open.push(MenuItem::action("Open", file_list::OpenInApp));
+            open.push(MenuItem::action("Open", file_list::OpenInApp).icon(Icon::Open));
+            open.push(MenuItem::action("Open with", context::OpenWith).icon(Icon::OpenWith));
         }
         if !row.folder && !row.package {
-            open.push(MenuItem::action("Quick Look", quick_look::Toggle));
+            open.push(MenuItem::action("Quick Look", quick_look::Toggle).icon(Icon::QuickLook));
         }
         if row.original && !in_search && state.built.show_original {
-            open.push(MenuItem::action("Show original", file_list::ShowOriginal));
+            open.push(
+                MenuItem::action("Show original", file_list::ShowOriginal).icon(Icon::FolderOpen),
+            );
         }
         if in_search {
-            open.push(MenuItem::action(
-                "Show in its folder",
-                file_list::ShowInFolder,
-            ));
+            open.push(
+                MenuItem::action("Show in its folder", file_list::ShowInFolder)
+                    .icon(Icon::FolderOpen),
+            );
         }
     }
 
-    let mut place = Vec::new();
-    if single && on_host {
-        place.push(MenuItem::action(
-            format!("Show in {}", state.file_manager),
-            context::ShowInFileManager,
-        ));
-    }
+    // Copy as path is top level; the shortcut column shows the key the keymap binds, if any.
+    let mut copy = vec![
+        MenuItem::action(
+            if single {
+                "Copy as path"
+            } else {
+                "Copy as paths"
+            },
+            context::CopyPath,
+        )
+        .icon(Icon::CopyPath),
+    ];
     // Out of a disk Disk Atlas reads, onto this computer. A search hit on a disk is a row of the
     // volume, so it copies too; on the host the operation is R8's.
     if !source.host && state.built.copy_to_computer {
-        place.push(MenuItem::action(
-            "Copy to this computer",
-            workspace::CopyToComputer,
-        ));
+        copy.push(
+            MenuItem::action("Copy to this computer", workspace::CopyToComputer).icon(Icon::CopyTo),
+        );
     }
+
+    let mut place = Vec::new();
     // The map and the disk view show the folder shown: a search hit is not in it.
     if single && !in_search {
         if state.built.space_map {
-            place.push(MenuItem::action(
-                "Show on the space map",
-                workspace::ShowSpaceMap,
-            ));
+            place.push(
+                MenuItem::action("Show on the space map", workspace::ShowSpaceMap).icon(Icon::Sort),
+            );
         }
         // Only where Disk Atlas reads the disk itself: a host file's pieces are not known.
         if state.built.layout_mode && !source.host && first.is_some_and(|row| !row.folder) {
-            place.push(MenuItem::action(
-                "Show where it is on the disk",
-                workspace::ShowOnDisk,
-            ));
+            place.push(
+                MenuItem::action("Show where it is on the disk", workspace::ShowOnDisk)
+                    .icon(Icon::Drive),
+            );
         }
     }
+    if single && on_host && first.is_some_and(|row| row.picture) {
+        place.push(
+            MenuItem::action("Set as desktop background", context::SetWallpaper)
+                .icon(Icon::Wallpaper),
+        );
+    }
 
-    let (name, path) = if single {
-        ("Name", "Path")
-    } else {
-        ("Names", "Paths")
-    };
-    let mut copy_as = vec![
-        MenuItem::action(name, context::CopyName),
-        MenuItem::action(path, context::CopyPath),
-    ];
+    // Names and the Mac forms: rarely needed, so one level down.
+    let mut more = vec![MenuItem::action(
+        if single { "Copy name" } else { "Copy names" },
+        context::CopyName,
+    )];
     if source.hfs_family {
-        copy_as.push(MenuItem::action(
+        more.push(MenuItem::action(
             if single {
-                "Mac path with colons"
+                "Copy Mac path"
             } else {
-                "Mac paths with colons"
+                "Copy Mac paths"
             },
             context::CopyMacPath,
         ));
     }
     // A search hit's node is a number in the index, not one of the volume's.
     if !source.host && !in_search {
-        copy_as.push(MenuItem::action(
-            if single { "Node id" } else { "Node ids" },
+        more.push(MenuItem::action(
+            if single {
+                "Copy node id"
+            } else {
+                "Copy node ids"
+            },
             context::CopyNodeId,
         ));
     }
     // The file list's menus use the workspace action: it reads the selection itself, which search
     // hits and several rows need.
     vec![
+        actions,
         open,
+        copy,
         place,
-        vec![MenuItem::submenu("Copy as", copy_as)],
+        vec![MenuItem::submenu("More", more).icon(Icon::More)],
         properties_group(state, workspace::Properties),
     ]
 }
 
 fn folder_menu(source: &SourceFacts, in_search: bool, state: &MenuState) -> Vec<Vec<MenuItem>> {
-    let sort = MenuItem::submenu("Sort by", sort_items(state, in_search, false, in_search));
+    let sort = MenuItem::submenu("Sort by", sort_items(state, in_search, false, in_search))
+        .icon(Icon::Sort);
     let mut folder = Vec::new();
     // A search result list is not a folder: there is nothing to read again or to copy a path of.
     if !in_search {
-        folder.push(MenuItem::action("Refresh", workspace::Refresh));
-        folder.push(MenuItem::action(
-            "Copy this folder's path",
-            context::CopyFolderPath,
-        ));
-        if source.host {
-            folder.push(MenuItem::action(
-                format!("Show in {}", state.file_manager),
-                context::ShowInFileManager,
-            ));
+        folder.push(MenuItem::action("Refresh", workspace::Refresh).icon(Icon::Refresh));
+        folder.push(MenuItem::action("Copy as path", context::CopyFolderPath).icon(Icon::CopyPath));
+    }
+    let mut host = Vec::new();
+    if source.host && !in_search && state.built.host_operations {
+        host.push(MenuItem::action("New folder", host_ops::NewFolder).icon(Icon::NewFolder));
+        if state.can_paste_files {
+            host.push(MenuItem::action("Paste", host_ops::PasteItems).icon(Icon::Paste));
         }
     }
     let mut first = Vec::new();
@@ -405,11 +433,12 @@ fn folder_menu(source: &SourceFacts, in_search: bool, state: &MenuState) -> Vec<
         );
     }
     if !view.is_empty() {
-        first.push(MenuItem::submenu("View", view));
+        first.push(MenuItem::submenu("View", view).icon(Icon::Sidebar));
     }
     first.push(sort);
     vec![
         first,
+        host,
         folder,
         properties_group(state, workspace::Properties),
     ]
@@ -466,48 +495,34 @@ fn sort_items(
 fn disk_menu(facts: &DiskFacts, state: &MenuState) -> Vec<Vec<MenuItem>> {
     let mut group = Vec::new();
     if facts.can_show {
-        group.push(MenuItem::action("Show this disk", context::Open));
+        group.push(MenuItem::action("Show this disk", context::Open).icon(Icon::Open));
     }
     if facts.can_ask_permission {
-        group.push(MenuItem::action(
-            "Allow reading disks",
-            context::AllowReadingDisks,
-        ));
+        group.push(
+            MenuItem::action("Allow reading disks", context::AllowReadingDisks).icon(Icon::Warning),
+        );
     }
-    if facts.image {
-        group.push(MenuItem::action("Copy path", context::CopyDevicePath));
-    } else {
-        group.push(MenuItem::action(
-            "Copy device path",
+    group.push(
+        MenuItem::action(
+            if facts.image {
+                "Copy as path"
+            } else {
+                "Copy device path"
+            },
             context::CopyDevicePath,
-        ));
-    }
-    let mut image = Vec::new();
-    if facts.image {
-        image.push(MenuItem::action(
-            format!("Show the image file in {}", state.file_manager),
-            context::ShowInFileManager,
-        ));
-    }
-    vec![group, image, properties_group(state, context::Properties)]
+        )
+        .icon(Icon::CopyPath),
+    );
+    vec![group, properties_group(state, context::Properties)]
 }
 
 fn volume_menu(facts: &VolumeFacts, state: &MenuState) -> Vec<Vec<MenuItem>> {
-    let mut group = vec![MenuItem::action("Open", context::Open)];
+    let mut group = vec![MenuItem::action("Open", context::Open).icon(Icon::Open)];
     if facts.browsable {
-        group.push(MenuItem::action(
-            "Search this volume",
-            context::SearchVolume,
-        ));
+        group
+            .push(MenuItem::action("Search this volume", context::SearchVolume).icon(Icon::Search));
     }
-    let mut image = Vec::new();
-    if facts.image {
-        image.push(MenuItem::action(
-            format!("Show the image file in {}", state.file_manager),
-            context::ShowInFileManager,
-        ));
-    }
-    vec![group, image, properties_group(state, context::Properties)]
+    vec![group, properties_group(state, context::Properties)]
 }
 
 fn text_menu(has_selection: bool, state: &MenuState) -> Vec<Vec<MenuItem>> {
@@ -547,7 +562,7 @@ mod tests {
             column: SortColumn::Name,
             descending: false,
         },
-        file_manager: "Explorer",
+        can_paste_files: false,
         show_hidden: false,
         show_system: false,
     };
@@ -565,6 +580,7 @@ mod tests {
             disk_image: false,
             package: false,
             original: false,
+            picture: false,
         }
     }
 
@@ -627,14 +643,15 @@ mod tests {
             [
                 "Quick Look",
                 "-",
+                "Copy as path",
                 "Copy to this computer",
+                "-",
                 "Show on the space map",
                 "Show where it is on the disk",
                 "-",
-                "Copy as >",
-                "  Name",
-                "  Path",
-                "  Node id",
+                "More >",
+                "  Copy name",
+                "  Copy node id",
                 "-",
                 "Properties"
             ]
@@ -683,30 +700,51 @@ mod tests {
     #[test]
     fn the_hfs_family_offers_the_mac_path() {
         let got = menu(&rows(source(false, true), vec![file("a")], false));
-        assert!(got.contains(&"  Mac path with colons".to_owned()));
+        assert!(got.contains(&"  Copy Mac path".to_owned()));
         let host = menu(&rows(source(true, false), vec![file("a")], false));
         assert!(!host.iter().any(|l| l.contains("Mac path")));
     }
 
     #[test]
-    fn a_host_file_opens_in_its_app_and_shows_in_the_file_manager() {
+    fn a_host_file_has_the_action_row_opens_with_and_never_names_a_file_manager() {
         let got = menu(&rows(source(true, false), vec![file("a.txt")], false));
         assert_eq!(
             got,
             [
+                "[Cut]",
+                "[Copy]",
+                "[Rename]",
+                "[Share]",
+                "[Delete]",
+                "-",
                 "Open",
+                "Open with",
                 "Quick Look",
                 "-",
-                "Show in Explorer",
+                "Copy as path",
+                "-",
                 "Show on the space map",
                 "-",
-                "Copy as >",
-                "  Name",
-                "  Path",
+                "More >",
+                "  Copy name",
                 "-",
                 "Properties"
             ]
         );
+        // Several rows have no Rename; a picture can become the background.
+        let several = menu(&rows(
+            source(true, false),
+            vec![file("a"), file("b")],
+            false,
+        ));
+        assert!(!several.contains(&"[Rename]".to_owned()));
+        let picture = RowFacts {
+            picture: true,
+            ..file("a.png")
+        };
+        let got = menu(&rows(source(true, false), vec![picture], false));
+        assert!(got.contains(&"Set as desktop background".to_owned()));
+        assert!(!got.iter().any(|l| l.contains("Explorer")));
     }
 
     #[test]
@@ -716,7 +754,7 @@ mod tests {
             ..folder("Thing.app")
         };
         let got = menu(&rows(source(true, false), vec![package], false));
-        assert_eq!(&got[..2], ["Quick Look", "Show package contents"]);
+        assert_eq!(&got[6..8], ["Quick Look", "Show package contents"]);
         assert!(!got.contains(&"Open".to_string()));
     }
 
@@ -727,7 +765,7 @@ mod tests {
             ..file("a.dmg")
         };
         let got = menu(&rows(source(true, false), vec![image.clone()], false));
-        assert_eq!(got[0], "Open in Disk Atlas");
+        assert_eq!(got[6], "Open in Disk Atlas");
         // Not on a disk Disk Atlas reads, where the image is not a file of this computer.
         let disk = menu(&rows(source(false, true), vec![image], false));
         assert!(!disk.contains(&"Open in Disk Atlas".to_owned()));
@@ -743,10 +781,16 @@ mod tests {
         assert_eq!(
             got,
             [
-                "Copy as >",
-                "  Names",
-                "  Paths",
-                "  Mac paths with colons",
+                "[Cut]",
+                "[Copy]",
+                "[Share]",
+                "[Delete]",
+                "-",
+                "Copy as paths",
+                "-",
+                "More >",
+                "  Copy names",
+                "  Copy Mac paths",
                 "-",
                 "Properties"
             ]
@@ -762,9 +806,10 @@ mod tests {
                 "Quick Look",
                 "Show in its folder",
                 "-",
-                "Copy as >",
-                "  Name",
-                "  Path",
+                "Copy as path",
+                "-",
+                "More >",
+                "  Copy name",
                 "-",
                 "Properties"
             ]
@@ -787,13 +832,11 @@ mod tests {
         .flat_map(menu)
         .collect();
         for word in [
-            "Rename",
             "Paste",
             "Recycle",
             "Pin",
             "Show original",
             "Open a copy",
-            "Cut",
             "Duplicate",
         ] {
             assert!(
@@ -828,9 +871,10 @@ mod tests {
                 "  Ascending*",
                 "  Descending",
                 "-",
+                "New folder",
+                "-",
                 "Refresh",
-                "Copy this folder's path",
-                "Show in Explorer",
+                "Copy as path",
                 "-",
                 "Properties"
             ]
@@ -931,17 +975,7 @@ mod tests {
             can_show: true,
             can_ask_permission: false,
         }));
-        assert_eq!(
-            image,
-            [
-                "Show this disk",
-                "Copy path",
-                "-",
-                "Show the image file in Explorer",
-                "-",
-                "Properties"
-            ]
-        );
+        assert_eq!(image, ["Show this disk", "Copy as path", "-", "Properties"]);
         let volume = menu(&MenuTarget::SidebarVolume(VolumeFacts {
             image: false,
             browsable: true,
@@ -951,31 +985,19 @@ mod tests {
             image: true,
             browsable: false,
         }));
-        assert_eq!(
-            unreadable,
-            [
-                "Open",
-                "-",
-                "Show the image file in Explorer",
-                "-",
-                "Properties"
-            ]
-        );
-        assert_eq!(
-            menu(&MenuTarget::SidebarPlace),
-            ["Open", "Show in Explorer", "-", "Properties"]
-        );
+        assert_eq!(unreadable, ["Open", "-", "Properties"]);
+        assert_eq!(menu(&MenuTarget::SidebarPlace), ["Open", "-", "Properties"]);
     }
 
     #[test]
     fn a_crumb_offers_open_unless_it_is_the_current_folder() {
         assert_eq!(
             menu(&MenuTarget::Crumb { current: false }),
-            ["Open", "-", "Copy path", "-", "Properties"]
+            ["Open", "-", "Copy as path", "-", "Properties"]
         );
         assert_eq!(
             menu(&MenuTarget::Crumb { current: true }),
-            ["Copy path", "-", "Properties"]
+            ["Copy as path", "-", "Properties"]
         );
     }
 
@@ -1038,7 +1060,7 @@ mod tests {
         let mut state = STATE;
         state.built.properties = false;
         let got = lines(&build(&MenuTarget::Crumb { current: true }, &state));
-        assert_eq!(got, ["Copy path"]);
+        assert_eq!(got, ["Copy as path"]);
     }
 
     #[test]
