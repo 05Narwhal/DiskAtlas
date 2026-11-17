@@ -88,11 +88,11 @@ impl Theme {
     }
 }
 
-/// The palette to use: the `theme` setting (`system`, `day`, `night`) over the system's own.
+/// The palette to use: the `theme` setting (`system`, `light`, `dark`; `day` and `night` are read as those) over the system's own.
 pub fn resolve(setting: &str, system: Appearance) -> Appearance {
     match setting {
-        "day" => Appearance::Day,
-        "night" => Appearance::Night,
+        "light" | "day" => Appearance::Day,
+        "dark" | "night" => Appearance::Night,
         _ => system,
     }
 }

@@ -33,12 +33,13 @@ use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_2;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::{
-    Action, AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, Context, Div, FocusHandle,
-    Focusable, Global, IntoElement, KeyDownEvent, Pixels, Render, SharedString, Stateful,
-    Subscription, Transformation, WeakEntity, Window, canvas, div, point, prelude::*, px, radians,
-    size, svg, transparent_black,
+    Action, AnimationExt, AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, Context, Div,
+    FocusHandle, Focusable, Global, IntoElement, KeyDownEvent, Pixels, Render, SharedString,
+    Stateful, Subscription, Transformation, WeakEntity, Window, canvas, div, point, prelude::*, px,
+    radians, size, svg, transparent_black,
 };
 
 use crate::assets::icon;
@@ -48,7 +49,7 @@ use crate::keymap::{BUTTON, SETTINGS_SECTIONS, SETTINGS_SEGMENTS, SETTINGS_WINDO
 use crate::keymap::{controls, settings as keys};
 use crate::state::settings::{SETTINGS, Section, SettingDef, SettingKind, SettingValue, Settings};
 use crate::theme::{
-    Colors, Glyph, Theme, metrics,
+    Colors, Glyph, Theme, metrics, motion,
     scale::{radius, size as sizes, space, text},
 };
 use crate::views::aux_window::{self, AuxOptions};
@@ -517,6 +518,15 @@ pub fn open_from_env(cx: &mut App) {
     }
 }
 
+/// One control's last change, which its transition draws.
+#[derive(Clone, Copy)]
+struct Moved {
+    at: Instant,
+    id: u64,
+    /// The choice it left; a switch has none.
+    from: Option<&'static str>,
+}
+
 /// The body of the Settings window.
 pub struct SettingsView {
     /// Holds the focus when the window opens; the root's key context lives here.
@@ -538,6 +548,14 @@ pub struct SettingsView {
     menu_key: Option<&'static str>,
     /// "Reset every setting" has been asked once and waits for its answer.
     confirm_reset_all: bool,
+    /// The last change of each control, for its transition: when, which change, and the choice it
+    /// left.
+    moved: HashMap<&'static str, Moved>,
+    /// Counts changes of a control, so each gets its own animation.
+    moves: u64,
+    /// What the content area last changed by: when, and whether the section changed (slides)
+    /// or only the filter (fades).
+    content_moved: Option<(Instant, u64, bool)>,
     /// Rows added by tests, to draw kinds the table has none of.
     #[cfg(test)]
     extra: Vec<&'static SettingDef>,
@@ -560,6 +578,9 @@ impl SettingsView {
             menu: MenuSlot::default(),
             menu_key: None,
             confirm_reset_all: false,
+            moved: HashMap::new(),
+            moves: 0,
+            content_moved: None,
             #[cfg(test)]
             extra: Vec::new(),
             _settings: cx.observe_global::<Settings>(|_, cx| cx.notify()),
@@ -613,13 +634,41 @@ impl SettingsView {
     // Changes ----------------------------------------------------------------------------------
 
     fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
+        if query != self.query {
+            self.moves += 1;
+            self.content_moved = Some((Instant::now(), self.moves, false));
+        }
         self.query = query;
         cx.notify();
     }
 
     fn select_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        if section != self.section {
+            self.moves += 1;
+            self.content_moved = Some((Instant::now(), self.moves, true));
+        }
         self.section = section;
         cx.notify();
+    }
+
+    /// Notes that `key` changed, so its control draws the transition.
+    fn note_move(&mut self, key: &'static str, from: Option<&'static str>) {
+        self.moves += 1;
+        self.moved.insert(
+            key,
+            Moved {
+                at: Instant::now(),
+                id: self.moves,
+                from,
+            },
+        );
+    }
+
+    /// The change of `key` still being drawn, if any, and the timing to draw it with.
+    fn moving(&self, key: &'static str, cx: &App) -> Option<(Moved, motion::Timing)> {
+        let moved = *self.moved.get(key)?;
+        let timing = motion::timing_for(motion::QUICK, motion::reduced(cx));
+        (moved.at.elapsed() < timing.duration).then_some((moved, timing))
     }
 
     /// Up and Down in the list of sections.
@@ -671,10 +720,15 @@ impl SettingsView {
     }
 
     fn set_bool(&mut self, key: &'static str, on: bool, cx: &mut Context<Self>) {
+        self.note_move(key, None);
         Settings::set(cx, key, SettingValue::Bool(on));
     }
 
     fn set_choice(&mut self, key: &'static str, value: &'static str, cx: &mut Context<Self>) {
+        let from = Settings::get(cx).choice_of(key);
+        if from != value {
+            self.note_move(key, Some(from));
+        }
         Settings::set(cx, key, SettingValue::Choice(value));
     }
 
@@ -984,11 +1038,29 @@ impl SettingsView {
     ) -> AnyElement {
         let key = def.key;
         let focus = self.control_focus(key, cx);
+        // The thumb slides along the track; the track keeps its end state, which is drawn at once.
+        let travel = SWITCH_WIDTH - SWITCH_THUMB - space::S2 * 4. - px(2.);
         let thumb = div()
+            .id(("settings-thumb", row))
+            .relative()
             .flex_none()
             .size(SWITCH_THUMB)
             .rounded_full()
             .bg(if on { colors.sheet } else { colors.ink3 });
+        let thumb = match self.moving(key, cx) {
+            Some((moved, timing)) => thumb
+                .with_animation(
+                    ("settings-thumb-move", moved.id as usize),
+                    timing.animation(),
+                    {
+                        move |thumb, delta| thumb.left(travel * if on { delta } else { 1. - delta })
+                    },
+                )
+                .into_any_element(),
+            None => thumb
+                .left(if on { travel } else { px(0.) })
+                .into_any_element(),
+        };
         let track = div()
             .flex()
             .flex_row()
@@ -1000,7 +1072,6 @@ impl SettingsView {
             .border_1()
             .border_color(colors.line)
             .bg(if on { colors.ink } else { colors.field })
-            .when(on, |track| track.justify_end())
             .child(thumb);
         let button = div()
             .id(("settings-control", row))
@@ -1035,6 +1106,7 @@ impl SettingsView {
         let key = def.key;
         let focus = self.control_focus(key, cx);
         let current = Settings::get(cx).choice_of(key);
+        let moving = self.moving(key, cx);
         div()
             .id(("settings-control", row))
             .key_context(SETTINGS_SEGMENTS)
@@ -1055,7 +1127,18 @@ impl SettingsView {
             .children(options.iter().enumerate().map(|(index, (value, label))| {
                 let value = *value;
                 let selected = value == current;
-                div()
+                // The chosen option's fill fades in as the one it left fades out: a GPUI `Div`
+                // cannot measure its neighbours to slide one pill between them.
+                let fade = moving.and_then(|(moved, timing)| {
+                    if selected {
+                        Some((moved.id, timing, true))
+                    } else if moved.from == Some(value) {
+                        Some((moved.id, timing, false))
+                    } else {
+                        None
+                    }
+                });
+                let segment = div()
                     .id(("settings-segment", row * 8 + index))
                     .flex()
                     .items_center()
@@ -1066,7 +1149,7 @@ impl SettingsView {
                     .text_size(text::BODY.size)
                     .whitespace_nowrap()
                     .cursor_pointer()
-                    .when(selected, |segment| {
+                    .when(selected && fade.is_none(), |segment| {
                         segment.bg(colors.raised).text_color(colors.ink)
                     })
                     .when(!selected, |segment| {
@@ -1077,7 +1160,24 @@ impl SettingsView {
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.set_choice(key, value, cx);
                     }))
-                    .child(*label)
+                    .child(*label);
+                match fade {
+                    Some((id, timing, entering)) => segment
+                        .text_color(if entering { colors.ink } else { colors.ink2 })
+                        .with_animation(
+                            ("settings-segment-fade", id as usize * 8 + index),
+                            timing.animation(),
+                            move |segment, delta| {
+                                segment.bg(colors.raised.opacity(if entering {
+                                    delta
+                                } else {
+                                    1. - delta
+                                }))
+                            },
+                        )
+                        .into_any_element(),
+                    None => segment.into_any_element(),
+                }
             }))
             .into_any_element()
     }
@@ -1584,7 +1684,40 @@ impl SettingsView {
         if has_table_rows {
             body = body.child(self.render_section_reset(section, colors, cx));
         }
-        body.into_any_element()
+        // A new section cross-fades in with an 8 px slide; a filtering search only fades.
+        let reduced = motion::reduced(cx);
+        match self.content_moved {
+            Some((at, id, slide)) => {
+                let timing = motion::timing_for(
+                    if slide {
+                        motion::STANDARD
+                    } else {
+                        motion::QUICK
+                    },
+                    reduced,
+                );
+                if at.elapsed() >= timing.duration {
+                    return body.into_any_element();
+                }
+                let slide = slide && !reduced;
+                body.id("settings-content")
+                    .relative()
+                    .with_animation(
+                        ("settings-content-move", id as usize),
+                        timing.animation(),
+                        move |body, delta| {
+                            let body = body.opacity(delta);
+                            if slide {
+                                body.top(space::S8 * (1. - delta))
+                            } else {
+                                body
+                            }
+                        },
+                    )
+                    .into_any_element()
+            }
+            None => body.into_any_element(),
+        }
     }
 }
 
@@ -1929,7 +2062,7 @@ mod tests {
         });
         cx.update(|cx| {
             let settings = Settings::get(cx);
-            assert_eq!(settings.choice_of("theme"), "day");
+            assert_eq!(settings.choice_of("theme"), "light");
             assert_eq!(settings.choice_of("density"), "compact");
         });
         assert!(woken.get() >= 1, "no observer heard the changes");
@@ -1998,7 +2131,7 @@ mod tests {
         cx.update(|cx| {
             Settings::set(cx, "show_hidden", SettingValue::Bool(true));
             Settings::set(cx, "folders_first", SettingValue::Bool(false));
-            Settings::set(cx, "theme", SettingValue::Choice("night"));
+            Settings::set(cx, "theme", SettingValue::Choice("dark"));
             assert!(!Settings::get(cx).is_default("show_hidden"));
             Settings::reset(cx, "show_hidden");
             assert!(Settings::get(cx).is_default("show_hidden"));
@@ -2009,7 +2142,7 @@ mod tests {
             assert!(!settings.bool_of("show_hidden"));
             assert!(settings.bool_of("folders_first"));
             // Another section is left alone.
-            assert_eq!(settings.choice_of("theme"), "night");
+            assert_eq!(settings.choice_of("theme"), "dark");
             reset_all(cx);
             assert_eq!(Settings::get(cx).choice_of("theme"), "system");
         });

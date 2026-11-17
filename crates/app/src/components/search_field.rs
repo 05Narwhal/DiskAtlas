@@ -41,7 +41,7 @@ use crate::components::menu::MenuSlot;
 use crate::format::grouped;
 use crate::keymap::{SEARCH_FIELD, menu as menu_keys, search_field as actions};
 use crate::state::listing::Listing;
-use crate::state::menus::{BUILT, MenuState, MenuTarget, build, file_manager_name};
+use crate::state::menus::{BUILT, MenuState, MenuTarget, build};
 use crate::state::navigation::Navigation;
 use crate::state::order::SortSpec;
 use crate::state::search::{IndexState, Search, SearchEvent};
@@ -468,7 +468,7 @@ impl SearchField {
                 .and_then(|item| item.text())
                 .is_some_and(|text| !text.is_empty()),
             sort: SortSpec::default(),
-            file_manager: file_manager_name(),
+            can_paste_files: false,
             show_hidden: false,
             show_system: false,
         };
