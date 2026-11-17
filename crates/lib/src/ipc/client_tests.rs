@@ -218,3 +218,19 @@ fn read_past_the_end_fails_locally() {
     assert_eq!(fake.reads.load(Ordering::SeqCst), 0);
     assert!(session.is_alive());
 }
+
+#[test]
+fn shutdown_runs_the_closer_exactly_once() {
+    let (r, w, _fake) = spawn_fake(Mode::Good);
+    let count = Arc::new(AtomicUsize::new(0));
+    let hook = Arc::clone(&count);
+    let closer: Closer = Box::new(move || {
+        hook.fetch_add(1, Ordering::SeqCst);
+    });
+    let session = HelperSession::start_with_closer(r, w, "test", Some(closer)).unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    session.shutdown();
+    session.shutdown();
+    drop(session);
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+}

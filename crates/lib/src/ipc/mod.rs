@@ -28,7 +28,7 @@ mod codec;
 mod frame;
 mod messages;
 
-pub use client::{HelperSession, RemoteDevice};
+pub use client::{Closer, HelperSession, RemoteDevice};
 pub use codec::{Decoder, Encoder};
 pub use frame::{Frame, read_frame, write_frame};
 pub use messages::{
