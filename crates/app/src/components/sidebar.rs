@@ -27,14 +27,16 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
     AnyElement, AnyView, ClipboardItem, Context, Div, Entity, FocusHandle, FontWeight,
-    HighlightStyle, IntoElement, MouseButton, MouseDownEvent, Pixels, Point, Render, SharedString,
-    Stateful, StyledText, Subscription, Transformation, Window, canvas, div, prelude::*, radians,
-    relative, svg,
+    HighlightStyle, IntoElement, MouseButton, MouseDownEvent, Pixels, Point, Render, RenderImage,
+    SharedString, Stateful, StyledText, Subscription, Transformation, Window, canvas, div,
+    prelude::*, radians, relative, svg,
 };
 
 use crate::assets::icon;
@@ -43,10 +45,14 @@ use crate::elevation::{self, Restart};
 use crate::format;
 use crate::keymap::workspace::Search;
 use crate::keymap::{SIDEBAR, context, menu as menu_keys};
+use crate::platform::shell;
+use crate::state::goto;
 use crate::state::menus::{BUILT, DiskFacts, MenuState, MenuTarget, VolumeFacts, build};
 use crate::state::navigation::{Location, Navigation};
 use crate::state::order::SortSpec;
+use crate::state::pins::{self, CloudPlace, SyncRequests};
 use crate::state::properties::{PropertiesTarget, PropertiesWindows, Request};
+use crate::state::settings::Settings;
 use crate::state::sources::{
     Availability, Disk, DiskId, Source, SourceGroup, SourceId, SourceKind, Sources, SystemKind,
     is_quiet_role,
@@ -205,6 +211,10 @@ enum Hit {
     Disk(DiskId),
     /// A source row.
     Source(SourceId),
+    /// A pinned folder, by its place in the list.
+    Pin(usize),
+    /// A cloud or app place, by its place in the list.
+    Cloud(usize),
 }
 
 /// A part of the sidebar that opens and closes: a disk's volumes, its other partitions, or a
@@ -247,6 +257,10 @@ pub struct Sidebar {
     hit: Option<Hit>,
     /// Where the focus was before the menu took it here.
     previous: Option<FocusHandle>,
+    /// Cloud and app places found at start and on each sync, with their icons once read.
+    cloud: Vec<(CloudPlace, Option<Arc<RenderImage>>)>,
+    /// Which look for cloud places is the latest; an older result is dropped.
+    cloud_generation: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -262,13 +276,18 @@ impl Sidebar {
         let subscriptions = vec![
             cx.observe(&sources, |_, _, cx| cx.notify()),
             cx.observe(&view, |_, _, cx| cx.notify()),
+            cx.observe_global::<Settings>(|_, cx| cx.notify()),
+            cx.observe_global::<SyncRequests>(|this, cx| this.look_for_cloud(cx)),
             cx.observe_in(&navigation, window, |this, _, window, cx| {
                 // A menu belongs to the place it was opened in.
                 this.menu.dismiss(window, cx);
                 cx.notify();
             }),
         ];
-        Self {
+        pins::first_run(cx);
+        let mut this = Self {
+            cloud: Vec::new(),
+            cloud_generation: 0,
             focus: cx.focus_handle(),
             menu: MenuSlot::default(),
             hit: None,
@@ -284,7 +303,44 @@ impl Sidebar {
             frame_now: Instant::now(),
             restarting: false,
             _subscriptions: subscriptions,
-        }
+        };
+        this.look_for_cloud(cx);
+        this
+    }
+
+    /// Looks for cloud and app places off the UI thread, then reads their icons.
+    fn look_for_cloud(&mut self, cx: &mut Context<Self>) {
+        let Some(home) = pins::home() else { return };
+        self.cloud_generation += 1;
+        let generation = self.cloud_generation;
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move {
+                    pins::detect_cloud_places(&home)
+                        .into_iter()
+                        .map(|place| {
+                            let icon = place
+                                .icon
+                                .as_deref()
+                                .and_then(|resource| shell::icon(resource, 16))
+                                .and_then(render_image);
+                            (place, icon)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                let same = this.cloud.len() == found.len()
+                    && this.cloud.iter().zip(&found).all(|(a, b)| a.0 == b.0);
+                if this.cloud_generation == generation && !same {
+                    this.cloud = found;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Relaunches the app with administrator rights. The prompt blocks, so it runs on the
@@ -328,6 +384,14 @@ impl Sidebar {
                     .is_some_and(|source| source.availability == Availability::NeedsElevation),
         };
         match hit {
+            Hit::Pin(index) => {
+                let count = Settings::get(cx).list_of("pinned").len();
+                (index < count).then_some(MenuTarget::SidebarPin {
+                    first: index == 0,
+                    last: index + 1 == count,
+                })
+            }
+            Hit::Cloud(index) => (index < self.cloud.len()).then_some(MenuTarget::SidebarCloud),
             Hit::Disk(id) => Some(MenuTarget::SidebarDisk(disk_facts(sources.disk(id)?))),
             Hit::Source(id) => {
                 let source = sources.source(id)?;
@@ -419,6 +483,7 @@ impl Sidebar {
     fn menu_disk(&self, cx: &Context<Self>) -> Option<DiskId> {
         let sources = self.sources.read(cx);
         match self.hit? {
+            Hit::Pin(_) | Hit::Cloud(_) => None,
             Hit::Disk(id) => Some(id),
             Hit::Source(id) => match sources.source(id)?.kind {
                 SourceKind::Volume { disk, .. } | SourceKind::WholeDisk { disk } => Some(disk),
@@ -431,13 +496,30 @@ impl Sidebar {
     fn menu_source(&self, cx: &Context<Self>) -> Option<Source> {
         let sources = self.sources.read(cx);
         match self.hit? {
+            Hit::Pin(_) | Hit::Cloud(_) => None,
             Hit::Disk(id) => sources.source(sources.disk(id)?.first_source()?),
             Hit::Source(id) => sources.source(id),
         }
         .cloned()
     }
 
+    /// The path of the pinned folder or cloud place the open menu is about.
+    fn menu_place_path(&self, cx: &Context<Self>) -> Option<PathBuf> {
+        match self.hit? {
+            Hit::Pin(index) => Settings::get(cx)
+                .list_of("pinned")
+                .get(index)
+                .map(PathBuf::from),
+            Hit::Cloud(index) => self.cloud.get(index).map(|(place, _)| place.path.clone()),
+            Hit::Disk(_) | Hit::Source(_) => None,
+        }
+    }
+
     fn open_hit(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(path) = self.menu_place_path(cx) {
+            goto::go_to_host(&self.sources, &self.navigation, path, cx);
+            return true;
+        }
         let Some(source) = self.menu_source(cx) else {
             return false;
         };
@@ -445,6 +527,29 @@ impl Sidebar {
         self.navigation
             .update(cx, |navigation, cx| navigation.navigate(to, cx));
         true
+    }
+
+    fn context_unpin(&mut self, _: &context::Unpin, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Hit::Pin(index)) = self.hit {
+            pins::edit(cx, index, None);
+        }
+    }
+
+    fn context_pin_up(&mut self, _: &context::MovePinUp, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Hit::Pin(index)) = self.hit {
+            pins::edit(cx, index, Some(index.saturating_sub(1)));
+        }
+    }
+
+    fn context_pin_down(
+        &mut self,
+        _: &context::MovePinDown,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Hit::Pin(index)) = self.hit {
+            pins::edit(cx, index, Some(index + 1));
+        }
     }
 
     fn context_open(&mut self, _: &context::Open, _: &mut Window, cx: &mut Context<Self>) {
@@ -475,6 +580,7 @@ impl Sidebar {
             return;
         };
         let target = match hit {
+            Hit::Pin(_) | Hit::Cloud(_) => return,
             Hit::Disk(disk) => PropertiesTarget::Disk { disk },
             Hit::Source(source) => match self.sources.read(cx).source(source).map(|s| s.kind) {
                 Some(SourceKind::WholeDisk { disk }) => PropertiesTarget::Disk { disk },
@@ -595,6 +701,75 @@ impl Sidebar {
             row.bg(colors.hover)
         } else {
             let (hover, pressed) = (colors.hover, colors.field);
+            row.hover(move |style| style.bg(hover))
+                .active(move |style| style.bg(pressed))
+        }
+    }
+
+    /// A pinned folder or a cloud place: an icon, the name, and a click that opens the folder.
+    /// `current` marks the folder shown.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a row is built from exactly these parts"
+    )]
+    fn place_row(
+        &self,
+        id: (&'static str, usize),
+        hit: Hit,
+        name: &str,
+        path: PathBuf,
+        glyph: crate::theme::Icon,
+        image: Option<Arc<RenderImage>>,
+        current: bool,
+        colors: &Colors,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let (hover, pressed) = (colors.hover, colors.field);
+        let row = div()
+            .id(id)
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_none()
+            .h(Density::default().sidebar_row_height())
+            .pl(metrics::ROW_PADDING)
+            .pr(space::S8)
+            .gap(space::S8)
+            .rounded(radius::ROW)
+            .cursor_pointer()
+            .text_color(colors.ink)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                goto::go_to_host(&this.sources, &this.navigation, path.clone(), cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.open_menu_for(hit, event.position, window, cx);
+                }),
+            )
+            .child(match image {
+                Some(image) => gpui::img(image)
+                    .flex_none()
+                    .size(metrics::MENU_CHECK_WIDTH)
+                    .into_any_element(),
+                None => gpui::svg()
+                    .path(glyph.path())
+                    .flex_none()
+                    .size(metrics::MENU_CHECK_WIDTH)
+                    .text_color(colors.ink2)
+                    .into_any_element(),
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(current, |label| label.font_weight(FontWeight::BOLD))
+                    .child(SharedString::from(name.to_owned())),
+            );
+        if current {
+            row.bg(colors.hover)
+        } else {
             row.hover(move |style| style.bg(hover))
                 .active(move |style| style.bg(pressed))
         }
@@ -922,6 +1097,30 @@ impl Sidebar {
     }
 
     /// This frame of `fold`'s opening or closing, `None` at rest.
+    /// A heading over a column of rows.
+    fn section(title: &'static str, rows: Vec<AnyElement>, colors: &Colors) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(
+                div()
+                    .px(space::S8)
+                    .pb(space::S4)
+                    .text_size(text::SMALL_BOLD.size)
+                    .font_weight(text::SMALL_BOLD.weight)
+                    .text_color(colors.ink3)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(metrics::HAIRLINE)
+                    .children(rows),
+            )
+    }
+
     fn fold_frame(&self, fold: Fold) -> Option<Reveal> {
         self.folds
             .get(&fold)
@@ -1337,6 +1536,59 @@ impl Render for Sidebar {
             .pb(metrics::ROW_PADDING)
             .overflow_y_scroll();
 
+        let here = self
+            .navigation
+            .read(cx)
+            .current()
+            .and_then(|location| sources.host_path_of(location));
+        let pinned = Settings::get(cx).list_of("pinned").to_vec();
+        if !pinned.is_empty() {
+            let rows: Vec<AnyElement> = pinned
+                .iter()
+                .enumerate()
+                .map(|(index, path)| {
+                    let current = here
+                        .as_deref()
+                        .is_some_and(|here| pins::same(&here.display().to_string(), path));
+                    self.place_row(
+                        ("sidebar-pin", index),
+                        Hit::Pin(index),
+                        &pins::display_name(path),
+                        PathBuf::from(path),
+                        crate::theme::Icon::Pin,
+                        None,
+                        current,
+                        &colors,
+                        cx,
+                    )
+                    .into_any_element()
+                })
+                .collect();
+            list = list.child(Self::section("Pinned", rows, &colors));
+        }
+        if !self.cloud.is_empty() {
+            let rows: Vec<AnyElement> = self
+                .cloud
+                .iter()
+                .enumerate()
+                .map(|(index, (place, image))| {
+                    self.place_row(
+                        ("sidebar-cloud", index),
+                        Hit::Cloud(index),
+                        &place.name,
+                        place.path.clone(),
+                        crate::theme::Icon::Cloud,
+                        image.clone(),
+                        false,
+                        &colors,
+                        cx,
+                    )
+                    .into_any_element()
+                })
+                .collect();
+            list = list.child(Self::section("Cloud and apps", rows, &colors));
+        }
+
         let mut next_index = 0usize;
         for (group, indices) in group_indices(&groups) {
             let mut rows: Vec<AnyElement> = Vec::new();
@@ -1419,6 +1671,9 @@ impl Render for Sidebar {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::open_menu))
             .on_action(cx.listener(Self::context_open))
+            .on_action(cx.listener(Self::context_unpin))
+            .on_action(cx.listener(Self::context_pin_up))
+            .on_action(cx.listener(Self::context_pin_down))
             .on_action(cx.listener(Self::context_search))
             .on_action(cx.listener(Self::context_properties))
             .on_action(cx.listener(Self::context_allow))
@@ -1430,6 +1685,17 @@ impl Render for Sidebar {
             .children(bin_row)
             .children(self.menu.entity())
     }
+}
+
+/// An icon read from the shell as an image GPUI can draw (it paints BGRA).
+fn render_image(rgba: image::RgbaImage) -> Option<Arc<RenderImage>> {
+    let (width, height) = rgba.dimensions();
+    let mut pixels = rgba.into_raw();
+    for pixel in pixels.as_chunks_mut::<4>().0.iter_mut() {
+        pixel.swap(0, 2);
+    }
+    let buffer = image::RgbaImage::from_raw(width, height, pixels)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
 #[cfg(test)]

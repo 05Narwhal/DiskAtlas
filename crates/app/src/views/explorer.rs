@@ -1210,6 +1210,26 @@ impl Explorer {
         }
     }
 
+    /// "Pin to sidebar" on a folder row.
+    fn pin_folder(&mut self, _: &context::PinFolder, _: &mut Window, cx: &mut Context<Self>) {
+        let paths = self.selected_host_paths(cx);
+        if let Some(item) = paths.first() {
+            crate::state::pins::pin(cx, item.path());
+        }
+    }
+
+    /// "Pin to sidebar" on the folder shown.
+    fn pin_current_folder(
+        &mut self,
+        _: &context::PinCurrentFolder,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(path) = self.listing.read(cx).host_folder_path(cx) {
+            crate::state::pins::pin(cx, &path);
+        }
+    }
+
     /// "Share": the system share sheet for the selected host files.
     fn share(&mut self, _: &context::Share, window: &mut Window, cx: &mut Context<Self>) {
         let paths: Vec<std::path::PathBuf> = self
@@ -2700,6 +2720,8 @@ impl Render for Explorer {
             .on_action(cx.listener(|this, _: &context::CopyName, _, cx| {
                 this.copy_rows(CopyKind::Name, cx);
             }))
+            .on_action(cx.listener(Self::pin_folder))
+            .on_action(cx.listener(Self::pin_current_folder))
             .on_action(cx.listener(|this, _: &context::CopyPath, _, cx| {
                 this.copy_rows(CopyKind::Path, cx);
             }))
