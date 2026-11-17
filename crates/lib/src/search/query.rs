@@ -92,6 +92,11 @@ pub struct Query {
     pub size: Option<RangeInclusive<u64>>,
     /// Modification time range in Unix nanoseconds. Unknown dates fail it.
     pub modified: Option<RangeInclusive<i64>>,
+    /// Extensions to admit, without the dot, in any case; empty admits any.
+    /// An entry passes when its extension (the text after the last dot of
+    /// its name, unless the dot starts the name) is one of them. An empty
+    /// string admits names with no extension.
+    pub extensions: Vec<String>,
     /// Also admit hidden entries.
     pub include_hidden: bool,
     /// Also admit housekeeping items and everything inside them (entries
@@ -110,6 +115,20 @@ impl Query {
             || !self.kinds.is_empty()
             || self.size.is_some()
             || self.modified.is_some()
+            || !self.extensions.is_empty()
+    }
+
+    /// The extensions as the scan compares them: folded, a leading dot
+    /// removed, sorted, duplicates removed.
+    fn extension_set(&self) -> Vec<Vec<u8>> {
+        let mut out: Vec<Vec<u8>> = self
+            .extensions
+            .iter()
+            .map(|e| fold(e.trim().trim_start_matches('.')).into_bytes())
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// True when both queries admit the same entries apart from the text.
@@ -118,6 +137,7 @@ impl Query {
             && self.kinds == other.kinds
             && self.size == other.size
             && self.modified == other.modified
+            && self.extension_set() == other.extension_set()
             && self.include_hidden == other.include_hidden
             && self.include_system == other.include_system
     }
@@ -421,6 +441,8 @@ struct Scan<'a> {
     kinds: KindSet,
     size: Option<(u64, u64)>,
     modified: Option<(i64, i64)>,
+    /// Folded extensions to admit (see [`Query::extensions`]); empty admits any.
+    extensions: Vec<Vec<u8>>,
     /// Terms the entry must still contain (all but the scanned one, or all
     /// of them when narrowing).
     check: Vec<Finder<'a>>,
@@ -462,6 +484,12 @@ impl Scan<'_> {
         let range = self.name_range(e)?;
         let start = range.start;
         let name = self.folded.get(range)?;
+        if !self.extensions.is_empty() {
+            let ext = extension_of(name);
+            if !self.extensions.iter().any(|x| x.as_slice() == ext) {
+                return None;
+            }
+        }
         for term in &self.check {
             term.find(name)?;
         }
@@ -607,6 +635,15 @@ impl Scan<'_> {
     }
 }
 
+/// The extension of a folded name: the bytes after the last dot, empty when
+/// there is no dot, the dot starts the name, or nothing follows it.
+fn extension_of(name: &[u8]) -> &[u8] {
+    match memchr::memrchr(b'.', name) {
+        Some(dot) if dot > 0 => name.get(dot.saturating_add(1)..).unwrap_or(&[]),
+        _ => &[],
+    }
+}
+
 /// The entry containing byte `p`: the largest `j` in `lo..hi` with
 /// `offsets[j] <= p`, given `offsets[lo] <= p`. Gallops forward from `lo`
 /// (doubling the step), then searches the last step by bisection, so the
@@ -736,6 +773,7 @@ impl Index {
             kinds: query.kinds,
             size: query.size.as_ref().map(|r| (*r.start(), *r.end())),
             modified: query.modified.as_ref().map(|r| (*r.start(), *r.end())),
+            extensions: query.extension_set(),
             check,
             rank: finders.first().cloned(),
             cancel,
@@ -1295,6 +1333,55 @@ mod tests {
             dir("pics", 0).time(1_000),                            // 6
             file("d.png", 6).size(300).time(3_000),                // 7
         ])
+    }
+
+    #[test]
+    fn extension_filter_is_case_blind_and_narrows_like_a_fresh_search() {
+        let index = index(&[
+            root("vol"),
+            file("a.TXT", 0),    // 1
+            file("b.png", 0),    // 2
+            file("noext", 0),    // 3
+            file(".txt", 0),     // 4 the dot starts the name: no extension
+            file("trail.", 0),   // 5 nothing after the dot: no extension
+            file("x.tar.gz", 0), // 6
+            file("Ünï.TXT", 0),  // 7
+        ]);
+        let ext = |list: &[&str]| Query {
+            extensions: list.iter().map(|s| (*s).to_owned()).collect(),
+            ..q("")
+        };
+        assert_eq!(run(&index, &ext(&["txt"])), vec![1, 7]);
+        assert_eq!(run(&index, &ext(&[".TxT", "PNG"])), vec![1, 2, 7]);
+        assert_eq!(run(&index, &ext(&["gz"])), vec![6]);
+        assert_eq!(run(&index, &ext(&["tar"])), Vec::<u32>::new());
+        // The empty string is "no extension".
+        let mut none = run(&index, &ext(&[""]));
+        none.sort_unstable();
+        assert_eq!(none, vec![3, 4, 5]);
+        // With text, and as the base of a narrowing search.
+        let wide = Query {
+            text: "n".into(),
+            ..ext(&["txt"])
+        };
+        assert_eq!(run(&index, &wide), vec![7]);
+        let never = AtomicBool::new(false);
+        let base = index.search(&ext(&["txt", "png"]), None, &never).unwrap();
+        let narrow = Query {
+            text: "b".into(),
+            ..ext(&["png", "txt"])
+        };
+        // Same set in another order and spelling still counts as the same filter.
+        let hits = index
+            .search(&narrow, Some((&ext(&["txt", "png"]), &base)), &never)
+            .unwrap();
+        assert_eq!(hits.by_entry(), &[2]);
+        assert!(
+            index
+                .search(&ext(&["zzz"]), None, &never)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

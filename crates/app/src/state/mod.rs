@@ -26,6 +26,7 @@ pub mod loader;
 pub mod menus;
 pub mod navigation;
 pub mod order;
+pub mod picture_meta;
 pub mod properties;
 pub mod quick_look;
 pub mod rename;
