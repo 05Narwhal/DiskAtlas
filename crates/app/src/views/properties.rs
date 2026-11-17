@@ -294,7 +294,7 @@ impl PropertiesView {
         fact: &Fact,
         colors: &Colors,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> AnyElement {
         let copy: SharedString = fact.copy.clone().unwrap_or_else(|| fact.value.clone());
         let ink = if fact.running {
             colors.ink3
@@ -333,10 +333,29 @@ impl PropertiesView {
                 .child(fact.value.clone())
                 .into_any_element(),
         };
+        if fact.heading {
+            return div()
+                .pt(space::S8)
+                .text_color(colors.ink2)
+                .child(fact.label.clone())
+                .into_any_element();
+        }
+        let hint = fact.hint.clone();
+        let click_copy = fact.hint.is_some().then(|| copy.clone());
         div()
+            .id(("properties-fact", id as usize * 1000 + index))
             .flex()
             .flex_row()
             .gap(metrics::ROW_PADDING)
+            .when_some(hint, |row, tag| {
+                row.tooltip(move |_, cx| crate::components::sidebar::tooltip(tag.clone(), cx))
+            })
+            .when_some(click_copy, |row, text| {
+                row.cursor_pointer()
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
+                    }))
+            })
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -351,6 +370,7 @@ impl PropertiesView {
                     .child(fact.label.clone()),
             )
             .child(value)
+            .into_any_element()
     }
 
     /// A bar of `height` whose stretches (fractions of its width, 0 to 1) are drawn in `fill`.

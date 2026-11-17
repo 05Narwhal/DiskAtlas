@@ -47,6 +47,10 @@ pub struct Fact {
     pub goes_to: Option<FactLink>,
     /// The value is still being worked out: drawn in `ink3`.
     pub running: bool,
+    /// The tag as the file names it, shown on hover (EXIF details).
+    pub hint: Option<SharedString>,
+    /// A group head of the picture details: the label alone, no value.
+    pub heading: bool,
 }
 
 /// Where a "Where", "Disk" or "Largest" row leads in the main window.
@@ -56,6 +60,8 @@ pub enum FactLink {
     Folder { source: SourceId, node: NodeId },
     /// Show this disk's overview.
     Disk(DiskId),
+    /// Open this address in the browser ("Open in maps").
+    Url(SharedString),
 }
 
 impl Fact {
@@ -67,7 +73,23 @@ impl Fact {
             copy: None,
             goes_to: None,
             running: false,
+            hint: None,
+            heading: false,
         }
+    }
+
+    /// A group head: "Camera", "Exposure".
+    pub fn head(title: &'static str) -> Self {
+        let mut fact = Self::new(title, "");
+        fact.heading = true;
+        fact
+    }
+
+    /// `self` with the tag name shown on hover.
+    #[must_use]
+    pub fn hinting(mut self, tag: impl Into<SharedString>) -> Self {
+        self.hint = Some(tag.into());
+        self
     }
 
     /// A line with no label, in the value column: "and 4 more", "Some sizes are a lower bound."
@@ -578,6 +600,8 @@ pub enum SectionId {
     Checksum,
     Volume,
     Disk,
+    /// Picture details: size, EXIF, GPS, IPTC, XMP.
+    Image,
 }
 
 impl SectionId {
@@ -593,6 +617,7 @@ impl SectionId {
             Self::Checksum => "Checksum",
             Self::Volume => "Volume",
             Self::Disk => "Disk",
+            Self::Image => "Image details",
         }
     }
 }
@@ -934,6 +959,55 @@ pub fn permissions_item(md: &Metadata, host_flags: Option<HostFlags>) -> Section
         rows.push(Fact::new("Read-only", yes_no(flags.read_only)));
         rows.push(Fact::new("Hidden", yes_no(flags.hidden)));
         rows.push(Fact::new("System", yes_no(flags.system)));
+    }
+    ready_or_absent(rows)
+}
+
+/// The Image details section: size, depth and resolution, then the EXIF, IPTC and XMP fields in
+/// their groups. Each field shows its tag on hover; the position has an "Open in maps" link.
+pub fn image_item(md: &crate::preview::exif::Metadata) -> SectionState {
+    use crate::preview::exif::{Group, dpi_text};
+    let mut rows = Vec::new();
+    if let (Some(w), Some(h)) = (md.width, md.height) {
+        rows.push(Fact::new("Dimensions", format!("{w} × {h} pixels")).copying(format!("{w}x{h}")));
+    }
+    if let Some(depth) = md.bit_depth {
+        rows.push(Fact::new("Bit depth", format!("{depth}-bit")));
+    }
+    if let Some(space) = &md.colour_space {
+        rows.push(Fact::new("Colour space", space.clone()));
+    }
+    if let Some(dpi) = md.dpi {
+        rows.push(Fact::new("Resolution", dpi_text(dpi)));
+    }
+    for group in [
+        Group::Camera,
+        Group::Lens,
+        Group::Exposure,
+        Group::Date,
+        Group::Location,
+        Group::Software,
+        Group::Other,
+    ] {
+        let mut members = md
+            .entries
+            .iter()
+            .filter(|entry| entry.group == group)
+            .peekable();
+        if members.peek().is_none() {
+            continue;
+        }
+        rows.push(Fact::head(group.title()));
+        for entry in members {
+            rows.push(
+                Fact::new(entry.label.clone(), entry.value.clone()).hinting(entry.tag.clone()),
+            );
+        }
+        if group == Group::Location
+            && let Some(url) = md.maps_url()
+        {
+            rows.push(Fact::new("", "Open in maps").linking(FactLink::Url(url.into())));
+        }
     }
     ready_or_absent(rows)
 }
@@ -2350,5 +2424,43 @@ mod tests {
         assert_eq!(pieces_count_text(0), "no pieces");
         assert_eq!(pieces_count_text(1), "1 piece");
         assert_eq!(pieces_count_text(1_204), "1,204 pieces");
+    }
+
+    #[test]
+    fn image_details_come_in_groups_with_tags_and_a_maps_link() {
+        use crate::preview::exif::{Entry, Group, Metadata};
+        let md = Metadata {
+            width: Some(640),
+            height: Some(480),
+            gps: Some((1.0, 2.0)),
+            entries: vec![
+                Entry {
+                    group: Group::Location,
+                    label: "Position".into(),
+                    value: "1, 2".into(),
+                    tag: "Exif.GPSInfo".into(),
+                },
+                Entry {
+                    group: Group::Camera,
+                    label: "Make".into(),
+                    value: "FUJI".into(),
+                    tag: "Exif.Image.Make".into(),
+                },
+            ],
+            ..Metadata::default()
+        };
+        let SectionState::Ready(rows) = image_item(&md) else {
+            panic!("ready")
+        };
+        let labels: Vec<&str> = rows.iter().map(|f| f.label.as_ref()).collect();
+        assert_eq!(
+            labels,
+            ["Dimensions", "Camera", "Make", "Location", "Position", ""]
+        );
+        assert!(
+            rows[1].heading && rows[2].hint.as_ref().map(|h| h.as_ref()) == Some("Exif.Image.Make")
+        );
+        assert!(matches!(rows[5].goes_to, Some(FactLink::Url(_))));
+        assert_eq!(image_item(&Metadata::default()), SectionState::Absent);
     }
 }
