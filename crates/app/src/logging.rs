@@ -46,7 +46,6 @@ const RING_LINES: usize = 5_000;
 const SINK_DEFAULT: &str = "info,disk_atlas=debug,disk_atlas_lib=debug";
 
 /// One recorded line, for the log console.
-#[allow(dead_code)] // The log console (x1 §2.1, unit W2) reads the ring and the folder.
 #[derive(Clone, Debug)]
 pub struct LogLine {
     pub level: Level,
@@ -62,7 +61,6 @@ pub struct Ring {
     pushed: u64,
 }
 
-#[allow(dead_code)] // Read by the log console (W2).
 impl Ring {
     fn new(capacity: usize) -> Self {
         Self {

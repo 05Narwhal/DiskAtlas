@@ -223,6 +223,7 @@ static KEYBOARD: &[ShortcutGroup] = &[
                 "Open the menu of the item under the cursor",
             ),
             shortcut("Ctrl+,", "Open Settings"),
+            shortcut("Ctrl+Shift+L", "Open the log"),
             shortcut("Escape, Ctrl+W", "Close Settings or Quick Look"),
         ],
     },
@@ -233,6 +234,7 @@ static KEYBOARD: &[ShortcutGroup] = &[
 enum Act {
     OpenSettingsFile,
     OpenCacheFolder,
+    OpenLog,
     ResetAll,
 }
 
@@ -244,7 +246,7 @@ struct ActionDef {
     button: &'static str,
 }
 
-const ACTIONS: [ActionDef; 3] = [
+const ACTIONS: [ActionDef; 4] = [
     ActionDef {
         act: Act::OpenSettingsFile,
         label: "Open the settings file",
@@ -255,6 +257,12 @@ const ACTIONS: [ActionDef; 3] = [
         act: Act::OpenCacheFolder,
         label: "Open the cache folder",
         help: "Show the folder where saved search indexes are kept",
+        button: "Open",
+    },
+    ActionDef {
+        act: Act::OpenLog,
+        label: "Open the log",
+        help: "Show recent log lines, with filters and find",
         button: "Open",
     },
     ActionDef {
@@ -516,7 +524,7 @@ pub struct SettingsView {
     search_focus: FocusHandle,
     sections_focus: FocusHandle,
     section_reset_focus: FocusHandle,
-    action_focus: [FocusHandle; 3],
+    action_focus: [FocusHandle; 4],
     query: String,
     section: Section,
     /// One tab stop per setting, made when its row is first drawn.
@@ -732,6 +740,7 @@ impl SettingsView {
                     cx.open_with_system(&path);
                 }
             }
+            Act::OpenLog => crate::views::log_console::open(cx),
             Act::ResetAll => {
                 self.confirm_reset_all = true;
                 cx.notify();
@@ -1414,6 +1423,7 @@ impl SettingsView {
             let enabled = match act {
                 Act::OpenSettingsFile => have_file,
                 Act::OpenCacheFolder => have_cache,
+                Act::OpenLog => true,
                 Act::ResetAll => true,
             };
             let confirming = act == Act::ResetAll && self.confirm_reset_all;
