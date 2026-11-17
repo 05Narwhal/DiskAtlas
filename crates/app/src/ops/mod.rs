@@ -179,6 +179,28 @@ pub fn new_folder(parent: &HostPath) -> io::Result<PathBuf> {
     ))
 }
 
+/// Makes an empty "New text file.txt" (or "New text file (2).txt") in `parent`.
+pub fn new_text_file(parent: &HostPath) -> io::Result<PathBuf> {
+    let parent = parent.path();
+    // `create_new` fails when the name exists, so two makers cannot pick the same name.
+    for _ in 0..1000 {
+        let path = parent.join(unique_name(parent, "New text file.txt"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => return Ok(path),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "no free name for a new file",
+    ))
+}
+
 /// Renames the item at `from` to `new_name` in the same folder. Refuses a name that is taken,
 /// except for a change of case only.
 pub fn rename(from: &HostPath, new_name: &str) -> io::Result<PathBuf> {
@@ -429,6 +451,18 @@ pub(crate) mod tests {
         let second = new_folder(&dir.host()).unwrap();
         assert_eq!(first.file_name().unwrap(), "New folder");
         assert_eq!(second.file_name().unwrap(), "New folder (2)");
+    }
+
+    #[test]
+    fn new_text_file_is_empty_and_never_replaces() {
+        let dir = Temp::new("newfile");
+        let first = new_text_file(&dir.host()).unwrap();
+        std::fs::write(&first, b"keep").unwrap();
+        let second = new_text_file(&dir.host()).unwrap();
+        assert_eq!(first.file_name().unwrap(), "New text file.txt");
+        assert_eq!(second.file_name().unwrap(), "New text file (2).txt");
+        assert_eq!(std::fs::read(&first).unwrap(), b"keep");
+        assert_eq!(std::fs::metadata(&second).unwrap().len(), 0);
     }
 
     #[test]

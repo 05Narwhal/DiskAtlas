@@ -27,3 +27,19 @@ E2 onward. No asks for other lanes.
 
 ## Left
 E3 onward. Ask for lane W: none. Merge ◆ pending as above.
+
+## E3 done (2026-11-17)
+- Command bar: `components/command_bar.rs` (pure: `BarFacts`, enabled/disabled reasons, context actions, `fit` overflow; 4 tests) drawn by the explorer above the list (`views/explorer.rs` `press_bar`, `bar_facts`, measured width via canvas). New menu (Folder, Text file: `ops::new_text_file`, `Step::NewFile`, `host_ops::NewTextFile`), Sort and View menus reuse `menus::sort_items`/`view_items`, "more" menu (hidden buttons, Select all, Open disk image…, Open disk image folder… where needed, Settings), Preview toggle (`Explorer.details_shown` set from `toggle_details`). Sidebar's two image buttons are gone. Context group cross-fades.
+- Path field: `state/path_input.rs` (pure parse + plan, 4 tests incl. hostile input), `components/path_field.rs` (entity over `RenameEdit`, shake on refusal, error line). Ctrl+L / Alt+D (`workspace::EditPath`), click beside the crumbs (`Breadcrumb::on_empty_click`). Titlebar mount: field swap + `edit_path` (W's file; small).
+- Checks: fmt, clippy `-D warnings`, `cargo test --workspace` pass. **No screenshot** (shot tool risk, see memory); light and dark of the bar, its menus and the field still need eyes at the next ◆.
+
+## E3 not done / deviations
+- Rotate left/right buttons: E9 (spec 3.3 puts Rotate there). Log console item in "more": needs W2's console action (ask below). Compress: E9.
+- Folder completion list under the field: not built. Caret by mouse click: not built (caret keys only).
+- Only folders inside an open place resolve (`NoPlace` otherwise): opening an arbitrary host folder (e.g. `D:\x` with no source) needs a `Sources` API that adds a host root. **Ask for W** (sources.rs): `Sources::open_host_folder(path)`; then `path_field::submit` calls it on `NoPlace`.
+- `shell:` names are passed lower-case to `platform::shell::known_folder` (W3 should match on lower-case ids).
+- Breadcrumb crumbs use `occlude()` on the bar for the click; check drag-by-empty-crumb-space still moves the window (W2 caption layer) and that Ctrl+L works while the list has focus.
+- Command bar "more" menu opens under the pointer, not the button.
+
+## Left
+E4 onward. Asks for W: `Sources::open_host_folder`; a `LogConsole` action to add to "more".

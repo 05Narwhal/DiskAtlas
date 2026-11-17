@@ -275,6 +275,8 @@ pub mod host_ops {
             Rename,
             /// Make a new folder and start naming it (Ctrl+Shift+N).
             NewFolder,
+            /// Make an empty text file and start naming it (command bar, New).
+            NewTextFile,
             /// Move the selected items to the Recycle Bin (Delete).
             MoveToTrash,
             /// Take back the last operation (Ctrl+Z).
@@ -476,6 +478,8 @@ pub mod workspace {
             FocusNext,
             /// Move focus to the previous control.
             FocusPrev,
+            /// Turn the breadcrumb into the editable path (Ctrl+L, Alt+D).
+            EditPath,
             /// Focus the search field, select its text and start a search.
             Search,
             /// Leave search from the file list (Escape).
@@ -616,6 +620,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("tab", FocusNext, None),
         KeyBinding::new("shift-tab", FocusPrev, None),
         KeyBinding::new("secondary-f", Search, None),
+        KeyBinding::new("secondary-l", EditPath, None),
+        KeyBinding::new("alt-d", EditPath, None),
         KeyBinding::new("f5", Refresh, None),
         KeyBinding::new("secondary-shift-.", ToggleHidden, None),
         KeyBinding::new("secondary-,", OpenSettings, None),

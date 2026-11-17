@@ -27,6 +27,7 @@ use gpui::{
 use crate::assets::icon;
 use crate::components::breadcrumb::Breadcrumb;
 use crate::components::menu::{CloseReason, MenuSlot};
+use crate::components::path_field::{Closed, PathField};
 use crate::components::search_field::SearchField;
 use crate::keymap::context;
 use crate::state::menus::{BUILT, MenuState, MenuTarget, build};
@@ -46,6 +47,8 @@ pub struct TitleBar {
     navigation: Entity<Navigation>,
     sources: Entity<Sources>,
     search_field: Entity<SearchField>,
+    /// The editable path that replaces the crumbs.
+    path_field: Entity<PathField>,
     /// Which layout the view buttons show as chosen.
     view: Entity<ViewState>,
     /// Holds the focus while a breadcrumb menu is open, so a chosen item reaches this view.
@@ -106,6 +109,10 @@ impl TitleBar {
     ) -> Self {
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<Settings>(|_, cx| cx.notify()).detach();
+        let path_field = cx.new(|cx| PathField::new(navigation.clone(), sources.clone(), cx));
+        cx.observe(&path_field, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&path_field, |_, _, _: &Closed, cx| cx.notify())
+            .detach();
         let subscription = cx.observe_in(&navigation, window, |this, _, window, cx| {
             // A menu belongs to the path it was opened on.
             this.menu.dismiss(window, cx);
@@ -115,6 +122,7 @@ impl TitleBar {
             navigation,
             sources,
             search_field,
+            path_field,
             view,
             focus: cx.focus_handle(),
             menu: MenuSlot::default(),
@@ -127,6 +135,12 @@ impl TitleBar {
             fullscreen_changed: false,
             _subscription: subscription,
         }
+    }
+
+    /// Ctrl+L, Alt+D, a click beside the crumbs: the path becomes a field.
+    pub fn edit_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.path_field
+            .update(cx, |field, cx| field.begin(window, cx));
     }
 
     /// Opens the menu of the breadcrumb segment at `depth`.
@@ -694,6 +708,13 @@ impl Render for TitleBar {
             move |depth: usize, at: Point<Pixels>, window: &mut Window, cx: &mut App| {
                 this.update(cx, |bar, cx| bar.open_crumb_menu(depth, at, window, cx));
             };
+        let editing = self.path_field.read(cx).is_editing();
+        let on_empty = {
+            let field = self.path_field.clone();
+            move |window: &mut Window, cx: &mut App| {
+                field.update(cx, |field, cx| field.begin(window, cx));
+            }
+        };
         div()
             .id("titlebar")
             .track_focus(&self.focus)
@@ -732,7 +753,14 @@ impl Render for TitleBar {
             ))
             // The breadcrumb takes the free width and shrinks first, which pushes the field to
             // the right edge.
-            .child(Breadcrumb::new(names, go_to_crumb).on_context_menu(on_crumb_menu))
+            .child(if editing {
+                self.path_field.clone().into_any_element()
+            } else {
+                Breadcrumb::new(names, go_to_crumb)
+                    .on_context_menu(on_crumb_menu)
+                    .on_empty_click(on_empty)
+                    .into_any_element()
+            })
             .child(
                 div()
                     .flex_none()

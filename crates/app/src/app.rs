@@ -36,10 +36,10 @@ use crate::components::{
     toolbar::FilterRow,
 };
 use crate::keymap::workspace::{
-    CopyToComputer, FocusNext, FocusPrev, GoBack, GoForward, GoUp, LeaveSearch, OpenImage,
-    OpenImageFolder, OpenLogConsole, OpenSettings, Properties, Refresh, Search as FocusSearch,
-    ShowIcons, ShowList, ShowOnDisk, ShowSpaceMap, ToggleDetails, ToggleFullscreen, ToggleHidden,
-    ToggleSystemItems,
+    CopyToComputer, EditPath, FocusNext, FocusPrev, GoBack, GoForward, GoUp, LeaveSearch,
+    OpenImage, OpenImageFolder, OpenLogConsole, OpenSettings, Properties, Refresh,
+    Search as FocusSearch, ShowIcons, ShowList, ShowOnDisk, ShowSpaceMap, ToggleDetails,
+    ToggleFullscreen, ToggleHidden, ToggleSystemItems,
 };
 use crate::keymap::{context, file_list, quick_look};
 use crate::state::settings::{SettingValue, Settings};
@@ -376,6 +376,12 @@ impl Workspace {
     }
 
     /// F5: reads the current folder again.
+    /// Ctrl+L and Alt+D: the path becomes a field.
+    fn edit_path(&mut self, _: &EditPath, window: &mut Window, cx: &mut Context<Self>) {
+        self.titlebar
+            .update(cx, |titlebar, cx| titlebar.edit_path(window, cx));
+    }
+
     fn refresh(&mut self, _: &Refresh, _: &mut Window, cx: &mut Context<Self>) {
         self.listing.update(cx, |listing, cx| listing.refresh(cx));
         self.sizes.update(cx, |sizes, cx| sizes.recheck(cx));
@@ -623,6 +629,8 @@ impl Workspace {
     pub fn toggle_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.details_visible = !self.details_visible;
         let visible = self.details_visible;
+        self.explorer
+            .update(cx, |explorer, _| explorer.details_shown = visible);
         self.details_motion = Some(Disclosure::new(
             visible,
             Instant::now(),
@@ -759,6 +767,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::show_on_disk))
             .on_action(cx.listener(Self::toggle_details_action))
             .on_action(cx.listener(Self::open_image))
+            .on_action(cx.listener(Self::edit_path))
             .on_action(cx.listener(Self::open_image_folder))
             .on_action(cx.listener(Self::open_image_under_cursor))
             .on_action(cx.listener(Self::focus_next))

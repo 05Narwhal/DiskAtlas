@@ -35,6 +35,7 @@ use gpui::{
 };
 
 use crate::assets::icon;
+use crate::components::command_bar::{self, BarFacts, Cmd, Press};
 use crate::components::file_row::{
     FileRow, FolderCache, columns, folder_cell, kind_cell, modified_cell, name_cell, resource_cell,
     row_frame, size_cell,
@@ -481,6 +482,12 @@ pub struct Explorer {
     search: Entity<Search>,
     /// The filter controls above the column header, shown while a search is active.
     filter_row: Entity<FilterRow>,
+    /// The details pane is open (set by the window), for the Preview button.
+    pub details_shown: bool,
+    /// Width of the command bar, as the last frame measured it.
+    bar_width: Rc<Cell<Pixels>>,
+    /// The command bar's buttons that went into its "more" menu, as the last frame laid out.
+    bar_hidden: Vec<Cmd>,
     /// Byte ranges of the name being drawn that the search terms matched, reused row to row.
     ranges: Vec<Range<usize>>,
     /// The width of the Folder column as the header last laid it out, read by the rows of the
@@ -574,6 +581,9 @@ impl Explorer {
             grid_columns: icon_grid::UNMEASURED_COLUMNS,
             search,
             filter_row,
+            details_shown: true,
+            bar_width: Rc::new(Cell::new(Pixels::ZERO)),
+            bar_hidden: Vec::new(),
             ranges: Vec::new(),
             folder_width: Rc::new(Cell::new(Pixels::ZERO)),
             folder_cache: FolderCache::default(),
@@ -982,6 +992,17 @@ impl Explorer {
             show_system: visibility.show_system,
         };
         let items = build(target, &state);
+        self.show_items(items, at, window, cx);
+    }
+
+    /// Opens a menu of `items` at `at`. Nothing opens when there are none.
+    fn show_items(
+        &mut self,
+        items: Vec<crate::components::menu::MenuItem>,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if items.is_empty() {
             self.menu.clear();
             return;
@@ -1521,6 +1542,135 @@ impl Explorer {
                 ..OpOutcome::default()
             },
         });
+    }
+
+    /// The command bar's New > Text file: an empty file in the folder shown, named in place.
+    fn new_text_file(
+        &mut self,
+        _: &host_ops::NewTextFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.listing.read(cx).in_results() {
+            return;
+        }
+        let Some(parent) = HostPath::folder_of(self.listing.read(cx), cx) else {
+            return;
+        };
+        self.run_op(window, cx, move || match ops::new_text_file(&parent) {
+            Ok(path) => OpOutcome {
+                select: path
+                    .file_name()
+                    .map(|name| (name.to_string_lossy().into_owned(), true)),
+                steps: vec![Step::NewFile { path }],
+                ..OpOutcome::default()
+            },
+            Err(error) => OpOutcome {
+                error: Some(format!("Could not make a new text file: {error}")),
+                ..OpOutcome::default()
+            },
+        });
+    }
+
+    // ---- command bar ----
+
+    /// What the command bar needs to know, from the list as it is now.
+    fn bar_facts(&self, cx: &App) -> BarFacts {
+        let listing = self.listing.read(cx);
+        let host = listing.source_facts(cx).is_some_and(|source| source.host);
+        let selected = listing.selected_count();
+        let only = (selected == 1)
+            .then(|| listing.selected_positions(1).first().copied())
+            .flatten()
+            .and_then(|position| listing.row(position));
+        let (picture, disk_image) = only.map_or((false, false), |row| {
+            let folder = row.entry.is_browsable();
+            (
+                !folder && is_picture(row.entry.name),
+                is_disk_image(row.entry.name, folder),
+            )
+        });
+        BarFacts {
+            host,
+            in_results: listing.in_results(),
+            selected,
+            can_paste: self.ops_clipboard.is_some(),
+            picture,
+            disk_image,
+            details_open: self.details_shown,
+            copy_to_computer: BUILT.copy_to_computer,
+        }
+    }
+
+    /// The menu state the bar's Sort and View menus are built from.
+    fn bar_menu_state(&self, cx: &App) -> MenuState {
+        let visibility = crate::state::visibility::Visibility::current(cx);
+        MenuState {
+            built: BUILT,
+            can_paste: false,
+            sort: self.listing.read(cx).sort(),
+            can_paste_files: self.ops_clipboard.is_some(),
+            show_hidden: visibility.show_hidden,
+            show_system: visibility.show_system,
+        }
+    }
+
+    fn sort_menu_items(&self, cx: &App) -> Vec<crate::components::menu::MenuItem> {
+        let listing = self.listing.read(cx);
+        let in_results = listing.in_results();
+        crate::state::menus::sort_items(
+            &self.bar_menu_state(cx),
+            in_results,
+            listing.resource_forks(),
+            in_results,
+        )
+    }
+
+    /// A press on the command bar. A button that opens a menu opens it under the press.
+    fn press_bar(
+        &mut self,
+        press: Press,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let facts = self.bar_facts(cx);
+        // Under the button would need its bounds; below the pointer is close enough.
+        let at = point(at.x, at.y + space::S16);
+        match press {
+            Press::Preview => {
+                window.focus(&self.focus);
+                window.dispatch_action(Box::new(crate::keymap::workspace::ToggleDetails), cx);
+            }
+            Press::More => {
+                let folder_image = !cx.can_select_mixed_files_and_dirs();
+                let items = command_bar::more_items(
+                    &self.bar_hidden,
+                    &facts,
+                    folder_image,
+                    self.sort_menu_items(cx),
+                    crate::state::menus::view_items(&self.bar_menu_state(cx)),
+                );
+                self.show_items(items, at, window, cx);
+            }
+            Press::Cmd(Cmd::New) => {
+                self.show_items(command_bar::new_items(&facts), at, window, cx);
+            }
+            Press::Cmd(Cmd::Sort) => {
+                let items = self.sort_menu_items(cx);
+                self.show_items(items, at, window, cx);
+            }
+            Press::Cmd(Cmd::View) => {
+                let items = crate::state::menus::view_items(&self.bar_menu_state(cx));
+                self.show_items(items, at, window, cx);
+            }
+            Press::Cmd(cmd) => {
+                if let Some(action) = cmd.action() {
+                    window.focus(&self.focus);
+                    window.dispatch_action(action, cx);
+                }
+            }
+        }
     }
 
     /// Delete: asks, then moves the selected items to the Recycle Bin.
@@ -2296,6 +2446,7 @@ impl Render for Explorer {
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::rename))
             .on_action(cx.listener(Self::new_folder))
+            .on_action(cx.listener(Self::new_text_file))
             .on_action(cx.listener(Self::move_to_trash))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::paste_items))
@@ -2413,6 +2564,38 @@ impl Render for Explorer {
                 )
             }));
 
+        let facts = self.bar_facts(cx);
+        let bar = {
+            let this = cx.entity();
+            let on_press: command_bar::OnPress = Rc::new(move |press, at, window, cx| {
+                this.update(cx, |explorer, cx| explorer.press_bar(press, at, window, cx));
+            });
+            let mut hidden = Vec::new();
+            let bar = command_bar::bar(
+                &facts,
+                self.bar_width.get(),
+                colors,
+                on_press,
+                &mut hidden,
+                cx,
+            );
+            self.bar_hidden = hidden;
+            // Measures the width the bar lays out in; a change draws the next frame again.
+            let width = self.bar_width.clone();
+            bar.relative().child(
+                canvas(
+                    move |bounds, window, _| {
+                        if width.replace(bounds.size.width) != bounds.size.width {
+                            window.refresh();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+        };
+
         // The filter row sits outside the list's key context and focus capture, so a click in
         // its menus does not move focus to the list and its keys never reach type-to-select.
         div()
@@ -2420,6 +2603,7 @@ impl Render for Explorer {
             .flex()
             .flex_col()
             .overflow_hidden()
+            .child(bar)
             .when(searching, |view| view.child(self.filter_row.clone()))
             .child(list_view)
     }
