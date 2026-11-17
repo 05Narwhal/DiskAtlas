@@ -80,6 +80,10 @@ trash = { version = "5", default-features = false, features = ["chrono", "freede
 # MIT OR Apache-2.0, already in the lock file through GPUI.
 raw-window-handle = "0.6"
 
+# HTML preview webview (X3, Q2): a child webview in the preview body. Decision X3, Julian 2026-11-16.
+# Apache-2.0 OR MIT, 0.57.1 (Tauri project, actively released), compatible with GPL-3.0-or-later.
+wry = { version = "0.57", default-features = false, features = ["os-webview"] }
+
 # Picture thumbnails (R6): decoding and shrinking pictures before they are cached. Approved by
 # Julian on 2026-11-15. MIT OR Apache-2.0, already in the lock file through GPUI (the 0.25 line
 # GPUI uses); only the decoders the preview providers recognise.
