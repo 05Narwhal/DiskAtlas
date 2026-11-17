@@ -461,6 +461,8 @@ pub mod workspace {
             ToggleSystemItems,
             /// Open the Settings window, or bring the one that is open to the front (Ctrl+,).
             OpenSettings,
+            /// Full screen on or off for the main window (F11).
+            ToggleFullscreen,
             /// Open the Properties window of the selection, or of the folder shown when nothing
             /// is selected (Alt+Enter, Ctrl+I).
             Properties,
@@ -588,6 +590,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("f5", Refresh, None),
         KeyBinding::new("secondary-shift-.", ToggleHidden, None),
         KeyBinding::new("secondary-,", OpenSettings, None),
+        // Quick Look's own F11 binding below is more specific, so it wins in that window.
+        KeyBinding::new("f11", ToggleFullscreen, None),
         KeyBinding::new("secondary-1", ShowList, None),
         KeyBinding::new("secondary-2", ShowIcons, None),
         KeyBinding::new("secondary-3", ShowSpaceMap, None),

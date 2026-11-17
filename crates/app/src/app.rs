@@ -38,7 +38,7 @@ use crate::components::{
 use crate::keymap::workspace::{
     CopyToComputer, FocusNext, FocusPrev, GoBack, GoForward, GoUp, LeaveSearch, OpenImage,
     OpenImageFolder, OpenSettings, Properties, Refresh, Search as FocusSearch, ShowIcons, ShowList,
-    ShowOnDisk, ShowSpaceMap, ToggleDetails, ToggleHidden, ToggleSystemItems,
+    ShowOnDisk, ShowSpaceMap, ToggleDetails, ToggleFullscreen, ToggleHidden, ToggleSystemItems,
 };
 use crate::keymap::{context, file_list, quick_look};
 use crate::state::settings::{SettingValue, Settings};
@@ -428,6 +428,16 @@ impl Workspace {
         crate::views::settings::open(cx);
     }
 
+    /// F11 and the top bar's full screen button.
+    fn toggle_fullscreen(
+        &mut self,
+        _: &ToggleFullscreen,
+        window: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        window.toggle_fullscreen();
+    }
+
     /// Alt+Enter, Ctrl+I and the file list's "Properties": the selected row, the selected rows
     /// together, or the folder shown when nothing is selected.
     fn open_properties(&mut self, _: &Properties, _: &mut Window, cx: &mut Context<Self>) {
@@ -734,6 +744,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_system_items))
             .on_action(cx.listener(Self::copy_to_computer))
             .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(Self::toggle_fullscreen))
             .on_action(cx.listener(Self::open_properties))
             .on_action(cx.listener(Self::show_list))
             .on_action(cx.listener(Self::show_icons))

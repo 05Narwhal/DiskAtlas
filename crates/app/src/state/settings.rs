@@ -476,6 +476,8 @@ pub static SETTINGS: &[SettingDef] = &[
     hidden("pinned", Section::Browsing),
     hidden("recent_image", Section::Disks),
     hidden("window.main", Section::Advanced),
+    // "on" while the main window is kept above the others; absent or "off" otherwise.
+    hidden("window.main.on_top", Section::Advanced),
     hidden("window.quick_look", Section::Advanced),
     hidden("window.settings", Section::Advanced),
     hidden("window.properties", Section::Advanced),
@@ -1175,6 +1177,16 @@ mod tests {
         assert_eq!(size_unit_base("system", Os::Other), 1000);
         assert_eq!(size_unit_base("decimal", Os::Windows), 1000);
         assert_eq!(size_unit_base("binary", Os::Mac), 1024);
+    }
+
+    #[test]
+    fn main_window_on_top_is_off_by_default_and_survives_a_round_trip() {
+        let mut s = Settings::defaults();
+        assert_eq!(s.text_of("window.main.on_top"), None);
+        assert!(s.apply("window.main.on_top", SettingValue::Text("on".into())));
+        let (back, warnings) = Settings::parse(&s.render());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(back.text_of("window.main.on_top"), Some("on"));
     }
 
     #[test]

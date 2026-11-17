@@ -36,13 +36,16 @@ use gpui::{
     AnyWindowHandle, App, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, Global,
     IntoElement, MouseButton, Pixels, Point, Render, SharedString, Size, Stateful, Subscription,
     Task, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
-    WindowKind, WindowOptions, div, point, prelude::*, px, size, svg,
+    WindowKind, WindowOptions, div, point, prelude::*, px, size,
 };
 
 use crate::assets::icon;
+use crate::components::titlebar::{
+    ClickHandler, ControlSpec, Tone, caption_divider, window_control,
+};
 use crate::keymap::{self, AUX_WINDOW};
 use crate::state::settings::{SettingValue, Settings};
-use crate::theme::{Colors, Theme, fonts, metrics, scale::text};
+use crate::theme::{Colors, Theme, fonts, metrics, motion, scale::text};
 
 // TODO(R5-platform): Linux has not been run. With server-side decorations the system draws a
 // bar of its own above ours; the design for that case is not written.
@@ -73,6 +76,11 @@ pub struct AuxOptions {
     /// Properties: each new window opens [`CASCADE_OFFSET`] down and right of the newest open
     /// one with the same key, and only the size is remembered.
     pub cascade: bool,
+    /// Draws a Minimize button in the bar (Settings).
+    pub minimizable: bool,
+    /// Draws a keep on top toggle in the bar, bound to this boolean setting (Quick Look). It is
+    /// a Windows setting, so the button is drawn there only.
+    pub pin_setting: Option<&'static str>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -401,7 +409,8 @@ pub fn open<V: Render + Focusable>(
         newest,
         &displays,
     );
-    let (key, title) = (options.bounds_key, options.title);
+    let (key, title) = (options.bounds_key, options.title.clone());
+    let (minimizable, pin_setting) = (options.minimizable, options.pin_setting);
     let window_options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
@@ -417,8 +426,8 @@ pub fn open<V: Render + Focusable>(
         kind: WindowKind::Normal,
         is_movable: true,
         is_resizable: true,
-        // There is nothing to minimise to: the window belongs to the main one.
-        is_minimizable: false,
+        // Most of these windows belong to the main one and have nothing to minimise to.
+        is_minimizable: options.minimizable,
         window_background: WindowBackgroundAppearance::Opaque,
         window_min_size: Some(options.min_size),
         ..Default::default()
@@ -426,7 +435,7 @@ pub fn open<V: Render + Focusable>(
     let handle = cx.open_window(window_options, move |window, cx| {
         let body = build(window, cx);
         window.focus(&body.focus_handle(cx));
-        cx.new(|cx| AuxFrame::new(body, key, title, window, cx))
+        cx.new(|cx| AuxFrame::new(body, key, title, minimizable, pin_setting, window, cx))
     })?;
     let handle: AnyWindowHandle = handle.into();
     cx.default_global::<AuxWindows>().open.push((handle, key));
@@ -439,6 +448,12 @@ struct AuxFrame<V: 'static> {
     title: SharedString,
     body: Entity<V>,
     focus: FocusHandle,
+    minimizable: bool,
+    pin_setting: Option<&'static str>,
+    /// Whether the pointer is over the minimize, pin and close buttons; `None` until it was.
+    hover: [Option<bool>; 3],
+    /// Whether the pin was toggled, which turns its icon cross-fade on.
+    pin_toggled: bool,
     /// The pending save of the bounds; a newer change replaces it.
     saving: Option<Task<()>>,
     _bounds: Subscription,
@@ -449,9 +464,13 @@ impl<V: Render + Focusable> AuxFrame<V> {
         body: Entity<V>,
         bounds_key: &'static str,
         title: SharedString,
+        minimizable: bool,
+        pin_setting: Option<&'static str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // The pin follows its setting, which the main window's Settings can also change.
+        cx.observe_global::<Settings>(|_, cx| cx.notify()).detach();
         let subscription = cx.observe_window_bounds(window, |this, window, cx| {
             this.bounds_changed(window, cx);
         });
@@ -463,6 +482,10 @@ impl<V: Render + Focusable> AuxFrame<V> {
             title,
             body,
             focus: cx.focus_handle(),
+            minimizable,
+            pin_setting,
+            hover: [None; 3],
+            pin_toggled: false,
             saving: None,
             _bounds: subscription,
         }
@@ -481,36 +504,92 @@ impl<V: Render + Focusable> AuxFrame<V> {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         close_window(window, cx);
     }
-}
 
-/// The close button. On Windows the control area makes Windows act on the click, so there is no
-/// click handler; elsewhere `on_close` runs.
-fn close_button(
-    colors: Colors,
-    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    let button = div()
-        .id("aux-close")
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .w(metrics::CAPTION_BUTTON_WIDTH)
-        .h(metrics::AUX_BAR_HEIGHT)
-        // Without this the bar's drag layer, which comes first in paint order, would win the
-        // hit test over the button.
-        .occlude()
-        .hover(|style| style.bg(colors.hover))
-        .child(
-            svg()
-                .path(icon::CLOSE)
-                .size(metrics::ICON_CAPTION)
-                .text_color(colors.ink2),
-        );
-    if cfg!(target_os = "windows") {
-        button.window_control_area(WindowControlArea::Close)
-    } else {
-        button.cursor_pointer().on_click(on_close)
+    /// A hover listener for the button at `index` (0 minimize, 1 pin, 2 close).
+    fn hover_of(
+        &self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+        cx.listener(move |this, over: &bool, _, cx| {
+            if let Some(slot) = this.hover.get_mut(index) {
+                *slot = Some(*over);
+            }
+            cx.notify();
+        })
+    }
+
+    /// The bar's right end: the pin and Minimize when asked for, a divider before them, then
+    /// Close. On Windows the control areas make the system act on the clicks; elsewhere the
+    /// click handlers do.
+    fn controls(&self, colors: Colors, cx: &mut Context<Self>) -> Div {
+        let reduced = motion::reduced(cx);
+        let is_windows = cfg!(target_os = "windows");
+        let spec = |id, glyph, index: usize| ControlSpec {
+            id,
+            glyph,
+            previous: None,
+            swap: false,
+            state: false,
+            tone: Tone::Rest,
+            area: None,
+            hover: self.hover.get(index).copied().flatten(),
+        };
+        let mut row = div().flex().flex_row().flex_none();
+        let pin = self.pin_setting.filter(|_| is_windows);
+        if let Some(key) = pin {
+            let on = Settings::get(cx).bool_of(key);
+            row = row.child(window_control(
+                ControlSpec {
+                    previous: Some(if on { icon::PIN } else { icon::PIN_FILLED }),
+                    swap: self.pin_toggled,
+                    state: on,
+                    tone: if on { Tone::On } else { Tone::Rest },
+                    ..spec(
+                        "aux-keep-on-top",
+                        if on { icon::PIN_FILLED } else { icon::PIN },
+                        1,
+                    )
+                },
+                colors,
+                reduced,
+                self.hover_of(1, cx),
+                Some(Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.pin_toggled = true;
+                    let on = !Settings::get(cx).bool_of(key);
+                    Settings::set(cx, key, SettingValue::Bool(on));
+                }))),
+            ));
+        }
+        if self.minimizable {
+            row = row.child(window_control(
+                ControlSpec {
+                    area: is_windows.then_some(WindowControlArea::Min),
+                    ..spec("aux-minimize", icon::MINIMIZE, 0)
+                },
+                colors,
+                reduced,
+                self.hover_of(0, cx),
+                (!is_windows)
+                    .then(|| -> ClickHandler { Box::new(|_, window, _| window.minimize_window()) }),
+            ));
+        }
+        if pin.is_some() || self.minimizable {
+            row = row.child(caption_divider(colors));
+        }
+        row.child(window_control(
+            ControlSpec {
+                tone: Tone::Close,
+                area: is_windows.then_some(WindowControlArea::Close),
+                ..spec("aux-close", icon::CLOSE, 2)
+            },
+            colors,
+            reduced,
+            self.hover_of(2, cx),
+            (!is_windows).then(|| -> ClickHandler {
+                Box::new(cx.listener(|this, _: &ClickEvent, window, cx| this.close(window, cx)))
+            }),
+        ))
     }
 }
 
@@ -594,12 +673,7 @@ impl<V: Render + Focusable> Render for AuxFrame<V> {
                     .child(self.title.clone()),
             )
             // macOS has its traffic lights.
-            .when(!is_macos, |bar| {
-                bar.child(close_button(
-                    colors,
-                    cx.listener(|this, _: &ClickEvent, window, cx| this.close(window, cx)),
-                ))
-            });
+            .when(!is_macos, |bar| bar.child(self.controls(colors, cx)));
         div()
             .size_full()
             .flex()
@@ -718,6 +792,8 @@ mod tests {
             size: size(px(400.), px(300.)),
             min_size: size(px(200.), px(150.)),
             cascade,
+            minimizable: false,
+            pin_setting: None,
         }
     }
 

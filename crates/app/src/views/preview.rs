@@ -945,6 +945,8 @@ impl QuickLookWindow {
                         metrics::QUICK_LOOK_MIN_HEIGHT,
                     ),
                     cascade: false,
+                    minimizable: false,
+                    pin_setting: Some("ql_keep_on_top"),
                 };
                 match aux_window::open(options, cx, move |_, cx| {
                     cx.new(|cx| QuickLookPanel::new(state, cx))

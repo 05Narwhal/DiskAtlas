@@ -69,6 +69,8 @@ pub fn open(
             metrics::PROPERTIES_MIN_HEIGHT,
         ),
         cascade: true,
+        minimizable: false,
+        pin_setting: None,
     };
     aux_window::open(options, cx, move |_, cx| {
         cx.new(|cx| PropertiesView::new(target, env, cx))
