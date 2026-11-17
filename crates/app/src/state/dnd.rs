@@ -1,0 +1,164 @@
+// Disk Atlas - A cross-platform filesystem explorer.
+//
+// Copyright (C) 2026 Julian A. Loy.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//
+// See the LICENSE file for the full license text.
+
+//! What the path field accepts (`x1-explorer-parity.md` 3.4), as pure functions: text in, a
+
+//! Drag and drop (`x1-explorer-parity.md` 3.7): what a drop means. Pure; the views carry the
+//! values and call these.
+
+use std::path::{Path, PathBuf};
+
+/// The rows being dragged: host paths, the whole selection.
+#[derive(Debug, Clone, Default)]
+pub struct DragPaths {
+    paths: std::sync::Arc<std::sync::Mutex<Vec<crate::ops::HostPath>>>,
+}
+
+impl DragPaths {
+    /// Filled when the drag starts, once the selection that travels is known.
+    pub fn set(&self, paths: Vec<crate::ops::HostPath>) {
+        if let Ok(mut held) = self.paths.lock() {
+            *held = paths;
+        }
+    }
+
+    pub fn get(&self) -> Vec<crate::ops::HostPath> {
+        self.paths.lock().map(|p| p.clone()).unwrap_or_default()
+    }
+}
+
+/// A pinned sidebar row being dragged, for reordering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DragPin(pub usize);
+
+/// What a drop does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    Move,
+    Copy,
+}
+
+/// Why a drop is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// Onto itself.
+    Itself,
+    /// A folder into its own descendant.
+    Descendant,
+    /// A move into the folder the items are already in.
+    AlreadyHere,
+}
+
+impl Refusal {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Itself => "Cannot drop an item onto itself.",
+            Self::Descendant => "Cannot drop a folder into itself.",
+            Self::AlreadyHere => "Already in this folder.",
+        }
+    }
+}
+
+/// Same volume moves, a different one copies; Ctrl forces copy, Shift forces move.
+pub fn decide(
+    sources: &[PathBuf],
+    target: &Path,
+    ctrl: bool,
+    shift: bool,
+) -> Result<Effect, Refusal> {
+    for source in sources {
+        if source == target {
+            return Err(Refusal::Itself);
+        }
+        if target.starts_with(source) {
+            return Err(Refusal::Descendant);
+        }
+    }
+    let effect = if ctrl {
+        Effect::Copy
+    } else if shift || sources.iter().all(|source| same_volume(source, target)) {
+        Effect::Move
+    } else {
+        Effect::Copy
+    };
+    if effect == Effect::Move
+        && !sources.is_empty()
+        && sources.iter().all(|source| source.parent() == Some(target))
+    {
+        return Err(Refusal::AlreadyHere);
+    }
+    Ok(effect)
+}
+
+/// Whether both paths are on one volume.
+#[cfg(windows)]
+pub fn same_volume(a: &Path, b: &Path) -> bool {
+    use std::path::Component;
+    let prefix = |path: &Path| match path.components().next() {
+        Some(Component::Prefix(prefix)) => {
+            Some(prefix.as_os_str().to_string_lossy().to_ascii_lowercase())
+        }
+        _ => None,
+    };
+    prefix(a).is_some() && prefix(a) == prefix(b)
+}
+
+/// Whether both paths are on one volume.
+#[cfg(unix)]
+pub fn same_volume(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let device = |path: &Path| {
+        std::fs::metadata(path)
+            .or_else(|_| std::fs::metadata(path.parent().unwrap_or(path)))
+            .ok()
+            .map(|m| m.dev())
+    };
+    matches!((device(a), device(b)), (Some(x), Some(y)) if x == y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(text: &str) -> PathBuf {
+        PathBuf::from(text)
+    }
+
+    #[test]
+    fn a_folder_is_never_dropped_on_itself_or_inside_itself() {
+        let a = [p("/a/b")];
+        assert_eq!(decide(&a, &p("/a/b"), false, false), Err(Refusal::Itself));
+        assert_eq!(
+            decide(&a, &p("/a/b/c/d"), true, false),
+            Err(Refusal::Descendant)
+        );
+        // A sibling whose name only starts the same is not a descendant.
+        assert!(decide(&a, &p("/a/bc"), true, false).is_ok());
+    }
+
+    #[test]
+    fn modifiers_force_the_effect() {
+        let a = [p("/a/b")];
+        assert_eq!(decide(&a, &p("/x"), true, false), Ok(Effect::Copy));
+        assert_eq!(decide(&a, &p("/x"), false, true), Ok(Effect::Move));
+    }
+
+    #[test]
+    fn moving_into_the_same_folder_is_refused_but_copying_is_not() {
+        let a = [p("/a/b"), p("/a/c")];
+        assert_eq!(decide(&a, &p("/a"), false, true), Err(Refusal::AlreadyHere));
+        assert_eq!(decide(&a, &p("/a"), true, false), Ok(Effect::Copy));
+    }
+}

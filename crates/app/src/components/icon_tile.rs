@@ -34,6 +34,7 @@ use crate::theme::{
     scale::{radius, space},
 };
 
+type Decorate = Box<dyn FnOnce(gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div>>;
 type MouseDownHandler = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
 
 /// One entry of the folder, as a tile.
@@ -53,6 +54,8 @@ pub struct IconTile {
     position: usize,
     side: Pixels,
     on_mouse_down: Option<MouseDownHandler>,
+    /// Last word on the element: the explorer hangs drag and drop on it.
+    decorate: Option<Decorate>,
     on_context_menu: Option<MouseDownHandler>,
 }
 
@@ -73,6 +76,7 @@ impl IconTile {
             position,
             side,
             on_mouse_down: None,
+            decorate: None,
             on_context_menu: None,
         }
     }
@@ -99,6 +103,28 @@ impl IconTile {
     pub fn system(mut self, item: Option<SystemItem>) -> Self {
         self.system = item.is_some();
         self
+    }
+
+    /// Runs `decorate` on the finished element (drag source, drop target).
+    pub fn decorate(
+        mut self,
+        decorate: impl FnOnce(gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> + 'static,
+    ) -> Self {
+        self.decorate = Some(Box::new(decorate));
+        self
+    }
+
+    /// [`Self::decorate`] when there is something to hang.
+    pub fn decorate_with(
+        self,
+        decorate: Option<
+            impl FnOnce(gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> + 'static,
+        >,
+    ) -> Self {
+        match decorate {
+            Some(decorate) => self.decorate(decorate),
+            None => self,
+        }
     }
 
     /// Called on a left press on the tile.
@@ -227,6 +253,9 @@ impl RenderOnce for IconTile {
         if let Some(handler) = self.on_context_menu {
             tile = tile.on_mouse_down(MouseButton::Right, handler);
         }
-        tile
+        match self.decorate {
+            Some(decorate) => decorate(tile),
+            None => tile,
+        }
     }
 }

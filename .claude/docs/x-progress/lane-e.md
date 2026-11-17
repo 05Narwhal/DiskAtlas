@@ -77,3 +77,16 @@ E5 onward. Asks for W: unchanged.
 
 ## Left
 E6 ◆ onward (merge to `dev` happens at that checkpoint). Asks for W: `LogConsole` action for the "more" menu; W3's `quick_access` and `icon`.
+
+## E6 partly done (2026-11-17) — handed off at the context budget
+- Rebased on `dev` (spec-notes conflict only).
+- `state/dnd.rs` (pure): `DragPaths` (filled at drag start), `decide()` (same volume moves, other copies, Ctrl copy, Shift move; refuses itself, descendant, already-here), `same_volume`; 3 tests.
+- `components/drag_ghost.rs`: icon + name + count badge. `FileRow`/`IconTile` got `.decorate(...)`, the hook the explorer hangs drag on.
+- Explorer: host rows and tiles drag the selection (`dnd_decorate`, `drag_start`); folder rows/tiles take `DragPaths` and `ExternalPaths` with the selection-fill-plus-outline style; the list background drops into the current folder; `drop_into` -> `transfer` (the paste path, split out, so conflict prompt, undo and refresh are shared). A plain press on a row of a multi-selection now waits for the release (`collapse_on_release`) so the whole selection can drag.
+
+## E6 not done (next session: finish E6, then checkpoint)
+- Breadcrumb crumbs as drop targets (`components/breadcrumb.rs`); sidebar: pinned rows (reorder by drag via `pins::move_pin`, `DragPin` exists in dnd.rs but is unused), the Pinned section pins a dropped folder (`pins::add`), volume and cloud rows take drops.
+- Spring-loading (700 ms hover opens a folder) and edge auto-scroll.
+- Refusal cursor on volumes with no writer; "Copy to this computer" for drags out of a disk (sources are host-only for now); image dropped on the window frame opens as a disk image; `shell::drag_out` (waits on W7).
+- **Unverified in the running app**: whether `press_row`'s `stop_propagation` lets GPUI start the drag (GPUI registers the pending-press listener separately); whether Ctrl/Shift read right through `window.modifiers()` at drop. Needs one eyes-on drag test (by pid, not title).
+- Test for the decision is done; add the checkpoint ◆ gates (fmt, clippy, workspace tests, light/dark screenshots of E2–E6 screens, merge into `dev`) at the end of the next E6 session.
