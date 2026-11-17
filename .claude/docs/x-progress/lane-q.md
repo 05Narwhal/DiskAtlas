@@ -18,3 +18,25 @@ Left (for a later Q session or the Q2 session's first minutes):
 - Parsing runs on the UI thread (cached, input is at most 256 KB). Move it into the provider if a measurement says so.
 
 Asks for other lanes: lane E, a persisted setting key for "markdown view: rendered/source" (optional).
+
+## Q2 (2026-11-17): HTML webview pane. BLOCKED, needs Julian. Built and gated off.
+
+Finding (stop-and-ask, x-lanes rule 10 / spec 4.1 "if a child webview cannot be placed"):
+- `wry` 0.57.1 builds against GPUI's window handle (`gpui::Window: HasWindowHandle`, raw-window-handle 0.6): that part of *verify* passes.
+- Creating it on the UI thread panics: wry runs a nested message loop and GPUI runs queued tasks inside it ("RefCell already borrowed"). Fixed: the webview lives on its own worker thread with its own message loop (`components/html_pane.rs`, Windows).
+- **GPUI 0.2.2 on Windows presents through DirectComposition (`directx_renderer.rs`: `IDCompositionVisual`), which draws above child HWNDs.** Checked in the running app: the `WRY_WEBVIEW` child exists, is visible, has the exact bounds of the preview body (EnumChildWindows), and the window still shows only GPUI's dark surface. So a child webview cannot be placed over GPUI content on Windows.
+
+Options for Julian (none built):
+1. An owned top-level popup window (WS_POPUP, no activation) laid over the body, with the webview as its child; follow the parent on move/resize/minimise/focus. Works around DComp, costs window-sync code and has z-order and Alt+Tab edge cases.
+2. Render HTML natively like Markdown (a small HTML subset: no scripts), no webview. Contradicts X3 but is cheap.
+3. Patch GPUI to present with `CreateSwapChainForHwnd` (rule 10: needs Julian).
+4. Drop HTML rendering; keep Source only.
+
+State in the tree:
+- `wry` 0.57 (Apache-2.0 OR MIT, released 2026) is a Windows-only dependency of the app crate (Cargo.toml comment). Linux/macOS return "not available yet" and show source: untested, no backend wired.
+- `preview/html.rs`: `is_html_name`, `wrap` (CSP `<meta>` after the doctype; remote blocked until "Load remote content"), `allow_navigation`. 4 tests, including hostile input. Pure and independent of the webview, reusable by any option above.
+- `components/html_pane.rs` + `views/preview.rs`: worker thread, Rendered / Source, "Load remote content" button, failure fallback to source with a notice. **Gated by `const HTML_WEBVIEW: bool = false` in `views/preview.rs`**, so HTML files behave as before.
+- Not built: custom protocol for files inside a disk or image (relative CSS and images), hiding the webview while a menu or modal overlaps, link-open confirm, persisted Rendered/Source, fade motion (a native window cannot fade).
+- fmt, clippy `-D warnings` and `preview::` tests pass. Not merged to `dev` (checkpoint skipped: nothing visible to screenshot).
+
+Screenshot tooling: `shot.ps1 -Title "=Disk Atlas"` (leading `=` means exact match) is safe against the lane terminals. The app has no path argument yet, so to reach a file I put a test file in Home and used End then Space; remove such files afterwards.

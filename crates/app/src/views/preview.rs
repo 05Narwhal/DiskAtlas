@@ -43,10 +43,12 @@ use gpui::{
 
 use crate::assets::icon;
 use crate::components::details::display_line;
+use crate::components::html_pane::{HtmlPane, html_view};
 use crate::components::markdown as markdown_view;
 use crate::format;
 use crate::keymap::{self, QUICK_LOOK, QUICK_LOOK_BUTTON, controls, quick_look as actions};
 use crate::platform::keep_on_top;
+use crate::preview::html as html_rules;
 use crate::preview::markdown::{self, Doc};
 use crate::preview::{ImagePreview, MAX_TEXT_BYTES, Preview, TextPreview};
 use crate::state::facts::{DetailRow, kind_text, tab_rows};
@@ -134,6 +136,12 @@ fn message(text: &str, hint: Option<&str>, colors: &Colors) -> Div {
         .children(hint.map(|hint| SharedString::from(hint.to_owned())))
 }
 
+/// Whether HTML files get the webview page view. Off: GPUI 0.2.2 on Windows presents through
+/// DirectComposition, which draws over child windows, so the webview is created, sized and
+/// visible but never seen (2026-11-17, `x-progress/lane-q.md`). HTML files show as source text
+/// until Julian decides how to place the webview.
+const HTML_WEBVIEW: bool = false;
+
 /// The Quick Look panel.
 pub struct QuickLookPanel {
     quick_look: Entity<QuickLook>,
@@ -147,6 +155,10 @@ pub struct QuickLookPanel {
     fullscreen_focus: FocusHandle,
     /// The Rendered / Source control of a Markdown file.
     view_focus: [FocusHandle; 2],
+    /// The "Load remote content" button of an HTML file.
+    remote_focus: FocusHandle,
+    /// The webview behind the rendered view of an HTML file.
+    html: Entity<HtmlPane>,
     /// Rendered (true) or Source for Markdown files; kept while the window lives.
     rendered: bool,
     /// The parsed Markdown, with the generation it was parsed for.
@@ -185,6 +197,8 @@ impl QuickLookPanel {
             close_focus: cx.focus_handle().tab_stop(true),
             fullscreen_focus: cx.focus_handle().tab_stop(true),
             view_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            remote_focus: cx.focus_handle().tab_stop(true),
+            html: cx.new(|_| HtmlPane::default()),
             rendered: true,
             markdown: None,
             on_top: false,
@@ -208,6 +222,9 @@ impl QuickLookPanel {
         }
         if self.shows_markdown(cx) {
             order.extend(self.view_focus.iter().cloned());
+            if self.shows_html(cx) {
+                order.push(self.remote_focus.clone());
+            }
         }
         if self.quick_look.read(cx).tab() == Tab::Bytes {
             order.push(self.bytes.read(cx).focus_stop());
@@ -223,9 +240,22 @@ impl QuickLookPanel {
         let quick_look = self.quick_look.read(cx);
         quick_look.tab() == Tab::Preview
             && matches!(quick_look.state(), LoadState::Ready(Preview::Text(text)) if !text.text().is_empty())
-            && quick_look
+            && quick_look.subject().is_some_and(|subject| {
+                markdown::is_markdown_name(&subject.name)
+                    || (HTML_WEBVIEW && html_rules::is_html_name(&subject.name))
+            })
+    }
+
+    /// Whether the Rendered view of an HTML file is on screen, so the webview is shown.
+    fn shows_html(&self, cx: &Context<Self>) -> bool {
+        self.rendered
+            && self.html.read(cx).failure().is_none()
+            && self.shows_markdown(cx)
+            && self
+                .quick_look
+                .read(cx)
                 .subject()
-                .is_some_and(|subject| markdown::is_markdown_name(&subject.name))
+                .is_some_and(|subject| html_rules::is_html_name(&subject.name))
     }
 
     /// Tab (or Shift+Tab) in the window: moves focus to the next stop of the panel and wraps, so
@@ -713,6 +743,36 @@ impl QuickLookPanel {
                 .child(label)
             })
             .collect::<Vec<_>>();
+        let is_html = self
+            .quick_look
+            .read(cx)
+            .subject()
+            .is_some_and(|subject| html_rules::is_html_name(&subject.name));
+        let broken = is_html.then(|| self.html.read(cx).failure()).flatten();
+        let remote_button = (is_html && self.rendered && broken.is_none()).then(|| {
+            let loaded = self.html.read(cx).remote();
+            let label = if loaded {
+                "Remote content loaded"
+            } else {
+                "Load remote content"
+            };
+            Self::button(
+                "quick-look-remote",
+                &self.remote_focus,
+                loaded,
+                colors.hover,
+                colors,
+                |this, _, cx| {
+                    this.html.update(cx, |pane, _| pane.load_remote());
+                    cx.notify();
+                },
+                cx,
+            )
+            .h(metrics::QUICK_LOOK_FORK_HEIGHT)
+            .px(space::S8)
+            .text_size(text::SMALL.size)
+            .child(label)
+        });
         let bar = div()
             .flex_none()
             .flex()
@@ -722,8 +782,50 @@ impl QuickLookPanel {
             .py(space::S4)
             .border_b_1()
             .border_color(colors.line)
-            .child(div().flex().flex_row().gap(space::S4).children(buttons));
-        let body = if self.rendered {
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(space::S4)
+                    .children(remote_button)
+                    .children(buttons),
+            );
+        let body = if is_html && self.rendered && broken.is_none() {
+            self.html
+                .update(cx, |pane, _| pane.set_page(generation, text.text()));
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(html_view(&self.html))
+                .into_any_element()
+        } else if is_html && self.rendered {
+            // No webview here: say so, and show the text.
+            let notice = format!(
+                "The page view is not available ({}). Showing the source.",
+                broken.unwrap_or_default()
+            );
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex_none()
+                        .px(space::S16)
+                        .py(space::S8)
+                        .text_size(text::SMALL.size)
+                        .text_color(colors.ink2)
+                        .child(notice),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.text_tab(text, generation, colors, cx)),
+                )
+                .into_any_element()
+        } else if self.rendered {
             let doc = match &self.markdown {
                 Some((held, doc)) if *held == generation => Arc::clone(doc),
                 _ => {
@@ -915,6 +1017,10 @@ impl Render for QuickLookPanel {
             return Empty.into_any_element();
         }
         let tab = quick_look.tab();
+        if !self.shows_html(cx) {
+            self.html.update(cx, |pane, _| pane.hide());
+        }
+        let quick_look = self.quick_look.read(cx);
         let stream = quick_look.stream();
         let fork_switch = quick_look.has_resource_fork();
         let name = quick_look.subject().map_or_else(
