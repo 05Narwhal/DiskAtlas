@@ -318,6 +318,7 @@ mod win {
     use std::path::Path;
     use std::ptr;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     use disk_atlas_lib::ipc::{Closer, HelperSession};
@@ -378,7 +379,7 @@ mod win {
     /// serialises a blocked read against a write from another thread, which
     /// would deadlock the session, so every call here is its own overlapped
     /// request that waits for completion. `&self` calls may overlap.
-    pub(super) struct Pipe(OwnedHandle);
+    pub(super) struct Pipe(OwnedHandle, AtomicBool);
 
     pub(super) fn new_event() -> io::Result<OwnedHandle> {
         // SAFETY: plain call; null attributes and name; the result is checked.
@@ -398,7 +399,7 @@ mod win {
         /// Waits for the overlapped request `ov` started with result `started`.
         /// The caller's buffer and `ov` stay alive until this returns, and it
         /// returns only after the request completed (the wait is blocking).
-        fn finish(&self, started: i32, ov: &OVERLAPPED, read: bool) -> io::Result<usize> {
+        fn finish(&self, started: i32, ov: *mut OVERLAPPED, read: bool) -> io::Result<usize> {
             let ended = |e: io::Error| match os_code(&e) {
                 Some(ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED) if read => Ok(0),
                 _ => Err(e),
@@ -408,6 +409,14 @@ mod win {
                 if os_code(&e) != Some(ERROR_IO_PENDING) {
                     return ended(e);
                 }
+            }
+            // `cancel` sets the flag before it cancels. A request started
+            // after that cancel ran sees the flag here and cancels itself, so
+            // a close that lands between two requests is never lost.
+            if self.1.load(Ordering::SeqCst) {
+                // SAFETY: the handle is open; `ov` is this handle's request
+                // (cancelling one that already completed is a no-op).
+                unsafe { CancelIoEx(self.0.as_raw_handle(), ov) };
             }
             let mut n = 0u32;
             // SAFETY: the handle is open for the life of `self`; `ov` is the
@@ -421,7 +430,7 @@ mod win {
         }
 
         pub(super) fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
-            if buf.is_empty() {
+            if buf.is_empty() || self.1.load(Ordering::SeqCst) {
                 return Ok(0);
             }
             let len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
@@ -430,6 +439,9 @@ mod win {
                 hEvent: event.as_raw_handle(),
                 ..OVERLAPPED::default()
             };
+            // One raw pointer for the request's life: no reference to `ov`
+            // exists while the kernel writes to it.
+            let ov: *mut OVERLAPPED = &mut ov;
             // SAFETY: the handle is open; `buf` is writable for `len` bytes and
             // `ov` lives until `finish` has waited for completion.
             let started = unsafe {
@@ -438,15 +450,18 @@ mod win {
                     buf.as_mut_ptr().cast(),
                     len,
                     ptr::null_mut(),
-                    &mut ov,
+                    ov,
                 )
             };
-            self.finish(started, &ov, true)
+            self.finish(started, ov, true)
         }
 
         pub(super) fn write(&self, buf: &[u8]) -> io::Result<usize> {
             if buf.is_empty() {
                 return Ok(0);
+            }
+            if self.1.load(Ordering::SeqCst) {
+                return Err(io::Error::from(io::ErrorKind::BrokenPipe));
             }
             let len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
             let event = new_event()?;
@@ -454,6 +469,7 @@ mod win {
                 hEvent: event.as_raw_handle(),
                 ..OVERLAPPED::default()
             };
+            let ov: *mut OVERLAPPED = &mut ov;
             // SAFETY: as in `read`; `buf` is readable for `len` bytes.
             let started = unsafe {
                 WriteFile(
@@ -461,15 +477,17 @@ mod win {
                     buf.as_ptr().cast(),
                     len,
                     ptr::null_mut(),
-                    &mut ov,
+                    ov,
                 )
             };
-            self.finish(started, &ov, false)
+            self.finish(started, ov, false)
         }
 
-        /// Cancels every pending request on the handle, which wakes a blocked
-        /// reader with an error.
+        /// Closes the pipe for I/O: cancels every pending request (a blocked
+        /// reader wakes with an error), and every later request ends at once,
+        /// including one that starts while this runs (see `finish`).
         pub(super) fn cancel(&self) {
+            self.1.store(true, Ordering::SeqCst);
             // SAFETY: the handle is open for the life of `self`; null
             // OVERLAPPED cancels all this process's requests on it.
             unsafe { CancelIoEx(self.0.as_raw_handle(), ptr::null()) };
@@ -613,7 +631,7 @@ mod win {
             // Identification level: a squatter on the name cannot impersonate us.
             .security_qos_flags(SECURITY_IDENTIFICATION)
             .open(SERVICE_PIPE)?;
-        Ok(Pipe(OwnedHandle::from(file)))
+        Ok(Pipe(OwnedHandle::from(file), AtomicBool::new(false)))
     }
 
     pub(super) fn connect_service() -> Result<Arc<HelperSession>, HelperError> {
@@ -812,7 +830,8 @@ mod win {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: `h` is a new valid handle with no other owner.
-        Ok(Pipe(unsafe { OwnedHandle::from_raw_handle(h) }))
+        let handle = unsafe { OwnedHandle::from_raw_handle(h) };
+        Ok(Pipe(handle, AtomicBool::new(false)))
     }
 
     fn exit_code(process: &OwnedHandle) -> Option<u32> {
@@ -829,9 +848,10 @@ mod win {
             hEvent: event.as_raw_handle(),
             ..OVERLAPPED::default()
         };
+        let ov: *mut OVERLAPPED = &mut ov;
         // SAFETY: the pipe is an open server handle; `ov` lives until the
         // request has completed (waited for below on every path).
-        let ok = unsafe { ConnectNamedPipe(pipe.0.as_raw_handle(), &mut ov) };
+        let ok = unsafe { ConnectNamedPipe(pipe.0.as_raw_handle(), ov) };
         if ok != 0 {
             return Ok(());
         }
@@ -847,7 +867,7 @@ mod win {
         if woke == WAIT_OBJECT_0 {
             let mut n = 0u32;
             // SAFETY: the request signalled completion; no wait needed.
-            let done = unsafe { GetOverlappedResult(pipe.0.as_raw_handle(), &ov, &mut n, 0) };
+            let done = unsafe { GetOverlappedResult(pipe.0.as_raw_handle(), ov, &mut n, 0) };
             return if done != 0 {
                 Ok(())
             } else {
@@ -860,8 +880,8 @@ mod win {
         // SAFETY: the handle and `ov` are the pending request's; the blocking
         // GetOverlappedResult returns only once the cancel has completed.
         unsafe {
-            CancelIoEx(pipe.0.as_raw_handle(), &ov);
-            GetOverlappedResult(pipe.0.as_raw_handle(), &ov, &mut n, 1);
+            CancelIoEx(pipe.0.as_raw_handle(), ov);
+            GetOverlappedResult(pipe.0.as_raw_handle(), ov, &mut n, 1);
         }
         if woke == WAIT_OBJECT_0 + 1 {
             Err(exit_code(process).map_or(HelperError::Timeout, HelperError::Helper))
@@ -1027,7 +1047,13 @@ mod tests {
         server.cancel();
         let (first, second) = blocked.join().unwrap();
         assert_eq!(first.unwrap(), (4, *b"pong"));
-        assert!(second.is_err());
+        // Cancelled while pending (an error) or before it started (end of stream).
+        assert!(!matches!(second, Ok(n) if n > 0));
+        // A request after the close must not block, even with data waiting.
+        client.write_all(b"late").unwrap();
+        let mut b = [0u8; 4];
+        assert_eq!(server.read(&mut b).unwrap(), 0);
+        assert!(server.write(b"x").is_err());
     }
 
     #[cfg(windows)]
