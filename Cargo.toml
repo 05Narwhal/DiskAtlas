@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/app",
+    "crates/helper",
     "crates/lib",
 ]
 # vendor/ holds patched copies of dependencies; they are not ours to lint.
@@ -102,14 +103,22 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_Ioctl",
+    "Win32_System_Pipes",
     "Win32_System_Registry",
+    "Win32_System_Services",
     "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# Windows service host and control for the device helper service (lane W, W4):
+# dispatcher, control handler and service manager calls, on windows-sys 0.61 as
+# above. MIT OR Apache-2.0, 0.8.1 released 2026-05-08 (Mullvad VPN).
+windows-service = "0.8"
 
 # Shell COM for `platform/shell.rs` (decision X6): Quick access, known folders, shell icons and
 # thumbnails. Same minor as GPUI's copy, already in the lock file. MIT OR Apache-2.0.

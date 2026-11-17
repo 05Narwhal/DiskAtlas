@@ -53,6 +53,7 @@ pub mod extract;
 pub mod fs;
 pub mod image;
 pub mod io;
+pub mod ipc;
 pub mod mac;
 pub mod partition;
 pub mod search;
