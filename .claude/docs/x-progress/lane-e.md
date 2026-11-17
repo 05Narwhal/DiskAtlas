@@ -103,3 +103,6 @@ E6 ◆ onward (merge to `dev` happens at that checkpoint). Asks for W: `LogConso
 
 ## Left
 E7 (effort high). Asks for W: `LogConsole` action for "more"; W3's `quick_access`/`icon`; W7's `drag_out`.
+
+## E6 merge: BLOCKED (2026-11-17)
+`git merge --ff-only lane-e-explorer` in the main checkout was refused: `dev` there holds uncommitted work (thumbnails: `state/thumbnails.rs`, new `state/thumb_cache.rs`, `file_row.rs`, `icon_tile.rs`, `explorer.rs`, `state/mod.rs`, `preview/exif.rs`, Cargo files; looks like lane Q's Q4). The branch is rebased on `dev` (6641735) and ready. Whoever owns that work must commit it (or Julian says to), then: `git -C <main> merge --ff-only lane-e-explorer`; expect small conflicts in `explorer.rs`/`file_row.rs`/`icon_tile.rs` (E6 added `.decorate(...)`, drop/spring code).
