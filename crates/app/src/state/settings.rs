@@ -474,6 +474,8 @@ pub static SETTINGS: &[SettingDef] = &[
     // Hidden
     hidden("last_copy_destination", Section::Copying),
     hidden("pinned", Section::Browsing),
+    // "yes" once the first-run import of the system explorer's pins has run.
+    hidden("pinned_imported", Section::Browsing),
     hidden("recent_image", Section::Disks),
     hidden("window.main", Section::Advanced),
     // "on" while the main window is kept above the others; absent or "off" otherwise.

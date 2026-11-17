@@ -967,6 +967,34 @@ impl Sources {
             .flatten()
     }
 
+    /// Adds the host folder `path` as a source of its own (a pinned folder or cloud place that lies
+    /// in no source yet) and returns it; the existing source when `path` is already one. `None`
+    /// when the folder cannot be opened.
+    pub fn open_host_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Option<SourceId> {
+        let existing = |this: &Self| {
+            this.host_roots
+                .iter()
+                .find(|(_, root)| root == &path)
+                .map(|(id, _)| *id)
+        };
+        if let Some(id) = existing(self) {
+            return Some(id);
+        }
+        let label = crate::state::pins::display_name(&path.display().to_string());
+        let probed = probe(path.clone(), label)?;
+        self.add_roots(vec![probed], cx);
+        existing(self)
+    }
+
+    /// The host path of `location`, when it lies in a host source.
+    pub fn host_path_of(&self, location: &crate::state::navigation::Location) -> Option<PathBuf> {
+        let mut path = self.host_root(location.source())?.to_path_buf();
+        for crumb in location.crumbs().iter().skip(1) {
+            path.push(crumb.name.as_ref());
+        }
+        Some(path)
+    }
+
     /// The host folder that is the top of the host source `id`.
     pub fn host_root(&self, id: SourceId) -> Option<&std::path::Path> {
         self.host_roots

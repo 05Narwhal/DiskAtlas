@@ -19,5 +19,7 @@
 pub mod hide;
 pub mod keep_on_top;
 pub mod reduced_motion;
+#[cfg(windows)]
+pub mod registry;
 #[allow(dead_code)] // Stubs (x1 §6.6) filled in W3 and W7; lanes E and Q call them.
 pub mod shell;

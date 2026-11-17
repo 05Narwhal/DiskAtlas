@@ -58,3 +58,22 @@ E4 onward. Asks for W: `Sources::open_host_folder`; a `LogConsole` action to add
 
 ## Left
 E5 onward. Asks for W: unchanged.
+
+## E5 done (2026-11-17)
+- Rebased onto `dev` first (conflicts in the spec notes, `app.rs` imports, `titlebar.rs`: all kept both sides).
+- Pure model `state/pins.rs`: pins are absolute host paths in the `pinned` key (add, move, merge-missing, 64 max, hostile paths refused), GTK bookmarks and Dolphin xbel parsers, `home_defaults`, Windows cloud places read from the registry through a `Registry` trait (`platform/registry.rs`, bounded reads, the only `unsafe` here, with SAFETY comments), macOS `CloudStorage` and iCloud Drive, Linux gvfs. 6 tests (list edits, hostile pins, sync never removes, bookmark parsing, fake-registry cloud places).
+- Sidebar: **Pinned** and **Cloud and apps** sections above the sources (`components/sidebar.rs`), rows open through `state/goto.rs` (plans into an open place, else `Sources::open_host_folder`, new). Pin menu: Open, Move up, Move down, Unpin. "Pin to sidebar" on a single host folder row and on the empty-space menu of a host folder. Cloud icons through `shell::icon()` once W3 fills it, else the cloud glyph.
+- First run: `pins::first_run` imports once (hidden key `pinned_imported`); Settings › Browsing › "Sync pinned folders now" (actions table now has a `section`) merges what is missing and re-detects cloud places via the `SyncRequests` global.
+- Checks: fmt, clippy `-D warnings`, `cargo test --workspace` pass.
+
+## E5 not done / deviations
+- **Windows Quick access import waits on W3**: `shell::quick_access()` is still a stub on `dev`, so first run and sync fall back to Desktop, Documents, Downloads, Pictures. Nothing to change here once W3 lands: `pins::import_system` already calls it.
+- macOS Finder favourites (`.sfl3` bookmark blobs) are not read (no Mac to check against, no bookmark-data parser in `lib::mac`): macOS uses the four home folders.
+- Reorder by drag and pinning by dragging a folder in are E6 (spec 3.7). Move up/down in the menu is the keyboard path meanwhile.
+- A pinned or cloud folder outside every open place is added as a new source under This computer (`Sources::open_host_folder`), so it shows up there too. E3's ask is answered: `path_field::submit` can call `Sources::open_host_folder` on `NoPlace`.
+- WSL "Linux" row opens `\wsl.localhost` as a host source; not tried (no WSL here). No cloud place was available to test on this machine: the registry reader is checked by the fake only.
+- Recycle Bin row is still fixed at the bottom of the sidebar (spec says under pinned): left, it reads fine there.
+- **No screenshots** (shot tool risk). E2 to E5 are all unmerged; light and dark of the pin/cloud rows and the Sync button need eyes at the next ◆.
+
+## Left
+E6 ◆ onward (merge to `dev` happens at that checkpoint). Asks for W: `LogConsole` action for the "more" menu; W3's `quick_access` and `icon`.

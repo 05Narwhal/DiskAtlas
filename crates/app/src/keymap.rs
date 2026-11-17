@@ -167,6 +167,16 @@ pub mod context {
             OpenWith,
             /// Use the selected picture as the desktop background.
             SetWallpaper,
+            /// Pin the selected folder to the sidebar.
+            PinFolder,
+            /// Pin the folder shown to the sidebar.
+            PinCurrentFolder,
+            /// Remove the pinned folder the menu was opened on from the sidebar.
+            Unpin,
+            /// Move the pinned folder the menu was opened on up one place.
+            MovePinUp,
+            /// Move the pinned folder the menu was opened on down one place.
+            MovePinDown,
         ]
     );
 }

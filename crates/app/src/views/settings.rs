@@ -237,40 +237,53 @@ enum Act {
     OpenCacheFolder,
     OpenLog,
     ResetAll,
+    SyncPinned,
 }
 
 /// An action of the Advanced section: its label, what it does, and its button.
 struct ActionDef {
     act: Act,
+    section: Section,
     label: &'static str,
     help: &'static str,
     button: &'static str,
 }
 
-const ACTIONS: [ActionDef; 4] = [
+const ACTIONS: [ActionDef; 5] = [
     ActionDef {
         act: Act::OpenSettingsFile,
+        section: Section::Advanced,
         label: "Open the settings file",
         help: "Show the plain-text file these settings are kept in",
         button: "Open",
     },
     ActionDef {
         act: Act::OpenCacheFolder,
+        section: Section::Advanced,
         label: "Open the cache folder",
         help: "Show the folder where saved search indexes are kept",
         button: "Open",
     },
     ActionDef {
         act: Act::OpenLog,
+        section: Section::Advanced,
         label: "Open the log",
         help: "Show recent log lines, with filters and find",
         button: "Open",
     },
     ActionDef {
         act: Act::ResetAll,
+        section: Section::Advanced,
         label: "Reset every setting\u{2026}",
         help: "Put every setting in this window back to its default. Saved places and window positions stay",
         button: "Reset\u{2026}",
+    },
+    ActionDef {
+        act: Act::SyncPinned,
+        section: Section::Browsing,
+        label: "Sync pinned folders now",
+        help: "Add the folders your system's file manager pins and look for cloud places again. Nothing is removed",
+        button: "Sync",
     },
 ];
 
@@ -340,9 +353,10 @@ fn shortcuts_for(query: &str) -> Vec<(&'static str, Vec<&'static Shortcut>)> {
 }
 
 /// The actions of the Advanced section that answer `query`.
-fn actions_for(query: &str) -> Vec<&'static ActionDef> {
+fn actions_for(section: Section, query: &str) -> Vec<&'static ActionDef> {
     ACTIONS
         .iter()
+        .filter(|a| a.section == section)
         .filter(|a| contains_all(&format!("{} {}", a.label, a.help), query))
         .collect()
 }
@@ -357,7 +371,7 @@ pub fn count_in(section: Section, query: &str) -> usize {
     let own = rows_of(section, query).len();
     own + match section {
         Section::Keyboard => shortcuts_for(query).iter().map(|(_, s)| s.len()).sum(),
-        Section::Advanced => actions_for(query).len(),
+        Section::Advanced | Section::Browsing => actions_for(section, query).len(),
         Section::About => usize::from(about_matches(query)),
         _ => 0,
     }
@@ -534,7 +548,7 @@ pub struct SettingsView {
     search_focus: FocusHandle,
     sections_focus: FocusHandle,
     section_reset_focus: FocusHandle,
-    action_focus: [FocusHandle; 4],
+    action_focus: [FocusHandle; 5],
     query: String,
     section: Section,
     /// One tab stop per setting, made when its row is first drawn.
@@ -799,6 +813,7 @@ impl SettingsView {
                 self.confirm_reset_all = true;
                 cx.notify();
             }
+            Act::SyncPinned => crate::state::pins::sync_now(cx),
         }
     }
 
@@ -1510,8 +1525,8 @@ impl SettingsView {
             )
     }
 
-    fn render_actions(&mut self, colors: Colors, cx: &mut Context<Self>) -> Div {
-        let found = actions_for(&self.query);
+    fn render_actions(&mut self, section: Section, colors: Colors, cx: &mut Context<Self>) -> Div {
+        let found = actions_for(section, &self.query);
         let have_file = Settings::get(cx).file_path().is_some();
         let have_cache = cache_folder().is_some();
         let mut list = div().flex().flex_col().mt(space::S24);
@@ -1524,7 +1539,7 @@ impl SettingsView {
                 Act::OpenSettingsFile => have_file,
                 Act::OpenCacheFolder => have_cache,
                 Act::OpenLog => true,
-                Act::ResetAll => true,
+                Act::ResetAll | Act::SyncPinned => true,
             };
             let confirming = act == Act::ResetAll && self.confirm_reset_all;
             let side = if confirming {
@@ -1677,7 +1692,9 @@ impl SettingsView {
         let mut body = div().flex().flex_col().children(rows);
         match section {
             Section::Keyboard => body = body.child(self.render_keyboard(colors)),
-            Section::Advanced => body = body.child(self.render_actions(colors, cx)),
+            Section::Advanced | Section::Browsing => {
+                body = body.child(self.render_actions(section, colors, cx));
+            }
             Section::About => body = body.child(Self::render_about(colors)),
             _ => {}
         }

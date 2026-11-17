@@ -153,6 +153,11 @@ pub enum MenuTarget {
     SidebarVolume(VolumeFacts),
     /// A place on this computer.
     SidebarPlace,
+    /// A pinned folder: where it stands among the pins, so Move up and Move down are offered only
+    /// where they can act.
+    SidebarPin { first: bool, last: bool },
+    /// A cloud or app place.
+    SidebarCloud,
     /// A breadcrumb segment. The current folder's segment has nowhere to go.
     Crumb { current: bool },
     /// The search field.
@@ -203,6 +208,34 @@ pub fn build(target: &MenuTarget, state: &MenuState) -> Vec<MenuItem> {
             vec![MenuItem::action("Open", context::Open).icon(Icon::Open)],
             properties_group(state, context::Properties),
         ],
+        MenuTarget::SidebarPin { first, last } => vec![
+            vec![MenuItem::action("Open", context::Open).icon(Icon::Open)],
+            {
+                let gate = |item: MenuItem, blocked: bool| {
+                    if blocked {
+                        item.disabled("Already there")
+                    } else {
+                        item
+                    }
+                };
+                vec![
+                    gate(
+                        MenuItem::action("Move up", context::MovePinUp).icon(Icon::ChevronUp),
+                        *first,
+                    ),
+                    gate(
+                        MenuItem::action("Move down", context::MovePinDown).icon(Icon::ChevronDown),
+                        *last,
+                    ),
+                    MenuItem::action("Unpin from sidebar", context::Unpin).icon(Icon::Unpin),
+                ]
+            },
+        ],
+        MenuTarget::SidebarCloud => {
+            vec![vec![
+                MenuItem::action("Open", context::Open).icon(Icon::Open),
+            ]]
+        }
         MenuTarget::Crumb { current } => vec![
             if *current {
                 Vec::new()
@@ -336,6 +369,9 @@ fn rows_menu(
     }
 
     let mut place = Vec::new();
+    if single && !in_search && source.host && first.is_some_and(|row| row.folder) {
+        place.push(MenuItem::action("Pin to sidebar", context::PinFolder).icon(Icon::Pin));
+    }
     // The map and the disk view show the folder shown: a search hit is not in it.
     if single && !in_search {
         if state.built.space_map {
@@ -404,6 +440,11 @@ fn folder_menu(source: &SourceFacts, in_search: bool, state: &MenuState) -> Vec<
     if !in_search {
         folder.push(MenuItem::action("Refresh", workspace::Refresh).icon(Icon::Refresh));
         folder.push(MenuItem::action("Copy as path", context::CopyFolderPath).icon(Icon::CopyPath));
+        if source.host {
+            folder.push(
+                MenuItem::action("Pin to sidebar", context::PinCurrentFolder).icon(Icon::Pin),
+            );
+        }
     }
     let mut host = Vec::new();
     if source.host && !in_search && state.built.host_operations {
@@ -841,7 +882,6 @@ mod tests {
         for word in [
             "Paste",
             "Recycle",
-            "Pin",
             "Show original",
             "Open a copy",
             "Duplicate",
@@ -882,6 +922,7 @@ mod tests {
                 "-",
                 "Refresh",
                 "Copy as path",
+                "Pin to sidebar",
                 "-",
                 "Properties"
             ]
