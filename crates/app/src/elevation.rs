@@ -129,6 +129,21 @@ fn append_quoted(arg: &[u16], out: &mut Vec<u16>) {
     out.push(QUOTE);
 }
 
+/// Starts `file` elevated through the UAC prompt with `args`, and returns the
+/// new process's handle. Blocks while the prompt is up. A declined prompt is
+/// `ERROR_CANCELLED` in the error.
+#[cfg(windows)]
+pub(crate) fn run_elevated(
+    file: &std::ffi::OsStr,
+    args: &[std::ffi::OsString],
+) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<Vec<u16>> = args.iter().map(|a| a.encode_wide().collect()).collect();
+    let params = join_command_line(&wide);
+    win::shell_execute_runas(file, &params, true)?
+        .ok_or_else(|| std::io::Error::other("the system returned no process handle"))
+}
+
 #[cfg(windows)]
 mod win {
     use std::ffi::OsStr;
@@ -142,7 +157,8 @@ mod win {
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     use windows_sys::Win32::UI::Shell::{
-        SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+        SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+        ShellExecuteExW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -179,8 +195,8 @@ mod win {
             .map(|a| a.encode_wide().collect())
             .collect();
         let params = join_command_line(&args);
-        match shell_execute_runas(exe.as_os_str(), &params) {
-            Ok(()) => Ok(Restart::Started),
+        match shell_execute_runas(exe.as_os_str(), &params, false) {
+            Ok(_) => Ok(Restart::Started),
             Err(err) if err.raw_os_error() == Some(ERROR_CANCELLED as i32) => Ok(Restart::Declined),
             Err(err) => {
                 Err(anyhow::Error::new(err).context("could not restart with administrator rights"))
@@ -227,9 +243,14 @@ mod win {
     }
 
     /// Runs `file` with `params` through the `runas` verb. Blocks while the
-    /// UAC prompt is up.
+    /// UAC prompt is up. With `want_process` the new process's handle comes
+    /// back (to wait on it or read its exit code); otherwise `None`.
     #[allow(unsafe_code)]
-    fn shell_execute_runas(file: &OsStr, params: &[u16]) -> io::Result<()> {
+    pub(super) fn shell_execute_runas(
+        file: &OsStr,
+        params: &[u16],
+        want_process: bool,
+    ) -> io::Result<Option<OwnedHandle>> {
         let file = to_wide_nul(file.encode_wide())?;
         let params = to_wide_nul(params.iter().copied())?;
 
@@ -240,7 +261,13 @@ mod win {
             // NOASYNC: the launch is complete when the call returns, because
             // the caller quits this process right after. FLAG_NO_UI: errors
             // come back to the caller instead of a shell message box.
-            fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+            fMask: SEE_MASK_NOASYNC
+                | SEE_MASK_FLAG_NO_UI
+                | if want_process {
+                    SEE_MASK_NOCLOSEPROCESS
+                } else {
+                    0
+                },
             lpVerb: RUNAS.as_ptr(),
             lpFile: file.as_ptr(),
             lpParameters: params.as_ptr(),
@@ -259,7 +286,13 @@ mod win {
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(())
+        if !want_process || info.hProcess.is_null() {
+            return Ok(None);
+        }
+        // SAFETY: SEE_MASK_NOCLOSEPROCESS was set and the call succeeded, so
+        // `hProcess` is a new process handle that only the caller closes;
+        // OwnedHandle takes sole ownership.
+        Ok(Some(unsafe { OwnedHandle::from_raw_handle(info.hProcess) }))
     }
 
     /// Copies UTF-16 units into a NUL-terminated buffer, refusing interior

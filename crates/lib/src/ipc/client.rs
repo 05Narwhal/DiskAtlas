@@ -74,8 +74,13 @@ struct State {
     timeouts_in_row: u32,
 }
 
+/// A hook run once when the session ends (see [`HelperSession::start_with_closer`]).
+pub type Closer = Box<dyn Fn() + Send + Sync>;
+
 struct Shared {
     state: Mutex<State>,
+    /// Taken and run by the first `kill`.
+    closer: Mutex<Option<Closer>>,
     /// Signalled when a waiter is removed or the session dies.
     room: Condvar,
     writer: Mutex<Option<Box<dyn Write + Send>>>,
@@ -122,6 +127,11 @@ impl Shared {
         self.room.notify_all();
         if let Ok(mut w) = self.writer.try_lock() {
             *w = None;
+        }
+        // Run outside every lock, once: the first caller takes the hook.
+        let closer = lock(&self.closer).take();
+        if let Some(close) = closer {
+            close();
         }
     }
 
@@ -299,6 +309,19 @@ impl HelperSession {
         writer: impl Write + Send + 'static,
         name: &str,
     ) -> Result<Arc<Self>> {
+        Self::start_with_closer(reader, writer, name, None)
+    }
+
+    /// Like [`start`](Self::start), with a hook that `shutdown`, `Drop` or any
+    /// protocol failure runs exactly once, after the write end is dropped. A
+    /// transport whose reader and writer share one handle uses it to wake the
+    /// blocked reader (`CancelIoEx`), because dropping the writer closes nothing.
+    pub fn start_with_closer(
+        reader: impl Read + Send + 'static,
+        writer: impl Write + Send + 'static,
+        name: &str,
+        closer: Option<Closer>,
+    ) -> Result<Arc<Self>> {
         let hello = Hello::new(ROLE_HOST, name, env!("CARGO_PKG_VERSION"))
             .encode()
             .map_err(|e| io_error(e.to_string()))?;
@@ -311,6 +334,7 @@ impl HelperSession {
                 timeouts_in_row: 0,
             }),
             room: Condvar::new(),
+            closer: Mutex::new(closer),
             writer: Mutex::new(Some(Box::new(writer))),
         });
         // From here the session's Drop ends everything on any early return.

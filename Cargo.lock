@@ -1610,6 +1610,7 @@ dependencies = [
  "tracing-subscriber",
  "trash",
  "windows 0.61.3",
+ "windows-service",
  "windows-sys 0.61.2",
  "wry",
 ]
