@@ -636,6 +636,31 @@ fn host_covers_disk(unreadable: bool, data: usize, on_disk: usize) -> bool {
     !unreadable && on_disk > 0 && on_disk >= data
 }
 
+/// The sidebar text for a disk. The label alone when no other disk of its group shares it;
+/// otherwise the label with the drive letters of its host volumes, or its device number, so two
+/// disks of one model stay told apart.
+fn disambiguated_label(label: &str, shared: bool, roots: &[String], device: &Path) -> String {
+    if !shared {
+        return label.to_owned();
+    }
+    if !roots.is_empty() {
+        return format!("{label} \u{00b7} {}", roots.join(", "));
+    }
+    let name = device
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| device.to_string_lossy().into_owned());
+    // `PhysicalDrive1`, `disk2`, `sda`: the number, or the letters after `sd`.
+    let digits_at = name.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    let number = &name[digits_at..];
+    let tail = if !number.is_empty() {
+        number
+    } else {
+        name.strip_prefix("sd").unwrap_or(&name)
+    };
+    format!("{label} \u{00b7} Disk {tail}")
+}
+
 /// What the background executor learned about a disk or image.
 struct Found {
     group: SourceGroup,
@@ -963,6 +988,39 @@ impl Sources {
             .iter()
             .find(|disk| disk.path == volume.disk)
             .map(|disk| disk.label.clone())
+    }
+
+    /// What the sidebar calls `disk`: its label, with the drive letters or device number added
+    /// when another disk in the same group has the same label.
+    pub fn disk_label(&self, disk: &Disk) -> SharedString {
+        match self.disk_twin_note(disk) {
+            Some(note) => SharedString::from(format!("{} \u{00b7} {note}", disk.label)),
+            None => disk.label.clone(),
+        }
+    }
+
+    /// What tells `disk` apart from another disk of its group with the same label: its drive
+    /// letters (`"C:"`), else its device number (`"Disk 1"`). `None` when its label is unique.
+    pub fn disk_twin_note(&self, disk: &Disk) -> Option<String> {
+        let key = disk.label.trim().to_lowercase();
+        let shared = self.disks.iter().any(|other| {
+            other.id != disk.id
+                && other.group == disk.group
+                && other.label.trim().to_lowercase() == key
+        });
+        if !shared {
+            return None;
+        }
+        let roots: Vec<String> = self
+            .host_volumes
+            .iter()
+            .filter(|volume| volume.disk == disk.path)
+            .map(|volume| trim_root(&volume.root))
+            .collect();
+        let full = disambiguated_label(&disk.label, true, &roots, &disk.path);
+        full.strip_prefix(disk.label.as_ref())
+            .and_then(|rest| rest.strip_prefix(" \u{00b7} "))
+            .map(str::to_owned)
     }
 
     /// True when the host already mounts every volume of `disk`, so the sidebar lists its
@@ -1620,6 +1678,61 @@ mod tests {
             size: 1 << 20,
             removable: false,
         }
+    }
+
+    #[test]
+    fn disambiguated_label_is_quiet_unless_shared() {
+        let drive = Path::new(r"\\.\PhysicalDrive1");
+        assert_eq!(disambiguated_label("Lexar", false, &[], drive), "Lexar");
+        let roots = vec!["D:".to_owned(), "E:".to_owned()];
+        assert_eq!(
+            disambiguated_label("Lexar", true, &roots, drive),
+            "Lexar \u{00b7} D:, E:"
+        );
+        assert_eq!(
+            disambiguated_label("Lexar", true, &[], drive),
+            "Lexar \u{00b7} Disk 1"
+        );
+        assert_eq!(
+            disambiguated_label("Lexar", true, &[], Path::new(r"\\.\PhysicalDrive0")),
+            "Lexar \u{00b7} Disk 0"
+        );
+    }
+
+    #[gpui::test]
+    fn two_disks_with_equal_models_stay_two(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        let sources = cx.new(Sources::new);
+        for n in 0..2 {
+            sources.update(cx, |sources, cx| {
+                let mut f = found(SourceGroup::Disks);
+                f.label = "Lexar SSD".into();
+                f.path = PathBuf::from(format!(r"\\.\PhysicalDrive{n}"));
+                sources.add_disk(
+                    PreparedDisk {
+                        found: f,
+                        scheme: None,
+                        volumes: Vec::new(),
+                        whole: None,
+                    },
+                    cx,
+                );
+            });
+        }
+        cx.update(|cx| {
+            let sources = sources.read(cx);
+            assert_eq!(sources.disks().len(), 2);
+            let names: Vec<_> = sources
+                .disks()
+                .iter()
+                .map(|d| sources.disk_label(d).to_string())
+                .collect();
+            assert_eq!(
+                names,
+                ["Lexar SSD \u{00b7} Disk 0", "Lexar SSD \u{00b7} Disk 1"]
+            );
+        });
     }
 
     #[test]

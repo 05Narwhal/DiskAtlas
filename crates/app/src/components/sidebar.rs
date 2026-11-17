@@ -679,10 +679,18 @@ impl Sidebar {
     ) -> Vec<AnyElement> {
         if let Some(source) = disk.whole.and_then(|id| sources.source(id)) {
             *next_index += 1;
+            // A twin of the same model is told apart in the detail, which never clips: "C: · 3.7 TB".
+            let detail = match (sources.disk_twin_note(disk), disk_size(disk)) {
+                (Some(note), Some(size)) => {
+                    Some(SharedString::from(format!("{note} \u{00b7} {size}")))
+                }
+                (Some(note), None) => Some(SharedString::from(note)),
+                (None, size) => size,
+            };
             let row = self.row(
                 *next_index,
                 source,
-                disk_size(disk),
+                detail,
                 false,
                 current == Some(source.id),
                 colors,
@@ -1026,7 +1034,7 @@ impl Sidebar {
                             }))
                             .child(chevron(is_open, colors)),
                     )
-                    .child(div().flex_1().min_w_0().child(disk.label.clone()))
+                    .child(div().flex_1().min_w_0().child(sources.disk_label(disk)))
                     .children(disk_size(disk).map(|size| detail_text(size, colors))),
             )
             .child(usage_bar(&bar_segments(&parts, disk.size), colors))

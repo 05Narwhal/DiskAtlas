@@ -902,7 +902,7 @@ impl StorageBar {
             SourceKind::WholeDisk { disk } => {
                 let disk = sources.disk(disk)?;
                 Some(Model {
-                    title: disk.label.clone(),
+                    title: sources.disk_label(disk),
                     detail: detail_of(disk.size).into(),
                     parts: vec![PartInfo {
                         source: Some(current),
@@ -1059,7 +1059,7 @@ impl StorageBar {
                     }
                 };
                 Some(Model {
-                    title: disk.label.clone(),
+                    title: sources.disk_label(disk),
                     detail: detail_of(disk.size).into(),
                     parts,
                     bars,

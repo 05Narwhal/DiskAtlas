@@ -537,7 +537,7 @@ impl Render for DiskStrip {
                             .min_w_0()
                             .truncate()
                             .font_weight(FontWeight::BOLD)
-                            .child(disk.label.clone()),
+                            .child(sources.disk_label(disk)),
                     )
                     .child(
                         div()

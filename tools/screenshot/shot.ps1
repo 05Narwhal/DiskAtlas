@@ -5,11 +5,13 @@ param(
     [ValidateSet('capture', 'click', 'type', 'key', 'launch')]
     [string]$Command,
     [string]$Title,
+    [int]$ProcId,
     [string]$Out,
     [int]$X,
     [int]$Y,
     [switch]$Right,
     [switch]$Double,
+    [switch]$Print,
     [string]$Text,
     [string]$Keys,
     [string]$Exe,
@@ -135,7 +137,12 @@ function Fail([string]$msg) {
 }
 
 function Get-Win([string]$t) {
-    if (-not $t) { Fail 'missing -Title' }
+    if ($ProcId) {
+        $proc = Get-Process -Id $ProcId -ErrorAction SilentlyContinue
+        if (-not $proc -or $proc.MainWindowHandle -eq [IntPtr]::Zero) { Fail "process $ProcId has no main window" }
+        return $proc.MainWindowHandle
+    }
+    if (-not $t) { Fail 'missing -Title or -ProcId' }
     $h = [ShotNative]::Find($t)
     if ($h -eq [IntPtr]::Zero) { Fail "no visible window with title containing '$t'" }
     return $h
@@ -181,6 +188,8 @@ switch ($Command) {
         $bmp = New-Object System.Drawing.Bitmap $w, $ht
         $g = [System.Drawing.Graphics]::FromImage($bmp)
         try {
+            # -Print: PrintWindow only, so windows of other processes on top do not show.
+            if ($Print) { throw 'print' }
             $g.CopyFromScreen($r.L, $r.T, 0, 0, (New-Object System.Drawing.Size $w, $ht))
         } catch {
             # Fallback: PrintWindow with PW_RENDERFULLCONTENT.

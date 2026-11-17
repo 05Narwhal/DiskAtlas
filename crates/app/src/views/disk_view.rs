@@ -19,9 +19,7 @@
 //! keeps above the content; this view adds the disk's name, connection, size and map scheme, and
 //! the map of the current volume under them.
 
-use gpui::{
-    Context, Entity, IntoElement, Render, SharedString, Subscription, Window, div, prelude::*,
-};
+use gpui::{Context, Entity, IntoElement, Render, Subscription, Window, div, prelude::*};
 
 use crate::format;
 use crate::state::facts::scheme_name;
@@ -90,7 +88,7 @@ impl Render for DiskView {
                 disk.size,
                 disk.scheme.map(scheme_name),
             );
-            Some((SharedString::from(disk.label.to_string()), detail))
+            Some((sources.disk_label(disk), detail))
         });
         div()
             .size_full()
