@@ -25,10 +25,16 @@ Spec: `.claude/docs/design/x1-explorer-parity.md` §2, §6, §7. Plan: `.claude/
   - `shot.ps1`: `-ProcId` (target by process, never by title) and `-Print` (PrintWindow only, so other processes' windows on top do not show).
   - `dev` NOT yet fast-forwarded: the main checkout (on `dev`) held another session's uncommitted Q4 work (`Cargo.toml`, `crates/app/Cargo.toml`, `state/thumb_cache.rs`, resvg). Branch is rebased on `dev` (6641735) and ready; the edits touch different lines.
 
+- W4 (2026-11-17, built, not live-tested):
+  - `crates/lib/src/ipc/` (frame, codec, messages; 3 tests; fuzz target `ipc_frames`, not run: needs Linux nightly). `crates/helper` = `disk-atlas-helper` (opus-engineer): session (OpenDevice only for paths in this session's last ListDevices, handle and read bounds), guards, service pipe `\.\pipe\DiskAtlasHelper`, `--service --user <SID>`, `--install --user <SID>` / `--uninstall`, per-launch `--device-helper --pipe --parent`, stdio form off Windows. `windows-service` 0.8.1 added (MIT/Apache, 2026-05-08). 11 helper tests pass; clippy on both crates clean.
+  - Lead review of X5 guards: pipe DACL (fixed: user ACE was GRGW, which includes FILE_CREATE_PIPE_INSTANCE; now 0x12019b), PIPE_REJECT_REMOTE_CLIENTS and FIRST_PIPE_INSTANCE, client image check before any byte is sent, folder rule (`guards::check_acl`, fails closed), OpenDevice listed-path guard, idle exit: reviewed and accepted. Install SDDL and privilege drop read; the `unsafe` blocks in guards.rs/install.rs/pipe.rs were NOT each reviewed line by line yet.
+
 ## Left
 
 - First thing next session: `git -C X:/Documents/Coding/Projects/Desktop-Apps/Cargo/disk-atlas merge --ff-only lane-w-window` once the main checkout is clean (rebase on `dev` first if it moved). E5 and Q4 wait on it.
-- W4 next (helper crate). High effort.
+- W4 leftovers, before W5: lead reviews every `unsafe` block in `crates/helper/src/{guards,install,pipe}.rs` (list in the W4 commit); `cargo test --workspace` and workspace clippy not run. Live checks need Julian at the keyboard (UAC): install from a Program Files copy, service start by the user, LocalSystem with only SeChangeNotifyPrivilege can open `\.\PhysicalDriveN`, second pipe instance creation works under the new DACL, refusal of a non-app client.
+- W5 must: open the service pipe with access 0x12019b (FILE_GENERIC_READ | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES | FILE_WRITE_EA), not GENERIC_WRITE, and with SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION; check `GetNamedPipeServerProcessId`'s image is `disk-atlas-helper.exe` beside the app (a squatter can hold the name before the service starts). Service has no log; failures show as service-specific exit codes 1 folder, 2 SID, 3 pipe.
+- W5 next.
 - Julian to hand-check: dragging Quick Look, Properties, Settings bars; pin and full-screen buttons; the main bar in light (only the log console was screenshotted in both themes this session).
 - Caveats from §2.4: Linux close button bypasses the "copy still running" prompt (`close_from_system`); caption buttons are 32 px top-aligned in the 48 px bar, a few px above the view buttons. Julian to judge.
 - Log console polish if Julian wants it: red/amber level colours need new theme tokens; chips are mouse-only (not tab stops); long lines clip.
