@@ -514,10 +514,58 @@ fn close_button(
     }
 }
 
+/// Makes every empty pixel of a title bar move the window, on every platform, and a double
+/// click zoom it. Used by the main bar and every aux window's bar, so all bars behave alike.
+///
+/// Windows: an absolute layer marked as the caption (`WindowControlArea::Drag`), so the system
+/// drags, snaps and maximizes on double click. The layer must `occlude`: GPUI forwards the
+/// caption's `WM_NCLBUTTONDOWN` to the app first and swallows it when a listener prevents
+/// default, and every focusable ancestor's focus listener does exactly that when it is hovered
+/// (`div.rs`, `track_focus`). Occluding keeps the ancestors out of the hover set, so the press
+/// reaches the system and the drag starts. Interactive children come after the layer in paint
+/// order and are marked `occlude` themselves so they stay out of the caption. The layer starts
+/// below the top resize edge unless the window is maximized, because GPUI asks for control
+/// areas before it tests its own resize edge.
+///
+/// macOS drags a transparent title bar natively; only the double click is ours. Elsewhere the
+/// compositor moves the window on request.
+pub fn caption_drag(bar: Stateful<Div>, window: &Window) -> Stateful<Div> {
+    if cfg!(target_os = "windows") {
+        let top = if window.is_maximized() {
+            Pixels::ZERO
+        } else {
+            metrics::WINDOW_RESIZE_BAND
+        };
+        bar.child(
+            div()
+                .absolute()
+                .top(top)
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .occlude()
+                .window_control_area(WindowControlArea::Drag),
+        )
+    } else if cfg!(target_os = "macos") {
+        bar.on_click(|event, window, _| {
+            if event.click_count() == 2 {
+                window.titlebar_double_click();
+            }
+        })
+    } else {
+        bar.on_mouse_down(MouseButton::Left, |event, window, _| {
+            if event.click_count == 2 {
+                window.titlebar_double_click();
+            } else {
+                window.start_window_move();
+            }
+        })
+    }
+}
+
 impl<V: Render + Focusable> Render for AuxFrame<V> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = Theme::get(cx).colors;
-        let is_windows = cfg!(target_os = "windows");
         let is_macos = cfg!(target_os = "macos");
         let left_padding = if is_macos {
             metrics::TRAFFIC_LIGHT_SPACE
@@ -535,37 +583,7 @@ impl<V: Render + Focusable> Render for AuxFrame<V> {
             .h(metrics::AUX_BAR_HEIGHT)
             .pl(left_padding)
             .bg(colors.chrome)
-            // Windows turns this layer into the caption: it drags the window and a double
-            // click maximizes it. The close button is marked `occlude` so it stays out of it.
-            // The layer starts below the top resize edge unless the window is maximized.
-            .when(is_windows, |bar| {
-                let top = if window.is_maximized() {
-                    Pixels::ZERO
-                } else {
-                    metrics::WINDOW_RESIZE_BAND
-                };
-                bar.child(
-                    div()
-                        .absolute()
-                        .top(top)
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .window_control_area(WindowControlArea::Drag),
-                )
-            })
-            // macOS drags a transparent title bar natively; only the double-click is ours.
-            .when(is_macos, |bar| {
-                bar.on_click(|event, window, _| {
-                    if event.click_count() == 2 {
-                        window.titlebar_double_click();
-                    }
-                })
-            })
-            // Elsewhere the compositor moves the window.
-            .when(!is_windows && !is_macos, |bar| {
-                bar.on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-            })
+            .map(|bar| caption_drag(bar, window))
             .child(
                 div()
                     .flex_1()

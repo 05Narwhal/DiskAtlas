@@ -380,36 +380,7 @@ impl Render for TitleBar {
             .h(size::TOP_BAR)
             .pl(left_padding)
             .gap(space::S4)
-            // Windows turns this layer into the caption: it drags the window, a double click
-            // maximizes it and the snap layouts work. Interactive children are marked `occlude`
-            // so they stay out of it. GPUI asks for control areas before it tests its own top
-            // resize edge, so the layer starts below that edge unless the window is maximized.
-            // Other platforms ignore control areas.
-            .when(is_windows, |bar| {
-                let top = if window.is_maximized() {
-                    Pixels::ZERO
-                } else {
-                    metrics::WINDOW_RESIZE_BAND
-                };
-                bar.child(
-                    div()
-                        .absolute()
-                        .top(top)
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .window_control_area(WindowControlArea::Drag),
-                )
-            })
-            // macOS drags a transparent title bar natively; GPUI only offers the double-click
-            // action (zoom or minimize, per the system setting).
-            .when(is_macos, |bar| {
-                bar.on_click(|event, window, _| {
-                    if event.click_count() == 2 {
-                        window.titlebar_double_click();
-                    }
-                })
-            })
+            .map(|bar| crate::views::aux_window::caption_drag(bar, window))
             .child(nav_button(
                 "back",
                 icon::BACK,
