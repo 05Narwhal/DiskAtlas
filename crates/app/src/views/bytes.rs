@@ -47,6 +47,7 @@ use gpui::{
 use crate::components::copy_ui::measure;
 use crate::keymap::{BYTES_GO_TO, BYTES_GRID, bytes as actions};
 use crate::preview::structure::{Structure, describe};
+use crate::state::byte_tools::{self, CopyAs, INSPECT_MAX};
 use crate::state::bytes::{
     self, BYTES_PER_ROW, ByteWindow, GO_TO_MAX_CHARS, HEX_ROW_CHARS, Item, Mark, Page, PageCache,
     Selection, Shift, Step, TextColumn,
@@ -445,6 +446,11 @@ impl BytesView {
 
     /// Ctrl+C: the selected bytes as hex text, at most 1 MiB of them.
     fn copy(&mut self, cx: &mut Context<Self>) {
+        self.copy_as(CopyAs::SpacedHex, cx);
+    }
+
+    /// The selected bytes (at most 1 MiB) on the clipboard in `form`.
+    fn copy_as(&mut self, form: CopyAs, cx: &mut Context<Self>) {
         let Load::Ready(data) = &self.state else {
             return;
         };
@@ -462,7 +468,7 @@ impl BytesView {
                     let mut buf = vec![0u8; wanted as usize];
                     source
                         .read_at(range.start, &mut buf)
-                        .map(|()| bytes::hex_text(&buf))
+                        .map(|()| byte_tools::copy_as(&buf, form))
                 })
                 .await;
             this.update(cx, |_, cx| match text {
@@ -587,7 +593,8 @@ impl BytesView {
         let (Some(go_to), Load::Ready(data)) = (&mut self.go_to, &self.state) else {
             return;
         };
-        match bytes::go_to_target(&go_to.text, data.len) {
+        let current = data.selection.map_or(0, |selection| selection.head);
+        match byte_tools::go_to_from(&go_to.text, data.len, current) {
             Ok(target) => {
                 self.go_to = None;
                 self.set_selection(Selection::at(target), cx);
@@ -613,7 +620,7 @@ impl BytesView {
         if keystroke.key == "backspace" {
             go_to.text.pop();
         } else if let Some(typed) = &keystroke.key_char {
-            for c in typed.chars().filter(|&c| bytes::go_to_accepts(c)) {
+            for c in typed.chars().filter(|&c| byte_tools::go_to_accepts(c)) {
                 if go_to.text.chars().count() < GO_TO_MAX_CHARS {
                     go_to.text.push(c);
                 }
@@ -909,7 +916,7 @@ impl BytesView {
         let typed = if go_to.text.is_empty() {
             div()
                 .text_color(colors.ink3)
-                .child("A number, or hex starting with 0x")
+                .child("Offset, 0x hex, +/- from here, or 50%")
         } else {
             div().child(SharedString::from(go_to.text.clone()))
         };
@@ -969,7 +976,7 @@ impl BytesView {
 
     /// What the selection holds, in words: its place, its value, and the structure fields it
     /// touches.
-    fn render_side(&mut self, colors: &Colors) -> gpui::Stateful<Div> {
+    fn render_side(&mut self, colors: &Colors, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let side = div()
             .id("bytes-side")
             .flex_none()
@@ -1013,14 +1020,14 @@ impl BytesView {
                 .map(|(label, value)| fact(label, value)),
         );
         let len = range.end - range.start;
-        if bytes::has_value(len) {
-            // 1, 2, 4 or 8 bytes.
-            let mut buf = [0u8; 8];
+        if len <= INSPECT_MAX {
+            let mut buf = [0u8; INSPECT_MAX as usize];
             let slice = &mut buf[..len as usize];
             if data.pages.copy(range.start, slice) {
                 side = side.children(
                     bytes::value_facts(slice)
                         .into_iter()
+                        .chain(byte_tools::extra_facts(slice))
                         .map(|(label, value)| fact(label, value)),
                 );
             }
@@ -1049,6 +1056,33 @@ impl BytesView {
                     ),
             );
         }
+        side = side.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(space::S4)
+                .child(div().text_color(colors.ink3).child("Copy as"))
+                .child(div().flex().flex_row().flex_wrap().gap(space::S4).children(
+                    CopyAs::ALL.into_iter().map(|form| {
+                        div()
+                            .id(SharedString::from(format!("bytes-copy-{}", form.label())))
+                            .px(space::S8)
+                            .h(metrics::QUICK_LOOK_FORK_HEIGHT)
+                            .flex()
+                            .items_center()
+                            .rounded(radius::ROW)
+                            .bg(colors.field)
+                            .cursor_pointer()
+                            .hover(|style| style.text_color(colors.ink))
+                            .text_color(colors.ink2)
+                            .child(form.label())
+                            .on_click(cx.listener(move |this, _, _, cx| this.copy_as(form, cx)))
+                    }),
+                )),
+        );
+        let Load::Ready(data) = &mut self.state else {
+            return side;
+        };
         if let Some((page, error)) = data.pages.last_failure() {
             side = side.child(
                 div()
@@ -1206,7 +1240,7 @@ impl Render for BytesView {
             space::S16 * 2.0 + ch * (digits + GAP_CHARS + HEX_ROW_CHARS + GAP_CHARS + 16) as f32;
         let room = window.viewport_size().width - metrics::QUICK_LOOK_WELL_MARGIN * 2.0;
         let side =
-            (room >= grid_need + metrics::BYTES_SIDE_WIDTH).then(|| self.render_side(&colors));
+            (room >= grid_need + metrics::BYTES_SIDE_WIDTH).then(|| self.render_side(&colors, cx));
 
         div()
             .size_full()

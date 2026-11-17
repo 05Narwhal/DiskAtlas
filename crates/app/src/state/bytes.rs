@@ -553,15 +553,6 @@ pub fn parse_offset(text: &str) -> Result<u64, GoToError> {
     }
 }
 
-/// The byte "Go to byte" goes to in a stream of `len` bytes.
-pub fn go_to_target(text: &str, len: u64) -> Result<u64, GoToError> {
-    let offset = parse_offset(text)?;
-    if offset >= len {
-        return Err(GoToError::PastEnd(len));
-    }
-    Ok(offset)
-}
-
 /// True for a character the "Go to byte" field accepts as typed.
 pub fn go_to_accepts(c: char) -> bool {
     c.is_ascii_hexdigit() || matches!(c, 'x' | 'X' | '_' | ',')
@@ -822,11 +813,6 @@ pub fn value_facts(bytes: &[u8]) -> Vec<(&'static str, String)> {
         _ => {}
     }
     facts
-}
-
-/// True when the selection is a length [`value_facts`] reads.
-pub fn has_value(len: u64) -> bool {
-    matches!(len, 1 | 2 | 4 | 8)
 }
 
 /// The structure fields the selection touches, in order, at most [`MAX_FIELDS_SHOWN`].
@@ -1246,8 +1232,6 @@ mod tests {
             parse_offset("0x10000000000000000"),
             Err(GoToError::TooLarge)
         );
-        assert_eq!(go_to_target("0x1F", 32), Ok(31));
-        assert_eq!(go_to_target("32", 32), Err(GoToError::PastEnd(32)));
         assert_eq!(
             GoToError::PastEnd(32).message(),
             "The last byte is at 31 (0x1F)."
@@ -1389,7 +1373,6 @@ mod tests {
         assert_eq!(eight.len(), 4, "neither reading is a plausible date");
         assert!(value_facts(&[1, 2, 3]).is_empty());
         assert!(value_facts(&[]).is_empty());
-        assert!(has_value(8) && !has_value(3));
     }
 
     #[test]
