@@ -63,10 +63,6 @@ pub const MAX_COPY: u64 = 1024 * 1024;
 /// Most structure fields the side column explains for one selection.
 pub const MAX_FIELDS_SHOWN: usize = 8;
 
-/// Characters of a row's hex column: 16 pairs, 15 single spaces and the wider gap after the
-/// eighth byte.
-pub const HEX_ROW_CHARS: usize = 48;
-
 /// A stream this long or longer shows offsets with 12 hex digits instead of 8.
 pub const WIDE_OFFSETS: u64 = 4 * 1024 * 1024 * 1024;
 
@@ -106,12 +102,29 @@ pub enum Shift {
 pub struct ByteWindow {
     len: u64,
     start: u64,
+    /// Bytes on one row (8, 16 or 32; always divides [`HALF`]).
+    row: u64,
 }
 
 impl ByteWindow {
     /// The window at the start of a stream of `len` bytes.
     pub fn new(len: u64) -> Self {
-        Self { len, start: 0 }
+        Self {
+            len,
+            start: 0,
+            row: BYTES_PER_ROW,
+        }
+    }
+
+    /// The same window with `row` bytes to a row (8, 16 or 32).
+    pub fn with_row(mut self, row: u64) -> Self {
+        self.row = row.clamp(1, 256);
+        self
+    }
+
+    /// Bytes on one row.
+    pub fn row_bytes(&self) -> u64 {
+        self.row
     }
 
     /// A window holding `target` with at least a quarter window of context around it where the
@@ -123,6 +136,7 @@ impl ByteWindow {
         Self {
             len,
             start: wanted.min(Self::last_start(len)),
+            row: BYTES_PER_ROW,
         }
     }
 
@@ -165,7 +179,7 @@ impl ByteWindow {
     /// Rows of bytes in the window (at most [`WINDOW_ROWS`]).
     pub fn data_rows(&self) -> usize {
         // At most WINDOW_ROWS, which fits any usize this app builds for.
-        ((self.end() - self.start).div_ceil(BYTES_PER_ROW)) as usize
+        ((self.end() - self.start).div_ceil(self.row)) as usize
     }
 
     /// Rows of the list: the bytes, and the two "more" rows when there is more.
@@ -181,7 +195,7 @@ impl ByteWindow {
         }
         let row = index - earlier;
         if row < self.data_rows() {
-            return Some(Item::Row(self.start + row as u64 * BYTES_PER_ROW));
+            return Some(Item::Row(self.start + row as u64 * self.row));
         }
         (self.has_later() && row == self.data_rows()).then_some(Item::Later)
     }
@@ -191,7 +205,7 @@ impl ByteWindow {
         if !self.contains(offset) {
             return None;
         }
-        let row = ((offset - self.start) / BYTES_PER_ROW) as usize;
+        let row = ((offset - self.start) / self.row) as usize;
         Some(row + usize::from(self.has_earlier()))
     }
 
@@ -201,8 +215,8 @@ impl ByteWindow {
     fn anchor(&self, index: usize) -> Option<u64> {
         match self.item(index)? {
             Item::Row(offset) => Some(offset),
-            Item::Earlier => self.start.checked_sub(BYTES_PER_ROW),
-            Item::Later => Some(self.end().div_ceil(BYTES_PER_ROW) * BYTES_PER_ROW),
+            Item::Earlier => self.start.checked_sub(self.row),
+            Item::Later => Some(self.end().div_ceil(self.row) * self.row),
         }
     }
 
@@ -216,6 +230,7 @@ impl ByteWindow {
         Some(Self {
             len: self.len,
             start,
+            row: self.row,
         })
     }
 
@@ -469,13 +484,13 @@ impl Selection {
 
     /// The head moved one step in a stream of `len` bytes; the anchor stays when `extend`, else
     /// the selection becomes the one byte under the head. Stops at both ends.
-    pub fn moved(self, step: Step, extend: bool, len: u64) -> Self {
+    pub fn moved(self, step: Step, extend: bool, len: u64, per_row: u64) -> Self {
         let last = len.saturating_sub(1);
         let head = match step {
             Step::Left => self.head.saturating_sub(1),
             Step::Right => self.head.saturating_add(1).min(last),
-            Step::Up => self.head.checked_sub(BYTES_PER_ROW).unwrap_or(self.head),
-            Step::Down => match self.head.checked_add(BYTES_PER_ROW) {
+            Step::Up => self.head.checked_sub(per_row).unwrap_or(self.head),
+            Step::Down => match self.head.checked_add(per_row) {
                 Some(next) if next <= last => next,
                 _ => self.head,
             },
@@ -612,52 +627,70 @@ pub fn write_offset(offset: u64, digits: usize, out: &mut String) {
 
 const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 
-/// Where byte `column` (0 to 15) starts in a row's hex text.
-pub fn hex_column_start(column: usize) -> usize {
-    column * 3 + usize::from(column >= 8)
+/// Characters of a hex row of `per_row` bytes in groups of `group`: two digits a byte, a space
+/// between groups, and one more space after every eighth byte. 48 for 16 bytes in groups of 1.
+pub fn hex_row_chars(per_row: usize, group: usize) -> usize {
+    let group = group.max(1);
+    let per_row = per_row.max(1);
+    per_row * 2 + (per_row / group).saturating_sub(1) + (per_row / 8).saturating_sub(1)
 }
 
-/// The byte column under character `index` of a row's hex text. A space belongs to the byte
-/// before it.
-pub fn hex_column_at(index: usize) -> usize {
-    let column = match index {
-        0..=23 => index / 3,
-        // The double gap after the eighth byte belongs to it.
-        24 => 7,
-        _ => (index - 1) / 3,
-    };
-    column.min(15)
+/// Where byte `column` starts in a row's hex text.
+pub fn hex_column_start(column: usize, group: usize) -> usize {
+    let group = group.max(1);
+    column * 2 + column / group + column / 8
 }
 
-/// Writes the hex of up to 16 bytes, padded to [`HEX_ROW_CHARS`] so the Text column lines up on a
-/// short last row. No bytes gives a blank row (a page that has not arrived).
-pub fn write_hex_row(bytes: &[u8], out: &mut String) {
-    let start = out.len();
-    for (column, &byte) in bytes.iter().take(BYTES_PER_ROW as usize).enumerate() {
-        if column > 0 {
-            out.push(' ');
+/// The byte column under character `index` of a row's hex text, for a row of `per_row` bytes. A
+/// space belongs to the byte before it.
+pub fn hex_column_at(index: usize, group: usize, per_row: usize) -> usize {
+    let mut column = 0;
+    for next in 1..per_row {
+        if hex_column_start(next, group) > index {
+            break;
         }
-        if column == 8 {
-            out.push(' ');
+        column = next;
+    }
+    column
+}
+
+/// Writes the hex of up to `per_row` bytes in groups of `group`, padded to
+/// [`hex_row_chars`] so the Text column lines up on a short last row. No bytes gives a blank row
+/// (a page that has not arrived).
+pub fn write_hex_row(bytes: &[u8], per_row: usize, group: usize, out: &mut String) {
+    let start = out.len();
+    let group = group.max(1);
+    for (column, &byte) in bytes.iter().take(per_row).enumerate() {
+        if column > 0 {
+            if column % group == 0 {
+                out.push(' ');
+            }
+            if column % 8 == 0 {
+                out.push(' ');
+            }
         }
         out.push(char::from(HEX_DIGITS[usize::from(byte >> 4)]));
         out.push(char::from(HEX_DIGITS[usize::from(byte & 0xF)]));
     }
-    while out.len() - start < HEX_ROW_CHARS {
+    let width = hex_row_chars(per_row, group);
+    while out.len() - start < width {
         out.push(' ');
     }
 }
 
-/// Writes the Text column of up to 16 bytes and records where each byte's character starts
-/// (`starts[i]`, with `starts[n]` the end), so a highlight can cover whole characters.
+/// Most bytes one row of the grid holds.
+pub const MAX_ROW: usize = 32;
+
+/// Writes the Text column of up to [`MAX_ROW`] bytes and records where each byte's character
+/// starts (`starts[i]`, with `starts[n]` the end), so a highlight can cover whole characters.
 pub fn write_text_row(
     bytes: &[u8],
     column: TextColumn,
     out: &mut String,
-    starts: &mut [usize; 17],
+    starts: &mut [usize; MAX_ROW + 1],
 ) {
     let base = out.len();
-    let bytes = &bytes[..bytes.len().min(BYTES_PER_ROW as usize)];
+    let bytes = &bytes[..bytes.len().min(MAX_ROW)];
     for (i, &byte) in bytes.iter().enumerate() {
         starts[i] = out.len() - base;
         out.push(text_char(byte, column));
@@ -674,19 +707,24 @@ pub enum Mark {
     None,
     /// Inside a structure field the selection touches (`hover` tone).
     Field,
+    /// The same value as the byte under the cursor (`field` tone, lighter than `Field`'s
+    /// run). `Field` and `Selected` win over it.
+    Same,
     /// Selected (the selection colour). Wins over `Field`.
     Selected,
 }
 
-/// The marks of the `count` bytes of the row at `row`.
+/// The marks of the bytes of the row at `row`. `same` is the value of the byte under the cursor:
+/// bytes of that value (outside the selection and the fields) get [`Mark::Same`].
 pub fn row_marks(
     row: u64,
-    count: usize,
+    row_bytes: &[u8],
     selection: Option<&Range<u64>>,
     fields: &[Range<u64>],
-) -> [Mark; 16] {
-    let mut marks = [Mark::None; 16];
-    for (column, mark) in marks.iter_mut().enumerate().take(count) {
+    same: Option<u8>,
+) -> [Mark; MAX_ROW] {
+    let mut marks = [Mark::None; MAX_ROW];
+    for (column, (mark, &byte)) in marks.iter_mut().zip(row_bytes).enumerate() {
         let Some(offset) = row.checked_add(column as u64) else {
             break;
         };
@@ -694,6 +732,8 @@ pub fn row_marks(
             *mark = Mark::Selected;
         } else if fields.iter().any(|range| range.contains(&offset)) {
             *mark = Mark::Field;
+        } else if same == Some(byte) {
+            *mark = Mark::Same;
         }
     }
     marks
@@ -1029,7 +1069,7 @@ mod tests {
         write_offset(len - 1, offset_digits(len), &mut text);
         assert_eq!(text, "8000000000003038");
         assert_eq!(
-            Selection::at(u64::MAX - 1).moved(Step::Down, false, u64::MAX),
+            Selection::at(u64::MAX - 1).moved(Step::Down, false, u64::MAX, BYTES_PER_ROW),
             Selection::at(u64::MAX - 1)
         );
         assert_eq!(Selection::at(u64::MAX - 1).range().end, u64::MAX);
@@ -1172,28 +1212,40 @@ mod tests {
     fn the_caret_moves_and_extends_within_the_stream() {
         let len = 40;
         let at = Selection::at(17);
-        assert_eq!(at.moved(Step::Left, false, len), Selection::at(16));
-        assert_eq!(at.moved(Step::Up, false, len), Selection::at(1));
         assert_eq!(
-            Selection::at(1).moved(Step::Up, false, len),
+            at.moved(Step::Left, false, len, BYTES_PER_ROW),
+            Selection::at(16)
+        );
+        assert_eq!(
+            at.moved(Step::Up, false, len, BYTES_PER_ROW),
             Selection::at(1)
         );
-        assert_eq!(at.moved(Step::Down, false, len), Selection::at(33));
         assert_eq!(
-            Selection::at(33).moved(Step::Down, false, len),
+            Selection::at(1).moved(Step::Up, false, len, BYTES_PER_ROW),
+            Selection::at(1)
+        );
+        assert_eq!(
+            at.moved(Step::Down, false, len, BYTES_PER_ROW),
             Selection::at(33)
         );
         assert_eq!(
-            Selection::at(39).moved(Step::Right, false, len),
+            Selection::at(33).moved(Step::Down, false, len, BYTES_PER_ROW),
+            Selection::at(33)
+        );
+        assert_eq!(
+            Selection::at(39).moved(Step::Right, false, len, BYTES_PER_ROW),
             Selection::at(39)
         );
         assert_eq!(
-            Selection::at(0).moved(Step::Left, false, len),
+            Selection::at(0).moved(Step::Left, false, len, BYTES_PER_ROW),
             Selection::at(0)
         );
-        let extended = at
-            .moved(Step::Right, true, len)
-            .moved(Step::Down, true, len);
+        let extended = at.moved(Step::Right, true, len, BYTES_PER_ROW).moved(
+            Step::Down,
+            true,
+            len,
+            BYTES_PER_ROW,
+        );
         assert_eq!(
             extended,
             Selection {
@@ -1203,7 +1255,7 @@ mod tests {
         );
         assert_eq!(extended.range(), 17..35);
         assert_eq!(extended.len(), 18);
-        let backwards = at.moved(Step::Up, true, len);
+        let backwards = at.moved(Step::Up, true, len, BYTES_PER_ROW);
         assert_eq!(backwards.range(), 1..18);
     }
 
@@ -1249,40 +1301,55 @@ mod tests {
             0x44, 0x52,
         ];
         let mut hex = String::new();
-        write_hex_row(&bytes, &mut hex);
+        write_hex_row(&bytes, 16, 1, &mut hex);
         assert_eq!(hex, "89 50 4E 47 0D 0A 1A 0A  00 00 00 0D 49 48 44 52");
-        assert_eq!(hex.len(), HEX_ROW_CHARS);
+        assert_eq!(hex.len(), hex_row_chars(16, 1));
+        assert_eq!(hex_row_chars(16, 1), 48);
         let mut text = String::new();
-        let mut starts = [0; 17];
+        let mut starts = [0; MAX_ROW + 1];
         write_text_row(&bytes, TextColumn::Ascii, &mut text, &mut starts);
         assert_eq!(text, ".PNG........IHDR");
         assert_eq!(starts[16], 16);
 
         // A short row is padded so the Text column lines up; no bytes is a blank row.
         let mut short = String::new();
-        write_hex_row(&[0xAB], &mut short);
-        assert_eq!(short.len(), HEX_ROW_CHARS);
+        write_hex_row(&[0xAB], 16, 1, &mut short);
+        assert_eq!(short.len(), 48);
         assert!(short.starts_with("AB "));
         let mut blank = String::new();
-        write_hex_row(&[], &mut blank);
-        assert_eq!(blank, " ".repeat(HEX_ROW_CHARS));
+        write_hex_row(&[], 16, 1, &mut blank);
+        assert_eq!(blank, " ".repeat(48));
     }
 
     #[test]
-    fn hex_columns_map_both_ways() {
-        let mut hex = String::new();
-        write_hex_row(&[0u8; 16], &mut hex);
-        for column in 0..16 {
-            let start = hex_column_start(column);
-            assert_eq!(&hex[start..start + 2], "00");
-            assert_eq!(hex_column_at(start), column);
-            assert_eq!(hex_column_at(start + 1), column);
+    fn hex_columns_map_both_ways_for_every_layout() {
+        for per_row in [8usize, 16, 32] {
+            for group in [1usize, 2, 4, 8] {
+                let mut hex = String::new();
+                write_hex_row(&vec![0u8; per_row], per_row, group, &mut hex);
+                assert_eq!(hex.len(), hex_row_chars(per_row, group));
+                for column in 0..per_row {
+                    let start = hex_column_start(column, group);
+                    assert_eq!(&hex[start..start + 2], "00", "{per_row}/{group}/{column}");
+                    assert_eq!(hex_column_at(start, group, per_row), column);
+                    assert_eq!(hex_column_at(start + 1, group, per_row), column);
+                }
+                assert_eq!(hex_column_at(10_000, group, per_row), per_row - 1);
+            }
         }
         // The spaces belong to the byte before them, the double gap included.
-        assert_eq!(hex_column_at(2), 0);
-        assert_eq!(hex_column_at(23), 7);
-        assert_eq!(hex_column_at(24), 7);
-        assert_eq!(hex_column_at(500), 15);
+        assert_eq!(hex_column_at(2, 1, 16), 0);
+        assert_eq!(hex_column_at(23, 1, 16), 7);
+        assert_eq!(hex_column_at(24, 1, 16), 7);
+        // Grouped by 4: "00112233 44556677  8899..."
+        let mut hex = String::new();
+        write_hex_row(
+            &[0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88],
+            16,
+            4,
+            &mut hex,
+        );
+        assert!(hex.starts_with("00112233 44556677  88"));
     }
 
     #[test]
@@ -1299,7 +1366,7 @@ mod tests {
         assert_eq!(text_char(0xA5, TextColumn::MacRoman), '\u{2022}');
         assert_eq!(text_char(0xF0, TextColumn::MacRoman), '\u{F8FF}');
         let mut text = String::new();
-        let mut starts = [0; 17];
+        let mut starts = [0; MAX_ROW + 1];
         write_text_row(b"Hi\x8E!", TextColumn::MacRoman, &mut text, &mut starts);
         assert_eq!(text, "Hi\u{E9}!");
         // Offsets are UTF-8 byte positions: é takes two.
@@ -1323,16 +1390,26 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::single_range_in_vec_init)]
     fn marks_prefer_the_selection_and_merge_into_runs() {
         let fields = [10..20, 30..34];
-        let marks = row_marks(16, 16, Some(&(18..22)), &fields);
-        use Mark::{Field as F, None as N, Selected as S};
-        assert_eq!(marks, [F, F, S, S, S, S, N, N, N, N, N, N, N, N, F, F]);
-        assert_eq!(mark_runs(&marks), vec![(0..2, F), (2..6, S), (14..16, F)]);
+        let marks = row_marks(16, &[7; 16], Some(&(18..22)), &fields, None);
+        use Mark::{Field as F, None as N, Same as M, Selected as S};
+        assert_eq!(
+            &marks[..16],
+            &[F, F, S, S, S, S, N, N, N, N, N, N, N, N, F, F]
+        );
+        assert_eq!(
+            mark_runs(&marks[..16]),
+            vec![(0..2, F), (2..6, S), (14..16, F)]
+        );
         // Bytes past a short row's end are never marked.
-        let short = row_marks(0, 3, Some(&(0..100)), &[]);
+        let short = row_marks(0, &[1, 2, 3], Some(&(0..100)), &[], None);
         assert_eq!(&short[..4], &[S, S, S, N]);
         assert!(mark_runs(&[N; 16]).is_empty());
+        // Equal bytes are marked unless something stronger holds them.
+        let same = row_marks(0, &[5, 6, 5, 5], Some(&(0..1)), &[3..4], Some(5));
+        assert_eq!(&same[..5], &[S, N, M, F, N]);
     }
 
     // --- the side column ---

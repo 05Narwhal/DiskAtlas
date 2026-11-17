@@ -227,6 +227,8 @@ pub mod metrics {
     pub const BYTES_TEXT_SIZE: Pixels = px(12.);
     /// Width of the bytes view's side column.
     pub const BYTES_SIDE_WIDTH: Pixels = px(188.);
+    /// Width of the bytes view's minimap strip.
+    pub const BYTES_MINIMAP_WIDTH: Pixels = px(14.);
     /// Inner margin around a picture in the Quick Look well.
     pub const QUICK_LOOK_IMAGE_INSET: Pixels = px(24.);
     /// A picture is never drawn larger than this multiple of its pixel size.
