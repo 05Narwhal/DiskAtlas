@@ -347,7 +347,6 @@ fn paste_job(items: &[HostPath], dir: &HostPath, cut: bool, conflict: Conflict) 
 /// The tile side, in pixels, from which a folder tile fans its pictures (spec 4.4).
 const FAN_FROM: f32 = 96.0;
 
-
 /// The thumbnail of `row` when it is a picture and the listing is a plain folder; a miss is
 /// added to `wants` for the pipeline.
 fn thumbnail_of(
