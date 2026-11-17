@@ -100,6 +100,8 @@ fn main() {
                     views::aux_window::register_main(cx, main.into());
                     // Debug builds: DISK_ATLAS_OPEN_SETTINGS=<section>[:<search>] opens Settings.
                     views::settings::open_from_env(cx);
+                    // Debug builds: DISK_ATLAS_OPEN_LOG=1 opens the log console.
+                    views::log_console::open_from_env(cx);
                 }
                 Err(error) => {
                     tracing::error!(%error, "failed to open the Disk Atlas window");
