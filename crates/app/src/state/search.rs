@@ -754,6 +754,7 @@ fn make_query(text: &str, filters: &Filters, scope: Option<u32>) -> Query {
         modified: filters.modified.clone(),
         include_hidden: filters.include_hidden,
         include_system: false,
+        extensions: Vec::new(),
     }
 }
 
@@ -1350,6 +1351,7 @@ mod tests {
                 modified: Some(-3..=7),
                 include_hidden: true,
                 include_system: false,
+                extensions: Vec::new(),
             }
         );
         // The scope comes from the caller, not from `this_folder`.

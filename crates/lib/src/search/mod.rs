@@ -22,6 +22,7 @@
 
 pub use build::{BuildProgress, build};
 pub use index::{Index, IndexFlags};
+pub use meta::{FileMeta, MetaCache, MetaKey, MetaProgress, MetaQuery, MetaSource, refine};
 pub use order::{HitOrder, order_hits};
 pub use query::{HEAD, Hits, Query, match_ranges, terms};
 
@@ -29,6 +30,7 @@ pub mod build;
 pub mod fold;
 pub mod index;
 pub mod kind;
+pub mod meta;
 pub mod order;
 pub mod persist;
 pub mod query;

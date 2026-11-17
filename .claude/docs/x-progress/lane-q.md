@@ -137,3 +137,24 @@ Left / limits:
 - The `lane-q` worktree is stale (stops at Q2); Q3 to Q5 were built on `dev` in the main tree.
 
 Asks for other lanes: lane E, optional settings keys above.
+
+## Q6 (2026-11-17): Search tags, engine. DONE (tests only: nothing to see yet). fmt, clippy `-D warnings`, `cargo test --workspace` (1950) pass.
+
+What the engine already covered (m4-search): kinds, size range, modified range, scope (Location), hidden. Not re-done.
+
+Done:
+- `Query.extensions: Vec<String>` (lib `search/query.rs`): folded, leading dot ignored, OR within the list, `""` = names with no extension; a leading-dot name (`.txt`) and `name.` have none. Part of `has_filters` and `same_filters` (compared as a sorted folded set, so order and case do not break narrowing). 1 test (case, accents, tar.gz, no-extension, narrowing equals fresh).
+- `search/meta.rs` (new, in lib): `FileMeta` (created, taken, camera, lens, ISO, focal x100, width, height, has GPS), `MetaKey` (path hash + size + modified), `MetaCache` (get valid only while size and modified match; `insert` cuts texts to 255 bytes, caps at 2 M records), `save`/`load` of `<cache>/meta/<name>` (format in the module docs; bounded reader: count checked against file length before allocating, hashes strictly ascending, reserved bits, UTF-8, no trailing bytes; `Ok(None)` for another magic/version), `MetaQuery` (ranges and texts OR within a kind, AND across kinds; `needs_picture`), `MetaSource` trait (`path`, `read`), `MetaProgress` (total/done atomics) and `refine(index, entries, query, cache, source, cancel, progress)` (parallel, reads only cache misses, picture tags look at image-kind files only, Created-only looks at every entry, cancel returns `None` but keeps what was read). 4 tests (round trip + validity, every truncation and hostile edits, OR/AND, read-once/changed-mtime/cancel).
+- `state/picture_meta.rs` (app): `from_exif(&Metadata) -> FileMeta` (Make+Model without doubling, Lens, ISO, Focal length, Taken, size, GPS) and `parse_taken` ("Taken" read as UTC). 2 tests. `#![allow(dead_code)]` until Q7 uses it.
+- `make_query` in `state/search.rs` sets `extensions: Vec::new()`.
+
+Decision (recorded because Q7 depends on it): **Created is not in the name index.** The index has no creation column and adding one means a persist format bump and 8 bytes per entry (40 MB at 5 M). Created goes through the metadata cache like the picture tags (read on first use for the entries a query already left). So a "Created" chip is refine-time, not scan-time; it is slower than Modified on a big result set and shows progress.
+
+Left for Q7 (needs the UI, not built):
+- A `MetaSource` for host volumes: `path` = volume id + path (use `Index::folder_path` + name), `read` = stat for `created` plus the first 1 MiB through `preview::exif::parse` -> `picture_meta::from_exif`; `Some(FileMeta::default())` for a readable non-picture. Files inside disks and images have no host path: leave those tags to say "Not available inside disks" or read through the provider.
+- Where `refine` runs: after `Index::search` returns, on the background executor, on `Hits::entries_in_order()` (or `by_entry`), result becomes the listing's order. Load the cache once (`MetaCache::load`) and save after a refine that read something (tmp + rename like the search index). Progress in the field comes from `MetaProgress`.
+- `Filters` (app) needs `extensions` and a `MetaQuery`; narrowing for refine is "same MetaQuery, text only longer" (the cache makes a repeat cheap anyway).
+- Typed forms parser (`kind:picture modified:2025 camera:"X-T5"`), chips, suggestions, `label:` (waits for E9's `Labels`).
+- Dimensions tag: engine takes width and height range lists separately; Q7 decides the chip wording.
+
+Asks for other lanes: none.
