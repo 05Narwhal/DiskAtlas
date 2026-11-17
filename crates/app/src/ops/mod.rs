@@ -27,7 +27,9 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub mod rotate;
 pub mod undo;
+pub mod zip_up;
 
 pub use undo::{Step, UndoStack};
 
@@ -224,6 +226,7 @@ pub fn rename(from: &HostPath, new_name: &str) -> io::Result<PathBuf> {
         ));
     }
     std::fs::rename(from, &to)?;
+    crate::state::labels::moved(from, &to);
     Ok(to)
 }
 
@@ -267,6 +270,7 @@ pub fn delete_permanently(paths: &[HostPath]) -> Result<(), String> {
         } else {
             std::fs::remove_file(path).map_err(fail)?;
         }
+        crate::state::labels::removed(path);
     }
     Ok(())
 }
@@ -361,7 +365,10 @@ pub fn move_into(
         return Ok(None);
     };
     match std::fs::rename(source, &target) {
-        Ok(()) => Ok(Some(target)),
+        Ok(()) => {
+            crate::state::labels::moved(source, &target);
+            Ok(Some(target))
+        }
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
             copy_tree(source, &target)?;
             if tree_size(source)? != tree_size(&target)? {
@@ -374,6 +381,7 @@ pub fn move_into(
             } else {
                 std::fs::remove_file(source)?;
             }
+            crate::state::labels::moved(source, &target);
             Ok(Some(target))
         }
         Err(error) => Err(error),

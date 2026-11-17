@@ -177,6 +177,28 @@ pub mod context {
             OpenWith,
             /// Use the selected picture as the desktop background.
             SetWallpaper,
+            /// Turn the selected picture a quarter turn to the left.
+            RotateLeft,
+            /// Turn the selected picture a quarter turn to the right.
+            RotateRight,
+            /// Put the selected files in a new ZIP archive beside them.
+            Compress,
+            /// Label the selection red.
+            LabelRed,
+            /// Label the selection orange.
+            LabelOrange,
+            /// Label the selection yellow.
+            LabelYellow,
+            /// Label the selection green.
+            LabelGreen,
+            /// Label the selection blue.
+            LabelBlue,
+            /// Label the selection purple.
+            LabelPurple,
+            /// Label the selection gray.
+            LabelGray,
+            /// Remove the label from the selection.
+            ClearLabel,
             /// Pin the selected folder to the sidebar.
             PinFolder,
             /// Pin the folder shown to the sidebar.

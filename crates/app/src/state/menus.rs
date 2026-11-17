@@ -394,6 +394,18 @@ fn rows_menu(
         );
     }
 
+    // Disk Atlas's own labels, ZIP and rotation: host files only (spec 3.10, 3.3).
+    if on_host && !in_search && state.built.host_operations {
+        place.push(label_submenu());
+        place.push(MenuItem::action("Compress to ZIP", context::Compress).icon(Icon::Compress));
+        if single && first.is_some_and(|row| row.picture) {
+            place.push(MenuItem::action("Rotate left", context::RotateLeft).icon(Icon::RotateLeft));
+            place.push(
+                MenuItem::action("Rotate right", context::RotateRight).icon(Icon::RotateRight),
+            );
+        }
+    }
+
     // Names and the Mac forms: rarely needed, so one level down.
     let mut more = vec![MenuItem::action(
         if single { "Copy name" } else { "Copy names" },
@@ -430,6 +442,31 @@ fn rows_menu(
         vec![MenuItem::submenu("More", more).icon(Icon::More)],
         properties_group(state, workspace::Properties),
     ]
+}
+
+/// The Label entry: the seven colours in the Finder's order, then Clear. (A row of dots needs a
+/// menu row that draws colour; a submenu with named rows reads the same and works by keyboard.)
+fn label_submenu() -> MenuItem {
+    use crate::state::labels::{MENU_ORDER, default_name};
+    let mut items: Vec<MenuItem> = MENU_ORDER
+        .iter()
+        .map(|&colour| {
+            let name = default_name(colour).unwrap_or("");
+            match colour {
+                6 => MenuItem::action(name, context::LabelRed),
+                7 => MenuItem::action(name, context::LabelOrange),
+                5 => MenuItem::action(name, context::LabelYellow),
+                2 => MenuItem::action(name, context::LabelGreen),
+                4 => MenuItem::action(name, context::LabelBlue),
+                3 => MenuItem::action(name, context::LabelPurple),
+                _ => MenuItem::action(name, context::LabelGray),
+            }
+            .icon(Icon::Label)
+        })
+        .collect();
+    items.push(MenuItem::Separator);
+    items.push(MenuItem::action("Clear label", context::ClearLabel).icon(Icon::CloseSmall));
+    MenuItem::submenu("Label", items).icon(Icon::Label)
 }
 
 fn folder_menu(source: &SourceFacts, in_search: bool, state: &MenuState) -> Vec<Vec<MenuItem>> {
@@ -772,6 +809,17 @@ mod tests {
                 "Copy as path",
                 "-",
                 "Show on the space map",
+                "Label >",
+                "  Red",
+                "  Orange",
+                "  Yellow",
+                "  Green",
+                "  Blue",
+                "  Purple",
+                "  Gray",
+                "  -",
+                "  Clear label",
+                "Compress to ZIP",
                 "-",
                 "More >",
                 "  Copy name",
@@ -835,6 +883,18 @@ mod tests {
                 "[Delete]",
                 "-",
                 "Copy as paths",
+                "-",
+                "Label >",
+                "  Red",
+                "  Orange",
+                "  Yellow",
+                "  Green",
+                "  Blue",
+                "  Purple",
+                "  Gray",
+                "  -",
+                "  Clear label",
+                "Compress to ZIP",
                 "-",
                 "More >",
                 "  Copy names",

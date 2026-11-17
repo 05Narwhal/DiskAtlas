@@ -51,6 +51,8 @@ pub enum Cmd {
     Sort,
     View,
     SetWallpaper,
+    RotateLeft,
+    RotateRight,
     OpenImage,
     CopyToComputer,
 }
@@ -102,6 +104,8 @@ impl Cmd {
             Self::Sort => Icon::Sort,
             Self::View => Icon::Sidebar,
             Self::SetWallpaper => Icon::Wallpaper,
+            Self::RotateLeft => Icon::RotateLeft,
+            Self::RotateRight => Icon::RotateRight,
             Self::OpenImage => Icon::Open,
             Self::CopyToComputer => Icon::CopyTo,
         }
@@ -130,6 +134,8 @@ impl Cmd {
             Self::Sort => "Sort",
             Self::View => "View",
             Self::SetWallpaper => "Set as desktop background",
+            Self::RotateLeft => "Rotate left",
+            Self::RotateRight => "Rotate right",
             Self::OpenImage => "Open disk image",
             Self::CopyToComputer => "Copy to this computer",
         }
@@ -150,6 +156,8 @@ impl Cmd {
             Self::Share => context::Share.boxed_clone(),
             Self::Delete => host_ops::MoveToTrash.boxed_clone(),
             Self::SetWallpaper => context::SetWallpaper.boxed_clone(),
+            Self::RotateLeft => context::RotateLeft.boxed_clone(),
+            Self::RotateRight => context::RotateRight.boxed_clone(),
             Self::OpenImage => context::OpenInDiskAtlas.boxed_clone(),
             Self::CopyToComputer => workspace::CopyToComputer.boxed_clone(),
             Self::New | Self::Sort | Self::View => return None,
@@ -199,6 +207,8 @@ pub fn context_cmds(facts: &BarFacts) -> Vec<Cmd> {
     let mut out = Vec::new();
     if facts.picture && facts.host {
         out.push(Cmd::SetWallpaper);
+        out.push(Cmd::RotateLeft);
+        out.push(Cmd::RotateRight);
     }
     if facts.disk_image && facts.host {
         out.push(Cmd::OpenImage);
@@ -275,6 +285,8 @@ pub fn more_items(
                     Cmd::Share => MenuItem::action(name, context::Share),
                     Cmd::Delete => MenuItem::action(name, host_ops::MoveToTrash),
                     Cmd::SetWallpaper => MenuItem::action(name, context::SetWallpaper),
+                    Cmd::RotateLeft => MenuItem::action(name, context::RotateLeft),
+                    Cmd::RotateRight => MenuItem::action(name, context::RotateRight),
                     Cmd::OpenImage => MenuItem::action(name, context::OpenInDiskAtlas),
                     _ => MenuItem::action(name, workspace::CopyToComputer),
                 }
@@ -553,7 +565,10 @@ mod tests {
             selected: 1,
             ..facts()
         };
-        assert_eq!(context_cmds(&picture), vec![Cmd::SetWallpaper]);
+        assert_eq!(
+            context_cmds(&picture),
+            vec![Cmd::SetWallpaper, Cmd::RotateLeft, Cmd::RotateRight]
+        );
         let disk_rows = BarFacts {
             host: false,
             copy_to_computer: true,
