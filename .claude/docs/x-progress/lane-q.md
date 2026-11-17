@@ -19,7 +19,26 @@ Left (for a later Q session or the Q2 session's first minutes):
 
 Asks for other lanes: lane E, a persisted setting key for "markdown view: rendered/source" (optional).
 
-## Q2 (2026-11-17): HTML webview pane. BLOCKED, needs Julian. Built and gated off.
+## Q2 follow-up (2026-11-17, Julian's yes: option 1): owned popup window. DONE, seen running. Gate is ON.
+
+Done:
+- `components/html_pane.rs` (Windows): the worker thread creates an owned top-level popup (`DiskAtlasHtmlPreview`, `WS_POPUP`, `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`, `WM_MOUSEACTIVATE` returns `MA_NOACTIVATE`) with GPUI's window as owner, and builds the wry webview as the popup's child. The owner relationship gives z-order, hide and minimise for free. A 16 ms thread timer (250 ms while hidden) follows the owner: `ClientToScreen` + the last painted area × scale factor, clipped to the owner's client area, then `SetWindowPos` and `webview.set_bounds`; hides when the owner is minimised or hidden or the clipped area is empty; ends when the owner or popup is gone. The popup is destroyed on the thread that made it.
+- `Area` carries the window scale factor; the clip arithmetic is the pure `place()` (3 tests: scaling, clip then hide, overflow).
+- `HTML_WEBVIEW` is `true`. Windows-sys features `Win32_Graphics_Gdi` and `Win32_System_LibraryLoader` added.
+- **Seen in the running Quick Look** (`.html` in Home): the page renders, script ran ("Script: on"), the remote image is blocked, the mouse wheel scrolls the page without activating the popup, Esc and the tab/Source/Rendered buttons work (popup hides on Bytes and on Source, returns on Preview/Rendered), moving and resizing Quick Look carries the popup (checked by window rectangles and the screenshot), minimise hides it and restore brings it back, closing Quick Look destroys it.
+- fmt, clippy `-D warnings`, `cargo test --workspace` (768 + 1124) pass.
+
+Left / known limits:
+- **No light-theme screenshot** (the page area is the page's own colours; the bar around it is unchanged from Q1/Q2 and was only seen in dark).
+- Keyboard focus never reaches the page (the popup is never activated, so Esc and Tab stay with Quick Look; links and text selection by mouse work). Revisit only if a page needs typing.
+- The popup is square and does not fade or follow GPUI's rounded corners; a GPUI popover or tooltip over the body would be hidden under it. Quick Look has none today; any future host with overlays must call `HtmlPane::hide`.
+- Window move lags by up to one timer tick (16 ms): visible as a slight trail in fast drags.
+- Not built (as before): custom protocol for files inside a disk or image (relative CSS and images), link-open confirm, persisted Rendered/Source. Linux/macOS still fall back to source with a notice (no backend wired).
+- Only the Quick Look window hosts it; the main window's details pane has no text preview (see Q1).
+
+Asks for other lanes: none.
+
+## Q2 first attempt (2026-11-17): HTML webview pane. Was blocked; superseded by the follow-up above.
 
 Finding (stop-and-ask, x-lanes rule 10 / spec 4.1 "if a child webview cannot be placed"):
 - `wry` 0.57.1 builds against GPUI's window handle (`gpui::Window: HasWindowHandle`, raw-window-handle 0.6): that part of *verify* passes.
