@@ -27,9 +27,10 @@
 //! kinds keep their glyph; PDF, fonts and 3D models are later work on the same pipeline.
 
 use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use disk_atlas_lib::fs::{FileSystem, NodeId, NodeKind, Stream};
 use disk_atlas_lib::mac::bundle;
@@ -38,7 +39,8 @@ use gpui::{Context, RenderImage, SharedString, Task};
 use image::{DynamicImage, Frame, ImageFormat, ImageReader, Limits, imageops::FilterType};
 
 use super::sources::SourceId;
-use crate::preview::{MAX_IMAGE_FILE, read_prefix};
+use super::thumb_cache;
+use crate::preview::{MAX_IMAGE_FILE, exif, read_prefix};
 
 /// Pictures decoded at the same time.
 pub const THUMB_JOBS: usize = 4;
@@ -62,7 +64,12 @@ pub struct Key {
     /// Longest side, 64, 128 or 256.
     pub edge: u32,
     pub modified: Option<i64>,
+    /// A folder tile that may show its pictures fanned (icon view, 96 px and up).
+    pub fan: bool,
 }
+
+/// How long a thumbnail counts as new, for its fade in.
+pub const FRESH: Duration = Duration::from_millis(400);
 
 /// Where a thumbnail comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -83,6 +90,11 @@ pub struct Want {
     pub fs: Arc<dyn FileSystem>,
     pub name: SharedString,
     pub origin: Origin,
+    /// Where the file is on this computer, for the disk cache and the shell. `None` inside a disk
+    /// or image, and for rows that are already cached (they are not made again).
+    pub path: Option<PathBuf>,
+    /// The file's size, part of the disk cache's key.
+    pub size: u64,
 }
 
 /// The longest side to make for a tile or glyph box `side` pixels across.
@@ -102,7 +114,64 @@ pub fn eligible(name: &str, kind: NodeKind, size: Option<u64>) -> bool {
         && size.is_some_and(|size| size > 0 && size <= MAX_IMAGE_FILE)
         && name
             .rsplit_once('.')
-            .is_some_and(|(_, extension)| format_of(extension).is_some())
+            .is_some_and(|(_, extension)| decoder_of(extension).is_some())
+}
+
+/// Files the shell can draw a thumbnail of that no in-app decoder reads: video, PDF, Office,
+/// HEIF. Windows host files only.
+pub fn shell_eligible(name: &str, kind: NodeKind) -> bool {
+    cfg!(windows)
+        && kind == NodeKind::File
+        && name.rsplit_once('.').is_some_and(|(_, ext)| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "mp4"
+                    | "m4v"
+                    | "mov"
+                    | "mkv"
+                    | "avi"
+                    | "wmv"
+                    | "webm"
+                    | "mpg"
+                    | "mpeg"
+                    | "pdf"
+                    | "doc"
+                    | "docx"
+                    | "xls"
+                    | "xlsx"
+                    | "ppt"
+                    | "pptx"
+                    | "odt"
+                    | "ods"
+                    | "odp"
+                    | "psd"
+                    | "heic"
+                    | "heif"
+                    | "avif"
+                    | "jxl"
+                    | "xps"
+            )
+        })
+}
+
+/// How a picture is read.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Decoder {
+    Raster(ImageFormat),
+    Svg,
+    Icns,
+    /// A camera RAW file (TIFF container): only its embedded JPEG is used.
+    Raw,
+}
+
+fn decoder_of(extension: &str) -> Option<Decoder> {
+    let lower = extension.to_ascii_lowercase();
+    match lower.as_str() {
+        "svg" => Some(Decoder::Svg),
+        "icns" => Some(Decoder::Icns),
+        "cr2" | "nef" | "nrw" | "arw" | "dng" | "orf" | "pef" | "srw" => Some(Decoder::Raw),
+        _ => format_of(&lower).map(Decoder::Raster),
+    }
 }
 
 fn format_of(extension: &str) -> Option<ImageFormat> {
@@ -113,6 +182,7 @@ fn format_of(extension: &str) -> Option<ImageFormat> {
         "bmp" => Some(ImageFormat::Bmp),
         "webp" => Some(ImageFormat::WebP),
         "tif" | "tiff" => Some(ImageFormat::Tiff),
+        "ico" | "cur" => Some(ImageFormat::Ico),
         _ => None,
     }
 }
@@ -126,6 +196,7 @@ enum Slot {
         image: Arc<RenderImage>,
         bytes: u64,
         used: u64,
+        since: Instant,
     },
 }
 
@@ -159,6 +230,11 @@ impl Thumbnails {
             Some(Slot::Ready { image, .. }) => Some(Arc::clone(image)),
             _ => None,
         }
+    }
+
+    /// True when the thumbnail for `key` arrived a moment ago: its row fades it in.
+    pub fn is_fresh(&self, key: &Key) -> bool {
+        matches!(self.slots.get(key), Some(Slot::Ready { since, .. }) if since.elapsed() < FRESH)
     }
 
     /// The views' answer to "what is on screen now": replaces what was waiting, marks what is
@@ -223,6 +299,7 @@ impl Thumbnails {
                         image,
                         bytes,
                         used: self.clock,
+                        since: Instant::now(),
                     },
                 );
                 self.evict(cx);
@@ -269,30 +346,247 @@ impl Thumbnails {
 /// Reads, decodes and shrinks one picture. Blocking; `None` for anything that cannot be shown.
 fn make(want: &Want) -> Option<(Arc<RenderImage>, u64)> {
     if want.origin != Origin::Picture {
-        let icns = custom_icns(want)?;
-        let edge = want.key.edge;
-        let small = match icns.best(edge)? {
-            IconImage::Png(bytes) => shrink(&bytes, ImageFormat::Png, edge)?,
-            IconImage::Rgba(rgba) => {
-                let image = image::RgbaImage::from_raw(rgba.width, rgba.height, rgba.pixels)?;
-                if image.width() > edge || image.height() > edge {
-                    DynamicImage::ImageRgba8(image)
-                        .resize(edge, edge, FilterType::Triangle)
-                        .into_rgba8()
-                } else {
-                    image
-                }
-            }
-        };
-        return render_image(small);
+        if let Some(icns) = custom_icns(want) {
+            return render_image(icns_image(&icns, want.key.edge)?);
+        }
+        if want.origin == Origin::FolderIcon && want.key.fan {
+            return render_image(fan(want)?);
+        }
+        return None;
     }
-    let format = format_of(want.name.rsplit_once('.')?.1)?;
-    let source = want.fs.open(want.key.node, Stream::Data).ok()?;
+    let cache = want.path.as_deref().zip(thumb_cache::dir());
+    let cache_name = cache
+        .as_ref()
+        .map(|(path, _)| thumb_cache::name(path, want.key.edge, want.key.modified, want.size));
+    if let (Some((_, dir)), Some(name)) = (&cache, &cache_name)
+        && let Some(hit) = thumb_cache::load(dir, name, want.key.edge)
+    {
+        return render_image(hit);
+    }
+    if let Some(path) = want.path.as_deref()
+        && let Some(hit) = freedesktop(path, want)
+    {
+        return render_image(hit);
+    }
+    let small = picture(want.fs.as_ref(), want.key.node, &want.name, want.key.edge)
+        .or_else(|| shell(want))?;
+    if let (Some((_, dir)), Some(name)) = (&cache, &cache_name) {
+        thumb_cache::store(dir, name, &small);
+        if STORES
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(thumb_cache::SWEEP_EVERY)
+        {
+            thumb_cache::sweep(dir);
+        }
+    }
+    render_image(small)
+}
+
+/// Stores written since start, to sweep the cache folder now and then.
+static STORES: AtomicU32 = AtomicU32::new(0);
+/// Most entries looked at when a folder is scanned for its fan.
+const FAN_SCAN: usize = 256;
+/// Most pictures in a folder's fan.
+const FAN_CARDS: usize = 3;
+/// Most bytes of a picture read to find an embedded thumbnail.
+const EMBEDDED_PREFIX: usize = 256 * 1024;
+/// Most bytes of an SVG file that is drawn.
+const MAX_SVG: usize = 4 * 1024 * 1024;
+
+/// The shell's thumbnail (video, PDF, Office, ...), for a Windows host file.
+fn shell(want: &Want) -> Option<image::RgbaImage> {
+    let edge = want.key.edge;
+    let path = want.path.as_deref()?;
+    let found = crate::platform::shell::thumbnail(path, edge)?;
+    Some(if found.width() > edge || found.height() > edge {
+        DynamicImage::ImageRgba8(found)
+            .resize(edge, edge, FilterType::Triangle)
+            .into_rgba8()
+    } else {
+        found
+    })
+}
+
+/// The freedesktop thumbnail of a host file (Linux only).
+fn freedesktop(path: &Path, want: &Want) -> Option<image::RgbaImage> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
+    let root = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(|| PathBuf::from(home).join(".cache"), PathBuf::from)
+        .join("thumbnails");
+    let secs = want.key.modified?.div_euclid(1_000_000_000);
+    thumb_cache::load_freedesktop(&root, path, want.key.edge, secs)
+}
+
+/// One picture of any kind this reads, shrunk to `edge`: the embedded thumbnail when the file
+/// has one and it is big enough, else the decoder for its type.
+fn picture(fs: &dyn FileSystem, node: NodeId, name: &str, edge: u32) -> Option<image::RgbaImage> {
+    let decoder = decoder_of(name.rsplit_once('.')?.1)?;
+    let source = fs.open(node, Stream::Data).ok()?;
     let never = AtomicBool::new(false);
     let limit = usize::try_from(MAX_IMAGE_FILE).ok()?;
-    let bytes = read_prefix(source.as_ref(), limit, &never).ok()??;
-    let small = shrink(&bytes, format, want.key.edge)?;
-    render_image(small)
+    match decoder {
+        Decoder::Raster(format) => {
+            if format == ImageFormat::Jpeg && edge <= 128 {
+                let head = read_prefix(source.as_ref(), EMBEDDED_PREFIX, &never).ok()??;
+                if let Some(small) = exif::embedded_thumbnail(&head)
+                    .and_then(|jpeg| shrink(jpeg, ImageFormat::Jpeg, edge))
+                    // Under three quarters of the edge it would look soft.
+                    .filter(|small| small.width().max(small.height()) * 4 >= edge * 3)
+                {
+                    return Some(small);
+                }
+            }
+            let bytes = read_prefix(source.as_ref(), limit, &never).ok()??;
+            shrink(&bytes, format, edge)
+        }
+        Decoder::Raw => {
+            let head = read_prefix(source.as_ref(), exif::MAX_BYTES, &never).ok()??;
+            shrink(exif::embedded_thumbnail(&head)?, ImageFormat::Jpeg, edge)
+        }
+        Decoder::Icns => {
+            if source.len() > MAX_ICNS as u64 {
+                return None;
+            }
+            let bytes = read_prefix(source.as_ref(), MAX_ICNS, &never).ok()??;
+            icns_image(&Icns::parse(&bytes).ok()?, edge)
+        }
+        Decoder::Svg => {
+            if source.len() > MAX_SVG as u64 {
+                return None;
+            }
+            let bytes = read_prefix(source.as_ref(), MAX_SVG, &never).ok()??;
+            rasterize_svg(&bytes, edge)
+        }
+    }
+}
+
+/// The best picture in an icon file for `edge`, shrunk to fit.
+fn icns_image(icns: &Icns, edge: u32) -> Option<image::RgbaImage> {
+    Some(match icns.best(edge)? {
+        IconImage::Png(bytes) => shrink(&bytes, ImageFormat::Png, edge)?,
+        IconImage::Rgba(rgba) => {
+            let image = image::RgbaImage::from_raw(rgba.width, rgba.height, rgba.pixels)?;
+            if image.width() > edge || image.height() > edge {
+                DynamicImage::ImageRgba8(image)
+                    .resize(edge, edge, FilterType::Triangle)
+                    .into_rgba8()
+            } else {
+                image
+            }
+        }
+    })
+}
+
+/// Draws an SVG document inside `edge` x `edge`, keeping its shape. Nothing outside the
+/// document is loaded; `None` for a document that does not parse or has no size.
+fn rasterize_svg(bytes: &[u8], edge: u32) -> Option<image::RgbaImage> {
+    let options = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_data(bytes, &options).ok()?;
+    let size = tree.size();
+    let (w, h) = (size.width(), size.height());
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+        return None;
+    }
+    let scale = edge as f32 / w.max(h);
+    let width = ((w * scale).round() as u32).clamp(1, edge);
+    let height = ((h * scale).round() as u32).clamp(1, edge);
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(width as f32 / w, height as f32 / h),
+        &mut pixmap.as_mut(),
+    );
+    // tiny-skia keeps premultiplied alpha; the textures want straight alpha.
+    let mut raw = pixmap.take();
+    for px in raw.as_chunks_mut::<4>().0.iter_mut() {
+        let a = u32::from(px[3]);
+        if a > 0 && a < 255 {
+            for c in &mut px[..3] {
+                *c = (u32::from(*c) * 255 / a).min(255) as u8;
+            }
+        }
+    }
+    image::RgbaImage::from_raw(width, height, raw)
+}
+
+/// A folder's fan: up to [`FAN_CARDS`] of its pictures, each a little rotated, on one tile.
+/// `None` when the folder holds no picture.
+fn fan(want: &Want) -> Option<image::RgbaImage> {
+    let fs = want.fs.as_ref();
+    let edge = want.key.edge;
+    let mut stream = fs.read_dir(want.key.node).ok()?;
+    let mut seen = 0usize;
+    let mut cards = Vec::new();
+    let card_edge = (edge * 3 / 5).max(16);
+    while cards.len() < FAN_CARDS && seen < FAN_SCAN {
+        let mut batch = disk_atlas_lib::fs::DirBatch::new();
+        let progress = stream.next_batch(&mut batch, 32);
+        for entry in batch.iter() {
+            seen += 1;
+            if cards.len() < FAN_CARDS
+                && eligible(entry.name, entry.kind, entry.size)
+                && let Some(card) = picture(fs, entry.node, entry.name, card_edge)
+            {
+                cards.push(card);
+            }
+        }
+        if batch.is_empty() || !matches!(progress, Ok(disk_atlas_lib::fs::DirProgress::More)) {
+            break;
+        }
+    }
+    compose_fan(&cards, edge)
+}
+
+/// Lays `cards` on an `edge` square, fanned about the bottom centre; the last is on top.
+fn compose_fan(cards: &[image::RgbaImage], edge: u32) -> Option<image::RgbaImage> {
+    if cards.is_empty() || edge == 0 {
+        return None;
+    }
+    let mut canvas = image::RgbaImage::new(edge, edge);
+    let angles: &[f32] = match cards.len() {
+        1 => &[0.0],
+        2 => &[-8.0, 8.0],
+        _ => &[-11.0, 11.0, 0.0],
+    };
+    for (card, angle) in cards.iter().zip(angles) {
+        // A white mount round each picture, like a print.
+        let mut mounted = image::RgbaImage::from_pixel(
+            card.width() + 4,
+            card.height() + 4,
+            image::Rgba([255, 255, 255, 255]),
+        );
+        image::imageops::overlay(&mut mounted, card, 2, 2);
+        blit_rotated(&mut canvas, &mounted, angle.to_radians());
+    }
+    Some(canvas)
+}
+
+/// Draws `card` rotated by `angle` about its own bottom centre, which sits near the canvas's
+/// bottom centre. Nearest neighbour, alpha over.
+fn blit_rotated(canvas: &mut image::RgbaImage, card: &image::RgbaImage, angle: f32) {
+    let (cw, ch) = (canvas.width() as f32, canvas.height() as f32);
+    let (w, h) = (card.width() as f32, card.height() as f32);
+    let pivot = (cw / 2.0, ch * 0.92);
+    let (sin, cos) = angle.sin_cos();
+    for y in 0..canvas.height() {
+        for x in 0..canvas.width() {
+            // Back to the card's own frame: undo the rotation about the pivot.
+            let (dx, dy) = (x as f32 + 0.5 - pivot.0, y as f32 + 0.5 - pivot.1);
+            let (u, v) = (dx * cos + dy * sin, -dx * sin + dy * cos);
+            let (px, py) = (u + w / 2.0, v + h);
+            if px < 0.0 || py < 0.0 || px >= w || py >= h {
+                continue;
+            }
+            let src = card.get_pixel(px as u32, py as u32).0;
+            if src[3] == 255 {
+                canvas.put_pixel(x, y, image::Rgba(src));
+            }
+        }
+    }
 }
 
 /// The icon file of a custom-icon `want`, parsed. Blocking; `None` for anything missing,
@@ -510,10 +804,13 @@ mod tests {
                     node: NodeId(10),
                     edge: 64,
                     modified: None,
+                    fan: false,
                 },
                 fs: Arc::new(tree),
                 name: SharedString::from("Thing.app"),
                 origin: Origin::PackageIcon,
+                path: None,
+                size: 0,
             }
         }
 
@@ -539,6 +836,48 @@ mod tests {
             let mut want = package(plist("App"));
             want.origin = Origin::FolderIcon;
             assert!(make(&want).is_none());
+        }
+    }
+
+    #[test]
+    fn svg_is_drawn_inside_the_edge_and_hostile_svg_is_refused() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="red"/></svg>"#;
+        let small = rasterize_svg(svg, 64).expect("draws");
+        assert_eq!((small.width(), small.height()), (64, 32));
+        assert_eq!(small.get_pixel(10, 10).0, [255, 0, 0, 255]);
+        assert!(rasterize_svg(b"<svg", 64).is_none());
+        assert!(rasterize_svg(b"", 64).is_none());
+        assert!(rasterize_svg(&[0xFF; 64], 64).is_none());
+        // No size at all.
+        assert!(
+            rasterize_svg(
+                br#"<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"/>"#,
+                64
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn the_new_kinds_are_asked_for() {
+        let file = NodeKind::File;
+        for name in ["a.svg", "a.ICO", "a.icns", "a.CR2", "a.dng"] {
+            assert!(eligible(name, file, Some(10)), "{name}");
+        }
+        assert!(!eligible("a.heic", file, Some(10)));
+    }
+
+    #[test]
+    fn the_fan_stays_inside_the_tile_and_needs_a_picture() {
+        let card = image::RgbaImage::from_pixel(30, 20, image::Rgba([9, 9, 9, 255]));
+        assert!(compose_fan(&[], 64).is_none());
+        for n in 1..=3 {
+            let cards = vec![card.clone(); n];
+            let tile = compose_fan(&cards, 64).expect("composes");
+            assert_eq!((tile.width(), tile.height()), (64, 64));
+            assert!(tile.pixels().any(|p| p.0[3] == 255), "{n} cards drawn");
+            // The corner above the pivot stays clear.
+            assert_eq!(tile.get_pixel(0, 0).0[3], 0);
         }
     }
 

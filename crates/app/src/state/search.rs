@@ -840,6 +840,15 @@ fn cache_dir(os: Os, env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> 
     }
 }
 
+/// A sibling of the saved-index folder in the app's cache folder, such as `thumbs`.
+pub(crate) fn cache_sibling(name: &str) -> Option<PathBuf> {
+    Some(
+        cache_dir(Os::current(), |var| std::env::var_os(var))?
+            .parent()?
+            .join(name),
+    )
+}
+
 /// The saved index file of a volume: its id in lowercase hex, then `.idx`.
 fn cache_file_name(id: &[u8; 16]) -> String {
     use std::fmt::Write as _;

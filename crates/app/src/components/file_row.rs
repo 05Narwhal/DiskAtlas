@@ -26,7 +26,7 @@ use disk_atlas_lib::mac::SystemItem;
 use disk_atlas_lib::mac::bundle;
 use disk_atlas_lib::search::kind::classify_entry;
 use gpui::{
-    App, Div, ElementId, FontWeight, HighlightStyle, Hsla, IntoElement, MouseButton,
+    AnimationExt, App, Div, ElementId, FontWeight, HighlightStyle, Hsla, IntoElement, MouseButton,
     MouseDownEvent, Pixels, RenderOnce, SharedString, StyledText, Window, div, prelude::*, svg,
 };
 
@@ -221,6 +221,8 @@ pub struct FileRow {
     glyph: Glyph,
     /// A picture's thumbnail, drawn in place of the glyph.
     thumbnail: Option<std::sync::Arc<gpui::RenderImage>>,
+    /// The thumbnail just arrived: it fades in.
+    fresh: bool,
     /// The entry is a package: drawn as one item unless `packages_as_folders` is on.
     package: Option<&'static str>,
     /// The Finder label, 0 to 7.
@@ -275,6 +277,7 @@ impl FileRow {
             kind: format::kind(entry.name, entry.kind),
             glyph: Glyph::from_class(classify_entry(entry.name, browsable, None)),
             thumbnail: None,
+            fresh: false,
             package: bundle::is_package(entry.name, entry.kind, entry.flags)
                 .then(|| bundle::package_kind(entry.name)),
             label: entry.flags.label(),
@@ -290,6 +293,12 @@ impl FileRow {
             on_context_menu: None,
             on_hover: None,
         }
+    }
+
+    /// Fades the thumbnail in (it arrived a moment ago).
+    pub fn fresh(mut self, fresh: bool) -> Self {
+        self.fresh = fresh;
+        self
     }
 
     /// Draws `image` in the icon tile in place of the glyph.
@@ -452,11 +461,27 @@ impl RenderOnce for FileRow {
                                 tile.bg(colors.wash(self.glyph))
                             })
                             .child(match self.thumbnail {
-                                Some(image) => gpui::img(gpui::ImageSource::Render(image))
-                                    .max_w(icon_size)
-                                    .max_h(icon_size)
-                                    .object_fit(gpui::ObjectFit::Contain)
-                                    .into_any_element(),
+                                Some(image) => {
+                                    let picture = gpui::img(gpui::ImageSource::Render(image))
+                                        .max_w(icon_size)
+                                        .max_h(icon_size)
+                                        .object_fit(gpui::ObjectFit::Contain);
+                                    if self.fresh {
+                                        let timing = crate::theme::motion::timing_for(
+                                            crate::theme::motion::QUICK,
+                                            crate::theme::motion::reduced(cx),
+                                        );
+                                        picture
+                                            .with_animation(
+                                                ElementId::from(("row-thumb", self.position)),
+                                                timing.animation(),
+                                                |picture, delta| picture.opacity(delta),
+                                            )
+                                            .into_any_element()
+                                    } else {
+                                        picture.into_any_element()
+                                    }
+                                }
                                 None => svg()
                                     .path(self.glyph.path())
                                     .flex_none()

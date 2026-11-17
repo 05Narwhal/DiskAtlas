@@ -34,6 +34,7 @@ pub mod sizes;
 pub mod sources;
 pub mod space_map;
 pub mod strip;
+pub mod thumb_cache;
 pub mod thumbnails;
 pub mod transfers;
 pub mod view;
