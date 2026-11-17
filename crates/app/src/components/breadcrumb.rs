@@ -25,6 +25,7 @@ use gpui::{
 };
 
 use crate::assets::icon;
+use crate::state::dnd::accept_drops;
 use crate::theme::{Theme, metrics, scale::space};
 
 /// What a click on a segment does: gets the segment's depth.
@@ -43,6 +44,7 @@ pub struct Breadcrumb {
     on_select: SelectHandler,
     on_context_menu: Option<ContextHandler>,
     on_empty_click: Option<EmptyHandler>,
+    drop_targets: Vec<Option<std::path::PathBuf>>,
 }
 
 impl Breadcrumb {
@@ -57,7 +59,14 @@ impl Breadcrumb {
             on_select: Rc::new(on_select),
             on_context_menu: None,
             on_empty_click: None,
+            drop_targets: Vec::new(),
         }
+    }
+
+    /// The host folder each segment stands for (by depth); a segment with one takes drops.
+    pub fn drop_targets(mut self, targets: Vec<Option<std::path::PathBuf>>) -> Self {
+        self.drop_targets = targets;
+        self
     }
 
     /// Called on a click on the bar between and beside the segments (the editable path).
@@ -112,17 +121,21 @@ impl RenderOnce for Breadcrumb {
                 }
             };
             let segment: AnyElement = if Some(depth) == last {
-                div()
+                let current = div()
+                    .id(("crumb", depth))
                     .on_mouse_down(MouseButton::Right, on_right)
                     .flex_none()
                     .whitespace_nowrap()
                     .font_weight(FontWeight::BOLD)
                     .text_color(colors.ink)
-                    .child(name)
-                    .into_any_element()
+                    .child(name);
+                match self.drop_targets.get(depth).cloned().flatten() {
+                    Some(target) => accept_drops(current, target).into_any_element(),
+                    None => current.into_any_element(),
+                }
             } else {
                 let on_select = Rc::clone(&self.on_select);
-                div()
+                let link = div()
                     .id(("crumb", depth))
                     .flex_none()
                     .whitespace_nowrap()
@@ -137,8 +150,11 @@ impl RenderOnce for Breadcrumb {
                         cx.stop_propagation();
                         on_select(depth, window, cx);
                     })
-                    .child(name)
-                    .into_any_element()
+                    .child(name);
+                match self.drop_targets.get(depth).cloned().flatten() {
+                    Some(target) => accept_drops(link, target).into_any_element(),
+                    None => link.into_any_element(),
+                }
             };
             path = path.child(segment);
         }

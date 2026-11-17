@@ -90,3 +90,16 @@ E6 ◆ onward (merge to `dev` happens at that checkpoint). Asks for W: `LogConso
 - Refusal cursor on volumes with no writer; "Copy to this computer" for drags out of a disk (sources are host-only for now); image dropped on the window frame opens as a disk image; `shell::drag_out` (waits on W7).
 - **Unverified in the running app**: whether `press_row`'s `stop_propagation` lets GPUI start the drag (GPUI registers the pending-press listener separately); whether Ctrl/Shift read right through `window.modifiers()` at drop. Needs one eyes-on drag test (by pid, not title).
 - Test for the decision is done; add the checkpoint ◆ gates (fmt, clippy, workspace tests, light/dark screenshots of E2–E6 screens, merge into `dev`) at the end of the next E6 session.
+
+## E6 done (2026-11-17)
+- Drops: `state/dnd.rs` `DropRequests` (global queue the explorer drains and runs through `drop_into`/`transfer`, so conflicts, undo and refresh are shared), `accept_drops` (outline + fill, DragPaths and ExternalPaths), shared `drop_style`. Targets: breadcrumb crumbs (`Breadcrumb::drop_targets`, host path per depth from `Titlebar::crumb_host_paths`; the current crumb too), pinned and cloud rows, host volume rows, the Pinned header and gaps (a dropped folder is pinned via `pins::pin`). Pinned rows drag by `DragPin` and reorder through `pins::edit`.
+- Spring-loading: 700 ms over a folder row opens it (`Explorer::spring_hover`), cancelled by leaving or the drag ending. Edge auto-scroll: within 28 px of the list's top or bottom, one row per 70 ms (`edge_scroll`).
+- Checks: fmt, clippy `-D warnings`, `cargo test --workspace` pass (809 app, 1124 lib).
+
+## E6 not done
+- **No screenshots and no drag test in the running app** (shot.ps1 only finds windows by title; see memory). Still unverified: that `press_row`'s `stop_propagation` lets GPUI start a drag; Ctrl/Shift at drop; the Pinned header zone (a row's drop and the header's drop both fire if the pointer is on a pinned row: check a folder dropped on a pinned row does not also pin it); light and dark of the drop outline, toast, bin view, menus, action row, command bar, Settings. Julian's end-of-lanes check covers this.
+- Not built: refusal cursor on volumes with no writer; "Copy to this computer" from disks (sources are host-only); an image dropped on the window frame opens as a disk image; `shell::drag_out` (waits on W7); spring-loading on crumbs and sidebar rows (rows in the list only).
+- Pinned section is hidden while empty, so a first folder cannot be dropped in; use the folder menu's "Pin to sidebar".
+
+## Left
+E7 (effort high). Asks for W: `LogConsole` action for "more"; W3's `quick_access`/`icon`; W7's `drag_out`.
