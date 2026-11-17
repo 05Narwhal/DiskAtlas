@@ -23,10 +23,11 @@ Spec: `.claude/docs/design/x1-explorer-parity.md` §2, §6, §7. Plan: `.claude/
   - §2.5 item 2: not a merge. Both Lexar NM790 4TB disks were listed but identical. Twins now show their drive letters or device number (sidebar detail "C: · 3.7 TB"; headers "Model · C:"). sonnet-builder built it, lead moved the note to the detail column after a screenshot showed it clipped. Screenshotted day and night. 2 tests.
   - §6.6: `quick_access`, `known_folder`, `icon`, `thumbnail` real on Windows (opus-engineer; lead reviewed all 21 `unsafe` blocks: every handle/PWSTR/DC freed once, checked sizes, COM init balanced). Live on this machine: 7 pinned folders with icons, both known-folder forms, icons at size, 640x320 PNG -> 128x64. `windows` 0.61 added (already in the lock through GPUI). 5 tests + ignored `shell_live_report`.
   - `shot.ps1`: `-ProcId` (target by process, never by title) and `-Print` (PrintWindow only, so other processes' windows on top do not show).
-  - `dev` fast-forwarded: E3/E5 and Q3/Q4 can use the four functions.
+  - `dev` NOT yet fast-forwarded: the main checkout (on `dev`) held another session's uncommitted Q4 work (`Cargo.toml`, `crates/app/Cargo.toml`, `state/thumb_cache.rs`, resvg). Branch is rebased on `dev` (6641735) and ready; the edits touch different lines.
 
 ## Left
 
+- First thing next session: `git -C X:/Documents/Coding/Projects/Desktop-Apps/Cargo/disk-atlas merge --ff-only lane-w-window` once the main checkout is clean (rebase on `dev` first if it moved). E5 and Q4 wait on it.
 - W4 next (helper crate). High effort.
 - Julian to hand-check: dragging Quick Look, Properties, Settings bars; pin and full-screen buttons; the main bar in light (only the log console was screenshotted in both themes this session).
 - Caveats from §2.4: Linux close button bypasses the "copy still running" prompt (`close_from_system`); caption buttons are 32 px top-aligned in the 48 px bar, a few px above the view buttons. Julian to judge.
@@ -35,6 +36,8 @@ Spec: `.claude/docs/design/x1-explorer-parity.md` §2, §6, §7. Plan: `.claude/
 - Item 31 (drag crash) did not reproduce after the close fix; no cause was proven. If it recurs, the log file now holds the panic or the last lines before it; look for `device lost`/`GPU_DEVICE_LOST` (hypothesis 4).
 
 ## Asks for other lanes
+
+- Q (or whoever works in the main checkout): commit before leaving it; uncommitted files on `dev` block every lane's fast-forward. `shell::thumbnail` is thumbnail-only; use `shell::icon(path, edge)` for the icon fallback.
 
 - E, Q: any new window must use `aux_window` (its frame installs `close_from_system`) or call `window.on_window_should_close(cx, aux_window::close_from_system)`; closing a window in code goes through `aux_window::close_window`, never `window.remove_window()` directly.
 
