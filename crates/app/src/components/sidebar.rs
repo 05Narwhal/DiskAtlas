@@ -264,6 +264,8 @@ pub struct Sidebar {
     cloud: Vec<(CloudPlace, Option<Arc<RenderImage>>)>,
     /// Which look for cloud places is the latest; an older result is dropped.
     cloud_generation: u64,
+    /// The tab stops of the permission notice's Allow once and Always allow.
+    allow_focus: [FocusHandle; 2],
     _subscriptions: Vec<Subscription>,
 }
 
@@ -296,6 +298,7 @@ impl Sidebar {
             menu: MenuSlot::default(),
             hit: None,
             previous: None,
+            allow_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             sources,
             navigation,
             view,
@@ -1384,7 +1387,7 @@ impl Sidebar {
                 &offer,
                 *colors,
                 motion::reduced(cx),
-                None,
+                Some(&self.allow_focus),
             ))
     }
 }

@@ -56,6 +56,7 @@ use crate::theme::{
     scale::{radius, size as sizes, space, text},
 };
 use crate::views::aux_window::{self, AuxOptions};
+use crate::views::log_console::mix;
 
 /// The key the window's bounds are saved under.
 const BOUNDS_KEY: &str = "window.settings";
@@ -1939,6 +1940,19 @@ impl SettingsView {
     fn render_permission(&mut self, colors: Colors, cx: &mut Context<Self>) -> Div {
         let offer = DeviceAccess::offer(cx);
         let busy = offer.busy;
+        // The label's ink cross-fades between its enabled and waiting looks, as the permission
+        // buttons of the sidebar and the explorer do; instant under reduced motion.
+        let animation = motion::timing_for(motion::QUICK, motion::reduced(cx)).animation();
+        let (from, to) = if busy {
+            (colors.ink, colors.ink3)
+        } else {
+            (colors.ink3, colors.ink)
+        };
+        let fade = move |id: &'static str, button: Stateful<Div>| {
+            button.with_animation((id, usize::from(busy)), animation.clone(), move |b, t| {
+                b.text_color(mix(from, to, t))
+            })
+        };
         let mut side = div().flex().flex_row().gap(space::S8);
         if offer.remove {
             let button = Self::text_button(
@@ -1953,11 +1967,14 @@ impl SettingsView {
                 !busy,
                 false,
             );
-            side = side.child(if busy {
-                button
-            } else {
-                Self::pressable(button, cx, |_, _, cx| DeviceAccess::remove(cx))
-            });
+            side = side.child(fade(
+                "settings-permission-remove",
+                if busy {
+                    button
+                } else {
+                    Self::pressable(button, cx, |_, _, cx| DeviceAccess::remove(cx))
+                },
+            ));
         } else if offer.always {
             let button = Self::text_button(
                 "settings-permission-always",
@@ -1971,11 +1988,14 @@ impl SettingsView {
                 !busy,
                 false,
             );
-            side = side.child(if busy {
-                button
-            } else {
-                Self::pressable(button, cx, |_, _, cx| DeviceAccess::always_allow(cx))
-            });
+            side = side.child(fade(
+                "settings-permission-always",
+                if busy {
+                    button
+                } else {
+                    Self::pressable(button, cx, |_, _, cx| DeviceAccess::always_allow(cx))
+                },
+            ));
         }
         let mut help = div().flex().flex_col().child(
             div()
@@ -2003,14 +2023,24 @@ impl SettingsView {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .flex_col()
+                    .flex_row()
+                    .gap(space::S8)
+                    // The empty slot of the table rows' "changed" dot, so the labels line up.
+                    .child(div().flex_none().size(metrics::DOT))
                     .child(
                         div()
-                            .text_size(text::BODY.size)
-                            .text_color(colors.ink)
-                            .child("Permission to read disks"),
-                    )
-                    .child(help),
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(text::BODY.size)
+                                    .text_color(colors.ink)
+                                    .child("Permission to read disks"),
+                            )
+                            .child(help),
+                    ),
             )
             .child(div().flex_none().child(side))
     }
