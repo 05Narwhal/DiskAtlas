@@ -23,10 +23,12 @@
 use std::io;
 use std::time::Duration;
 
+mod client;
 mod codec;
 mod frame;
 mod messages;
 
+pub use client::{HelperSession, RemoteDevice};
 pub use codec::{Decoder, Encoder};
 pub use frame::{Frame, read_frame, write_frame};
 pub use messages::{
@@ -179,3 +181,6 @@ pub enum ProtocolError {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod client_tests;
