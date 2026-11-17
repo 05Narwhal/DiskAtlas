@@ -559,6 +559,23 @@ mod win {
             let me = std::env::current_exe().unwrap();
             assert!(image_is(me.to_str().unwrap(), &me));
         }
+
+        /// What `--install` checks first: a helper in a user-writable folder (a build folder,
+        /// a download in Temp) is refused before the Service Control Manager is asked anything.
+        #[test]
+        fn install_folder_rule_refuses_user_writable_folders() {
+            let dir = std::env::temp_dir().join(format!("da-guard-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let helper = dir.join("disk-atlas-helper.exe");
+            std::fs::write(&helper, b"").unwrap();
+            let refused = folder_is_admin_only(&helper);
+            std::fs::remove_dir_all(&dir).ok();
+            assert!(refused.is_err());
+            // This test binary sits in the user's own build folder.
+            assert!(folder_is_admin_only(&std::env::current_exe().unwrap()).is_err());
+            // A path that does not resolve fails closed.
+            assert!(folder_is_admin_only(Path::new(r"C:\no\such\disk-atlas-helper.exe")).is_err());
+        }
     }
 }
 
