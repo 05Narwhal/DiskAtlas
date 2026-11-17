@@ -37,8 +37,9 @@ use crate::components::{
 };
 use crate::keymap::workspace::{
     CopyToComputer, FocusNext, FocusPrev, GoBack, GoForward, GoUp, LeaveSearch, OpenImage,
-    OpenImageFolder, OpenSettings, Properties, Refresh, Search as FocusSearch, ShowIcons, ShowList,
-    ShowOnDisk, ShowSpaceMap, ToggleDetails, ToggleFullscreen, ToggleHidden, ToggleSystemItems,
+    OpenImageFolder, OpenLogConsole, OpenSettings, Properties, Refresh, Search as FocusSearch,
+    ShowIcons, ShowList, ShowOnDisk, ShowSpaceMap, ToggleDetails, ToggleFullscreen, ToggleHidden,
+    ToggleSystemItems,
 };
 use crate::keymap::{context, file_list, quick_look};
 use crate::state::settings::{SettingValue, Settings};
@@ -428,6 +429,11 @@ impl Workspace {
         crate::views::settings::open(cx);
     }
 
+    /// Ctrl+Shift+L : opens the log console, or brings the open one forward.
+    fn open_log_console(&mut self, _: &OpenLogConsole, _: &mut Window, cx: &mut Context<Self>) {
+        crate::views::log_console::open(cx);
+    }
+
     /// F11 and the top bar's full screen button.
     fn toggle_fullscreen(
         &mut self,
@@ -744,6 +750,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_system_items))
             .on_action(cx.listener(Self::copy_to_computer))
             .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(Self::open_log_console))
             .on_action(cx.listener(Self::toggle_fullscreen))
             .on_action(cx.listener(Self::open_properties))
             .on_action(cx.listener(Self::show_list))
