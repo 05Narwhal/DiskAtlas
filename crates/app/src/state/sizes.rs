@@ -53,6 +53,7 @@ use gpui::{App, Context, Entity, SharedString, Subscription, Task};
 
 use super::listing::Listing;
 use super::loader::Rows;
+use super::saved_sizes;
 use super::search::{Search, SearchEvent};
 use super::settings::Settings;
 use super::sources::{SourceGroup, SourceId, SourceKind, Sources, SourcesEvent};
@@ -727,6 +728,9 @@ enum WatcherSlot {
 struct HostTable {
     sizes: Arc<HostSizes>,
     root: PathBuf,
+    /// The volume serial of the drive, which saved sizes are keyed by; `None` when the system
+    /// would not say (nothing is loaded or saved then).
+    serial: Option<u64>,
     watcher: WatcherSlot,
     /// Shared with the batch thread, which marks what the watcher reported.
     validated: Arc<Mutex<Validated>>,
@@ -753,6 +757,14 @@ fn retire(sizes: Arc<HostSizes>, watcher: Option<Arc<Watcher>>, cx: &mut Context
             sizes.shutdown();
         })
         .detach();
+}
+
+/// What the background executor made of a host source's tree.
+struct MadeHost {
+    sizes: Arc<HostSizes>,
+    serial: Option<u64>,
+    /// True when the tree was filled from a saved file (x1 3.11).
+    seeded: bool,
 }
 
 /// A table build in flight; dropping it stops it.
@@ -791,6 +803,13 @@ pub struct Sizes {
     refresh_pending: bool,
     /// Numbers the watcher starts, so an answer for one that was replaced is dropped.
     watcher_serial: u64,
+    /// Host sources whose numbers changed since they were last saved (x1 3.11).
+    unsaved: HashSet<SourceId>,
+    /// The wait before the next save of `unsaved`, when one is pending.
+    save_timer: Option<Task<()>>,
+    /// When the last save was made, or the app started: saves are at least
+    /// [`saved_sizes::SAVE_EVERY`] apart.
+    last_save: Instant,
     signal: Arc<Signal>,
     /// The watchers' sinks send here; one thread applies what arrives.
     batches: std::sync::mpsc::Sender<BatchMessage>,
@@ -820,6 +839,8 @@ impl Sizes {
             }),
             cx.observe(&listing, |this, _listing, cx| this.listing_changed(cx)),
             cx.observe_global::<Settings>(|this, cx| this.settings_changed(cx)),
+            // GPUI polls this for 100 ms (`SHUTDOWN_TIMEOUT`); the timed save is the backstop.
+            cx.on_app_quit(|this, cx| this.save_unsaved(cx)),
         ];
         let signal = Arc::new(Signal::default());
         let waiting = Arc::clone(&signal);
@@ -859,6 +880,9 @@ impl Sizes {
             switches: Switches::current(cx),
             refresh_pending: false,
             watcher_serial: 0,
+            unsaved: HashSet::new(),
+            save_timer: None,
+            last_save: Instant::now(),
             signal,
             batches,
             _drain: drain,
@@ -917,6 +941,7 @@ impl Sizes {
         };
         self.hosts.insert(source, HostSlot::Creating);
         let network_ok = self.switches.network;
+        let load_saved = self.switches.mode != Mode::Off;
         let signal = Arc::clone(&self.signal);
         cx.spawn(async move |this, cx| {
             let place = root.clone();
@@ -926,10 +951,22 @@ impl Sizes {
                     if !network_ok && is_network_drive(&place) {
                         return None;
                     }
-                    Some(Arc::new(HostSizes::new(
-                        place,
+                    let serial = crate::platform::volume::serial(&place);
+                    let sizes = Arc::new(HostSizes::new(
+                        place.clone(),
                         Box::new(move || signal.changed(source)),
-                    )))
+                    ));
+                    // The saved numbers show at once; the quiet walk in `host_created` corrects
+                    // them. A drive whose serial is unknown or changed loads nothing.
+                    let seeded = load_saved
+                        && serial
+                            .and_then(|serial| saved_sizes::load(&place, serial))
+                            .is_some_and(|saved| sizes.seed(&saved));
+                    Some(MadeHost {
+                        sizes,
+                        serial,
+                        seeded,
+                    })
                 })
                 .await;
             this.update(cx, |this, cx| this.host_created(source, root, made, cx))
@@ -943,11 +980,16 @@ impl Sizes {
         &mut self,
         source: SourceId,
         root: PathBuf,
-        made: Option<Arc<HostSizes>>,
+        made: Option<MadeHost>,
         cx: &mut Context<Self>,
     ) {
         let still_wanted = matches!(self.hosts.get(&source), Some(HostSlot::Creating));
-        let Some(sizes) = made else {
+        let Some(MadeHost {
+            sizes,
+            serial,
+            seeded,
+        }) = made
+        else {
             if still_wanted {
                 tracing::debug!(root = %root.display(), "folder sizes are not measured on this drive");
                 self.hosts.insert(source, HostSlot::Skipped);
@@ -964,20 +1006,33 @@ impl Sizes {
             HostSlot::Ready(HostTable {
                 sizes: Arc::clone(&sizes),
                 root,
+                serial,
                 watcher: WatcherSlot::Off,
                 validated: Arc::new(Mutex::new(Validated::new(Instant::now()))),
                 gate: Arc::new(Mutex::new(())),
                 latest: Arc::new(AtomicU64::new(0)),
             }),
         );
-        self.listing
-            .update(cx, |listing, cx| listing.set_host(source, Some(sizes), cx));
+        self.listing.update(cx, |listing, cx| {
+            listing.set_host(source, Some(Arc::clone(&sizes)), cx)
+        });
         if self.switches.watch {
             self.start_watcher(source, cx);
         }
-        if let Some((shown, dir)) = self.shown.clone()
-            && shown == source
-        {
+        let shown = self
+            .shown
+            .clone()
+            .filter(|(shown, _)| *shown == source)
+            .map(|(_, dir)| dir);
+        if seeded {
+            // The saved numbers are on screen; read every folder again behind all other work,
+            // the one shown first. Folders keep reading as measured while this runs.
+            let (tree, first) = (Arc::clone(&sizes), shown.clone());
+            cx.background_executor()
+                .spawn(async move { tree.refresh_saved(first.as_deref()) })
+                .detach();
+        }
+        if let Some(dir) = shown {
             self.measure(source, dir, cx);
         }
     }
@@ -1176,6 +1231,7 @@ impl Sizes {
             for source in taken.changed {
                 self.listing
                     .update(cx, |listing, cx| listing.host_tick(source, cx));
+                self.mark_unsaved(source, cx);
             }
             cx.notify();
         }
@@ -1186,6 +1242,57 @@ impl Sizes {
                 .is_some_and(|(shown, _)| *shown == source)
             {
                 self.schedule_list_refresh(cx);
+            }
+        }
+    }
+
+    /// `source`'s numbers changed: it is saved at the next save, at least
+    /// [`saved_sizes::SAVE_EVERY`] after the last one. One timer at a time.
+    fn mark_unsaved(&mut self, source: SourceId, cx: &mut Context<Self>) {
+        let saveable = matches!(
+            self.hosts.get(&source),
+            Some(HostSlot::Ready(table)) if table.serial.is_some()
+        ) && self.switches.mode != Mode::Off;
+        if !saveable {
+            return;
+        }
+        self.unsaved.insert(source);
+        if self.save_timer.is_some() {
+            return;
+        }
+        let wait = saved_sizes::wait_before_save(self.last_save, Instant::now());
+        self.save_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |this, cx| {
+                this.save_timer = None;
+                this.last_save = Instant::now();
+                let saving = this.save_unsaved(cx);
+                cx.background_executor().spawn(saving).detach();
+            })
+            .ok();
+        }));
+    }
+
+    /// Takes the changed trees and returns the future that waits for their snapshots and writes,
+    /// which run on the background executor. Nothing here touches a disk on the calling thread.
+    fn save_unsaved(&mut self, cx: &mut Context<Self>) -> impl Future<Output = ()> + use<> {
+        let jobs: Vec<_> = std::mem::take(&mut self.unsaved)
+            .into_iter()
+            .filter_map(|source| match self.hosts.get(&source) {
+                Some(HostSlot::Ready(table)) => {
+                    Some((Arc::clone(&table.sizes), table.root.clone(), table.serial?))
+                }
+                _ => None,
+            })
+            .map(|(sizes, root, serial)| {
+                cx.background_executor().spawn(async move {
+                    saved_sizes::save(&root, serial, &sizes.snapshot());
+                })
+            })
+            .collect();
+        async move {
+            for job in jobs {
+                job.await;
             }
         }
     }
