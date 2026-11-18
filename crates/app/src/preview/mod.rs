@@ -55,6 +55,8 @@ pub mod html;
 pub mod image;
 pub mod markdown;
 pub mod model;
+pub mod pictures;
+pub mod raw;
 pub mod structure;
 pub mod text;
 
@@ -295,6 +297,8 @@ pub enum Content {
     Text(TextPreview),
     /// A picture for the pipeline to check and decode.
     Image(EncodedImage),
+    /// A picture a provider decoded itself (`pictures.rs`), already checked and sized.
+    Pixels(ImagePreview),
     /// A 3D model, already parsed and welded.
     Model(ModelPreview),
 }
@@ -353,6 +357,7 @@ pub trait PreviewProvider: Send + Sync {
 /// recognised by signature, while "looks like text" is a guess.
 pub fn providers() -> &'static [&'static dyn PreviewProvider] {
     &[
+        &pictures::PictureProvider,
         &image::ImageProvider,
         &model::ModelProvider,
         &text::TextProvider,
@@ -433,6 +438,7 @@ fn load_with(
     let preview = match content {
         Content::Text(text) => Preview::Text(text),
         Content::Model(model) => Preview::Model(model),
+        Content::Pixels(image) => Preview::Image(image),
         Content::Image(encoded) => {
             check_image(&encoded)?;
             if cancel.load(Ordering::Relaxed) {

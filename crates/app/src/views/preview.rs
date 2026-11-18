@@ -1000,7 +1000,9 @@ impl QuickLookPanel {
             .justify_center()
             .p(metrics::QUICK_LOOK_IMAGE_INSET)
             .child(
+                // An id lets GPUI step an animated picture's frames.
                 img(ImageSource::Render(Arc::clone(&image.image)))
+                    .id("quick-look-image")
                     .object_fit(ObjectFit::Contain)
                     .size_full()
                     .max_w(px(image.width as f32 * limit))

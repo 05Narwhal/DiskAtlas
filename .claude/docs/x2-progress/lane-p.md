@@ -19,3 +19,16 @@ Branch `lane-p-preview`, worktree `.worktrees/lane-p`.
 ## Hand-check for Julian
 - Open a .rs, .toml, .ts, Dockerfile and a shell script without extension in Quick Look and the pane: colours sensible in light and dark.
 - Quick Look title bar shows only pin, full screen, close; no native maximize/close pair anywhere.
+
+## P2 done (2026-11-18)
+- Rebased on `dev` (L1): P1's `Colors::syntax` removed; code colours come from `Theme::syntax` (`Syntax::colour(Token)`), two new tokens `Tag`, `Attribute`.
+- `image` features + tga, dds, hdr, exr, qoi, pnm. `preview/pictures.rs` (`PictureProvider`, asked before `ImageProvider`, returns `Content::Pixels`): ICO, TGA, DDS, HDR, EXR, QOI, PNM, animated WebP (all frames), SVG (resvg via `thumbnails::rasterize_svg`, 2048 edge), icns (existing reader), camera RAW. Header size and caps checked before decode, `catch_unwind`, long side scaled to 4096.
+- `preview/raw.rs`: largest embedded JPEG via TIFF directories (CR2 NEF ARW DNG ORF RW2 PEF SRW), Fuji header (RAF), CR3 `PRVW` box; orientation applied; bounded walks; 5 tests incl. junk.
+- Quick Look image has an element id, so GPUI steps animated GIF/WebP frames.
+- Checks: fmt, clippy -D warnings (app), `cargo test -p disk-atlas preview::` pass. Not screenshotted (no checkpoint).
+
+## P2 left / asks
+- **WIC/shell fallback for HEIC, AVIF, JXL not built**: waits for S2's `shell::decode_image` (not on `dev`); the shell thumbnail needs a host path and `Subject` has none. Add a `Kind::Shell` in `pictures.rs` once S2 lands.
+- Zoom re-decode at 1:1 (spec 4.2 last bullet) not built; images are scaled to 4096 at decode. Existing PNG/JPEG/GIF/BMP/TIFF/WebP-still path still uses GPUI's decoder (no downscale).
+- The pane's peek still shows animated pictures as a still (only Quick Look has the element id).
+- Hand-check: open .svg, .ico, .tga, .qoi, .webp (animated), .gif, a .CR2/.NEF/.ARW/.DNG and .CR3 photo in Quick Look.
