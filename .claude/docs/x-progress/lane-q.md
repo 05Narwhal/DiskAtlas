@@ -195,3 +195,22 @@ Left / limits:
 - New deps: wgpu 30.0.2 (MIT/Apache-2.0) plus what Cargo.lock shows; commented in Cargo.toml.
 
 Asks for other lanes: none.
+
+## Q9 (2026-11-18): 3D glTF/GLB and 3MF, Q motion pass. DONE. Seen running in dark (GLB cube, deflated 3MF cube with "Millimetres assumed"). fmt, clippy `-D warnings`, `cargo test --workspace` pass (865 + 1162).
+
+Done:
+- lib `model/gltf.rs`: GLB container (chunk bounds checked) and glTF JSON through `serde_json`; buffers from the BIN chunk or `data:` base64 URIs only (a separate file or URL is refused with a sentence); scene nodes with matrix or TRS, depth 32, 100 000 visits; triangle, strip and fan primitives; positions float VEC3, indices u8/u16/u32; every accessor range checked against its buffer, strides checked, sparse refused; mirrored transforms flip winding.
+- lib `model/threemf.rs`: in-house zip reader (stored and deflate through `miniz_oxide` with an output cap, no zip64, central directory bounded) and `quick-xml` over `3D/3dmodel.model`: objects, components (depth 8, 20 000 instances), build items, transforms, unit scaled to millimetres. `model/xform.rs`: shared 4x4.
+- `ModelFormat::{Gltf, ThreeMf}`; `millimetres()` true for STL and 3MF (glTF is metres, no note). The app needed no change: the provider and Quick Look pick them up by extension.
+- Dependency: `serde_json` 1 (MIT OR Apache-2.0, already in the lock), commented in Cargo.toml.
+- Fuzz target `model` now runs all five formats (compiles; not run, Windows). 5 new tests (GLB nodes and transforms, data URI vs separate file, 3MF units and components, hostile truncation and bit flips for both, extension lookup).
+- Motion pass: search chip removal now fades and narrows out (a ghost for the QUICK beat, reduced-motion form through `timing_for`).
+
+Left / limits:
+- **Hover and pressed fills are instant colour changes on every Q surface** (and across the app: GPUI `.hover` has no cross-fade). Spec §9 asks for a colour cross-fade; this needs one shared helper (per-element animated hover state) and belongs to the app-wide polish, not a Q unit. Same for the Rendered/Source and Preview/Bytes switches (instant swap, no slide) and the Properties Image-details expand motion.
+- Not seen: chip removal animation (needs a pointer click on a chip in a running search); light-theme shots of the 3D toolbar (unchanged from Q8).
+- glTF: no textures or vertex colours, no sparse accessors, no external `.bin`/image files (the volume `FileSystem` sibling read from the design is not wired: the provider only hands the parser the file's bytes). 3MF: no colours, slices or beam lattice; first `.model` part only. No fuzz seeds for glTF/3MF yet (`fuzz_seeds` is for HFS+); no fuzz run.
+- Side Preview pane still shows the type icon for models (Q8 note).
+- Q lane is complete (Q1 to Q9). Still open asks: lane E `Labels::matches` for `label:`, optional settings keys (`bytes.per_row`, `bytes.group`, markdown view), HTML keyboard focus, shell thumbnail provider check now that W3 is merged.
+
+Asks for other lanes: none new.
