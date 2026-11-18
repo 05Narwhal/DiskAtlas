@@ -21,8 +21,10 @@
 //! thread inside the module. Off Windows each returns its empty value (`Vec::new()`, `None`,
 //! `false`, `DragOutcome::Cancelled`) unless noted.
 //!
-//! Stubs for now: lane W fills `quick_access`, `known_folder`, `icon` and `thumbnail` in W3 and
-//! `share`, `open_with`, `set_wallpaper` and `drag_out` in W7. The signatures are fixed.
+//! The window-bound calls (`share`, `open_with`, `drag_out`) take the HWND from the GPUI window;
+//! `share` and `open_with` finish on their own threads and return at once, `drag_out` runs the
+//! OLE drag loop on the calling (UI) thread. `set_wallpaper` blocks and belongs on the
+//! background executor. The signatures are fixed (spec x1 §6.6).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -88,31 +90,156 @@ pub fn thumbnail(path: &Path, edge: u32) -> Option<image::RgbaImage> {
     }
 }
 
-/// Opens the system share sheet for `paths`. False when it could not be shown.
+/// Most paths the share sheet takes in one call.
+#[cfg_attr(not(windows), allow(dead_code))]
+const MAX_SHARE: usize = 512;
+/// Most paths one OLE drag takes.
+#[cfg_attr(not(windows), allow(dead_code))]
+const MAX_DRAG: usize = 4096;
+
+/// `paths` when there is at least one, no more than `max`, and each is absolute and exists.
+/// `None` otherwise. Stats each path, so it costs one metadata call per path.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn checked_paths(paths: &[PathBuf], max: usize) -> Option<&[PathBuf]> {
+    if paths.is_empty() || paths.len() > max {
+        return None;
+    }
+    paths
+        .iter()
+        .all(|p| p.is_absolute() && p.exists())
+        .then_some(paths)
+}
+
+/// Maps the effect `SHDoDragDrop` reports to what happened. No effect means the drop was
+/// refused or the drag cancelled.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn outcome_from_effect(effect: u32) -> DragOutcome {
+    match effect & 7 {
+        2 => DragOutcome::Moved,
+        1 => DragOutcome::Copied,
+        4 => DragOutcome::Linked,
+        _ => DragOutcome::Cancelled,
+    }
+}
+
+/// A `file://` URI for an absolute Unix path: every byte but unreserved characters and `/` is
+/// percent-encoded.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn file_uri(path: &str) -> String {
+    let mut out = String::with_capacity(path.len() + 8);
+    out.push_str("file://");
+    for &b in path.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Opens the system share sheet for `paths` (files and folders, at most 512, all absolute and
+/// existing; otherwise nothing is shared). False when it could not be shown. The sheet asks for
+/// its data later, on this thread; the files are resolved on a worker so the UI never blocks.
 pub fn share(window: &Window, paths: &[PathBuf]) -> bool {
-    let _ = (window, paths);
-    false
+    #[cfg(windows)]
+    {
+        let (Some(hwnd), Some(paths)) = (win::hwnd(window), checked_paths(paths, MAX_SHARE)) else {
+            return false;
+        };
+        win::share(hwnd, paths)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, paths);
+        false
+    }
 }
 
-/// Opens the system "Open with" chooser for `path`. False when it could not be shown.
+/// Opens the system "Open with" chooser for `path`. False when it could not be shown. The dialog
+/// is modal and runs on its own thread, so true means only that it was started.
 pub fn open_with(window: &Window, path: &Path) -> bool {
-    let _ = (window, path);
-    false
+    #[cfg(windows)]
+    {
+        let Some(hwnd) = win::hwnd(window) else {
+            return false;
+        };
+        path.is_absolute() && path.is_file() && win::open_with(hwnd, path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, path);
+        false
+    }
 }
 
-/// Sets the desktop background to the image at `path`.
+/// Sets the desktop background to the image at `path` (an absolute path to an existing file).
+/// Blocks: run it on the background executor.
 pub fn set_wallpaper(path: &Path) -> std::io::Result<()> {
-    let _ = path;
+    if !path.is_absolute() || !path.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the wallpaper must be an existing file with a full path",
+        ));
+    }
+    #[cfg(windows)]
+    return win::set_wallpaper(path);
+    #[cfg(target_os = "linux")]
+    return linux_set_wallpaper(path);
+    #[cfg(not(any(windows, target_os = "linux")))]
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
-        "setting the wallpaper is not built yet",
+        "setting the wallpaper is not supported on this system",
     ))
 }
 
-/// Starts an OLE drag of `paths` to other apps and waits for the drop.
+#[cfg(target_os = "linux")]
+fn linux_set_wallpaper(path: &Path) -> std::io::Result<()> {
+    let uri = file_uri(path.to_str().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "the path is not UTF-8")
+    })?);
+    for key in ["picture-uri", "picture-uri-dark"] {
+        let status = std::process::Command::new("gsettings")
+            .args(["set", "org.gnome.desktop.background", key, &uri])
+            .status()
+            .map_err(|e| {
+                std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    format!("gsettings is not available: {e}"),
+                )
+            })?;
+        // GNOME before 42 has no `picture-uri-dark`; the light key alone is then enough.
+        if !status.success() && key == "picture-uri" {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "gsettings refused the wallpaper",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Starts an OLE drag of `paths` (at most 4096, all absolute and existing) to other apps and
+/// waits for the drop. Anything else, or no drop, is `Cancelled`.
+///
+/// This blocks in the OLE modal loop on the calling thread until the user drops or cancels. Call
+/// it from a mouse-move handler once the drag threshold has passed. The loop takes the mouse
+/// capture, so GPUI may never see the mouse-up: the caller should clear its own pressed and drag
+/// state when this returns. The shell cannot tell a cancelled drag from a refused drop, so both
+/// come back as `Cancelled`.
 pub fn drag_out(window: &Window, paths: &[PathBuf]) -> DragOutcome {
-    let _ = (window, paths);
-    DragOutcome::Cancelled
+    #[cfg(windows)]
+    {
+        let (Some(hwnd), Some(paths)) = (win::hwnd(window), checked_paths(paths, MAX_DRAG)) else {
+            return DragOutcome::Cancelled;
+        };
+        win::drag_out(hwnd, paths)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, paths);
+        DragOutcome::Cancelled
+    }
 }
 
 /// Largest bitmap edge accepted from the shell.
@@ -228,22 +355,43 @@ fn fit(img: image::RgbaImage, edge: u32) -> image::RgbaImage {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod win {
-    use std::ffi::OsString;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::ffi::{OsString, c_void};
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
-    use gpui::RenderImage;
+    use gpui::{RenderImage, Window};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::ApplicationModel::DataTransfer::{
+        DataPackage, DataRequestedEventArgs, DataTransferManager,
+    };
+    use windows::Foundation::TypedEventHandler;
+    use windows::Storage::{IStorageItem, StorageFile, StorageFolder};
+    use windows::Win32::Foundation::{E_FAIL, ERROR_CANCELLED, HWND};
     use windows::Win32::Foundation::{PROPERTYKEY, RPC_E_CHANGED_MODE, SIZE};
     use windows::Win32::Graphics::Gdi::{
         BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
         GetObjectW, HBITMAP, HGDIOBJ, ReleaseDC,
     };
+    use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, IDataObject};
     use windows::Win32::System::Com::{
         CLSIDFromString, COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
         IBindCtx,
     };
+    use windows::Win32::System::Ole::{
+        DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, IDropSource, OleInitialize,
+        OleUninitialize,
+    };
     use windows::Win32::System::SystemServices::{SFGAO_FILESYSTEM, SFGAO_FOLDER};
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows::Win32::UI::Shell::{
+        BHID_DataObject, DesktopWallpaper, IDataTransferManagerInterop, IDesktopWallpaper,
+        IShellItemArray, OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OAIF_REGISTER_EXT, OPENASINFO,
+        SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHOpenWithDialog, SHParseDisplayName,
+    };
     use windows::Win32::UI::Shell::{
         BHID_EnumItems, IEnumShellItems, IShellItem, IShellItem2, IShellItemImageFactory,
         KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHDefExtractIconW, SHGetKnownFolderPath,
@@ -251,9 +399,17 @@ mod win {
         SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_SETDESKWALLPAPER, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SystemParametersInfoW,
+    };
     use windows::core::{GUID, Interface, PCWSTR, PWSTR};
+    use windows::core::{HRESULT, HSTRING};
+    use windows_collections::IIterable;
 
-    use super::{ShellPlace, bgra_premultiplied_to_rgba, clean_path, fit, parse_resource};
+    use super::{
+        DragOutcome, ShellPlace, bgra_premultiplied_to_rgba, clean_path, fit, outcome_from_effect,
+        parse_resource,
+    };
 
     /// Quick access (Home) namespace.
     const QUICK_ACCESS: &str = "shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}";
@@ -587,11 +743,335 @@ mod win {
         }
         bgra_premultiplied_to_rgba(&buf, width, height)
     }
+
+    // ---- W7: share, open with, wallpaper, drag out -------------------------------------------
+
+    /// The Win32 handle of a GPUI window, as an integer so it can cross threads.
+    pub(super) fn hwnd(window: &Window) -> Option<isize> {
+        let handle = HasWindowHandle::window_handle(window).ok()?;
+        let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+            return None;
+        };
+        Some(win32.hwnd.get())
+    }
+
+    fn hwnd_of(raw: isize) -> HWND {
+        HWND(raw as *mut c_void)
+    }
+
+    /// The path as NUL-terminated UTF-16; `None` when it holds a NUL.
+    fn wide_path(path: &Path) -> Option<Vec<u16>> {
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if wide.contains(&0) {
+            return None;
+        }
+        wide.push(0);
+        Some(wide)
+    }
+
+    pub(super) fn open_with(hwnd: isize, path: &Path) -> bool {
+        let Some(file) = wide_path(path) else {
+            return false;
+        };
+        std::thread::Builder::new()
+            .name("shell-open-with".into())
+            .spawn(move || {
+                ensure_com();
+                let info = OPENASINFO {
+                    pcszFile: PCWSTR(file.as_ptr()),
+                    pcszClass: PCWSTR::null(),
+                    oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_REGISTER_EXT | OAIF_EXEC,
+                };
+                // SAFETY: `info` and `file` (NUL-terminated) outlive the call, which returns only
+                // when the dialog closes; `pcszClass` is null as documented when a file is given.
+                // The owner handle came from a live GPUI window; if it has died since, the call
+                // fails with an error rather than touching memory.
+                let result = unsafe { SHOpenWithDialog(Some(hwnd_of(hwnd)), &info) };
+                match result {
+                    Err(e) if e.code() != HRESULT::from_win32(ERROR_CANCELLED.0) => {
+                        tracing::warn!("Open with failed: {e}");
+                    }
+                    _ => {}
+                }
+            })
+            .is_ok()
+    }
+
+    thread_local! {
+        /// The share handler registered per window on the UI thread: at most one each.
+        static SHARES: RefCell<HashMap<isize, (DataTransferManager, i64)>> =
+            RefCell::new(HashMap::new());
+    }
+
+    /// Fills `data` with the storage items for `items` (a path and whether it is a folder).
+    /// Runs on a worker thread; skips what the shell cannot resolve.
+    fn fill_package(data: &DataPackage, items: &[(HSTRING, bool)]) -> windows::core::Result<()> {
+        let mut list: Vec<Option<IStorageItem>> = Vec::with_capacity(items.len());
+        for (path, is_dir) in items {
+            let item = if *is_dir {
+                StorageFolder::GetFolderFromPathAsync(path)
+                    .and_then(|op| op.get())
+                    .and_then(|f| f.cast::<IStorageItem>())
+            } else {
+                StorageFile::GetFileFromPathAsync(path)
+                    .and_then(|op| op.get())
+                    .and_then(|f| f.cast::<IStorageItem>())
+            };
+            if let Ok(item) = item {
+                list.push(Some(item));
+            }
+        }
+        if list.is_empty() {
+            return Err(E_FAIL.into());
+        }
+        let iterable = IIterable::<IStorageItem>::from(list);
+        data.SetStorageItems(&iterable, true)
+    }
+
+    pub(super) fn share(hwnd: isize, paths: &[PathBuf]) -> bool {
+        ensure_com();
+        let mut items: Vec<(HSTRING, bool)> = Vec::with_capacity(paths.len());
+        for path in paths {
+            let Some(mut wide) = wide_path(path) else {
+                return false;
+            };
+            wide.pop();
+            items.push((HSTRING::from_wide(&wide), path.is_dir()));
+        }
+        let title = match paths {
+            [one] => one
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| one.display().to_string()),
+            many => format!("{} items", many.len()),
+        };
+        let title = HSTRING::from(title.as_str());
+        let items = Arc::new(items);
+
+        let Ok(interop) =
+            windows::core::factory::<DataTransferManager, IDataTransferManagerInterop>()
+        else {
+            return false;
+        };
+        // SAFETY: `interop` is a live factory object and the handle came from a live GPUI window;
+        // the call has no other pointer arguments.
+        let Ok(manager) = (unsafe { interop.GetForWindow::<DataTransferManager>(hwnd_of(hwnd)) })
+        else {
+            return false;
+        };
+        // One handler per window: drop a handler an earlier share left behind.
+        let stale = SHARES.with(|m| m.borrow_mut().remove(&hwnd));
+        if let Some((old, token)) = stale {
+            let _ = old.RemoveDataRequested(token);
+        }
+
+        let token = Arc::new(AtomicI64::new(0));
+        let fired = Arc::new(AtomicBool::new(false));
+        let handler = TypedEventHandler::<DataTransferManager, DataRequestedEventArgs>::new({
+            let (token, fired) = (token.clone(), fired.clone());
+            move |sender, args| {
+                // One request per sheet: unregister at once.
+                fired.store(true, Ordering::SeqCst);
+                if let Some(manager) = sender.as_ref() {
+                    let _ = manager.RemoveDataRequested(token.load(Ordering::SeqCst));
+                }
+                SHARES.with(|m| m.borrow_mut().remove(&hwnd));
+                let Some(args) = args.as_ref() else {
+                    return Ok(());
+                };
+                let request = args.Request()?;
+                let data = request.Data()?;
+                data.Properties()?.SetTitle(&title)?;
+                let deferral = request.GetDeferral()?;
+                // Resolving files is asynchronous; wait for it off this thread.
+                let spare = deferral.clone();
+                let items = items.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("shell-share-items".into())
+                    .spawn(move || {
+                        if let Err(e) = fill_package(&data, &items) {
+                            tracing::warn!("Share: no items could be attached: {e}");
+                        }
+                        let _ = deferral.Complete();
+                    });
+                if spawned.is_err() {
+                    let _ = spare.Complete();
+                }
+                Ok(())
+            }
+        });
+        let Ok(registered) = manager.DataRequested(&handler) else {
+            return false;
+        };
+        token.store(registered, Ordering::SeqCst);
+        // SAFETY: plain call with a live window handle and no pointers.
+        let shown = unsafe { interop.ShowShareUIForWindow(hwnd_of(hwnd)) };
+        if shown.is_err() {
+            if !fired.load(Ordering::SeqCst) {
+                let _ = manager.RemoveDataRequested(registered);
+            }
+            return false;
+        }
+        if !fired.load(Ordering::SeqCst) {
+            SHARES.with(|m| m.borrow_mut().insert(hwnd, (manager, registered)));
+        }
+        true
+    }
+
+    pub(super) fn set_wallpaper(path: &Path) -> std::io::Result<()> {
+        ensure_com();
+        let invalid = || {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the wallpaper path is not valid",
+            )
+        };
+        let wide = wide_path(path).ok_or_else(invalid)?;
+        // SAFETY: plain activation of a system class; the out pointer is managed by the binding.
+        let service: windows::core::Result<IDesktopWallpaper> = unsafe {
+            CoCreateInstance(
+                &DesktopWallpaper,
+                None::<&windows::core::IUnknown>,
+                CLSCTX_LOCAL_SERVER,
+            )
+        };
+        let first = service.and_then(|service| {
+            // SAFETY: `wide` is NUL-terminated and outlives the call; a null monitor id means
+            // every monitor, as documented.
+            unsafe { service.SetWallpaper(PCWSTR::null(), PCWSTR(wide.as_ptr())) }
+        });
+        let Err(first) = first else {
+            return Ok(());
+        };
+        // SAFETY: SPI_SETDESKWALLPAPER reads (does not write) a NUL-terminated string through
+        // `pvparam`; `wide` is one and outlives the call.
+        let fallback = unsafe {
+            SystemParametersInfoW(
+                SPI_SETDESKWALLPAPER,
+                0,
+                Some(wide.as_ptr().cast_mut().cast()),
+                SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+            )
+        };
+        fallback.map_err(|second| {
+            std::io::Error::other(format!(
+                "Windows refused the wallpaper ({}; {})",
+                first.message().trim(),
+                second.message().trim()
+            ))
+        })
+    }
+
+    /// PIDLs the shell allocated, each freed once on drop.
+    struct PidlList(Vec<*mut ITEMIDLIST>);
+
+    impl Drop for PidlList {
+        fn drop(&mut self) {
+            for pidl in self.0.drain(..) {
+                // SAFETY: each pointer came from `SHParseDisplayName`, which allocates with
+                // `CoTaskMemAlloc`, and `drain` hands it out exactly once.
+                unsafe { CoTaskMemFree(Some(pidl as *const c_void)) };
+            }
+        }
+    }
+
+    /// A successful `OleInitialize`, balanced on drop.
+    struct OleGuard;
+
+    impl OleGuard {
+        fn new() -> Option<OleGuard> {
+            // SAFETY: plain call on this thread; it initialises COM itself when needed. S_FALSE
+            // (already initialised) is still a success that must be balanced, which `Drop` does.
+            // A failure (such as RPC_E_CHANGED_MODE) creates no guard, so nothing is undone.
+            unsafe { OleInitialize(None) }.ok().map(|()| OleGuard)
+        }
+    }
+
+    impl Drop for OleGuard {
+        fn drop(&mut self) {
+            // SAFETY: balances the successful `OleInitialize` in `new` on this same thread.
+            unsafe { OleUninitialize() };
+        }
+    }
+
+    fn data_object_for(paths: &[PathBuf]) -> Option<(IDataObject, PidlList)> {
+        let mut pidls = PidlList(Vec::with_capacity(paths.len()));
+        for path in paths {
+            let wide = wide_path(path)?;
+            let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+            // SAFETY: `wide` is NUL-terminated and outlives the call; `pidl` is a live local that
+            // receives an allocation `PidlList` then owns.
+            let parsed = unsafe {
+                SHParseDisplayName(PCWSTR(wide.as_ptr()), None::<&IBindCtx>, &mut pidl, 0, None)
+            };
+            if parsed.is_err() || pidl.is_null() {
+                return None;
+            }
+            pidls.0.push(pidl);
+        }
+        let raw: Vec<*const ITEMIDLIST> = pidls.0.iter().map(|p| p.cast_const()).collect();
+        // SAFETY: every pointer in `raw` is a live absolute PIDL owned by `pidls`, which outlives
+        // the call; the array it produces holds its own references.
+        let array: IShellItemArray = unsafe { SHCreateShellItemArrayFromIDLists(&raw) }.ok()?;
+        // SAFETY: plain COM call on a live array; the handler GUID is a constant and no bind
+        // context is passed.
+        let data =
+            unsafe { array.BindToHandler::<_, IDataObject>(None::<&IBindCtx>, &BHID_DataObject) };
+        Some((data.ok()?, pidls))
+    }
+
+    pub(super) fn drag_out(hwnd: isize, paths: &[PathBuf]) -> DragOutcome {
+        ensure_com();
+        let Some(_ole) = OleGuard::new() else {
+            return DragOutcome::Cancelled;
+        };
+        let Some((data, _pidls)) = data_object_for(paths) else {
+            return DragOutcome::Cancelled;
+        };
+        let allowed = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+        // SAFETY: `data` is a live data object and OLE is initialised on this thread; a null drop
+        // source selects the shell's default. The call runs the modal loop and returns the effect.
+        let result =
+            unsafe { SHDoDragDrop(Some(hwnd_of(hwnd)), &data, None::<&IDropSource>, allowed) };
+        match result {
+            Ok(effect) => outcome_from_effect(effect.0),
+            Err(_) => DragOutcome::Cancelled,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_uri_encodes() {
+        assert_eq!(file_uri("/home/a b/c.png"), "file:///home/a%20b/c.png");
+        assert_eq!(file_uri("/x/#1?.png"), "file:///x/%231%3F.png");
+        assert_eq!(file_uri("/x/\u{e9}.png"), "file:///x/%C3%A9.png");
+        assert_eq!(file_uri("/a-b_c.d~e"), "file:///a-b_c.d~e");
+    }
+
+    #[test]
+    fn checked_paths_rejects_bad_input() {
+        let here = std::env::current_dir().expect("cwd");
+        assert!(checked_paths(std::slice::from_ref(&here), 4).is_some());
+        assert!(checked_paths(&[], 4).is_none());
+        assert!(checked_paths(&[PathBuf::from("relative/x")], 4).is_none());
+        assert!(checked_paths(&[here.join("no-such-file-xyz")], 4).is_none());
+        assert!(checked_paths(&[here.clone(), here.clone()], 1).is_none());
+        let mixed = vec![here.clone(), here.join("no-such-file-xyz")];
+        assert!(checked_paths(&mixed, 4).is_none());
+    }
+
+    #[test]
+    fn drop_effect_maps_to_outcome() {
+        assert_eq!(outcome_from_effect(1), DragOutcome::Copied);
+        assert_eq!(outcome_from_effect(2), DragOutcome::Moved);
+        assert_eq!(outcome_from_effect(4), DragOutcome::Linked);
+        assert_eq!(outcome_from_effect(0), DragOutcome::Cancelled);
+        assert_eq!(outcome_from_effect(0x8000_0000), DragOutcome::Cancelled);
+    }
 
     #[test]
     fn parse_resource_cases() {
