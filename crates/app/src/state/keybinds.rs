@@ -23,7 +23,7 @@
 
 use gpui::{KeyBinding, Keystroke};
 
-use crate::keymap::{self, file_list, host_ops, quick_look, workspace};
+use crate::keymap::{self, context, file_list, host_ops, quick_look, workspace};
 
 /// Where a command's keys apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,6 +152,14 @@ pub static COMMANDS: &[Command] = &[
         ["secondary-shift-n"],
         List,
         host_ops::NewFolder
+    ),
+    command!(
+        "duplicate",
+        "Files",
+        "Duplicate",
+        ["secondary-d"],
+        List,
+        context::Duplicate
     ),
     command!(
         "move_to_trash",

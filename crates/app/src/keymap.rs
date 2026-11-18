@@ -138,6 +138,18 @@ pub mod context {
             CopyName,
             /// Copy the paths of the selected rows.
             CopyPath,
+            /// Copy the paths of the selected rows, each in double quotes.
+            CopyPathQuoted,
+            /// Make a copy of each selected item beside it (Ctrl+D).
+            Duplicate,
+            /// Open a terminal in the folder shown (or the selected folder).
+            OpenTerminal,
+            /// Show the Checksum section of the selected file's Properties.
+            ChecksumItem,
+            /// Hide or show the selected host items.
+            ToggleHidden,
+            /// Select every row of the same kind as the one under the cursor.
+            SelectSameKind,
             /// Copy the paths of the selected rows with colons, as the classic Mac OS wrote them.
             CopyMacPath,
             /// Copy the node ids of the selected rows.

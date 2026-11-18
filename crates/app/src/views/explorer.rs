@@ -285,6 +285,7 @@ fn permission_detail() -> &'static str {
 enum CopyKind {
     Name,
     Path,
+    PathQuoted,
     MacPath,
     NodeId,
 }
@@ -423,7 +424,13 @@ fn thumbnail_of(
 
 fn row_text(listing: &Listing, position: usize, kind: CopyKind, cx: &App) -> Option<String> {
     let row = listing.row(position)?;
+    if matches!(kind, CopyKind::PathQuoted) {
+        // The plain path, in double quotes; a quote inside a name is doubled so it still parses.
+        let plain = row_text(listing, position, CopyKind::Path, cx)?;
+        return Some(format!("\"{}\"", plain.replace('"', "\"\"")));
+    }
     let (separator, mac) = match kind {
+        CopyKind::PathQuoted => return None,
         CopyKind::Name => return Some(row.entry.name.to_owned()),
         CopyKind::NodeId => return Some(row.entry.node.0.to_string()),
         CopyKind::Path => ('/', false),
@@ -1241,6 +1248,132 @@ impl Explorer {
         if !lines.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(lines.join("\n")));
         }
+    }
+
+    /// "Duplicate": a copy of each selected item beside it, named "name (2)".
+    fn duplicate(&mut self, _: &context::Duplicate, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.selected_host_paths(cx);
+        if items.is_empty() || !self.guard_open(&items, cx) {
+            return;
+        }
+        self.run_op(window, cx, move || {
+            let mut outcome = OpOutcome::default();
+            let mut created = Vec::new();
+            for item in &items {
+                let Some(parent) = item.path().parent() else {
+                    continue;
+                };
+                let dir = HostPath::external(parent.to_path_buf());
+                match ops::copy_into(item, &dir, Conflict::KeepBoth) {
+                    Ok(Some(to)) => created.push(to),
+                    Ok(None) => {}
+                    Err(error) => {
+                        outcome.error = Some(error.to_string());
+                        break;
+                    }
+                }
+            }
+            if !created.is_empty() {
+                outcome.steps.push(Step::Copied { created });
+            }
+            outcome
+        });
+    }
+
+    /// "Open in terminal": in the selected folder, else the folder shown.
+    fn open_terminal(
+        &mut self,
+        _: &context::OpenTerminal,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = self.selected_host_paths(cx);
+        let dir = match selected.as_slice() {
+            [one] if one.path().is_dir() => Some(one.path().to_path_buf()),
+            _ => self.listing.read(cx).host_folder_path(cx),
+        };
+        let Some(dir) = dir else {
+            return;
+        };
+        if let Err(error) = ops::launch::open_terminal(&dir) {
+            self.ops_notice = Some(format!("The terminal did not open: {error}").into());
+            cx.notify();
+        }
+    }
+
+    /// "Checksum...": the file's Properties, where the Checksum section calculates it.
+    fn checksum_item(
+        &mut self,
+        _: &context::ChecksumItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.dispatch_action(Box::new(crate::keymap::workspace::Properties), cx);
+    }
+
+    /// "Hide or show": flips each selected item. Where it means a rename (no hidden attribute),
+    /// the user is asked first.
+    fn toggle_hidden(
+        &mut self,
+        _: &context::ToggleHidden,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = self.selected_host_paths(cx);
+        if items.is_empty() || !self.guard_open(&items, cx) {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            if !cfg!(windows) {
+                let answer = this
+                    .update_in(cx, |this, window, cx| {
+                        this.prompt_open = true;
+                        window.prompt(
+                            gpui::PromptLevel::Warning,
+                            "Hiding renames the item",
+                            Some("Here an item is hidden by a dot at the start of its name. Its name changes."),
+                            &["Rename", "Cancel"],
+                            cx,
+                        )
+                    })
+                    .ok();
+                let Some(answer) = answer else {
+                    return;
+                };
+                let result = answer.await;
+                this.update(cx, |this, _| this.prompt_open = false).ok();
+                if !matches!(result, Ok(0)) {
+                    return;
+                }
+            }
+            this.update_in(cx, |this, window, cx| {
+                this.run_op(window, cx, move || {
+                    let mut outcome = OpOutcome::default();
+                    for item in &items {
+                        let now = ops::launch::is_hidden(item.path());
+                        if let Err(error) = ops::launch::toggle_hidden(item.path(), now) {
+                            outcome.error = Some(error.to_string());
+                            break;
+                        }
+                    }
+                    outcome
+                });
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// "Select all of this kind".
+    fn select_same_kind(
+        &mut self,
+        _: &context::SelectSameKind,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.listing.update(cx, |listing, cx| {
+            listing.select_same_kind(cx);
+        });
     }
 
     fn copy_folder_path(
@@ -3283,6 +3416,14 @@ impl Render for Explorer {
             .on_action(cx.listener(|this, _: &context::CopyName, _, cx| {
                 this.copy_rows(CopyKind::Name, cx);
             }))
+            .on_action(cx.listener(|this, _: &context::CopyPathQuoted, _, cx| {
+                this.copy_rows(CopyKind::PathQuoted, cx);
+            }))
+            .on_action(cx.listener(Self::duplicate))
+            .on_action(cx.listener(Self::open_terminal))
+            .on_action(cx.listener(Self::checksum_item))
+            .on_action(cx.listener(Self::toggle_hidden))
+            .on_action(cx.listener(Self::select_same_kind))
             .on_action(cx.listener(Self::pin_folder))
             .on_action(cx.listener(Self::pin_current_folder))
             .on_action(cx.listener(|this, _: &context::CopyPath, _, cx| {

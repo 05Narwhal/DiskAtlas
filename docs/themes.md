@@ -90,6 +90,7 @@ The keys of `[colors]` are the app's palette:
 | `pin` | the current volume and the selected region on a disk |
 | `relief` | disk occupancy shading |
 | `water`, `water_line` | free-space hatching |
+| `log_error` to `log_trace` | the level colours of the log window |
 | `caption_close_hover` | the Close button under the pointer |
 | `kind_folder`, `kind_document`, `kind_picture`, `kind_audio`, `kind_movie`, `kind_code`, `kind_archive`, `kind_application`, `kind_model`, `kind_font`, `kind_disk_image`, `kind_other` | the tint of each kind of file |
 | `wash_alpha` | a number, 0 to 1: how strong the tint's background wash is |
