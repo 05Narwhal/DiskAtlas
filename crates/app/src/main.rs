@@ -28,6 +28,7 @@ mod logging;
 mod ops;
 mod picker;
 mod platform;
+mod portal;
 mod preview;
 mod state;
 mod theme;
@@ -149,6 +150,10 @@ fn main() {
             None => 2,
         };
         std::process::exit(code);
+    }
+    // The file-chooser portal backend: no window, no GPUI, no handover to a running window.
+    if args.iter().any(|arg| arg == "--portal") {
+        std::process::exit(portal::run());
     }
     // The file picker: its own window, never the running one. A bad command line is exit code 2
     // with the reason on standard error and nothing on standard output.

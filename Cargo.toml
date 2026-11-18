@@ -34,6 +34,10 @@ ext4-view = "1"
 # UI framework. Pinned exactly: the GPUI API changes between releases.
 gpui = "=0.2.2"
 
+# File-chooser portal backend, `disk-atlas --portal` (lane W, W9; Linux only). MIT, already in the
+# lock through gpui. Only the async-io executor: no default blocking API, no tokio.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
 # Shared utilities
 anyhow = "1"
 # Local time for dates in the interface. std has no time zone support.

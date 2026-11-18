@@ -31,23 +31,26 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-/// The two switches.
+/// The switches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Toggle {
     /// Folders opened by other apps open in Disk Atlas.
     Folders,
     /// Win+E opens Disk Atlas (Windows).
     WinE,
+    /// Other programs' Open and Save dialogs use Disk Atlas (Linux file-chooser portal).
+    Portal,
 }
 
 impl Toggle {
-    pub const ALL: [Toggle; 2] = [Toggle::Folders, Toggle::WinE];
+    pub const ALL: [Toggle; 3] = [Toggle::Folders, Toggle::WinE, Toggle::Portal];
 
     /// Position in [`Toggle::ALL`].
     pub const fn index(self) -> usize {
         match self {
             Toggle::Folders => 0,
             Toggle::WinE => 1,
+            Toggle::Portal => 2,
         }
     }
 
@@ -56,6 +59,7 @@ impl Toggle {
         match self {
             Toggle::Folders => "integration_folders",
             Toggle::WinE => "integration_wine",
+            Toggle::Portal => "integration_portal",
         }
     }
 
@@ -64,6 +68,7 @@ impl Toggle {
         match self {
             Toggle::Folders => cfg!(windows) || cfg!(target_os = "linux"),
             Toggle::WinE => cfg!(windows),
+            Toggle::Portal => cfg!(target_os = "linux"),
         }
     }
 }
@@ -114,6 +119,17 @@ pub struct Record {
     pub created: Vec<String>,
     /// Linux: the handler of `inode/directory` before (possibly empty).
     pub xdg: Option<String>,
+    /// Linux portal: the `portals.conf` written, what it held before (`None`: it did not exist),
+    /// and what was written.
+    pub portal: Option<PortalUndo>,
+}
+
+/// The undo of the portals.conf change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortalUndo {
+    pub path: String,
+    pub before: Option<Vec<u8>>,
+    pub written: Vec<u8>,
 }
 
 /// One step of turning a toggle off.
@@ -152,6 +168,7 @@ pub fn writes(toggle: Toggle, exe: &str) -> Vec<Write> {
         data: sz(text),
     };
     match toggle {
+        Toggle::Portal => Vec::new(),
         Toggle::WinE => vec![
             value(WIN_E_KEY, "", &format!("\"{exe}\"")),
             value(WIN_E_KEY, "DelegateExecute", ""),
@@ -278,6 +295,16 @@ pub fn serialize(record: &Record) -> String {
     if let Some(xdg) = &record.xdg {
         writeln!(out, "xdg\t{xdg}").ok();
     }
+    if let Some(undo) = &record.portal {
+        let before = undo.before.as_deref().map_or("absent".to_owned(), hex);
+        writeln!(
+            out,
+            "portal\t{}\t{before}\t{}",
+            hex(undo.path.as_bytes()),
+            hex(&undo.written)
+        )
+        .ok();
+    }
     out
 }
 
@@ -309,10 +336,155 @@ pub fn parse(text: &str) -> Option<Record> {
                 },
             }),
             ["xdg", xdg] => record.xdg = Some((*xdg).to_owned()),
+            ["portal", path, before, written] => {
+                record.portal = Some(PortalUndo {
+                    path: String::from_utf8(unhex(path)?).ok()?,
+                    before: match *before {
+                        "absent" => None,
+                        digits => Some(unhex(digits)?),
+                    },
+                    written: unhex(written)?,
+                });
+            }
             _ => return None,
         }
     }
     Some(record)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The portal's `portals.conf`. Pure.
+
+const PORTAL_KEY: &str = "org.freedesktop.impl.portal.FileChooser";
+const PORTAL_VALUE: &str = "diskatlas";
+/// Largest `portals.conf` that is read.
+const MAX_CONF_BYTES: u64 = 1024 * 1024;
+
+/// The index of the `[preferred]` header and the end of its section.
+fn preferred_range(lines: &[&str]) -> (Option<usize>, usize) {
+    let header = lines.iter().position(|line| line.trim() == "[preferred]");
+    let end = header.map_or(lines.len(), |at| {
+        lines[at + 1..]
+            .iter()
+            .position(|line| line.trim_start().starts_with('['))
+            .map_or(lines.len(), |next| at + 1 + next)
+    });
+    (header, end)
+}
+
+fn is_key_line(line: &str) -> bool {
+    line.split_once('=')
+        .is_some_and(|(key, _)| key.trim() == PORTAL_KEY)
+}
+
+fn is_our_line(line: &str) -> bool {
+    line.split_once('=')
+        .is_some_and(|(key, value)| key.trim() == PORTAL_KEY && value.trim() == PORTAL_VALUE)
+}
+
+/// `content` with `FileChooser=diskatlas` under `[preferred]`: an existing FileChooser line is
+/// replaced, the section is added when missing. Everything else stays byte for byte.
+pub fn conf_set(content: &str) -> String {
+    let lines: Vec<&str> = content.split_inclusive('\n').collect();
+    let entry = format!("{PORTAL_KEY}={PORTAL_VALUE}\n");
+    let (header, end) = preferred_range(&lines);
+    let mut out = String::with_capacity(content.len() + entry.len() + 16);
+    let Some(at) = header else {
+        out.push_str(content);
+        if !content.is_empty() && !content.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str("[preferred]\n");
+        out.push_str(&entry);
+        return out;
+    };
+    let has_line = lines[at + 1..end].iter().any(|line| is_key_line(line));
+    let mut done = false;
+    for (index, line) in lines.iter().enumerate() {
+        if index > at && index < end && is_key_line(line) {
+            if !done {
+                out.push_str(&entry);
+                done = true;
+            }
+            continue;
+        }
+        out.push_str(line);
+        if index == at {
+            if !line.ends_with('\n') {
+                out.push('\n');
+            }
+            if !has_line {
+                out.push_str(&entry);
+            }
+        }
+    }
+    out
+}
+
+/// `content` without our FileChooser line of `[preferred]`.
+pub fn conf_unset(content: &str) -> String {
+    let lines: Vec<&str> = content.split_inclusive('\n').collect();
+    let (header, end) = preferred_range(&lines);
+    let Some(at) = header else {
+        return content.to_owned();
+    };
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(index, line)| !(*index > at && *index < end && is_our_line(line)))
+        .map(|(_, line)| *line)
+        .collect()
+}
+
+/// True when `[preferred]` of `content` names Disk Atlas for the file chooser.
+pub fn conf_names_us(content: &str) -> bool {
+    let lines: Vec<&str> = content.split_inclusive('\n').collect();
+    let (header, end) = preferred_range(&lines);
+    header.is_some_and(|at| lines[at + 1..end].iter().any(|line| is_our_line(line)))
+}
+
+/// The `portals.conf` files xdg-desktop-portal looks at, in order (only the first that exists is
+/// used), and the one this module writes. `env` reads the environment.
+pub fn conf_candidates(env: impl Fn(&str) -> Option<String>) -> (Vec<PathBuf>, PathBuf) {
+    let var = |name: &str| env(name).filter(|value| !value.is_empty());
+    let desktops: Vec<String> = var("XDG_CURRENT_DESKTOP")
+        .map(|list| {
+            list.split(':')
+                .filter(|desktop| !desktop.is_empty())
+                .map(str::to_lowercase)
+                .collect()
+        })
+        .unwrap_or_default();
+    let home = var("XDG_CONFIG_HOME")
+        .filter(|path| path.starts_with('/'))
+        .or_else(|| var("HOME").map(|home| format!("{home}/.config")));
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    dirs.extend(home.map(|home| PathBuf::from(home).join("xdg-desktop-portal")));
+    let system = var("XDG_CONFIG_DIRS").unwrap_or_else(|| "/etc/xdg".to_owned());
+    dirs.extend(
+        system
+            .split(':')
+            .filter(|dir| dir.starts_with('/'))
+            .map(|dir| PathBuf::from(dir).join("xdg-desktop-portal")),
+    );
+    dirs.push(PathBuf::from("/usr/share/xdg-desktop-portal"));
+    let target = dirs
+        .first()
+        .map(|dir| {
+            dir.join(desktops.first().map_or_else(
+                || "portals.conf".to_owned(),
+                |d| format!("{d}-portals.conf"),
+            ))
+        })
+        .unwrap_or_else(|| PathBuf::from("portals.conf"));
+    let mut files = Vec::new();
+    for dir in &dirs {
+        for desktop in &desktops {
+            files.push(dir.join(format!("{desktop}-portals.conf")));
+        }
+        files.push(dir.join("portals.conf"));
+    }
+    (files, target)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -641,7 +813,11 @@ mod os {
 mod os {
     use std::process::Command;
 
-    use super::{Record, Toggle, load_record, remove_record, save_record};
+    use super::{
+        MAX_CONF_BYTES, PortalUndo, Record, Toggle, conf_candidates, conf_names_us, conf_set,
+        conf_unset, load_record, remove_record, save_record,
+    };
+    use std::path::{Path, PathBuf};
 
     const DESKTOP_FILE: &str = "disk-atlas.desktop";
     const MIME: &str = "inode/directory";
@@ -665,11 +841,133 @@ mod os {
             .ok_or_else(|| "xdg-mime refused".to_owned())
     }
 
-    pub fn is_enabled(_: Toggle) -> bool {
+    fn env(name: &str) -> Option<String> {
+        std::env::var(name).ok()
+    }
+
+    /// A file of at most [`MAX_CONF_BYTES`], or `None` when it is absent or unreadable.
+    fn read_conf(path: &Path) -> Option<Vec<u8>> {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .ok()?
+            .take(MAX_CONF_BYTES)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        Some(bytes)
+    }
+
+    /// The first `portals.conf` that exists, as xdg-desktop-portal picks it.
+    fn effective_conf() -> Option<Vec<u8>> {
+        conf_candidates(env)
+            .0
+            .iter()
+            .find(|path| path.is_file())
+            .and_then(|path| read_conf(path))
+    }
+
+    /// True when a `diskatlas.portal` is installed where xdg-desktop-portal looks for it.
+    fn portal_installed() -> bool {
+        let mut dirs: Vec<PathBuf> = vec![
+            "/usr/share/xdg-desktop-portal/portals".into(),
+            "/usr/local/share/xdg-desktop-portal/portals".into(),
+        ];
+        if let Some(data) = env("XDG_DATA_DIRS") {
+            dirs.extend(
+                data.split(':')
+                    .filter(|dir| dir.starts_with('/'))
+                    .map(|dir| Path::new(dir).join("xdg-desktop-portal/portals")),
+            );
+        }
+        dirs.iter()
+            .any(|dir| dir.join("diskatlas.portal").is_file())
+    }
+
+    fn enable_portal(toggle: Toggle) -> Result<(), String> {
+        if !portal_installed() {
+            return Err("Disk Atlas is not installed as a portal: diskatlas.portal is not in /usr/share/xdg-desktop-portal/portals/".to_owned());
+        }
+        let (_, target) = conf_candidates(env);
+        let base = effective_conf().unwrap_or_default();
+        let base = String::from_utf8(base)
+            .map_err(|_| "the portals.conf in effect is not UTF-8 text".to_owned())?;
+        let written = conf_set(&base).into_bytes();
+        // Already on: keep the first record's `before`, or the undo would restore our own file.
+        let before = match load_record(toggle).and_then(|record| record.portal) {
+            Some(undo) if Path::new(&undo.path) == target.as_path() => undo.before,
+            _ => read_conf(&target),
+        };
+        let record = Record {
+            portal: Some(PortalUndo {
+                path: target.to_string_lossy().into_owned(),
+                before,
+                written: written.clone(),
+            }),
+            ..Record::default()
+        };
+        save_record(toggle, &record)?;
+        let io = |error: std::io::Error| format!("could not write {}: {error}", target.display());
+        let result = target
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&target, &written))
+            .map_err(io);
+        if result.is_err() {
+            remove_record(toggle);
+        }
+        result
+    }
+
+    fn disable_portal(toggle: Toggle) -> Result<(), String> {
+        let io = |error: std::io::Error| format!("could not update portals.conf: {error}");
+        match load_record(toggle).and_then(|record| record.portal) {
+            Some(undo) => {
+                let path = PathBuf::from(&undo.path);
+                match read_conf(&path) {
+                    // Untouched since: put the old file back, or remove ours.
+                    Some(now) if now == undo.written => match undo.before {
+                        Some(before) => std::fs::write(&path, before).map_err(io)?,
+                        None => std::fs::remove_file(&path).map_err(io)?,
+                    },
+                    // Changed since: take out only our line. A file that is no longer text is
+                    // left alone rather than rewritten lossily.
+                    Some(now) => {
+                        if let Ok(text) = String::from_utf8(now) {
+                            std::fs::write(&path, conf_unset(&text)).map_err(io)?;
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None => {
+                let (_, target) = conf_candidates(env);
+                if let Some(Ok(text)) = read_conf(&target).map(String::from_utf8) {
+                    if conf_names_us(&text) {
+                        std::fs::write(&target, conf_unset(&text)).map_err(io)?;
+                    }
+                }
+            }
+        }
+        remove_record(toggle);
+        Ok(())
+    }
+
+    pub fn is_enabled(toggle: Toggle) -> bool {
+        if toggle == Toggle::Portal {
+            return effective_conf()
+                .is_some_and(|bytes| conf_names_us(&String::from_utf8_lossy(&bytes)));
+        }
         query().is_ok_and(|answer| answer == DESKTOP_FILE)
     }
 
     pub fn enable(toggle: Toggle) -> Result<(), String> {
+        if toggle == Toggle::Portal {
+            return if is_enabled(toggle) {
+                Ok(())
+            } else {
+                enable_portal(toggle)
+            };
+        }
         if is_enabled(toggle) {
             return Ok(());
         }
@@ -686,6 +984,9 @@ mod os {
     }
 
     pub fn disable(toggle: Toggle) -> Result<(), String> {
+        if toggle == Toggle::Portal {
+            return disable_portal(toggle);
+        }
         let before = load_record(toggle).and_then(|record| record.xdg);
         match before.filter(|before| !before.is_empty() && before != DESKTOP_FILE) {
             Some(before) => set(&before)?,
@@ -755,6 +1056,60 @@ mod tests {
     }
 
     #[test]
+    fn portals_conf_set_and_unset_round_trip() {
+        let ours = "org.freedesktop.impl.portal.FileChooser=diskatlas\n";
+        // No file, no section, the section without the key, and another handler to replace.
+        assert_eq!(conf_set(""), format!("[preferred]\n{ours}"));
+        assert_eq!(
+            conf_set("[preferred]\ndefault=gtk"),
+            format!("[preferred]\n{ours}default=gtk")
+        );
+        let other =
+            "[preferred]\ndefault=gtk\norg.freedesktop.impl.portal.FileChooser = kde\n[x]\na=b\n";
+        let set = conf_set(other);
+        assert_eq!(set, format!("[preferred]\ndefault=gtk\n{ours}[x]\na=b\n"));
+        assert!(conf_names_us(&set) && !conf_names_us(other));
+        // Our line goes, the neighbours stay byte for byte.
+        assert_eq!(conf_unset(&set), "[preferred]\ndefault=gtk\n[x]\na=b\n");
+        // A FileChooser line of another handler is not touched, and the key outside the section
+        // is not ours.
+        assert_eq!(conf_unset(other), other);
+        let outside = "[x]\norg.freedesktop.impl.portal.FileChooser=diskatlas\n";
+        assert!(!conf_names_us(outside));
+        // The files looked at: user, then system, desktops in order.
+        let env = |name: &str| match name {
+            "XDG_CONFIG_HOME" => Some("/home/j/.config".to_owned()),
+            "XDG_CURRENT_DESKTOP" => Some("KDE:Plasma".to_owned()),
+            _ => None,
+        };
+        let (files, target) = conf_candidates(env);
+        assert_eq!(
+            target,
+            PathBuf::from("/home/j/.config/xdg-desktop-portal/kde-portals.conf")
+        );
+        assert_eq!(files.len(), 3 + 3 + 3);
+        assert_eq!(
+            files[2],
+            PathBuf::from("/home/j/.config/xdg-desktop-portal/portals.conf")
+        );
+    }
+
+    #[test]
+    fn portal_record_round_trips() {
+        for before in [None, Some(b"[preferred]\ndefault=gtk\n".to_vec())] {
+            let record = Record {
+                portal: Some(PortalUndo {
+                    path: "/home/j/.config/xdg-desktop-portal/portals.conf".into(),
+                    before,
+                    written: b"x\ty\n".to_vec(),
+                }),
+                ..Record::default()
+            };
+            assert_eq!(parse(&serialize(&record)), Some(record));
+        }
+    }
+
+    #[test]
     fn record_round_trips() {
         let record = Record {
             values: vec![
@@ -774,6 +1129,7 @@ mod tests {
             ],
             created: vec!["A".into(), "A\\B".into()],
             xdg: Some("files.desktop".into()),
+            portal: None,
         };
         assert_eq!(parse(&serialize(&record)), Some(record));
         assert_eq!(parse("not a record\n"), None);

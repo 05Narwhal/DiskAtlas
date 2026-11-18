@@ -418,7 +418,7 @@ struct IntegrationDef {
     help: &'static str,
 }
 
-const INTEGRATIONS: [IntegrationDef; 2] = [
+const INTEGRATIONS: [IntegrationDef; 3] = [
     IntegrationDef {
         toggle: Toggle::Folders,
         label: "Open folders with Disk Atlas",
@@ -428,6 +428,11 @@ const INTEGRATIONS: [IntegrationDef; 2] = [
         toggle: Toggle::WinE,
         label: "Win+E opens Disk Atlas",
         help: "The Windows key and E open Disk Atlas instead of File Explorer",
+    },
+    IntegrationDef {
+        toggle: Toggle::Portal,
+        label: "Use Disk Atlas for file dialogs",
+        help: "Other apps' Open and Save dialogs use Disk Atlas. Takes effect after you sign out and in",
     },
 ];
 
@@ -633,7 +638,11 @@ pub fn open_from_env(cx: &mut App) {
 }
 
 /// The keys the integration switches' transitions are filed under.
-const INTEGRATION_KEYS: [&str; 2] = ["integration_folders", "integration_wine"];
+const INTEGRATION_KEYS: [&str; 3] = [
+    "integration_folders",
+    "integration_wine",
+    "integration_portal",
+];
 
 /// One control's last change, which its transition draws.
 #[derive(Clone, Copy)]
@@ -675,8 +684,8 @@ pub struct SettingsView {
     /// Remove permission and Always allow.
     permission_focus: [FocusHandle; 2],
     /// The switches of "System integration", in [`Toggle::ALL`] order.
-    integration: [IntegrationState; 2],
-    integration_focus: [FocusHandle; 2],
+    integration: [IntegrationState; 3],
+    integration_focus: [FocusHandle; 3],
     /// The global shortcut row.
     shortcut: ShortcutState,
     /// Its Change (or Set), Clear and Copy buttons.
