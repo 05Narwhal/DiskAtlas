@@ -56,6 +56,7 @@ pub mod image;
 pub mod markdown;
 pub mod media;
 pub mod model;
+pub mod office;
 pub mod pdf;
 pub mod pictures;
 pub mod raw;
@@ -296,6 +297,7 @@ impl ImagePreview {
 
 pub use media::MediaPreview;
 pub use model::ModelPreview;
+pub use office::OfficePreview;
 pub use pdf::PdfPreview;
 pub use table::TablePreview;
 
@@ -315,6 +317,8 @@ pub enum Content {
     Table(TablePreview),
     /// A PDF: pages, facts and a poster.
     Pdf(PdfPreview),
+    /// A Word, Excel, PowerPoint or OpenDocument file.
+    Office(OfficePreview),
 }
 
 /// What the Preview tab shows.
@@ -332,6 +336,8 @@ pub enum Preview {
     Table(TablePreview),
     /// A PDF.
     Pdf(PdfPreview),
+    /// An Office file.
+    Office(OfficePreview),
     /// No provider wanted the file. The panel opens on the Bytes tab.
     None,
 }
@@ -346,7 +352,16 @@ impl Preview {
             Self::Media(media) => media.cost(),
             Self::Table(table) => table.cost(),
             Self::Pdf(pdf) => pdf.cost(),
+            Self::Office(office) => office.cost(),
             Self::None => 0,
+        }
+    }
+
+    /// Every picture whose texture the cache must release with the preview.
+    pub fn pictures(&self) -> Vec<&Arc<RenderImage>> {
+        match self {
+            Self::Office(office) => office.pictures(),
+            other => other.picture().into_iter().collect(),
         }
     }
 
@@ -396,6 +411,7 @@ pub fn providers() -> &'static [&'static dyn PreviewProvider] {
         &model::ModelProvider,
         &media::MediaProvider,
         &table::TableProvider,
+        &office::OfficeProvider,
         &text::TextProvider,
     ]
 }
@@ -477,6 +493,7 @@ fn load_with(
         Content::Media(media) => Preview::Media(media),
         Content::Table(table) => Preview::Table(table),
         Content::Pdf(pdf) => Preview::Pdf(pdf),
+        Content::Office(office) => Preview::Office(office),
         Content::Pixels(image) => Preview::Image(image),
         Content::Image(encoded) => {
             check_image(&encoded)?;

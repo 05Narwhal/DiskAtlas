@@ -274,7 +274,7 @@ impl PreviewCache {
     fn holds_image(&self, image: &Arc<RenderImage>) -> bool {
         self.entries
             .iter()
-            .any(|(_, held)| held.picture().is_some_and(|held| Arc::ptr_eq(held, image)))
+            .any(|(_, held)| held.pictures().iter().any(|held| Arc::ptr_eq(held, image)))
     }
 
     #[cfg(test)]
@@ -739,10 +739,11 @@ impl QuickLook {
         cx: &mut Context<Self>,
     ) {
         let old = std::mem::replace(&mut self.preview, next);
-        if let LoadState::Ready(old) = old
-            && let Some(image) = old.picture()
-        {
-            self.release(Arc::clone(image), window, cx);
+        if let LoadState::Ready(old) = old {
+            let mut window = window;
+            for image in old.pictures() {
+                self.release(Arc::clone(image), window.as_deref_mut(), cx);
+            }
         }
     }
 
@@ -758,7 +759,7 @@ impl QuickLook {
     ) {
         let shown = matches!(
             &self.preview,
-            LoadState::Ready(shown) if shown.picture().is_some_and(|shown| Arc::ptr_eq(shown, &image))
+            LoadState::Ready(shown) if shown.pictures().iter().any(|shown| Arc::ptr_eq(shown, &image))
         );
         if shown || self.cache.holds_image(&image) {
             return;

@@ -51,8 +51,8 @@ use crate::preview::html as html_rules;
 use crate::preview::markdown::{self, Doc};
 use crate::preview::media::MediaKind;
 use crate::preview::{
-    ImagePreview, MAX_TEXT_BYTES, MediaPreview, ModelPreview, PdfPreview, Preview, TablePreview,
-    TextPreview,
+    ImagePreview, MAX_TEXT_BYTES, MediaPreview, ModelPreview, OfficePreview, PdfPreview, Preview,
+    TablePreview, TextPreview,
 };
 use crate::state::facts::{DetailRow, kind_text, tab_rows};
 use crate::state::listing::Motion;
@@ -66,6 +66,7 @@ use crate::views::aux_window::{self, AuxOptions};
 use crate::views::bytes::BytesView;
 use crate::views::media_view::{MediaView, SEEK_STEP};
 use crate::views::model_view::{self, ModelView};
+use crate::views::office_view::OfficeView;
 use crate::views::pdf_view::PdfView;
 use crate::views::table_view::TableView;
 
@@ -167,6 +168,7 @@ pub struct QuickLookPanel {
     media: Option<Entity<MediaView>>,
     /// The grid of the CSV file on screen.
     table: Option<Entity<TableView>>,
+    office: Option<Entity<OfficeView>>,
     /// The viewer of the PDF on screen.
     pdf: Option<Entity<PdfView>>,
     /// Rendered (true) or Source for Markdown files; kept while the window lives.
@@ -209,6 +211,7 @@ impl QuickLookPanel {
             html: cx.new(|_| HtmlPane::default()),
             model: None,
             table: None,
+            office: None,
             pdf: None,
             media: None,
             rendered: true,
@@ -716,6 +719,7 @@ impl QuickLookPanel {
             LoadState::Ready(Preview::Media(media)) => self.media_tab(&media, colors, cx),
             LoadState::Ready(Preview::Table(table)) => self.table_tab(&table, cx),
             LoadState::Ready(Preview::Pdf(pdf)) => self.pdf_tab(&pdf, colors, cx),
+            LoadState::Ready(Preview::Office(office)) => self.office_tab(&office, cx),
         }
     }
 
@@ -781,6 +785,22 @@ impl QuickLookPanel {
             self.table = Some(cx.new(|_| TableView::new(table.clone())));
         }
         match &self.table {
+            Some(view) => div().size_full().child(view.clone()).into_any_element(),
+            None => div().into_any_element(),
+        }
+    }
+
+    /// A Word, Excel, PowerPoint or OpenDocument file.
+    fn office_tab(&mut self, office: &OfficePreview, cx: &mut Context<Self>) -> AnyElement {
+        if self
+            .office
+            .as_ref()
+            .is_none_or(|view| !view.read(cx).is_for(office))
+        {
+            let office = office.clone();
+            self.office = Some(cx.new(|_| OfficeView::new(office)));
+        }
+        match &self.office {
             Some(view) => div().size_full().child(view.clone()).into_any_element(),
             None => div().into_any_element(),
         }

@@ -26,6 +26,7 @@ use gpui::{
     StrikethroughStyle, StyledText, UnderlineStyle, div, prelude::*, px,
 };
 
+use crate::preview::ImagePreview;
 use crate::preview::markdown::{Block, Doc, Inline, Item};
 use crate::theme::{
     Colors, fonts,
@@ -35,11 +36,24 @@ use crate::theme::{
 /// Hairline under links and through struck text.
 const RULE: Pixels = px(1.);
 
+/// Tallest a picture inside a document is drawn.
+const IMAGE_MAX_HEIGHT: Pixels = px(480.);
+
 /// Indent of a list item's content and of a block quote.
 const INDENT: Pixels = space::S24;
 
 /// The document as one column of blocks, sized to its parent. `id` must be unique in the window.
 pub fn render(id: &'static str, doc: &Doc, colors: &Colors) -> impl IntoElement {
+    render_with_images(id, doc, &[], colors)
+}
+
+/// [`render`] for a document that has pictures (`Block::Image` indexes `images`).
+pub fn render_with_images(
+    id: &'static str,
+    doc: &Doc,
+    images: &[ImagePreview],
+    colors: &Colors,
+) -> impl IntoElement {
     let body = div()
         .flex()
         .flex_col()
@@ -47,7 +61,11 @@ pub fn render(id: &'static str, doc: &Doc, colors: &Colors) -> impl IntoElement 
         .p(space::S16)
         .text_size(text::BODY.size)
         .text_color(colors.ink)
-        .children(doc.blocks.iter().map(|block| block_element(block, colors)))
+        .children(
+            doc.blocks
+                .iter()
+                .map(|block| block_element(block, colors, images)),
+        )
         .when(doc.truncated, |column| {
             column.child(
                 div()
@@ -59,7 +77,7 @@ pub fn render(id: &'static str, doc: &Doc, colors: &Colors) -> impl IntoElement 
     div().id(id).size_full().overflow_y_scroll().child(body)
 }
 
-fn block_element(block: &Block, colors: &Colors) -> AnyElement {
+fn block_element(block: &Block, colors: &Colors, images: &[ImagePreview]) -> AnyElement {
     match block {
         Block::Heading(level, inline) => {
             let style = match level {
@@ -98,7 +116,11 @@ fn block_element(block: &Block, colors: &Colors) -> AnyElement {
             .border_l_2()
             .border_color(colors.line)
             .text_color(colors.ink2)
-            .children(blocks.iter().map(|block| block_element(block, colors)))
+            .children(
+                blocks
+                    .iter()
+                    .map(|block| block_element(block, colors, images)),
+            )
             .into_any_element(),
         Block::List(first, items) => div()
             .flex()
@@ -109,15 +131,42 @@ fn block_element(block: &Block, colors: &Colors) -> AnyElement {
                     Some(start) => format!("{}.", start.saturating_add(index as u64)),
                     None => "\u{2022}".to_owned(),
                 };
-                list_item(marker, item, colors)
+                list_item(marker, item, colors, images)
             }))
             .into_any_element(),
         Block::Table(header, rows) => table(header, rows, colors).into_any_element(),
         Block::Rule => div().h(RULE).w_full().bg(colors.line).into_any_element(),
+        Block::Image(index) => match images.get(*index) {
+            Some(picture) => div()
+                .max_w_full()
+                .child(
+                    gpui::img(gpui::ImageSource::Render(picture.image.clone()))
+                        .max_w_full()
+                        .max_h(IMAGE_MAX_HEIGHT)
+                        .object_fit(gpui::ObjectFit::Contain),
+                )
+                .into_any_element(),
+            None => div().into_any_element(),
+        },
+        Block::Card(blocks) => div()
+            .flex()
+            .flex_col()
+            .gap(space::S8)
+            .p(space::S16)
+            .bg(colors.well)
+            .border_1()
+            .border_color(colors.line)
+            .rounded(radius::ROW)
+            .children(
+                blocks
+                    .iter()
+                    .map(|block| block_element(block, colors, images)),
+            )
+            .into_any_element(),
     }
 }
 
-fn list_item(marker: String, item: &Item, colors: &Colors) -> Div {
+fn list_item(marker: String, item: &Item, colors: &Colors, images: &[ImagePreview]) -> Div {
     let marker = match item.task {
         Some(true) => "\u{2611}".to_owned(),
         Some(false) => "\u{2610}".to_owned(),
@@ -141,7 +190,11 @@ fn list_item(marker: String, item: &Item, colors: &Colors) -> Div {
                 .flex()
                 .flex_col()
                 .gap(space::S4)
-                .children(item.blocks.iter().map(|block| block_element(block, colors))),
+                .children(
+                    item.blocks
+                        .iter()
+                        .map(|block| block_element(block, colors, images)),
+                ),
         )
 }
 
@@ -195,6 +248,13 @@ fn inline_text(inline: &Inline, colors: &Colors) -> StyledText {
         }
         if run.flags.code {
             style.background_color = Some(colors.field);
+        }
+        if run.flags.underline {
+            style.underline = Some(UnderlineStyle {
+                thickness: RULE,
+                color: None,
+                wavy: false,
+            });
         }
         if run.link.is_some() {
             style.color = Some(colors.ink);
