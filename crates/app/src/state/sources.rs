@@ -638,12 +638,6 @@ fn trim_root(path: &Path) -> String {
         .to_owned()
 }
 
-/// Whether `on_disk` host volumes account for a disk with `data` volumes a person would browse.
-/// A disk that could not be read (`unreadable`) is never covered: its volumes are not known.
-fn host_covers_disk(unreadable: bool, data: usize, on_disk: usize) -> bool {
-    !unreadable && on_disk > 0 && on_disk >= data
-}
-
 /// The sidebar text for a disk. The label alone when no other disk of its group shares it;
 /// otherwise the label with the drive letters of its host volumes, or its device number, so two
 /// disks of one model stay told apart.
@@ -1109,23 +1103,6 @@ impl Sources {
         full.strip_prefix(disk.label.as_ref())
             .and_then(|rest| rest.strip_prefix(" \u{00b7} "))
             .map(str::to_owned)
-    }
-
-    /// True when the host already mounts every volume of `disk`, so the sidebar lists its
-    /// volumes under This computer and not under Disks.
-    pub fn is_host_mounted(&self, disk: &Disk) -> bool {
-        let on_disk = self
-            .host_volumes
-            .iter()
-            .filter(|volume| volume.disk == disk.path)
-            .count();
-        let data = disk
-            .volumes
-            .iter()
-            .filter_map(|&id| self.source(id))
-            .filter(|source| source.system.is_none())
-            .count();
-        host_covers_disk(disk.whole.is_some(), data, on_disk)
     }
 
     /// The Trash and Desktop folders of volume `id` that hold something.
@@ -1745,15 +1722,6 @@ mod tests {
         assert_eq!(layout.volumes[1].label, "boot");
     }
 
-    #[test]
-    fn host_coverage_needs_every_data_volume() {
-        assert!(host_covers_disk(false, 1, 1));
-        assert!(host_covers_disk(false, 2, 3));
-        assert!(!host_covers_disk(false, 2, 1));
-        assert!(!host_covers_disk(false, 1, 0));
-        // A disk that could not be read is never hidden.
-        assert!(!host_covers_disk(true, 0, 2));
-    }
 
     #[test]
     fn host_roots_match_without_their_trailing_slash() {
