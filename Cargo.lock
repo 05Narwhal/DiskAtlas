@@ -1771,6 +1771,7 @@ dependencies = [
  "pdfium-render",
  "pollster 0.4.0",
  "pulldown-cmark",
+ "quick-xml",
  "raw-window-handle",
  "resvg",
  "serde_json",
