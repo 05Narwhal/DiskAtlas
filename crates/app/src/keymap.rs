@@ -209,6 +209,8 @@ pub mod context {
             MovePinUp,
             /// Move the pinned folder the menu was opened on down one place.
             MovePinDown,
+            /// Put back the default pins (Home, Recycle Bin, known folders) that are missing.
+            RestorePins,
         ]
     );
 }

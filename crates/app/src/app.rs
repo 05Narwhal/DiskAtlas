@@ -883,6 +883,16 @@ impl Render for Workspace {
             )
             .bg(colors.chrome)
             .map(crate::theme::track_input)
+            .on_drag_move(
+                |event: &gpui::DragMoveEvent<crate::components::sidebar::ResizeSidebar>,
+                 window,
+                 cx| {
+                    crate::components::sidebar::follow_drag(event, window, cx);
+                },
+            )
+            .on_mouse_up(MouseButton::Left, |_, _, cx| {
+                crate::components::sidebar::persist_width(cx)
+            })
             .text_color(colors.ink)
             .font(fonts::ui_font())
             .text_size(text::BODY.size)
@@ -896,9 +906,11 @@ impl Render for Workspace {
                     .child(
                         div()
                             .flex_none()
-                            .w(size::SIDEBAR)
+                            .relative()
+                            .w(crate::components::sidebar::width(cx))
                             .h_full()
-                            .child(self.sidebar.clone()),
+                            .child(self.sidebar.clone())
+                            .child(crate::components::sidebar::resize_handle(&colors)),
                     )
                     .child(
                         div()

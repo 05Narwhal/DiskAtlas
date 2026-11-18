@@ -158,6 +158,8 @@ pub enum MenuTarget {
     SidebarPin { first: bool, last: bool },
     /// A cloud or app place.
     SidebarCloud,
+    /// The heading of the pinned section.
+    SidebarPins,
     /// A breadcrumb segment. The current folder's segment has nowhere to go.
     Crumb { current: bool },
     /// The search field.
@@ -228,9 +230,14 @@ pub fn build(target: &MenuTarget, state: &MenuState) -> Vec<MenuItem> {
                         *last,
                     ),
                     MenuItem::action("Unpin from sidebar", context::Unpin).icon(Icon::Unpin),
+                    MenuItem::action("Restore default pins", context::RestorePins)
+                        .icon(Icon::Refresh),
                 ]
             },
         ],
+        MenuTarget::SidebarPins => vec![vec![
+            MenuItem::action("Restore default pins", context::RestorePins).icon(Icon::Refresh),
+        ]],
         MenuTarget::SidebarCloud => {
             vec![vec![
                 MenuItem::action("Open", context::Open).icon(Icon::Open),

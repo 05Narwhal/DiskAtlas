@@ -40,6 +40,11 @@ pub struct CloudPlace {
 
 /// The last name of `path`, or the path itself for a root.
 pub fn display_name(path: &str) -> String {
+    match path {
+        HOME_MARK => return "Home".to_owned(),
+        BIN_MARK => return bin_name().to_owned(),
+        _ => {}
+    }
     let trimmed = path.trim_end_matches(['/', '\\']);
     trimmed
         .rsplit(['/', '\\'])
@@ -496,6 +501,238 @@ pub fn first_run(cx: &mut gpui::App) {
     }
 }
 
+// ---- Home, the Recycle Bin and known folders as pins (X2 L3) ----
+
+/// The marker of the Home pin in the `pinned` list.
+pub const HOME_MARK: &str = "home:";
+/// The marker of the Recycle Bin (Trash) pin.
+pub const BIN_MARK: &str = "bin:";
+
+/// Whether a pin is the Home or Recycle Bin marker and not a path.
+pub fn is_marker(pin: &str) -> bool {
+    pin == HOME_MARK || pin == BIN_MARK
+}
+
+/// The one-time migration (`sidebar.pins_v2`): Home and the Recycle Bin at the top of the saved
+/// list when absent, everything else as saved. `None` when both are there already.
+pub fn migrate_v2(list: &[String]) -> Option<Vec<String>> {
+    let mut next = Vec::with_capacity(list.len() + 2);
+    let mut changed = false;
+    for mark in [HOME_MARK, BIN_MARK] {
+        if !list.iter().any(|pin| pin == mark) {
+            next.push(mark.to_owned());
+            changed = true;
+        }
+    }
+    next.extend(list.iter().cloned());
+    next.truncate(MAX_PINS);
+    changed.then_some(next)
+}
+
+/// A known folder of the home folder, for its icon and its place in the default pins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Known {
+    Desktop,
+    Downloads,
+    Documents,
+    Pictures,
+    Music,
+    Videos,
+}
+
+impl Known {
+    /// The default pins after Home and the Recycle Bin, in order.
+    pub const DEFAULT_ORDER: [Known; 6] = [
+        Known::Desktop,
+        Known::Downloads,
+        Known::Documents,
+        Known::Pictures,
+        Known::Music,
+        Known::Videos,
+    ];
+
+    fn folder_name(self) -> &'static str {
+        match self {
+            Known::Desktop => "Desktop",
+            Known::Downloads => "Downloads",
+            Known::Documents => "Documents",
+            Known::Pictures => "Pictures",
+            Known::Music => "Music",
+            Known::Videos => "Videos",
+        }
+    }
+
+    /// The Windows `shell:` name, which follows a folder the user moved (OneDrive).
+    fn shell_name(self) -> &'static str {
+        match self {
+            Known::Desktop => "shell:Desktop",
+            Known::Downloads => "shell:Downloads",
+            Known::Documents => "shell:Personal",
+            Known::Pictures => "shell:My Pictures",
+            Known::Music => "shell:My Music",
+            Known::Videos => "shell:My Video",
+        }
+    }
+
+    /// Its icon.
+    pub fn icon(self) -> crate::theme::Icon {
+        use crate::theme::Icon;
+        match self {
+            Known::Desktop => Icon::Desktop,
+            Known::Downloads => Icon::Downloads,
+            Known::Documents => Icon::Documents,
+            Known::Pictures => Icon::Pictures,
+            Known::Music => Icon::Music,
+            Known::Videos => Icon::Videos,
+        }
+    }
+}
+
+/// Where each known folder is: through the shell on Windows (which follows moved folders), the
+/// usual names under the home folder otherwise, and on Linux what `user-dirs.dirs` says. Looked
+/// up once.
+pub fn known_dirs() -> &'static [(Known, PathBuf)] {
+    static DIRS: std::sync::OnceLock<Vec<(Known, PathBuf)>> = std::sync::OnceLock::new();
+    DIRS.get_or_init(|| {
+        let home = home();
+        let xdg = home
+            .as_deref()
+            .filter(|_| cfg!(target_os = "linux"))
+            .and_then(|home| std::fs::read_to_string(home.join(".config/user-dirs.dirs")).ok());
+        Known::DEFAULT_ORDER
+            .iter()
+            .filter_map(|&known| {
+                let found = crate::platform::shell::known_folder(known.shell_name())
+                    .or_else(|| {
+                        xdg.as_deref()
+                            .and_then(|text| xdg_dir(text, known, home.as_deref()?))
+                    })
+                    .or_else(|| Some(home.as_deref()?.join(known.folder_name())))?;
+                Some((known, found))
+            })
+            .collect()
+    })
+}
+
+/// One line of `user-dirs.dirs`: `XDG_MUSIC_DIR="$HOME/Music"`.
+fn xdg_dir(text: &str, known: Known, home: &Path) -> Option<PathBuf> {
+    let key = match known {
+        Known::Desktop => "XDG_DESKTOP_DIR",
+        Known::Downloads => "XDG_DOWNLOAD_DIR",
+        Known::Documents => "XDG_DOCUMENTS_DIR",
+        Known::Pictures => "XDG_PICTURES_DIR",
+        Known::Music => "XDG_MUSIC_DIR",
+        Known::Videos => "XDG_VIDEOS_DIR",
+    };
+    let line = text
+        .lines()
+        .take(64)
+        .find_map(|line| line.trim().strip_prefix(key)?.strip_prefix('='))?;
+    let value = line.trim().trim_matches('"');
+    let path = match value.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None => PathBuf::from(value),
+    };
+    (value.len() <= MAX_PATH && path.is_absolute()).then_some(path)
+}
+
+/// The known folder `path` is, if any.
+pub fn known_of(path: &str) -> Option<Known> {
+    known_dirs()
+        .iter()
+        .find(|(_, dir)| same(&dir.display().to_string(), path))
+        .map(|(known, _)| *known)
+}
+
+/// The known folders that live directly inside `folder`, by name. Empty for nearly every
+/// folder, so a listing can ask once per paint and then compare names.
+pub fn known_children(folder: &Path) -> Vec<(String, Known)> {
+    known_dirs()
+        .iter()
+        .filter(|(_, dir)| {
+            dir.parent().is_some_and(|parent| {
+                same(&parent.display().to_string(), &folder.display().to_string())
+            })
+        })
+        .filter_map(|(known, dir)| {
+            Some((dir.file_name()?.to_string_lossy().to_lowercase(), *known))
+        })
+        .collect()
+}
+
+/// The icon of the entry `name` among `known` (from [`known_children`]).
+pub fn known_icon(known: &[(String, Known)], name: &str) -> Option<crate::theme::Icon> {
+    if known.is_empty() {
+        return None;
+    }
+    let name = name.to_lowercase();
+    known
+        .iter()
+        .find(|(known, _)| *known == name)
+        .map(|(_, k)| k.icon())
+}
+
+/// The icon of a pin that is a folder: the known folder's, else the pinned-folder glyph.
+pub fn pin_icon(path: &str) -> crate::theme::Icon {
+    known_of(path).map_or(crate::theme::Icon::FolderPin, Known::icon)
+}
+
+/// The sidebar label of the Recycle Bin.
+pub fn bin_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "Recycle Bin"
+    } else {
+        "Trash"
+    }
+}
+
+/// The default pins: Home, the Recycle Bin, then the known folders that exist.
+pub fn default_list() -> Vec<String> {
+    let mut list = vec![HOME_MARK.to_owned(), BIN_MARK.to_owned()];
+    list.extend(
+        known_dirs()
+            .iter()
+            .filter(|(_, dir)| dir.is_dir())
+            .map(|(_, dir)| dir.display().to_string()),
+    );
+    list
+}
+
+/// "Restore default pins": `list` plus the defaults it lacks. Home and the Recycle Bin go to the
+/// top, the folders to the end. `None` when nothing was missing.
+pub fn restore_defaults(list: &[String], defaults: &[String]) -> Option<Vec<String>> {
+    let mut next = migrate_v2(list).unwrap_or_else(|| list.to_vec());
+    for path in defaults.iter().filter(|pin| !is_marker(pin)) {
+        if let Some(added) = add(&next, path) {
+            next = added;
+        }
+    }
+    (next != list).then_some(next)
+}
+
+/// "Restore default pins" for the sidebar's section menu.
+pub fn restore(cx: &mut gpui::App) {
+    use crate::state::settings::Settings;
+    let current = Settings::get(cx).list_of("pinned").to_vec();
+    if let Some(next) = restore_defaults(&current, &default_list()) {
+        Settings::set_list(cx, "pinned", next);
+    }
+}
+
+/// Runs the one-time migration of `sidebar.pins_v2` (call once at start, after `first_run`).
+/// A fresh install with nothing pinned gets the defaults when the import is done.
+pub fn migrate(cx: &mut gpui::App) {
+    use crate::state::settings::{SettingValue, Settings};
+    if Settings::get(cx).text_of("sidebar.pins_v2") == Some("yes") {
+        return;
+    }
+    Settings::set(cx, "sidebar.pins_v2", SettingValue::Text("yes".into()));
+    let current = Settings::get(cx).list_of("pinned").to_vec();
+    if let Some(next) = migrate_v2(&current) {
+        Settings::set_list(cx, "pinned", next);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -633,5 +870,58 @@ mod tests {
         assert_eq!(display_name("/a/b/"), "b");
         assert_eq!(display_name(r"C:\Users\x"), "x");
         assert_eq!(display_name("/"), "/");
+    }
+}
+#[cfg(test)]
+mod marker_tests {
+    use super::*;
+
+    #[test]
+    fn migration_puts_home_and_bin_on_top_once() {
+        let saved = vec!["/a".to_owned(), "/b".to_owned()];
+        let once = migrate_v2(&saved).expect("changes");
+        assert_eq!(once, [HOME_MARK, BIN_MARK, "/a", "/b"]);
+        assert_eq!(migrate_v2(&once), None);
+        // One already there (the user moved it): only the other is added.
+        let partial = vec!["/a".to_owned(), BIN_MARK.to_owned()];
+        assert_eq!(migrate_v2(&partial).unwrap(), [HOME_MARK, "/a", BIN_MARK]);
+    }
+
+    #[test]
+    fn migration_never_grows_past_the_cap() {
+        let full: Vec<String> = (0..MAX_PINS).map(|n| format!("/p{n}")).collect();
+        assert_eq!(migrate_v2(&full).unwrap().len(), MAX_PINS);
+    }
+
+    fn abs(name: &str) -> String {
+        if cfg!(windows) {
+            format!(r"C:\{name}")
+        } else {
+            format!("/{name}")
+        }
+    }
+
+    #[test]
+    fn restore_adds_only_what_is_missing() {
+        let (desktop, music, other) = (abs("h/Desktop"), abs("h/Music"), abs("x"));
+        let defaults = vec![
+            HOME_MARK.to_owned(),
+            BIN_MARK.to_owned(),
+            desktop.clone(),
+            music.clone(),
+        ];
+        let saved = vec![music.clone(), other.clone()];
+        let next = restore_defaults(&saved, &defaults).unwrap();
+        assert_eq!(next, [HOME_MARK, BIN_MARK, &music, &other, &desktop]);
+        assert_eq!(restore_defaults(&next, &defaults), None);
+    }
+
+    #[test]
+    fn xdg_lines_are_read_and_hostile_ones_refused() {
+        let home = PathBuf::from(abs("home/u"));
+        let text = "XDG_MUSIC_DIR=\"$HOME/Tunes\"\nXDG_VIDEOS_DIR=\"relative\"\n";
+        assert_eq!(xdg_dir(text, Known::Music, &home), Some(home.join("Tunes")));
+        assert_eq!(xdg_dir(text, Known::Videos, &home), None);
+        assert_eq!(xdg_dir("", Known::Music, &home), None);
     }
 }
