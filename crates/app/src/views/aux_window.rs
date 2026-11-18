@@ -81,6 +81,9 @@ pub struct AuxOptions {
     /// Draws a keep on top toggle in the bar, bound to this boolean setting (Quick Look). It is
     /// a Windows setting, so the button is drawn there only.
     pub pin_setting: Option<&'static str>,
+    /// Draws a full screen toggle between the pin and Close (Quick Look), styled like the main
+    /// window's.
+    pub full_screen: bool,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -410,7 +413,11 @@ pub fn open<V: Render + Focusable>(
         &displays,
     );
     let (key, title) = (options.bounds_key, options.title.clone());
-    let (minimizable, pin_setting) = (options.minimizable, options.pin_setting);
+    let (minimizable, pin_setting, full_screen) = (
+        options.minimizable,
+        options.pin_setting,
+        options.full_screen,
+    );
     let window_options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
@@ -435,7 +442,18 @@ pub fn open<V: Render + Focusable>(
     let handle = cx.open_window(window_options, move |window, cx| {
         let body = build(window, cx);
         window.focus(&body.focus_handle(cx));
-        cx.new(|cx| AuxFrame::new(body, key, title, minimizable, pin_setting, window, cx))
+        cx.new(|cx| {
+            AuxFrame::new(
+                body,
+                key,
+                title,
+                minimizable,
+                pin_setting,
+                full_screen,
+                window,
+                cx,
+            )
+        })
     })?;
     let handle: AnyWindowHandle = handle.into();
     cx.default_global::<AuxWindows>().open.push((handle, key));
@@ -450,8 +468,13 @@ struct AuxFrame<V: 'static> {
     focus: FocusHandle,
     minimizable: bool,
     pin_setting: Option<&'static str>,
-    /// Whether the pointer is over the minimize, pin and close buttons; `None` until it was.
-    hover: [Option<bool>; 3],
+    full_screen: bool,
+    /// Whether the pointer is over the minimize, pin, close and full screen buttons; `None`
+    /// until it was.
+    hover: [Option<bool>; 4],
+    /// Whether the window was last seen full screen, so the icon cross-fades on a change.
+    was_fullscreen: bool,
+    fullscreen_changed: bool,
     /// Whether the pin was toggled, which turns its icon cross-fade on.
     pin_toggled: bool,
     /// The pending save of the bounds; a newer change replaces it.
@@ -460,12 +483,14 @@ struct AuxFrame<V: 'static> {
 }
 
 impl<V: Render + Focusable> AuxFrame<V> {
+    #[allow(clippy::too_many_arguments)] // the frame is built from the options one field at a time
     fn new(
         body: Entity<V>,
         bounds_key: &'static str,
         title: SharedString,
         minimizable: bool,
         pin_setting: Option<&'static str>,
+        full_screen: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -484,7 +509,10 @@ impl<V: Render + Focusable> AuxFrame<V> {
             focus: cx.focus_handle(),
             minimizable,
             pin_setting,
-            hover: [None; 3],
+            full_screen,
+            hover: [None; 4],
+            was_fullscreen: false,
+            fullscreen_changed: false,
             pin_toggled: false,
             saving: None,
             _bounds: subscription,
@@ -505,7 +533,7 @@ impl<V: Render + Focusable> AuxFrame<V> {
         close_window(window, cx);
     }
 
-    /// A hover listener for the button at `index` (0 minimize, 1 pin, 2 close).
+    /// A hover listener for the button at `index` (0 minimize, 1 pin, 2 close, 3 full screen).
     fn hover_of(
         &self,
         index: usize,
@@ -522,7 +550,7 @@ impl<V: Render + Focusable> AuxFrame<V> {
     /// The bar's right end: the pin and Minimize when asked for, a divider before them, then
     /// Close. On Windows the control areas make the system act on the clicks; elsewhere the
     /// click handlers do.
-    fn controls(&self, colors: Colors, cx: &mut Context<Self>) -> Div {
+    fn controls(&self, window: &Window, colors: Colors, cx: &mut Context<Self>) -> Div {
         let reduced = motion::reduced(cx);
         let is_windows = cfg!(target_os = "windows");
         let spec = |id, glyph, index: usize| ControlSpec {
@@ -561,6 +589,25 @@ impl<V: Render + Focusable> AuxFrame<V> {
                 }))),
             ));
         }
+        if self.full_screen {
+            let full = window.is_fullscreen();
+            row = row.child(window_control(
+                ControlSpec {
+                    previous: Some(if full { icon::EXPAND } else { icon::CONTRACT }),
+                    swap: self.fullscreen_changed,
+                    state: full,
+                    ..spec(
+                        "aux-full-screen",
+                        if full { icon::CONTRACT } else { icon::EXPAND },
+                        3,
+                    )
+                },
+                colors,
+                reduced,
+                self.hover_of(3, cx),
+                Some(Box::new(|_, window, _| window.toggle_fullscreen())),
+            ));
+        }
         if self.minimizable {
             row = row.child(window_control(
                 ControlSpec {
@@ -574,7 +621,7 @@ impl<V: Render + Focusable> AuxFrame<V> {
                     .then(|| -> ClickHandler { Box::new(|_, window, _| window.minimize_window()) }),
             ));
         }
-        if pin.is_some() || self.minimizable {
+        if pin.is_some() || self.minimizable || self.full_screen {
             row = row.child(caption_divider(colors));
         }
         row.child(window_control(
@@ -645,6 +692,9 @@ pub fn caption_drag(bar: Stateful<Div>, window: &Window) -> Stateful<Div> {
 impl<V: Render + Focusable> Render for AuxFrame<V> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = Theme::get(cx).colors;
+        let fullscreen = window.is_fullscreen();
+        self.fullscreen_changed = fullscreen != self.was_fullscreen;
+        self.was_fullscreen = fullscreen;
         let is_macos = cfg!(target_os = "macos");
         let left_padding = if is_macos {
             metrics::TRAFFIC_LIGHT_SPACE
@@ -673,7 +723,9 @@ impl<V: Render + Focusable> Render for AuxFrame<V> {
                     .child(self.title.clone()),
             )
             // macOS has its traffic lights.
-            .when(!is_macos, |bar| bar.child(self.controls(colors, cx)));
+            .when(!is_macos, |bar| {
+                bar.child(self.controls(window, colors, cx))
+            });
         div()
             .size_full()
             .flex()
@@ -795,6 +847,7 @@ mod tests {
             cascade,
             minimizable: false,
             pin_setting: None,
+            full_screen: false,
         }
     }
 

@@ -613,6 +613,7 @@ pub fn show(cx: &mut App, section: Option<Section>, query: &str) {
         cascade: false,
         minimizable: true,
         pin_setting: None,
+        full_screen: false,
     };
     let query = query.to_owned();
     match aux_window::open(options, cx, move |_, cx| {

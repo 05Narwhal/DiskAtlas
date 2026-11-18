@@ -71,6 +71,7 @@ pub fn open(
         cascade: true,
         minimizable: false,
         pin_setting: None,
+        full_screen: false,
     };
     aux_window::open(options, cx, move |_, cx| {
         cx.new(|cx| PropertiesView::new(target, env, cx))

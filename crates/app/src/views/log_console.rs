@@ -121,6 +121,7 @@ pub fn open(cx: &mut App) {
         cascade: false,
         minimizable: true,
         pin_setting: None,
+        full_screen: false,
     };
     match aux_window::open(options, cx, |_, cx| cx.new(LogConsole::new)) {
         Ok(handle) => cx.default_global::<ConsoleSlot>().handle = Some(handle),
