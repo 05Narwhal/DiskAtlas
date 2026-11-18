@@ -112,3 +112,32 @@ fmt, clippy `-D warnings` and `cargo test --workspace` (1162 lib, 914 app) pass.
 ### Hand-check for Julian
 
 - Drag each header divider; restart keeps widths per view kind (folder, disk, search results). Double click a divider fits it. Hover a cut name or path: tooltip. Right click > Label: dots, check on the current label. Settings > Appearance > Show contents on folder icons with the icon view at 96 px or more.
+
+## L5: More menu, Properties, log window (2026-11-18, Sonnet)
+
+### Done
+
+- "More" menu (item 20): Copy name, Copy path in quotes, Duplicate (Ctrl+D, `copy_into` KeepBoth beside the original, undoable as a copy), Open in terminal (Windows Terminal, else PowerShell with the folder as an argument; `open -a Terminal`; `$TERMINAL` or `x-terminal-emulator`; `ops/launch.rs`, no `unsafe`), Checksum… (opens Properties, where the Checksum section calculates), Hide or show (Windows: `attrib +h/-h`; Unix: dot rename after a prompt), Select all of this kind (`Listing::select_same_kind`). Items that cannot act are greyed with a reason ("Only for files on this computer", "Pick one file"). "Open in new window" is not added: wait for S2 on `dev`.
+- Properties (item 17): `state/meta.rs` has `MetaProvider` (`id`, `applies`, `rows`), `MetaProviders` global, `register`, `register_builtin`. `SectionId::Provided(key)` carries a provider's section; the window runs each applying provider on the background executor, after the Image details, for a file on this computer; collapse is saved with the other sections (keys in `PROVIDED_IDS`: media, document, labels). Media (P3) is wired: `preview::media::facts_of(&Probe)` through ffprobe. Values longer than 120 characters fold to two lines with More / Less.
+- Log window (item 32): measured GPUI `list` so wrapped lines never overlap; Wrap chip (on by default); dim timestamp and crate-relative `file:line`; message in the level colour through new tokens `log_error` to `log_trace` (both palettes, both theme files, `docs/themes.md`); click selects a line, Ctrl+C copies it; chips are tab stops with the keyboard-only ring (Enter/Space click through GPUI).
+- Tests: `ops::launch` (3), `log_console` split (2), provider registry and media name check (2), collapsed round trip with a provided key (1); menu tests updated. fmt, clippy `-D warnings` and `cargo test --workspace` pass. Dark screenshots: log window and the More submenu (`shots/l5-log-dark.png`, `shots/l5-more.png`).
+
+### Not done, and why
+
+- **MD5 and SHA-1 checksums** (spec lists them): the Checksum section still hashes SHA-256 only. Needs `Phase::Done` to carry three digests, and `md-5` and `sha1` (RustCrypto, same family as `sha2`). Left for a follow-up in L5's area; copy buttons exist as the row's right-click Copy.
+- **Properties header redesign**: the header already has tile, name, kind and size line; the name is **not editable**, and no thumbnail yet.
+- **Labels, rating and comment section**: not built (no rating/comment store exists; S8 owns it). Its key `labels` is reserved in `PROVIDED_IDS`.
+- **Document provider** (P4/P5): reserved key `document`; they register a `MetaProvider`.
+- Light screenshots and a Properties screenshot were not taken (Media needs ffmpeg beside the app).
+- Log lines: the "Follow" scroll uses `scroll_to_reveal_item` on the last row; with Wrap on very long bursts it was only checked on a few lines.
+
+### Asks for other lanes
+
+- Lane P: P3's Media section is already wired through `MediaMeta`. P4 and P5: implement `MetaProvider` with id `document` and `register` it in `register_builtin` (or at their own start-up).
+- Lane S: S2 `Open in new window` goes into the More menu in `state/menus.rs` (search `host_ok`). S8 uses the `labels` key.
+
+### Hand-check for Julian
+
+- Right-click a file, More: each item. Ctrl+D copies beside the original ("name (2)"); Ctrl+Z undoes. Open in terminal opens in the folder. Hide or show toggles the hidden attribute (the item disappears when "show hidden" is off).
+- Log window: long lines wrap; Wrap off clips; click a line then Ctrl+C; Tab through the chips.
+- Properties on a video or song with ffmpeg beside the app: a Media section; a long value (a path list, a comment) folds with More.
