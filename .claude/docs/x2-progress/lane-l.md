@@ -173,3 +173,7 @@ fmt, clippy `-D warnings` and `cargo test --workspace` (1162 lib, 914 app) pass.
 
 - Right-click the toolbar > Customize toolbar...: drag a tile onto the bar between two buttons, drag a bar button to reorder, drag a bar button onto the sheet to remove it, pick Icon and text, Restore defaults, Esc. Restart: the bar is as you left it. A narrow window: the rightmost items go into More.
 - Right-click a sidebar heading > Customize sidebar...: drag a section by its grip, hide a section and a few rows with the eye, Done; View > Show hidden sidebar items shows them dim; Restore brings everything back.
+
+### Checkpoint
+
+fmt, clippy `-D warnings` and `cargo test --workspace` (1162 lib, 977 app) pass after rebasing on S2. `dev` fast-forwarded to `06fefa0` on 2026-11-18. S2 is on `dev` now, so the "Open in new window" item of the More menu (L5 ask) can be added; L7 is next and rebases first.
