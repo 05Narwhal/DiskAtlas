@@ -351,24 +351,34 @@ impl PdfPreview {
 
     /// The facts for Properties' PDF section and the Quick Look caption: label and value.
     /// This is the provider function X2 asks L5's `MetaProvider` to call.
+    #[allow(dead_code)] // The viewer reads `facts_of`; L5's MetaProvider calls this.
     pub fn facts(&self) -> Vec<(&'static str, String)> {
-        let mut out = Vec::new();
-        for (label, value) in [
-            ("Title", self.info.title.clone()),
-            ("Author", self.info.author.clone()),
-            ("Subject", self.info.subject.clone()),
-            ("Producer", self.info.producer.clone()),
-        ] {
-            out.extend(value.map(|value| (label, value)));
-        }
-        if self.total_pages > 0 {
-            out.push(("Pages", self.total_pages.to_string()));
-        }
-        if let Some(first) = self.pages.first() {
-            out.push(("Page size", page_size_text(*first)));
-        }
-        out
+        facts_of(&self.info, &self.pages, self.total_pages)
     }
+}
+
+/// Label and value pairs for a document's information, page count and first page's size.
+pub fn facts_of(
+    info: &PdfInfo,
+    pages: &[PageSize],
+    total_pages: usize,
+) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    for (label, value) in [
+        ("Title", info.title.clone()),
+        ("Author", info.author.clone()),
+        ("Subject", info.subject.clone()),
+        ("Producer", info.producer.clone()),
+    ] {
+        out.extend(value.map(|value| (label, value)));
+    }
+    if total_pages > 0 {
+        out.push(("Pages", total_pages.to_string()));
+    }
+    if let Some(first) = pages.first() {
+        out.push(("Page size", page_size_text(*first)));
+    }
+    out
 }
 
 /// "A4 (210 × 297 mm)" or "8.5 × 11 in" for a size in points.

@@ -66,6 +66,7 @@ use crate::views::aux_window::{self, AuxOptions};
 use crate::views::bytes::BytesView;
 use crate::views::media_view::{MediaView, SEEK_STEP};
 use crate::views::model_view::{self, ModelView};
+use crate::views::pdf_view::PdfView;
 use crate::views::table_view::TableView;
 
 /// A horizontal key press scrolls the text by this fraction of its width.
@@ -166,6 +167,8 @@ pub struct QuickLookPanel {
     media: Option<Entity<MediaView>>,
     /// The grid of the CSV file on screen.
     table: Option<Entity<TableView>>,
+    /// The viewer of the PDF on screen.
+    pdf: Option<Entity<PdfView>>,
     /// Rendered (true) or Source for Markdown files; kept while the window lives.
     rendered: bool,
     /// The parsed Markdown, with the generation it was parsed for.
@@ -206,6 +209,7 @@ impl QuickLookPanel {
             html: cx.new(|_| HtmlPane::default()),
             model: None,
             table: None,
+            pdf: None,
             media: None,
             rendered: true,
             markdown: None,
@@ -664,6 +668,12 @@ impl QuickLookPanel {
         let generation = quick_look.generation();
         let loading = quick_look.show_loading();
         let stream = quick_look.stream();
+        // Another file or state: the PDF viewer's pictures go.
+        if !matches!(state, LoadState::Ready(Preview::Pdf(_)))
+            && let Some(old) = self.pdf.take()
+        {
+            old.update(cx, |view, cx| view.release(cx));
+        }
         match state {
             LoadState::Idle => {
                 message("Select a file to preview it.", None, colors).into_any_element()
@@ -705,55 +715,59 @@ impl QuickLookPanel {
             LoadState::Ready(Preview::Model(model)) => self.model_tab(&model, colors, cx),
             LoadState::Ready(Preview::Media(media)) => self.media_tab(&media, colors, cx),
             LoadState::Ready(Preview::Table(table)) => self.table_tab(&table, cx),
-            LoadState::Ready(Preview::Pdf(pdf)) => Self::pdf_tab(&pdf, colors),
+            LoadState::Ready(Preview::Pdf(pdf)) => self.pdf_tab(&pdf, colors, cx),
         }
     }
 
-    /// A PDF: its first page with the facts under it, or the reason there is no page.
-    /// (The scrolling viewer with zoom and Find is the rest of P4.)
-    fn pdf_tab(pdf: &PdfPreview, colors: &Colors) -> AnyElement {
+    /// A PDF: the scrolling viewer, or the reason there is none.
+    fn pdf_tab(&mut self, pdf: &PdfPreview, colors: &Colors, cx: &mut Context<Self>) -> AnyElement {
         use crate::preview::pdf::PdfStatus;
-        match (pdf.status, pdf.poster.as_ref()) {
-            (PdfStatus::NoLibrary, _) => message(
+        if pdf.status == PdfStatus::NoLibrary {
+            return message(
                 "Install pdfium to read PDF files here.",
                 Some("Put pdfium.dll (libpdfium.so, libpdfium.dylib) next to Disk Atlas."),
                 colors,
             )
-            .into_any_element(),
-            (PdfStatus::Locked, _) => message(
-                "This PDF is password protected.",
-                Some("Opening it with a password is not built yet."),
-                colors,
-            )
-            .into_any_element(),
-            (PdfStatus::Ready, Some(poster)) => {
-                let facts = pdf
-                    .facts()
-                    .into_iter()
-                    .map(|(label, value)| format!("{label}: {value}"));
-                let line = facts.collect::<Vec<_>>().join("  ·  ");
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .child(div().flex_1().min_h_0().child(Self::image_tab(poster)))
-                    .child(
-                        div()
-                            .flex_none()
-                            .px(space::S16)
-                            .py(space::S4)
-                            .border_t_1()
-                            .border_color(colors.line)
-                            .text_size(text::SMALL.size)
-                            .text_color(colors.ink3)
-                            .truncate()
-                            .child(SharedString::from(line)),
-                    )
-                    .into_any_element()
+            .into_any_element();
+        }
+        let stale = self
+            .pdf
+            .as_ref()
+            .is_some_and(|view| !view.read(cx).is_for(pdf));
+        if stale && let Some(old) = self.pdf.take() {
+            old.update(cx, |view, cx| view.release(cx));
+        }
+        let view = match &self.pdf {
+            Some(view) => view.clone(),
+            None => {
+                let focus = self.focus.clone();
+                let view = cx.new(|cx| PdfView::new(pdf, focus, cx));
+                self.pdf = Some(view.clone());
+                view
             }
-            (PdfStatus::Ready, None) => {
-                message("The first page could not be drawn.", None, colors).into_any_element()
+        };
+        div().size_full().child(view).into_any_element()
+    }
+
+    /// Whether the Preview tab shows a PDF the viewer has open.
+    fn shows_pdf(&self, cx: &Context<Self>) -> bool {
+        let quick_look = self.quick_look.read(cx);
+        quick_look.tab() == Tab::Preview
+            && matches!(quick_look.state(), LoadState::Ready(Preview::Pdf(_)))
+    }
+
+    /// Runs `act` on the PDF viewer when one is on screen; false when none is.
+    fn with_pdf(
+        &mut self,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut PdfView, &mut Context<PdfView>),
+    ) -> bool {
+        match (&self.pdf, self.shows_pdf(cx)) {
+            (Some(view), true) => {
+                view.update(cx, act);
+                true
             }
+            _ => false,
         }
     }
 
@@ -1316,10 +1330,26 @@ impl Render for QuickLookPanel {
                 }),
             )
             .on_action(cx.listener(|this, _: &actions::ScrollPageUp, _, cx| {
-                this.scroll_text(0, -1, cx);
+                if !this.with_pdf(cx, |view, cx| view.scroll_page(-1, cx)) {
+                    this.scroll_text(0, -1, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &actions::ScrollPageDown, _, cx| {
-                this.scroll_text(0, 1, cx);
+                if !this.with_pdf(cx, |view, cx| view.scroll_page(1, cx)) {
+                    this.scroll_text(0, 1, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &actions::PdfFind, window, cx| {
+                this.with_pdf(cx, |view, cx| view.open_find(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &actions::PdfZoomIn, _, cx| {
+                this.with_pdf(cx, |view, cx| view.zoom_by(1.25, cx));
+            }))
+            .on_action(cx.listener(|this, _: &actions::PdfZoomOut, _, cx| {
+                this.with_pdf(cx, |view, cx| view.zoom_by(0.8, cx));
+            }))
+            .on_action(cx.listener(|this, _: &actions::PdfFitWidth, _, cx| {
+                this.with_pdf(cx, |view, cx| view.fit_width(cx));
             }))
             .on_action(cx.listener(|this, _: &actions::ScrollLeft, _, cx| {
                 if !this.with_player(cx, |view, cx| view.seek_by(-SEEK_STEP, cx)) {

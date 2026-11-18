@@ -1,0 +1,1049 @@
+// Disk Atlas - A cross-platform filesystem explorer.
+//
+// Copyright (C) 2026 Julian A. Loy.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//
+// See the LICENSE file for the full license text.
+
+//! The scrolling PDF viewer in the Quick Look Preview tab (X2 P4, spec §4.4).
+//!
+//! A `gpui::list` of pages whose heights come from the page sizes in points and the zoom, so
+//! the scroll bar is right before any page is drawn. Pages are rendered on demand on the
+//! background executor at the size they are shown, kept in a small cache (by bytes, farthest
+//! from the view out first) and drawn with the search hits over them. Find searches every page
+//! in batches and jumps between matches; an encrypted file asks for its password.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnimationExt, App, Bounds, Context, FocusHandle, Hsla, ImageSource, KeyDownEvent,
+    ListAlignment, ListOffset, ListState, ObjectFit, Pixels, Render, RenderImage, SharedString,
+    Size, Stateful, Window, canvas, div, img, list, prelude::*, px, size,
+};
+
+use crate::format::grouped;
+use crate::keymap::{PDF_INPUT, pdf as actions};
+use crate::preview::PdfPreview;
+use crate::preview::pdf::{
+    HitRect, OpenError, PageSize, PdfInfo, PdfSession, PdfStatus, facts_of, render_image,
+};
+use crate::theme::{
+    Colors, Theme, metrics, motion,
+    scale::{radius, space, text},
+};
+
+/// Pixels per point at 100 % (96 dpi over 72).
+const PX_PER_POINT: f32 = 96.0 / 72.0;
+/// The zoom range, as multiples of 100 %.
+const ZOOM_MIN: f32 = 0.25;
+const ZOOM_MAX: f32 = 5.0;
+/// One zoom step.
+const ZOOM_STEP: f32 = 1.25;
+/// A shown page is never larger than this many pixels on a side.
+const PAGE_PX_MAX: f32 = 16_000.0;
+/// Rendered pages kept, as bytes of pixels.
+const CACHE_BYTES: u64 = 192 * 1024 * 1024;
+/// Pages kept at least, whatever their size.
+const CACHE_MIN_PAGES: usize = 3;
+/// A cached picture is redrawn when the size asked for is this far from the one it was drawn at.
+const RERENDER_RATIO: f32 = 0.2;
+/// Pages searched per background step.
+const FIND_BATCH: usize = 8;
+/// Matches kept.
+const FIND_MAX_MATCHES: usize = 5000;
+/// Typing pause before a search starts.
+const FIND_DEBOUNCE: Duration = Duration::from_millis(200);
+/// Longest Find or password text.
+const INPUT_MAX_CHARS: usize = 200;
+
+/// How the pages are sized.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Fit {
+    /// Each page as wide as the view.
+    Width,
+    /// Each page whole inside the view.
+    Page,
+    /// A multiple of 100 %.
+    Zoom(f32),
+}
+
+enum State {
+    Opening,
+    /// Encrypted; `wrong` after a failed try.
+    Locked {
+        wrong: bool,
+        trying: bool,
+    },
+    Ready,
+    Failed(SharedString),
+}
+
+/// One rendered page.
+struct Cached {
+    image: Arc<RenderImage>,
+    /// The width in device pixels it was asked for (not the bitmap's, which may be capped).
+    asked: u32,
+    bytes: u64,
+    at: Instant,
+}
+
+/// Find: the text, its matches and where the view is among them.
+#[derive(Default)]
+struct Find {
+    text: String,
+    searching: bool,
+    hits: HashMap<usize, Vec<HitRect>>,
+    /// `(page, index in hits[page])`, in page order.
+    matches: Vec<(usize, usize)>,
+    current: Option<usize>,
+}
+
+/// One PDF on screen.
+pub struct PdfView {
+    bytes: Arc<Vec<u8>>,
+    state: State,
+    session: Option<Arc<PdfSession>>,
+    pages: Arc<[PageSize]>,
+    total_pages: usize,
+    list: ListState,
+    fit: Fit,
+    /// The viewport the heights were laid out for, and the one the canvas last measured.
+    laid: Size<Pixels>,
+    measured: Rc<Cell<Size<Pixels>>>,
+    /// Width of the widest page plus margins, for the horizontal pan.
+    content_width: Pixels,
+    cache: HashMap<usize, Cached>,
+    cache_bytes: u64,
+    pending: std::collections::HashSet<usize>,
+    find: Option<Find>,
+    /// Bumped whenever a search starts or ends; a running search stops when it moves on.
+    find_epoch: u64,
+    /// The password box has been given focus.
+    asked_focus: bool,
+    password: String,
+    /// Where focus goes back to when a box closes.
+    restore: FocusHandle,
+    input_focus: FocusHandle,
+    reduced_motion: bool,
+    /// Title, author, pages and page size, one line.
+    facts: SharedString,
+}
+
+impl PdfView {
+    /// A viewer for `pdf` (Ready or Locked). `restore` is the panel's focus handle.
+    pub fn new(pdf: &PdfPreview, restore: FocusHandle, cx: &mut Context<Self>) -> Self {
+        let mut this = Self {
+            bytes: pdf.bytes.clone(),
+            state: State::Opening,
+            session: None,
+            pages: Arc::from([]),
+            total_pages: 0,
+            list: ListState::new(0, ListAlignment::Top, px(800.)),
+            fit: Fit::Width,
+            laid: size(px(600.), px(600.)),
+            measured: Rc::new(Cell::new(Size::default())),
+            content_width: px(0.),
+            cache: HashMap::new(),
+            cache_bytes: 0,
+            pending: Default::default(),
+            find: None,
+            find_epoch: 0,
+            asked_focus: false,
+            password: String::new(),
+            restore,
+            input_focus: cx.focus_handle(),
+            reduced_motion: motion::reduced(cx),
+            facts: facts_line(&pdf.info, &pdf.pages, pdf.total_pages),
+        };
+        // The page counter follows the scroll.
+        let weak = cx.entity().downgrade();
+        this.list.set_scroll_handler(move |_, _, cx| {
+            weak.update(cx, |_, cx| cx.notify()).ok();
+        });
+        if pdf.status == PdfStatus::Locked {
+            this.state = State::Locked {
+                wrong: false,
+                trying: false,
+            };
+        } else {
+            this.open(None, cx);
+        }
+        this
+    }
+
+    /// Whether this view shows `pdf`.
+    pub fn is_for(&self, pdf: &PdfPreview) -> bool {
+        Arc::ptr_eq(&self.bytes, &pdf.bytes)
+    }
+
+    /// Frees the page pictures. The view is dropped after.
+    pub fn release(&mut self, cx: &mut Context<Self>) {
+        for (_, cached) in self.cache.drain() {
+            let image = cached.image;
+            cx.defer(move |cx| cx.drop_image(image, None));
+        }
+        self.cache_bytes = 0;
+        self.session = None;
+        self.find_epoch += 1;
+    }
+
+    /// Opens the document on the background executor.
+    fn open(&mut self, password: Option<String>, cx: &mut Context<Self>) {
+        let bytes = self.bytes.clone();
+        cx.spawn(async move |this, cx| {
+            let opened = cx
+                .background_executor()
+                .spawn(async move { PdfSession::open(&bytes, password.as_deref()) })
+                .await;
+            this.update(cx, |this, cx| {
+                match opened {
+                    Ok(session) => {
+                        this.pages = session.pages.clone();
+                        this.total_pages = session.total_pages;
+                        this.facts = facts_line(&session.info, &session.pages, session.total_pages);
+                        this.session = Some(Arc::new(session));
+                        this.state = State::Ready;
+                        this.password.clear();
+                        this.relayout(this.fit, this.laid);
+                    }
+                    Err(OpenError::Password) => {
+                        this.state = State::Locked {
+                            wrong: !this.password.is_empty(),
+                            trying: false,
+                        };
+                    }
+                    Err(OpenError::NoLibrary) => {
+                        this.state = State::Failed("The PDF library is not installed.".into());
+                    }
+                    Err(OpenError::Bad(message)) => this.state = State::Failed(message.into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // ---- layout --------------------------------------------------------------------------
+
+    /// Pixels per point for page `index` under the current fit and viewport.
+    fn scale(&self, size: PageSize, fit: Fit, viewport: Size<Pixels>) -> f32 {
+        let gap = f32::from(metrics::PDF_PAGE_GAP);
+        let avail_w = (f32::from(viewport.width) - 2.0 * gap).max(64.0);
+        let avail_h = (f32::from(viewport.height) - 2.0 * gap).max(64.0);
+        let scale = match fit {
+            Fit::Width => avail_w / size.width,
+            Fit::Page => (avail_w / size.width).min(avail_h / size.height),
+            Fit::Zoom(zoom) => zoom * PX_PER_POINT,
+        };
+        scale
+            .min(PAGE_PX_MAX / size.width)
+            .min(PAGE_PX_MAX / size.height)
+    }
+
+    /// Page `index` as shown, in pixels.
+    fn page_px(&self, index: usize) -> (Pixels, Pixels) {
+        let Some(&size) = self.pages.get(index) else {
+            return (px(0.), px(0.));
+        };
+        let scale = self.scale(size, self.fit, self.laid);
+        (px(size.width * scale), px(size.height * scale))
+    }
+
+    /// The zoom (multiple of 100 %) of the page at the top of the view.
+    fn zoom_now(&self) -> f32 {
+        let top = self.list.logical_scroll_top().item_ix;
+        self.pages
+            .get(top)
+            .or(self.pages.first())
+            .map_or(1.0, |&size| {
+                self.scale(size, self.fit, self.laid) / PX_PER_POINT
+            })
+    }
+
+    /// Lays the list out again for `fit` and `viewport`, keeping the place in the page at the
+    /// top of the view.
+    fn relayout(&mut self, fit: Fit, viewport: Size<Pixels>) {
+        let top = self.list.logical_scroll_top();
+        let old_height = f32::from(self.page_px(top.item_ix).1 + metrics::PDF_PAGE_GAP);
+        self.fit = fit;
+        self.laid = viewport;
+        let new_height = f32::from(self.page_px(top.item_ix).1 + metrics::PDF_PAGE_GAP);
+        let gap = metrics::PDF_PAGE_GAP;
+        self.content_width = (0..self.pages.len())
+            .map(|index| self.page_px(index).0)
+            .fold(px(0.), Pixels::max)
+            + gap * 2.0;
+        self.list.reset(self.pages.len());
+        let kept = if old_height > 0.0 {
+            f32::from(top.offset_in_item) / old_height * new_height
+        } else {
+            0.0
+        };
+        self.list.scroll_to(ListOffset {
+            item_ix: top.item_ix,
+            offset_in_item: px(kept),
+        });
+    }
+
+    fn set_fit(&mut self, fit: Fit, cx: &mut Context<Self>) {
+        if matches!(self.state, State::Ready) && fit != self.fit {
+            self.relayout(fit, self.laid);
+            cx.notify();
+        }
+    }
+
+    pub fn zoom_by(&mut self, factor: f32, cx: &mut Context<Self>) {
+        let next = (self.zoom_now() * factor).clamp(ZOOM_MIN, ZOOM_MAX);
+        self.set_fit(Fit::Zoom(next), cx);
+    }
+
+    pub fn fit_width(&mut self, cx: &mut Context<Self>) {
+        self.set_fit(Fit::Width, cx);
+    }
+
+    /// Scrolls a page of the view up (negative) or down.
+    pub fn scroll_page(&mut self, direction: i32, cx: &mut Context<Self>) {
+        let step = self.laid.height * 0.9 * direction as f32;
+        self.list.scroll_by(step);
+        cx.notify();
+    }
+
+    // ---- page pictures -------------------------------------------------------------------
+
+    /// What a cached picture of `index` should be asked for, in device pixels.
+    fn wanted_width(&self, index: usize, scale_factor: f32) -> u32 {
+        let (width, _) = self.page_px(index);
+        (f32::from(width) * scale_factor).round().max(16.0) as u32
+    }
+
+    /// Starts rendering page `index` unless a good picture is there or on its way.
+    fn want(&mut self, index: usize, scale_factor: f32, cx: &mut Context<Self>) {
+        let wanted = self.wanted_width(index, scale_factor);
+        if let Some(cached) = self.cache.get(&index) {
+            let off = (cached.asked as f32 - wanted as f32).abs() / wanted as f32;
+            if off <= RERENDER_RATIO {
+                return;
+            }
+        }
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        if !self.pending.insert(index) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let rendered = cx
+                .background_executor()
+                .spawn(async move {
+                    session.render(index, wanted).ok().and_then(|bitmap| {
+                        render_image(bitmap).map(|image| {
+                            let bytes = bitmap_len(&image);
+                            (image, bytes)
+                        })
+                    })
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.pending.remove(&index);
+                if let Some((image, bytes)) = rendered {
+                    let old = this.cache.insert(
+                        index,
+                        Cached {
+                            image,
+                            asked: wanted,
+                            bytes,
+                            at: Instant::now(),
+                        },
+                    );
+                    this.cache_bytes += bytes;
+                    if let Some(old) = old {
+                        this.cache_bytes = this.cache_bytes.saturating_sub(old.bytes);
+                        let image = old.image;
+                        cx.defer(move |cx| cx.drop_image(image, None));
+                    }
+                    this.evict(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Drops the pictures farthest from the top of the view until the cache fits.
+    fn evict(&mut self, cx: &mut Context<Self>) {
+        let near = self.list.logical_scroll_top().item_ix;
+        while self.cache_bytes > CACHE_BYTES && self.cache.len() > CACHE_MIN_PAGES {
+            let Some(&far) = self.cache.keys().max_by_key(|&&page| page.abs_diff(near)) else {
+                break;
+            };
+            if let Some(old) = self.cache.remove(&far) {
+                self.cache_bytes = self.cache_bytes.saturating_sub(old.bytes);
+                let image = old.image;
+                cx.defer(move |cx| cx.drop_image(image, None));
+            }
+        }
+    }
+
+    // ---- Find ----------------------------------------------------------------------------
+
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.state, State::Ready) {
+            return;
+        }
+        self.find.get_or_insert_with(Find::default);
+        window.focus(&self.input_focus);
+        cx.notify();
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Closing ends a running search: its epoch no longer matches.
+        self.find = None;
+        self.find_epoch += 1;
+        window.focus(&self.restore);
+        cx.notify();
+    }
+
+    /// The text changed: search again after a short pause.
+    fn restart_find(&mut self, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else {
+            return;
+        };
+        self.find_epoch += 1;
+        let epoch = self.find_epoch;
+        find.hits.clear();
+        find.matches.clear();
+        find.current = None;
+        let query = find.text.trim().to_owned();
+        find.searching = !query.is_empty();
+        cx.notify();
+        let (Some(session), false) = (self.session.clone(), query.is_empty()) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FIND_DEBOUNCE).await;
+            let pages = session.pages.len();
+            let mut start = 0;
+            while start < pages {
+                let live = this
+                    .update(cx, |this, _| this.find_epoch == epoch)
+                    .unwrap_or(false);
+                if !live {
+                    return;
+                }
+                let end = (start + FIND_BATCH).min(pages);
+                let (session, query) = (session.clone(), query.clone());
+                let batch = cx
+                    .background_executor()
+                    .spawn(async move {
+                        (start..end)
+                            .filter_map(|page| {
+                                let hits = session.find(page, &query, false);
+                                (!hits.is_empty()).then_some((page, hits))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .await;
+                let live = this
+                    .update(cx, |this, cx| {
+                        if this.find_epoch != epoch {
+                            return false;
+                        }
+                        this.add_hits(batch, cx);
+                        true
+                    })
+                    .unwrap_or(false);
+                if !live {
+                    return;
+                }
+                start = end;
+            }
+            this.update(cx, |this, cx| {
+                if this.find_epoch == epoch
+                    && let Some(find) = &mut this.find
+                {
+                    find.searching = false;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn add_hits(&mut self, batch: Vec<(usize, Vec<HitRect>)>, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else {
+            return;
+        };
+        for (page, hits) in batch {
+            for index in 0..hits.len() {
+                if find.matches.len() < FIND_MAX_MATCHES {
+                    find.matches.push((page, index));
+                }
+            }
+            find.hits.insert(page, hits);
+        }
+        if find.current.is_none() && !find.matches.is_empty() {
+            find.current = Some(0);
+            self.show_match(cx);
+        }
+        cx.notify();
+    }
+
+    /// Moves to the next (`1`) or previous (`-1`) match.
+    fn step_match(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else {
+            return;
+        };
+        let count = find.matches.len();
+        if count == 0 {
+            return;
+        }
+        let at = find.current.unwrap_or(0) as isize;
+        find.current = Some((at + delta).rem_euclid(count as isize) as usize);
+        self.show_match(cx);
+    }
+
+    /// Scrolls the current match into view.
+    fn show_match(&mut self, cx: &mut Context<Self>) {
+        let Some(find) = &self.find else {
+            return;
+        };
+        let Some(&(page, index)) = find.current.and_then(|at| find.matches.get(at)) else {
+            return;
+        };
+        let Some(hit) = find.hits.get(&page).and_then(|hits| hits.get(index)) else {
+            return;
+        };
+        let (_, height) = self.page_px(page);
+        let inside = f32::from(height) * hit.top - 96.0;
+        self.list.scroll_to(ListOffset {
+            item_ix: page,
+            offset_in_item: px(inside.max(0.0)) + metrics::PDF_PAGE_GAP / 2.0,
+        });
+        cx.notify();
+    }
+
+    // ---- typing --------------------------------------------------------------------------
+
+    fn locked(&self) -> bool {
+        matches!(self.state, State::Locked { .. })
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        let locked = self.locked();
+        let target = if locked {
+            Some(&mut self.password)
+        } else {
+            self.find.as_mut().map(|find| &mut find.text)
+        };
+        let Some(target) = target else {
+            return;
+        };
+        if modifiers.secondary() && keystroke.key == "v" {
+            if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                for c in pasted.chars().filter(|c| !c.is_control()) {
+                    if target.chars().count() < INPUT_MAX_CHARS {
+                        target.push(c);
+                    }
+                }
+            }
+        } else if modifiers.control || modifiers.platform || modifiers.alt {
+            return;
+        } else if keystroke.key == "backspace" {
+            target.pop();
+        } else if let Some(typed) = &keystroke.key_char {
+            for c in typed.chars().filter(|c| !c.is_control()) {
+                if target.chars().count() < INPUT_MAX_CHARS {
+                    target.push(c);
+                }
+            }
+        } else {
+            return;
+        }
+        if locked {
+            if let State::Locked { wrong, .. } = &mut self.state {
+                *wrong = false;
+            }
+        } else {
+            self.restart_find(cx);
+        }
+        cx.notify();
+    }
+
+    fn confirm(&mut self, cx: &mut Context<Self>) {
+        if let State::Locked { trying, .. } = &mut self.state {
+            if *trying || self.password.is_empty() {
+                return;
+            }
+            *trying = true;
+            let password = self.password.clone();
+            self.open(Some(password), cx);
+            cx.notify();
+        } else {
+            self.step_match(1, cx);
+        }
+    }
+
+    // ---- drawing -------------------------------------------------------------------------
+
+    fn button(
+        id: &'static str,
+        label: &'static str,
+        active: bool,
+        colors: &Colors,
+    ) -> Stateful<gpui::Div> {
+        let (hover, pressed) = (colors.hover, colors.field);
+        div()
+            .id(id)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(metrics::PDF_BUTTON)
+            .min_w(metrics::PDF_BUTTON)
+            .px(space::S8)
+            .rounded(radius::ROW)
+            .cursor_pointer()
+            .text_size(text::SMALL.size)
+            .text_color(if active { colors.ink } else { colors.ink2 })
+            .when(active, |button| button.bg(hover))
+            .hover(move |style| style.bg(hover))
+            .active(move |style| style.bg(pressed))
+            .child(label)
+    }
+
+    /// A one-line text box that takes the typing.
+    fn field(
+        &self,
+        id: &'static str,
+        shown: String,
+        placeholder: &'static str,
+        window: &Window,
+        colors: &Colors,
+    ) -> Stateful<gpui::Div> {
+        let focused = self.input_focus.is_focused(window);
+        let ink = colors.ink;
+        let empty = shown.is_empty();
+        div()
+            .id(id)
+            .key_context(PDF_INPUT)
+            .track_focus(&self.input_focus)
+            .flex_none()
+            .w(metrics::PDF_FIELD_WIDTH)
+            .h(metrics::PDF_BUTTON)
+            .px(space::S8)
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .rounded(radius::FIELD)
+            .bg(colors.field)
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus(move |style| style.border_color(ink))
+            .text_size(text::SMALL.size)
+            .text_color(colors.ink)
+            .child(if empty {
+                div()
+                    .text_color(colors.ink3)
+                    .child(placeholder)
+                    .into_any_element()
+            } else {
+                div()
+                    .whitespace_nowrap()
+                    .child(SharedString::from(shown))
+                    .into_any_element()
+            })
+            .when(focused, |field| {
+                field.child(div().flex_none().w(px(1.)).h(px(14.)).ml(px(1.)).bg(ink))
+            })
+    }
+
+    fn toolbar(&self, window: &Window, colors: &Colors, cx: &mut Context<Self>) -> gpui::Div {
+        let page = (self.list.logical_scroll_top().item_ix + 1).min(self.pages.len().max(1));
+        let zoom = format!("{:.0}%", self.zoom_now() * 100.0);
+        let find_open = self.find.is_some();
+        let _ = window;
+        div()
+            .flex_none()
+            .h(metrics::PDF_TOOLBAR_HEIGHT)
+            .px(space::S12)
+            .flex()
+            .items_center()
+            .gap(space::S4)
+            .border_b_1()
+            .border_color(colors.line)
+            .text_size(text::SMALL.size)
+            .child(
+                div()
+                    .text_color(colors.ink2)
+                    .child(SharedString::from(format!(
+                        "Page {} of {}",
+                        grouped(page as u64),
+                        grouped(self.total_pages.max(self.pages.len()) as u64)
+                    ))),
+            )
+            .child(div().flex_1())
+            .child(
+                Self::button("pdf-zoom-out", "\u{2212}", false, colors)
+                    .on_click(cx.listener(|this, _, _, cx| this.zoom_by(1.0 / ZOOM_STEP, cx))),
+            )
+            .child(
+                div()
+                    .w(px(44.))
+                    .text_center()
+                    .text_color(colors.ink2)
+                    .child(SharedString::from(zoom)),
+            )
+            .child(
+                Self::button("pdf-zoom-in", "+", false, colors)
+                    .on_click(cx.listener(|this, _, _, cx| this.zoom_by(ZOOM_STEP, cx))),
+            )
+            .child(
+                Self::button("pdf-fit-width", "Width", self.fit == Fit::Width, colors)
+                    .on_click(cx.listener(|this, _, _, cx| this.fit_width(cx))),
+            )
+            .child(
+                Self::button("pdf-fit-page", "Page", self.fit == Fit::Page, colors)
+                    .on_click(cx.listener(|this, _, _, cx| this.set_fit(Fit::Page, cx))),
+            )
+            .child(
+                Self::button("pdf-find", "Find", find_open, colors).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        if this.find.is_some() {
+                            this.close_find(window, cx);
+                        } else {
+                            this.open_find(window, cx);
+                        }
+                    },
+                )),
+            )
+    }
+
+    fn find_bar(&self, window: &Window, colors: &Colors, cx: &mut Context<Self>) -> gpui::Div {
+        let find = self.find.as_ref();
+        let text = find.map(|find| find.text.clone()).unwrap_or_default();
+        let count = find.map_or(0, |find| find.matches.len());
+        let status = match find {
+            Some(find) if find.text.trim().is_empty() => String::new(),
+            Some(find) if count == 0 && find.searching => "Searching\u{2026}".into(),
+            Some(_) if count == 0 => "No matches".into(),
+            Some(find) => format!(
+                "{} of {}{}",
+                grouped(find.current.map_or(0, |at| at as u64 + 1)),
+                grouped(count as u64),
+                if find.searching { "\u{2026}" } else { "" }
+            ),
+            None => String::new(),
+        };
+        div()
+            .flex_none()
+            .h(metrics::PDF_TOOLBAR_HEIGHT)
+            .px(space::S12)
+            .flex()
+            .items_center()
+            .gap(space::S8)
+            .border_b_1()
+            .border_color(colors.line)
+            .text_size(text::SMALL.size)
+            .child(self.field("pdf-find-field", text, "Find in this PDF", window, colors))
+            .child(
+                div()
+                    .text_color(colors.ink3)
+                    .child(SharedString::from(status)),
+            )
+            .child(div().flex_1())
+            .child(
+                Self::button("pdf-find-prev", "Previous", false, colors)
+                    .on_click(cx.listener(|this, _, _, cx| this.step_match(-1, cx))),
+            )
+            .child(
+                Self::button("pdf-find-next", "Next", false, colors)
+                    .on_click(cx.listener(|this, _, _, cx| this.step_match(1, cx))),
+            )
+    }
+
+    fn password_form(
+        &self,
+        wrong: bool,
+        trying: bool,
+        window: &Window,
+        colors: &Colors,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        // Focus the box the first time the form shows.
+        let masked = "\u{2022}".repeat(self.password.chars().count());
+        let note = if wrong {
+            "That password is not right."
+        } else if trying {
+            "Checking\u{2026}"
+        } else {
+            "Type the password, then press Enter."
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(space::S8)
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .text_size(text::BODY.size)
+                    .text_color(colors.ink2)
+                    .child("This PDF is password protected."),
+            )
+            .child(self.field("pdf-password", masked, "Password", window, colors))
+            .child(
+                div()
+                    .text_size(text::SMALL.size)
+                    .text_color(if wrong { colors.ink } else { colors.ink3 })
+                    .child(note),
+            )
+            .child(
+                Self::button("pdf-unlock", "Open", false, colors)
+                    .bg(colors.field)
+                    .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
+            )
+    }
+
+    /// One page's box: its picture or a placeholder, and the hits over it.
+    fn page_item(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        colors: &Colors,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let gap = metrics::PDF_PAGE_GAP;
+        let (width, height) = self.page_px(index);
+        self.want(index, window.scale_factor(), cx);
+        let mut page = div()
+            .relative()
+            .flex_none()
+            .w(width)
+            .h(height)
+            .bg(colors.sheet)
+            .border_1()
+            .border_color(colors.line)
+            .overflow_hidden();
+        match self.cache.get(&index) {
+            Some(cached) => {
+                let picture = div().absolute().size_full().child(
+                    img(ImageSource::Render(cached.image.clone()))
+                        .object_fit(ObjectFit::Fill)
+                        .size_full(),
+                );
+                let fresh = cached.at.elapsed() < motion::QUICK.duration * 2;
+                page = if fresh && !self.reduced_motion {
+                    page.child(picture.with_animation(
+                        ("pdf-page-fade", index),
+                        motion::QUICK.animation(),
+                        |picture, delta| picture.opacity(delta),
+                    ))
+                } else {
+                    page.child(picture)
+                };
+            }
+            None => {
+                page = page.child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(text::SMALL.size)
+                        .text_color(colors.ink3)
+                        .child(SharedString::from(format!(
+                            "Page {}",
+                            grouped(index as u64 + 1)
+                        ))),
+                );
+            }
+        }
+        if let Some(find) = &self.find
+            && let Some(hits) = find.hits.get(&index)
+        {
+            let current = find
+                .current
+                .and_then(|at| find.matches.get(at))
+                .copied()
+                .filter(|&(page, _)| page == index)
+                .map(|(_, hit)| hit);
+            for (at, hit) in hits.iter().enumerate() {
+                let tint: Hsla = if Some(at) == current {
+                    colors.mark.opacity(0.8)
+                } else {
+                    colors.mark.opacity(0.4)
+                };
+                page = page.child(
+                    div()
+                        .absolute()
+                        .left(width * hit.left)
+                        .top(height * hit.top)
+                        .w(width * (hit.right - hit.left))
+                        .h(height * (hit.bottom - hit.top))
+                        .rounded(radius::MARK)
+                        .bg(tint),
+                );
+            }
+        }
+        div()
+            .w(self.content_width.max(self.laid.width))
+            .flex()
+            .justify_center()
+            .pt(gap / 2.0)
+            .pb(gap / 2.0)
+            .child(page)
+            .into_any_element()
+    }
+}
+
+/// The facts on one line for the footer.
+fn facts_line(info: &PdfInfo, pages: &[PageSize], total: usize) -> SharedString {
+    facts_of(info, pages, total)
+        .into_iter()
+        .map(|(label, value)| format!("{label}: {value}"))
+        .collect::<Vec<_>>()
+        .join("  \u{b7}  ")
+        .into()
+}
+
+/// The bytes a picture holds, for the cache.
+fn bitmap_len(image: &Arc<RenderImage>) -> u64 {
+    let size = image.size(0);
+    u64::from(size.width.0 as u32) * u64::from(size.height.0 as u32) * 4
+}
+
+impl Render for PdfView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors: Colors = Theme::get(cx).colors;
+        let measured = self.measured.get();
+        if matches!(self.state, State::Ready)
+            && measured.width > px(0.)
+            && ((measured.width - self.laid.width).abs() > px(0.5)
+                || (measured.height - self.laid.height).abs() > px(0.5))
+        {
+            self.relayout(self.fit, measured);
+        }
+        let center = |label: &str| {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(colors.ink3)
+                .child(SharedString::from(label.to_owned()))
+        };
+        let (wrong, trying) = match self.state {
+            State::Locked { wrong, trying } => (wrong, trying),
+            _ => (false, false),
+        };
+        // The password box takes focus once, so Escape can hand it back to the panel.
+        if self.locked() && !self.asked_focus {
+            self.asked_focus = true;
+            window.focus(&self.input_focus);
+        }
+        let body = match &self.state {
+            State::Opening => center("Opening\u{2026}").into_any_element(),
+            State::Failed(message) => center(message).into_any_element(),
+            State::Locked { .. } => self
+                .password_form(wrong, trying, window, &colors, cx)
+                .into_any_element(),
+            State::Ready => {
+                let weak = cx.entity().downgrade();
+                let sink = self.measured.clone();
+                let measure = canvas(
+                    move |bounds: Bounds<Pixels>, _, cx: &mut App| {
+                        if sink.get() != bounds.size {
+                            sink.set(bounds.size);
+                            // The next frame lays the pages out for the new size.
+                            cx.defer(move |cx| {
+                                weak.update(cx, |_, cx| cx.notify()).ok();
+                            });
+                        }
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .size_full();
+                let pages = list(
+                    self.list.clone(),
+                    cx.processor(move |this, index, window, cx| {
+                        let colors: Colors = Theme::get(cx).colors;
+                        this.page_item(index, window, &colors, cx)
+                    }),
+                )
+                .w_full()
+                .h_full();
+                div()
+                    .id("pdf-pan")
+                    .relative()
+                    .size_full()
+                    .overflow_x_scroll()
+                    .child(measure)
+                    .child(
+                        div()
+                            .w(self.content_width.max(self.laid.width))
+                            .h_full()
+                            .child(pages),
+                    )
+                    .into_any_element()
+            }
+        };
+        let ready = matches!(self.state, State::Ready);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .on_action(cx.listener(|this, _: &actions::Confirm, _, cx| this.confirm(cx)))
+            .on_action(cx.listener(|this, _: &actions::Previous, _, cx| {
+                this.step_match(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::Close, window, cx| {
+                if this.locked() {
+                    window.focus(&this.restore);
+                } else {
+                    this.close_find(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|_, _: &actions::Ignore, _, _| {}))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                this.key_down(event, cx);
+            }))
+            .when(ready, |view| view.child(self.toolbar(window, &colors, cx)))
+            .when(ready && self.find.is_some(), |view| {
+                view.child(self.find_bar(window, &colors, cx))
+            })
+            .child(div().flex_1().min_h_0().child(body))
+            .when(ready && !self.facts.is_empty(), |view| {
+                view.child(
+                    div()
+                        .flex_none()
+                        .px(space::S16)
+                        .py(space::S4)
+                        .border_t_1()
+                        .border_color(colors.line)
+                        .text_size(text::SMALL.size)
+                        .text_color(colors.ink3)
+                        .truncate()
+                        .child(self.facts.clone()),
+                )
+            })
+    }
+}

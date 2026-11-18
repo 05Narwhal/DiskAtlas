@@ -84,3 +84,21 @@ Built (commits "P4 (part 1)" and "P4 (part 2 engine)"):
 ## Hand-check for Julian (P4)
 - Open a .csv, a .tsv and a semicolon file with Windows-1252 text in Quick Look: header row stays while you scroll down and sideways; footer shows the delimiter and encoding. A huge CSV (hundreds of MB): opens quickly with the "first N rows" note.
 - With `pdfium.dll` beside the exe: open a PDF in Quick Look and the pane: page 1 and a facts line. Without it: the "Install pdfium" notice.
+
+## P4 part 2 done (2026-11-18); P4 is finished
+- `views/pdf_view.rs`: the scrolling viewer. `gpui::list` with page heights from the page sizes and zoom (scroll bar right before any page is drawn); pages rendered on demand on the background executor at the shown size x scale factor, cache of 192 MiB (farthest from the top out first, textures dropped with `cx.drop_image`), 120 ms fade-in for a fresh picture (none under reduced motion). Fit width / fit page / zoom 25-500 % (buttons, Ctrl+= / Ctrl+- / Ctrl+0), the place in the page is kept across zoom and resize, horizontal pan when zoomed past the width, "Page n of m" follows the scroll (list scroll handler), PageUp/PageDown scroll it. Facts line (title, author, pages, page size) as footer. Opens its own session from `PdfPreview::bytes`.
+- Find (Ctrl+F or the button): searches every page in batches of 8 on the background executor after a 200 ms typing pause, up to 5000 matches, highlight rectangles over the pages (current match stronger), "k of n" with a "..." while searching, Enter / Shift+Enter / Next / Previous, Esc closes. Typed text, backspace and paste are handled by the viewer (no IME, no caret movement).
+- Password prompt for `PdfStatus::Locked`: masked box, Enter or Open, "That password is not right." on a wrong try, opens at once when right. Focus goes to the box once; Esc gives it back to the panel.
+- Keymap: `quick_look::PdfFind/PdfZoomIn/PdfZoomOut/PdfFitWidth` in the panel context; `pdf::{Confirm, Previous, Close, Ignore}` in the new `PdfInput` context (same trick as the bytes fields: panel keys bound to nothing inside the box). `PdfPreview::facts_of` is shared by the footer and the future Properties section.
+- Real pdfium: `pdfium.dll` (bblanchon x64, fetched to scratch) loaded with `DISK_ATLAS_PDFIUM_DIR`; `cargo test -p disk-atlas` 963 pass with it, including `a_real_page_renders_and_is_searched`. fmt, clippy -D warnings pass.
+- Screenshots in `shots/p4/` (dark and light): PDF with Find highlights, PDF zoomed out and scrolled, CSV grid, password box. The light ones ran with an isolated `APPDATA` (theme = light), Julian's settings file untouched. Also seen working: wrong then right password on an AES-256 file, page counter, zoom keeping the place.
+
+## P4 left / asks
+- Properties PDF section: ask for lane L (`PdfPreview::facts()` through L5's `MetaProvider`), as before.
+- Not built: Find does not scroll horizontally to a hit when zoomed past the width; media/PDF buttons are mouse-only (shortcuts cover them, they are not Tab stops); text selection and copy from a PDF; links; no Up/Down scrolling inside a PDF (Up/Down still change file; wheel and PageUp/PageDown scroll). A 20k-page file's Find walks every page (stops when the text changes or Find closes).
+- Highlights follow pdfium's text bounds; a few pixels off at some sizes on the pymupdf test file.
+- Ask for lane S: none (no `unsafe`).
+
+## Hand-check for Julian (P4 part 2)
+- Put `pdfium.dll` next to the exe. Open a long PDF in Quick Look: scroll, zoom buttons and Ctrl+= / Ctrl+- / Ctrl+0, Width and Page, Find (Ctrl+F, Enter, Shift+Enter, Esc). A big scanned PDF: pages appear within a moment and memory stays bounded.
+- A password-protected PDF: the box, a wrong password, the right one. Esc from the box, then Up/Down change file.

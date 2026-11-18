@@ -447,6 +447,14 @@ pub mod metrics {
     pub const TABLE_NUMBER_WIDTH: Pixels = px(64.);
     /// Width of one character when sizing a grid column.
     pub const TABLE_CHAR_WIDTH: Pixels = px(7.5);
+    /// Gap between pages in the PDF viewer, and its margin around them.
+    pub const PDF_PAGE_GAP: Pixels = px(16.);
+    /// Height of the PDF viewer's tool row.
+    pub const PDF_TOOLBAR_HEIGHT: Pixels = px(36.);
+    /// Width of the PDF viewer's Find and password boxes.
+    pub const PDF_FIELD_WIDTH: Pixels = px(220.);
+    /// Side of the PDF viewer's small buttons.
+    pub const PDF_BUTTON: Pixels = px(26.);
     /// Side of the kind icon an audio file with no cover shows.
     pub const MEDIA_COVER_ICON: Pixels = px(72.);
     /// Side of a player button.
