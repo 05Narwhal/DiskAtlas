@@ -216,4 +216,8 @@ Designed and approved, not cancelled: each comes back as its own lane once the c
 
 ## X. Explorer parity (2026-11-16)
 
-Julian's list of 33 features and fixes. Spec: `design/x1-explorer-parity.md`. Plan, lanes W, E and Q, session rules and start prompts: `x-lanes.md`. Not started.
+Julian's list of 33 features and fixes. Spec: `design/x1-explorer-parity.md`. Plan, lanes W, E and Q, session rules and start prompts: `x-lanes.md`. **Built 2026-11-18**: lanes W, E and Q merged into `dev`; gates green (fmt, clippy, 2077 tests). What remains is Julian's hand check: `x-progress/hand-check.md`. Stale worktrees stay until Julian says to remove them.
+
+## X2. Look, reach and preview (2026-11-18)
+
+Julian's list of 35 items: glass and a theme engine, a compact and customizable chrome, devices (SD, USB, discs, Android, iPhone), archives, label/rating/comment sync, Ctrl+N windows, the memory leak behind the 2026-11-18 crashes, and Quick Look for video, audio, PDF, Office, CSV, code and more images. Spec: `design/x2-look-reach-preview.md`. Plan, lanes L (Sonnet), S (Opus) and P (Sonnet), rules and start prompts: `x2-lanes.md`. Not started.
