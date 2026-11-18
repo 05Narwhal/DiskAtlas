@@ -33,10 +33,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, AnyView, ClipboardItem, Context, Div, Entity, FocusHandle, FontWeight,
-    HighlightStyle, IntoElement, MouseButton, MouseDownEvent, Pixels, Point, Render, RenderImage,
-    SharedString, Stateful, StyledText, Subscription, Transformation, Window, canvas, div,
-    prelude::*, radians, relative, svg,
+    AnimationExt, AnyElement, AnyView, ClipboardItem, Context, Div, Entity, FocusHandle,
+    FontWeight, HighlightStyle, IntoElement, MouseButton, MouseDownEvent, Pixels, Point, Render,
+    RenderImage, SharedString, Stateful, StyledText, Subscription, Transformation, Window, canvas,
+    div, prelude::*, radians, relative, svg,
 };
 
 use crate::assets::icon;
@@ -1664,7 +1664,21 @@ impl Render for Sidebar {
         let rows: Vec<AnyElement> = crate::state::labels::MENU_ORDER
             .iter()
             .filter(|&&colour| counts[usize::from(colour)] > 0)
-            .map(|&colour| self.label_row(colour, counts[usize::from(colour)], &colors, cx))
+            .map(|&colour| {
+                // A colour that comes into use opens from nothing with a fade (x1 §9).
+                let timing = motion::timing_for(motion::STANDARD, motion::reduced(cx));
+                let height = Density::default().sidebar_row_height();
+                let row = self.label_row(colour, counts[usize::from(colour)], &colors, cx);
+                div()
+                    .overflow_hidden()
+                    .child(row)
+                    .with_animation(
+                        ("sidebar-label-in", usize::from(colour)),
+                        timing.animation(),
+                        move |frame, delta| frame.h(height * delta).opacity(delta),
+                    )
+                    .into_any_element()
+            })
             .collect();
         if !rows.is_empty() {
             list = list.child(Self::section("Labels", rows, &colors));

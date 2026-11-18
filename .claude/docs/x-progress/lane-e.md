@@ -196,3 +196,19 @@ E9 remainder (sidebar Labels section after Q7, label name editing, tile dots, mo
 
 ## Left
 Lane E has only the motion pass left; do it with the final verification pass.
+
+## E9 motion pass done (2026-11-18)
+- **Size cross-fade** (E7 leftover): `state/size_fade.rs` (`SizeFades::note`, 2 tests) remembers each row's last Size text per open host folder; `FileRow::size_swap` draws the old text fading out over the new one fading in (`QUICK`, reduced-aware). First sight of a row and scrolling never fade; a change during a running fade keeps it.
+- **Labels rows**: each row opens from 0 height with a fade (`STANDARD`) when its colour first comes into use (`sidebar.rs`). **Bin buttons**: Restore/Delete permanently/Empty fade between dimmed and enabled (`views/recycle_bin.rs`, `QUICK`, keyed by change count, no fade on first look).
+- **Bug found by the screenshots and fixed**: the context menu's top icon row (Cut, Copy, Rename, Share, Delete) was blank: an svg does not inherit its parent's text colour; set on the svg in `menu.rs::render_action_row`.
+- Screens captured by pid (`shot.ps1 -ProcId`, under Windows PowerShell 5 `powershell.exe`; `pwsh` 7 fails to compile the tool): dark and light of the Explorer with command bar and Labels section, the context menu, the Recycle Bin view, Settings. All read correctly in both themes. Julian's labels file did not exist before; the test one was removed and settings restored.
+- Gates: fmt, clippy `--workspace --all-targets -D warnings`, `cargo test --workspace` (879 app, 1162 lib) pass.
+
+## E9 motion not done (needs GPUI features it lacks, or retained state)
+- Menu scale 0.98 (no `Div` transform). Drop target fill is instant: `drag_over` styles are stateless; the refused-drop 4 px shake is not built.
+- Sidebar rows **leaving** (Labels, pins) vanish at once: a leaving row needs a retained ghost. Hover fill on the bin buttons and Settings help-text reveal unchanged.
+- Seen, not mine: two "Pictures" rows under Pinned; selected rows draw in a strong magenta (check it is the intended accent).
+- Not run on the demo: Ctrl+L path field and icon view (the key did not take focus in the scripted run).
+
+## Left
+Lane E is finished apart from the notes above and Julian's end-of-lanes check.

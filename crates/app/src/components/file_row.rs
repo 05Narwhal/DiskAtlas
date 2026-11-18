@@ -26,8 +26,9 @@ use disk_atlas_lib::mac::SystemItem;
 use disk_atlas_lib::mac::bundle;
 use disk_atlas_lib::search::kind::classify_entry;
 use gpui::{
-    AnimationExt, App, Div, ElementId, FontWeight, HighlightStyle, Hsla, IntoElement, MouseButton,
-    MouseDownEvent, Pixels, RenderOnce, SharedString, StyledText, Window, div, prelude::*, svg,
+    AnimationExt, AnyElement, App, Div, ElementId, FontWeight, HighlightStyle, Hsla, IntoElement,
+    MouseButton, MouseDownEvent, Pixels, RenderOnce, SharedString, StyledText, Window, div,
+    prelude::*, svg,
 };
 
 use crate::components::sidebar::tooltip;
@@ -185,6 +186,43 @@ pub fn size_cell() -> Div {
         .overflow_hidden()
 }
 
+/// The text of a Size cell. With a `swap` the old text fades out over the new one fading in.
+fn size_content(
+    size: Option<SharedString>,
+    swap: Option<(SharedString, u64)>,
+    position: usize,
+    cx: &App,
+) -> AnyElement {
+    let Some((old, id)) = swap else {
+        return div().children(size).into_any_element();
+    };
+    let timing = crate::theme::motion::timing_for(
+        crate::theme::motion::QUICK,
+        crate::theme::motion::reduced(cx),
+    );
+    let key = (position as u64) << 32 | (id & 0xffff_ffff);
+    div()
+        .relative()
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .child(old)
+                .with_animation(
+                    ElementId::from(("size-old", key as usize)),
+                    timing.animation(),
+                    |old, delta| old.opacity(1.0 - delta),
+                ),
+        )
+        .child(div().children(size).with_animation(
+            ElementId::from(("size-new", key as usize)),
+            timing.animation(),
+            |new, delta| new.opacity(delta),
+        ))
+        .into_any_element()
+}
+
 /// The Resource fork column, right-aligned.
 pub fn resource_cell() -> Div {
     div()
@@ -212,6 +250,9 @@ pub struct FileRow {
     folder: Option<SharedString>,
     modified: Option<SharedString>,
     size: Option<SharedString>,
+    /// The size this row showed a moment ago and a counter that keys the cross-fade to the
+    /// current one (`r1`/x1 §9: a number changes with a cross-fade).
+    size_swap: Option<(SharedString, u64)>,
     /// True when `size` is a folder's lower bound: drawn in the quiet ink, with a tooltip.
     size_bound: bool,
     /// True when `size` is a folder's total so far, still being measured: drawn in the quiet ink.
@@ -269,6 +310,7 @@ impl FileRow {
                     .size
                     .map(|bytes| SharedString::from(format::size(bytes)))
             },
+            size_swap: None,
             size_bound: browsable && matches!(row.size, SizeState::AtLeast(_)),
             size_running: browsable && matches!(row.size, SizeState::Running(_)),
             resource: resource_column.then(|| {
@@ -297,6 +339,18 @@ impl FileRow {
             on_context_menu: None,
             on_hover: None,
         }
+    }
+
+    /// The text the Size column shows.
+    pub fn size_text(&self) -> Option<&SharedString> {
+        self.size.as_ref()
+    }
+
+    /// Cross-fades from `previous` to the size now shown; `id` keys the animation so each
+    /// change plays once.
+    pub fn size_swap(mut self, swap: Option<(SharedString, u64)>) -> Self {
+        self.size_swap = swap;
+        self
     }
 
     /// Fades the thumbnail in (it arrived a moment ago).
@@ -534,7 +588,12 @@ impl RenderOnce for FileRow {
                     .id((ElementId::from("size-bound"), size_id))
                     .text_color(quiet)
                     .tooltip(move |_, cx| tooltip(tip.clone(), cx))
-                    .children(self.size)
+                    .child(size_content(
+                        self.size.clone(),
+                        self.size_swap.clone(),
+                        self.position,
+                        cx,
+                    ))
                     .into_any_element()
             } else if self.size_running {
                 // A total still growing: quiet, with no tooltip.
@@ -545,12 +604,22 @@ impl RenderOnce for FileRow {
                 };
                 size_cell()
                     .text_color(quiet)
-                    .children(self.size)
+                    .child(size_content(
+                        self.size.clone(),
+                        self.size_swap.clone(),
+                        self.position,
+                        cx,
+                    ))
                     .into_any_element()
             } else {
                 size_cell()
                     .text_color(other_color)
-                    .children(self.size)
+                    .child(size_content(
+                        self.size.clone(),
+                        self.size_swap.clone(),
+                        self.position,
+                        cx,
+                    ))
                     .into_any_element()
             })
             .children(
