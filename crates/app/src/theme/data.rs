@@ -258,7 +258,7 @@ impl ThemeData {
             },
             colors,
             glass: Glass {
-                enabled: false,
+                enabled: true,
                 window_blur: true,
                 sidebar_alpha: 0.72,
                 bar_alpha: 0.80,

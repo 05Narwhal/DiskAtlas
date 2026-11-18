@@ -9,7 +9,7 @@ Worktree `.worktrees/lane-l`, branch `lane-l-look`. Plan: `.claude/docs/x2-lanes
 - `theme/data.rs`: `ThemeData` (meta, colors, glass, shape, density, fonts, icons, syntax, warnings), the `theme.toml` reader and its validation (clamps, bad colours fall back to the base, unknown keys reported, contrast warning below 4.5:1, `extends` to depth 4 with loop detection, ids restricted to `[A-Za-z0-9_-]`, theme file at most 64 KB, fonts at most 4 files of 8 MB with a font header, icons at most 64 files of 256 KB that must parse with `usvg`, only icons that exist are replaced). Built-in `day` and `night` are `assets/themes/<id>/theme.toml`, embedded with `include_str!`; a test proves they equal the compiled-in palettes.
 - `theme/library.rs`: `Library` global (built-ins plus `<config>/themes/<id>/`), `scan`, a signature of mtimes and sizes, and `watch`: a 1 s poll on the background executor that re-reads only when the signature changed and installs the result on the UI thread (no watcher dependency).
 - `theme/mod.rs`: `Theme` now carries `colors`, `glass`, `transparency`, `shape`, `density`, `syntax`, `id`, `name`, `warnings`. `apply_setting` picks the theme of the slot (`theme.day` / `theme.night` settings keys, family prefix `theme.`; `theme` stays System/Light/Dark, so saved settings migrate untouched). Every change cross-fades the palette over `motion::QUICK` (instant with reduced motion). `refresh_backgrounds` calls `Window::set_background_appearance` on every window, so the Transparency switch and a live theme change need no restart (it exists in GPUI 0.2.2).
-- Glass: window blur only when theme `glass.enabled` and `window_blur` and the Transparency setting (the existing `window_material` key, relabelled) are all on. New windows read `theme::window_background(cx)`. **The built-ins ship `glass.enabled = false`**: L1 changes no layout and the chrome alphas are not applied anywhere yet. L7 turns glass on and applies `sidebar_alpha` and friends.
+- Glass: window blur only when theme `glass.enabled` and `window_blur` and the Transparency setting (the existing `window_material` key, relabelled) are all on. New windows read `theme::window_background(cx)`. The built-ins ship `glass.enabled = true` since L7: L1 changes no layout and the chrome alphas are not applied anywhere yet. L7 turns glass on and applies `sidebar_alpha` and friends.
 - Fonts: `fonts::activate` registers a theme's font files once (hash dedupe), falls back to the bundled face per role if a family is missing, and returns notes. `ui_font()` and `mono_font()` read the active family, so no call site changed.
 - Icons: `assets::set_overrides` makes the active theme's `icons/*.svg` win in `Assets::load`. GPUI caches rasterised SVGs by path, so an already-drawn icon may keep its picture until restart (said in `docs/themes.md`).
 - Settings › Appearance: theme cards (mini preview in the theme's own colours, one row for the light slot and one for the dark slot, selected outline fades in, keyboard focus per card, Enter and Space), the notes of the active theme and the folders that failed to load, "Open themes folder". Picking a theme of the other slot switches Light/Dark so the pick shows at once. The Transparency row is the old `window_material` setting.
@@ -177,3 +177,24 @@ fmt, clippy `-D warnings` and `cargo test --workspace` (1162 lib, 914 app) pass.
 ### Checkpoint
 
 fmt, clippy `-D warnings` and `cargo test --workspace` (1162 lib, 977 app) pass after rebasing on S2. `dev` fast-forwarded to `06fefa0` on 2026-11-18. S2 is on `dev` now, so the "Open in new window" item of the More menu (L5 ask) can be added; L7 is next and rebases first.
+
+## L7: glass pass, items 27 and 28 (2026-11-18, Sonnet)
+
+### Done
+
+- Items 27 and 28 (screenshots: Settings > Keyboard key chips, Settings > Label names): value buttons were heavy filled boxes flush right with ragged widths. Now outlined (`colors.line`), minimum width 64, hover fills with `field`; Reset stays a ghost button; each key and label row has a vertical pad and a hairline divider. Checked by screenshot (`shots/l7-keys.png`). Julian gave no comment with the screenshots, so this reading of "looks bad" is my guess.
+- Glass: `theme::shown_colors` gives the drawn palette the theme's alphas when glass and the Transparency setting are on: `chrome` x `sidebar_alpha` (window root, so sidebar, bars and aux windows show the blur), `sheet` x `list_alpha` (content), `raised` x `menu_alpha` (menus, popovers, the customize sheet). Applied at install, settle and during the cross-fade, so the Transparency switch and theme changes still need no restart. Built-ins (`day`, `night`, and the compiled fallback) now ship `glass.enabled = true`.
+- Checkpoint: fmt, clippy `-D warnings`, `cargo test --workspace` (1162 lib, 977 app) pass.
+
+### Not done, and why
+
+- **Blur not seen**: the screenshot tool does not capture what is behind the window, so the dark capture shows only the tint. Julian should look at it live, in dark and light, and on Windows 10 for resize lag. If a screen reads badly over a bright wallpaper, raise the alphas in the theme files.
+- No light screenshot (the OS stayed dark).
+- **Per-surface restyle not done**: no one-pixel highlight edge on menus and tooltips, no `shape.*` radii read by components, tooltips and toasts not given alpha. Menus, Settings, Properties, log, picker, space map and Quick Look get the glass only through the three colours above.
+- **Motion pass against X1 section 9 not done.**
+- All of the above is the rest of L7; the unit needs another session.
+
+### Hand-check for Julian
+
+- Night and Day: sidebar, bars and menus should show the desktop through them; Settings > Appearance > Transparency off makes everything opaque at once.
+- Settings > Keyboard and Label names: chips outlined, dividers between rows.

@@ -92,7 +92,7 @@ impl Theme {
     fn from_data(data: Arc<ThemeData>, transparency: bool) -> Self {
         Self {
             appearance: data.meta.appearance,
-            colors: data.colors,
+            colors: shown_colors(&data, transparency),
             glass: data.glass,
             transparency,
             shape: data.shape,
@@ -197,7 +197,8 @@ fn install(data: Arc<ThemeData>, transparency: bool, cx: &mut App) {
     theme.warnings.extend(font_notes);
     crate::assets::set_overrides(&data.icons.overrides);
     scale::set_row_bases(data.density.row_height, data.density.sidebar_row);
-    let fade = from.filter(|from| *from != data.colors);
+    let target = shown_colors(&data, transparency);
+    let fade = from.filter(|from| *from != target);
     if let Some(from) = fade {
         theme.colors = from;
     }
@@ -213,11 +214,24 @@ fn install(data: Arc<ThemeData>, transparency: bool, cx: &mut App) {
     }
 }
 
+/// The palette a window draws: with glass on, the chrome, content and menu surfaces take the
+/// theme's alphas so the blurred window shows through (`x2` 2.7).
+fn shown_colors(data: &ThemeData, transparency: bool) -> Colors {
+    let mut colors = data.colors;
+    if transparency && data.glass.enabled {
+        let veil = |c: gpui::Hsla, a: f32| gpui::Hsla { a: c.a * a, ..c };
+        colors.chrome = veil(colors.chrome, data.glass.sidebar_alpha);
+        colors.sheet = veil(colors.sheet, data.glass.list_alpha);
+        colors.raised = veil(colors.raised, data.glass.menu_alpha);
+    }
+    colors
+}
+
 /// Sets the settled palette, keeping the notes the install added.
 fn settle(data: &Arc<ThemeData>, cx: &mut App) {
     cx.update_global::<Theme, _>(|theme, _| {
         if Arc::ptr_eq(&theme.data, data) || *theme.data == **data {
-            theme.colors = data.colors;
+            theme.colors = shown_colors(data, theme.transparency);
         }
     });
     cx.refresh_windows();

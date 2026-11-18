@@ -44,8 +44,8 @@ kind_other = "#A7B2AF"
 wash_alpha = 0.13
 
 [glass]
-# Off in the built-ins until the glass pass (X2 L7); a theme of your own may turn it on.
-enabled = false
+# On in the built-ins (X2 L7); the Transparency setting turns it off.
+enabled = true
 window_blur = true
 sidebar_alpha = 0.72
 bar_alpha = 0.80
