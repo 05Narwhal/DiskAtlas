@@ -13,9 +13,11 @@
 //
 // See the LICENSE file for the full license text.
 
-// Release builds are GUI programs on Windows: a start from Win+E, a folder association or the
-// sign-in agent must not flash a console. Debug builds keep the console for stderr.
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// Every build is a GUI program on Windows, debug included: a start from Win+E, a folder
+// association or the sign-in agent must not flash a console (Y10). CLI modes attach to the
+// parent's console (`platform::console`). A build made with `DISK_ATLAS_CONSOLE=1` keeps the
+// console subsystem (build.rs sets the `disk_atlas_console` cfg).
+#![cfg_attr(not(disk_atlas_console), windows_subsystem = "windows")]
 
 mod app;
 mod assets;
@@ -144,6 +146,10 @@ fn main() {
     // `disk-atlas <path>` and one instance per user. A `--flag` belongs to another mode (the
     // device helper, the agent, the picker), which must not hand over to the running window.
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // A CLI mode prints to the terminal that started it.
+    if platform::console::wants_console(&args) {
+        platform::console::attach_parent();
+    }
     // The shortcut agent: no window, no GPUI. A missing or refused chord is exit code 2.
     if platform::global_shortcut::is_agent_mode(&args) {
         let code = match platform::global_shortcut::agent_chord(args.iter().cloned()) {
