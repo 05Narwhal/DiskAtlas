@@ -554,6 +554,8 @@ pub mod workspace {
             GoUp,
             /// Show or hide the details pane.
             ToggleDetails,
+            /// Open another main window (Ctrl+N).
+            NewWindow,
             /// Choose a disk image and add it to the sidebar.
             OpenImage,
             /// Choose a disk image that is a folder (a sparse bundle) and add it to the sidebar.

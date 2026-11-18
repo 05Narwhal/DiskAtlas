@@ -311,6 +311,7 @@ pub fn more_items(
         );
     }
     items.push(MenuItem::Separator);
+    items.push(MenuItem::action("New window", workspace::NewWindow).icon(Icon::NewWindow));
     items.push(MenuItem::action("Log", workspace::OpenLogConsole).icon(Icon::Documents));
     items.push(MenuItem::action("Settings", workspace::OpenSettings).icon(Icon::Settings));
     items

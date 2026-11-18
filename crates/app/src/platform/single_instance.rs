@@ -16,8 +16,8 @@
 //! `disk-atlas <path>` and the single running instance (`x1` 2.7).
 //!
 //! The first process listens on a per-user local socket (a named pipe on Windows, a Unix socket
-//! elsewhere). A later launch connects, sends one UTF-8 line (the absolute path, or nothing for
-//! "just show yourself") and exits. What arrives is untrusted: one line, at most
+//! elsewhere). A later launch connects, sends one UTF-8 line (the absolute path, nothing for
+//! "just show yourself", or `+` and an optional path for "open a new window") and exits. What arrives is untrusted: one line, at most
 //! [`MAX_MESSAGE`] bytes, valid UTF-8, read with a time limit.
 //!
 //! All socket work runs on plain threads; the GPUI side only drains a channel.
@@ -47,7 +47,13 @@ pub enum Request {
     Show,
     /// Show this path (a folder, or a file whose folder is shown).
     Open(PathBuf),
+    /// Open a new main window, on this path (as `Open` reads it) or on the active window's
+    /// folder. On the wire: `+`, then the path, if any.
+    NewWindow { path: Option<PathBuf> },
 }
+
+/// The flag that asks the running instance for a new main window.
+pub const NEW_WINDOW_FLAG: &str = "--new-window";
 
 /// The path among the command-line arguments (without the program name): the first one that is
 /// not a `--flag`. Flags belong to other units.
@@ -58,6 +64,11 @@ pub fn path_arg(args: impl IntoIterator<Item = OsString>) -> Option<OsString> {
 /// True for an argument that starts with `--`.
 pub fn is_flag(arg: &OsString) -> bool {
     arg.to_string_lossy().starts_with("--")
+}
+
+/// True for a `--flag` that belongs to another mode (not `--new-window`, which is this mode).
+pub fn is_other_mode_flag(arg: &OsString) -> bool {
+    is_flag(arg) && arg != NEW_WINDOW_FLAG
 }
 
 /// Reads one line of at most [`MAX_MESSAGE`] bytes from `reader`, without its line ending.
@@ -85,6 +96,11 @@ pub fn parse_message(bytes: &[u8]) -> Option<Request> {
     let text = text.trim();
     Some(if text.is_empty() {
         Request::Show
+    } else if let Some(path) = text.strip_prefix('+') {
+        let path = path.trim();
+        Request::NewWindow {
+            path: (!path.is_empty()).then(|| PathBuf::from(path)),
+        }
     } else {
         Request::Open(PathBuf::from(text))
     })
@@ -183,6 +199,8 @@ pub(crate) fn forward(request: &Request) -> std::io::Result<()> {
     let line = match request {
         Request::Show => String::new(),
         Request::Open(path) => path.to_string_lossy().into_owned(),
+        Request::NewWindow { path: Some(path) } => format!("+{}", path.to_string_lossy()),
+        Request::NewWindow { path: None } => "+".to_owned(),
     };
     if line.len() >= MAX_MESSAGE || line.contains(['\n', '\r', '\0']) {
         return Err(std::io::Error::other("path cannot be sent"));
@@ -247,6 +265,13 @@ mod tests {
         assert_eq!(
             parse_message(b"C:\\Users\\a"),
             Some(Request::Open(PathBuf::from("C:\\Users\\a")))
+        );
+        assert_eq!(parse_message(b"+"), Some(Request::NewWindow { path: None }));
+        assert_eq!(
+            parse_message(b"+/home/a"),
+            Some(Request::NewWindow {
+                path: Some(PathBuf::from("/home/a"))
+            })
         );
         assert_eq!(parse_message(&[0xff, 0xfe, b'a']), None);
         assert_eq!(parse_message(b"a\0b"), None);

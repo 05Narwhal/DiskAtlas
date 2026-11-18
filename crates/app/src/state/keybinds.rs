@@ -290,6 +290,14 @@ pub static COMMANDS: &[Command] = &[
         workspace::OpenImageFolder
     ),
     command!(
+        "new_window",
+        "Window",
+        "Open a new window",
+        ["secondary-n"],
+        App,
+        workspace::NewWindow
+    ),
+    command!(
         "open_settings",
         "Window",
         "Open Settings",

@@ -44,8 +44,8 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext, Application, Bounds, Pixels, Size, TitlebarOptions, WindowBounds,
-    WindowHandle, WindowOptions, point, px, size,
+    App, AppContext, Application, Bounds, Pixels, TitlebarOptions, WindowBounds, WindowHandle,
+    WindowOptions, point, px, size,
 };
 
 use crate::app::Workspace;
@@ -62,6 +62,9 @@ const WINDOW_MIN_HEIGHT: f32 = 440.0;
 /// Where macOS places the traffic lights inside the app-drawn top bar.
 const TRAFFIC_LIGHT_X: f32 = 14.0;
 const TRAFFIC_LIGHT_Y: f32 = 15.0;
+
+/// How far a new main window sits right of and below the active one.
+const CASCADE_STEP: f32 = 24.0;
 
 /// How often the main window looks for a request from a second launch.
 const REQUEST_POLL: Duration = Duration::from_millis(250);
@@ -89,12 +92,104 @@ fn resolve_folder(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Carries out one request on the main window: shows the folder, brings the window forward.
-fn serve(cx: &mut App, main: WindowHandle<Workspace>, request: Request) {
+/// The main window the user used last, while one is open.
+fn active_workspace(cx: &App) -> Option<WindowHandle<Workspace>> {
+    views::aux_window::main_window(cx)?.downcast::<Workspace>()
+}
+
+/// Opens a main window: the first one at start, another for Ctrl+N or `--new-window`. It takes
+/// the size of the first window and the saved sidebar width, and cascades 24 px right and down
+/// from the active main window. It shows `folder` (resolved off the UI thread); with none, the
+/// folder the active window shows, or else the first source that can be browsed. The picker
+/// keeps its one window.
+pub(crate) fn open_main_window(
+    cx: &mut App,
+    folder: Option<PathBuf>,
+) -> Option<WindowHandle<Workspace>> {
+    let active = active_workspace(cx);
+    if active.is_some() && picker::active().is_some() {
+        return None;
+    }
+    let window_size = size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT));
+    let origin = active.and_then(|active| {
+        active
+            .update(cx, |_, window, _| window.bounds().origin)
+            .ok()
+    });
+    let bounds: Bounds<Pixels> = match origin {
+        Some(origin) => Bounds::new(
+            point(origin.x + px(CASCADE_STEP), origin.y + px(CASCADE_STEP)),
+            window_size,
+        ),
+        None => Bounds::centered(None, window_size, cx),
+    };
+    // What the active window shows, read before the new window exists.
+    let here = match &folder {
+        None => active
+            .and_then(|active| active.read(cx).ok())
+            .and_then(|workspace| workspace.current_location(cx)),
+        Some(_) => None,
+    };
+    let title: gpui::SharedString = picker::active()
+        .map_or_else(|| WINDOW_TITLE.to_owned(), |pick| pick.title.clone())
+        .into();
+    let options = WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some(title),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(TRAFFIC_LIGHT_X), px(TRAFFIC_LIGHT_Y))),
+        }),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(WINDOW_MIN_WIDTH), px(WINDOW_MIN_HEIGHT))),
+        window_background: theme::window_background(cx),
+        ..Default::default()
+    };
+    let main = match cx.open_window(options, |window, cx| {
+        cx.new(|cx| Workspace::new(window, cx))
+    }) {
+        Ok(main) => main,
+        Err(error) => {
+            tracing::error!(%error, "failed to open a Disk Atlas window");
+            return None;
+        }
+    };
+    views::aux_window::register_main(cx, main.into());
+    if let Some(folder) = folder {
+        cx.spawn(async move |cx| {
+            let folder = cx
+                .background_executor()
+                .spawn(async move { resolve_folder(&folder) })
+                .await;
+            if let Some(folder) = folder {
+                cx.update(|cx| {
+                    main.update(cx, |workspace, _, cx| {
+                        workspace.open_host_folder(folder, cx)
+                    })
+                    .ok();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    } else {
+        main.update(cx, |workspace, _, cx| match here {
+            Some(here) => workspace.show_location(here, cx),
+            None => workspace.show_first_source(cx),
+        })
+        .ok();
+    }
+    Some(main)
+}
+
+/// Carries out one request: shows the folder in the active main window and brings it forward, or
+/// opens a new window.
+fn serve(cx: &mut App, request: Request) {
     match request {
         Request::Show => {
-            main.update(cx, |_, window, _| window.activate_window())
-                .ok();
+            if let Some(main) = active_workspace(cx) {
+                main.update(cx, |_, window, _| window.activate_window())
+                    .ok();
+            }
         }
         Request::Open(path) => {
             cx.spawn(async move |cx| {
@@ -103,6 +198,9 @@ fn serve(cx: &mut App, main: WindowHandle<Workspace>, request: Request) {
                     .spawn(async move { resolve_folder(&path) })
                     .await;
                 cx.update(|cx| {
+                    let Some(main) = active_workspace(cx) else {
+                        return;
+                    };
                     main.update(cx, |workspace, window, cx| {
                         if let Some(folder) = folder {
                             workspace.open_host_folder(folder, cx);
@@ -115,25 +213,28 @@ fn serve(cx: &mut App, main: WindowHandle<Workspace>, request: Request) {
             })
             .detach();
         }
+        Request::NewWindow { path } => {
+            if picker::active().is_none()
+                && let Some(main) = open_main_window(cx, path)
+            {
+                main.update(cx, |_, window, _| window.activate_window())
+                    .ok();
+            }
+        }
     }
 }
 
 /// Serves the request this launch was given, then every one a later launch sends.
-fn serve_requests(
-    cx: &mut App,
-    main: WindowHandle<Workspace>,
-    first: Request,
-    incoming: Option<Receiver<Request>>,
-) {
+fn serve_requests(cx: &mut App, first: Request, incoming: Option<Receiver<Request>>) {
     if first != Request::Show {
-        serve(cx, main, first);
+        serve(cx, first);
     }
     let Some(incoming) = incoming else { return };
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(REQUEST_POLL).await;
             while let Ok(request) = incoming.try_recv() {
-                if cx.update(|cx| serve(cx, main, request)).is_err() {
+                if cx.update(|cx| serve(cx, request)).is_err() {
                     return;
                 }
             }
@@ -168,7 +269,10 @@ fn main() {
         picker::parse(args.iter().cloned())
             .unwrap_or_else(|message| picker::bad_arguments(&message))
     });
-    let own_mode = !args.iter().any(single_instance::is_flag);
+    let own_mode = !args.iter().any(single_instance::is_other_mode_flag);
+    let new_window = args
+        .iter()
+        .any(|arg| arg == single_instance::NEW_WINDOW_FLAG);
     let first = match &pick {
         // The start folder is served like a path argument: resolved off the UI thread.
         Some(pick) => pick
@@ -176,15 +280,17 @@ fn main() {
             .as_ref()
             .map(|start| std::path::absolute(start).unwrap_or_else(|_| start.clone()))
             .map_or(Request::Show, Request::Open),
-        None => single_instance::path_arg(args)
-            .map(|arg| std::path::absolute(&arg).unwrap_or_else(|_| PathBuf::from(arg)))
-            .map_or(Request::Show, Request::Open),
+        None => {
+            let path = single_instance::path_arg(args)
+                .map(|arg| std::path::absolute(&arg).unwrap_or_else(|_| PathBuf::from(arg)));
+            if new_window {
+                Request::NewWindow { path }
+            } else {
+                path.map_or(Request::Show, Request::Open)
+            }
+        }
     };
     let parent = pick.as_ref().and_then(|pick| pick.parent);
-    let title: gpui::SharedString = pick
-        .as_ref()
-        .map_or_else(|| WINDOW_TITLE.to_owned(), |pick| pick.title.clone())
-        .into();
     if let Some(pick) = pick {
         picker::install(pick);
     }
@@ -197,91 +303,82 @@ fn main() {
     } else {
         None
     };
+    // This process opens the first window itself: `--new-window` is then just a path to show.
+    let first = match first {
+        Request::NewWindow { path } => path.map_or(Request::Show, Request::Open),
+        other => other,
+    };
 
     // Staged copies of media from a previous run are stale.
     media::extract::clear();
-    Application::new()
-        .with_assets(assets::Assets)
-        .run(move |cx: &mut App| {
-            // Standard error, the log file and the ring, and the panic hook.
-            logging::init();
+    let application = Application::new().with_assets(assets::Assets);
+    // macOS: the Dock icon of a running app with no window opens a new one.
+    #[cfg(target_os = "macos")]
+    application.on_reopen(|cx| {
+        if views::aux_window::main_window(cx).is_none() {
+            open_main_window(cx, None);
+        }
+    });
+    application.run(move |cx: &mut App| {
+        // Standard error, the log file and the ring, and the panic hook.
+        logging::init();
 
-            // One small synchronous read, before the first window opens.
-            cx.set_global(state::settings::Settings::load());
-            state::meta::register_builtin(cx);
-            state::device_access::DeviceAccess::start(cx);
-            state::labels::load();
+        // One small synchronous read, before the first window opens.
+        cx.set_global(state::settings::Settings::load());
+        state::meta::register_builtin(cx);
+        state::device_access::DeviceAccess::start(cx);
+        state::labels::load();
+        state::labels::sync_names(state::settings::Settings::get(cx));
+        cx.observe_global::<state::settings::Settings>(|cx| {
             state::labels::sync_names(state::settings::Settings::get(cx));
-            cx.observe_global::<state::settings::Settings>(|cx| {
-                state::labels::sync_names(state::settings::Settings::get(cx));
-                state::labels::touch(cx);
-            })
-            .detach();
-            // Reduced motion: the environment variable now, the system's answer shortly after.
-            theme::motion::init(cx);
-            frame_trace::init(cx);
+            state::labels::touch(cx);
+        })
+        .detach();
+        // Reduced motion: the environment variable now, the system's answer shortly after.
+        theme::motion::init(cx);
+        frame_trace::init(cx);
 
-            if let Err(error) = theme::init(cx) {
-                tracing::error!(%error, "failed to initialise the theme");
+        if let Err(error) = theme::init(cx) {
+            tracing::error!(%error, "failed to initialise the theme");
+        }
+        keymap::init(cx);
+
+        // Closing the last main window closes every auxiliary window; quit when the last window
+        // closes. macOS keeps running without a window: the Dock opens a new one.
+        cx.on_window_closed(|cx| {
+            if views::aux_window::window_closed(cx)
+                && (!cfg!(target_os = "macos") || picker::active().is_some())
+            {
+                // The picker closed by the system is a cancel, and says so by its exit code.
+                if picker::active().is_some() {
+                    picker::cancel();
+                }
+                cx.quit();
             }
-            keymap::init(cx);
-
-            // Closing the main window closes every auxiliary window; quit when the last window
-            // closes.
-            cx.on_window_closed(|cx| {
-                if views::aux_window::window_closed(cx) {
-                    // The picker closed by the system is a cancel, and says so by its exit code.
-                    if picker::active().is_some() {
-                        picker::cancel();
-                    }
-                    cx.quit();
-                }
-            })
+        })
+        .detach();
+        // A settings save still in flight is written before the process ends.
+        cx.on_app_quit(|_| async { state::settings::Settings::flush() })
             .detach();
-            // A settings save still in flight is written before the process ends.
-            cx.on_app_quit(|_| async { state::settings::Settings::flush() })
-                .detach();
 
-            let bounds: Bounds<Pixels> =
-                Bounds::centered(None, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)), cx);
-            let min_size: Size<Pixels> = size(px(WINDOW_MIN_WIDTH), px(WINDOW_MIN_HEIGHT));
-
-            let options = WindowOptions {
-                titlebar: Some(TitlebarOptions {
-                    title: Some(title.clone()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(TRAFFIC_LIGHT_X), px(TRAFFIC_LIGHT_Y))),
-                }),
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(min_size),
-                window_background: theme::window_background(cx),
-                ..Default::default()
-            };
-
-            match cx.open_window(options, |window, cx| {
-                cx.new(|cx| Workspace::new(window, cx))
-            }) {
-                Ok(main) => {
-                    views::aux_window::register_main(cx, main.into());
-                    serve_requests(cx, main, first, incoming);
-                    if let Some(parent) = parent {
-                        main.update(cx, |_, window, _| {
-                            platform::picker_parent::attach(window, parent);
-                        })
-                        .ok();
-                    }
-                    if picker::active().is_none() {
-                        // Debug builds: DISK_ATLAS_OPEN_SETTINGS=<section>[:<search>] opens
-                        // Settings.
-                        views::settings::open_from_env(cx);
-                        // Debug builds: DISK_ATLAS_OPEN_LOG=1 opens the log console.
-                        views::log_console::open_from_env(cx);
-                    }
+        match open_main_window(cx, None) {
+            Some(main) => {
+                serve_requests(cx, first, incoming);
+                if let Some(parent) = parent {
+                    main.update(cx, |_, window, _| {
+                        platform::picker_parent::attach(window, parent);
+                    })
+                    .ok();
                 }
-                Err(error) => {
-                    tracing::error!(%error, "failed to open the Disk Atlas window");
-                    cx.quit();
+                if picker::active().is_none() {
+                    // Debug builds: DISK_ATLAS_OPEN_SETTINGS=<section>[:<search>] opens
+                    // Settings.
+                    views::settings::open_from_env(cx);
+                    // Debug builds: DISK_ATLAS_OPEN_LOG=1 opens the log console.
+                    views::log_console::open_from_env(cx);
                 }
             }
-        });
+            None => cx.quit(),
+        }
+    });
 }

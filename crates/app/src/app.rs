@@ -20,7 +20,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, Context, Entity, Focusable, IntoElement, MouseButton, MouseDownEvent,
+    AnyElement, Context, Entity, Focusable, Global, IntoElement, MouseButton, MouseDownEvent,
     NavigationDirection, PathPromptOptions, PromptLevel, Render, Subscription, Window,
     WindowHandle, div, prelude::*,
 };
@@ -38,7 +38,7 @@ use crate::components::{
 };
 use crate::keymap::workspace::{
     CopyToComputer, EditPath, FocusNext, FocusPrev, GoBack, GoForward, GoUp, LeaveSearch,
-    OpenImage, OpenImageFolder, OpenLogConsole, OpenSettings, Properties, Refresh,
+    NewWindow, OpenImage, OpenImageFolder, OpenLogConsole, OpenSettings, Properties, Refresh,
     Search as FocusSearch, ShowIcons, ShowList, ShowOnDisk, ShowSpaceMap, ToggleDetails,
     ToggleFullscreen, ToggleHidden, ToggleSystemItems,
 };
@@ -67,6 +67,31 @@ use crate::views::disk_view::DiskView;
 use crate::views::explorer::Explorer;
 use crate::views::preview::QuickLookWindow;
 use crate::views::space_map::SpaceMapView;
+
+/// What every main window of the process shares: the open disks, devices and chunk cache, and the
+/// one copy queue. Made by the first workspace; later ones reuse it. The rest (navigation,
+/// listing, selection, views) is per window.
+#[derive(Clone)]
+struct Shared {
+    sources: Entity<Sources>,
+    transfers: Entity<Transfers>,
+}
+
+impl Global for Shared {}
+
+impl Shared {
+    fn get_or_create(cx: &mut Context<Workspace>) -> Self {
+        if let Some(shared) = cx.try_global::<Self>() {
+            return shared.clone();
+        }
+        let shared = Self {
+            sources: cx.new(Sources::new),
+            transfers: cx.new(|_| Transfers::new()),
+        };
+        cx.set_global(shared.clone());
+        shared
+    }
+}
 
 /// What the window is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,9 +140,11 @@ pub struct Workspace {
 impl Workspace {
     /// Creates the state entities and the views.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let sources = cx.new(Sources::new);
+        let Shared { sources, transfers } = Shared::get_or_create(cx);
         let navigation = cx.new(|_| Navigation::new());
         let listing = cx.new(|cx| Listing::new(navigation.clone(), sources.clone(), cx));
+        // Search and Sizes are per window for now: they hold this window's query and listing (P7
+        // splits the index store out).
         let search =
             cx.new(|cx| Search::new(sources.clone(), navigation.clone(), listing.clone(), cx));
         let sizes = cx.new(|cx| Sizes::new(sources.clone(), search.clone(), listing.clone(), cx));
@@ -199,7 +226,6 @@ impl Workspace {
                 cx,
             )
         });
-        let transfers = cx.new(|_| Transfers::new());
         let statusbar = cx.new(|cx| {
             StatusBar::new(
                 listing.clone(),
@@ -224,21 +250,7 @@ impl Workspace {
                 |this, sources, event: &SourcesEvent, cx| match event {
                     // Open the first source that can be browsed as soon as there is one, so the
                     // app never starts on a disk it cannot read.
-                    SourcesEvent::Changed => {
-                        if this.navigation.read(cx).current().is_some() {
-                            return;
-                        }
-                        let first = sources
-                            .read(cx)
-                            .items()
-                            .iter()
-                            .find(|source| source.availability.is_browsable())
-                            .map(Location::root);
-                        if let Some(first) = first {
-                            this.navigation
-                                .update(cx, |navigation, cx| navigation.navigate(first, cx));
-                        }
-                    }
+                    SourcesEvent::Changed => this.show_first_source(cx),
                     // A disk read through the helper replaced the one that needed permission: if
                     // that one is showing, show the replacement.
                     SourcesEvent::Replaced { old, new } => {
@@ -255,6 +267,11 @@ impl Workspace {
                     }
                     // An image the user opened: show it.
                     SourcesEvent::Selected(id) => {
+                        // The sources are shared: only the window the user is in follows.
+                        let active = crate::views::aux_window::main_window(cx);
+                        if active.is_some_and(|active| Some(active) != this.main.map(Into::into)) {
+                            return;
+                        }
                         let to = sources.read(cx).source(*id).map(Location::root);
                         if let Some(to) = to {
                             this.navigation
@@ -339,6 +356,17 @@ impl Workspace {
         // system's reduced-motion setting is asked for again.
         subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
+                // This is now the main window Properties and the aux windows answer to.
+                crate::views::aux_window::activate_main(cx, window.window_handle());
+                PropertiesWindows::install(
+                    PropertiesEnv::new(
+                        this.sources.clone(),
+                        this.sizes.clone(),
+                        this.search.clone(),
+                        this.navigation.clone(),
+                    ),
+                    cx,
+                );
                 this.sizes.update(cx, |sizes, cx| sizes.recheck(cx));
                 motion::refresh_system(cx);
             }
@@ -681,6 +709,45 @@ impl Workspace {
         self.toggle_details(window, cx);
     }
 
+    /// Shows the first source that can be browsed, unless a place is showing already.
+    pub fn show_first_source(&mut self, cx: &mut Context<Self>) {
+        if self.navigation.read(cx).current().is_some() {
+            return;
+        }
+        let first = self
+            .sources
+            .read(cx)
+            .items()
+            .iter()
+            .find(|source| source.availability.is_browsable())
+            .map(Location::root);
+        if let Some(first) = first {
+            self.navigation
+                .update(cx, |navigation, cx| navigation.navigate(first, cx));
+        }
+    }
+
+    /// The place this window shows.
+    pub fn current_location(&self, cx: &gpui::App) -> Option<Location> {
+        self.navigation.read(cx).current().cloned()
+    }
+
+    /// Shows `location` (a place another window showed).
+    pub fn show_location(&mut self, location: Location, cx: &mut Context<Self>) {
+        self.navigation
+            .update(cx, |navigation, cx| navigation.navigate(location, cx));
+    }
+
+    /// Ctrl+N: a new main window on this window's folder. The picker keeps its one window.
+    fn new_window(&mut self, _: &NewWindow, _: &mut Window, cx: &mut Context<Self>) {
+        if crate::picker::active().is_none() {
+            // After this update ends: the new window reads this one's folder.
+            cx.defer(|cx| {
+                crate::open_main_window(cx, None);
+            });
+        }
+    }
+
     /// Shows the host folder `path` (from `disk-atlas <path>` or a second launch).
     pub fn open_host_folder(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
         goto::go_to_host(&self.sources, &self.navigation, path, cx);
@@ -844,6 +911,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_hidden))
             .on_action(cx.listener(Self::toggle_system_items))
             .on_action(cx.listener(Self::copy_to_computer))
+            .on_action(cx.listener(Self::new_window))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_log_console))
             .on_action(cx.listener(Self::toggle_fullscreen))
@@ -952,7 +1020,8 @@ fn confirm_quit_while_copying(
 ) {
     let asking = Rc::new(Cell::new(false));
     window.on_window_should_close(cx, move |window, cx| {
-        if !transfers.read(cx).busy() {
+        // One queue serves every window: only the last main window's close ends a copy.
+        if !transfers.read(cx).busy() || crate::views::aux_window::main_count(cx) > 1 {
             return crate::views::aux_window::close_from_system(window, cx);
         }
         if asking.replace(true) {
