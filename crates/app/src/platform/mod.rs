@@ -17,6 +17,8 @@
 //! runs on the background executor.
 
 pub mod device_helper;
+#[allow(dead_code)] // Agent entry points: some are used on some systems only.
+pub mod global_shortcut;
 pub mod hide;
 #[allow(dead_code)] // The undo record and its planning are pure and built everywhere.
 pub mod integration;
