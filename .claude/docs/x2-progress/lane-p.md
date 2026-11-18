@@ -121,3 +121,21 @@ Built (commit "P5 (part 1)"):
 ## Hand-check for Julian (P5 part 1)
 - Open a .docx, .xlsx (with two sheets), .pptx and .odt/.ods in Quick Look, from a normal folder and from inside a disk image: headings, bold/italic, lists, tables, pictures; sheet tabs; one card per slide; dates and percentages read right in the workbook.
 - Open an old .doc/.xls/.ppt: "No preview for this format." Open a corrupt or password-protected Office file: a message, no crash.
+
+## P5 part 2 done (2026-11-18); P5 checkpoint gates pass, **dev fast-forward pending lane S's `unsafe` review**
+Built (commit "P5 (part 2)"):
+- `platform/preview_handler.rs` (`opus-engineer`, reviewed by me for flow; `unsafe` review is an ask in `lane-s.md`): `has_handler(path)` (`AssocQueryStringW` shell-extension lookup, follows ProgIDs), `Host::start(window, area, path, visuals)`, `status()`, `set_bounds`, `set_visible`, drop = unload. Out of process only, own STA thread with a message loop, hang gate (a worker abandoned inside a COM call is counted; 3 stuck = no more handlers this run).
+- `components/handler_pane.rs` + `OfficeView`: for a host file with a registered handler the built-in view is drawn at once and the handler's popup covers it once `DoPreview` returned; handler missing, failed, in-process only, or no answer in 5 s (`GIVE_UP`) = built-in view stays. Theme well/ink colours are offered through `IPreviewHandlerVisuals` (Word ignores them and follows the Office theme). The popup hides with the Preview tab (`PreviewPanel::shows_office`) and goes with the file (view dropped = `Host` dropped). `html_pane::{Area, imp helpers}` made `pub(crate)` and shared.
+- Deviation from spec: popup, not child HWND (GPUI/DirectComposition; see spec "Changes during build"). Env `DISK_ATLAS_NO_PREVIEW_HANDLER=1` forces the built-in renderer.
+- Properties **Document section** done: `state/meta.rs` `DocumentMeta` (id `document`): PDF (pdfium facts) and Office/ODF (`preview/office/props.rs`: core.xml, app.xml, meta.xml; title, author, pages, words, dates, application; caps as the package reader). 3 tests. L5's `MetaProvider` was on `dev`, so no ask for lane L remains for P3/P4/P5 except the P3/P4 providers noted below as already registered (`media`, `document`).
+- Checks: fmt, `cargo clippy --workspace --all-targets --all-features -D warnings`, `cargo test --workspace` (996 + 1162 pass, 0 failed). Live on this machine (Office click-to-run, Word and Excel handlers are LocalServer32): handler shows for .docx and .xlsx, follows the window, 1 popup while open and 0 after Esc, rapid Up/Down no crash, a broken .docx falls back to the notice. Screenshots in `shots/p5/` (screen grabs, dark and light): built-in docx and xlsx, handler docx and xlsx, broken file. Built-in pptx and ods/odt were not screenshotted (only tests).
+
+## P5 left / asks
+- **Ask lane S**: review `platform/preview_handler.rs` (see `lane-s.md`), then fast-forward `dev` from `lane-p-preview` (rebase first; `git -C <main checkout> merge --ff-only lane-p-preview`) or tell lane P to.
+- Not built: keyboard focus into the handler (`TranslateAccelerator`; clicking the handler gives it focus, so Esc/arrows then go to Word until you click the panel header); the handler's popup covers GPUI popovers and tooltips over the body (same as the HTML page); the pane's peek does not use handlers (Quick Look only); a handler that really hangs was not reproduced (the 5 s path is by construction); in-process-only handlers are refused (built-in view); odp is not read; legacy doc/xls/ppt show the handler if there is one, else "No preview for this format" (no shell thumbnail yet).
+- Light-theme handler: Word stays black if the user's Office theme is black. Excel and others follow the colours given.
+
+## Hand-check for Julian (P5)
+- With Office installed: Quick Look a .docx, .xlsx, .pptx on a normal disk: Word/Excel/PowerPoint's own preview appears in the body within a second or two (built-in view shows first); resize and move the Quick Look window; switch tabs and files; close. No stray WINWORD/EXCEL beyond the one Office keeps for previews.
+- Inside a mounted disk image the built-in view shows (no handler). `DISK_ATLAS_NO_PREVIEW_HANDLER=1` shows it for host files.
+- Properties on a PDF and on an Office file: Document section with title, author, pages, words.

@@ -277,6 +277,14 @@ impl QuickLookPanel {
             && matches!(quick_look.state(), LoadState::Ready(Preview::Media(media)) if media.sidecar)
     }
 
+    /// Whether an Office file's Preview tab is on screen, so a preview handler's window may show.
+    fn shows_office(&self, cx: &Context<Self>) -> bool {
+        let quick_look = self.quick_look.read(cx);
+        quick_look.is_open()
+            && quick_look.tab() == Tab::Preview
+            && matches!(quick_look.state(), LoadState::Ready(Preview::Office(_)))
+    }
+
     /// Runs `act` on the player when one is on screen; false when none is, so the key can mean
     /// something else.
     fn with_player(
@@ -798,7 +806,7 @@ impl QuickLookPanel {
             .is_none_or(|view| !view.read(cx).is_for(office))
         {
             let office = office.clone();
-            self.office = Some(cx.new(|_| OfficeView::new(office)));
+            self.office = Some(cx.new(|cx| OfficeView::new(office, cx)));
         }
         match &self.office {
             Some(view) => div().size_full().child(view.clone()).into_any_element(),
@@ -1277,6 +1285,11 @@ impl Render for QuickLookPanel {
         if want_on_top != self.on_top {
             self.on_top = want_on_top;
             keep_on_top::set(window, want_on_top);
+        }
+        if !self.shows_office(cx)
+            && let Some(view) = &self.office
+        {
+            view.update(cx, |view, cx| view.hide(cx));
         }
         let quick_look = self.quick_look.read(cx);
         if !quick_look.is_open() {

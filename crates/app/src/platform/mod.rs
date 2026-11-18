@@ -25,6 +25,8 @@ pub mod hide;
 pub mod integration;
 pub mod keep_on_top;
 pub mod picker_parent;
+#[cfg(windows)]
+pub mod preview_handler;
 pub mod reduced_motion;
 #[cfg(windows)]
 pub mod registry;

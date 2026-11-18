@@ -20,6 +20,7 @@ use gpui::{
     AnyElement, Context, Entity, IntoElement, Render, SharedString, Window, div, prelude::*,
 };
 
+use crate::components::handler_pane::{HandlerPane, Shown, handler_view};
 use crate::components::markdown as markdown_view;
 use crate::preview::OfficePreview;
 use crate::preview::office::Body;
@@ -35,15 +36,24 @@ pub struct OfficeView {
     /// The sheet shown.
     sheet: usize,
     table: Option<Entity<TableView>>,
+    /// The system's preview handler, laid over the built-in view when it works (host files).
+    handler: Entity<HandlerPane>,
 }
 
 impl OfficeView {
-    pub fn new(preview: OfficePreview) -> Self {
+    pub fn new(preview: OfficePreview, cx: &mut Context<Self>) -> Self {
+        let handler = cx.new(|_| HandlerPane::new(preview.host_path.as_deref()));
         Self {
             preview,
             sheet: 0,
             table: None,
+            handler,
         }
+    }
+
+    /// The Preview tab is not on screen: take the handler's window off the body.
+    pub fn hide(&self, cx: &mut Context<Self>) {
+        self.handler.update(cx, |pane, _| pane.hide());
     }
 
     /// Whether this view shows `preview`.
@@ -111,6 +121,30 @@ impl OfficeView {
 
 impl Render for OfficeView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let builtin = self.builtin(cx);
+        if self.handler.read(cx).shown() == Shown::Builtin {
+            return builtin;
+        }
+        // The built-in view is drawn at once; the handler's window covers it when it is ready.
+        div()
+            .size_full()
+            .relative()
+            .child(builtin)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .child(handler_view(&self.handler)),
+            )
+            .into_any_element()
+    }
+}
+
+impl OfficeView {
+    /// The built-in renderer's view of the file.
+    fn builtin(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let colors: Colors = Theme::get(cx).colors;
         match &self.preview.body {
             Body::Document { doc, images } => {

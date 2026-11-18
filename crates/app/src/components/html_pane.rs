@@ -23,12 +23,12 @@ use crate::preview::html;
 
 /// A rectangle in the parent window's logical pixels, and the window's scale factor.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Area {
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-    scale: f64,
+pub(crate) struct Area {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) width: f64,
+    pub(crate) height: f64,
+    pub(crate) scale: f64,
 }
 
 /// What the webview shows, and under which policy.
@@ -40,7 +40,7 @@ struct Page {
 
 /// How far creating the webview has got.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Status {
+pub(crate) enum Status {
     Creating,
     Ready,
     Failed(String),
@@ -172,7 +172,7 @@ pub fn html_view(pane: &Entity<HtmlPane>) -> impl IntoElement {
 }
 
 #[cfg(windows)]
-mod imp {
+pub(crate) mod imp {
     use std::num::NonZeroIsize;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::mpsc::{Receiver, Sender, channel};
@@ -201,9 +201,9 @@ mod imp {
 
     /// How often the popup re-reads where its owner is while it is showing. Dragging the owner
     /// sends GPUI no frame, so the popup has to look for itself.
-    const FOLLOW_MS: u32 = 16;
+    pub(crate) const FOLLOW_MS: u32 = 16;
     /// The same while the page is hidden: only to notice that the owner went away.
-    const IDLE_MS: u32 = 250;
+    pub(crate) const IDLE_MS: u32 = 250;
 
     enum Command {
         Load(String),
@@ -270,7 +270,7 @@ mod imp {
 
     /// Where `area` (logical pixels in the owner's client area) lands on screen, clipped to the
     /// client area; `None` when nothing of it is on screen.
-    fn screen_rect(owner: HWND, area: Area) -> Option<(i32, i32, i32, i32)> {
+    pub(crate) fn screen_rect(owner: HWND, area: Area) -> Option<(i32, i32, i32, i32)> {
         let mut origin = POINT { x: 0, y: 0 };
         let mut client = RECT {
             left: 0,
@@ -413,7 +413,7 @@ mod imp {
     }
 
     /// Wakes the worker's message loop. A thread that has not made its queue yet reads as 0.
-    fn wake(thread: u32) {
+    pub(crate) fn wake(thread: u32) {
         if thread != 0 {
             // SAFETY: plain FFI call with integer arguments; a stale thread id just fails.
             #[allow(unsafe_code)]
@@ -424,7 +424,7 @@ mod imp {
     }
 
     /// Creates the hidden popup, owned by `owner`, at the area's place on screen.
-    fn create_popup(owner: HWND, area: Area) -> Result<HWND, String> {
+    pub(crate) fn create_popup(owner: HWND, area: Area) -> Result<HWND, String> {
         let class = wide("DiskAtlasHtmlPreview");
         let (x, y, width, height) = screen_rect(owner, area).unwrap_or((0, 0, 1, 1));
         // SAFETY: FFI. `class` outlives both calls; registering twice fails harmlessly with
@@ -539,7 +539,7 @@ mod imp {
         destroy(window);
     }
 
-    fn destroy(window: HWND) {
+    pub(crate) fn destroy(window: HWND) {
         // SAFETY: destroys the popup on the thread that created it; a dead handle just fails.
         #[allow(unsafe_code)]
         unsafe {
@@ -614,7 +614,11 @@ mod imp {
 /// position of the client area's corner and its size in pixels: `(left, top, width, height)`,
 /// clipped to the client area, or `None` when nothing of it is inside.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn place(origin: (i32, i32), client: (i32, i32), area: Area) -> Option<(i32, i32, i32, i32)> {
+pub(crate) fn place(
+    origin: (i32, i32),
+    client: (i32, i32),
+    area: Area,
+) -> Option<(i32, i32, i32, i32)> {
     // Float to int `as` saturates, so absurd areas cannot overflow.
     let scaled = |value: f64| (value * area.scale).round() as i32;
     let left = origin.0.saturating_add(scaled(area.x));
