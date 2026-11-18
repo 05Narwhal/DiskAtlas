@@ -53,6 +53,7 @@ pub struct IconTile {
     selected: bool,
     cursor: bool,
     system: bool,
+    dimmed: bool,
     position: usize,
     side: Pixels,
     on_mouse_down: Option<MouseDownHandler>,
@@ -76,6 +77,7 @@ impl IconTile {
             selected: row.selected,
             cursor: row.cursor,
             system: false,
+            dimmed: false,
             position,
             side,
             on_mouse_down: None,
@@ -105,6 +107,12 @@ impl IconTile {
     /// Draws the name as an edit field.
     pub fn editing(mut self, edit: Option<crate::state::rename::RenameEdit>) -> Self {
         self.editing = edit;
+        self
+    }
+
+    /// Drawn quieter without being a housekeeping item (the picker's filter).
+    pub fn dimmed(mut self, dimmed: bool) -> Self {
+        self.dimmed = dimmed;
         self
     }
 
@@ -292,7 +300,7 @@ impl RenderOnce for IconTile {
         if outlined {
             tile = tile.border(metrics::HAIRLINE).border_color(colors.ink3);
         }
-        if self.system {
+        if self.system || self.dimmed {
             tile = tile.opacity(metrics::SYSTEM_ITEM_OPACITY);
         }
         if let Some(handler) = self.on_mouse_down {

@@ -23,6 +23,7 @@ pub mod hide;
 #[allow(dead_code)] // The undo record and its planning are pure and built everywhere.
 pub mod integration;
 pub mod keep_on_top;
+pub mod picker_parent;
 pub mod reduced_motion;
 #[cfg(windows)]
 pub mod registry;

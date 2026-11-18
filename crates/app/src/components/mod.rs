@@ -28,6 +28,7 @@ pub mod markdown;
 pub mod menu;
 pub mod path_field;
 pub mod permission;
+pub mod picker_bar;
 pub mod rename_text;
 pub mod search_field;
 pub mod sidebar;

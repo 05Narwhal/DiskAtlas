@@ -28,6 +28,7 @@ use gpui::{
 use crate::components::{
     details::Details,
     disk_strip::DiskStrip,
+    picker_bar::PickerBar,
     search_field::{SearchField, SearchFieldEvent},
     sidebar::Sidebar,
     statusbar::StatusBar,
@@ -41,7 +42,7 @@ use crate::keymap::workspace::{
     Search as FocusSearch, ShowIcons, ShowList, ShowOnDisk, ShowSpaceMap, ToggleDetails,
     ToggleFullscreen, ToggleHidden, ToggleSystemItems,
 };
-use crate::keymap::{context, file_list, quick_look};
+use crate::keymap::{context, file_list, pick, quick_look};
 use crate::state::settings::{SettingValue, Settings};
 use crate::state::{
     goto,
@@ -67,8 +68,21 @@ use crate::views::explorer::Explorer;
 use crate::views::preview::QuickLookWindow;
 use crate::views::space_map::SpaceMapView;
 
+/// What the window is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// The explorer.
+    Normal,
+    /// The file picker (`disk-atlas --pick`): the command bar gives way to the picker bar, and
+    /// the window's answer is the process's.
+    Picker,
+}
+
 /// The window's root view.
 pub struct Workspace {
+    mode: Mode,
+    /// The picker's bottom bar; only in [`Mode::Picker`].
+    picker_bar: Option<Entity<PickerBar>>,
     sources: Entity<Sources>,
     navigation: Entity<Navigation>,
     listing: Entity<Listing>,
@@ -343,9 +357,19 @@ impl Workspace {
 
         window.focus(&explorer.focus_handle(cx));
 
+        let mode = if crate::picker::active().is_some() {
+            Mode::Picker
+        } else {
+            Mode::Normal
+        };
+        // The picker's bar takes the focus itself when it starts in a name field.
+        let picker_bar = (mode == Mode::Picker)
+            .then(|| cx.new(|cx| PickerBar::new(listing.clone(), window, cx)));
+
         // Debug builds: DISK_ATLAS_OPEN_IMAGE=<path> opens a disk image at start, so a screenshot
         // run needs no file dialog.
         if cfg!(debug_assertions)
+            && mode == Mode::Normal
             && let Some(path) = std::env::var_os("DISK_ATLAS_OPEN_IMAGE")
         {
             sources.update(cx, |sources, cx| {
@@ -354,6 +378,8 @@ impl Workspace {
         }
 
         Self {
+            mode,
+            picker_bar,
             sources,
             navigation,
             listing,
@@ -623,8 +649,18 @@ impl Workspace {
             self.close_quick_look(window, cx);
         } else if self.search.read(cx).is_active() {
             self.leave_search(cx);
+        } else if self.mode == Mode::Picker {
+            // Nothing deeper wanted the key: the dialog is cancelled.
+            crate::picker::cancel();
         } else {
             cx.propagate();
+        }
+    }
+
+    /// Accepts what the picker has selected (Enter on a file, a double-click).
+    fn accept_pick(&mut self, _: &pick::Accept, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(bar) = self.picker_bar.clone() {
+            bar.update(cx, |bar, cx| bar.accept(window, cx));
         }
     }
 
@@ -679,7 +715,16 @@ impl Workspace {
     }
 
     /// Enter on a file: the list leaves it to the window.
-    fn open_quick_look(&mut self, _: &file_list::Open, _: &mut Window, cx: &mut Context<Self>) {
+    fn open_quick_look(
+        &mut self,
+        _: &file_list::Open,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // In the picker Enter on a file picks it; Space still previews.
+        if self.mode == Mode::Picker {
+            return self.accept_pick(&pick::Accept, window, cx);
+        }
         self.quick_look
             .update(cx, |quick_look, cx| quick_look.open(cx));
     }
@@ -803,6 +848,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::leave_search_action))
             .on_action(cx.listener(Self::toggle_quick_look))
             .on_action(cx.listener(Self::open_quick_look))
+            .on_action(cx.listener(Self::accept_pick))
             .on_action(cx.listener(Self::go_to_byte))
             .on_action(cx.listener(|this, _: &quick_look::NextTab, _, cx| this.cycle_tab(true, cx)))
             .on_action(cx.listener(|this, _: &quick_look::PreviousTab, _, cx| {
@@ -851,7 +897,8 @@ impl Render for Workspace {
                             // The strip spans the list and the details pane; it takes no space
                             // for a host folder.
                             .child(self.storage_bar.clone())
-                            .child(div().flex_1().min_h_0().child(content)),
+                            .child(div().flex_1().min_h_0().child(content))
+                            .children(self.picker_bar.clone()),
                     ),
             )
             .child(crate::frame_trace::end_marker())

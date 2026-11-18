@@ -26,6 +26,7 @@ mod frame_trace;
 mod keymap;
 mod logging;
 mod ops;
+mod picker;
 mod platform;
 mod preview;
 mod state;
@@ -149,10 +150,32 @@ fn main() {
         };
         std::process::exit(code);
     }
+    // The file picker: its own window, never the running one. A bad command line is exit code 2
+    // with the reason on standard error and nothing on standard output.
+    let pick = args.iter().any(|arg| arg == "--pick").then(|| {
+        picker::parse(args.iter().cloned())
+            .unwrap_or_else(|message| picker::bad_arguments(&message))
+    });
     let own_mode = !args.iter().any(single_instance::is_flag);
-    let first = single_instance::path_arg(args)
-        .map(|arg| std::path::absolute(&arg).unwrap_or_else(|_| PathBuf::from(arg)))
-        .map_or(Request::Show, Request::Open);
+    let first = match &pick {
+        // The start folder is served like a path argument: resolved off the UI thread.
+        Some(pick) => pick
+            .start
+            .as_ref()
+            .map(|start| std::path::absolute(start).unwrap_or_else(|_| start.clone()))
+            .map_or(Request::Show, Request::Open),
+        None => single_instance::path_arg(args)
+            .map(|arg| std::path::absolute(&arg).unwrap_or_else(|_| PathBuf::from(arg)))
+            .map_or(Request::Show, Request::Open),
+    };
+    let parent = pick.as_ref().and_then(|pick| pick.parent);
+    let title: gpui::SharedString = pick
+        .as_ref()
+        .map_or_else(|| WINDOW_TITLE.to_owned(), |pick| pick.title.clone())
+        .into();
+    if let Some(pick) = pick {
+        picker::install(pick);
+    }
     let incoming = if own_mode {
         match single_instance::claim(&first) {
             Claim::Forwarded => return,
@@ -165,7 +188,7 @@ fn main() {
 
     Application::new()
         .with_assets(assets::Assets)
-        .run(|cx: &mut App| {
+        .run(move |cx: &mut App| {
             // Standard error, the log file and the ring, and the panic hook.
             logging::init();
 
@@ -192,6 +215,10 @@ fn main() {
             // closes.
             cx.on_window_closed(|cx| {
                 if views::aux_window::window_closed(cx) {
+                    // The picker closed by the system is a cancel, and says so by its exit code.
+                    if picker::active().is_some() {
+                        picker::cancel();
+                    }
                     cx.quit();
                 }
             })
@@ -206,7 +233,7 @@ fn main() {
 
             let options = WindowOptions {
                 titlebar: Some(TitlebarOptions {
-                    title: Some(WINDOW_TITLE.into()),
+                    title: Some(title.clone()),
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(TRAFFIC_LIGHT_X), px(TRAFFIC_LIGHT_Y))),
                 }),
@@ -222,10 +249,19 @@ fn main() {
                 Ok(main) => {
                     views::aux_window::register_main(cx, main.into());
                     serve_requests(cx, main, first, incoming);
-                    // Debug builds: DISK_ATLAS_OPEN_SETTINGS=<section>[:<search>] opens Settings.
-                    views::settings::open_from_env(cx);
-                    // Debug builds: DISK_ATLAS_OPEN_LOG=1 opens the log console.
-                    views::log_console::open_from_env(cx);
+                    if let Some(parent) = parent {
+                        main.update(cx, |_, window, _| {
+                            platform::picker_parent::attach(window, parent);
+                        })
+                        .ok();
+                    }
+                    if picker::active().is_none() {
+                        // Debug builds: DISK_ATLAS_OPEN_SETTINGS=<section>[:<search>] opens
+                        // Settings.
+                        views::settings::open_from_env(cx);
+                        // Debug builds: DISK_ATLAS_OPEN_LOG=1 opens the log console.
+                        views::log_console::open_from_env(cx);
+                    }
                 }
                 Err(error) => {
                     tracing::error!(%error, "failed to open the Disk Atlas window");

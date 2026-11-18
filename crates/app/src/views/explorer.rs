@@ -349,6 +349,12 @@ fn paste_job(items: &[HostPath], dir: &HostPath, cut: bool, conflict: Conflict) 
     outcome
 }
 
+/// In the file picker: true for a file the chosen filter leaves out (drawn dimmed, cannot be
+/// picked). Folders always fit.
+fn picker_dims(row: &crate::state::listing::Row<'_>) -> bool {
+    !row.entry.is_browsable() && crate::picker::dims_file(row.entry.name)
+}
+
 /// The tile side, in pixels, from which a folder tile fans its pictures (spec 4.4).
 const FAN_FROM: f32 = 96.0;
 
@@ -1399,8 +1405,20 @@ impl Explorer {
         cx.stop_propagation();
         let modifiers = event.modifiers;
         if event.click_count >= 2 && !modifiers.shift && !modifiers.secondary() {
-            self.listing
-                .update(cx, |listing, cx| listing.activate(position, cx));
+            // In the file picker a double-click on a file picks it; a folder opens as usual.
+            let on_file = crate::picker::active().is_some()
+                && !self.listing.read(cx).in_results()
+                && self
+                    .listing
+                    .read(cx)
+                    .row(position)
+                    .is_some_and(|row| !row.entry.is_browsable());
+            if on_file {
+                cx.dispatch_action(&crate::keymap::pick::Accept);
+            } else {
+                self.listing
+                    .update(cx, |listing, cx| listing.activate(position, cx));
+            }
             return;
         }
         self.collapse_on_release = None;
@@ -1473,6 +1491,7 @@ impl Explorer {
                     let mut file_row = file_row
                         .size_swap(swap)
                         .system(listing.system_of(&row))
+                        .dimmed(picker_dims(&row))
                         .label(label_folder.as_ref().map_or(0, |folder| {
                             crate::state::labels::get(&folder.join(row.entry.name))
                         }))
@@ -2399,6 +2418,7 @@ impl Explorer {
                                 .thumbnail(picture)
                                 .fresh(fresh)
                                 .system(listing.system_of(&row))
+                                .dimmed(picker_dims(&row))
                                 .editing(self.edit_of(position))
                                 .on_mouse_down(cx.listener(
                                     move |this, event: &MouseDownEvent, _, cx| {
@@ -3160,7 +3180,7 @@ impl Render for Explorer {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(bar)
+            .when(crate::picker::active().is_none(), |view| view.child(bar))
             .when(searching, |view| view.child(self.filter_row.clone()))
             .child(list_view)
     }
