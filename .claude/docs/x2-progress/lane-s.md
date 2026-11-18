@@ -74,3 +74,27 @@ None yet.
 - Ctrl+N: the new window sits 24 px down-right and shows the same folder; opening an image in one window leaves the other where it is; closing one window while a copy runs does not ask, closing the last one does.
 - From a terminal: `disk-atlas.exe --new-window C:\Windows` opens a second window in the running app; `disk-atlas.exe --pick ...` prints to that terminal; a plain launch from Explorer shows no console, debug build included.
 - A HEIC or AVIF photo once P2 wires the fallback (needs the HEIF/AV1 extensions from the Store).
+
+## S3 ◆: removable media and optical drives (§3.3). In progress (session 1 of ~2, 2026-11-18)
+
+### Done (session 1, `4f2c151`, engine only)
+
+- `io::device`: `DeviceInfo` gains `bus: Bus` (Usb, Sd, Mmc, Sata, Nvme, Scsi, Other; Atapi → Sata), `optical`, `media_present`. `list()` also walks `\\.\CdRom0..31` after the physical disks; an empty optical drive is listed (size 0, sector 2048, `media_present = false`, from `IOCTL_STORAGE_CHECK_VERIFY2`). Live: the two NM790s are `Nvme`, the ADATA `Usb` + removable.
+- `device::eject(path)` and `device::load_media(path)` (non-Windows: `Unsupported`). Windows eject: lock each volume on the device (5 × 200 ms), dismount, then `IOCTL_STORAGE_MEDIA_REMOVAL(0)` + `IOCTL_STORAGE_EJECT_MEDIA` for removable media and optical, or `CM_Request_Device_EjectW` on the disk devnode's parent (then the node) for fixed USB disks. Refusal is `Error::InUse { holders }`, names from Restart Manager (capped at 8); empty holders means "in use by another program".
+- `unsafe` (opus-engineer, `windows.rs`): CM_Get_Parent, CM_Request_Device_EjectW, interface list size/list, CM_Get_Device_Interface_PropertyW, CM_Locate_DevNodeW, RmStartSession/RegisterResources/GetList/EndSession (guard). **Reviewed and accepted** with one fix by the lead: our own volume handles are closed before the CM eject (PnP removal is vetoed by any open handle). The volume handle opened read/write is used only for the lock and dismount; nothing is written through it.
+- windows-sys features added in `crates/lib/Cargo.toml`: `Win32_Devices_DeviceAndDriverInstallation`, `Win32_Devices_Properties`, `Win32_System_RestartManager`.
+- Checks: clippy `-D warnings` clean, `cargo test -p disk-atlas-lib device` 30/30. Eject, RM and CM have never run against real hardware (no optical drive here; the ADATA was not ejected).
+
+### Left for session 2
+
+- Hot-plug: Windows `CM_Register_Notification` or `WM_DEVICECHANGE` (or poll `device::list` every 2 s as the first cut, like Linux `/sys/block` and macOS `/Volumes`); Linux UDisks2 over `zbus`. The sidebar adds and removes rows with the slide/fade motion; an open disk that goes away shows "Disconnected".
+- Eject in the app: hover button on the Disks row and its menu item, confirmation, an app-open disk closed first (rule 1), the `InUse` holders in the message. Close tray for optical. Linux UDisks2 `Unmount` + `PowerOff`, macOS `diskutil eject`.
+- Optical in the sidebar: "No disc", disc label and format; data discs through `fs/iso9660`/`fs/udf` (*verify* UDF 2.60), `.iso` probe *verify*, audio CD tracks read-only.
+- Bus facts on `Source` for L3's icons (`state/sources.rs` copies `removable` today: add `bus`, `optical`, `media_present`).
+- Checkpoint ◆: fmt, clippy, `cargo test --workspace`, light and dark screenshots, rebase, fast-forward `dev`.
+
+### Hand-check for Julian (S3, once the app side lands)
+
+- Eject the ADATA (USB) from the sidebar with Explorer showing a folder on it: the message names `explorer.exe`; close it and Eject succeeds and the row slides out.
+- An SD card or USB stick: plug in, the row appears within 2 s; Eject.
+- A DVD drive if any: empty shows "No disc", Close tray works, a data disc opens.
