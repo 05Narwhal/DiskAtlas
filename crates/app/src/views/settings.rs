@@ -1312,6 +1312,7 @@ impl SettingsView {
                 )
                 .h(sizes::CONTROL_SEGMENT)
                 .bg(transparent_black())
+                .border_color(transparent_black())
                 .text_size(text::SMALL.size)
                 .text_color(colors.ink2);
                 side = side.child(Self::pressable(reset, cx, move |this, _, cx| {
@@ -1337,6 +1338,9 @@ impl SettingsView {
                     .justify_between()
                     .gap(space::S12)
                     .min_h(sizes::CONTROL)
+                    .py(space::S4)
+                    .border_b_1()
+                    .border_color(colors.line)
                     .child(
                         div()
                             .flex()
@@ -1876,7 +1880,10 @@ impl SettingsView {
         let (fill, ink) = if filled {
             (colors.ink, colors.sheet)
         } else {
-            (colors.field, if enabled { colors.ink } else { colors.ink3 })
+            (
+                transparent_black(),
+                if enabled { colors.ink } else { colors.ink3 },
+            )
         };
         div()
             .id(id)
@@ -1890,7 +1897,12 @@ impl SettingsView {
             .px(space::S12)
             .rounded(radius::FIELD)
             .border_1()
-            .border_color(transparent_black())
+            .border_color(if filled {
+                transparent_black()
+            } else {
+                colors.line
+            })
+            .min_w(px(64.))
             .bg(fill)
             .text_size(text::BODY.size)
             .text_color(ink)
@@ -1898,7 +1910,13 @@ impl SettingsView {
             .when(enabled, |button| {
                 button
                     .cursor_pointer()
-                    .hover(|style| style.opacity(0.85))
+                    .hover(move |style| {
+                        if filled {
+                            style.opacity(0.85)
+                        } else {
+                            style.bg(colors.field)
+                        }
+                    })
                     .focus(move |style| {
                         crate::theme::keyboard_only(style, |style| style.border_color(colors.ink3))
                     })
@@ -2260,6 +2278,7 @@ impl SettingsView {
         )
         .h(sizes::CONTROL_SEGMENT)
         .bg(transparent_black())
+        .border_color(transparent_black())
         .text_size(text::SMALL.size)
         .text_color(colors.ink2)
         .opacity(if revealed { 1. } else { 0. })
@@ -2391,6 +2410,9 @@ impl SettingsView {
             .justify_between()
             .gap(space::S12)
             .min_h(sizes::CONTROL)
+            .py(space::S4)
+            .border_b_1()
+            .border_color(colors.line)
             .child(
                 div()
                     .flex_1()
@@ -2478,6 +2500,7 @@ impl SettingsView {
                     )
                     .h(sizes::CONTROL_SEGMENT)
                     .bg(transparent_black())
+                    .border_color(transparent_black())
                     .text_size(text::SMALL.size)
                     .text_color(colors.ink2);
                     side = side.child(Self::pressable(reset, cx, move |this, _, cx| {
