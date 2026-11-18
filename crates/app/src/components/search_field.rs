@@ -504,6 +504,7 @@ impl SearchField {
             can_paste_files: false,
             show_hidden: false,
             show_system: false,
+            show_sidebar_hidden: false,
         };
         let items = build(&target, &state);
         let focus = self.focus_handle.clone();

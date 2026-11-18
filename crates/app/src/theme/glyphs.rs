@@ -145,6 +145,13 @@ macro_rules! ui_icons {
 }
 
 ui_icons! {
+    Back => "back",
+    Eye => "eye",
+    EyeOff => "eye_off",
+    Forward => "forward",
+    Grip => "grip",
+    SpaceMap => "space_map",
+    Terminal => "terminal",
     Camera => "camera",
     DiskExternal => "disk_external",
     DiskImage => "disk_image",

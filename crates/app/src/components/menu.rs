@@ -95,6 +95,19 @@ impl MenuItem {
         }
     }
 
+    /// An enabled item that dispatches an action already boxed.
+    pub fn boxed(label: impl Into<SharedString>, action: Box<dyn Action>) -> Self {
+        MenuItem::Action {
+            label: label.into(),
+            action,
+            glyph: None,
+            dot: None,
+            checked: None,
+            enabled: Enabled::Yes,
+            keep_open: false,
+        }
+    }
+
     /// A submenu.
     pub fn submenu(label: impl Into<SharedString>, items: Vec<MenuItem>) -> Self {
         MenuItem::Submenu {

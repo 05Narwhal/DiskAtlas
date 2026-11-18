@@ -140,6 +140,7 @@ impl TitleBar {
             can_paste_files: false,
             show_hidden: false,
             show_system: false,
+            show_sidebar_hidden: false,
         };
         let items = build(&target, &state);
         if items.is_empty() {

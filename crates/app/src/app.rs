@@ -40,7 +40,7 @@ use crate::keymap::workspace::{
     CopyToComputer, EditPath, FocusNext, FocusPrev, GoBack, GoForward, GoUp, LeaveSearch,
     NewWindow, OpenImage, OpenImageFolder, OpenLogConsole, OpenSettings, Properties, Refresh,
     Search as FocusSearch, ShowIcons, ShowList, ShowOnDisk, ShowSpaceMap, ToggleDetails,
-    ToggleFullscreen, ToggleHidden, ToggleSystemItems,
+    ToggleFullscreen, ToggleHidden, ToggleHiddenSidebar, ToggleSystemItems,
 };
 use crate::keymap::{context, file_list, pick, quick_look};
 use crate::state::settings::{SettingValue, Settings};
@@ -588,6 +588,18 @@ impl Workspace {
         flip(cx, "show_system_items");
     }
 
+    /// The View menu: shows the sidebar items the user hid, dimmed, or leaves them out again.
+    fn toggle_hidden_sidebar(
+        &mut self,
+        _: &ToggleHiddenSidebar,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on = Settings::get(cx).text_of("sidebar.show_hidden") == Some("on");
+        let text = if on { "" } else { "on" };
+        Settings::set(cx, "sidebar.show_hidden", SettingValue::Text(text.into()));
+    }
+
     /// Asks for a disk image with the system file prompt and adds it to the sidebar. Files and
     /// folders together where the platform's prompt allows it (sparse bundles are folders);
     /// otherwise files only.
@@ -910,6 +922,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::refresh))
             .on_action(cx.listener(Self::toggle_hidden))
             .on_action(cx.listener(Self::toggle_system_items))
+            .on_action(cx.listener(Self::toggle_hidden_sidebar))
             .on_action(cx.listener(Self::copy_to_computer))
             .on_action(cx.listener(Self::new_window))
             .on_action(cx.listener(Self::open_settings))

@@ -141,3 +141,35 @@ fmt, clippy `-D warnings` and `cargo test --workspace` (1162 lib, 914 app) pass.
 - Right-click a file, More: each item. Ctrl+D copies beside the original ("name (2)"); Ctrl+Z undoes. Open in terminal opens in the folder. Hide or show toggles the hidden attribute (the item disappears when "show hidden" is off).
 - Log window: long lines wrap; Wrap off clips; click a line then Ctrl+C; Tab through the chips.
 - Properties on a video or song with ffmpeg beside the app: a Media section; a long value (a path list, a comment) folds with More.
+
+## L6: customize toolbar and sidebar in place (2026-11-18, Sonnet)
+
+### Done
+
+- Toolbar model (`components/bar_items.rs`, pure, 6 tests): `Item` (Cmd, Divider, Space), saved as `toolbar.items` (`new,cut,...,|,~,preview`; `-` is an empty bar; absent is the default), `toolbar.labels` (`menus` default, `text`, `icon`). Hostile text: unknown keys, repeated commands and the selection-driven commands are dropped, 48 items at most. Insert, move, remove, palette.
+- `Cmd` grew 13 commands (Preview, Undo, Select all, Quick Look, Properties, Hidden files, Space map, Refresh, Up, Back, Forward, Open in terminal, Duplicate) with keys, icons and actions; `Cmd::PALETTE` is the sheet's list. Preview is now an ordinary item (default: after a flexible space at the right); it can fall into the More menu at a narrow width like any other. The bar draws from the item list; selection buttons (wallpaper, rotate, ...) go before the first flexible space and fade in. Labels "Icon and text" gives every palette command its word.
+- Edit mode (`components/customize.rs`): right-click the bar, "Customize toolbar...". Items get a light outline, a hover "x", drag to reorder (`DragBarItem`), a sheet slides down (height and fade with `Disclosure`) with a tile per command plus Divider and Flexible space, the Show choice, Restore defaults, Done. Tiles drag in (`DragTile`) or click to add at the end; a command already on the bar is dimmed; dropping a bar item on the sheet removes it. Esc or Done leaves. Every change saves at once.
+- Sidebar model (`state/sidebar_layout.rs`, pure, 4 tests): `Section` order in `sidebar.sections` (default saves nothing, a missing section is put back), `sidebar.hidden` (`s:<section>`, `d:<device path>`, `h:<root>`, `p:<pin>`, `c:<path>`, comma and percent escaped, 512 at most).
+- Sidebar edit mode: right-click any heading, "Customize sidebar..." (the Pinned heading menu has it too). A strip (Customize, Restore, Done) opens above the list; each section gets an eye and a grip (drag to reorder; the section under the drop point takes it), each disk, place, pin and cloud row an eye. Hidden things dim in edit mode and are left out otherwise; View > "Show hidden sidebar items" (`sidebar.show_hidden`) shows them dim.
+- Icons: `back`, `forward`, `eye`, `eye_off`, `terminal`, `space_map`, `grip`.
+- Checkpoint: fmt, clippy `-D warnings`, `cargo test --workspace` (1162 lib, 972 app) pass. Dark and light screenshots of the toolbar edit mode and the sidebar edit mode checked (`shots/l6-*.png`).
+
+### Not done, and why
+
+- **Drag was not exercised** (the screenshot tool has no drag). The click paths (tile click adds, Show choice, eye toggles, Done, Esc, menus) were. Julian should drag.
+- **Poof fade on remove, and the gap opening under a drag** are not animated: a removed item is gone at once, and the drop target shows the `drop_style` outline instead of a moving gap (GPUI's `drag_over` style cannot animate). Sections, rows and the sheet do animate.
+- **Keyboard reorder** of bar items and sections: tiles, chips, eyes and remove buttons are tab stops with the keyboard-only ring and Enter/Space; moving an existing item by keyboard is not built (remove it and add the tile where wanted).
+- **Compress, Extract, New window, Redo** are not in the palette (no action yet; S4/S5/S2 add them to `Cmd::PALETTE`).
+- Eye tooltip may show the old wording until the pointer leaves (the tooltip text is captured when it opens).
+- The space map's copy of the bar uses `bar_slot` too, so it follows the customization, but Esc there is handled only inside the explorer view (Done works everywhere).
+- Hidden-row keys use the device path of a disk; if a disk's path changes (a USB stick on another port) it shows again.
+
+### Asks for other lanes
+
+- S2/S4/S5: add `Cmd` variants for New window, Compress, Extract in `components/command_bar.rs` (`key`, `from_key`'s EVERY list, `icon`, `name`, `action`, `PALETTE`).
+- L7: the sheet, edit header and chips use `colors.raised`, `line`, `field`; give them theme alpha in the glass pass.
+
+### Hand-check for Julian
+
+- Right-click the toolbar > Customize toolbar...: drag a tile onto the bar between two buttons, drag a bar button to reorder, drag a bar button onto the sheet to remove it, pick Icon and text, Restore defaults, Esc. Restart: the bar is as you left it. A narrow window: the rightmost items go into More.
+- Right-click a sidebar heading > Customize sidebar...: drag a section by its grip, hide a section and a few rows with the eye, Done; View > Show hidden sidebar items shows them dim; Restore brings everything back.

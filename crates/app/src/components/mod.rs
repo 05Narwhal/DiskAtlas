@@ -15,9 +15,11 @@
 
 //! Interface components.
 
+pub mod bar_items;
 pub mod breadcrumb;
 pub mod command_bar;
 pub mod copy_ui;
+pub mod customize;
 pub mod details;
 pub mod disk_strip;
 pub mod drag_ghost;

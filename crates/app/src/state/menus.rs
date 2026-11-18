@@ -162,6 +162,8 @@ pub enum MenuTarget {
     SidebarCloud,
     /// The heading of the pinned section.
     SidebarPins,
+    /// Any other heading of the sidebar.
+    SidebarHeading,
     /// A breadcrumb segment. The current folder's segment has nowhere to go.
     Crumb { current: bool },
     /// The search field.
@@ -190,6 +192,8 @@ pub struct MenuState {
     pub show_hidden: bool,
     /// The `show_system_items` setting, for the View menu.
     pub show_system: bool,
+    /// The user's hidden sidebar items are shown, dimmed (View menu).
+    pub show_sidebar_hidden: bool,
 }
 
 /// The menu of `target`. Groups are separated by one separator; an empty group leaves none. An
@@ -237,8 +241,18 @@ pub fn build(target: &MenuTarget, state: &MenuState) -> Vec<MenuItem> {
                 ]
             },
         ],
-        MenuTarget::SidebarPins => vec![vec![
-            MenuItem::action("Restore default pins", context::RestorePins).icon(Icon::Refresh),
+        MenuTarget::SidebarPins => vec![
+            vec![
+                MenuItem::action("Restore default pins", context::RestorePins).icon(Icon::Refresh),
+            ],
+            vec![
+                MenuItem::action("Customize sidebar\u{2026}", context::CustomizeSidebar)
+                    .icon(Icon::Settings),
+            ],
+        ],
+        MenuTarget::SidebarHeading => vec![vec![
+            MenuItem::action("Customize sidebar\u{2026}", context::CustomizeSidebar)
+                .icon(Icon::Settings),
         ]],
         MenuTarget::SidebarCloud => {
             vec![vec![
@@ -583,6 +597,13 @@ pub fn view_items(state: &MenuState) -> Vec<MenuItem> {
                 .checked(state.show_system),
         );
     }
+    if !view.is_empty() {
+        view.push(MenuItem::Separator);
+    }
+    view.push(
+        MenuItem::action("Show hidden sidebar items", workspace::ToggleHiddenSidebar)
+            .checked(state.show_sidebar_hidden),
+    );
     view
 }
 
@@ -707,6 +728,7 @@ mod tests {
         can_paste_files: false,
         show_hidden: false,
         show_system: false,
+        show_sidebar_hidden: false,
     };
 
     fn source(host: bool, hfs: bool) -> SourceFacts {
@@ -1045,6 +1067,8 @@ mod tests {
                 "  -",
                 "  Show hidden items",
                 "  Show housekeeping files",
+                "  -",
+                "  Show hidden sidebar items",
                 "Sort by >",
                 "  Name*",
                 "  Modified",
@@ -1102,8 +1126,8 @@ mod tests {
             in_search: true,
         });
         assert_eq!(got[0], "View >");
-        assert_eq!(got[7], "Sort by >");
-        assert_eq!(got[8], "  Relevance");
+        assert_eq!(got[9], "Sort by >");
+        assert_eq!(got[10], "  Relevance");
         assert!(!got.contains(&"Refresh".to_owned()));
         assert!(got.contains(&"  Folder".to_owned()));
     }

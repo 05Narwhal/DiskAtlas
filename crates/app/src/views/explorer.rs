@@ -35,7 +35,9 @@ use gpui::{
 };
 
 use crate::assets::icon;
+use crate::components::bar_items;
 use crate::components::command_bar::{self, BarFacts, Cmd, Press};
+use crate::components::customize;
 use crate::components::drag_ghost::DragGhost;
 use crate::components::file_row::{
     FileRow, FolderCache, columns, fit_width, folder_cell, kind_cell, modified_cell, name_cell,
@@ -76,6 +78,9 @@ use gpui::{ExternalPaths, Stateful};
 /// How long a pause ends the name being typed: a keystroke later than this starts a new one.
 /// The settings key of the command bar's collapsed state ("on" when collapsed).
 pub const BAR_COLLAPSED_KEY: &str = "command_bar.collapsed";
+/// The command bar's items and the words beside its icons, as the customizer saves them.
+pub const TOOLBAR_ITEMS_KEY: &str = "toolbar.items";
+pub const TOOLBAR_LABELS_KEY: &str = "toolbar.labels";
 
 const TYPE_TO_SELECT_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -528,6 +533,12 @@ pub struct Explorer {
     bar_hidden: Vec<Cmd>,
     /// The command bar opening or closing, while it does.
     bar_motion: Option<motion::Disclosure>,
+    /// The command bar is in edit mode, with the palette under it (X2 L6).
+    customizing: bool,
+    /// The palette opening or closing, while it does.
+    sheet_motion: Option<motion::Disclosure>,
+    /// The height of the palette as the last frame laid it out, which its opening grows to.
+    sheet_height: Rc<Cell<Pixels>>,
     /// Byte ranges of the name being drawn that the search terms matched, reused row to row.
     ranges: Vec<Range<usize>>,
     /// The width of the Folder column as the header last laid it out, read by the rows of the
@@ -650,6 +661,9 @@ impl Explorer {
             bar_width: Rc::new(Cell::new(Pixels::ZERO)),
             bar_hidden: Vec::new(),
             bar_motion: None,
+            customizing: false,
+            sheet_motion: None,
+            sheet_height: Rc::new(Cell::new(Pixels::ZERO)),
             ranges: Vec::new(),
             folder_width: Rc::new(Cell::new(Pixels::ZERO)),
             name_width: Rc::new(Cell::new(Pixels::ZERO)),
@@ -1060,6 +1074,7 @@ impl Explorer {
             can_paste_files: self.ops_clipboard.is_some(),
             show_hidden: visibility.show_hidden,
             show_system: visibility.show_system,
+            show_sidebar_hidden: false,
         };
         let items = build(target, &state);
         self.show_items(items, at, window, cx);
@@ -2146,6 +2161,9 @@ impl Explorer {
             can_paste_files: self.ops_clipboard.is_some(),
             show_hidden: visibility.show_hidden,
             show_system: visibility.show_system,
+            show_sidebar_hidden: crate::state::settings::Settings::get(cx)
+                .text_of("sidebar.show_hidden")
+                == Some("on"),
         }
     }
 
@@ -2166,24 +2184,24 @@ impl Explorer {
         let theme = Theme::get(cx);
         let colors = theme.colors;
         let full = theme.density.bar_height;
-        let collapsed = crate::state::settings::Settings::get(cx)
-            .text_of(BAR_COLLAPSED_KEY)
-            .is_some_and(|v| v == "on");
+        let settings = crate::state::settings::Settings::get(cx);
+        let collapsed = !self.customizing && settings.text_of(BAR_COLLAPSED_KEY) == Some("on");
+        let items = bar_items::parse(settings.text_of(TOOLBAR_ITEMS_KEY));
+        let labels = bar_items::Labels::parse(settings.text_of(TOOLBAR_LABELS_KEY));
         let facts = self.bar_facts(cx);
         let this = cx.entity();
         let on_press: command_bar::OnPress = Rc::new(move |press, at, window, cx| {
             this.update(cx, |explorer, cx| explorer.press_bar(press, at, window, cx));
         });
         let mut hidden = Vec::new();
-        let bar = command_bar::bar(
-            &facts,
-            self.bar_width.get(),
-            colors,
-            full,
-            on_press.clone(),
-            &mut hidden,
-            cx,
-        );
+        let look = command_bar::Look {
+            items: &items,
+            labels,
+            editing: self.customizing,
+            available: self.bar_width.get(),
+            height: full,
+        };
+        let bar = command_bar::bar(&facts, look, colors, on_press.clone(), &mut hidden, cx);
         self.bar_hidden = hidden;
         // Measures the width the bar lays out in; a change draws the next frame again.
         let width = self.bar_width.clone();
@@ -2205,13 +2223,101 @@ impl Explorer {
         } else {
             self.bar_motion = None;
         }
-        command_bar::slot(
+        let slot = command_bar::slot(
             bar,
-            command_bar::reveal_strip(colors, on_press),
+            command_bar::reveal_strip(colors, on_press.clone()),
             full,
             collapsed,
             reveal,
-        )
+        );
+        let sheet_reveal = self
+            .sheet_motion
+            .and_then(|motion| motion.at(Instant::now()));
+        if sheet_reveal.is_some() {
+            window.request_animation_frame();
+        } else {
+            self.sheet_motion = None;
+        }
+        if !self.customizing && sheet_reveal.is_none() {
+            return slot;
+        }
+        let sheet =
+            customize::toolbar_sheet(&items, labels, colors, on_press, self.sheet_height.clone());
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(slot)
+            .child(customize::reveal_box(
+                sheet,
+                self.sheet_height.get(),
+                sheet_reveal,
+            ))
+            .into_any_element()
+    }
+
+    /// Puts the command bar into edit mode, or leaves it.
+    fn set_customizing(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.customizing == on {
+            return;
+        }
+        self.customizing = on;
+        self.sheet_motion = Some(motion::Disclosure::new(
+            on,
+            Instant::now(),
+            motion::reduced(cx),
+        ));
+        cx.notify();
+    }
+
+    fn customize_toolbar(
+        &mut self,
+        _: &context::CustomizeToolbar,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_customizing(true, cx);
+    }
+
+    /// One change the customizer made to the bar. Every change is saved at once.
+    fn edit_bar(&mut self, op: command_bar::EditOp, cx: &mut Context<Self>) {
+        use crate::state::settings::{SettingValue, Settings};
+        use command_bar::EditOp;
+        let mut items = bar_items::parse(Settings::get(cx).text_of(TOOLBAR_ITEMS_KEY));
+        let changed = match op {
+            EditOp::Insert { item, at } => bar_items::insert(&mut items, at, item),
+            EditOp::Move { from, to } => bar_items::move_to(&mut items, from, to),
+            EditOp::Remove(index) => bar_items::remove(&mut items, index),
+            EditOp::Labels(labels) => {
+                let text = if labels == bar_items::Labels::default() {
+                    String::new()
+                } else {
+                    labels.key().to_owned()
+                };
+                Settings::set(cx, TOOLBAR_LABELS_KEY, SettingValue::Text(text));
+                cx.notify();
+                return;
+            }
+            EditOp::Restore => {
+                Settings::reset(cx, TOOLBAR_ITEMS_KEY);
+                Settings::reset(cx, TOOLBAR_LABELS_KEY);
+                cx.notify();
+                return;
+            }
+            EditOp::Done => {
+                self.set_customizing(false, cx);
+                return;
+            }
+        };
+        if changed {
+            Settings::set(
+                cx,
+                TOOLBAR_ITEMS_KEY,
+                SettingValue::Text(bar_items::serialize(&items)),
+            );
+            cx.notify();
+        }
     }
 
     /// A press on the command bar. A button that opens a menu opens it under the press.
@@ -2244,10 +2350,17 @@ impl Explorer {
                 );
                 cx.notify();
             }
-            Press::Preview => {
-                window.focus(&self.focus);
-                window.dispatch_action(Box::new(crate::keymap::workspace::ToggleDetails), cx);
+            Press::Menu => {
+                let items = vec![
+                    crate::components::menu::MenuItem::action(
+                        "Customize toolbar\u{2026}",
+                        context::CustomizeToolbar,
+                    )
+                    .icon(crate::theme::Icon::Settings),
+                ];
+                self.show_items(items, at, window, cx);
             }
+            Press::Edit(op) => self.edit_bar(op, cx),
             Press::More => {
                 let folder_image = !cx.can_select_mixed_files_and_dirs();
                 let items = command_bar::more_items(
@@ -3416,6 +3529,7 @@ impl Render for Explorer {
             }))
             .on_action(cx.listener(Self::duplicate))
             .on_action(cx.listener(Self::open_terminal))
+            .on_action(cx.listener(Self::customize_toolbar))
             .on_action(cx.listener(Self::checksum_item))
             .on_action(cx.listener(Self::toggle_hidden))
             .on_action(cx.listener(Self::select_same_kind))
@@ -3490,6 +3604,13 @@ impl Render for Explorer {
             .flex()
             .flex_col()
             .overflow_hidden()
+            // Esc leaves the toolbar's edit mode wherever the focus is in this view.
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if this.customizing && event.keystroke.key == "escape" {
+                    this.set_customizing(false, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .when(crate::picker::active().is_none(), |view| view.child(bar))
             .when(searching, |view| view.child(self.filter_row.clone()))
             .child(list_view)

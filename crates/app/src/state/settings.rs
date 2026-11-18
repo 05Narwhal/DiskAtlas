@@ -503,6 +503,17 @@ pub static SETTINGS: &[SettingDef] = &[
     hidden("sidebar.pins_v2", Section::Advanced),
     // The sidebar width in pixels, 180 to 420; absent for the default.
     hidden("sidebar.width", Section::Advanced),
+    // The command bar's items (X2 L6): keys in order, `|` a divider, `~` a flexible space,
+    // `-` an empty bar; absent for the default bar.
+    hidden("toolbar.items", Section::Advanced),
+    // The words on the command bar: `menus` (absent), `text` or `icon`.
+    hidden("toolbar.labels", Section::Advanced),
+    // "on" while the sidebar shows the items the user hid, dimmed (View menu).
+    hidden("sidebar.show_hidden", Section::Advanced),
+    // The sidebar's sections in order, as keys separated by commas; absent for the default.
+    hidden("sidebar.sections", Section::Advanced),
+    // What the user hid from the sidebar: section keys and row keys, separated by commas.
+    hidden("sidebar.hidden", Section::Advanced),
     // "on" while the disk view's header is collapsed to one line.
     hidden("disk_view.header_collapsed", Section::Advanced),
     hidden("window.quick_look", Section::Advanced),
