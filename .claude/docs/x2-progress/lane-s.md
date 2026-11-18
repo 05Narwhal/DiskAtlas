@@ -44,3 +44,33 @@ None yet.
 - Quit after a long session (a whole drive measured): the window closes at once and the log has no `timed out waiting on app_will_quit`.
 
 - Sidebar › Disks lists both Lexar NM790s and the ADATA, elevated and not, each Lexar with its letter in the detail column.
+
+## S2 ◆: new windows, no console, WIC decode (§3.2). Done (1 session, 2026-11-18; `dev` fast-forwarded)
+
+### Done
+
+- **`shell::decode_image(ImageSource::{Path, Bytes}, max_edge) -> Option<RgbaImage>`** (`platform/shell.rs`, opus-engineer, `unsafe` reviewed and accepted): WIC frame 0, `MAX_DECODE_INPUT` 256 MB checked before WIC sees anything, Fant scaler to `max_edge` (clamped 1..=16384), converter size rechecked, checked buffer arithmetic. Bytes through `SHCreateMemStream`. Feature `Win32_Graphics_Imaging` added. Tests: PNG from bytes and path, 3000x1000 → 300x100, garbage/empty/missing → None.
+- **No console (Y10)**: `crates/app/build.rs` sets `cfg(disk_atlas_console)` when built with `DISK_ATLAS_CONSOLE=1`; otherwise debug builds are GUI-subsystem too. `platform/console.rs`: any `-`-prefixed argument (`--pick`, `--portal`, `--agent`, `--help`, unknown flags) calls `attach_parent()`, which attaches to the parent console only when stdout or stderr is not already valid, and points only the invalid ones at `CONOUT$` (redirects keep working). `unsafe` reviewed and accepted.
+- **Ctrl+N (Y9)** (sonnet-builder, reviewed): `open_main_window(cx, folder)` in `main.rs` makes every main window (cascade 24 px, same size). `aux_window` tracks `mains` by activation; aux windows close and the app quits only when the last main closes; macOS keeps running and `on_reopen` opens one (not compiled here). `app::Shared` global holds `Sources` and `Transfers` for all windows; `SourcesEvent::Selected` moves only the active window. Properties' env follows the active main window. Quit-while-copying prompts only for the last window. `Request::NewWindow { path }` on the wire as `+[path]`; `disk-atlas --new-window [path]` sends it. Command `new_window`, `secondary-n`, in the command bar menu.
+- Checkpoint: fmt, clippy `-D warnings`, `cargo test --workspace` (lib 1162, app 966) all pass. Live: Ctrl+N gave 2 windows in one process; closing both ended it (`shots/s2-new-window.png`). No new screen, so no light/dark pair.
+
+### Left / deviations
+
+- **Search and Sizes stay per window** (lead's call, in "Changes during build"): they hold the window's query and listing, so two windows searching the same place build two indexes (~80 B/entry each). The split belongs with P7's rewrite of `state/search.rs`: ask below.
+- Properties windows keep the env they were opened with; its "go to place" activates the active main, which may differ after switching windows. Minor.
+- `wants_console` matches any `-` argument, broader than `single_instance::is_flag` (`--`): a path starting with `-` would attach a console. Harmless.
+
+### Asks for lane P (from S2)
+
+- **P2**: WIC fallback is ready: `crate::platform::shell::decode_image(ImageSource::Bytes(&bytes) | ImageSource::Path(path), max_edge)`, blocking, background executor only. Add `Kind::Shell` in `preview/pictures.rs` for HEIC, AVIF, JXL and RAW without an embedded preview.
+- **P7**: with the index budget, move the index store out of `Search` into one app-wide store shared by every main window (`app::Shared` is where windows get shared entities). Each window keeps its own query, filters and generation. Same for `Sizes`' host trees if cheap.
+
+### Asks for lane L (from S2)
+
+- **L5**: "Open in new window" can be shown now: dispatch `workspace::NewWindow`, or call `open_main_window(cx, Some(folder))` in `main.rs` for a folder.
+
+### Hand-check for Julian (S2)
+
+- Ctrl+N: the new window sits 24 px down-right and shows the same folder; opening an image in one window leaves the other where it is; closing one window while a copy runs does not ask, closing the last one does.
+- From a terminal: `disk-atlas.exe --new-window C:\Windows` opens a second window in the running app; `disk-atlas.exe --pick ...` prints to that terminal; a plain launch from Explorer shows no console, debug build included.
+- A HEIC or AVIF photo once P2 wires the fallback (needs the HEIF/AV1 extensions from the Store).
