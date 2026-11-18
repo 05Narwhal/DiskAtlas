@@ -77,26 +77,45 @@ pub enum Density {
     Roomy,
 }
 
+/// The list row height of `Density::Regular` and the sidebar row height, from the active theme
+/// (`density.row_height`, `density.sidebar_row`), as `f32` bits. Set by `theme::install`.
+static ROW_BASE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(30f32.to_bits());
+static SIDEBAR_ROW_BASE: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(28f32.to_bits());
+
+/// Makes the active theme's row heights the base of [`Density`].
+pub fn set_row_bases(row: Pixels, sidebar_row: Pixels) {
+    use std::sync::atomic::Ordering::Relaxed;
+    ROW_BASE.store(f32::from(row).to_bits(), Relaxed);
+    SIDEBAR_ROW_BASE.store(f32::from(sidebar_row).to_bits(), Relaxed);
+}
+
+fn base(slot: &std::sync::atomic::AtomicU32) -> f32 {
+    f32::from_bits(slot.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 impl Density {
     /// Every step, smallest first.
     pub const ALL: [Density; 3] = [Density::Compact, Density::Regular, Density::Roomy];
 
     /// Height of a list row.
-    pub const fn row_height(self) -> Pixels {
-        match self {
-            Density::Compact => px(24.),
-            Density::Regular => px(30.),
-            Density::Roomy => px(40.),
-        }
+    pub fn row_height(self) -> Pixels {
+        let regular = base(&ROW_BASE);
+        px(match self {
+            Density::Compact => regular - 6.,
+            Density::Regular => regular,
+            Density::Roomy => regular + 10.,
+        })
     }
 
     /// Height of a sidebar row.
-    pub const fn sidebar_row_height(self) -> Pixels {
-        match self {
-            Density::Compact => px(24.),
-            Density::Regular => px(28.),
-            Density::Roomy => px(32.),
-        }
+    pub fn sidebar_row_height(self) -> Pixels {
+        let regular = base(&SIDEBAR_ROW_BASE);
+        px(match self {
+            Density::Compact => regular - 4.,
+            Density::Regular => regular,
+            Density::Roomy => regular + 4.,
+        })
     }
 
     /// Side of the icon, icon tile or thumbnail in a row.

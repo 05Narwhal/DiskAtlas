@@ -40,12 +40,14 @@ const TEMP_NAME: &str = "settings.tmp";
 /// Keys that may repeat, one line per value.
 const REPEATED_KEYS: [&str; 2] = ["pinned", "recent_image"];
 /// Prefixes of the key families; each key of a family is one hidden text entry.
-const FAMILY_PREFIXES: [&str; 5] = [
+const FAMILY_PREFIXES: [&str; 6] = [
     "extension.",
     "hfs_encoding.",
     "key.",
     "label_name.",
     "system.",
+    // The theme chosen for a slot: `theme.day`, `theme.night` (X2 L1).
+    "theme.",
 ];
 
 /// A group of settings in the window.
@@ -222,7 +224,7 @@ pub static SETTINGS: &[SettingDef] = &[
         "theme",
         Section::Appearance,
         "Theme",
-        "Follow the system, or always use the light or dark colours",
+        "Follow the system, or always use the light or dark theme chosen below",
         &[("system", "System"), ("light", "Light"), ("dark", "Dark")],
         "system",
     ),
@@ -253,8 +255,8 @@ pub static SETTINGS: &[SettingDef] = &[
     boolean(
         "window_material",
         Section::Appearance,
-        "Translucent window",
-        "Let the desktop show through the sidebar and top bar",
+        "Transparency",
+        "Let themes that use glass blur the desktop behind the window",
         true,
     ),
     choice(

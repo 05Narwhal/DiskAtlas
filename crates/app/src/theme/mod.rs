@@ -23,15 +23,21 @@
 #![allow(dead_code)] // Tokens and icons are a fixed vocabulary; some have no user until a later milestone.
 
 pub mod colors;
+pub mod data;
 pub mod fonts;
 pub mod glyphs;
+pub mod library;
 pub mod motion;
 pub mod scale;
 
-use gpui::{App, Global, WindowAppearance};
+use std::{sync::Arc, time::Instant};
+
+use gpui::{App, BorrowAppContext, Global, WindowAppearance, WindowBackgroundAppearance};
 
 pub use colors::Colors;
+pub use data::{Density, Glass, Shape, Syntax, ThemeData};
 pub use glyphs::{Glyph, Icon};
+pub use library::Library;
 
 /// Which of the two palettes is in use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,23 +57,52 @@ impl From<WindowAppearance> for Appearance {
     }
 }
 
-/// The active appearance and its palette, stored as a GPUI global.
+/// The active theme, stored as a GPUI global. Components read `colors`, `shape`, `density` and
+/// `syntax` from it and never use a literal for what a theme can set (`x2` 2.1).
 pub struct Theme {
-    /// Day or night.
+    /// Day or night: the slot this theme fills.
     pub appearance: Appearance,
-    /// The palette that matches `appearance`.
+    /// The palette. While a change is fading in, the mix of the old and the new.
     pub colors: Colors,
+    /// Chrome translucency the theme asks for.
+    pub glass: Glass,
+    /// Whether the Transparency setting allows glass at all.
+    pub transparency: bool,
+    pub shape: Shape,
+    pub density: Density,
+    pub syntax: Syntax,
+    /// The theme this is.
+    pub id: String,
+    /// Its display name.
+    pub name: String,
+    /// What the loader changed or refused when it read the theme.
+    pub warnings: Vec<String>,
+    /// The settled theme: what `colors` becomes when a fade ends.
+    data: Arc<ThemeData>,
 }
 
 impl Global for Theme {}
 
 impl Theme {
+    /// A built-in theme of `appearance`.
     fn new(appearance: Appearance) -> Self {
-        let colors = match appearance {
-            Appearance::Day => Colors::day(),
-            Appearance::Night => Colors::night(),
-        };
-        Self { appearance, colors }
+        Self::from_data(Arc::new(ThemeData::builtin(appearance)), true)
+    }
+
+    fn from_data(data: Arc<ThemeData>, transparency: bool) -> Self {
+        Self {
+            appearance: data.meta.appearance,
+            colors: data.colors,
+            glass: data.glass,
+            transparency,
+            shape: data.shape,
+            density: data.density,
+            syntax: data.syntax,
+            id: data.meta.id.clone(),
+            name: data.meta.name.clone(),
+            warnings: data.warnings.clone(),
+            data,
+        }
     }
 
     /// The current theme. Panics only if `theme::init` was never called.
@@ -75,17 +110,25 @@ impl Theme {
         cx.global::<Theme>()
     }
 
-    /// Switches day/night and redraws every window. No-op when unchanged.
-    pub fn set_appearance(appearance: Appearance, cx: &mut App) {
-        if cx
-            .try_global::<Theme>()
-            .is_some_and(|theme| theme.appearance == appearance)
-        {
-            return;
-        }
-        cx.set_global(Theme::new(appearance));
-        cx.refresh_windows();
+    /// Whether glass is on: the theme asks for it and the Transparency setting allows it.
+    pub fn glass_on(&self) -> bool {
+        self.transparency && self.glass.enabled
     }
+
+    /// How a window's background is drawn now: blurred with glass, opaque without.
+    pub fn window_background(&self) -> WindowBackgroundAppearance {
+        if self.glass_on() && self.glass.window_blur {
+            WindowBackgroundAppearance::Blurred
+        } else {
+            WindowBackgroundAppearance::Opaque
+        }
+    }
+}
+
+/// How a window opened now should draw its background.
+pub fn window_background(cx: &App) -> WindowBackgroundAppearance {
+    cx.try_global::<Theme>()
+        .map_or(WindowBackgroundAppearance::Opaque, Theme::window_background)
 }
 
 /// The palette to use: the `theme` setting (`system`, `light`, `dark`; `day` and `night` are read as those) over the system's own.
@@ -97,24 +140,156 @@ pub fn resolve(setting: &str, system: Appearance) -> Appearance {
     }
 }
 
-/// Applies the `theme` setting (when the settings are loaded) over `system`.
-pub fn apply_setting(system: Appearance, cx: &mut App) {
-    let setting = cx
-        .try_global::<crate::state::settings::Settings>()
-        .map_or("system", |settings| settings.choice_of("theme"));
-    Theme::set_appearance(resolve(setting, system), cx);
+/// The settings key holding the id of the theme chosen for a slot.
+pub fn slot_key(slot: Appearance) -> &'static str {
+    match slot {
+        Appearance::Day => "theme.day",
+        Appearance::Night => "theme.night",
+    }
 }
 
-/// Loads the bundled fonts and installs the theme matching the system appearance. Call once at
-/// startup.
-pub fn init(cx: &mut App) -> anyhow::Result<()> {
-    // Install the theme first so a font failure still leaves a working palette.
-    let system: Appearance = cx.window_appearance().into();
-    let setting = cx
+/// The theme for `slot`: the one the user chose for it if it is installed and fits the slot,
+/// else the slot's built-in.
+fn chosen(slot: Appearance, cx: &App) -> Arc<ThemeData> {
+    let settings = cx.try_global::<crate::state::settings::Settings>();
+    let id = settings.and_then(|s| s.dynamic(slot_key(slot)));
+    let library = cx.try_global::<Library>();
+    id.and_then(|id| library?.get(id))
+        .filter(|theme| theme.meta.appearance == slot)
+        .cloned()
+        .unwrap_or_else(|| {
+            let builtin = match slot {
+                Appearance::Day => data::DAY_ID,
+                Appearance::Night => data::NIGHT_ID,
+            };
+            library
+                .and_then(|l| l.get(builtin).cloned())
+                .unwrap_or_else(|| Arc::new(ThemeData::builtin(slot)))
+        })
+}
+
+/// Applies the `theme` setting (when the settings are loaded) over `system`, picks the theme of
+/// that slot, and installs it. A theme that differs from the current one fades in.
+pub fn apply_setting(system: Appearance, cx: &mut App) {
+    let (mode, transparency) = cx
         .try_global::<crate::state::settings::Settings>()
-        .map_or("system", |settings| settings.choice_of("theme"));
-    cx.set_global(Theme::new(resolve(setting, system)));
-    fonts::load(cx)
+        .map_or(("system", true), |s| {
+            (s.choice_of("theme"), s.bool_of("window_material"))
+        });
+    let slot = resolve(mode, system);
+    let data = chosen(slot, cx);
+    install(data, transparency, cx);
+}
+
+/// Makes `data` the current theme. The palette fades from the old one over `motion::QUICK`
+/// (at once with reduced motion); everything else switches at once.
+fn install(data: Arc<ThemeData>, transparency: bool, cx: &mut App) {
+    let previous = cx.try_global::<Theme>();
+    if let Some(current) = previous
+        && current.transparency == transparency
+        && (Arc::ptr_eq(&current.data, &data) || *current.data == *data)
+    {
+        return;
+    }
+    let from = previous.map(|t| t.colors);
+    let mut theme = Theme::from_data(data.clone(), transparency);
+    let font_notes = fonts::activate(&data.fonts, cx);
+    theme.warnings.extend(font_notes);
+    crate::assets::set_overrides(&data.icons.overrides);
+    scale::set_row_bases(data.density.row_height, data.density.sidebar_row);
+    let fade = from.filter(|from| *from != data.colors);
+    if let Some(from) = fade {
+        theme.colors = from;
+    }
+    cx.set_global(theme);
+    refresh_backgrounds(cx);
+    cx.refresh_windows();
+    if let Some(from) = fade {
+        if motion::reduced(cx) {
+            settle(&data, cx);
+        } else {
+            fade_in(from, data, cx);
+        }
+    }
+}
+
+/// Sets the settled palette, keeping the notes the install added.
+fn settle(data: &Arc<ThemeData>, cx: &mut App) {
+    cx.update_global::<Theme, _>(|theme, _| {
+        if Arc::ptr_eq(&theme.data, data) || *theme.data == **data {
+            theme.colors = data.colors;
+        }
+    });
+    cx.refresh_windows();
+}
+
+/// Moves the palette from `from` to the theme's own, one step per frame.
+fn fade_in(from: Colors, data: Arc<ThemeData>, cx: &mut App) {
+    let timing = motion::QUICK;
+    let started = Instant::now();
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(16))
+                .await;
+            let t = (started.elapsed().as_secs_f32() / timing.duration.as_secs_f32()).min(1.);
+            let eased = timing.easing.apply(t);
+            let data = data.clone();
+            let alive = cx.update(move |cx| {
+                // A newer theme replaced this one: stop.
+                let Some(theme) = cx.try_global::<Theme>() else {
+                    return false;
+                };
+                if !Arc::ptr_eq(&theme.data, &data) && *theme.data != *data {
+                    return false;
+                }
+                if t >= 1. {
+                    settle(&data, cx);
+                    return false;
+                }
+                let mixed = from.mixed(&data.colors, eased);
+                cx.update_global::<Theme, _>(|theme, _| theme.colors = mixed);
+                cx.refresh_windows();
+                true
+            });
+            if !matches!(alive, Ok(true)) {
+                return;
+            }
+        }
+    })
+    .detach();
+}
+
+/// Applies the glass state to every open window, without a restart.
+fn refresh_backgrounds(cx: &mut App) {
+    let appearance = window_background(cx);
+    for handle in cx.windows() {
+        let _ = handle.update(cx, |_, window, _| {
+            window.set_background_appearance(appearance)
+        });
+    }
+}
+
+/// Replaces the installed themes (the folder changed) and re-applies the current one.
+pub fn install_library(library: Library, cx: &mut App) {
+    cx.set_global(library);
+    let system: Appearance = cx.window_appearance().into();
+    apply_setting(system, cx);
+}
+
+/// Loads the bundled fonts, reads the themes folder and installs the theme of the current slot.
+/// Call once at startup, after the settings are loaded.
+pub fn init(cx: &mut App) -> anyhow::Result<()> {
+    // The built-in fonts first: a theme that fails still needs text.
+    let loaded = fonts::load(cx);
+    let library = library::themes_dir()
+        .filter(|dir| dir.is_dir())
+        .map_or_else(Library::builtins, |dir| Library::scan(&dir));
+    cx.set_global(library);
+    let system: Appearance = cx.window_appearance().into();
+    apply_setting(system, cx);
+    library::watch(cx);
+    loaded
 }
 
 /// Sizes from ui-design.md "Metrics" and "Type".
@@ -240,6 +415,16 @@ pub mod metrics {
     /// Height of the details pane's preview well when it shows text: `PEEK_LINES` lines and
     /// the well's padding.
     pub const PEEK_TEXT_WELL_HEIGHT: Pixels = px(192.);
+    /// Width of a theme card's mini preview in Settings.
+    pub const THEME_CARD_WIDTH: Pixels = px(132.);
+    /// Height of a theme card's mini preview.
+    pub const THEME_CARD_PREVIEW_HEIGHT: Pixels = px(72.);
+    /// Width of the sidebar strip in that preview.
+    pub const THEME_CARD_SIDEBAR: Pixels = px(32.);
+    /// Thickness of a text line in that preview.
+    pub const THEME_CARD_LINE: Pixels = px(4.);
+    /// Thickness of the selected row in that preview.
+    pub const THEME_CARD_ROW: Pixels = px(10.);
     /// Thickness of separators and outlines.
     pub const HAIRLINE: Pixels = px(1.);
     /// Width of the search field in the top bar.
