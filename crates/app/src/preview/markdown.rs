@@ -48,6 +48,8 @@ pub struct Flags {
     pub strike: bool,
     /// Inline code.
     pub code: bool,
+    /// Underlined (Office documents; Markdown has no syntax for it).
+    pub underline: bool,
 }
 
 /// A run of text with one style.
@@ -120,6 +122,10 @@ pub enum Block {
     Table(Vec<Inline>, Vec<Vec<Inline>>),
     /// A horizontal rule.
     Rule,
+    /// A picture of an Office document: an index into the preview's images (Markdown never makes one).
+    Image(usize),
+    /// A boxed group of blocks: one slide of a presentation.
+    Card(Vec<Block>),
 }
 
 /// A parsed document.

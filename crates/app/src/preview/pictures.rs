@@ -224,7 +224,11 @@ fn check_size(width: u32, height: u32, frames: u64) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn still(bytes: &[u8], format: ImageFormat, orientation: u16) -> anyhow::Result<ImagePreview> {
+pub(super) fn still(
+    bytes: &[u8],
+    format: ImageFormat,
+    orientation: u16,
+) -> anyhow::Result<ImagePreview> {
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
     reader.limits(limits());
     let mut decoder = reader

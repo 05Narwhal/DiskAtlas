@@ -1,0 +1,146 @@
+// Disk Atlas - A cross-platform filesystem explorer.
+//
+// Copyright (C) 2026 Julian A. Loy.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//
+// See the LICENSE file for the full license text.
+
+//! An Office file in the Quick Look Preview tab (X2 P5, spec §4.5): the built-in renderer's
+//! document column, or the P4 grid with a tab per sheet.
+
+use gpui::{
+    AnyElement, Context, Entity, IntoElement, Render, SharedString, Window, div, prelude::*,
+};
+
+use crate::components::markdown as markdown_view;
+use crate::preview::OfficePreview;
+use crate::preview::office::Body;
+use crate::theme::{
+    Colors, Theme,
+    scale::{radius, space, text},
+};
+use crate::views::table_view::TableView;
+
+/// One Office file on screen.
+pub struct OfficeView {
+    preview: OfficePreview,
+    /// The sheet shown.
+    sheet: usize,
+    table: Option<Entity<TableView>>,
+}
+
+impl OfficeView {
+    pub fn new(preview: OfficePreview) -> Self {
+        Self {
+            preview,
+            sheet: 0,
+            table: None,
+        }
+    }
+
+    /// Whether this view shows `preview`.
+    pub fn is_for(&self, preview: &OfficePreview) -> bool {
+        self.preview.is_same(preview)
+    }
+
+    fn pick(&mut self, sheet: usize, cx: &mut Context<Self>) {
+        if sheet != self.sheet {
+            self.sheet = sheet;
+            self.table = None;
+            cx.notify();
+        }
+    }
+
+    fn sheets(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let colors: Colors = Theme::get(cx).colors;
+        let Body::Sheets(sheets) = &self.preview.body else {
+            return div().into_any_element();
+        };
+        let sheets = sheets.clone();
+        let current = self.sheet.min(sheets.len().saturating_sub(1));
+        if self.table.is_none()
+            && let Some(sheet) = sheets.get(current)
+        {
+            let table = sheet.table.clone();
+            self.table = Some(cx.new(|_| TableView::new(table)));
+        }
+        let tabs = div()
+            .flex()
+            .flex_none()
+            .flex_row()
+            .gap(space::S4)
+            .px(space::S8)
+            .py(space::S4)
+            .overflow_x_hidden()
+            .bg(colors.well)
+            .border_b_1()
+            .border_color(colors.line)
+            .children(sheets.iter().enumerate().map(|(index, sheet)| {
+                let selected = index == current;
+                div()
+                    .id(("office-sheet", index))
+                    .flex_none()
+                    .px(space::S8)
+                    .py(space::S4)
+                    .rounded(radius::ROW)
+                    .text_size(text::SMALL.size)
+                    .text_color(if selected { colors.ink } else { colors.ink3 })
+                    .when(selected, |tab| tab.bg(colors.field))
+                    .when(!selected, |tab| tab.hover(|tab| tab.bg(colors.hover)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick(index, cx)))
+                    .child(SharedString::from(sheet.name.clone()))
+            }));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .when(sheets.len() > 1, |column| column.child(tabs))
+            .child(div().flex_1().min_h_0().children(self.table.clone()))
+            .into_any_element()
+    }
+}
+
+impl Render for OfficeView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors: Colors = Theme::get(cx).colors;
+        match &self.preview.body {
+            Body::Document { doc, images } => {
+                markdown_view::render_with_images("quick-look-office", doc, images, &colors)
+                    .into_any_element()
+            }
+            Body::Sheets(_) => self.sheets(cx),
+            Body::Legacy => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(space::S4)
+                .text_color(colors.ink3)
+                .child(
+                    div()
+                        .text_size(text::BODY.size)
+                        .text_color(colors.ink2)
+                        .child("No preview for this format."),
+                )
+                .child(
+                    div()
+                        .text_size(text::SMALL.size)
+                        .child(SharedString::from(format!(
+                            "This is a {}. Open it in its own app.",
+                            self.preview.kind
+                        ))),
+                )
+                .into_any_element(),
+        }
+    }
+}

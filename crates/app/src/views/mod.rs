@@ -22,6 +22,7 @@ pub mod explorer;
 pub mod log_console;
 pub mod media_view;
 pub mod model_view;
+pub mod office_view;
 pub mod pdf_view;
 pub mod preview;
 pub mod properties;
