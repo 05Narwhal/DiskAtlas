@@ -33,6 +33,7 @@ interprocess.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
 windows.workspace = true
+windows-collections.workspace = true
 # Start and query the device-helper service from `platform/device_helper.rs` (lane W, W5).
 windows-service.workspace = true
 raw-window-handle.workspace = true
