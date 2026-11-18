@@ -775,6 +775,15 @@ impl Render for Workspace {
         }
 
         // The folder as a list, as the space map, or inside the disk view.
+        let map_mode = {
+            let view = self.view_state.read(cx);
+            !view.recycle() && view.disk().is_none() && view.mode() == ViewMode::SpaceMap
+        };
+        // The space map keeps the command bar the list has.
+        let map_bar = map_mode.then(|| {
+            self.explorer
+                .update(cx, |explorer, cx| explorer.bar_slot(window, cx))
+        });
         let main_area: AnyElement = {
             let view = self.view_state.read(cx);
             if view.recycle() {
@@ -782,7 +791,13 @@ impl Render for Workspace {
             } else if view.disk().is_some() {
                 self.disk_view.clone().into_any_element()
             } else if view.mode() == ViewMode::SpaceMap {
-                self.map_view.clone().into_any_element()
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .children(map_bar)
+                    .child(div().flex_1().min_h_0().child(self.map_view.clone()))
+                    .into_any_element()
             } else {
                 self.explorer.clone().into_any_element()
             }

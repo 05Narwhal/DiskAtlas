@@ -73,6 +73,9 @@ use disk_atlas_lib::search::kind::classify_entry;
 use gpui::{ExternalPaths, Stateful};
 
 /// How long a pause ends the name being typed: a keystroke later than this starts a new one.
+/// The settings key of the command bar's collapsed state ("on" when collapsed).
+pub const BAR_COLLAPSED_KEY: &str = "command_bar.collapsed";
+
 const TYPE_TO_SELECT_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The selection plate gliding from row `from` to row `to` after a one-step keyboard move.
@@ -512,6 +515,8 @@ pub struct Explorer {
     bar_width: Rc<Cell<Pixels>>,
     /// The command bar's buttons that went into its "more" menu, as the last frame laid out.
     bar_hidden: Vec<Cmd>,
+    /// The command bar opening or closing, while it does.
+    bar_motion: Option<motion::Disclosure>,
     /// Byte ranges of the name being drawn that the search terms matched, reused row to row.
     ranges: Vec<Range<usize>>,
     /// The width of the Folder column as the header last laid it out, read by the rows of the
@@ -628,6 +633,7 @@ impl Explorer {
             details_shown: true,
             bar_width: Rc::new(Cell::new(Pixels::ZERO)),
             bar_hidden: Vec::new(),
+            bar_motion: None,
             ranges: Vec::new(),
             folder_width: Rc::new(Cell::new(Pixels::ZERO)),
             folder_cache: FolderCache::default(),
@@ -1991,6 +1997,60 @@ impl Explorer {
         )
     }
 
+    /// The command bar in its slot: the bar, or the strip it collapses to, or the box it grows
+    /// or shrinks in between. The window draws it over the space map too.
+    pub fn bar_slot(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::get(cx);
+        let colors = theme.colors;
+        let full = theme.density.bar_height;
+        let collapsed = crate::state::settings::Settings::get(cx)
+            .text_of(BAR_COLLAPSED_KEY)
+            .is_some_and(|v| v == "on");
+        let facts = self.bar_facts(cx);
+        let this = cx.entity();
+        let on_press: command_bar::OnPress = Rc::new(move |press, at, window, cx| {
+            this.update(cx, |explorer, cx| explorer.press_bar(press, at, window, cx));
+        });
+        let mut hidden = Vec::new();
+        let bar = command_bar::bar(
+            &facts,
+            self.bar_width.get(),
+            colors,
+            full,
+            on_press.clone(),
+            &mut hidden,
+            cx,
+        );
+        self.bar_hidden = hidden;
+        // Measures the width the bar lays out in; a change draws the next frame again.
+        let width = self.bar_width.clone();
+        let bar = bar.relative().child(
+            canvas(
+                move |bounds, window, _| {
+                    if width.replace(bounds.size.width) != bounds.size.width {
+                        window.refresh();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        );
+        let reveal = self.bar_motion.and_then(|motion| motion.at(Instant::now()));
+        if reveal.is_some() {
+            window.request_animation_frame();
+        } else {
+            self.bar_motion = None;
+        }
+        command_bar::slot(
+            bar,
+            command_bar::reveal_strip(colors, on_press),
+            full,
+            collapsed,
+            reveal,
+        )
+    }
+
     /// A press on the command bar. A button that opens a menu opens it under the press.
     fn press_bar(
         &mut self,
@@ -2003,6 +2063,24 @@ impl Explorer {
         // Under the button would need its bounds; below the pointer is close enough.
         let at = point(at.x, at.y + space::S16);
         match press {
+            Press::Collapse => {
+                let collapse = !crate::state::settings::Settings::get(cx)
+                    .text_of(BAR_COLLAPSED_KEY)
+                    .is_some_and(|v| v == "on");
+                self.bar_motion = Some(motion::Disclosure::new(
+                    !collapse,
+                    Instant::now(),
+                    motion::reduced(cx),
+                ));
+                crate::state::settings::Settings::set(
+                    cx,
+                    BAR_COLLAPSED_KEY,
+                    crate::state::settings::SettingValue::Text(
+                        if collapse { "on" } else { "off" }.into(),
+                    ),
+                );
+                cx.notify();
+            }
             Press::Preview => {
                 window.focus(&self.focus);
                 window.dispatch_action(Box::new(crate::keymap::workspace::ToggleDetails), cx);
@@ -3141,37 +3219,7 @@ impl Render for Explorer {
                 )
             }));
 
-        let facts = self.bar_facts(cx);
-        let bar = {
-            let this = cx.entity();
-            let on_press: command_bar::OnPress = Rc::new(move |press, at, window, cx| {
-                this.update(cx, |explorer, cx| explorer.press_bar(press, at, window, cx));
-            });
-            let mut hidden = Vec::new();
-            let bar = command_bar::bar(
-                &facts,
-                self.bar_width.get(),
-                colors,
-                on_press,
-                &mut hidden,
-                cx,
-            );
-            self.bar_hidden = hidden;
-            // Measures the width the bar lays out in; a change draws the next frame again.
-            let width = self.bar_width.clone();
-            bar.relative().child(
-                canvas(
-                    move |bounds, window, _| {
-                        if width.replace(bounds.size.width) != bounds.size.width {
-                            window.refresh();
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
-        };
+        let bar = self.bar_slot(window, cx);
 
         // The filter row sits outside the list's key context and focus capture, so a click in
         // its menus does not move focus to the list and its keys never reach type-to-select.
