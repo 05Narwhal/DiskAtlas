@@ -237,6 +237,7 @@ pub struct Sidebar {
     navigation: Entity<Navigation>,
     /// Choosing a disk heading opens the disk view.
     view: Entity<ViewState>,
+    search: Entity<crate::state::search::Search>,
     /// Disks the user opened or closed by hand. Any other disk is open when it holds the
     /// current source.
     open: HashMap<DiskId, bool>,
@@ -275,10 +276,12 @@ impl Sidebar {
         sources: Entity<Sources>,
         navigation: Entity<Navigation>,
         view: Entity<ViewState>,
+        search: Entity<crate::state::search::Search>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let subscriptions = vec![
+            cx.observe_global::<crate::state::labels::LabelRevision>(|_, cx| cx.notify()),
             cx.observe(&sources, |_, _, cx| cx.notify()),
             cx.observe(&view, |_, _, cx| cx.notify()),
             cx.observe_global::<Settings>(|_, cx| cx.notify()),
@@ -302,6 +305,7 @@ impl Sidebar {
             sources,
             navigation,
             view,
+            search,
             open: HashMap::new(),
             others_open: HashSet::new(),
             snapshots_open: HashMap::new(),
@@ -684,6 +688,75 @@ impl Sidebar {
             row.hover(move |style| style.bg(hover))
                 .active(move |style| style.bg(pressed))
         }
+    }
+
+    /// One colour in use: its dot, its name and how many items carry it. Clicking searches for
+    /// them (`label:<name>`), as Ctrl+F then the tag would.
+    fn label_row(
+        &self,
+        colour: u8,
+        count: usize,
+        colors: &Colors,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let (hover, pressed) = (colors.hover, colors.field);
+        let name = crate::state::labels::name(colour);
+        let dot = crate::theme::colors::label_colour(colour).unwrap_or(colors.ink3);
+        div()
+            .id(("sidebar-label", usize::from(colour)))
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_none()
+            .h(Density::default().sidebar_row_height())
+            .pl(metrics::ROW_PADDING)
+            .pr(space::S8)
+            .gap(space::S8)
+            .rounded(radius::ROW)
+            .cursor_pointer()
+            .text_color(colors.ink)
+            .hover(move |style| style.bg(hover))
+            .active(move |style| style.bg(pressed))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                window.dispatch_action(Box::new(Search), cx);
+                let Some(mut chip) = crate::state::search_tags::typed(
+                    "label",
+                    crate::state::labels::default_name(colour).unwrap_or(""),
+                    chrono::Local::now(),
+                ) else {
+                    return;
+                };
+                chip.label = format!("Label: {}", crate::state::labels::name(colour));
+                this.search.update(cx, |search, cx| {
+                    let mut filters = search.filters().clone();
+                    filters.add_chip(chip);
+                    search.set_filters(filters, cx);
+                });
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .size(metrics::LABEL_DOT)
+                    .rounded_full()
+                    .bg(dot)
+                    .border_1()
+                    .border_color(colors.line),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(SharedString::from(name)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(text::SMALL.size)
+                    .text_color(colors.ink3)
+                    .child(SharedString::from(count.to_string())),
+            )
+            .into_any_element()
     }
 
     /// A pinned folder or a cloud place: an icon, the name, and a click that opens the folder.
@@ -1586,6 +1659,15 @@ impl Render for Sidebar {
                 })
                 .collect();
             list = list.child(Self::section("Cloud and apps", rows, &colors));
+        }
+        let counts = crate::state::labels::counts();
+        let rows: Vec<AnyElement> = crate::state::labels::MENU_ORDER
+            .iter()
+            .filter(|&&colour| counts[usize::from(colour)] > 0)
+            .map(|&colour| self.label_row(colour, counts[usize::from(colour)], &colors, cx))
+            .collect();
+        if !rows.is_empty() {
+            list = list.child(Self::section("Labels", rows, &colors));
         }
 
         let mut next_index = 0usize;

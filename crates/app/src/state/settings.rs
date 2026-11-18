@@ -40,7 +40,7 @@ const TEMP_NAME: &str = "settings.tmp";
 /// Keys that may repeat, one line per value.
 const REPEATED_KEYS: [&str; 2] = ["pinned", "recent_image"];
 /// Prefixes of the key families; each key of a family is one hidden text entry.
-const FAMILY_PREFIXES: [&str; 3] = ["extension.", "hfs_encoding.", "key."];
+const FAMILY_PREFIXES: [&str; 4] = ["extension.", "hfs_encoding.", "key.", "label_name."];
 
 /// A group of settings in the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

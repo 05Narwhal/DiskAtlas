@@ -135,6 +135,7 @@ impl Workspace {
                 sources.clone(),
                 navigation.clone(),
                 view_state.clone(),
+                search.clone(),
                 window,
                 cx,
             )

@@ -24,7 +24,7 @@
 //!
 //! Wording decisions (Q7): Dimensions means "at least this wide and this tall" (`dim:4000x3000`,
 //! `dim:>1920`); Created and the picture tags go through the metadata cache, so they are not
-//! instant on a large result set. The `label:` tag waits for lane E's `Labels` (not merged).
+//! instant on a large result set. `label:` reads lane E's `Labels` (host paths only).
 
 use std::ops::RangeInclusive;
 
@@ -61,12 +61,17 @@ pub enum Spec {
         height: u32,
     },
     Gps(bool),
+    /// A colour label (Finder numbers 1 to 7) on a host path.
+    Label(u8),
 }
 
 impl Spec {
     /// True for the groups that hold one value: a new chip replaces the old one.
     pub fn single(&self) -> bool {
-        matches!(self, Spec::Size(_) | Spec::Modified(_) | Spec::Where(_))
+        matches!(
+            self,
+            Spec::Size(_) | Spec::Modified(_) | Spec::Where(_) | Spec::Label(_)
+        )
     }
 
     fn group(&self) -> u8 {
@@ -84,6 +89,7 @@ impl Spec {
             Spec::Focal(_) => 10,
             Spec::Dimensions { .. } => 11,
             Spec::Gps(_) => 12,
+            Spec::Label(_) => 13,
         }
     }
 }
@@ -343,7 +349,7 @@ fn date_range<Tz: TimeZone>(
 // Typed forms
 
 /// The chip for `key:value` (`value` unquoted), or `None` when the key is not a tag, the value
-/// does not read, or the tag is `label:` (not available yet). `now` is the moment dates are
+/// does not read. `now` is the moment dates are
 /// counted from.
 pub fn typed(key: &str, value: &str, now: DateTime<Local>) -> Option<Chip> {
     let value = value.trim();
@@ -406,6 +412,11 @@ pub fn typed(key: &str, value: &str, now: DateTime<Local>) -> Option<Chip> {
             "no" | "false" | "0" => Some(chip("GPS", "no", Spec::Gps(false))),
             _ => None,
         },
+        "label" | "labels" | "color" | "colour" => {
+            let colour = crate::state::labels::colour_named(value)?;
+            let name = crate::state::labels::default_name(colour)?;
+            Some(chip("Label", name, Spec::Label(colour)))
+        }
         _ => None,
     }
 }
@@ -552,6 +563,11 @@ fn catalogue(now: DateTime<Local>) -> Vec<Chip> {
     add("taken", "lastyear");
     add("gps", "yes");
     add("gps", "no");
+    for colour in 1..=7u8 {
+        if let Some(name) = crate::state::labels::default_name(colour) {
+            add("label", name);
+        }
+    }
     add("iso", ">=1600");
     add("focal", ">=200");
     add("dim", "1920x1080");
@@ -591,6 +607,7 @@ fn is_key(word: &str) -> bool {
             | "focal"
             | "dim"
             | "gps"
+            | "label"
             | "where"
     )
 }
@@ -709,6 +726,18 @@ mod tests {
 
     fn now() -> DateTime<Local> {
         Local.with_ymd_and_hms(2026, 11, 17, 12, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn label_tag_reads_a_colour_name_and_replaces_the_old_label() {
+        let red = typed("label", "red", now()).unwrap();
+        assert_eq!(red.spec, Spec::Label(6));
+        assert_eq!(
+            typed("colour", "  Blue ", now()).unwrap().spec,
+            Spec::Label(4)
+        );
+        assert!(typed("label", "chartreuse", now()).is_none());
+        assert!(red.spec.single(), "a second label replaces the first");
     }
 
     #[test]

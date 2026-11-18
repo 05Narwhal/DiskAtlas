@@ -179,3 +179,20 @@ E9 remainder (sidebar Labels section after Q7, label name editing, tile dots, mo
 
 ## E9 merge: BLOCKED (2026-11-17)
 `lane-e-explorer` (E9 on top of E8, rebased on `dev`, gates passed: fmt, clippy -D warnings, workspace tests) cannot fast-forward into `dev`: the main checkout holds uncommitted lane Q work (`search.rs`, `search_field.rs`, `state/mod.rs`, `search_tags.rs`, `picture_meta.rs`, `lib/search/query.rs`). When Q commits: `git rebase dev` here, then `git -C <main> merge --ff-only lane-e-explorer` (expect a `state/mod.rs` module-list conflict only).
+
+## E9 remainder done (2026-11-18)
+- Rebased on `dev` (Q done, all on `dev`).
+- **`label:` tag** (Q7's ask): `Spec::Label(colour)` in `search_tags.rs` (typed `label:red`, aliases `labels`/`color`/`colour`, catalogue entries, single-valued); `Filters::label()`; `search.rs` `label_hits` keeps hits whose host path carries the label (host indexes; disks show "Not available inside disks"). Test added.
+- **Labels sidebar section** (`components/sidebar.rs` `label_row`): one row per colour in use (dot, name, count), under Cloud and apps; click starts a search with the label chip. Redraws through the `labels::LabelRevision` global (`labels::touch`, called after labelling and on any settings change).
+- **Label names**: settings `label_name.<n>` (new family prefix), `labels::name/clean_name/sync_names` (24 chars, control chars dropped, default restores). Settings › Appearance › "Label names": 7 rows, click turns the button into a text entry (intercepts keys like the Keyboard recorder; Enter saves, Escape cancels, Reset). Menus and sidebar show the custom names.
+- **Tile dots**: `IconTile::label`, dot before the name in icon view (respects `label_dots`).
+- Gates: fmt, clippy `-D warnings`; workspace tests see below.
+
+## E9 not done
+- Motion pass over E surfaces (§9) and the E7 number cross-fade: not done. Known gaps listed above remain (help-text reveal, bin buttons dim fade, menu scale, Labels section rows appear without a fade).
+- Labels on Properties window; custom names are not matched by `label:` (default names only); Settings › Appearance search does not index the label rows beyond "label"/"names".
+- No screenshots (shot-tool risk): light and dark of the Labels section, name editor and tile dots owed to the final pass.
+- Compress not on the transfer queue; Rotate not undoable (unchanged).
+
+## Left
+Lane E has only the motion pass left; do it with the final verification pass.

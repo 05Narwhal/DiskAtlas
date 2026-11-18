@@ -447,11 +447,11 @@ fn rows_menu(
 /// The Label entry: the seven colours in the Finder's order, then Clear. (A row of dots needs a
 /// menu row that draws colour; a submenu with named rows reads the same and works by keyboard.)
 fn label_submenu() -> MenuItem {
-    use crate::state::labels::{MENU_ORDER, default_name};
+    use crate::state::labels::{MENU_ORDER, name as label_name};
     let mut items: Vec<MenuItem> = MENU_ORDER
         .iter()
         .map(|&colour| {
-            let name = default_name(colour).unwrap_or("");
+            let name = label_name(colour);
             match colour {
                 6 => MenuItem::action(name, context::LabelRed),
                 7 => MenuItem::action(name, context::LabelOrange),

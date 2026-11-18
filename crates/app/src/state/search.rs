@@ -137,6 +137,14 @@ impl Filters {
             .collect()
     }
 
+    /// The colour label the chips ask for, if any.
+    pub fn label(&self) -> Option<u8> {
+        self.chips.iter().find_map(|c| match c.spec {
+            Spec::Label(colour) => Some(colour),
+            _ => None,
+        })
+    }
+
     /// What the chips ask of file metadata (Created and the picture tags). Two Dimensions chips
     /// combine their widths and heights separately, so they are a little looser than "either".
     pub fn meta_query(&self) -> MetaQuery {
@@ -720,6 +728,7 @@ impl Search {
 
         // Created and the picture tags are read from the files, after the scan.
         let meta = filters.meta_query();
+        let label = filters.label();
         let host_root = if host {
             self.sources
                 .read(cx)
@@ -730,8 +739,8 @@ impl Search {
         };
         let progress = Arc::new(MetaProgress::default());
         self.meta_progress = (!meta.is_empty()).then(|| Arc::clone(&progress));
-        self.notice =
-            (!meta.is_empty() && host_root.is_none()).then(|| "Not available inside disks".into());
+        self.notice = ((!meta.is_empty() || label.is_some()) && host_root.is_none())
+            .then(|| "Not available inside disks".into());
         let cache = Arc::clone(&self.meta_cache);
         self.progress_task = (!meta.is_empty()).then(|| {
             cx.spawn(async move |this, cx| {
@@ -763,7 +772,8 @@ impl Search {
                     let query = make_query(&text, &filters, scope);
                     let previous = last.as_ref().map(|(query, hits)| (query, hits.as_ref()));
                     let raw = search_index.search(&query, previous, &cancel)?;
-                    let shown = if meta.is_empty() {
+                    let label_root = host_root.clone();
+                    let mut shown = if meta.is_empty() {
                         None
                     } else {
                         Some(refine_hits(
@@ -776,6 +786,10 @@ impl Search {
                             &progress,
                         )?)
                     };
+                    if let Some(colour) = label {
+                        let base = shown.as_ref().unwrap_or(&raw);
+                        shown = Some(label_hits(&search_index, base, colour, label_root));
+                    }
                     Some((query, raw, shown))
                 })
                 .await;
@@ -950,6 +964,29 @@ fn refine_hits(
     let mut keep = kept?;
     keep.sort_unstable();
     Some(raw.retain(&keep))
+}
+
+/// The hits that carry the colour label `colour` (host indexes only; a disk has no labels).
+fn label_hits(index: &Arc<Index>, hits: &Hits, colour: u8, root: Option<PathBuf>) -> Hits {
+    let Some(root) = root else {
+        return hits.retain(&[]);
+    };
+    let source = HostMeta {
+        index: Arc::clone(index),
+        root,
+    };
+    let mut keep: Vec<u32> = hits
+        .entries_in_order()
+        .iter()
+        .copied()
+        .filter(|&entry| {
+            source
+                .file(entry)
+                .is_some_and(|path| super::labels::matches(&path, colour))
+        })
+        .collect();
+    keep.sort_unstable();
+    hits.retain(&keep)
 }
 
 /// The saved metadata cache at `path`; `None` when it is missing, from another version or bad.
