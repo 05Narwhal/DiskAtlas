@@ -47,7 +47,7 @@ use crate::state::transfers::{
     NOTHING_SELECTED, Offer, Selection as CopySelection, Transfers, offer,
 };
 use crate::theme::{
-    Colors, Glyph, Theme, metrics,
+    Colors, Glyph, Syntax, Theme, metrics,
     scale::{radius, space, text},
 };
 
@@ -341,6 +341,7 @@ impl Details {
     /// The well above the name: the selection's picture or first lines when `QuickLook` has them
     /// ready, otherwise the kind's icon.
     fn preview_well(&self, glyph: Glyph, colors: &Colors, cx: &Context<Self>) -> Div {
+        let syntax = Theme::get(cx).syntax;
         let quick_look = self.quick_look.read(cx);
         // A resource fork has no preview; show the file's own.
         let preview = match quick_look.state() {
@@ -367,7 +368,7 @@ impl Details {
             ),
             Some(Preview::Text(text)) if !text.text().is_empty() => {
                 let lines = (0..text.row_count().min(metrics::PEEK_LINES))
-                    .filter_map(|index| code_line(text, index, colors))
+                    .filter_map(|index| code_line(text, index, &syntax))
                     .map(|line| {
                         div()
                             .flex_none()
@@ -473,13 +474,13 @@ pub fn display_line(row: &str) -> SharedString {
 }
 
 /// Row `index` of `text` as a styled line: tabs as spaces and the highlighter's runs coloured
-/// from `colors.syntax`. A plain file gives a line with no runs.
-pub fn code_line(text: &TextPreview, index: usize, colors: &Colors) -> Option<StyledText> {
+/// from the theme's `[syntax]`. A plain file gives a line with no runs.
+pub fn code_line(text: &TextPreview, index: usize, syntax: &Syntax) -> Option<StyledText> {
     let row = text.row(index)?;
     let (line, runs) = code_runs(row, text.row_spans(index));
     let highlights = runs.into_iter().map(|(range, token)| {
         let style = HighlightStyle {
-            color: colors.syntax.get(token as usize).copied(),
+            color: Some(syntax.colour(token)),
             ..HighlightStyle::default()
         };
         (range, style)

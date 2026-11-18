@@ -145,6 +145,23 @@ pub const SYNTAX_KEYS: [&str; 10] = [
 ];
 
 impl Syntax {
+    /// The colour of a highlighter token.
+    pub fn colour(&self, token: crate::preview::highlight::Token) -> Hsla {
+        use crate::preview::highlight::Token as T;
+        match token {
+            T::Comment => self.comment,
+            T::Keyword => self.keyword,
+            T::String => self.string,
+            T::Number => self.number,
+            T::Function => self.function,
+            T::Type => self.type_name,
+            T::Constant => self.constant,
+            T::Punct => self.punctuation,
+            T::Tag => self.tag,
+            T::Attribute => self.attribute,
+        }
+    }
+
     fn slot(&mut self, key: &str) -> Option<&mut Hsla> {
         Some(match key {
             "keyword" => &mut self.keyword,
