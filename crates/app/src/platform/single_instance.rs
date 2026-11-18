@@ -1,0 +1,274 @@
+// Disk Atlas - A cross-platform filesystem explorer.
+//
+// Copyright (C) 2026 Julian A. Loy.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//
+// See the LICENSE file for the full license text.
+
+//! `disk-atlas <path>` and the single running instance (`x1` 2.7).
+//!
+//! The first process listens on a per-user local socket (a named pipe on Windows, a Unix socket
+//! elsewhere). A later launch connects, sends one UTF-8 line (the absolute path, or nothing for
+//! "just show yourself") and exits. What arrives is untrusted: one line, at most
+//! [`MAX_MESSAGE`] bytes, valid UTF-8, read with a time limit.
+//!
+//! All socket work runs on plain threads; the GPUI side only drains a channel.
+
+use std::ffi::OsString;
+use std::io::{BufRead, Read, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::Duration;
+
+use interprocess::local_socket::{ListenerOptions, Stream, prelude::*};
+
+/// Most bytes one message holds, newline included.
+pub const MAX_MESSAGE: usize = 32 * 1024;
+/// How long a connection has to deliver its line.
+const READ_TIMEOUT: Duration = Duration::from_secs(2);
+/// Most connections being read at once; a stalled client holds a slot until it goes away.
+const MAX_READERS: usize = 8;
+
+/// What a second launch asks of the running instance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    /// Bring the window forward.
+    Show,
+    /// Show this path (a folder, or a file whose folder is shown).
+    Open(PathBuf),
+}
+
+/// The path among the command-line arguments (without the program name): the first one that is
+/// not a `--flag`. Flags belong to other units.
+pub fn path_arg(args: impl IntoIterator<Item = OsString>) -> Option<OsString> {
+    args.into_iter().find(|arg| !is_flag(arg))
+}
+
+/// True for an argument that starts with `--`.
+pub fn is_flag(arg: &OsString) -> bool {
+    arg.to_string_lossy().starts_with("--")
+}
+
+/// Reads one line of at most [`MAX_MESSAGE`] bytes from `reader`, without its line ending.
+/// `None` when the line is longer, or the stream failed.
+fn read_line(reader: impl Read) -> Option<Vec<u8>> {
+    let mut line = Vec::new();
+    let mut reader = std::io::BufReader::new(reader.take(MAX_MESSAGE as u64 + 1));
+    reader.read_until(b'\n', &mut line).ok()?;
+    if line.len() > MAX_MESSAGE {
+        return None;
+    }
+    while matches!(line.last(), Some(b'\n' | b'\r')) {
+        line.pop();
+    }
+    Some(line)
+}
+
+/// Turns the bytes of a message into a request. Empty means "show"; text that is not UTF-8, or
+/// has a NUL, is dropped.
+pub fn parse_message(bytes: &[u8]) -> Option<Request> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    if text.contains('\0') {
+        return None;
+    }
+    let text = text.trim();
+    Some(if text.is_empty() {
+        Request::Show
+    } else {
+        Request::Open(PathBuf::from(text))
+    })
+}
+
+/// A user name made safe for a socket name.
+fn user_name() -> String {
+    let raw = std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_default();
+    let clean: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(64)
+        .collect();
+    if clean.is_empty() {
+        "user".to_owned()
+    } else {
+        clean
+    }
+}
+
+type SocketName = (interprocess::local_socket::Name<'static>, Option<PathBuf>);
+
+/// The socket's name for this user: `DiskAtlas-<user>` on Windows (a pipe), a file elsewhere
+/// (returned too, to remove a stale one).
+fn socket_name() -> std::io::Result<SocketName> {
+    #[cfg(windows)]
+    {
+        use interprocess::local_socket::{GenericNamespaced, ToNsName};
+        let name = format!("DiskAtlas-{}", user_name()).to_ns_name::<GenericNamespaced>()?;
+        Ok((name, None))
+    }
+    #[cfg(not(windows))]
+    {
+        use interprocess::local_socket::{GenericFilePath, ToFsName};
+        let path = match std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()) {
+            Some(dir) => PathBuf::from(dir).join("disk-atlas.sock"),
+            None => std::env::temp_dir().join(format!("disk-atlas-{}.sock", user_name())),
+        };
+        let name = path.clone().to_fs_name::<GenericFilePath>()?;
+        Ok((name, Some(path)))
+    }
+}
+
+/// What [`claim`] found.
+pub enum Claim {
+    /// Another instance took the request; this process should exit.
+    Forwarded,
+    /// This process is the instance; requests from later launches arrive on the receiver.
+    Primary(Receiver<Request>),
+    /// No socket could be had; run without single instance.
+    Unavailable,
+}
+
+/// Hands `request` to a running instance, or becomes the instance.
+pub fn claim(request: &Request) -> Claim {
+    if forward(request).is_ok() {
+        return Claim::Forwarded;
+    }
+    let Ok((name, file)) = socket_name() else {
+        tracing::warn!("single instance: no socket name; running without it");
+        return Claim::Unavailable;
+    };
+    let mut listener = ListenerOptions::new().name(name.clone()).create_sync();
+    if let (Err(_), Some(file)) = (&listener, &file) {
+        // Nobody answered, so a socket file left by a crashed run is stale: remove it, retry once.
+        std::fs::remove_file(file).ok();
+        listener = ListenerOptions::new().name(name).create_sync();
+    }
+    let listener = match listener {
+        Ok(listener) => listener,
+        Err(error) => {
+            tracing::warn!(%error, "single instance: cannot listen; running without it");
+            return Claim::Unavailable;
+        }
+    };
+    let (sender, receiver) = mpsc::channel();
+    match thread::Builder::new()
+        .name("single-instance".into())
+        .spawn(move || accept_loop(&listener, &sender))
+    {
+        Ok(_) => Claim::Primary(receiver),
+        Err(error) => {
+            tracing::warn!(%error, "single instance: listener thread failed");
+            Claim::Unavailable
+        }
+    }
+}
+
+/// Sends `request` to the instance that listens, if one does.
+fn forward(request: &Request) -> std::io::Result<()> {
+    let (name, _) = socket_name()?;
+    let mut stream = Stream::connect(name)?;
+    allow_foreground();
+    let line = match request {
+        Request::Show => String::new(),
+        Request::Open(path) => path.to_string_lossy().into_owned(),
+    };
+    if line.len() >= MAX_MESSAGE || line.contains(['\n', '\r', '\0']) {
+        return Err(std::io::Error::other("path cannot be sent"));
+    }
+    stream.write_all(line.as_bytes())?;
+    stream.write_all(b"\n")?;
+    stream.flush()
+}
+
+/// Windows lets only the process the user just launched take the foreground; this launch passes
+/// that right on so the running window can come forward when it serves the request.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn allow_foreground() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+    // SAFETY: takes a process id by value and touches no memory of ours.
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+}
+
+#[cfg(not(windows))]
+fn allow_foreground() {}
+
+fn accept_loop(listener: &interprocess::local_socket::Listener, sender: &Sender<Request>) {
+    let readers = Arc::new(AtomicUsize::new(0));
+    for connection in listener.incoming() {
+        let Ok(stream) = connection else { continue };
+        if readers.fetch_add(1, Ordering::AcqRel) >= MAX_READERS {
+            readers.fetch_sub(1, Ordering::AcqRel);
+            continue;
+        }
+        let (line_tx, line_rx) = mpsc::channel();
+        let guard = Arc::clone(&readers);
+        let spawned = thread::Builder::new()
+            .name("single-instance-read".into())
+            .spawn(move || {
+                line_tx.send(read_line(stream)).ok();
+                guard.fetch_sub(1, Ordering::AcqRel);
+            });
+        if spawned.is_err() {
+            readers.fetch_sub(1, Ordering::AcqRel);
+            continue;
+        }
+        // The reader may stay blocked on a client that never writes; its slot frees when the
+        // client goes away. The message is dropped after the limit.
+        if let Ok(Some(bytes)) = line_rx.recv_timeout(READ_TIMEOUT)
+            && let Some(request) = parse_message(&bytes)
+            && sender.send(request).is_err()
+        {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_are_bounded_and_checked() {
+        assert_eq!(parse_message(b""), Some(Request::Show));
+        assert_eq!(parse_message(b"  \r"), Some(Request::Show));
+        assert_eq!(
+            parse_message(b"C:\\Users\\a"),
+            Some(Request::Open(PathBuf::from("C:\\Users\\a")))
+        );
+        assert_eq!(parse_message(&[0xff, 0xfe, b'a']), None);
+        assert_eq!(parse_message(b"a\0b"), None);
+        let long = vec![b'a'; MAX_MESSAGE + 10];
+        assert_eq!(read_line(&long[..]), None);
+        let mut exact = vec![b'a'; MAX_MESSAGE - 1];
+        exact.push(b'\n');
+        assert_eq!(
+            read_line(&exact[..]).map(|line| line.len()),
+            Some(MAX_MESSAGE - 1)
+        );
+        assert_eq!(read_line(&b"one\ntwo\n"[..]), Some(b"one".to_vec()));
+    }
+
+    #[test]
+    fn first_non_flag_argument_is_the_path() {
+        let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(path_arg(args(&[])), None);
+        assert_eq!(path_arg(args(&["--agent"])), None);
+        assert_eq!(
+            path_arg(args(&["--pick", "D:\\x", "E:\\y"])),
+            Some(OsString::from("D:\\x"))
+        );
+    }
+}

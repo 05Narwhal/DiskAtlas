@@ -48,6 +48,7 @@ use crate::keymap;
 use crate::keymap::workspace::{FocusNext, FocusPrev};
 use crate::keymap::{BUTTON, SETTINGS_SECTIONS, SETTINGS_SEGMENTS, SETTINGS_WINDOW};
 use crate::keymap::{controls, settings as keys};
+use crate::platform::integration::{self, Toggle};
 use crate::state::device_access::DeviceAccess;
 use crate::state::keybinds::{self, Saved};
 use crate::state::settings::{SETTINGS, Section, SettingDef, SettingKind, SettingValue, Settings};
@@ -392,6 +393,40 @@ fn permission_matches(query: &str) -> bool {
     (cfg!(windows) || cfg!(target_os = "linux")) && contains_all(PERMISSION_WORDS, query)
 }
 
+/// A switch of the "System integration" group. Its state is the system's, not the settings file's.
+struct IntegrationDef {
+    toggle: Toggle,
+    label: &'static str,
+    help: &'static str,
+}
+
+const INTEGRATIONS: [IntegrationDef; 2] = [
+    IntegrationDef {
+        toggle: Toggle::Folders,
+        label: "Open folders with Disk Atlas",
+        help: "Folders that other apps open, and Open on a folder in the system's file manager, open here",
+    },
+    IntegrationDef {
+        toggle: Toggle::WinE,
+        label: "Win+E opens Disk Atlas",
+        help: "The Windows key and E open Disk Atlas instead of File Explorer",
+    },
+];
+
+/// The switches of the group that this system has and `query` finds.
+fn integration_rows(query: &str) -> Vec<&'static IntegrationDef> {
+    INTEGRATIONS
+        .iter()
+        .filter(|def| def.toggle.available())
+        .filter(|def| {
+            contains_all(
+                &format!("System integration {} {}", def.label, def.help),
+                query,
+            )
+        })
+        .collect()
+}
+
 /// How many things of `section` answer `query`.
 pub fn count_in(section: Section, query: &str) -> usize {
     let own = rows_of(section, query).len();
@@ -410,6 +445,7 @@ pub fn count_in(section: Section, query: &str) -> usize {
         Section::Advanced | Section::Browsing => actions_for(section, query).len(),
         Section::About => usize::from(about_matches(query)),
         Section::Disks => usize::from(permission_matches(query)),
+        Section::General => integration_rows(query).len(),
         _ => 0,
     }
 }
@@ -578,6 +614,9 @@ pub fn open_from_env(cx: &mut App) {
     }
 }
 
+/// The keys the integration switches' transitions are filed under.
+const INTEGRATION_KEYS: [&str; 2] = ["integration_folders", "integration_wine"];
+
 /// One control's last change, which its transition draws.
 #[derive(Clone, Copy)]
 struct Moved {
@@ -585,6 +624,17 @@ struct Moved {
     id: u64,
     /// The choice it left; a switch has none.
     from: Option<&'static str>,
+}
+
+/// Where one system-integration switch stands.
+#[derive(Default)]
+struct IntegrationState {
+    /// What the system says; `None` until it was asked.
+    on: Option<bool>,
+    /// A change is being made in the background.
+    pending: bool,
+    /// Why the last change failed.
+    error: Option<SharedString>,
 }
 
 /// The body of the Settings window.
@@ -597,6 +647,9 @@ pub struct SettingsView {
     action_focus: [FocusHandle; 5],
     /// Remove permission and Always allow.
     permission_focus: [FocusHandle; 2],
+    /// The switches of "System integration", in [`Toggle::ALL`] order.
+    integration: [IntegrationState; 2],
+    integration_focus: [FocusHandle; 2],
     query: String,
     section: Section,
     /// One tab stop per setting, made when its row is first drawn.
@@ -639,6 +692,12 @@ pub struct SettingsView {
 
 impl SettingsView {
     fn new(section: Option<Section>, query: &str, cx: &mut Context<Self>) -> Self {
+        let this = Self::build(section, query, cx);
+        this.read_integration(cx);
+        this
+    }
+
+    fn build(section: Option<Section>, query: &str, cx: &mut Context<Self>) -> Self {
         Self {
             focus: cx.focus_handle(),
             search_focus: cx.focus_handle().tab_stop(true),
@@ -646,6 +705,8 @@ impl SettingsView {
             section_reset_focus: cx.focus_handle().tab_stop(true),
             action_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             permission_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            integration: Default::default(),
+            integration_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             query: clean_query(query, MAX_QUERY_BYTES),
             section: section.unwrap_or(Section::General),
             controls: HashMap::new(),
@@ -668,6 +729,61 @@ impl SettingsView {
             _settings: cx.observe_global::<Settings>(|_, cx| cx.notify()),
             _access: cx.observe_global::<DeviceAccess>(|_, cx| cx.notify()),
         }
+    }
+
+    /// Asks the system, in the background, where each integration switch stands.
+    fn read_integration(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            let states = cx
+                .background_executor()
+                .spawn(async { Toggle::ALL.map(integration::is_enabled) })
+                .await;
+            this.update(cx, |this, cx| {
+                for (state, on) in this.integration.iter_mut().zip(states) {
+                    if !state.pending {
+                        state.on = Some(on);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Flips one integration switch: the change runs in the background, the switch shows it is
+    /// waiting, and an error stays under the row.
+    fn toggle_integration(&mut self, toggle: Toggle, cx: &mut Context<Self>) {
+        let slot = toggle.index();
+        let state = &mut self.integration[slot];
+        let Some(on) = state.on else { return };
+        if state.pending {
+            return;
+        }
+        state.pending = true;
+        state.error = None;
+        cx.notify();
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            let (result, now) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = integration::set_enabled(toggle, !on);
+                    (result, integration::is_enabled(toggle))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if now != on {
+                    this.note_move(INTEGRATION_KEYS[slot], None);
+                }
+                let state = &mut this.integration[slot];
+                state.pending = false;
+                state.on = Some(now);
+                state.error = result.err().map(SharedString::from);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// A second request for the window: moves to `section` and fills the field.
@@ -1406,6 +1522,24 @@ impl SettingsView {
     ) -> AnyElement {
         let key = def.key;
         let focus = self.control_focus(key, cx);
+        let moving = self.moving(key, cx);
+        let button = Self::switch_button(row, on, &focus, moving, colors);
+        Self::pressable(button, cx, move |this, _, cx| {
+            let now = Settings::get(cx).bool_of(key);
+            this.set_bool(key, !now, cx);
+        })
+        .into_any_element()
+    }
+
+    /// The drawing of a switch: the track, the thumb that slides when the switch just changed
+    /// (`moving`), and the focus ring.
+    fn switch_button(
+        row: usize,
+        on: bool,
+        focus: &FocusHandle,
+        moving: Option<(Moved, motion::Timing)>,
+        colors: Colors,
+    ) -> Stateful<Div> {
         // The thumb slides along the track; the track keeps its end state, which is drawn at once.
         let travel = SWITCH_WIDTH - SWITCH_THUMB - space::S2 * 4. - px(2.);
         let thumb = div()
@@ -1415,7 +1549,7 @@ impl SettingsView {
             .size(SWITCH_THUMB)
             .rounded_full()
             .bg(if on { colors.sheet } else { colors.ink3 });
-        let thumb = match self.moving(key, cx) {
+        let thumb = match moving {
             Some((moved, timing)) => thumb
                 .with_animation(
                     ("settings-thumb-move", moved.id as usize),
@@ -1441,10 +1575,10 @@ impl SettingsView {
             .border_color(colors.line)
             .bg(if on { colors.ink } else { colors.field })
             .child(thumb);
-        let button = div()
+        div()
             .id(("settings-control", row))
             .key_context(BUTTON)
-            .track_focus(&focus)
+            .track_focus(focus)
             .flex()
             .items_center()
             .justify_center()
@@ -1455,12 +1589,7 @@ impl SettingsView {
             .border_color(transparent_black())
             .focus(move |style| style.border_color(colors.ink))
             .cursor_pointer()
-            .child(track);
-        Self::pressable(button, cx, move |this, _, cx| {
-            let now = Settings::get(cx).bool_of(key);
-            this.set_bool(key, !now, cx);
-        })
-        .into_any_element()
+            .child(track)
     }
 
     fn render_segments(
@@ -2115,6 +2244,107 @@ impl SettingsView {
         list
     }
 
+    /// The "System integration" group: one row per switch this system has. A switch waits while
+    /// the change is made in the background; a failure is one line under its row.
+    fn render_integration(&mut self, colors: Colors, cx: &mut Context<Self>) -> Div {
+        let rows = integration_rows(&self.query);
+        let animation = motion::timing_for(motion::QUICK, motion::reduced(cx)).animation();
+        let mut group = div().flex().flex_col().mt(space::S24);
+        group = group.child(Self::group_head("System integration", true, colors));
+        for def in rows {
+            let toggle = def.toggle;
+            let slot = toggle.index();
+            let (on, pending, error) = {
+                let state = &self.integration[slot];
+                (
+                    state.on.unwrap_or(false),
+                    state.pending || state.on.is_none(),
+                    state.error.clone(),
+                )
+            };
+            let moving = self.moving(INTEGRATION_KEYS[slot], cx);
+            let focus = self.integration_focus[slot].clone();
+            let button = Self::switch_button(1000 + slot, on, &focus, moving, colors);
+            let button = if pending {
+                button.opacity(0.5)
+            } else {
+                Self::pressable(button, cx, move |this, _, cx| {
+                    this.toggle_integration(toggle, cx);
+                })
+            };
+            // "Waiting" fades in beside the switch while the change is made.
+            let waiting = div()
+                .id(("settings-integration-wait", slot))
+                .text_size(text::SMALL.size)
+                .text_color(colors.ink3)
+                .child("Waiting\u{2026}")
+                .with_animation(
+                    ("settings-integration-wait-fade", slot),
+                    animation.clone(),
+                    |label, t| label.opacity(t),
+                );
+            let mut help = div().flex().flex_col().child(
+                div()
+                    .text_size(text::SMALL.size)
+                    .text_color(colors.ink2)
+                    .line_clamp(2)
+                    .child(def.help),
+            );
+            if let Some(error) = error {
+                help = help.child(
+                    div()
+                        .text_size(text::SMALL.size)
+                        .text_color(colors.ink2)
+                        .child(error),
+                );
+            }
+            group = group.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(space::S12)
+                    .min_h(ROW_HEIGHT)
+                    .py(space::S8)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_row()
+                            .gap(space::S8)
+                            // The empty slot of the table rows' "changed" dot.
+                            .child(div().flex_none().size(metrics::DOT))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(text::BODY.size)
+                                            .text_color(colors.ink)
+                                            .child(def.label),
+                                    )
+                                    .child(help),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(space::S8)
+                            .when(pending, |side| side.child(waiting))
+                            .child(button),
+                    ),
+            );
+        }
+        group
+    }
+
     /// The "Permission to read disks" row: where it stands, and the button that changes it.
     fn render_permission(&mut self, colors: Colors, cx: &mut Context<Self>) -> Div {
         let offer = DeviceAccess::offer(cx);
@@ -2291,6 +2521,9 @@ impl SettingsView {
                 body = body.child(self.render_actions(section, colors, cx));
             }
             Section::About => body = body.child(Self::render_about(colors)),
+            Section::General if !integration_rows(&self.query).is_empty() => {
+                body = body.child(self.render_integration(colors, cx));
+            }
             Section::Disks if permission_matches(&self.query) => {
                 body = body.child(self.render_permission(colors, cx));
             }

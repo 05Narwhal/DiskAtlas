@@ -132,6 +132,10 @@ windows-sys = { version = "0.61", features = [
 # above. MIT OR Apache-2.0, 0.8.1 released 2026-05-08 (Mullvad VPN).
 windows-service = "0.8"
 
+# Single instance and `disk-atlas <path>` (lane W, W6): a local socket (named pipe on Windows,
+# Unix socket elsewhere), blocking API only. 0BSD OR Apache-2.0, 2.4.8 released 2026-11-08.
+interprocess = "2.4"
+
 # Shell COM for `platform/shell.rs` (decision X6): Quick access, known folders, shell icons and
 # thumbnails. Same minor as GPUI's copy, already in the lock file. MIT OR Apache-2.0.
 windows = { version = "0.61", features = [

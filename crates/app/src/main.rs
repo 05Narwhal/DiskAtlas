@@ -29,12 +29,18 @@ mod theme;
 mod viewport;
 mod views;
 
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
+
 use gpui::{
     App, AppContext, Application, Bounds, Pixels, Size, TitlebarOptions,
-    WindowBackgroundAppearance, WindowBounds, WindowOptions, point, px, size,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
 
 use crate::app::Workspace;
+use crate::platform::single_instance::{self, Claim, Request};
 
 /// Window title.
 const WINDOW_TITLE: &str = "Disk Atlas";
@@ -48,7 +54,103 @@ const WINDOW_MIN_HEIGHT: f32 = 440.0;
 const TRAFFIC_LIGHT_X: f32 = 14.0;
 const TRAFFIC_LIGHT_Y: f32 = 15.0;
 
+/// How often the main window looks for a request from a second launch.
+const REQUEST_POLL: Duration = Duration::from_millis(250);
+
+/// The folder a request names: a folder as it is, a file's folder, nothing for a path that is
+/// not there. Blocking; runs on the background executor.
+fn resolve_folder(path: &Path) -> Option<PathBuf> {
+    let canonical = match std::fs::canonicalize(path) {
+        Ok(canonical) => canonical,
+        Err(error) => {
+            tracing::warn!(%error, path = %path.display(), "cannot open the requested path");
+            return None;
+        }
+    };
+    // Windows gives a verbatim `\\?\C:\...` path; the rest of the app matches plain drive paths.
+    let text = canonical.to_string_lossy();
+    let canonical = match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => canonical,
+    };
+    if canonical.is_dir() {
+        Some(canonical)
+    } else {
+        canonical.parent().map(Path::to_path_buf)
+    }
+}
+
+/// Carries out one request on the main window: shows the folder, brings the window forward.
+fn serve(cx: &mut App, main: WindowHandle<Workspace>, request: Request) {
+    match request {
+        Request::Show => {
+            main.update(cx, |_, window, _| window.activate_window())
+                .ok();
+        }
+        Request::Open(path) => {
+            cx.spawn(async move |cx| {
+                let folder = cx
+                    .background_executor()
+                    .spawn(async move { resolve_folder(&path) })
+                    .await;
+                cx.update(|cx| {
+                    main.update(cx, |workspace, window, cx| {
+                        if let Some(folder) = folder {
+                            workspace.open_host_folder(folder, cx);
+                        }
+                        window.activate_window();
+                    })
+                    .ok();
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+}
+
+/// Serves the request this launch was given, then every one a later launch sends.
+fn serve_requests(
+    cx: &mut App,
+    main: WindowHandle<Workspace>,
+    first: Request,
+    incoming: Option<Receiver<Request>>,
+) {
+    if first != Request::Show {
+        serve(cx, main, first);
+    }
+    let Some(incoming) = incoming else { return };
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(REQUEST_POLL).await;
+            while let Ok(request) = incoming.try_recv() {
+                if cx.update(|cx| serve(cx, main, request)).is_err() {
+                    return;
+                }
+            }
+        }
+    })
+    .detach();
+}
+
 fn main() {
+    // `disk-atlas <path>` and one instance per user. A `--flag` belongs to another mode (the
+    // device helper, the agent, the picker), which must not hand over to the running window.
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let own_mode = !args.iter().any(single_instance::is_flag);
+    let first = single_instance::path_arg(args)
+        .map(|arg| std::path::absolute(&arg).unwrap_or_else(|_| PathBuf::from(arg)))
+        .map_or(Request::Show, Request::Open);
+    let incoming = if own_mode {
+        match single_instance::claim(&first) {
+            Claim::Forwarded => return,
+            Claim::Primary(incoming) => Some(incoming),
+            Claim::Unavailable => None,
+        }
+    } else {
+        None
+    };
+
     Application::new()
         .with_assets(assets::Assets)
         .run(|cx: &mut App| {
@@ -107,6 +209,7 @@ fn main() {
             }) {
                 Ok(main) => {
                     views::aux_window::register_main(cx, main.into());
+                    serve_requests(cx, main, first, incoming);
                     // Debug builds: DISK_ATLAS_OPEN_SETTINGS=<section>[:<search>] opens Settings.
                     views::settings::open_from_env(cx);
                     // Debug builds: DISK_ATLAS_OPEN_LOG=1 opens the log console.

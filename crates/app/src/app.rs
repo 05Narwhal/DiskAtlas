@@ -44,6 +44,7 @@ use crate::keymap::workspace::{
 use crate::keymap::{context, file_list, quick_look};
 use crate::state::settings::{SettingValue, Settings};
 use crate::state::{
+    goto,
     listing::{Listing, Motion},
     navigation::{Location, Navigation},
     properties::{Ask, PropertiesEnv, PropertiesWindows, ask_for_selection},
@@ -642,6 +643,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.toggle_details(window, cx);
+    }
+
+    /// Shows the host folder `path` (from `disk-atlas <path>` or a second launch).
+    pub fn open_host_folder(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        goto::go_to_host(&self.sources, &self.navigation, path, cx);
     }
 
     /// Shows or hides the details pane. Its preview well loads only while it is visible.
