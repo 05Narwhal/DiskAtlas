@@ -36,10 +36,10 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    Action, AnimationExt, AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, Context, Div,
-    FocusHandle, Focusable, Global, IntoElement, KeyDownEvent, Pixels, Render, SharedString,
-    Stateful, Subscription, Transformation, WeakEntity, Window, canvas, div, point, prelude::*, px,
-    radians, size, svg, transparent_black,
+    Action, AnimationExt, AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, ClipboardItem,
+    Context, Div, FocusHandle, Focusable, Global, IntoElement, KeyDownEvent, Pixels, Render,
+    SharedString, Stateful, Subscription, Transformation, WeakEntity, Window, canvas, div, point,
+    prelude::*, px, radians, size, svg, transparent_black,
 };
 
 use crate::assets::icon;
@@ -48,6 +48,7 @@ use crate::keymap;
 use crate::keymap::workspace::{FocusNext, FocusPrev};
 use crate::keymap::{BUTTON, SETTINGS_SECTIONS, SETTINGS_SEGMENTS, SETTINGS_WINDOW};
 use crate::keymap::{controls, settings as keys};
+use crate::platform::global_shortcut;
 use crate::platform::integration::{self, Toggle};
 use crate::state::device_access::DeviceAccess;
 use crate::state::keybinds::{self, Saved};
@@ -393,6 +394,23 @@ fn permission_matches(query: &str) -> bool {
     (cfg!(windows) || cfg!(target_os = "linux")) && contains_all(PERMISSION_WORDS, query)
 }
 
+/// The id the key recorder uses while it records the global shortcut, and the settings key the
+/// chord is kept under (a hidden entry of the `system.` family).
+const GLOBAL_SHORTCUT: &str = "system.global_shortcut";
+
+/// The words the global shortcut row answers to in the search.
+const SHORTCUT_WORDS: &str = "System integration Global shortcut Bring Disk Atlas forward from any program with a key combination";
+
+/// True on systems that have the global shortcut row (macOS hides it until the agent is signed).
+const fn shortcut_available() -> bool {
+    cfg!(windows) || cfg!(target_os = "linux")
+}
+
+/// True when the global shortcut row is shown for `query`.
+fn shortcut_matches(query: &str) -> bool {
+    shortcut_available() && contains_all(SHORTCUT_WORDS, query)
+}
+
 /// A switch of the "System integration" group. Its state is the system's, not the settings file's.
 struct IntegrationDef {
     toggle: Toggle,
@@ -445,7 +463,7 @@ pub fn count_in(section: Section, query: &str) -> usize {
         Section::Advanced | Section::Browsing => actions_for(section, query).len(),
         Section::About => usize::from(about_matches(query)),
         Section::Disks => usize::from(permission_matches(query)),
-        Section::General => integration_rows(query).len(),
+        Section::General => integration_rows(query).len() + usize::from(shortcut_matches(query)),
         _ => 0,
     }
 }
@@ -637,6 +655,15 @@ struct IntegrationState {
     error: Option<SharedString>,
 }
 
+/// Where the global shortcut change stands.
+#[derive(Default)]
+struct ShortcutState {
+    /// The agent is being set up or stopped in the background.
+    pending: bool,
+    /// Why the last change failed.
+    error: Option<SharedString>,
+}
+
 /// The body of the Settings window.
 pub struct SettingsView {
     /// Holds the focus when the window opens; the root's key context lives here.
@@ -650,6 +677,10 @@ pub struct SettingsView {
     /// The switches of "System integration", in [`Toggle::ALL`] order.
     integration: [IntegrationState; 2],
     integration_focus: [FocusHandle; 2],
+    /// The global shortcut row.
+    shortcut: ShortcutState,
+    /// Its Change (or Set), Clear and Copy buttons.
+    shortcut_focus: [FocusHandle; 3],
     query: String,
     section: Section,
     /// One tab stop per setting, made when its row is first drawn.
@@ -707,6 +738,8 @@ impl SettingsView {
             permission_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             integration: Default::default(),
             integration_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            shortcut: ShortcutState::default(),
+            shortcut_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             query: clean_query(query, MAX_QUERY_BYTES),
             section: section.unwrap_or(Section::General),
             controls: HashMap::new(),
@@ -1068,6 +1101,10 @@ impl SettingsView {
     /// One key arrived while recording.
     fn record(&mut self, keystroke: gpui::Keystroke, cx: &mut Context<Self>) {
         let Some(id) = self.recording else { return };
+        if id == GLOBAL_SHORTCUT {
+            self.record_shortcut(keystroke, cx);
+            return;
+        }
         let Some(command) = keybinds::command(id) else {
             self.stop_recording();
             return;
@@ -1123,6 +1160,96 @@ impl SettingsView {
         Settings::set_dynamic(cx, &keybinds::setting_key(id), value);
         keymap::reload(cx);
         cx.notify();
+    }
+
+    // Global shortcut ---------------------------------------------------------------------------
+
+    /// The saved chord, when it is one the agent accepts.
+    fn shortcut_chord(cx: &App) -> Option<String> {
+        Settings::get(cx)
+            .dynamic(GLOBAL_SHORTCUT)
+            .filter(|chord| global_shortcut::parse_chord(chord).is_some())
+            .map(str::to_owned)
+    }
+
+    /// One key arrived while recording the global shortcut. The chord is not checked against the
+    /// app's own keys: it works while Disk Atlas is not the active program.
+    fn record_shortcut(&mut self, keystroke: gpui::Keystroke, cx: &mut Context<Self>) {
+        if keystroke.key == "escape" && !keystroke.modifiers.modified() {
+            self.stop_recording();
+            self.key_notice = None;
+            self.note_key_move();
+            cx.notify();
+            return;
+        }
+        if matches!(
+            keystroke.key.as_str(),
+            "shift" | "control" | "alt" | "platform" | "function"
+        ) {
+            return;
+        }
+        let chord = keybinds::chord_of(&keystroke)
+            .filter(|chord| global_shortcut::parse_chord(chord).is_some());
+        let Some(chord) = chord else {
+            self.key_notice = Some((
+                GLOBAL_SHORTCUT,
+                "Hold Ctrl, Alt or Win with a letter, digit, function or arrow key. Escape cancels."
+                    .into(),
+            ));
+            self.note_key_move();
+            cx.notify();
+            return;
+        };
+        self.stop_recording();
+        self.key_notice = None;
+        self.apply_shortcut(Some(chord), cx);
+    }
+
+    /// Sets (`Some`) or clears the global shortcut: the sign-in entry and the agent are changed
+    /// in the background, and the chord is kept only when that worked.
+    fn apply_shortcut(&mut self, chord: Option<String>, cx: &mut Context<Self>) {
+        if self.shortcut.pending {
+            return;
+        }
+        self.shortcut.pending = true;
+        self.shortcut.error = None;
+        self.note_key_move();
+        cx.notify();
+        let work = chord.clone();
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    match work {
+                        Some(chord) => {
+                            let exe = global_shortcut::exe_text()
+                                .ok_or_else(|| "no program path".to_owned())?;
+                            let command = global_shortcut::agent_command(&exe, &chord)
+                                .ok_or_else(|| "that shortcut cannot be used".to_owned())?;
+                            integration::set_agent(Some(&command))?;
+                            global_shortcut::spawn_agent(&chord).inspect_err(|_| {
+                                integration::set_agent(None).ok();
+                            })
+                        }
+                        None => {
+                            global_shortcut::stop_agent();
+                            integration::set_agent(None)
+                        }
+                    }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.shortcut.pending = false;
+                match result {
+                    Ok(()) => Settings::set_dynamic(cx, GLOBAL_SHORTCUT, chord),
+                    Err(error) => this.shortcut.error = Some(error.into()),
+                }
+                this.note_key_move();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn reset_key(&mut self, id: &'static str, cx: &mut Context<Self>) {
@@ -2342,7 +2469,200 @@ impl SettingsView {
                     ),
             );
         }
+        if shortcut_matches(&self.query) {
+            group = group.child(self.render_shortcut(colors, cx));
+        }
         group
+    }
+
+    /// The "Global shortcut" row. Windows: the chord, Change and Clear. Linux: the command to bind
+    /// in the desktop's own settings, with a Copy button.
+    fn render_shortcut(&mut self, colors: Colors, cx: &mut Context<Self>) -> Div {
+        let fade = motion::timing_for(motion::QUICK, motion::reduced(cx));
+        let recent = self
+            .key_moved
+            .filter(|(at, _)| at.elapsed() < fade.duration)
+            .map(|(_, n)| n as usize);
+        let notice = |id: &'static str, text: SharedString| {
+            let note = div()
+                .id(id)
+                .text_size(text::SMALL.size)
+                .text_color(colors.ink2)
+                .child(text);
+            match recent {
+                Some(n) => note
+                    .with_animation((id, n), fade.animation(), |note, t| note.opacity(t))
+                    .into_any_element(),
+                None => note.into_any_element(),
+            }
+        };
+        let mut help = div().flex().flex_col();
+        let mut side = div().flex().flex_row().items_center().gap(space::S8);
+        if cfg!(windows) {
+            let chord = Self::shortcut_chord(cx);
+            let recording = self.recording == Some(GLOBAL_SHORTCUT);
+            let pending = self.shortcut.pending;
+            let value = if recording {
+                "Press the new keys".to_owned()
+            } else if let Some(chord) = &chord {
+                keybinds::display(chord, false)
+            } else {
+                "None".to_owned()
+            };
+            let value = div()
+                .id("settings-shortcut-value")
+                .text_size(text::BODY.size)
+                .text_color(if chord.is_some() || recording {
+                    colors.ink
+                } else {
+                    colors.ink3
+                })
+                .whitespace_nowrap()
+                .child(value);
+            let value = match recent {
+                Some(n) => value
+                    .with_animation(
+                        ("settings-shortcut-value-fade", n),
+                        fade.animation(),
+                        |v, t| v.opacity(t),
+                    )
+                    .into_any_element(),
+                None => value.into_any_element(),
+            };
+            help = help.child(
+                div()
+                    .text_size(text::SMALL.size)
+                    .text_color(colors.ink2)
+                    .child("Bring Disk Atlas forward from any program. Starts a small background helper at sign-in."),
+            );
+            if let Some((who, why)) = &self.key_notice
+                && *who == GLOBAL_SHORTCUT
+            {
+                help = help.child(notice("settings-shortcut-note", why.clone()));
+            }
+            if let Some(error) = self.shortcut.error.clone() {
+                help = help.child(notice("settings-shortcut-error", error));
+            }
+            let change = Self::text_button(
+                "settings-shortcut-change",
+                if recording {
+                    "Cancel"
+                } else if chord.is_some() {
+                    "Change\u{2026}"
+                } else {
+                    "Set\u{2026}"
+                },
+                &self.shortcut_focus[0],
+                colors,
+                !pending,
+                false,
+            );
+            let change = if pending {
+                change.opacity(0.5)
+            } else {
+                Self::pressable(change, cx, |this, window, cx| {
+                    if this.recording == Some(GLOBAL_SHORTCUT) {
+                        this.stop_recording();
+                        this.key_notice = None;
+                        this.note_key_move();
+                        cx.notify();
+                    } else {
+                        this.start_recording(GLOBAL_SHORTCUT, window, cx);
+                    }
+                })
+            };
+            let waiting = div()
+                .id("settings-shortcut-wait")
+                .text_size(text::SMALL.size)
+                .text_color(colors.ink3)
+                .child("Waiting\u{2026}")
+                .with_animation(
+                    "settings-shortcut-wait-fade",
+                    fade.animation(),
+                    |label, t| label.opacity(t),
+                );
+            side = side
+                .child(value)
+                .when(pending, |side| side.child(waiting))
+                .child(change);
+            if chord.is_some() && !recording {
+                let clear = Self::text_button(
+                    "settings-shortcut-clear",
+                    "Clear",
+                    &self.shortcut_focus[1],
+                    colors,
+                    !pending,
+                    false,
+                );
+                side = side.child(if pending {
+                    clear.opacity(0.5)
+                } else {
+                    Self::pressable(clear, cx, |this, _, cx| {
+                        this.stop_recording();
+                        this.apply_shortcut(None, cx);
+                    })
+                });
+            }
+        } else {
+            let exe = global_shortcut::exe_text().unwrap_or_default();
+            help = help
+                .child(
+                    div()
+                        .text_size(text::SMALL.size)
+                        .text_color(colors.ink2)
+                        .child("Bind this command in your desktop's keyboard settings:"),
+                )
+                .child(
+                    div()
+                        .text_size(text::SMALL.size)
+                        .text_color(colors.ink)
+                        .child(exe.clone()),
+                );
+            let copy = Self::text_button(
+                "settings-shortcut-copy",
+                "Copy",
+                &self.shortcut_focus[2],
+                colors,
+                true,
+                false,
+            );
+            side = side.child(Self::pressable(copy, cx, |_, _, cx| {
+                let exe = global_shortcut::exe_text().unwrap_or_default();
+                cx.write_to_clipboard(ClipboardItem::new_string(exe));
+            }));
+        }
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(space::S12)
+            .min_h(ROW_HEIGHT)
+            .py(space::S8)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .gap(space::S8)
+                    // The empty slot of the table rows' "changed" dot.
+                    .child(div().flex_none().size(metrics::DOT))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(text::BODY.size)
+                                    .text_color(colors.ink)
+                                    .child("Global shortcut"),
+                            )
+                            .child(help),
+                    ),
+            )
+            .child(div().flex_none().child(side))
     }
 
     /// The "Permission to read disks" row: where it stands, and the button that changes it.
@@ -2521,7 +2841,9 @@ impl SettingsView {
                 body = body.child(self.render_actions(section, colors, cx));
             }
             Section::About => body = body.child(Self::render_about(colors)),
-            Section::General if !integration_rows(&self.query).is_empty() => {
+            Section::General
+                if !integration_rows(&self.query).is_empty() || shortcut_matches(&self.query) =>
+            {
                 body = body.child(self.render_integration(colors, cx));
             }
             Section::Disks if permission_matches(&self.query) => {

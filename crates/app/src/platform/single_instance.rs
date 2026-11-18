@@ -176,7 +176,7 @@ pub fn claim(request: &Request) -> Claim {
 }
 
 /// Sends `request` to the instance that listens, if one does.
-fn forward(request: &Request) -> std::io::Result<()> {
+pub(crate) fn forward(request: &Request) -> std::io::Result<()> {
     let (name, _) = socket_name()?;
     let mut stream = Stream::connect(name)?;
     allow_foreground();

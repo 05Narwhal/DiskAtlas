@@ -318,16 +318,16 @@ pub fn parse(text: &str) -> Option<Record> {
 // ---------------------------------------------------------------------------------------------
 // The record on disk.
 
-fn record_path(toggle: Toggle) -> Result<PathBuf, String> {
+fn record_path(name: &str) -> Result<PathBuf, String> {
     use crate::state::settings::{Os, config_dir};
     config_dir(Os::current(), |name| std::env::var_os(name))
-        .map(|dir| dir.join(toggle.record_name()))
+        .map(|dir| dir.join(name))
         .ok_or_else(|| "no config folder to keep the undo record in".to_owned())
 }
 
 /// Writes the record to a temporary file and renames it into place.
-fn save_record(toggle: Toggle, record: &Record) -> Result<(), String> {
-    let path = record_path(toggle)?;
+fn save_record_named(name: &str, record: &Record) -> Result<(), String> {
+    let path = record_path(name)?;
     let temp = path.with_extension("tmp");
     let io = |error: std::io::Error| format!("could not save the undo record: {error}");
     if let Some(dir) = path.parent() {
@@ -338,9 +338,9 @@ fn save_record(toggle: Toggle, record: &Record) -> Result<(), String> {
 }
 
 /// The saved record, if there is a readable one.
-fn load_record(toggle: Toggle) -> Option<Record> {
+fn load_record_named(name: &str) -> Option<Record> {
     use std::io::Read;
-    let path = record_path(toggle).ok()?;
+    let path = record_path(name).ok()?;
     let mut text = String::new();
     std::fs::File::open(path)
         .ok()?
@@ -350,8 +350,8 @@ fn load_record(toggle: Toggle) -> Option<Record> {
     parse(&text)
 }
 
-fn remove_record(toggle: Toggle) {
-    if let Ok(path) = record_path(toggle) {
+fn remove_record_named(name: &str) {
+    if let Ok(path) = record_path(name) {
         std::fs::remove_file(path).ok();
     }
 }
@@ -360,6 +360,18 @@ fn remove_record(toggle: Toggle) {
 // The platforms.
 
 /// True when the toggle's change is in place now.
+fn save_record(toggle: Toggle, record: &Record) -> Result<(), String> {
+    save_record_named(toggle.record_name(), record)
+}
+
+fn load_record(toggle: Toggle) -> Option<Record> {
+    load_record_named(toggle.record_name())
+}
+
+fn remove_record(toggle: Toggle) {
+    remove_record_named(toggle.record_name());
+}
+
 pub fn is_enabled(toggle: Toggle) -> bool {
     toggle.available() && os::is_enabled(toggle)
 }
@@ -373,6 +385,141 @@ pub fn set_enabled(toggle: Toggle, on: bool) -> Result<(), String> {
         os::enable(toggle)
     } else {
         os::disable(toggle)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The shortcut agent's start at sign-in. Not a `Toggle`: it has no switch, Settings drives it
+// from the global shortcut row.
+
+/// The per-user list of programs started at sign-in.
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const AGENT_VALUE: &str = "DiskAtlasAgent";
+/// Record file of the agent's Run value.
+const AGENT_RECORD: &str = "integration_agent";
+
+/// The value that starts the agent at sign-in; `command` is `global_shortcut::agent_command`.
+pub fn agent_writes(command: &str) -> Vec<Write> {
+    vec![Write {
+        key: RUN_KEY.to_owned(),
+        name: AGENT_VALUE.to_owned(),
+        kind: REG_SZ,
+        data: sz(command),
+    }]
+}
+
+/// With no record: delete the agent value only when it is ours, that is a string that starts with
+/// `"<exe>"` and has ` --agent` after it.
+pub fn plan_agent_off_unrecorded(exe: &str, current: Option<(u32, Vec<u8>)>) -> Vec<Step> {
+    let Some((REG_SZ, data)) = current else {
+        return Vec::new();
+    };
+    let units: Vec<u16> = data
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .take_while(|unit| *unit != 0)
+        .collect();
+    let text = String::from_utf16_lossy(&units);
+    let ours = text
+        .strip_prefix(&format!("\"{exe}\""))
+        .is_some_and(|rest| rest.starts_with(" --agent"));
+    if ours {
+        vec![Step::DeleteValue {
+            key: RUN_KEY.to_owned(),
+            name: AGENT_VALUE.to_owned(),
+        }]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Starts the agent at sign-in with `command`, or stops doing so (`None`), undoing exactly. The
+/// first time, what the value was before is recorded; a later change of the chord keeps that
+/// record and only overwrites the value. Blocking. Windows only.
+pub fn set_agent(command: Option<&str>) -> Result<(), String> {
+    agent_os::set(command)
+}
+
+#[cfg(windows)]
+mod agent_os {
+    use super::{
+        AGENT_RECORD, AGENT_VALUE, Before, REG_SZ, RUN_KEY, agent_writes, load_record_named,
+        plan_agent_off_unrecorded, plan_off, plan_on, remove_record_named, save_record_named, sz,
+    };
+    use crate::platform::registry;
+
+    fn describe(failed: registry::Failed) -> String {
+        format!("the registry refused (error {})", failed.0)
+    }
+
+    fn run_steps(steps: &[super::Step]) -> Result<(), String> {
+        let mut failure = None;
+        for step in steps {
+            let result = match step {
+                super::Step::Restore {
+                    key,
+                    name,
+                    kind,
+                    data,
+                } => registry::set_value(key, name, *kind, data),
+                super::Step::DeleteValue { key, name } => registry::delete_value(key, name),
+                super::Step::DeleteKey { key } => registry::delete_key_if_empty(key),
+            };
+            if let Err(failed) = result {
+                failure.get_or_insert(failed);
+            }
+        }
+        failure.map_or(Ok(()), |failed| Err(describe(failed)))
+    }
+
+    pub fn set(command: Option<&str>) -> Result<(), String> {
+        match command {
+            Some(command) => {
+                let writes = agent_writes(command);
+                if load_record_named(AGENT_RECORD).is_none() {
+                    let record = plan_on(
+                        &writes,
+                        |key, name| {
+                            registry::read_value(key, name).map(|found| match found {
+                                None => Before::Absent,
+                                Some((kind, data)) => Before::Value { kind, data },
+                            })
+                        },
+                        registry::key_exists,
+                    )
+                    .map_err(describe)?;
+                    save_record_named(AGENT_RECORD, &record)?;
+                }
+                registry::set_value(RUN_KEY, AGENT_VALUE, REG_SZ, &sz(command)).map_err(describe)
+            }
+            None => {
+                let steps = match load_record_named(AGENT_RECORD) {
+                    Some(record) => plan_off(&record),
+                    None => {
+                        let exe = std::env::current_exe()
+                            .ok()
+                            .and_then(|exe| exe.to_str().map(str::to_owned))
+                            .ok_or_else(|| "no program path".to_owned())?;
+                        plan_agent_off_unrecorded(
+                            &exe,
+                            registry::read_value(RUN_KEY, AGENT_VALUE).ok().flatten(),
+                        )
+                    }
+                };
+                run_steps(&steps)?;
+                remove_record_named(AGENT_RECORD);
+                Ok(())
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod agent_os {
+    pub fn set(_: Option<&str>) -> Result<(), String> {
+        Err("not available on this system".to_owned())
     }
 }
 
@@ -575,6 +722,37 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+
+    #[test]
+    fn agent_undo_only_removes_our_value() {
+        let exe = r"C:\Apps\Atlas.exe";
+        let ours = sz(&format!("\"{exe}\" --agent --chord secondary-alt-d"));
+        let delete = vec![Step::DeleteValue {
+            key: RUN_KEY.into(),
+            name: AGENT_VALUE.into(),
+        }];
+        assert_eq!(
+            plan_agent_off_unrecorded(exe, Some((REG_SZ, ours.clone()))),
+            delete
+        );
+        assert!(plan_agent_off_unrecorded(exe, None).is_empty());
+        assert!(plan_agent_off_unrecorded(exe, Some((2, ours))).is_empty());
+        for other in [
+            format!("\"{exe}\""),
+            format!("\"{exe}x\" --agent"),
+            r#""D:\Other.exe" --agent --chord alt-d"#.to_owned(),
+            "garbage".to_owned(),
+        ] {
+            assert!(plan_agent_off_unrecorded(exe, Some((REG_SZ, sz(&other)))).is_empty());
+        }
+        assert!(plan_agent_off_unrecorded(exe, Some((REG_SZ, vec![0xff]))).is_empty());
+        // The value written is the command, in the Run key.
+        let writes = agent_writes("cmd");
+        assert_eq!(
+            (writes[0].key.as_str(), writes[0].name.as_str()),
+            (RUN_KEY, AGENT_VALUE)
+        );
+    }
 
     #[test]
     fn record_round_trips() {
