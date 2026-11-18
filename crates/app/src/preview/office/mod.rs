@@ -42,6 +42,7 @@ use super::{Content, ImagePreview, PreviewProvider, Sniff, Subject, TablePreview
 use package::{MAX_PICTURE, Package};
 
 pub mod package;
+pub mod props;
 mod sheet;
 mod slides;
 mod word;

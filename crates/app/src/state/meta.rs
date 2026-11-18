@@ -89,6 +89,7 @@ pub fn register(cx: &mut App, provider: Arc<dyn MetaProvider>) {
 /// The providers the app ships with.
 pub fn register_builtin(cx: &mut App) {
     register(cx, Arc::new(MediaMeta));
+    register(cx, Arc::new(DocumentMeta));
 }
 
 /// The Media section: what ffprobe says about a video or audio file (P3).
@@ -112,6 +113,58 @@ impl MetaProvider for MediaMeta {
             return Vec::new();
         };
         crate::preview::media::facts_of(&probe)
+            .into_iter()
+            .map(|(label, value)| Fact::new(label, value))
+            .collect()
+    }
+}
+
+/// The Document section: the information of a PDF and of an Office or OpenDocument file
+/// (P4, P5): title, author, pages, words.
+struct DocumentMeta;
+
+impl DocumentMeta {
+    fn is_pdf(name: &str) -> bool {
+        name.rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdf"))
+    }
+
+    fn pdf_rows(path: &std::path::Path) -> Vec<Fact> {
+        use std::io::Read;
+        let Ok(file) = std::fs::File::open(path) else {
+            return Vec::new();
+        };
+        let cap = crate::preview::pdf::MAX_PDF_BYTES as u64;
+        let mut bytes = Vec::new();
+        if file.take(cap + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > cap {
+            return Vec::new();
+        }
+        // No pdfium, or a password: no section (the Quick Look tab says why).
+        crate::preview::pdf::PdfSession::open(&bytes, None)
+            .map(|session| {
+                crate::preview::pdf::facts_of(&session.info, &session.pages, session.total_pages)
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(label, value)| Fact::new(label, value))
+            .collect()
+    }
+}
+
+impl MetaProvider for DocumentMeta {
+    fn id(&self) -> &'static str {
+        "document"
+    }
+
+    fn applies(&self, request: &MetaRequest) -> bool {
+        Self::is_pdf(&request.name) || crate::preview::office::props::is_office_name(&request.name)
+    }
+
+    fn rows(&self, request: &MetaRequest) -> Vec<Fact> {
+        if Self::is_pdf(&request.name) {
+            return Self::pdf_rows(&request.path);
+        }
+        crate::preview::office::props::facts(&request.path, &request.name)
             .into_iter()
             .map(|(label, value)| Fact::new(label, value))
             .collect()

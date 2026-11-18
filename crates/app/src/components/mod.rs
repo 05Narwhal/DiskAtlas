@@ -24,6 +24,7 @@ pub mod details;
 pub mod disk_strip;
 pub mod drag_ghost;
 pub mod file_row;
+pub mod handler_pane;
 pub mod html_pane;
 pub mod icon_tile;
 pub mod markdown;
