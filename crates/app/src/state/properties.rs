@@ -48,6 +48,7 @@ use crate::state::facts::{
     several_items, subtitle, volume_sections, xattrs_with_mac,
 };
 use crate::state::listing::{Listing, Reach};
+use crate::state::meta::{MetaProviders, MetaRequest, Offer, PROVIDED_IDS};
 use crate::state::navigation::{Crumb, Location, Navigation};
 use crate::state::search::Search;
 use crate::state::settings::{SettingValue, Settings};
@@ -308,6 +309,7 @@ fn section_key(id: SectionId) -> &'static str {
         SectionId::Volume => "volume",
         SectionId::Disk => "disk",
         SectionId::Image => "image",
+        SectionId::Provided(key) => key,
     }
 }
 
@@ -315,7 +317,17 @@ fn section_key(id: SectionId) -> &'static str {
 pub fn parse_collapsed(text: &str) -> HashSet<SectionId> {
     text.split(',')
         .map(str::trim)
-        .filter_map(|word| ORDER.into_iter().find(|&id| section_key(id) == word))
+        .filter_map(|word| {
+            ORDER
+                .into_iter()
+                .find(|&id| section_key(id) == word)
+                .or_else(|| {
+                    PROVIDED_IDS
+                        .into_iter()
+                        .find(|&key| key == word)
+                        .map(SectionId::Provided)
+                })
+        })
         .collect()
 }
 
@@ -323,6 +335,7 @@ pub fn parse_collapsed(text: &str) -> HashSet<SectionId> {
 pub fn collapsed_text(collapsed: &HashSet<SectionId>) -> String {
     ORDER
         .into_iter()
+        .chain(PROVIDED_IDS.into_iter().map(SectionId::Provided))
         .filter(|id| collapsed.contains(id))
         .map(section_key)
         .collect::<Vec<_>>()
@@ -1208,6 +1221,49 @@ impl Properties {
         self.env.sources.read(cx).source(id).cloned()
     }
 
+    /// The providers that know this item, with the request they will be asked. Only a file on
+    /// this computer is offered; a folder or a file inside a disk has none.
+    fn providers_for(
+        &self,
+        target: &PropertiesTarget,
+        host: bool,
+        cx: &Context<Self>,
+    ) -> Vec<Offer> {
+        let (PropertiesTarget::Item { name, .. }, true) = (target, host) else {
+            return Vec::new();
+        };
+        let Some(path) = self.env.request.host_path.clone() else {
+            return Vec::new();
+        };
+        if self.env.request.folder {
+            return Vec::new();
+        }
+        let request = MetaRequest {
+            path,
+            name: name.to_string(),
+        };
+        cx.try_global::<MetaProviders>()
+            .map(|providers| providers.applying(&request))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|provider| (provider, request.clone()))
+            .collect()
+    }
+
+    /// One task per provider; its rows become its section, or nothing when it has none.
+    fn start_providers(&mut self, provided: Vec<Offer>, cx: &mut Context<Self>) {
+        for (provider, request) in provided {
+            self.spawn_section(cx, SectionId::Provided(provider.id()), move || {
+                let rows = provider.rows(&request);
+                if rows.is_empty() {
+                    SectionState::Absent
+                } else {
+                    SectionState::Ready(rows)
+                }
+            });
+        }
+    }
+
     /// Starts every loader again under a new generation: the tasks of the last load are dropped.
     fn load(&mut self, cx: &mut Context<Self>) {
         self.tasks.clear();
@@ -1221,8 +1277,24 @@ impl Properties {
             .source()
             .and_then(|id| self.source(id, cx))
             .is_some_and(|source| matches!(source.kind, SourceKind::Host));
-        let ids = sections_for(&target, host, self.env.request.folder);
+        let mut ids = sections_for(&target, host, self.env.request.folder);
+        // Sections other features supply (media, documents): after the picture details, for a
+        // file on this computer that some provider knows.
+        let provided = self.providers_for(&target, host, cx);
+        if !provided.is_empty() {
+            let at = ids
+                .iter()
+                .position(|id| *id == SectionId::Image)
+                .map_or(ids.len(), |at| at + 1);
+            ids.splice(
+                at..at,
+                provided
+                    .iter()
+                    .map(|(provider, _)| SectionId::Provided(provider.id())),
+            );
+        }
         self.sheet.begin(&ids);
+        self.start_providers(provided, cx);
         match target {
             PropertiesTarget::Item {
                 source,
@@ -2099,6 +2171,18 @@ SHA-256 of the data fork	{digest}"
     }
 
     // The collapsed setting -----------------------------------------------------------------
+
+    #[test]
+    fn a_provided_section_keeps_its_collapse_and_unknown_keys_are_dropped() {
+        let set: HashSet<SectionId> = [SectionId::Provided("media"), SectionId::General]
+            .into_iter()
+            .collect();
+        let text = collapsed_text(&set);
+        assert_eq!(text, "general,media");
+        assert_eq!(parse_collapsed(&text), set);
+        assert!(parse_collapsed("not-a-provider").is_empty());
+        assert_eq!(SectionId::Provided("media").title(), "Media");
+    }
 
     #[test]
     fn collapsed_sections_round_trip_through_their_text() {

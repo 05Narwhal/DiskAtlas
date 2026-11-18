@@ -30,6 +30,7 @@ pub mod labels;
 pub mod listing;
 pub mod loader;
 pub mod menus;
+pub mod meta;
 pub mod navigation;
 pub mod order;
 pub mod path_input;

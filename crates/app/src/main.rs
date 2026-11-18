@@ -202,6 +202,7 @@ fn main() {
 
             // One small synchronous read, before the first window opens.
             cx.set_global(state::settings::Settings::load());
+            state::meta::register_builtin(cx);
             state::device_access::DeviceAccess::start(cx);
             state::labels::load();
             state::labels::sync_names(state::settings::Settings::get(cx));
