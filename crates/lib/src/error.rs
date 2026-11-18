@@ -98,6 +98,15 @@ pub enum Error {
     #[error("the directory cursor is not valid for this folder")]
     InvalidCursor,
 
+    /// Eject or dismount was refused because another program holds the
+    /// volume. `holders` names up to 8 of them when the OS says; empty means
+    /// it did not ("in use by another program").
+    #[error("in use by another program")]
+    InUse {
+        /// Process names, at most 8, lossily decoded and length-bounded.
+        holders: Vec<String>,
+    },
+
     /// The password given to `LockedVolume::unlock` opens no key on the
     /// volume. Carries nothing: neither the password nor which key was
     /// tried belongs in a log.

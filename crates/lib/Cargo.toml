@@ -32,7 +32,16 @@ thiserror.workspace = true
 lzma-rs.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true
+# Features added on top of the workspace set (x2 S3, eject and optical drives):
+# Devices_DeviceAndDriverInstallation for CM_Request_Device_EjectW and the
+# interface list, Devices_Properties for DEVPKEY_Device_InstanceId (gates
+# CM_Get_Device_Interface_PropertyW), System_RestartManager for naming the processes that hold a
+# volume.
+windows-sys = { workspace = true, features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
+    "Win32_System_RestartManager",
+] }
 
 [lints]
 workspace = true
