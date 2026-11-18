@@ -366,6 +366,16 @@ impl Details {
                     .object_fit(ObjectFit::Contain)
                     .size_full(),
             ),
+            Some(Preview::Media(media)) if media.poster.is_some() => {
+                let poster = media.poster.as_ref().map(|poster| poster.image.clone());
+                well(metrics::PREVIEW_WELL_HEIGHT)
+                    .p(space::S8)
+                    .children(poster.map(|image| {
+                        img(ImageSource::Render(image))
+                            .object_fit(ObjectFit::Contain)
+                            .size_full()
+                    }))
+            }
             Some(Preview::Text(text)) if !text.text().is_empty() => {
                 let lines = (0..text.row_count().min(metrics::PEEK_LINES))
                     .filter_map(|index| code_line(text, index, &syntax))

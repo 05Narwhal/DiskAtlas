@@ -272,10 +272,9 @@ impl PreviewCache {
 
     /// True when the cache holds a preview of this very picture.
     fn holds_image(&self, image: &Arc<RenderImage>) -> bool {
-        self.entries.iter().any(|(_, held)| match held {
-            Preview::Image(held) => Arc::ptr_eq(&held.image, image),
-            _ => false,
-        })
+        self.entries
+            .iter()
+            .any(|(_, held)| held.picture().is_some_and(|held| Arc::ptr_eq(held, image)))
     }
 
     #[cfg(test)]
@@ -321,6 +320,7 @@ struct Wanted {
     reach: Reach,
     name: SharedString,
     fs: Arc<dyn FileSystem>,
+    host_path: Option<std::path::PathBuf>,
 }
 
 /// The sentence for a failed load: the engine's errors are wrapped, the
@@ -557,6 +557,10 @@ impl QuickLook {
             reach: listing.primary_reach()?,
             name: SharedString::from(entry.name.to_owned()),
             fs: Arc::clone(location.fs()),
+            host_path: listing.host_path_of_cursor(cx).filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_str() == Some(entry.name))
+            }),
         })
     }
 
@@ -612,6 +616,7 @@ impl QuickLook {
             stream: self.stream,
             finder_codes: None,
             format: None,
+            host_path: wanted.host_path,
         };
         self.subject = Some(subject.clone());
         let cached = wanted
@@ -707,8 +712,8 @@ impl QuickLook {
                 // the evicted ones are released.
                 self.set_preview(LoadState::Ready(preview), None, cx);
                 for old in evicted {
-                    if let Preview::Image(image) = old {
-                        self.release(image.image, None, cx);
+                    if let Some(image) = old.picture() {
+                        self.release(Arc::clone(image), None, cx);
                     }
                 }
             }
@@ -734,8 +739,10 @@ impl QuickLook {
         cx: &mut Context<Self>,
     ) {
         let old = std::mem::replace(&mut self.preview, next);
-        if let LoadState::Ready(Preview::Image(image)) = old {
-            self.release(image.image, window, cx);
+        if let LoadState::Ready(old) = old
+            && let Some(image) = old.picture()
+        {
+            self.release(Arc::clone(image), window, cx);
         }
     }
 
@@ -751,7 +758,7 @@ impl QuickLook {
     ) {
         let shown = matches!(
             &self.preview,
-            LoadState::Ready(Preview::Image(shown)) if Arc::ptr_eq(&shown.image, &image)
+            LoadState::Ready(shown) if shown.picture().is_some_and(|shown| Arc::ptr_eq(shown, &image))
         );
         if shown || self.cache.holds_image(&image) {
             return;

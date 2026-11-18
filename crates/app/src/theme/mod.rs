@@ -404,6 +404,8 @@ pub mod metrics {
     pub const BYTES_MINIMAP_WIDTH: Pixels = px(14.);
     /// Inner margin around a picture in the Quick Look well.
     pub const QUICK_LOOK_IMAGE_INSET: Pixels = px(24.);
+    /// Width of the label column in the media facts under the poster.
+    pub const QUICK_LOOK_MEDIA_LABEL: Pixels = px(72.);
     /// A picture is never drawn larger than this multiple of its pixel size.
     pub const QUICK_LOOK_IMAGE_MAX_SCALE: f32 = 2.0;
     /// Lines of text the details pane's preview well shows.
