@@ -45,6 +45,7 @@ pub mod search;
 pub mod search_tags;
 pub mod selection;
 pub mod settings;
+pub mod sidebar_layout;
 pub mod size_fade;
 pub mod sizes;
 pub mod sources;

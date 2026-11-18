@@ -134,6 +134,10 @@ pub mod context {
             Open,
             /// Open the disk image under the cursor in Disk Atlas.
             OpenInDiskAtlas,
+            /// Put the command bar into edit mode (X2 L6).
+            CustomizeToolbar,
+            /// Put the sidebar into edit mode (X2 L6).
+            CustomizeSidebar,
             /// Copy the names of the selected rows.
             CopyName,
             /// Copy the paths of the selected rows.
@@ -596,6 +600,8 @@ pub mod workspace {
             ShowSpaceMap,
             /// Open the disk view in Layout mode: where the selected file lies on the disk.
             ShowOnDisk,
+            /// Show the sidebar items the user hid, dimmed (View menu).
+            ToggleHiddenSidebar,
         ]
     );
 }

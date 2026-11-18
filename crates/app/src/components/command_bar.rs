@@ -25,10 +25,11 @@
 use std::rc::Rc;
 
 use gpui::{
-    Action, AnimationExt, App, ClickEvent, Div, IntoElement, Pixels, Point, SharedString, Stateful,
-    Window, div, prelude::*, px, svg,
+    Action, AnimationExt, App, ClickEvent, Div, IntoElement, MouseButton, MouseDownEvent, Pixels,
+    Point, SharedString, Stateful, Window, div, prelude::*, px, svg,
 };
 
+use crate::components::bar_items::{Item, Labels};
 use crate::components::menu::MenuItem;
 use crate::components::sidebar::tooltip;
 use crate::keymap::{context, file_list, host_ops, workspace};
@@ -39,7 +40,7 @@ use crate::theme::{
 };
 
 /// One button of the bar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Cmd {
     New,
     Cut,
@@ -55,6 +56,19 @@ pub enum Cmd {
     RotateRight,
     OpenImage,
     CopyToComputer,
+    Preview,
+    Undo,
+    SelectAll,
+    QuickLook,
+    Properties,
+    Hidden,
+    SpaceMap,
+    Refresh,
+    Up,
+    Back,
+    Forward,
+    Terminal,
+    Duplicate,
 }
 
 /// What the bar needs to know about the window. Filled by the explorer on every frame.
@@ -78,21 +92,8 @@ pub struct BarFacts {
     pub copy_to_computer: bool,
 }
 
-/// The buttons that always show, in order.
-pub const MAIN: [Cmd; 9] = [
-    Cmd::New,
-    Cmd::Cut,
-    Cmd::Copy,
-    Cmd::Paste,
-    Cmd::Rename,
-    Cmd::Share,
-    Cmd::Delete,
-    Cmd::Sort,
-    Cmd::View,
-];
-
 impl Cmd {
-    fn icon(self) -> Icon {
+    pub(crate) fn icon(self) -> Icon {
         match self {
             Self::New => Icon::Plus,
             Self::Cut => Icon::Cut,
@@ -108,7 +109,118 @@ impl Cmd {
             Self::RotateRight => Icon::RotateRight,
             Self::OpenImage => Icon::Open,
             Self::CopyToComputer => Icon::CopyTo,
+            Self::Preview => Icon::Sidebar,
+            Self::Undo => Icon::Undo,
+            Self::SelectAll => Icon::SelectAll,
+            Self::QuickLook => Icon::QuickLook,
+            Self::Properties => Icon::Properties,
+            Self::Hidden => Icon::EyeOff,
+            Self::SpaceMap => Icon::SpaceMap,
+            Self::Refresh => Icon::Refresh,
+            Self::Up => Icon::Up,
+            Self::Back => Icon::Back,
+            Self::Forward => Icon::Forward,
+            Self::Terminal => Icon::Terminal,
+            Self::Duplicate => Icon::Copy,
         }
+    }
+
+    /// The commands the palette offers, in its order. The ones that follow the selection
+    /// (wallpaper, rotate, open image, copy to this computer) come and go by themselves.
+    pub const PALETTE: [Cmd; 22] = [
+        Cmd::New,
+        Cmd::Cut,
+        Cmd::Copy,
+        Cmd::Paste,
+        Cmd::Duplicate,
+        Cmd::Rename,
+        Cmd::Delete,
+        Cmd::Undo,
+        Cmd::Share,
+        Cmd::SelectAll,
+        Cmd::Sort,
+        Cmd::View,
+        Cmd::Preview,
+        Cmd::QuickLook,
+        Cmd::Properties,
+        Cmd::Hidden,
+        Cmd::SpaceMap,
+        Cmd::Refresh,
+        Cmd::Terminal,
+        Cmd::Back,
+        Cmd::Forward,
+        Cmd::Up,
+    ];
+
+    /// Whether the palette can hold it.
+    pub fn customizable(self) -> bool {
+        Self::PALETTE.contains(&self)
+    }
+
+    /// The word the saved bar uses for it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::Cut => "cut",
+            Self::Copy => "copy",
+            Self::Paste => "paste",
+            Self::Rename => "rename",
+            Self::Share => "share",
+            Self::Delete => "delete",
+            Self::Sort => "sort",
+            Self::View => "view",
+            Self::SetWallpaper => "wallpaper",
+            Self::RotateLeft => "rotate_left",
+            Self::RotateRight => "rotate_right",
+            Self::OpenImage => "open_image",
+            Self::CopyToComputer => "copy_to_computer",
+            Self::Preview => "preview",
+            Self::Undo => "undo",
+            Self::SelectAll => "select_all",
+            Self::QuickLook => "quick_look",
+            Self::Properties => "properties",
+            Self::Hidden => "hidden",
+            Self::SpaceMap => "space_map",
+            Self::Refresh => "refresh",
+            Self::Up => "up",
+            Self::Back => "back",
+            Self::Forward => "forward",
+            Self::Terminal => "terminal",
+            Self::Duplicate => "duplicate",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        const EVERY: [Cmd; 27] = [
+            Cmd::New,
+            Cmd::Cut,
+            Cmd::Copy,
+            Cmd::Paste,
+            Cmd::Rename,
+            Cmd::Share,
+            Cmd::Delete,
+            Cmd::Sort,
+            Cmd::View,
+            Cmd::SetWallpaper,
+            Cmd::RotateLeft,
+            Cmd::RotateRight,
+            Cmd::OpenImage,
+            Cmd::CopyToComputer,
+            Cmd::Preview,
+            Cmd::Undo,
+            Cmd::SelectAll,
+            Cmd::QuickLook,
+            Cmd::Properties,
+            Cmd::Hidden,
+            Cmd::SpaceMap,
+            Cmd::Refresh,
+            Cmd::Up,
+            Cmd::Back,
+            Cmd::Forward,
+            Cmd::Terminal,
+            Cmd::Duplicate,
+        ];
+        EVERY.into_iter().find(|cmd| cmd.key() == key)
     }
 
     /// The word beside the icon, for the buttons that open a menu; the rest are icon only.
@@ -117,12 +229,34 @@ impl Cmd {
             Self::New => Some("New"),
             Self::Sort => Some("Sort"),
             Self::View => Some("View"),
+            Self::Preview => Some("Preview"),
             _ => None,
         }
     }
 
+    /// The word beside the icon under the user's choice of labels.
+    pub(crate) fn label_for(self, labels: Labels) -> Option<&'static str> {
+        match labels {
+            Labels::Menus => self.label(),
+            Labels::Icon => None,
+            // The selection-driven buttons have long names; they keep the default.
+            Labels::Text if self.customizable() => Some(self.short_name()),
+            Labels::Text => self.label(),
+        }
+    }
+
+    pub(crate) fn short_name(self) -> &'static str {
+        match self {
+            Self::SelectAll => "Select all",
+            Self::Terminal => "Terminal",
+            Self::Hidden => "Hidden",
+            Self::Duplicate => "Duplicate",
+            other => other.name(),
+        }
+    }
+
     /// The tooltip, and the name in the "more" menu.
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::New => "New",
             Self::Cut => "Cut",
@@ -138,6 +272,19 @@ impl Cmd {
             Self::RotateRight => "Rotate right",
             Self::OpenImage => "Open disk image",
             Self::CopyToComputer => "Copy to this computer",
+            Self::Preview => "Preview",
+            Self::Undo => "Undo",
+            Self::SelectAll => "Select all",
+            Self::QuickLook => "Quick Look",
+            Self::Properties => "Properties",
+            Self::Hidden => "Hidden files",
+            Self::SpaceMap => "Space map",
+            Self::Refresh => "Refresh",
+            Self::Up => "Up",
+            Self::Back => "Back",
+            Self::Forward => "Forward",
+            Self::Terminal => "Open in terminal",
+            Self::Duplicate => "Duplicate",
         }
     }
 
@@ -160,6 +307,19 @@ impl Cmd {
             Self::RotateRight => context::RotateRight.boxed_clone(),
             Self::OpenImage => context::OpenInDiskAtlas.boxed_clone(),
             Self::CopyToComputer => workspace::CopyToComputer.boxed_clone(),
+            Self::Preview => workspace::ToggleDetails.boxed_clone(),
+            Self::Undo => host_ops::Undo.boxed_clone(),
+            Self::SelectAll => file_list::SelectAll.boxed_clone(),
+            Self::QuickLook => crate::keymap::quick_look::Toggle.boxed_clone(),
+            Self::Properties => workspace::Properties.boxed_clone(),
+            Self::Hidden => workspace::ToggleHidden.boxed_clone(),
+            Self::SpaceMap => workspace::ShowSpaceMap.boxed_clone(),
+            Self::Refresh => workspace::Refresh.boxed_clone(),
+            Self::Up => workspace::GoUp.boxed_clone(),
+            Self::Back => workspace::GoBack.boxed_clone(),
+            Self::Forward => workspace::GoForward.boxed_clone(),
+            Self::Terminal => context::OpenTerminal.boxed_clone(),
+            Self::Duplicate => context::Duplicate.boxed_clone(),
             Self::New | Self::Sort | Self::View => return None,
         })
     }
@@ -175,6 +335,8 @@ impl Cmd {
                 | Self::Rename
                 | Self::Share
                 | Self::Delete
+                | Self::Undo
+                | Self::Duplicate
         );
         if edit && !facts.host {
             return Some("Disk Atlas does not write to this disk yet");
@@ -182,21 +344,28 @@ impl Cmd {
         match self {
             Self::New | Self::Paste if facts.in_results => Some("Not available in search results"),
             Self::New => None,
-            Self::Cut | Self::Copy | Self::Share | Self::Delete if facts.selected == 0 => {
+            Self::Cut | Self::Copy | Self::Share | Self::Delete | Self::Duplicate
+                if facts.selected == 0 =>
+            {
                 Some("Select something first")
             }
             Self::Rename if facts.selected != 1 => Some("Select one item to rename"),
+            Self::Terminal if !facts.host => Some("Only for folders on this computer"),
+            Self::QuickLook if facts.selected == 0 => Some("Select something first"),
             Self::Paste if !facts.can_paste => Some("Nothing to paste"),
             _ => None,
         }
     }
 
     /// An estimate of the button's width, for deciding what fits. Not drawn from.
-    fn width(self) -> f32 {
+    fn width(self, labels: Labels) -> f32 {
         let control = f32::from(size::BAR_BUTTON);
-        match self.label() {
+        match self.label_for(labels) {
             // Icon, a gap, the word at about 7 px a letter, and the chevron.
-            Some(label) => control + 4.0 + label.len() as f32 * 7.0 + 12.0,
+            Some(label) => {
+                let chevron = if self.opens_menu() { 12.0 } else { 0.0 };
+                control + 4.0 + label.len() as f32 * 7.0 + chevron
+            }
             None => control,
         }
     }
@@ -276,21 +445,10 @@ pub fn more_items(
             Cmd::Sort => MenuItem::submenu("Sort by", std::mem::take(&mut sort)).icon(cmd.icon()),
             Cmd::View => MenuItem::submenu("View", std::mem::take(&mut view)).icon(cmd.icon()),
             _ => {
-                let name = cmd.name();
-                let item = match cmd {
-                    Cmd::Cut => MenuItem::action(name, host_ops::CutItems),
-                    Cmd::Copy => MenuItem::action(name, host_ops::CopyItems),
-                    Cmd::Paste => MenuItem::action(name, host_ops::PasteItems),
-                    Cmd::Rename => MenuItem::action(name, host_ops::Rename),
-                    Cmd::Share => MenuItem::action(name, context::Share),
-                    Cmd::Delete => MenuItem::action(name, host_ops::MoveToTrash),
-                    Cmd::SetWallpaper => MenuItem::action(name, context::SetWallpaper),
-                    Cmd::RotateLeft => MenuItem::action(name, context::RotateLeft),
-                    Cmd::RotateRight => MenuItem::action(name, context::RotateRight),
-                    Cmd::OpenImage => MenuItem::action(name, context::OpenInDiskAtlas),
-                    _ => MenuItem::action(name, workspace::CopyToComputer),
-                }
-                .icon(cmd.icon());
+                let Some(action) = cmd.action() else {
+                    continue;
+                };
+                let item = MenuItem::boxed(cmd.name(), action).icon(cmd.icon());
                 match cmd.disabled_reason(facts) {
                     Some(reason) => item.disabled(reason),
                     None => item,
@@ -317,94 +475,147 @@ pub fn more_items(
     items
 }
 
+/// What the customizer asks the explorer to do to the bar (`x2-look-reach-preview.md` 2.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditOp {
+    /// Put an item before position `at`.
+    Insert { item: Item, at: usize },
+    /// Move the item at `from` before the one at `to`.
+    Move { from: usize, to: usize },
+    /// Take the item at this position off.
+    Remove(usize),
+    /// Choose the words beside the icons.
+    Labels(Labels),
+    /// Back to the buttons a new install has.
+    Restore,
+    /// Leave the edit mode.
+    Done,
+}
+
 /// A press on the bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Press {
     Cmd(Cmd),
     More,
-    Preview,
     /// The chevron: hides the bar, or shows it again from the strip.
     Collapse,
+    /// A right click on the bar: its menu.
+    Menu,
+    Edit(EditOp),
 }
 
 /// Called with the button pressed and where, for a button that opens a menu.
 pub type OnPress = Rc<dyn Fn(Press, Point<Pixels>, &mut Window, &mut App)>;
 
+/// What the bar shows: the user's items, the words, and whether it is in edit mode.
+#[derive(Debug, Clone, Copy)]
+pub struct Look<'a> {
+    pub items: &'a [Item],
+    pub labels: Labels,
+    pub editing: bool,
+    /// The width the bar lays out in, as the last frame measured it.
+    pub available: Pixels,
+    /// The height of one line of the bar.
+    pub height: Pixels,
+}
+
+/// The items to lay out: the user's, with the buttons that follow the selection placed after
+/// the last item before the first flexible space (or at the end).
+fn flow(items: &[Item], context: &[Cmd]) -> Vec<Item> {
+    let mut flow = items.to_vec();
+    let at = flow
+        .iter()
+        .position(|item| *item == Item::Space)
+        .unwrap_or(flow.len());
+    for (offset, cmd) in context.iter().enumerate() {
+        flow.insert(at + offset, Item::Cmd(*cmd));
+    }
+    flow
+}
+
 /// The bar for `facts`, `available` wide. `hidden` is filled with the buttons that went into the
 /// "more" menu, so the explorer can build that menu.
 pub fn bar(
     facts: &BarFacts,
-    available: Pixels,
+    look: Look<'_>,
     colors: Colors,
-    height: Pixels,
     on_press: OnPress,
     hidden: &mut Vec<Cmd>,
     cx: &App,
 ) -> Div {
+    hidden.clear();
+    if look.editing {
+        return crate::components::customize::edit_bar(facts, look, colors, on_press);
+    }
     let context = context_cmds(facts);
-    let all: Vec<Cmd> = MAIN
-        .iter()
-        .copied()
-        .chain(context.iter().copied())
-        .collect();
-    let widths: Vec<f32> = all.iter().map(|cmd| cmd.width()).collect();
+    let all = flow(look.items, &context);
     let control = f32::from(size::BAR_BUTTON);
     let divider = f32::from(space::S8) * 2.0 + 1.0;
-    let preview = control + 4.0 + 7.0 * "Preview".len() as f32 + 12.0;
+    let widths: Vec<f32> = all
+        .iter()
+        .map(|item| match item {
+            Item::Cmd(cmd) => cmd.width(look.labels),
+            Item::Divider => divider,
+            Item::Space => 0.0,
+        })
+        .collect();
     // The chevron button at the right end is fixed too.
-    let fixed = preview + control + divider * 2.0 + f32::from(space::S8) * 2.0;
-    let shown = fit(&widths, control, fixed, f32::from(available));
-    hidden.clear();
-    hidden.extend(all[shown..].iter().copied());
+    let fixed = control + f32::from(space::S8) * 2.0 + f32::from(space::S4);
+    let mut shown = fit(&widths, control, fixed, f32::from(look.available)).min(all.len());
+    // A divider left at the cut points at nothing.
+    while shown > 0 && all[shown - 1] == Item::Divider && shown < all.len() {
+        shown -= 1;
+    }
+    hidden.extend(all[shown..].iter().filter_map(|item| match item {
+        Item::Cmd(cmd) => Some(*cmd),
+        _ => None,
+    }));
 
-    let button_for = |cmd: Cmd| command_button(cmd, facts, colors, on_press.clone());
-    let main_shown = shown.min(MAIN.len());
+    let key = context_key(&context);
+    let timing = motion::timing_for(QUICK, motion::reduced(cx));
     let mut row = div()
         .flex()
         .flex_row()
         .flex_none()
         .items_center()
         .w_full()
-        .h(height)
+        .h(look.height)
         .px(space::S8)
         .gap(space::S4);
-    for cmd in &all[..main_shown] {
-        let cmd = *cmd;
-        // The divider after Delete and the one after View.
-        row = row.child(button_for(cmd));
-        if cmd == Cmd::Delete && main_shown > MAIN.len() - 2 {
-            row = row.child(divider_line(colors));
-        }
-        if cmd == Cmd::View {
-            row = row.child(divider_line(colors));
-        }
-    }
-    let context_shown = &all[main_shown..shown];
-    if !context.is_empty() {
-        let key = context_key(&context);
-        let timing = motion::timing_for(QUICK, motion::reduced(cx));
-        let group = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(space::S4)
-            .children(context_shown.iter().map(|cmd| button_for(*cmd)));
-        row = row.child(if timing.duration.is_zero() {
-            group.into_any_element()
-        } else {
-            group
-                .with_animation(
-                    ("command-context", key),
-                    timing.animation(),
-                    |group, delta| group.opacity(delta),
-                )
-                .into_any_element()
+    for item in &all[..shown] {
+        row = row.child(match item {
+            Item::Cmd(cmd) => {
+                let button =
+                    command_button(*cmd, facts, look.labels, colors, on_press.clone(), true);
+                if context.contains(cmd) && !timing.duration.is_zero() {
+                    // A button that comes with the selection fades in.
+                    button
+                        .with_animation(
+                            ("command-context", key * 32 + *cmd as usize),
+                            timing.animation(),
+                            |button, delta| button.opacity(delta),
+                        )
+                        .into_any_element()
+                } else {
+                    button.into_any_element()
+                }
+            }
+            Item::Divider => divider_line(colors).into_any_element(),
+            Item::Space => div().flex_1().into_any_element(),
         });
     }
-    row.child(div().flex_1())
-        .child(more_button(colors, on_press.clone(), !hidden.is_empty()))
-        .child(preview_button(facts.details_open, colors, on_press.clone()))
+    if !all[..shown].contains(&Item::Space) {
+        row = row.child(div().flex_1());
+    }
+    let menu = on_press.clone();
+    row.child(more_button(colors, on_press.clone(), !hidden.is_empty()))
         .child(collapse_button(colors, on_press))
+        .on_mouse_down(
+            MouseButton::Right,
+            move |event: &MouseDownEvent, window, cx| {
+                menu(Press::Menu, event.position, window, cx);
+            },
+        )
 }
 
 /// The bar in its slot: the bar, the strip when collapsed, or, while it opens or closes, the
@@ -465,7 +676,7 @@ fn collapse_button(colors: Colors, on_press: OnPress) -> Stateful<Div> {
         })
 }
 
-fn divider_line(colors: Colors) -> Div {
+pub(crate) fn divider_line(colors: Colors) -> Div {
     div()
         .flex_none()
         .w(metrics::HAIRLINE)
@@ -491,8 +702,19 @@ fn base_button(id: impl Into<gpui::ElementId>, wide: bool, colors: &Colors) -> S
         .text_color(colors.ink)
 }
 
-fn command_button(cmd: Cmd, facts: &BarFacts, colors: Colors, on_press: OnPress) -> Stateful<Div> {
-    let reason = cmd.disabled_reason(facts);
+pub(crate) fn command_button(
+    cmd: Cmd,
+    facts: &BarFacts,
+    labels: Labels,
+    colors: Colors,
+    on_press: OnPress,
+    live: bool,
+) -> Stateful<Div> {
+    let reason = if live {
+        cmd.disabled_reason(facts)
+    } else {
+        None
+    };
     let ink = if reason.is_some() {
         colors.ink3
     } else {
@@ -502,16 +724,24 @@ fn command_button(cmd: Cmd, facts: &BarFacts, colors: Colors, on_press: OnPress)
     if let Some(reason) = reason {
         tip = format!("{} ({reason})", cmd.name()).into();
     }
-    let button = base_button(("command", cmd as usize), cmd.label().is_some(), &colors)
+    let label = cmd.label_for(labels);
+    let on = cmd == Cmd::Preview && facts.details_open;
+    let icon_ink = if cmd == Cmd::Preview && !on {
+        colors.ink2
+    } else {
+        ink
+    };
+    let button = base_button(("command", cmd as usize), label.is_some(), &colors)
         .text_color(ink)
+        .when(on, |button| button.bg(colors.field))
         .child(
             svg()
                 .path(cmd.icon().path())
                 .size(metrics::ICON_SMALL)
-                .text_color(ink),
+                .text_color(icon_ink),
         )
-        .children(cmd.label())
-        .when(cmd.opens_menu(), |button| {
+        .children(label)
+        .when(cmd.opens_menu() && labels != Labels::Icon, |button| {
             button.child(
                 svg()
                     .path(Icon::ChevronDown.path())
@@ -521,10 +751,10 @@ fn command_button(cmd: Cmd, facts: &BarFacts, colors: Colors, on_press: OnPress)
         })
         // A button that already shows its name needs no tooltip saying it again; the tooltip
         // sat over the button and hid the icon and label.
-        .when(cmd.label().is_none() || reason.is_some(), |button| {
+        .when(live && (label.is_none() || reason.is_some()), |button| {
             button.tooltip(move |_, cx| tooltip(tip.clone(), cx))
         });
-    if reason.is_some() {
+    if reason.is_some() || !live {
         return button;
     }
     let (hover, pressed) = (colors.hover, colors.field);
@@ -552,26 +782,6 @@ fn more_button(colors: Colors, on_press: OnPress, _has_hidden: bool) -> Stateful
         )
         .on_click(move |event: &ClickEvent, window, cx| {
             on_press(Press::More, event.position(), window, cx);
-        })
-}
-
-fn preview_button(open: bool, colors: Colors, on_press: OnPress) -> Stateful<Div> {
-    let (hover, pressed) = (colors.hover, colors.field);
-    base_button("command-preview", true, &colors)
-        .when(open, |button| button.bg(colors.field))
-        .cursor_pointer()
-        .hover(move |style| style.bg(hover))
-        .active(move |style| style.bg(pressed))
-        .tooltip(|_, cx| tooltip("Show or hide the preview pane".into(), cx))
-        .child(
-            svg()
-                .path(Icon::Sidebar.path())
-                .size(metrics::ICON_SMALL)
-                .text_color(if open { colors.ink } else { colors.ink2 }),
-        )
-        .child("Preview")
-        .on_click(move |event: &ClickEvent, window, cx| {
-            on_press(Press::Preview, event.position(), window, cx);
         })
 }
 
@@ -650,6 +860,31 @@ mod tests {
             ..disk_rows
         };
         assert!(context_cmds(&nothing_selected).is_empty());
+    }
+
+    #[test]
+    fn selection_buttons_go_before_the_first_flexible_space() {
+        let items = [Item::Cmd(Cmd::New), Item::Space, Item::Cmd(Cmd::Preview)];
+        let laid = flow(&items, &[Cmd::RotateLeft, Cmd::RotateRight]);
+        assert_eq!(
+            laid,
+            vec![
+                Item::Cmd(Cmd::New),
+                Item::Cmd(Cmd::RotateLeft),
+                Item::Cmd(Cmd::RotateRight),
+                Item::Space,
+                Item::Cmd(Cmd::Preview)
+            ]
+        );
+        // With no space they follow the last item; with no items they stand alone.
+        assert_eq!(
+            flow(&[Item::Cmd(Cmd::New)], &[Cmd::OpenImage]),
+            vec![Item::Cmd(Cmd::New), Item::Cmd(Cmd::OpenImage)]
+        );
+        assert_eq!(
+            flow(&[], &[Cmd::OpenImage]),
+            vec![Item::Cmd(Cmd::OpenImage)]
+        );
     }
 
     #[test]

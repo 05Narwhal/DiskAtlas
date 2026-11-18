@@ -25,7 +25,7 @@
 //! bar's "more" menu, in `Ctrl+O`, and in dropping a file on the window.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -34,12 +34,13 @@ use std::time::Instant;
 
 use gpui::{
     AnimationExt, AnyElement, AnyView, ClipboardItem, Context, Div, Entity, FocusHandle,
-    FontWeight, HighlightStyle, IntoElement, MouseButton, MouseDownEvent, Pixels, Point, Render,
-    RenderImage, SharedString, Stateful, StyledText, Subscription, Transformation, Window, canvas,
-    div, prelude::*, radians, relative, svg,
+    FontWeight, HighlightStyle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
+    Point, Render, RenderImage, SharedString, Stateful, StyledText, Subscription, Transformation,
+    Window, canvas, div, prelude::*, px, radians, relative, svg,
 };
 
 use crate::assets::icon;
+use crate::components::customize;
 use crate::components::drag_ghost::DragGhost;
 use crate::components::menu::{CloseReason, MenuSlot};
 use crate::components::permission;
@@ -56,7 +57,8 @@ use crate::state::navigation::{Location, Navigation};
 use crate::state::order::SortSpec;
 use crate::state::pins::{self, CloudPlace, SyncRequests};
 use crate::state::properties::{PropertiesTarget, PropertiesWindows, Request};
-use crate::state::settings::Settings;
+use crate::state::settings::{SettingValue, Settings};
+use crate::state::sidebar_layout::{self as layout, Section};
 use crate::state::sources::{
     Availability, Disk, DiskId, Source, SourceGroup, SourceId, SourceKind, Sources, SystemKind,
     is_quiet_role,
@@ -220,6 +222,8 @@ enum Hit {
     Pin(usize),
     /// The heading of the pinned section.
     PinHeader,
+    /// The heading of any other section.
+    Heading,
     /// A cloud or app place, by its place in the list.
     Cloud(usize),
 }
@@ -269,6 +273,10 @@ pub struct Sidebar {
     cloud_generation: u64,
     /// The tab stops of the permission notice's Allow once and Always allow.
     allow_focus: [FocusHandle; 2],
+    /// The sidebar is in edit mode (X2 L6).
+    editing: bool,
+    /// Edit mode opening or closing, while it does.
+    edit_motion: Option<Disclosure>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -305,6 +313,8 @@ impl Sidebar {
             hit: None,
             previous: None,
             allow_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            editing: false,
+            edit_motion: None,
             sources,
             navigation,
             view,
@@ -379,6 +389,7 @@ impl Sidebar {
                 })
             }
             Hit::PinHeader => Some(MenuTarget::SidebarPins),
+            Hit::Heading => Some(MenuTarget::SidebarHeading),
             Hit::Cloud(index) => (index < self.cloud.len()).then_some(MenuTarget::SidebarCloud),
             Hit::Disk(id) => Some(MenuTarget::SidebarDisk(disk_facts(sources.disk(id)?))),
             Hit::Source(id) => {
@@ -416,6 +427,7 @@ impl Sidebar {
             can_paste_files: false,
             show_hidden: false,
             show_system: false,
+            show_sidebar_hidden: false,
         };
         let items = build(&target, &state);
         if items.is_empty() {
@@ -471,7 +483,7 @@ impl Sidebar {
     fn menu_disk(&self, cx: &Context<Self>) -> Option<DiskId> {
         let sources = self.sources.read(cx);
         match self.hit? {
-            Hit::Pin(_) | Hit::Cloud(_) | Hit::PinHeader => None,
+            Hit::Pin(_) | Hit::Cloud(_) | Hit::PinHeader | Hit::Heading => None,
             Hit::Disk(id) => Some(id),
             Hit::Source(id) => match sources.source(id)?.kind {
                 SourceKind::Volume { disk, .. } | SourceKind::WholeDisk { disk } => Some(disk),
@@ -484,7 +496,7 @@ impl Sidebar {
     fn menu_source(&self, cx: &Context<Self>) -> Option<Source> {
         let sources = self.sources.read(cx);
         match self.hit? {
-            Hit::Pin(_) | Hit::Cloud(_) | Hit::PinHeader => None,
+            Hit::Pin(_) | Hit::Cloud(_) | Hit::PinHeader | Hit::Heading => None,
             Hit::Disk(id) => sources.source(sources.disk(id)?.first_source()?),
             Hit::Source(id) => sources.source(id),
         }
@@ -500,7 +512,7 @@ impl Sidebar {
                 path => Some(PathBuf::from(path)),
             },
             Hit::Cloud(index) => self.cloud.get(index).map(|(place, _)| place.path.clone()),
-            Hit::Disk(_) | Hit::Source(_) | Hit::PinHeader => None,
+            Hit::Disk(_) | Hit::Source(_) | Hit::PinHeader | Hit::Heading => None,
         }
     }
 
@@ -526,6 +538,290 @@ impl Sidebar {
         self.navigation
             .update(cx, |navigation, cx| navigation.navigate(to, cx));
         true
+    }
+
+    // ---- customize (X2 L6) ----
+
+    /// Puts the sidebar into edit mode, or leaves it.
+    fn set_editing(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.editing == on {
+            return;
+        }
+        self.editing = on;
+        self.edit_motion = Some(Disclosure::new(on, Instant::now(), motion::reduced(cx)));
+        cx.notify();
+    }
+
+    fn context_customize(
+        &mut self,
+        _: &context::CustomizeSidebar,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_editing(true, cx);
+    }
+
+    /// Hides or shows one entry of the hidden list and saves the list.
+    fn set_entry_hidden(&mut self, key: String, hide: bool, cx: &mut Context<Self>) {
+        let mut hidden = layout::parse_hidden(Settings::get(cx).text_of(HIDDEN_KEY));
+        if layout::set_hidden(&mut hidden, key, hide) {
+            Settings::set(
+                cx,
+                HIDDEN_KEY,
+                SettingValue::Text(layout::serialize_hidden(&hidden)),
+            );
+        }
+    }
+
+    /// Puts `from` before `to` and saves the order.
+    fn reorder_sections(&mut self, from: Section, to: Section, cx: &mut Context<Self>) {
+        let mut order = layout::parse_order(Settings::get(cx).text_of(SECTIONS_KEY));
+        let (Some(from), Some(to)) = (
+            order.iter().position(|s| *s == from),
+            order.iter().position(|s| *s == to),
+        ) else {
+            return;
+        };
+        if layout::move_section(&mut order, from, to) {
+            Settings::set(
+                cx,
+                SECTIONS_KEY,
+                SettingValue::Text(layout::serialize_order(&order)),
+            );
+        }
+    }
+
+    /// The order and the hidden list back to what a new install has (the pins have their own
+    /// "Restore default pins").
+    fn restore_layout(&mut self, cx: &mut Context<Self>) {
+        Settings::reset(cx, SECTIONS_KEY);
+        Settings::reset(cx, HIDDEN_KEY);
+    }
+
+    /// The eye of an entry: its look says whether the entry is hidden; a press flips that.
+    fn eye(
+        &self,
+        id: (&'static str, usize),
+        hidden: bool,
+        key: String,
+        colors: &Colors,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let (hover, ink) = (colors.hover, colors.ink);
+        div()
+            .id(id)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(20.))
+            .rounded(radius::ROW)
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .tab_stop(true)
+            .focus(move |style| crate::theme::keyboard_only(style, |style| style.border_color(ink)))
+            .tooltip(move |_, cx| {
+                tooltip(
+                    if hidden {
+                        "Show in the sidebar"
+                    } else {
+                        "Hide from the sidebar"
+                    }
+                    .into(),
+                    cx,
+                )
+            })
+            .child(
+                svg()
+                    .path(
+                        if hidden {
+                            crate::theme::Icon::EyeOff
+                        } else {
+                            crate::theme::Icon::Eye
+                        }
+                        .path(),
+                    )
+                    .size(metrics::ICON_SMALL)
+                    .text_color(if hidden { colors.ink3 } else { colors.ink2 }),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_entry_hidden(key.clone(), !hidden, cx);
+            }))
+    }
+
+    /// A row or block the user can hide. `None` when it is hidden and stays out of sight. While
+    /// editing it carries an eye; hidden but revealed, it is dim. The change of look fades.
+    fn hideable(
+        &self,
+        key: String,
+        element: AnyElement,
+        lay: &Layout,
+        colors: &Colors,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let hidden = lay.hidden.contains(&key);
+        if hidden && !lay.editing && !lay.show_hidden {
+            return None;
+        }
+        if !hidden && !lay.editing {
+            return Some(element);
+        }
+        let timing = motion::timing_for(motion::QUICK, motion::reduced(cx));
+        let id = customize_id(&key);
+        let body = div()
+            .when(lay.editing, |body| body.pr(px(24.)))
+            .child(element)
+            .with_animation(
+                ("sidebar-dim", id * 2 + usize::from(hidden)),
+                timing.animation(),
+                move |body, delta| {
+                    body.opacity(if hidden {
+                        1.0 - 0.55 * delta
+                    } else {
+                        0.45 + 0.55 * delta
+                    })
+                },
+            );
+        let frame = div().relative().flex_none().child(body);
+        Some(if lay.editing {
+            frame
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(space::S4)
+                        .flex()
+                        .items_center()
+                        .child(self.eye(("sidebar-eye", id), hidden, key, colors, cx)),
+                )
+                .into_any_element()
+        } else {
+            frame.into_any_element()
+        })
+    }
+
+    /// A section in its place. In edit mode it carries its eye and a grip to drag it by, and
+    /// takes another section dropped on it.
+    fn section_frame(
+        &self,
+        section: Section,
+        element: AnyElement,
+        hidden: bool,
+        colors: &Colors,
+        lay: &Layout,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if !lay.editing && !hidden {
+            return element;
+        }
+        let timing = motion::timing_for(motion::QUICK, motion::reduced(cx));
+        let body = div().child(element).with_animation(
+            (
+                "sidebar-section-dim",
+                section as usize * 2 + usize::from(hidden),
+            ),
+            timing.animation(),
+            move |body, delta| {
+                body.opacity(if hidden {
+                    1.0 - 0.55 * delta
+                } else {
+                    0.45 + 0.55 * delta
+                })
+            },
+        );
+        let frame = div()
+            .id(("sidebar-section", section as usize))
+            .relative()
+            .flex_none()
+            .child(body);
+        if !lay.editing {
+            return frame.into_any_element();
+        }
+        let grip_ink = colors.ink3;
+        let grip = div()
+            .id(("sidebar-grip", section as usize))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(20.))
+            .cursor(gpui::CursorStyle::OpenHand)
+            .tooltip(|_, cx| tooltip("Drag to move this section".into(), cx))
+            .on_drag(DragSection(section), |drag, _, _, cx| {
+                cx.new(|_| customize::ItemGhost {
+                    icon: None,
+                    name: drag.0.title().into(),
+                })
+            })
+            .child(
+                svg()
+                    .path(crate::theme::Icon::Grip.path())
+                    .size(metrics::ICON_SMALL)
+                    .text_color(grip_ink),
+            );
+        frame
+            .drag_over::<DragSection>(|style, _, _, cx| crate::state::dnd::drop_style(style, cx))
+            .on_drop(cx.listener(move |this, drag: &DragSection, _, cx| {
+                this.reorder_sections(drag.0, section, cx);
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .right(space::S4)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(self.eye(
+                        ("sidebar-eye-section", section as usize),
+                        hidden,
+                        section.hidden_key(),
+                        colors,
+                        cx,
+                    ))
+                    .child(grip),
+            )
+            .into_any_element()
+    }
+
+    /// The strip at the top of the sidebar in edit mode.
+    fn edit_header(&self, colors: &Colors, cx: &Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .gap(space::S4)
+            .h(EDIT_HEADER)
+            .px(space::S8)
+            .border_b_1()
+            .border_color(colors.line)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(text::SMALL_BOLD.weight)
+                    .text_size(text::BODY.size)
+                    .text_color(colors.ink)
+                    .child("Customize"),
+            )
+            .child(
+                customize::chip("sidebar-restore", "Restore", false, colors)
+                    .tooltip(|_, cx| {
+                        tooltip("Restore the default order and show everything".into(), cx)
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.restore_layout(cx))),
+            )
+            .child(
+                customize::chip("sidebar-done", "Done", false, colors)
+                    .bg(colors.field)
+                    .on_click(cx.listener(|this, _, _, cx| this.set_editing(false, cx))),
+            )
+            .into_any_element()
     }
 
     fn context_unpin(&mut self, _: &context::Unpin, _: &mut Window, cx: &mut Context<Self>) {
@@ -588,7 +884,7 @@ impl Sidebar {
             return;
         };
         let target = match hit {
-            Hit::Pin(_) | Hit::Cloud(_) | Hit::PinHeader => return,
+            Hit::Pin(_) | Hit::Cloud(_) | Hit::PinHeader | Hit::Heading => return,
             Hit::Disk(disk) => PropertiesTarget::Disk { disk },
             Hit::Source(source) => match self.sources.read(cx).source(source).map(|s| s.kind) {
                 Some(SourceKind::WholeDisk { disk }) => PropertiesTarget::Disk { disk },
@@ -1174,10 +1470,6 @@ impl Sidebar {
 
     /// This frame of `fold`'s opening or closing, `None` at rest.
     /// A heading over a column of rows.
-    fn section(title: &'static str, rows: Vec<AnyElement>, colors: &Colors) -> Div {
-        Self::section_with(title, rows, colors, |header| header)
-    }
-
     /// A section whose heading `header` may decorate (a menu on right click).
     fn section_with(
         title: &'static str,
@@ -1572,6 +1864,33 @@ fn disk_size(disk: &Disk) -> Option<SharedString> {
     (disk.size > 0).then(|| SharedString::from(format::size(disk.size)))
 }
 
+/// The saved order of the sections and the list of what the user hid (`sidebar_layout`).
+const SECTIONS_KEY: &str = "sidebar.sections";
+const HIDDEN_KEY: &str = "sidebar.hidden";
+
+/// The height of the strip at the top of the sidebar in edit mode.
+const EDIT_HEADER: Pixels = px(44.);
+
+/// How this frame draws the user's layout: what is hidden, whether hidden things show dim, and
+/// whether the sidebar is in edit mode.
+struct Layout {
+    hidden: BTreeSet<String>,
+    show_hidden: bool,
+    editing: bool,
+}
+
+/// What a drag of a section's grip carries.
+#[derive(Debug, Clone, Copy)]
+struct DragSection(Section);
+
+/// A number for an element id, from the entry it belongs to.
+fn customize_id(key: &str) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    (hasher.finish() >> 4) as usize
+}
+
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = Theme::get(cx).colors;
@@ -1617,6 +1936,13 @@ impl Render for Sidebar {
             .pb(metrics::ROW_PADDING)
             .overflow_y_scroll();
 
+        let settings = Settings::get(cx);
+        let lay = Layout {
+            hidden: layout::parse_hidden(settings.text_of(HIDDEN_KEY)),
+            show_hidden: settings.text_of("sidebar.show_hidden") == Some("on"),
+            editing: self.editing,
+        };
+        let mut sections: Vec<(Section, AnyElement)> = Vec::new();
         let mut next_index = 0usize;
         for (group, indices) in group_indices(&groups) {
             let mut rows: Vec<AnyElement> = Vec::new();
@@ -1636,21 +1962,36 @@ impl Render for Sidebar {
                             &colors,
                             cx,
                         );
+                        let key = layout::row_key(
+                            'h',
+                            &sources.host_root(source.id).map_or_else(
+                                || source.label.to_string(),
+                                |root| root.display().to_string(),
+                            ),
+                        );
                         let row = match sources.host_root(source.id) {
                             Some(root) => accept_drops(row, root.to_path_buf()),
                             None => row,
                         };
-                        rows.push(row.into_any_element());
+                        rows.extend(self.hideable(key, row.into_any_element(), &lay, &colors, cx));
                     }
                     Entry::Disk(disk) => {
-                        rows.extend(self.disk_rows(
-                            disk,
-                            &mut next_index,
-                            current,
-                            sources,
-                            &colors,
-                            cx,
-                        ));
+                        let block = div()
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .gap(metrics::HAIRLINE)
+                            .children(self.disk_rows(
+                                disk,
+                                &mut next_index,
+                                current,
+                                sources,
+                                &colors,
+                                cx,
+                            ))
+                            .into_any_element();
+                        let key = layout::row_key('d', &disk.path.display().to_string());
+                        rows.extend(self.hideable(key, block, &lay, &colors, cx));
                     }
                 }
             }
@@ -1671,28 +2012,48 @@ impl Render for Sidebar {
                         .into_any_element(),
                 );
             }
-            list = list.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .child(
-                        div()
-                            .px(space::S8)
-                            .pb(space::S4)
-                            .text_size(text::SMALL_BOLD.size)
-                            .font_weight(text::SMALL_BOLD.weight)
-                            .text_color(colors.ink3)
-                            .child(group.title()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(metrics::HAIRLINE)
-                            .children(rows),
-                    ),
-            );
+            if !rows.is_empty() {
+                let section = match group {
+                    SourceGroup::Disks => Section::Disks,
+                    SourceGroup::DiskImages => Section::DiskImages,
+                    SourceGroup::ThisComputer => Section::ThisComputer,
+                };
+                sections.push((
+                    section,
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .child(
+                            div()
+                                .px(space::S8)
+                                .pb(space::S4)
+                                .text_size(text::SMALL_BOLD.size)
+                                .font_weight(text::SMALL_BOLD.weight)
+                                .text_color(colors.ink3)
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                        this.open_menu_for(
+                                            Hit::Heading,
+                                            event.position,
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                                )
+                                .child(group.title()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(metrics::HAIRLINE)
+                                .children(rows),
+                        )
+                        .into_any_element(),
+                ));
+            }
         }
 
         let here = self
@@ -1709,7 +2070,7 @@ impl Render for Sidebar {
                 .filter(|(_, pin)| {
                     pin.as_str() != pins::BIN_MARK || crate::state::recycle::SUPPORTED
                 })
-                .map(|(index, path)| {
+                .filter_map(|(index, path)| {
                     let bin = path == pins::BIN_MARK;
                     let (target, glyph) = match path.as_str() {
                         pins::HOME_MARK => {
@@ -1725,64 +2086,88 @@ impl Render for Sidebar {
                             pins::same(&here.display().to_string(), &target.display().to_string())
                         })
                     };
-                    self.place_row(
-                        ("sidebar-pin", index),
-                        Hit::Pin(index),
-                        &names[index],
-                        target,
-                        glyph,
-                        None,
-                        current,
-                        bin,
-                        &colors,
-                        cx,
-                    )
-                    .into_any_element()
+                    let row = self
+                        .place_row(
+                            ("sidebar-pin", index),
+                            Hit::Pin(index),
+                            &names[index],
+                            target,
+                            glyph,
+                            None,
+                            current,
+                            bin,
+                            &colors,
+                            cx,
+                        )
+                        .into_any_element();
+                    self.hideable(layout::row_key('p', path), row, &lay, &colors, cx)
                 })
                 .collect();
-            list = list.child(
-                Self::section_with("Pinned", rows, &colors, |header| {
-                    header.on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                            this.open_menu_for(Hit::PinHeader, event.position, window, cx);
-                        }),
-                    )
-                })
-                .id("sidebar-pinned")
-                .drag_over::<DragPaths>(|style, _, _, cx| crate::state::dnd::drop_style(style, cx))
-                .on_drop(|dragged: &DragPaths, _, cx| {
-                    // A folder dropped on the header (or between rows) is pinned.
-                    for item in dragged.get() {
-                        if item.path().is_dir() {
-                            pins::pin(cx, item.path());
+            if !rows.is_empty() {
+                sections.push((
+                    Section::Pinned,
+                    Self::section_with("Pinned", rows, &colors, |header| {
+                        header.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                this.open_menu_for(Hit::PinHeader, event.position, window, cx);
+                            }),
+                        )
+                    })
+                    .id("sidebar-pinned")
+                    .drag_over::<DragPaths>(|style, _, _, cx| {
+                        crate::state::dnd::drop_style(style, cx)
+                    })
+                    .on_drop(|dragged: &DragPaths, _, cx| {
+                        // A folder dropped on the header (or between rows) is pinned.
+                        for item in dragged.get() {
+                            if item.path().is_dir() {
+                                pins::pin(cx, item.path());
+                            }
                         }
-                    }
-                }),
-            );
+                    })
+                    .into_any_element(),
+                ));
+            }
         }
         if !self.cloud.is_empty() {
             let rows: Vec<AnyElement> = self
                 .cloud
                 .iter()
                 .enumerate()
-                .map(|(index, (place, image))| {
-                    self.place_row(
-                        ("sidebar-cloud", index),
-                        Hit::Cloud(index),
-                        &place.name,
-                        place.path.clone(),
-                        crate::theme::Icon::Cloud,
-                        image.clone(),
-                        false,
-                        false,
-                        &colors,
-                        cx,
-                    )
-                    .into_any_element()
+                .filter_map(|(index, (place, image))| {
+                    let row = self
+                        .place_row(
+                            ("sidebar-cloud", index),
+                            Hit::Cloud(index),
+                            &place.name,
+                            place.path.clone(),
+                            crate::theme::Icon::Cloud,
+                            image.clone(),
+                            false,
+                            false,
+                            &colors,
+                            cx,
+                        )
+                        .into_any_element();
+                    let key = layout::row_key('c', &place.path.display().to_string());
+                    self.hideable(key, row, &lay, &colors, cx)
                 })
                 .collect();
-            list = list.child(Self::section("Cloud and apps", rows, &colors));
+            if !rows.is_empty() {
+                sections.push((
+                    Section::Cloud,
+                    Self::section_with("Cloud and apps", rows, &colors, |header| {
+                        header.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                this.open_menu_for(Hit::Heading, event.position, window, cx);
+                            }),
+                        )
+                    })
+                    .into_any_element(),
+                ));
+            }
         }
         let counts = crate::state::labels::counts();
         let rows: Vec<AnyElement> = crate::state::labels::MENU_ORDER
@@ -1805,8 +2190,43 @@ impl Render for Sidebar {
             })
             .collect();
         if !rows.is_empty() {
-            list = list.child(Self::section("Labels", rows, &colors));
+            sections.push((
+                Section::Labels,
+                Self::section_with("Labels", rows, &colors, |header| {
+                    header.on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            this.open_menu_for(Hit::Heading, event.position, window, cx);
+                        }),
+                    )
+                })
+                .into_any_element(),
+            ));
         }
+
+        // The sections in the user's order; one the user hid is left out, or dim while the
+        // View menu shows hidden items or the sidebar is being customized.
+        let mut by_section: HashMap<Section, AnyElement> = sections.into_iter().collect();
+        for section in layout::parse_order(Settings::get(cx).text_of(SECTIONS_KEY)) {
+            let Some(element) = by_section.remove(&section) else {
+                continue;
+            };
+            let hidden = lay.hidden.contains(&section.hidden_key());
+            if hidden && !lay.editing && !lay.show_hidden {
+                continue;
+            }
+            list = list.child(self.section_frame(section, element, hidden, &colors, &lay, cx));
+        }
+
+        let edit_reveal = self.edit_motion.and_then(|motion| motion.at(now));
+        if edit_reveal.is_some() {
+            window.request_animation_frame();
+        } else {
+            self.edit_motion = None;
+        }
+        let edit_header = (self.editing || edit_reveal.is_some()).then(|| {
+            customize::reveal_box(self.edit_header(&colors, cx), EDIT_HEADER, edit_reveal)
+        });
 
         div()
             .id("sidebar")
@@ -1816,6 +2236,14 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::context_open))
             .on_action(cx.listener(Self::context_unpin))
             .on_action(cx.listener(Self::context_restore_pins))
+            .on_action(cx.listener(Self::context_customize))
+            // Esc leaves edit mode from anywhere in the sidebar.
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if this.editing && event.keystroke.key == "escape" {
+                    this.set_editing(false, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(Self::context_pin_up))
             .on_action(cx.listener(Self::context_pin_down))
             .on_action(cx.listener(Self::context_search))
@@ -1825,6 +2253,7 @@ impl Render for Sidebar {
             .size_full()
             .flex()
             .flex_col()
+            .children(edit_header)
             .child(list)
             .children(self.menu.entity())
     }
