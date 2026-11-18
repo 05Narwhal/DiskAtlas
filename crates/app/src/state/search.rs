@@ -259,7 +259,9 @@ impl Search {
                 &sources,
                 |this, _sources, event: &SourcesEvent, cx| match event {
                     SourcesEvent::Changed => this.sync_sources(cx),
-                    SourcesEvent::Selected(_) | SourcesEvent::Replaced { .. } => {}
+                    SourcesEvent::Selected(_)
+                    | SourcesEvent::Replaced { .. }
+                    | SourcesEvent::Removed(_) => {}
                 },
             ),
             cx.subscribe(

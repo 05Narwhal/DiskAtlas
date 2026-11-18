@@ -2964,6 +2964,51 @@ impl Explorer {
                     .text_center()
                     .child(text.clone()),
             ),
+            Availability::NoDisc => state.child(state_message(
+                "No disc".into(),
+                Some(format!("Insert a disc in {label}.").into()),
+                &colors,
+            )),
+            Availability::Disconnected => state
+                .child(state_message(
+                    "Disconnected".into(),
+                    Some(
+                        format!("{label} was removed. Plug it back in, or pick another place.")
+                            .into(),
+                    ),
+                    &colors,
+                ))
+                .child(
+                    div()
+                        .id("go-home")
+                        .key_context(BUTTON)
+                        .track_focus(&self.clear_focus)
+                        .on_action(cx.listener(|this, _: &controls::Press, _, cx| {
+                            this.listing.update(cx, |listing, cx| listing.go_home(cx));
+                        }))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .h(size::CONTROL)
+                        .px(space::S16)
+                        .rounded(radius::FIELD)
+                        .border_1()
+                        .border_color(colors.line)
+                        .text_color(colors.ink)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(colors.hover))
+                        .active(move |style| style.bg(colors.field))
+                        .focus(move |style| {
+                            crate::theme::keyboard_only(style, |style| {
+                                style.border_color(colors.ink)
+                            })
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.listing.update(cx, |listing, cx| listing.go_home(cx));
+                        }))
+                        .child("Go to Home"),
+                ),
             Availability::NeedsElevation => {
                 let offer = DeviceAccess::offer(cx);
                 let detail: SharedString = if offer.any_button() {

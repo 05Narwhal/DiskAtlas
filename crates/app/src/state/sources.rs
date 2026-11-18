@@ -27,6 +27,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use crate::state::device_access::DeviceAccess;
 use disk_atlas_lib::error::{Error, Result as EngineResult};
@@ -39,7 +40,7 @@ use disk_atlas_lib::fs::{DirStream, FileSystem, Metadata, NodeId, SnapshotInfo, 
 use disk_atlas_lib::image;
 use disk_atlas_lib::io::block::{BlockSource, Slice};
 use disk_atlas_lib::io::cache::{CachedSource, ChunkCache, DEFAULT_BUDGET};
-use disk_atlas_lib::io::device::{self, DeviceInfo, HostVolume};
+use disk_atlas_lib::io::device::{self, Bus, DeviceInfo, HostVolume};
 use disk_atlas_lib::ipc::{Device, HelperSession};
 use disk_atlas_lib::mac::sidecar_fs::SidecarFs;
 use disk_atlas_lib::mac::trash::{TrashFolder, find_trash};
@@ -216,6 +217,11 @@ pub enum Availability {
     NeedsElevation,
     /// The disk or image could not be opened or read. The text says why, for the user.
     Failed(SharedString),
+    /// An optical drive with no disc in it.
+    NoDisc,
+    /// The disk or drive this place lay on was unplugged. Never stored on a source: the listing
+    /// shows it for a place whose source is gone.
+    Disconnected,
 }
 
 impl Availability {
@@ -344,6 +350,14 @@ pub struct Disk {
     pub size: u64,
     /// Removable media or attached over USB.
     pub removable: bool,
+    /// The bus the device sits on; `Other` for an image.
+    #[allow(dead_code)] // for the sidebar icons (lane L)
+    pub bus: Bus,
+    /// A CD, DVD or Blu-ray drive.
+    #[allow(dead_code)] // for the sidebar icons (lane L)
+    pub optical: bool,
+    /// Media is in the drive; true for fixed disks and images.
+    pub media_present: bool,
     /// The kind of partition map. `None`: no map (the whole disk is one volume) or not read.
     pub scheme: Option<Scheme>,
     /// The volumes, in map order.
@@ -372,6 +386,9 @@ pub enum SourcesEvent {
         old: Vec<SourceId>,
         new: Option<SourceId>,
     },
+    /// Disks or drive letters were unplugged: these sources are gone. A window showing one of
+    /// them shows "Disconnected".
+    Removed(Vec<SourceId>),
 }
 
 impl EventEmitter<SourcesEvent> for Sources {}
@@ -670,6 +687,25 @@ struct Found {
     path: PathBuf,
     size: u64,
     removable: bool,
+    bus: Bus,
+    optical: bool,
+    media_present: bool,
+}
+
+impl Found {
+    /// What an image or any non-device entry knows: no bus, not optical, media present.
+    fn plain(group: SourceGroup, label: String, path: PathBuf, size: u64) -> Self {
+        Self {
+            group,
+            label,
+            path,
+            size,
+            removable: false,
+            bus: Bus::Other,
+            optical: false,
+            media_present: true,
+        }
+    }
 }
 
 /// A disk or image ready to be added on the UI thread.
@@ -751,6 +787,25 @@ fn scan_device(
         .map(str::trim)
         .filter(|model| !model.is_empty())
         .map_or_else(|| info.path.display().to_string(), str::to_owned);
+    let found = Found {
+        group: SourceGroup::Disks,
+        label,
+        path: info.path.clone(),
+        size: info.size,
+        removable: info.removable,
+        bus: info.bus,
+        optical: info.optical,
+        media_present: info.media_present,
+    };
+    if info.optical && !info.media_present {
+        // An empty drive is not an error: one row, nothing to open.
+        return PreparedDisk {
+            found,
+            scheme: None,
+            volumes: Vec::new(),
+            whole: Some(Availability::NoDisc),
+        };
+    }
     let opened = match device::open(&info.path) {
         Ok(device) => cached(Arc::new(device), cache, "disk"),
         Err(Error::AccessDenied { .. }) => match helper {
@@ -767,16 +822,7 @@ fn scan_device(
             format!("This disk could not be opened ({error}).").into(),
         )),
     };
-    prepare(
-        Found {
-            group: SourceGroup::Disks,
-            label,
-            path: info.path.clone(),
-            size: info.size,
-            removable: info.removable,
-        },
-        opened,
-    )
+    prepare(found, opened)
 }
 
 /// The user-facing reason an image could not be opened.
@@ -804,13 +850,7 @@ fn scan_image(path: PathBuf, cache: &Arc<ChunkCache>) -> PreparedDisk {
     };
     let size = opened.as_ref().map_or(0, |source| source.len());
     prepare(
-        Found {
-            group: SourceGroup::DiskImages,
-            label,
-            path,
-            size,
-            removable: false,
-        },
+        Found::plain(SourceGroup::DiskImages, label, path, size),
         opened,
     )
 }
@@ -837,12 +877,73 @@ fn probe(path: PathBuf, label: String) -> Option<Probed> {
     }
 }
 
+/// How often the physical disks and drive letters are listed again to see a plug or an unplug.
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+/// What the poll compares of a physical disk between two listings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DeviceKey {
+    path: PathBuf,
+    size: u64,
+    media_present: bool,
+}
+
+impl DeviceKey {
+    fn of(info: &DeviceInfo) -> Self {
+        Self {
+            path: info.path.clone(),
+            size: info.size,
+            media_present: info.media_present,
+        }
+    }
+}
+
+/// What differs between the disks listed and the disks now present.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DeviceDiff {
+    /// Present now, not listed.
+    added: Vec<PathBuf>,
+    /// In both, with another size or another media state.
+    changed: Vec<PathBuf>,
+    /// Listed, not present now.
+    removed: Vec<PathBuf>,
+}
+
+/// Compares the disks the app lists (`known`) with the disks the system reports (`now`). A disk
+/// is the same when its path, size and media state are.
+fn diff_devices(known: &[DeviceKey], now: &[DeviceKey]) -> DeviceDiff {
+    let mut diff = DeviceDiff::default();
+    for key in now {
+        match known.iter().find(|have| have.path == key.path) {
+            None => diff.added.push(key.path.clone()),
+            Some(have) if have != key => diff.changed.push(key.path.clone()),
+            Some(_) => {}
+        }
+    }
+    for have in known {
+        if !now.iter().any(|key| key.path == have.path) {
+            diff.removed.push(have.path.clone());
+        }
+    }
+    diff
+}
+
 /// The set of sources the app can browse.
 pub struct Sources {
     items: Vec<Source>,
     disks: Vec<Disk>,
     /// Host paths already added, so the two startup tasks never add a root twice.
     paths: Vec<PathBuf>,
+    /// The paths of `paths` that are drive roots (not Home or a pinned folder): the ones the
+    /// poll removes when the drive goes.
+    drive_roots: Vec<PathBuf>,
+    /// Drive roots the system lists but that could not be opened; not probed again until the
+    /// drive has gone and come back.
+    failed_roots: Vec<PathBuf>,
+    /// True until the first scan of the physical disks is done.
+    scanning: bool,
+    /// True while a poll is running.
+    polling: bool,
     /// The source of each host root, by its path.
     host_roots: Vec<(SourceId, PathBuf)>,
     /// Which physical disk each host drive letter lives on. Empty until the lookup is done.
@@ -898,7 +999,12 @@ impl Sources {
                         .collect::<Vec<_>>()
                 })
                 .await;
-            this.update(cx, |this, cx| this.add_roots(roots, cx)).ok();
+            this.update(cx, |this, cx| {
+                this.drive_roots
+                    .extend(roots.iter().map(|root| root.path.clone()));
+                this.add_roots(roots, cx);
+            })
+            .ok();
         });
         // Each disk is added as soon as it has been read, so a slow one does not hold up the rest.
         let disks_task = cx.spawn({
@@ -912,6 +1018,7 @@ impl Sources {
                     Ok(devices) => devices,
                     Err(error) => {
                         tracing::warn!(%error, "could not list the physical disks");
+                        this.update(cx, |this, _| this.scanning = false).ok();
                         return;
                     }
                 };
@@ -936,7 +1043,71 @@ impl Sources {
                     }
                 }
                 // A grant that came while the disks were being read.
-                this.update(cx, |this, cx| this.rescan_with_helper(cx)).ok();
+                this.update(cx, |this, cx| {
+                    this.scanning = false;
+                    this.rescan_with_helper(cx);
+                })
+                .ok();
+            }
+        });
+        // Plugs and unplugs, seen by listing again every few seconds.
+        let poll_task = cx.spawn({
+            let cache = Arc::clone(&cache);
+            async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(POLL_INTERVAL).await;
+                    let Ok(begun) = this.update(cx, |this, _| this.poll_begin()) else {
+                        return;
+                    };
+                    let Some(known_paths) = begun else {
+                        continue;
+                    };
+                    let (listed, roots, fresh) = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let listed = device::list();
+                            let roots = native::host_roots();
+                            let fresh = roots
+                                .iter()
+                                .filter(|root| !known_paths.contains(&root.path))
+                                .filter_map(|root| probe(root.path.clone(), root.label.clone()))
+                                .collect::<Vec<_>>();
+                            let paths = roots.into_iter().map(|root| root.path).collect::<Vec<_>>();
+                            (listed, paths, fresh)
+                        })
+                        .await;
+                    let Ok(to_scan) =
+                        this.update(cx, |this, cx| this.poll_apply(listed, roots, fresh, cx))
+                    else {
+                        return;
+                    };
+                    for (info, changed) in to_scan {
+                        let cache = Arc::clone(&cache);
+                        let Ok(helper) = this.update(cx, |_, cx| DeviceAccess::live_session(cx))
+                        else {
+                            return;
+                        };
+                        let prepared = cx
+                            .background_executor()
+                            .spawn(async move { scan_device(&info, &cache, helper) })
+                            .await;
+                        let applied = this.update(cx, |this, cx| {
+                            if changed {
+                                let old = this.remove_disk(&prepared.found.path);
+                                let new = this.add_disk(prepared, cx);
+                                cx.emit(SourcesEvent::Replaced { old, new });
+                            } else {
+                                this.add_disk(prepared, cx);
+                            }
+                        });
+                        if applied.is_err() {
+                            return;
+                        }
+                    }
+                    if this.update(cx, |this, _| this.polling = false).is_err() {
+                        return;
+                    }
+                }
             }
         });
         // Which disk each drive letter is on: a quick query that needs no rights.
@@ -963,6 +1134,10 @@ impl Sources {
             items: Vec::new(),
             disks: Vec::new(),
             paths: Vec::new(),
+            drive_roots: Vec::new(),
+            failed_roots: Vec::new(),
+            scanning: true,
+            polling: false,
             host_roots: Vec::new(),
             host_volumes: Vec::new(),
             trash: Vec::new(),
@@ -975,7 +1150,7 @@ impl Sources {
             helper_session: None,
             helper_tried: Vec::new(),
             helper_scan: 0,
-            _tasks: vec![home_task, roots_task, disks_task, volumes_task],
+            _tasks: vec![home_task, roots_task, disks_task, volumes_task, poll_task],
             _access: cx.observe_global::<DeviceAccess>(|this, cx| this.rescan_with_helper(cx)),
         }
     }
@@ -1333,6 +1508,99 @@ impl Sources {
         .detach();
     }
 
+    /// Starts a poll: `None` while the first scan or an earlier poll still runs, else the host
+    /// paths not worth probing again.
+    fn poll_begin(&mut self) -> Option<Vec<PathBuf>> {
+        if self.scanning || self.polling {
+            return None;
+        }
+        self.polling = true;
+        Some(
+            self.paths
+                .iter()
+                .chain(&self.failed_roots)
+                .cloned()
+                .collect(),
+        )
+    }
+
+    /// Applies what a poll found: unplugged disks and drives go (one `Removed` event), new
+    /// drives are added. Returns the disks to read, each with whether it replaces a listed one.
+    /// Clears `polling` when there is nothing to read.
+    fn poll_apply(
+        &mut self,
+        listed: EngineResult<Vec<DeviceInfo>>,
+        roots: Vec<PathBuf>,
+        fresh: Vec<Probed>,
+        cx: &mut Context<Self>,
+    ) -> Vec<(DeviceInfo, bool)> {
+        let mut gone: Vec<SourceId> = Vec::new();
+        // Drive letters.
+        for path in self.drive_roots.clone() {
+            if !roots.contains(&path) {
+                gone.extend(self.remove_host_root(&path));
+            }
+        }
+        self.drive_roots
+            .extend(fresh.iter().map(|root| root.path.clone()));
+        self.add_roots(fresh, cx);
+        self.failed_roots = roots
+            .into_iter()
+            .filter(|path| !self.paths.contains(path))
+            .collect();
+
+        // Physical disks.
+        let mut to_scan = Vec::new();
+        match listed {
+            Ok(now) => {
+                let known: Vec<DeviceKey> = self
+                    .disks
+                    .iter()
+                    .filter(|disk| disk.group == SourceGroup::Disks)
+                    .map(|disk| DeviceKey {
+                        path: disk.path.clone(),
+                        size: disk.size,
+                        media_present: disk.media_present,
+                    })
+                    .collect();
+                let keys: Vec<DeviceKey> = now.iter().map(DeviceKey::of).collect();
+                let diff = diff_devices(&known, &keys);
+                for path in &diff.removed {
+                    gone.extend(self.remove_disk(path));
+                }
+                for info in now {
+                    if diff.added.contains(&info.path) {
+                        to_scan.push((info, false));
+                    } else if diff.changed.contains(&info.path) {
+                        to_scan.push((info, true));
+                    }
+                }
+            }
+            Err(error) => tracing::debug!(%error, "could not list the physical disks again"),
+        }
+        if !gone.is_empty() {
+            cx.emit(SourcesEvent::Removed(gone));
+            cx.emit(SourcesEvent::Changed);
+            cx.notify();
+        }
+        if to_scan.is_empty() {
+            self.polling = false;
+        }
+        to_scan
+    }
+
+    /// Removes the host root at `path`. Returns its source id.
+    fn remove_host_root(&mut self, path: &Path) -> Option<SourceId> {
+        let at = self.host_roots.iter().position(|(_, root)| root == path)?;
+        let (id, _) = self.host_roots.remove(at);
+        self.paths.retain(|have| have != path);
+        self.drive_roots.retain(|have| have != path);
+        self.items.retain(|source| source.id != id);
+        self.trash.retain(|(have, _)| *have != id);
+        self.snapshots.retain(|have, _| *have != id);
+        Some(id)
+    }
+
     /// Removes the physical disk at `path` and its sources. Returns the removed source ids.
     fn remove_disk(&mut self, path: &Path) -> Vec<SourceId> {
         let Some(at) = self
@@ -1343,7 +1611,22 @@ impl Sources {
             return Vec::new();
         };
         let disk = self.disks.remove(at);
-        let ids: Vec<SourceId> = disk.volumes.iter().copied().chain(disk.whole).collect();
+        let mut ids: Vec<SourceId> = disk.volumes.iter().copied().chain(disk.whole).collect();
+        // The snapshots opened on its volumes go with it.
+        let snapshots: Vec<SourceId> = self
+            .items
+            .iter()
+            .filter(|source| {
+                source
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| ids.contains(&snapshot.volume))
+            })
+            .map(|source| source.id)
+            .collect();
+        ids.extend(snapshots);
+        self.snapshot_sources
+            .retain(|_, source| !ids.contains(source));
         self.items.retain(|source| !ids.contains(&source.id));
         self.trash.retain(|(id, _)| !ids.contains(id));
         self.snapshots.retain(|id, _| !ids.contains(id));
@@ -1477,6 +1760,9 @@ impl Sources {
             path: found.path,
             size: found.size,
             removable: found.removable,
+            bus: found.bus,
+            optical: found.optical,
+            media_present: found.media_present,
             scheme,
             volumes: volume_ids,
             whole,
@@ -1526,6 +1812,35 @@ impl Sources {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn key(path: &str, size: u64, media_present: bool) -> DeviceKey {
+        DeviceKey {
+            path: PathBuf::from(path),
+            size,
+            media_present,
+        }
+    }
+
+    #[test]
+    fn diff_finds_a_plugged_in_and_an_unplugged_disk() {
+        let known = [key("d1", 10, true), key("d2", 20, true)];
+        let now = [key("d2", 20, true), key("d3", 30, true)];
+        let diff = diff_devices(&known, &now);
+        assert_eq!(diff.added, [PathBuf::from("d3")]);
+        assert_eq!(diff.removed, [PathBuf::from("d1")]);
+        assert!(diff.changed.is_empty());
+    }
+
+    #[test]
+    fn diff_sees_a_disc_inserted_and_leaves_the_rest_alone() {
+        let known = [key("cd0", 0, false), key("d1", 10, true)];
+        let now = [key("cd0", 700 << 20, true), key("d1", 10, true)];
+        let diff = diff_devices(&known, &now);
+        assert_eq!(diff.changed, [PathBuf::from("cd0")]);
+        assert!(diff.added.is_empty() && diff.removed.is_empty());
+        assert_eq!(diff_devices(&now, &now), DeviceDiff::default());
+    }
+
     #[test]
     fn the_helpers_list_is_matched_by_exact_device_path() {
         let device = |path: &str| Device {
@@ -1825,13 +2140,7 @@ mod tests {
     }
 
     fn found(group: SourceGroup) -> Found {
-        Found {
-            group,
-            label: "Test".into(),
-            path: PathBuf::from("test"),
-            size: 1 << 20,
-            removable: false,
-        }
+        Found::plain(group, "Test".into(), PathBuf::from("test"), 1 << 20)
     }
 
     #[test]

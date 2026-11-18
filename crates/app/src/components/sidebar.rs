@@ -67,7 +67,7 @@ use crate::state::view::ViewState;
 use crate::theme::Glyph;
 use crate::theme::{
     Colors, Theme, metrics,
-    motion::{self, Disclosure, Reveal},
+    motion::{self, Disclosure, Entrance, Reveal},
     scale::{Density, radius, size, space, text},
 };
 use disk_atlas_lib::fs::SnapshotInfo;
@@ -114,7 +114,10 @@ fn placement(system: Option<SystemKind>, availability: &Availability) -> Placeme
         return Placement::Other(kind.reason().into());
     }
     match availability {
-        Availability::Browsable | Availability::NeedsElevation => Placement::Listed,
+        Availability::Browsable
+        | Availability::NeedsElevation
+        | Availability::NoDisc
+        | Availability::Disconnected => Placement::Listed,
         Availability::Unsupported { format: name } => {
             Placement::Other(unsupported_reason(name).into())
         }
@@ -249,6 +252,12 @@ pub struct Sidebar {
     open: HashMap<DiskId, bool>,
     /// Disks whose "other partitions" row is open.
     others_open: HashSet<DiskId>,
+    /// The disks drawn so far, so one that appears later (a plug-in) fades in.
+    seen_disks: HashSet<DiskId>,
+    /// True after the first frame: disks seen before it do not fade.
+    primed: bool,
+    /// Disks fading in.
+    arrivals: HashMap<DiskId, Entrance>,
     /// Volumes whose snapshots the user opened or closed by hand. Any other is open when one of
     /// its snapshots is current.
     snapshots_open: HashMap<SourceId, bool>,
@@ -321,6 +330,9 @@ impl Sidebar {
             search,
             open: HashMap::new(),
             others_open: HashSet::new(),
+            seen_disks: HashSet::new(),
+            primed: false,
+            arrivals: HashMap::new(),
             snapshots_open: HashMap::new(),
             folds: HashMap::new(),
             fold_heights: Rc::new(RefCell::new(HashMap::new())),
@@ -1251,7 +1263,12 @@ impl Sidebar {
         if let Some(source) = disk.whole.and_then(|id| sources.source(id)) {
             *next_index += 1;
             // A twin of the same model is told apart in the detail, which never clips: "C: · 3.7 TB".
-            let detail = match (sources.disk_twin_note(disk), disk_size(disk)) {
+            let size = if source.availability == Availability::NoDisc {
+                Some(SharedString::from("No disc"))
+            } else {
+                disk_size(disk)
+            };
+            let detail = match (sources.disk_twin_note(disk), size) {
                 (Some(note), Some(size)) => {
                     Some(SharedString::from(format!("{note} \u{00b7} {size}")))
                 }
@@ -1910,6 +1927,21 @@ impl Render for Sidebar {
         let sources = self.sources.clone();
         let sources = sources.read(cx);
 
+        // A disk that shows up after the first frame fades in (a plug-in).
+        let reduced = motion::reduced(cx);
+        for disk in sources.disks() {
+            if self.seen_disks.insert(disk.id) && self.primed {
+                self.arrivals
+                    .insert(disk.id, Entrance::new(0.0, motion::STANDARD, now, reduced));
+            }
+        }
+        self.primed = true;
+        self.arrivals
+            .retain(|_, entrance| entrance.at(now).is_some());
+        if !self.arrivals.is_empty() {
+            window.request_animation_frame();
+        }
+
         // Host roots and disks, each in the order it was added. Every physical disk is listed,
         // also when the host mounts all of it (Julian, 2026-11-18: hiding those made the list
         // change with admin rights, and the second of two twin disks looked lost).
@@ -1976,11 +2008,17 @@ impl Render for Sidebar {
                         rows.extend(self.hideable(key, row.into_any_element(), &lay, &colors, cx));
                     }
                     Entry::Disk(disk) => {
+                        let opacity = self
+                            .arrivals
+                            .get(&disk.id)
+                            .and_then(|entrance| entrance.at(now))
+                            .map_or(1.0, |(_, opacity)| opacity);
                         let block = div()
                             .flex()
                             .flex_col()
                             .flex_none()
                             .gap(metrics::HAIRLINE)
+                            .opacity(opacity)
                             .children(self.disk_rows(
                                 disk,
                                 &mut next_index,
