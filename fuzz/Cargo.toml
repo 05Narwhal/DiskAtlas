@@ -233,3 +233,10 @@ path = "fuzz_targets/saved_sizes.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "model"
+path = "fuzz_targets/model.rs"
+test = false
+doc = false
+bench = false

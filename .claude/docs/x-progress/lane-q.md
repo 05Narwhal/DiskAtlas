@@ -179,3 +179,19 @@ Left / limits:
 - While testing I switched the app theme to Light in the real settings file and set it back to `system`.
 
 Asks for other lanes: lane E, `Labels::matches` (see above).
+
+## Q8 (2026-11-18): 3D preview, STL / OBJ / PLY. DONE. Seen running (shaded and wireframe, dark); orbit drag tested in unit tests only.
+
+Done:
+- lib `model/` (`mod.rs`, `stl.rs`, `obj.rs`, `ply.rs`): `Mesh` (welded vertices, indices, bounds, watertight check), `Builder` with caps, cancel flag checked every 4096 items; binary and ASCII STL (triangle count checked against the body length), OBJ (v/f with negative indices, polygons fanned), PLY (ascii and binary little/big endian, list properties capped at 1024, face indices checked). Fuzz target `fuzz/fuzz_targets/model.rs`. 7 lib tests.
+- app `viewport/` (wgpu 30 off-screen render, read back into the GPUI view: the design's fallback presenter, not the §7.2 child window, because Q2 found DirectComposition conflicts), `camera.rs` (orbit, wheel zoom, pan, clamped; 3 tests), `views/model_view.rs` (input, background frames), wired into the Quick Look Preview tab (`preview/model.rs`, `views/preview.rs`): Shaded / Wireframe / Reset view, facts line ("25,600 triangles · 12,800 vertices · 54.00 × 54.00 × 14.00 mm · Watertight · Millimetres assumed"), setting `ql_model_view` for the default mode.
+- Camera distance 2.4 -> 3.0 so the box's bounding sphere fits the frame (the unit test caught corners clipping).
+- fmt, clippy `-D warnings` clean; `cargo test --workspace` all pass.
+
+Left / limits:
+- Orbit/zoom/pan by mouse not exercised by eye (the shot tool cannot drag). Reset view and Wireframe were.
+- The side Preview pane still shows the type icon for models; only Quick Look renders them.
+- No fuzz run yet (Linux/macOS only); target compiles.
+- New deps: wgpu 30.0.2 (MIT/Apache-2.0) plus what Cargo.lock shows; commented in Cargo.toml.
+
+Asks for other lanes: none.
