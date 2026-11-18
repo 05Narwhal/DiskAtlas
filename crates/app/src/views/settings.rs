@@ -162,6 +162,11 @@ const fn section_glyph(section: Section) -> Glyph {
     }
 }
 
+/// Focus-handle ids of the seven label name buttons, by colour number.
+const LABEL_IDS: [&str; 8] = [
+    "label.0", "label.1", "label.2", "label.3", "label.4", "label.5", "label.6", "label.7",
+];
+
 /// One shortcut of the Keyboard section.
 struct Shortcut {
     /// The keys, comma separated; "Ctrl" reads "Cmd" on macOS.
@@ -623,6 +628,8 @@ pub struct SettingsView {
     key_focus: HashMap<&'static str, (FocusHandle, FocusHandle)>,
     /// Takes every key while one is being recorded, so a bound key is recorded, not run.
     recorder: Option<Subscription>,
+    /// The label whose name is being typed (Appearance), with the text so far.
+    label_edit: Option<(u8, crate::state::rename::RenameEdit)>,
     /// Rows added by tests, to draw kinds the table has none of.
     #[cfg(test)]
     extra: Vec<&'static SettingDef>,
@@ -655,6 +662,7 @@ impl SettingsView {
             key_moved: None,
             key_focus: HashMap::new(),
             recorder: None,
+            label_edit: None,
             #[cfg(test)]
             extra: Vec::new(),
             _settings: cx.observe_global::<Settings>(|_, cx| cx.notify()),
@@ -743,7 +751,178 @@ impl SettingsView {
 
     fn stop_recording(&mut self) {
         self.recording = None;
+        self.label_edit = None;
         self.recorder = None;
+    }
+
+    // Label names ------------------------------------------------------------------------------
+
+    /// Starts typing a new name for `colour`; every key goes to the name until Enter or Escape.
+    fn start_label_edit(&mut self, colour: u8, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_recording();
+        let mut edit = crate::state::rename::RenameEdit::new("");
+        edit.insert(&crate::state::labels::name(colour));
+        edit.select_all();
+        self.label_edit = Some((colour, edit));
+        let view = cx.entity().downgrade();
+        let handle = window.window_handle();
+        self.recorder = Some(cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() != handle {
+                return;
+            }
+            cx.stop_propagation();
+            let keystroke = event.keystroke.clone();
+            view.update(cx, |this, cx| this.label_key(keystroke, cx))
+                .ok();
+        }));
+        cx.notify();
+    }
+
+    /// One key while a label name is being typed.
+    fn label_key(&mut self, keystroke: gpui::Keystroke, cx: &mut Context<Self>) {
+        let Some((colour, edit)) = &mut self.label_edit else {
+            return;
+        };
+        let colour = *colour;
+        let plain = !keystroke.modifiers.control && !keystroke.modifiers.platform;
+        let extend = keystroke.modifiers.shift;
+        match keystroke.key.as_str() {
+            "escape" => self.stop_recording(),
+            "enter" => {
+                let typed = edit.text().to_owned();
+                self.stop_recording();
+                self.save_label_name(colour, &typed, cx);
+            }
+            "backspace" => edit.backspace(),
+            "delete" => edit.delete(),
+            "left" => edit.left(extend),
+            "right" => edit.right(extend),
+            "home" => edit.home(extend),
+            "end" => edit.end(extend),
+            "a" if !plain => edit.select_all(),
+            _ => {
+                if plain && let Some(typed) = &keystroke.key_char {
+                    let selection = edit.selection();
+                    if edit.text().chars().count() < crate::state::labels::MAX_NAME
+                        || selection.start != selection.end
+                    {
+                        edit.insert(typed);
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Stores `typed` as the name of `colour`; empty or the default goes back to the default.
+    fn save_label_name(&mut self, colour: u8, typed: &str, cx: &mut Context<Self>) {
+        let name = crate::state::labels::clean_name(typed)
+            .filter(|n| Some(n.as_str()) != crate::state::labels::default_name(colour));
+        Settings::set_dynamic(cx, &crate::state::labels::name_key(colour), name);
+        cx.notify();
+    }
+
+    /// The seven label names, each a button that turns into a text entry.
+    fn render_label_names(&mut self, colors: Colors, cx: &mut Context<Self>) -> Div {
+        let mut block =
+            div()
+                .flex()
+                .flex_col()
+                .child(Self::group_head("Label names", true, colors));
+        for colour in crate::state::labels::MENU_ORDER {
+            let id = LABEL_IDS[usize::from(colour)];
+            let (change_focus, reset_focus) = self.key_handles(id, cx);
+            let editing =
+                self.label_edit
+                    .as_ref()
+                    .filter(|(c, _)| *c == colour)
+                    .map(|(_, edit)| {
+                        let at = edit.selection().end.min(edit.text().len());
+                        let (before, after) = edit.text().split_at(at);
+                        format!("{before}\u{2502}{after}")
+                    });
+            let custom = Settings::get(cx)
+                .dynamic(&crate::state::labels::name_key(colour))
+                .is_some();
+            let shown = editing
+                .clone()
+                .unwrap_or_else(|| crate::state::labels::name(colour));
+            let change = Self::text_button(
+                ("settings-label", usize::from(colour)),
+                shown,
+                &change_focus,
+                colors,
+                true,
+                editing.is_some(),
+            );
+            let change = Self::pressable(change, cx, move |this, window, cx| {
+                if this.label_edit.as_ref().is_some_and(|(c, _)| *c == colour) {
+                    this.stop_recording();
+                    cx.notify();
+                } else {
+                    this.start_label_edit(colour, window, cx);
+                }
+            });
+            let mut side = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(space::S8)
+                .child(change);
+            if custom {
+                let reset = Self::text_button(
+                    ("settings-label-reset", usize::from(colour)),
+                    "Reset",
+                    &reset_focus,
+                    colors,
+                    true,
+                    false,
+                )
+                .h(sizes::CONTROL_SEGMENT)
+                .bg(transparent_black())
+                .text_size(text::SMALL.size)
+                .text_color(colors.ink2);
+                side = side.child(Self::pressable(reset, cx, move |this, _, cx| {
+                    this.stop_recording();
+                    Settings::set_dynamic(cx, &crate::state::labels::name_key(colour), None);
+                    cx.notify();
+                }));
+            }
+            let dot = crate::theme::colors::label_colour(colour).unwrap_or(colors.ink3);
+            let swatch = div()
+                .flex_none()
+                .size(crate::theme::metrics::LABEL_DOT)
+                .rounded_full()
+                .bg(dot)
+                .border_1()
+                .border_color(colors.line);
+            let default = crate::state::labels::default_name(colour).unwrap_or("");
+            block = block.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(space::S12)
+                    .min_h(sizes::CONTROL)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(space::S8)
+                            .child(swatch)
+                            .child(
+                                div()
+                                    .text_size(text::BODY.size)
+                                    .text_color(colors.ink)
+                                    .child(default),
+                            ),
+                    )
+                    .child(side),
+            );
+        }
+        div().mt(space::S24).child(block)
     }
 
     fn note_key_move(&mut self) {
@@ -2102,6 +2281,12 @@ impl SettingsView {
         let mut body = div().flex().flex_col().children(rows);
         match section {
             Section::Keyboard => body = body.child(self.render_keyboard(colors, cx)),
+            Section::Appearance
+                if self.query.is_empty()
+                    || "label names colour".contains(&self.query.to_lowercase()) =>
+            {
+                body = body.child(self.render_label_names(colors, cx));
+            }
             Section::Advanced | Section::Browsing => {
                 body = body.child(self.render_actions(section, colors, cx));
             }

@@ -48,6 +48,8 @@ pub struct IconTile {
     fresh: bool,
     link: bool,
     editing: Option<crate::state::rename::RenameEdit>,
+    /// Disk Atlas's colour label, 1 to 7; 0 for none.
+    label: u8,
     selected: bool,
     cursor: bool,
     system: bool,
@@ -70,6 +72,7 @@ impl IconTile {
             fresh: false,
             link: entry.kind == NodeKind::Symlink,
             editing: None,
+            label: 0,
             selected: row.selected,
             cursor: row.cursor,
             system: false,
@@ -90,6 +93,12 @@ impl IconTile {
     /// Fades the thumbnail in (it arrived a moment ago).
     pub fn fresh(mut self, fresh: bool) -> Self {
         self.fresh = fresh;
+        self
+    }
+
+    /// The colour label (1 to 7) drawn as a dot before the name; 0 draws none.
+    pub fn label(mut self, colour: u8) -> Self {
+        self.label = colour;
         self
     }
 
@@ -202,6 +211,7 @@ impl RenderOnce for IconTile {
                 ),
         };
 
+        let label_name = self.name.clone();
         let mut label = div()
             .w_full()
             .h(px(LABEL_HEIGHT))
@@ -209,9 +219,47 @@ impl RenderOnce for IconTile {
             .text_center()
             .line_clamp(2)
             .text_color(name_color)
-            .child(self.name);
+            .child(label_name.clone());
         if self.link {
             label = label.italic();
+        }
+        let dot = (self.label != 0
+            && cx
+                .try_global::<crate::state::settings::Settings>()
+                .is_none_or(|s| s.bool_of("label_dots")))
+        .then(|| crate::theme::colors::label_colour(self.label))
+        .flatten();
+        if let Some(dot) = dot {
+            // The dot sits before the name; the pair is centred as the name alone would be.
+            label = div()
+                .w_full()
+                .h(px(LABEL_HEIGHT))
+                .overflow_hidden()
+                .flex()
+                .flex_row()
+                .justify_center()
+                .items_start()
+                .gap(space::S4)
+                .child(
+                    div()
+                        .flex_none()
+                        .mt(space::S4)
+                        .size(crate::theme::metrics::LABEL_DOT)
+                        .rounded_full()
+                        .bg(dot)
+                        .border_1()
+                        .border_color(colors.line),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_center()
+                        .line_clamp(2)
+                        .text_color(name_color)
+                        .when(self.link, |name| name.italic())
+                        .child(label_name),
+                );
         }
         if let Some(edit) = &self.editing {
             label = div()

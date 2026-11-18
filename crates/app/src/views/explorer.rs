@@ -1324,6 +1324,7 @@ impl Explorer {
         cx.background_executor()
             .spawn(async { crate::state::labels::save() })
             .detach();
+        crate::state::labels::touch(cx);
         cx.notify();
     }
 
@@ -2358,6 +2359,9 @@ impl Explorer {
         let thumbs = self.thumbnails.read(cx);
         let mut wants = Vec::new();
         let edge = thumbnails::edge_for(side - 16.0);
+        let label_folder = (!listing.in_results())
+            .then(|| listing.host_folder_path(cx))
+            .flatten();
         let len = listing.len();
         let rows = range
             .clone()
@@ -2377,6 +2381,9 @@ impl Explorer {
                         Some(
                             IconTile::new(&row, position, px(side))
                                 .decorate_with(decorate)
+                                .label(label_folder.as_ref().map_or(0, |folder| {
+                                    crate::state::labels::get(&folder.join(row.entry.name))
+                                }))
                                 .thumbnail(picture)
                                 .fresh(fresh)
                                 .system(listing.system_of(&row))

@@ -59,6 +59,12 @@ fn main() {
             cx.set_global(state::settings::Settings::load());
             state::device_access::DeviceAccess::start(cx);
             state::labels::load();
+            state::labels::sync_names(state::settings::Settings::get(cx));
+            cx.observe_global::<state::settings::Settings>(|cx| {
+                state::labels::sync_names(state::settings::Settings::get(cx));
+                state::labels::touch(cx);
+            })
+            .detach();
             // Reduced motion: the environment variable now, the system's answer shortly after.
             theme::motion::init(cx);
             frame_trace::init(cx);

@@ -24,7 +24,7 @@
 
 #![allow(
     dead_code,
-    reason = "`matches`, `counts`, `paths_with`, `colour_named` wait for lane Q's label: tag and the Labels sidebar section"
+    reason = "`matches`, `paths_with` are the search tag's and tests' hooks"
 )]
 
 use std::collections::HashMap;
@@ -57,6 +57,65 @@ pub fn default_name(colour: u8) -> Option<&'static str> {
         7 => "Orange",
         _ => return None,
     })
+}
+
+/// The most characters of a label name the user can set.
+pub const MAX_NAME: usize = 24;
+
+/// The setting key (a `label_name.` family key) that holds the name of `colour`.
+pub fn name_key(colour: u8) -> String {
+    format!("label_name.{colour}")
+}
+
+/// A name as typed, made storable: trimmed, control characters dropped, at most [`MAX_NAME`]
+/// characters. `None` when nothing is left (the default name applies then).
+pub fn clean_name(typed: &str) -> Option<String> {
+    let name: String = typed
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(MAX_NAME)
+        .collect();
+    let name = name.trim().to_owned();
+    (!name.is_empty()).then_some(name)
+}
+
+fn names() -> MutexGuard<'static, [Option<String>; 8]> {
+    static NAMES: OnceLock<Mutex<[Option<String>; 8]>> = OnceLock::new();
+    NAMES
+        .get_or_init(|| Mutex::new(Default::default()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// What `colour` is called: the user's name for it, else the default.
+pub fn name(colour: u8) -> String {
+    let custom = names().get(usize::from(colour)).cloned().flatten();
+    custom
+        .or_else(|| default_name(colour).map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// Reads the custom names from the settings (`label_name.<n>`). Run at start and after an edit.
+pub fn sync_names(settings: &crate::state::settings::Settings) {
+    let mut table = names();
+    for colour in 1..=7u8 {
+        table[usize::from(colour)] = settings.dynamic(&name_key(colour)).and_then(clean_name);
+    }
+}
+
+/// Counts every change to the labels or their names, so the sidebar redraws.
+#[derive(Default)]
+pub struct LabelRevision(pub u64);
+
+impl gpui::Global for LabelRevision {}
+
+/// Tells observers that labels or names changed.
+pub fn touch(cx: &mut gpui::App) {
+    let next = cx.try_global::<LabelRevision>().map_or(0, |r| r.0) + 1;
+    cx.set_global(LabelRevision(next));
 }
 
 /// The colour a typed name means (case-insensitive; the default names).
@@ -300,6 +359,24 @@ mod tests {
 
     fn p(s: &str) -> PathBuf {
         PathBuf::from(s)
+    }
+
+    #[test]
+    fn names_are_cleaned_and_fall_back() {
+        assert_eq!(
+            clean_name(
+                "  Work 
+"
+            ),
+            Some("Work".into())
+        );
+        assert_eq!(clean_name("   "), None);
+        assert_eq!(
+            clean_name(&"x".repeat(100)).map(|n| n.len()),
+            Some(MAX_NAME)
+        );
+        assert_eq!(name_key(6), "label_name.6");
+        assert_eq!(name(9), "");
     }
 
     #[test]
