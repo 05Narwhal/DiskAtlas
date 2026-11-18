@@ -477,6 +477,18 @@ pub mod aux {
     );
 }
 
+/// Actions of the file picker (`picker.rs`, `components/picker_bar.rs`). Not bound to a key of
+/// their own: Enter on a file and a double-click send `Accept` to the window.
+pub mod pick {
+    gpui::actions!(
+        pick,
+        [
+            /// Accept what is selected (Enter on a file, double-click, the primary button).
+            Accept,
+        ]
+    );
+}
+
 /// Actions of the Settings window.
 pub mod settings {
     gpui::actions!(

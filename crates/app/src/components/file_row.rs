@@ -276,6 +276,8 @@ pub struct FileRow {
     cursor: bool,
     /// True for a housekeeping item: drawn quieter.
     system: bool,
+    /// Drawn at the housekeeping opacity: a file the picker's chosen filter leaves out.
+    dimmed: bool,
     /// The list position, which keys the row's element (its hover state).
     position: usize,
     /// How much of the hover fill to draw, `0.0..=1.0`; `None` for a row not under the pointer.
@@ -331,6 +333,7 @@ impl FileRow {
             selected: row.selected,
             cursor: row.cursor,
             system: false,
+            dimmed: false,
             position,
             hover: None,
             under_plate: false,
@@ -394,6 +397,12 @@ impl FileRow {
         if colour != 0 {
             self.label = colour;
         }
+        self
+    }
+
+    /// Draws the row at the housekeeping opacity without changing its kind (the picker's filter).
+    pub fn dimmed(mut self, dimmed: bool) -> Self {
+        self.dimmed = dimmed;
         self
     }
 
@@ -628,7 +637,7 @@ impl RenderOnce for FileRow {
             )
             .child(kind_cell().text_color(other_color).child(self.kind));
 
-        let inner = inner.when(self.system, |inner| {
+        let inner = inner.when(self.system || self.dimmed, |inner| {
             inner.opacity(metrics::SYSTEM_ITEM_OPACITY)
         });
         let mut frame = row_frame().id(("file-row", self.position)).child(inner);
