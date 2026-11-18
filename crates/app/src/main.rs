@@ -25,6 +25,7 @@ mod format;
 mod frame_trace;
 mod keymap;
 mod logging;
+mod media;
 mod ops;
 mod picker;
 mod platform;
@@ -191,6 +192,8 @@ fn main() {
         None
     };
 
+    // Staged copies of media from a previous run are stale.
+    media::extract::clear();
     Application::new()
         .with_assets(assets::Assets)
         .run(move |cx: &mut App| {

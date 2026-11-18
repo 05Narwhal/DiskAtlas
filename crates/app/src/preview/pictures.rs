@@ -258,7 +258,7 @@ fn animated_webp(bytes: &[u8]) -> anyhow::Result<ImagePreview> {
 }
 
 /// Orients, scales to `VIEW_EDGE` and turns one decoded picture into a preview.
-fn finish(image: DynamicImage, orientation: u16) -> anyhow::Result<ImagePreview> {
+pub(super) fn finish(image: DynamicImage, orientation: u16) -> anyhow::Result<ImagePreview> {
     let image = match orientation {
         2 => image.fliph(),
         3 => image.rotate180(),

@@ -291,6 +291,7 @@ mod tests {
                 creator: *b"ttxt",
             }),
             format,
+            host_path: None,
         }
     }
 

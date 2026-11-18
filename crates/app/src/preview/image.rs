@@ -431,6 +431,7 @@ mod tests {
             stream: Stream::Data,
             finder_codes: None,
             format: None,
+            host_path: None,
         }
     }
 

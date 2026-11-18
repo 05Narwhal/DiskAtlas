@@ -1,0 +1,279 @@
+// Disk Atlas - A cross-platform filesystem explorer.
+//
+// Copyright (C) 2026 Julian A. Loy.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//
+// See the LICENSE file for the full license text.
+
+//! The ffmpeg sidecar: finding it, running it with limits, taking a frame.
+//!
+//! Port of Lumen's `Ffmpeg` handle, cut to what a preview needs. Lookup order:
+//! `DISK_ATLAS_FFMPEG_DIR`, the directory of the executable, then `PATH`.
+
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, bail, ensure};
+
+use super::{job, probe};
+
+/// Names a directory that holds `ffmpeg` and `ffprobe`.
+pub const ENV_DIR: &str = "DISK_ATLAS_FFMPEG_DIR";
+
+/// Most bytes of ffprobe's JSON read. Tags are the only unbounded part.
+pub const PROBE_CAP: usize = 256 * 1024;
+
+/// How long ffprobe may run on one file.
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Most bytes of one poster frame (a JPEG) read.
+pub const POSTER_CAP: usize = 8 * 1024 * 1024;
+
+/// How long a poster frame may take.
+pub const POSTER_TIMEOUT: Duration = Duration::from_secs(15);
+
+const EXE: &str = if cfg!(windows) { ".exe" } else { "" };
+
+/// The two programs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ffmpeg {
+    /// The `ffmpeg` executable.
+    pub ffmpeg: PathBuf,
+    /// The `ffprobe` executable.
+    pub ffprobe: PathBuf,
+}
+
+/// The sidecar, found once per run. `None` when it is not installed.
+pub fn get() -> Option<&'static Ffmpeg> {
+    static FOUND: OnceLock<Option<Ffmpeg>> = OnceLock::new();
+    FOUND.get_or_init(locate).as_ref()
+}
+
+fn locate() -> Option<Ffmpeg> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = std::env::var_os(ENV_DIR) {
+        dirs.push(PathBuf::from(dir));
+    }
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    {
+        dirs.push(dir);
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    dirs.iter().find_map(|dir| in_dir(dir))
+}
+
+fn in_dir(dir: &Path) -> Option<Ffmpeg> {
+    let ffmpeg = dir.join(format!("ffmpeg{EXE}"));
+    let ffprobe = dir.join(format!("ffprobe{EXE}"));
+    (ffmpeg.is_file() && ffprobe.is_file()).then_some(Ffmpeg { ffmpeg, ffprobe })
+}
+
+/// A command for `program` with no console window and nothing on stdin.
+pub fn command(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+/// Runs `command` and returns what it wrote to stdout, at most `cap` bytes,
+/// within `timeout`. The child is in the job object and is killed when the
+/// time or the cap runs out, or `cancel` is set. Blocking.
+pub fn run_capped(
+    mut command: Command,
+    cap: usize,
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+) -> anyhow::Result<Vec<u8>> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| {
+            anyhow!(
+                "could not start {}: {error}",
+                command.get_program().to_string_lossy()
+            )
+        })?;
+    job::adopt(&child);
+    let mut stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = (&mut stdout).take(cap as u64 + 1).read_to_end(&mut bytes);
+        bytes
+    });
+    let started = Instant::now();
+    let mut gave_up = false;
+    while !reader.is_finished() {
+        if started.elapsed() > timeout || cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            gave_up = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // The reader is done (end of output or the cap) or we are giving up: either way the child ends.
+    let exited = child.try_wait().ok().flatten();
+    if exited.is_none() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    let bytes = reader.join().map_err(|_| anyhow!("reader panicked"))?;
+    ensure!(!gave_up, "ffmpeg took too long");
+    ensure!(bytes.len() <= cap, "ffmpeg wrote more than {cap} bytes");
+    ensure!(exited.unwrap_or(status).success(), "ffmpeg failed");
+    Ok(bytes)
+}
+
+impl Ffmpeg {
+    /// What `ffprobe` says about `path`.
+    pub fn probe(&self, path: &Path, cancel: Option<&AtomicBool>) -> anyhow::Result<probe::Probe> {
+        let mut command = command(&self.ffprobe);
+        command
+            .args([
+                "-v",
+                "error",
+                "-print_format",
+                "json",
+                "-show_format",
+                "-show_streams",
+            ])
+            .arg("-i")
+            .arg(path);
+        let json = run_capped(command, PROBE_CAP, PROBE_TIMEOUT, cancel)?;
+        probe::parse(&json)
+    }
+
+    /// One frame at `at` seconds as JPEG bytes, scaled down to `max_width`.
+    /// `cover` takes the attached picture of an audio file instead.
+    pub fn poster(
+        &self,
+        path: &Path,
+        at: f64,
+        max_width: u32,
+        cover: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> anyhow::Result<Vec<u8>> {
+        ensure!(at.is_finite() && at >= 0.0, "bad poster time");
+        let mut command = command(&self.ffmpeg);
+        command.args(["-v", "error", "-an", "-sn"]);
+        if !cover {
+            command.args(["-ss", &format!("{at:.3}")]);
+        }
+        command.arg("-i").arg(path);
+        if cover {
+            command.args(["-map", "0:v:0"]);
+        }
+        // `-2` for the height would be shorter, but old builds refuse it.
+        let scale = format!("scale=w='min(iw,{max_width})':h='trunc(ow/a/2)*2'");
+        command.args([
+            "-frames:v",
+            "1",
+            "-vf",
+            &scale,
+            "-q:v",
+            "3",
+            "-f",
+            "image2pipe",
+            "-c:v",
+            "mjpeg",
+            "pipe:1",
+        ]);
+        let bytes = run_capped(command, POSTER_CAP, POSTER_TIMEOUT, cancel)?;
+        if bytes.is_empty() && at > 0.0 && !cover {
+            // A seek past the end gives no frame; the first one does.
+            return self.poster(path, 0.0, max_width, cover, cancel);
+        }
+        if bytes.is_empty() {
+            bail!("no frame");
+        }
+        Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With ffmpeg installed: makes a two-second test clip, probes it and takes a poster. Without
+    /// it the test has nothing to say and passes.
+    #[test]
+    fn probes_and_posters_a_real_clip() {
+        let Some(tools) = get() else { return };
+        let dir = std::env::temp_dir().join(format!("da-ffmpeg-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("clip.mp4");
+        let mut make = command(&tools.ffmpeg);
+        make.args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=320x180:rate=25:duration=2",
+        ])
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            "-shortest",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(&clip);
+        run_capped(make, 1024, Duration::from_secs(60), None).unwrap();
+        let probe = tools.probe(&clip, None).unwrap();
+        let video = probe.video.unwrap();
+        assert_eq!((video.width, video.height), (320, 180));
+        assert!(probe.audio.is_some());
+        assert!(probe.duration.unwrap() > 1.5);
+        let jpeg = tools.poster(&clip, 0.2, 160, false, None).unwrap();
+        assert_eq!(&jpeg[..2], &[0xff, 0xd8]);
+        // Not a media file: refused with a sentence, not a hang or a panic.
+        let junk = dir.join("junk.mp4");
+        std::fs::write(&junk, b"definitely not a video").unwrap();
+        assert!(tools.probe(&junk, None).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_runaway_child_is_cut_off_by_the_cap_and_the_clock() {
+        let Some(tools) = get() else { return };
+        // ffmpeg's null source writes forever to a pipe.
+        let mut endless = command(&tools.ffmpeg);
+        endless.args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=64x64:rate=1000",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ]);
+        assert!(run_capped(endless, 4096, Duration::from_secs(20), None).is_err());
+    }
+}

@@ -54,6 +54,7 @@ pub mod highlight;
 pub mod html;
 pub mod image;
 pub mod markdown;
+pub mod media;
 pub mod model;
 pub mod pictures;
 pub mod raw;
@@ -101,6 +102,8 @@ pub struct Subject {
     /// The volume's `VolumeInfo::format` ("HFS", "HFS+"), which decides the
     /// fallback text encoding.
     pub format: Option<&'static str>,
+    /// The file's path on this computer when it is a host file (video and audio need a real file).
+    pub host_path: Option<std::path::PathBuf>,
 }
 
 /// The first bytes of the stream, read once and shown to every provider.
@@ -284,11 +287,12 @@ pub struct ImagePreview {
 }
 
 impl ImagePreview {
-    fn cost(&self) -> u64 {
+    pub(super) fn cost(&self) -> u64 {
         u64::from(self.width) * u64::from(self.height) * 4 * self.frames as u64
     }
 }
 
+pub use media::MediaPreview;
 pub use model::ModelPreview;
 
 /// What a provider made of the file.
@@ -301,6 +305,8 @@ pub enum Content {
     Pixels(ImagePreview),
     /// A 3D model, already parsed and welded.
     Model(ModelPreview),
+    /// A video or audio file, probed, with a poster when there is one.
+    Media(MediaPreview),
 }
 
 /// What the Preview tab shows.
@@ -312,6 +318,8 @@ pub enum Preview {
     Image(ImagePreview),
     /// A 3D model: the viewer draws it.
     Model(ModelPreview),
+    /// A video or audio file.
+    Media(MediaPreview),
     /// No provider wanted the file. The panel opens on the Bytes tab.
     None,
 }
@@ -323,7 +331,17 @@ impl Preview {
             Self::Text(text) => text.cost(),
             Self::Image(image) => image.cost(),
             Self::Model(model) => model.cost(),
+            Self::Media(media) => media.cost(),
             Self::None => 0,
+        }
+    }
+
+    /// The picture whose texture the cache must release with the preview.
+    pub fn picture(&self) -> Option<&Arc<RenderImage>> {
+        match self {
+            Self::Image(image) => Some(&image.image),
+            Self::Media(media) => media.poster.as_ref().map(|poster| &poster.image),
+            _ => None,
         }
     }
 }
@@ -360,6 +378,7 @@ pub fn providers() -> &'static [&'static dyn PreviewProvider] {
         &pictures::PictureProvider,
         &image::ImageProvider,
         &model::ModelProvider,
+        &media::MediaProvider,
         &text::TextProvider,
     ]
 }
@@ -438,6 +457,7 @@ fn load_with(
     let preview = match content {
         Content::Text(text) => Preview::Text(text),
         Content::Model(model) => Preview::Model(model),
+        Content::Media(media) => Preview::Media(media),
         Content::Pixels(image) => Preview::Image(image),
         Content::Image(encoded) => {
             check_image(&encoded)?;
@@ -566,6 +586,7 @@ mod tests {
                 stream: Stream::Data,
                 finder_codes: None,
                 format: None,
+                host_path: None,
             }
         }
     }

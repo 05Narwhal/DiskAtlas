@@ -49,7 +49,10 @@ use crate::keymap::{self, QUICK_LOOK, QUICK_LOOK_BUTTON, controls, quick_look as
 use crate::platform::keep_on_top;
 use crate::preview::html as html_rules;
 use crate::preview::markdown::{self, Doc};
-use crate::preview::{ImagePreview, MAX_TEXT_BYTES, ModelPreview, Preview, TextPreview};
+use crate::preview::media::MediaKind;
+use crate::preview::{
+    ImagePreview, MAX_TEXT_BYTES, MediaPreview, ModelPreview, Preview, TextPreview,
+};
 use crate::state::facts::{DetailRow, kind_text, tab_rows};
 use crate::state::listing::Motion;
 use crate::state::quick_look::{LoadState, QuickLook, Tab, tab_after_fork_switch};
@@ -668,7 +671,61 @@ impl QuickLookPanel {
                 .into_any_element(),
             LoadState::Ready(Preview::Image(image)) => Self::image_tab(&image).into_any_element(),
             LoadState::Ready(Preview::Model(model)) => self.model_tab(&model, colors, cx),
+            LoadState::Ready(Preview::Media(media)) => Self::media_tab(&media, colors),
         }
+    }
+
+    /// Video or audio: the poster over the facts, or the notice when ffmpeg is missing.
+    fn media_tab(media: &MediaPreview, colors: &Colors) -> AnyElement {
+        if !media.sidecar {
+            let what = match media.kind {
+                MediaKind::Video => "videos",
+                MediaKind::Audio => "audio",
+            };
+            return message(
+                &format!("Install ffmpeg to play {what}."),
+                Some("Put ffmpeg and ffprobe next to Disk Atlas, or on your PATH."),
+                colors,
+            )
+            .into_any_element();
+        }
+        let facts = media.facts().into_iter().map(|(label, value)| {
+            div()
+                .flex()
+                .gap(space::S8)
+                .child(
+                    div()
+                        .w(metrics::QUICK_LOOK_MEDIA_LABEL)
+                        .flex_none()
+                        .text_color(colors.ink3)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_color(colors.ink2)
+                        .child(SharedString::from(value)),
+                )
+        });
+        let poster = media
+            .poster
+            .as_ref()
+            .map(|poster| div().flex_1().min_h_0().child(Self::image_tab(poster)));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(poster)
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(space::S4)
+                    .p(space::S16)
+                    .text_size(text::SMALL.size)
+                    .children(facts),
+            )
+            .into_any_element()
     }
 
     /// A 3D model: Shaded / Wireframe / Reset over the GPU viewport, the facts under it.

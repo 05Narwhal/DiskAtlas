@@ -1,0 +1,230 @@
+// Disk Atlas - A cross-platform filesystem explorer.
+//
+// Copyright (C) 2026 Julian A. Loy.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//
+// See the LICENSE file for the full license text.
+
+//! What `ffprobe` says, parsed defensively. Its output is derived from a
+//! hostile file: every number is clamped and every string is cut.
+
+use anyhow::{Context as _, ensure};
+use serde_json::Value;
+
+/// Longest tag text kept, in characters.
+const TAG_CHARS: usize = 300;
+
+/// Largest picture edge believed.
+const MAX_EDGE: u32 = 32_768;
+
+/// Longest duration believed: a year.
+const MAX_SECONDS: f64 = 31_536_000.0;
+
+/// The first video stream.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VideoInfo {
+    /// Codec short name ("h264").
+    pub codec: String,
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Frames per second, when it says (clamped to 1..=240).
+    pub fps: Option<f64>,
+}
+
+/// The first audio stream.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioInfo {
+    /// Codec short name ("aac").
+    pub codec: String,
+    /// Samples per second.
+    pub sample_rate: Option<u32>,
+    /// Channel count.
+    pub channels: Option<u32>,
+}
+
+/// What is known about a media file. Every field can be missing.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Probe {
+    /// Container names ("mov,mp4,m4a,3gp,3g2,mj2").
+    pub container: Option<String>,
+    /// Length in seconds.
+    pub duration: Option<f64>,
+    /// Overall bit rate.
+    pub bit_rate: Option<u64>,
+    /// The first real video stream (not a cover picture).
+    pub video: Option<VideoInfo>,
+    /// The first audio stream.
+    pub audio: Option<AudioInfo>,
+    /// True when a still picture is attached (album art).
+    pub has_cover: bool,
+    /// Title tag.
+    pub title: Option<String>,
+    /// Artist tag.
+    pub artist: Option<String>,
+    /// Album tag.
+    pub album: Option<String>,
+}
+
+fn text(value: Option<&Value>) -> Option<String> {
+    let text = value?.as_str()?.trim();
+    let text: String = text
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(TAG_CHARS)
+        .collect();
+    (!text.is_empty()).then_some(text)
+}
+
+/// A number ffprobe wrote as a string or a number.
+fn number(value: Option<&Value>) -> Option<f64> {
+    let value = value?;
+    let n = value
+        .as_f64()
+        .or_else(|| value.as_str()?.trim().parse().ok())?;
+    n.is_finite().then_some(n)
+}
+
+fn edge(value: Option<&Value>) -> Option<u32> {
+    let n = number(value)?;
+    (1.0..=f64::from(MAX_EDGE)).contains(&n).then_some(n as u32)
+}
+
+/// "30000/1001" as 29.97.
+fn rate(value: Option<&Value>) -> Option<f64> {
+    let text = value?.as_str()?;
+    let (n, d) = text.split_once('/')?;
+    let (n, d): (f64, f64) = (n.trim().parse().ok()?, d.trim().parse().ok()?);
+    (d > 0.0 && n > 0.0).then(|| (n / d).clamp(1.0, 240.0))
+}
+
+/// Tag lookup that does not care about case (`TITLE`, `title`).
+fn tag(tags: Option<&Value>, name: &str) -> Option<String> {
+    let map = tags?.as_object()?;
+    map.iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .and_then(|(_, value)| text(Some(value)))
+}
+
+/// Parses the JSON of `ffprobe -show_format -show_streams`.
+pub fn parse(json: &[u8]) -> anyhow::Result<Probe> {
+    let root: Value = serde_json::from_slice(json).context("ffprobe wrote something unreadable")?;
+    let mut probe = Probe::default();
+    let format = root.get("format");
+    probe.container = text(format.and_then(|f| f.get("format_name")));
+    probe.duration =
+        number(format.and_then(|f| f.get("duration"))).filter(|d| (0.0..=MAX_SECONDS).contains(d));
+    probe.bit_rate = number(format.and_then(|f| f.get("bit_rate")))
+        .filter(|b| *b >= 0.0)
+        .map(|b| b as u64);
+    let format_tags = format.and_then(|f| f.get("tags"));
+    let streams = root.get("streams").and_then(Value::as_array);
+    for stream in streams.into_iter().flatten().take(64) {
+        let kind = stream
+            .get("codec_type")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let codec = text(stream.get("codec_name")).unwrap_or_default();
+        let attached = stream
+            .get("disposition")
+            .and_then(|d| d.get("attached_pic"))
+            .and_then(Value::as_i64)
+            == Some(1);
+        match kind {
+            "video" if attached => probe.has_cover = true,
+            "video" if probe.video.is_none() => {
+                if let (Some(width), Some(height)) =
+                    (edge(stream.get("width")), edge(stream.get("height")))
+                {
+                    probe.video = Some(VideoInfo {
+                        codec,
+                        width,
+                        height,
+                        fps: rate(stream.get("avg_frame_rate"))
+                            .or_else(|| rate(stream.get("r_frame_rate"))),
+                    });
+                }
+            }
+            "audio" if probe.audio.is_none() => {
+                probe.audio = Some(AudioInfo {
+                    codec,
+                    sample_rate: number(stream.get("sample_rate"))
+                        .filter(|r| (1.0..=768_000.0).contains(r))
+                        .map(|r| r as u32),
+                    channels: number(stream.get("channels"))
+                        .filter(|c| (1.0..=64.0).contains(c))
+                        .map(|c| c as u32),
+                });
+            }
+            _ => {}
+        }
+    }
+    probe.title = tag(format_tags, "title");
+    probe.artist = tag(format_tags, "artist");
+    probe.album = tag(format_tags, "album");
+    ensure!(
+        probe.video.is_some() || probe.audio.is_some(),
+        "This file has no picture or sound that ffmpeg can read."
+    );
+    Ok(probe)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_video_with_sound_and_tags() {
+        let json = br#"{"streams":[
+            {"codec_type":"video","codec_name":"h264","width":1920,"height":1080,"avg_frame_rate":"30000/1001","disposition":{"attached_pic":0}},
+            {"codec_type":"audio","codec_name":"aac","sample_rate":"48000","channels":2}],
+          "format":{"format_name":"mov,mp4","duration":"12.5","bit_rate":"4000000","tags":{"TITLE":"Clip","artist":"Me"}}}"#;
+        let probe = parse(json).unwrap();
+        let video = probe.video.unwrap();
+        assert_eq!((video.width, video.height), (1920, 1080));
+        assert!((video.fps.unwrap() - 29.97).abs() < 0.01);
+        assert_eq!(probe.audio.unwrap().sample_rate, Some(48000));
+        assert_eq!(probe.duration, Some(12.5));
+        assert_eq!(probe.title.as_deref(), Some("Clip"));
+        assert_eq!(probe.artist.as_deref(), Some("Me"));
+    }
+
+    #[test]
+    fn album_art_is_a_cover_not_a_video() {
+        let json = br#"{"streams":[
+            {"codec_type":"audio","codec_name":"mp3","sample_rate":"44100","channels":2},
+            {"codec_type":"video","codec_name":"mjpeg","width":600,"height":600,"disposition":{"attached_pic":1}}],
+          "format":{"duration":"200"}}"#;
+        let probe = parse(json).unwrap();
+        assert!(probe.video.is_none() && probe.has_cover && probe.audio.is_some());
+    }
+
+    #[test]
+    fn hostile_output_is_clamped_or_refused() {
+        assert!(parse(b"not json").is_err());
+        assert!(parse(br#"{"streams":[],"format":{}}"#).is_err());
+        let json = format!(
+            r#"{{"streams":[{{"codec_type":"video","codec_name":"x","width":4000000000,"height":10,"avg_frame_rate":"1/0"}},
+               {{"codec_type":"audio","codec_name":"y","sample_rate":"1e99","channels":-3}}],
+              "format":{{"duration":"1e300","bit_rate":"-5","tags":{{"title":"{}"}}}}}}"#,
+            "a\\u0007".repeat(5000)
+        );
+        let probe = parse(json.as_bytes()).unwrap();
+        assert!(probe.video.is_none(), "an absurd width is not believed");
+        assert!(probe.duration.is_none() && probe.bit_rate.is_none());
+        let audio = probe.audio.unwrap();
+        assert!(audio.sample_rate.is_none() && audio.channels.is_none());
+        let title = probe.title.unwrap();
+        assert_eq!(title.chars().count(), TAG_CHARS);
+        assert!(!title.contains('\u{7}'));
+    }
+}

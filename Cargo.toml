@@ -117,6 +117,12 @@ resvg = { version = "0.45", default-features = false }
 wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "vulkan", "wgsl"] }
 # Blocks on wgpu's adapter and device futures on a background thread. MIT OR Apache-2.0.
 pollster = "0.4"
+# Video and audio output for the Quick Look player (X2 P3, 2026-11-18). Apache-2.0, 0.18.2 released
+# 2026-08-16. WASAPI / CoreAudio / ALSA; the audio clock drives video timing.
+cpal = "0.18"
+# Job object around the ffmpeg children so they die with the app (X2 P3). MIT OR Apache-2.0, 2.1.0
+# released 2026-11-10. A safe wrapper: no `unsafe` of ours, so no ask for lane S.
+win32job = "2"
 # Markdown parser for the rendered preview (MIT, 0.13.6 current as of 2026-11-16). Lane Q, X12.
 pulldown-cmark = { version = "0.13", default-features = false }
 
