@@ -32,3 +32,23 @@ Branch `lane-p-preview`, worktree `.worktrees/lane-p`.
 - Zoom re-decode at 1:1 (spec 4.2 last bullet) not built; images are scaled to 4096 at decode. Existing PNG/JPEG/GIF/BMP/TIFF/WebP-still path still uses GPUI's decoder (no downscale).
 - The pane's peek still shows animated pictures as a still (only Quick Look has the element id).
 - Hand-check: open .svg, .ico, .tga, .qoi, .webp (animated), .gif, a .CR2/.NEF/.ARW/.DNG and .CR3 photo in Quick Look.
+
+## P3 part 1 done (2026-11-18); P3 is NOT finished
+Built (commit "P3 (part 1)"):
+- `crates/app/src/media/`: `ffmpeg.rs` (locate: `DISK_ATLAS_FFMPEG_DIR`, exe dir, PATH; `run_capped` with output cap, timeout, cancel; `poster`; probe), `probe.rs` (defensive ffprobe JSON parser, 3 tests), `job.rs` (kill-on-close job object through `win32job`, so no `unsafe` and **no ask for lane S**), `extract.rs` (extraction cache: 2 GiB per file, 4 GiB total, oldest out, cleared at start, names made here, 2 tests).
+- `preview/media.rs`: `MediaProvider`, `MediaPreview { kind, path, probe, poster, sidecar }`, `facts()` (Title, Artist, Album, Duration, Video, Audio, Bit rate) = the provider function for Properties' Media section. `Preview::Media`, `Content::Media`, `Preview::picture()` (cache release covers posters). `Subject.host_path` added (filled from the listing for host files, else the file is staged).
+- Quick Look tab: poster over facts, or "Install ffmpeg to play videos/audio." with a path hint. Pane peek shows the poster.
+- Deps (Cargo.toml comments): `cpal` 0.18 (Apache-2.0, 2026-08-16), `win32job` 2 (MIT/Apache, 2026-11-10), `serde_json` into the app crate.
+- Checks: `cargo check`, clippy -D warnings (app), `cargo test -p disk-atlas media::` 11 pass (incl. a real ffmpeg clip: probe, poster, runaway child cut off). No screenshot yet; workspace tests and light/dark shots belong to the checkpoint.
+- The ffmpeg on this PATH is a 2013 build: `scale=-2` is refused there, so posters use `h='trunc(ow/a/2)*2'`.
+
+## P3 left (next session: "unit P3, part 2")
+1. **The player** in Quick Look (`MediaPreview.path` is the file; it carries `#[allow(dead_code)]` until used): video frames via `ffmpeg -ss t -i f -f rawvideo -pix_fmt bgra -vf scale=<fit, max 1920 wide>` piped into a GPUI `RenderImage` per frame (release the old with `drop_image`; *verify* and record the per-frame cost); audio via a second ffmpeg to `f32le` 48 kHz stereo into a `cpal` stream built on its own thread (Stream is not `Send`); the audio clock drives video; seek = restart both children; controls: play/pause (click, K), scrub with hover time, ±5 s (←/→), volume, mute (M), loop, elapsed/total, fade after 2 s idle. Children go through `ffmpeg::command` and `job::adopt`; kill on drop and on leaving the file.
+2. Video thumbnails inside disks (icon view): same path, `ffmpeg::poster` on a staged copy (host files keep the shell thumbnail).
+3. Properties Media section: wire `MediaPreview::facts()` through L5's `MetaProvider` — L5 is not on `dev`, so **ask for lane L**: call it when L5 lands.
+4. The poster from the shell thumbnail when ffmpeg is missing: not built (Subject had no host path before; it does now, so a `shell` thumbnail call can use `host_path`).
+5. Checkpoint (◆): fmt, clippy, `cargo test --workspace`, light and dark screenshots of Quick Look on a video, an audio file and with ffmpeg missing (`DISK_ATLAS_FFMPEG_DIR` pointing at an empty dir does not hide PATH; rename or clear PATH for the run), then rebase on `dev` and fast-forward.
+- dev fast-forward: not done (P3 not finished).
+
+## Hand-check for Julian (after P3 part 2)
+- Install ffmpeg or put `ffmpeg`/`ffprobe` beside the exe; open an .mp4, .mkv, .mp3 with cover art in Quick Look: poster, facts. With ffmpeg absent: the "Install ffmpeg" notice.
