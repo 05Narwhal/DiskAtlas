@@ -808,8 +808,12 @@ pub struct Sizes {
     /// The wait before the next save of `unsaved`, when one is pending.
     save_timer: Option<Task<()>>,
     /// When the last save was made, or the app started: saves are at least
-    /// [`saved_sizes::SAVE_EVERY`] apart.
+    /// [`saved_sizes::MIN_GAP`] apart.
     last_save: Instant,
+    /// The first and the latest change not yet saved, which pace the save
+    /// ([`saved_sizes::save_at`]).
+    first_change: Instant,
+    last_change: Instant,
     signal: Arc<Signal>,
     /// The watchers' sinks send here; one thread applies what arrives.
     batches: std::sync::mpsc::Sender<BatchMessage>,
@@ -839,8 +843,8 @@ impl Sizes {
             }),
             cx.observe(&listing, |this, _listing, cx| this.listing_changed(cx)),
             cx.observe_global::<Settings>(|this, cx| this.settings_changed(cx)),
-            // GPUI polls this for 100 ms (`SHUTDOWN_TIMEOUT`); the timed save is the backstop.
-            cx.on_app_quit(|this, cx| this.save_unsaved(cx)),
+            // No save at quit: GPUI gives all quit tasks together 100 ms (`SHUTDOWN_TIMEOUT`),
+            // too little for a big drive. Sizes are saved when they settle (`mark_unsaved`).
         ];
         let signal = Arc::new(Signal::default());
         let waiting = Arc::clone(&signal);
@@ -883,6 +887,8 @@ impl Sizes {
             unsaved: HashSet::new(),
             save_timer: None,
             last_save: Instant::now(),
+            first_change: Instant::now(),
+            last_change: Instant::now(),
             signal,
             batches,
             _drain: drain,
@@ -1246,8 +1252,8 @@ impl Sizes {
         }
     }
 
-    /// `source`'s numbers changed: it is saved at the next save, at least
-    /// [`saved_sizes::SAVE_EVERY`] after the last one. One timer at a time.
+    /// `source`'s numbers changed: it is saved once the changes settle, paced by
+    /// [`saved_sizes::save_at`]. One timer at a time; it sleeps again while changes keep coming.
     fn mark_unsaved(&mut self, source: SourceId, cx: &mut Context<Self>) {
         let saveable = matches!(
             self.hosts.get(&source),
@@ -1256,13 +1262,28 @@ impl Sizes {
         if !saveable {
             return;
         }
+        let now = Instant::now();
+        if self.unsaved.is_empty() {
+            self.first_change = now;
+        }
+        self.last_change = now;
         self.unsaved.insert(source);
         if self.save_timer.is_some() {
             return;
         }
-        let wait = saved_sizes::wait_before_save(self.last_save, Instant::now());
         self.save_timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(wait).await;
+            loop {
+                let Ok(due) = this.update(cx, |this, _| {
+                    saved_sizes::save_at(this.last_save, this.first_change, this.last_change)
+                }) else {
+                    return;
+                };
+                let now = Instant::now();
+                if due <= now {
+                    break;
+                }
+                cx.background_executor().timer(due - now).await;
+            }
             this.update(cx, |this, cx| {
                 this.save_timer = None;
                 this.last_save = Instant::now();
