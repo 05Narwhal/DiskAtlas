@@ -6,7 +6,7 @@ Branch `lane-s-system`, worktree `.worktrees/lane-s`. Spec: `design/x2-look-reac
 
 None yet.
 
-## S1: the leak, the crash, the missing disk (§3.1). In progress (session 1 of 2)
+## S1: the leak, the crash, the missing disk (§3.1). In progress (session 2 of 3)
 
 ### Done
 
@@ -19,13 +19,26 @@ None yet.
 - **Image caches are bounded and free their textures**: thumbnails (512 entries / 48 MB, `cx.drop_image` on evict), Quick Look and the model view drop theirs; the shell and cloud icons are a fixed few. `ChunkCache` is 256 MB. `MetaCache` is capped at 2M records (up to about 0.5–1 GB at the 255-byte text cap: worth a smaller cap in the budget).
 - A lead that turned out wrong: raw volumes on the Lexars are not eagerly indexed, because there is no NTFS reader (they show as unsupported). The 475k items came from a host-root index.
 
-### Left for session 2
+### Session 2 (2026-11-18)
 
-1. Bounded quit: background size saves as above; settings flush stays.
-2. Measure with `memwatch.ps1`, in a release build: idle; indexing `C:` (search on the host root); a big picture folder in icon view; Quick Look open. Record the peaks. Things to watch: does private bytes come back down after the index finishes (the walker's buffers, `Search::indexes` keeping every index for the session, `LastSearch` holding hits)? Does GPU memory grow while scrolling icons?
-3. Write the measured budget into `performance.md` (Y12) and a cap for every cache this spec names.
-4. Hypothesis 4 (elevated: helper, keyboard hook agent) only if 1 to 3 do not explain the crash of CPM and Seelen UI.
+- **Quit fixed** (`420dd64`): host size tables save when they settle (`saved_sizes::save_at`: 5 s quiet, at least 60 s apart, at most 5 min after the first unsaved change), and quit no longer saves them, so GPUI's 100 ms quit budget only holds the settings flush. Writes already went through `.tmp` + rename. Measured: Alt+F4 to exit in 1.1 s, no timeout. Test: `saves_wait_for_quiet_within_the_gap_and_the_cap`.
+- **Measured** (table in `performance.md` › "Memory (X2 S1, Y12)"). Idle 99 MB (157 MB with folder sizes, from `C:`'s 96.7 MB saved size tree). Searching Home builds an index of **4.77M entries = 361 MB** (79.4 B/entry, on budget), build peak 1.38x, all returned on drop (`index_mem` example). GPU memory flat at 26.5 MB.
+- **The "leak" is not a leak**: the 475k in the spec was likely 4.75M. Each searched place's index stays in `Search::indexes` for the whole session at ~80 B/entry, so Home + `C:\` + `X:\` can hold well over 1 GB, plus the size trees. That is what Windows flagged (RADAR_PRE_LEAK watches commit growth). The fix (an index budget with eviction) belongs in `state/search.rs`, which P7 rewrites: written as an ask for P below.
+- Driving the app: `WScript.Shell.SendKeys` lost keys (Ctrl+L typed into the list). `tools/screenshot/shot.ps1 key|type -ProcId` works. Driver script: `scratchpad/drive2.ps1` (not kept; it is short: launch, memwatch, `shot.ps1 key ctrl+f`, `type`, waits, Alt+F4).
+
+### Left for session 3
+
+1. Measure a big picture folder in icon view (`C:\Users\Julian\Pictures\Lumen Library\derivatives\faces`, 8,792 images) and Quick Look stepping through 40 of them: private bytes and GPU memory, and whether they come back down. Navigate with `shot.ps1 key ctrl+l` then `type`.
+2. Measure two places indexed in one session (Home, then `X:\`) to confirm the indexes add up.
+3. Caps for every cache the spec names, written next to each (rule 5) and into `performance.md`: thumbnails (512 / 48 MB, already), Quick Look (`PREVIEW_CACHE` 8), `ChunkCache` 256 MB, `MetaCache` 2M records (lower it: suggest 500k), host size trees (one per drive). The search index budget is P's ask.
+4. Hypothesis 4 (elevated: helper, keyboard hook agent) only if the measurements do not explain the crashes of CPM and Seelen UI.
+
+### Asks for lane P (from S1)
+
+- **P7: an index memory budget.** `Search::indexes` keeps every built index for the session at ~80 B/entry (Home alone: 4.77M entries, 361 MB). Add a budget (suggest 768 MB of `Index::heap_bytes` across ready indexes), evicting the least recently searched index that is not the current source's; an evicted host index goes back to `Absent` and rebuilds on the next search (or loads, once P7 persists host indexes). Drop `LastSearch` with the evicted index. Record the cap in `performance.md` › "Memory".
 
 ### Hand-check for Julian
+
+- Quit after a long session (a whole drive measured): the window closes at once and the log has no `timed out waiting on app_will_quit`.
 
 - Sidebar › Disks lists both Lexar NM790s and the ADATA, elevated and not, each Lexar with its letter in the detail column.
