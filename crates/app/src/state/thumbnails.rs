@@ -40,6 +40,8 @@ use image::{DynamicImage, Frame, ImageFormat, ImageReader, Limits, imageops::Fil
 
 use super::sources::SourceId;
 use super::thumb_cache;
+use crate::media::{extract, ffmpeg};
+use crate::preview::media::MediaKind;
 use crate::preview::{MAX_IMAGE_FILE, exif, read_prefix};
 
 /// Pictures decoded at the same time.
@@ -115,6 +117,20 @@ pub fn eligible(name: &str, kind: NodeKind, size: Option<u64>) -> bool {
         && name
             .rsplit_once('.')
             .is_some_and(|(_, extension)| decoder_of(extension).is_some())
+}
+
+/// Largest video copied out of a disk just to take its thumbnail (up to `THUMB_JOBS` copies exist
+/// at once, so the temporary folder holds at most four times this).
+const MAX_VIDEO_THUMB_FILE: u64 = 128 * 1024 * 1024;
+
+/// True for a video the ffmpeg sidecar can take a poster of: it is installed, the file is not
+/// empty and small enough to copy out of a disk (X2 P3). On a Windows host file the shell's
+/// thumbnail comes first; this is what is left when it has none.
+pub fn video_eligible(name: &str, kind: NodeKind, size: Option<u64>) -> bool {
+    kind == NodeKind::File
+        && size.is_some_and(|size| size > 0 && size <= MAX_VIDEO_THUMB_FILE)
+        && MediaKind::of_name(name) == Some(MediaKind::Video)
+        && ffmpeg::get().is_some()
 }
 
 /// Files the shell can draw a thumbnail of that no in-app decoder reads: video, PDF, Office,
@@ -369,7 +385,8 @@ fn make(want: &Want) -> Option<(Arc<RenderImage>, u64)> {
         return render_image(hit);
     }
     let small = picture(want.fs.as_ref(), want.key.node, &want.name, want.key.edge)
-        .or_else(|| shell(want))?;
+        .or_else(|| shell(want))
+        .or_else(|| video_poster(want))?;
     if let (Some((_, dir)), Some(name)) = (&cache, &cache_name) {
         thumb_cache::store(dir, name, &small);
         if STORES
@@ -405,6 +422,43 @@ fn shell(want: &Want) -> Option<image::RgbaImage> {
     } else {
         found
     })
+}
+
+/// A frame at 10% of a video, by the ffmpeg sidecar. A file inside a disk is copied to the
+/// extraction cache first, and the copy is removed again.
+fn video_poster(want: &Want) -> Option<image::RgbaImage> {
+    if MediaKind::of_name(&want.name) != Some(MediaKind::Video) || want.size > MAX_VIDEO_THUMB_FILE
+    {
+        return None;
+    }
+    let tools = ffmpeg::get()?;
+    let never = AtomicBool::new(false);
+    let host = want.path.as_deref().filter(|path| path.is_file());
+    let staged = match host {
+        Some(_) => None,
+        None => {
+            let source = want.fs.open(want.key.node, Stream::Data).ok()?;
+            extract::stage(source.as_ref(), &want.name, &never)
+                .ok()??
+                .into()
+        }
+    };
+    let path = host.or(staged.as_deref())?;
+    let made = (|| {
+        let at = tools
+            .probe(path, Some(&never))
+            .ok()
+            .and_then(|probe| probe.duration)
+            .map_or(0.0, |duration| duration * 0.1);
+        let jpeg = tools
+            .poster(path, at, want.key.edge, false, Some(&never))
+            .ok()?;
+        shrink(&jpeg, ImageFormat::Jpeg, want.key.edge)
+    })();
+    if let Some(copy) = &staged {
+        let _ = std::fs::remove_file(copy);
+    }
+    made
 }
 
 /// The freedesktop thumbnail of a host file (Linux only).

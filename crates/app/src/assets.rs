@@ -57,6 +57,16 @@ pub mod icon {
     pub const FOLDER: &str = "icons/folder.svg";
     /// File row icon.
     pub const FILE: &str = "icons/file.svg";
+    /// Media player: play.
+    pub const MEDIA_PLAY: &str = "icons/media_play.svg";
+    /// Media player: pause.
+    pub const MEDIA_PAUSE: &str = "icons/media_pause.svg";
+    /// Media player: volume on.
+    pub const MEDIA_VOLUME: &str = "icons/media_volume.svg";
+    /// Media player: muted.
+    pub const MEDIA_MUTE: &str = "icons/media_mute.svg";
+    /// Media player: loop.
+    pub const MEDIA_REPEAT: &str = "icons/media_repeat.svg";
 }
 
 macro_rules! embed {
@@ -85,6 +95,11 @@ static ICONS: &[(&str, &[u8])] = embed![
     "contract",
     "folder",
     "file",
+    "media_play",
+    "media_pause",
+    "media_volume",
+    "media_mute",
+    "media_repeat",
     "kind_application",
     "kind_archive",
     "kind_audio",
@@ -170,6 +185,11 @@ mod tests {
             icon::CONTRACT,
             icon::FOLDER,
             icon::FILE,
+            icon::MEDIA_PLAY,
+            icon::MEDIA_PAUSE,
+            icon::MEDIA_VOLUME,
+            icon::MEDIA_MUTE,
+            icon::MEDIA_REPEAT,
         ];
         let glyphs = crate::theme::Glyph::ALL.map(|glyph| glyph.path());
         assert_eq!(all.len() + glyphs.len(), ICONS.len());

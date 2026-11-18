@@ -26,4 +26,5 @@
 pub mod extract;
 pub mod ffmpeg;
 pub mod job;
+pub mod player;
 pub mod probe;

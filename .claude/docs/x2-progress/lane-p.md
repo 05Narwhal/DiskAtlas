@@ -42,13 +42,24 @@ Built (commit "P3 (part 1)"):
 - Checks: `cargo check`, clippy -D warnings (app), `cargo test -p disk-atlas media::` 11 pass (incl. a real ffmpeg clip: probe, poster, runaway child cut off). No screenshot yet; workspace tests and light/dark shots belong to the checkpoint.
 - The ffmpeg on this PATH is a 2013 build: `scale=-2` is refused there, so posters use `h='trunc(ow/a/2)*2'`.
 
-## P3 left (next session: "unit P3, part 2")
-1. **The player** in Quick Look (`MediaPreview.path` is the file; it carries `#[allow(dead_code)]` until used): video frames via `ffmpeg -ss t -i f -f rawvideo -pix_fmt bgra -vf scale=<fit, max 1920 wide>` piped into a GPUI `RenderImage` per frame (release the old with `drop_image`; *verify* and record the per-frame cost); audio via a second ffmpeg to `f32le` 48 kHz stereo into a `cpal` stream built on its own thread (Stream is not `Send`); the audio clock drives video; seek = restart both children; controls: play/pause (click, K), scrub with hover time, ±5 s (←/→), volume, mute (M), loop, elapsed/total, fade after 2 s idle. Children go through `ffmpeg::command` and `job::adopt`; kill on drop and on leaving the file.
-2. Video thumbnails inside disks (icon view): same path, `ffmpeg::poster` on a staged copy (host files keep the shell thumbnail).
-3. Properties Media section: wire `MediaPreview::facts()` through L5's `MetaProvider` — L5 is not on `dev`, so **ask for lane L**: call it when L5 lands.
-4. The poster from the shell thumbnail when ffmpeg is missing: not built (Subject had no host path before; it does now, so a `shell` thumbnail call can use `host_path`).
-5. Checkpoint (◆): fmt, clippy, `cargo test --workspace`, light and dark screenshots of Quick Look on a video, an audio file and with ffmpeg missing (`DISK_ATLAS_FFMPEG_DIR` pointing at an empty dir does not hide PATH; rename or clear PATH for the run), then rebase on `dev` and fast-forward.
-- dev fast-forward: not done (P3 not finished).
+## P3 part 2 done (2026-11-18); P3 checkpoint passed
+- `media/player.rs`: engine, no UI types. ffmpeg children (video: `fps=<=60,scale<=1920 wide` to raw BGRA on a pipe; audio: f32le at the device's rate and channels), `cpal` output on its own thread, one clock (audio samples taken by the device; a wall clock when there is no sound), frame queue of 3, ring of 1.5 s, seek = new generation + kill both children + start two new, children go through `ffmpeg::command` and `job::adopt`, killed on drop. Sound values from the file are clamped (no NaN). Volume and mute are process statics so the next file starts as set.
+- `views/media_view.rs`: the Quick Look player. Timer task polls the engine (8 ms while a video plays), turns the due frame into a `RenderImage` (old texture dropped), controls bar: play/pause, elapsed, scrub (hover time, seek on release), total, loop, mute, volume. Fades out after 2 s over a playing video, back on pointer movement; instant under reduced motion; audio keeps the bar up. Click the picture, K = play/pause, Left/Right = 5 s (the panel forwards them when a player is on screen, else they scroll), M = mute. Opens paused on the first frame (not autoplay: arrowing through files must not blast sound). Audio with no cover shows the kind icon.
+- No sidecar: the poster is the shell's thumbnail of a host file, over the "Install ffmpeg" notice (task 4 done).
+- Video thumbnails inside disks: `state/thumbnails.rs` `video_eligible` + `video_poster` (probe, poster at 10% on a staged copy, copy removed; files over 128 MiB are skipped, four at a time so at most 512 MiB staged). Host files keep the shell thumbnail first; ffmpeg is the fallback.
+- Fixed a part-1 race in `ffmpeg::run_capped`: a child that closed its pipe a moment before exiting was killed and reported as "ffmpeg failed" (random probe and poster failures). It now waits for the exit within the timeout; test probes 20 times.
+- Measured (release, 1280x720 mpeg4, this machine): 29.8 to 30.3 frames shown per second, 1 to 2 us per frame to build the image on the UI thread (the `Vec` is moved, not copied; the texture upload happens at paint and is not in that figure). 1080p was not measured. Logged every 2 s at debug as "media: frames shown".
+- Icons `media_play/pause/volume/mute/repeat` in `assets/icons/`, embedded in `assets.rs` (not themeable yet). Tokens: `metrics::MEDIA_*`, `motion::MEDIA_CONTROLS_*`.
+- Checks: fmt, clippy -D warnings, `cargo test --workspace` pass. Dark and light screenshots of Quick Look on a video (playing, paused with controls, scrub hover tooltip), an audio file with cover, and ffmpeg missing (with poster).
 
-## Hand-check for Julian (after P3 part 2)
+## P3 left / asks
+- **Properties Media section: ask for lane L.** `MediaPreview::facts()` is the provider function; call it through L5's `MetaProvider` when L5 lands on `dev`. Not wired.
+- **Job object `unsafe`: none**, `win32job` does the calls. Ask for lane S: nothing to review.
+- Not built or not verified: video thumbnails inside a real disk (no HFS+ image with a video at hand; the code path is the same `stage` + `poster` the Quick Look tests cover); 1080p/4K frame cost; rotation metadata (a phone video with a rotate tag is scaled to the unrotated size, so it may look squashed); media buttons are mouse-only (the keys K, M, Left, Right cover them; they are not Tab stops).
+- The ffmpeg here is a 2013 build: no x264, so test media is mpeg4 in AVI. A Python `ffmpeg.exe` shim is on PATH; it spawns a second process, so `kill` of the shim leaves the real ffmpeg to die when its pipe closes (the job object ends it at exit). Real ffmpeg builds are direct.
+
+## Hand-check for Julian (P3)
 - Install ffmpeg or put `ffmpeg`/`ffprobe` beside the exe; open an .mp4, .mkv, .mp3 with cover art in Quick Look: poster, facts. With ffmpeg absent: the "Install ffmpeg" notice.
+- Play a real .mp4 / .mkv (H.264) in Quick Look: sound and picture together, scrub by dragging, Left/Right, K, M, loop, volume. Click the picture to pause. A 1080p or 4K clip: smooth?
+- Arrow to the next file while playing: the old one stops at once (check Task Manager for stray ffmpeg).
+- A video and an audio file inside a mounted HFS+ image: Quick Look plays them; icon view shows video posters.

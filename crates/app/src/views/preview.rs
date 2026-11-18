@@ -63,6 +63,7 @@ use crate::theme::{
 };
 use crate::views::aux_window::{self, AuxOptions};
 use crate::views::bytes::BytesView;
+use crate::views::media_view::{MediaView, SEEK_STEP};
 use crate::views::model_view::{self, ModelView};
 
 /// A horizontal key press scrolls the text by this fraction of its width.
@@ -159,6 +160,8 @@ pub struct QuickLookPanel {
     html: Entity<HtmlPane>,
     /// The 3D viewport of the model on screen.
     model: Option<Entity<ModelView>>,
+    /// The player of the video or audio file on screen.
+    media: Option<Entity<MediaView>>,
     /// Rendered (true) or Source for Markdown files; kept while the window lives.
     rendered: bool,
     /// The parsed Markdown, with the generation it was parsed for.
@@ -198,6 +201,7 @@ impl QuickLookPanel {
             remote_focus: cx.focus_handle().tab_stop(true),
             html: cx.new(|_| HtmlPane::default()),
             model: None,
+            media: None,
             rendered: true,
             markdown: None,
             on_top: false,
@@ -252,6 +256,29 @@ impl QuickLookPanel {
         let quick_look = self.quick_look.read(cx);
         quick_look.tab() == Tab::Preview
             && matches!(quick_look.state(), LoadState::Ready(Preview::Model(_)))
+    }
+
+    /// Whether the Preview tab shows a video or audio player.
+    fn shows_media(&self, cx: &Context<Self>) -> bool {
+        let quick_look = self.quick_look.read(cx);
+        quick_look.tab() == Tab::Preview
+            && matches!(quick_look.state(), LoadState::Ready(Preview::Media(media)) if media.sidecar)
+    }
+
+    /// Runs `act` on the player when one is on screen; false when none is, so the key can mean
+    /// something else.
+    fn with_player(
+        &mut self,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut MediaView, &mut Context<MediaView>),
+    ) -> bool {
+        match (&self.media, self.shows_media(cx)) {
+            (Some(view), true) => {
+                view.update(cx, act);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Whether the Rendered view of an HTML file is on screen, so the webview is shown.
@@ -671,61 +698,61 @@ impl QuickLookPanel {
                 .into_any_element(),
             LoadState::Ready(Preview::Image(image)) => Self::image_tab(&image).into_any_element(),
             LoadState::Ready(Preview::Model(model)) => self.model_tab(&model, colors, cx),
-            LoadState::Ready(Preview::Media(media)) => Self::media_tab(&media, colors),
+            LoadState::Ready(Preview::Media(media)) => self.media_tab(&media, colors, cx),
         }
     }
 
-    /// Video or audio: the poster over the facts, or the notice when ffmpeg is missing.
-    fn media_tab(media: &MediaPreview, colors: &Colors) -> AnyElement {
+    /// Video or audio: the player, or the notice when ffmpeg is missing.
+    fn media_tab(
+        &mut self,
+        media: &MediaPreview,
+        colors: &Colors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if !media.sidecar {
             let what = match media.kind {
                 MediaKind::Video => "videos",
                 MediaKind::Audio => "audio",
             };
-            return message(
+            let notice = message(
                 &format!("Install ffmpeg to play {what}."),
                 Some("Put ffmpeg and ffprobe next to Disk Atlas, or on your PATH."),
                 colors,
-            )
-            .into_any_element();
-        }
-        let facts = media.facts().into_iter().map(|(label, value)| {
-            div()
-                .flex()
-                .gap(space::S8)
-                .child(
-                    div()
-                        .w(metrics::QUICK_LOOK_MEDIA_LABEL)
-                        .flex_none()
-                        .text_color(colors.ink3)
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .text_color(colors.ink2)
-                        .child(SharedString::from(value)),
-                )
-        });
-        let poster = media
-            .poster
-            .as_ref()
-            .map(|poster| div().flex_1().min_h_0().child(Self::image_tab(poster)));
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .children(poster)
-            .child(
-                div()
-                    .flex_none()
+            );
+            return match media.poster.as_ref() {
+                // The shell's thumbnail over the notice.
+                Some(poster) => div()
+                    .size_full()
                     .flex()
                     .flex_col()
-                    .gap(space::S4)
-                    .p(space::S16)
-                    .text_size(text::SMALL.size)
-                    .children(facts),
-            )
-            .into_any_element()
+                    .child(div().flex_1().min_h_0().child(Self::image_tab(poster)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(metrics::MEDIA_NOTICE_HEIGHT)
+                            .child(notice),
+                    )
+                    .into_any_element(),
+                None => notice.into_any_element(),
+            };
+        }
+        let stale = self
+            .media
+            .as_ref()
+            .is_some_and(|view| !view.read(cx).is_for(media));
+        if stale && let Some(old) = self.media.take() {
+            old.update(cx, |view, cx| view.release(cx));
+        }
+        let view = match &self.media {
+            Some(view) => view.clone(),
+            None => {
+                let media = media.clone();
+                let view = cx.new(|cx| MediaView::new(media, cx));
+                self.media = Some(view.clone());
+                view
+            }
+        };
+        div().size_full().child(view).into_any_element()
     }
 
     /// A 3D model: Shaded / Wireframe / Reset over the GPU viewport, the facts under it.
@@ -1156,6 +1183,12 @@ impl Render for QuickLookPanel {
         if !self.shows_html(cx) {
             self.html.update(cx, |pane, _| pane.hide());
         }
+        // Leaving the file or the tab stops the player and its ffmpeg children.
+        if !self.shows_media(cx)
+            && let Some(old) = self.media.take()
+        {
+            old.update(cx, |view, cx| view.release(cx));
+        }
         let quick_look = self.quick_look.read(cx);
         let stream = quick_look.stream();
         let fork_switch = quick_look.has_resource_fork();
@@ -1219,10 +1252,20 @@ impl Render for QuickLookPanel {
                 this.scroll_text(0, 1, cx);
             }))
             .on_action(cx.listener(|this, _: &actions::ScrollLeft, _, cx| {
-                this.scroll_text(-1, 0, cx);
+                if !this.with_player(cx, |view, cx| view.seek_by(-SEEK_STEP, cx)) {
+                    this.scroll_text(-1, 0, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &actions::ScrollRight, _, cx| {
-                this.scroll_text(1, 0, cx);
+                if !this.with_player(cx, |view, cx| view.seek_by(SEEK_STEP, cx)) {
+                    this.scroll_text(1, 0, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &actions::PlayPause, _, cx| {
+                this.with_player(cx, MediaView::toggle);
+            }))
+            .on_action(cx.listener(|this, _: &actions::ToggleMute, _, cx| {
+                this.with_player(cx, MediaView::toggle_mute);
             }))
             .size_full()
             .flex()
