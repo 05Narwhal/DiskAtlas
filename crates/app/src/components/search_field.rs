@@ -445,6 +445,9 @@ pub struct SearchField {
     selected: Option<usize>,
     /// Set by Escape: the list stays shut until the text changes.
     dismissed: bool,
+    /// Chips just removed, kept as fading ghosts: (position, id, label).
+    leaving: Vec<(usize, u64, String)>,
+    leave_id: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -478,6 +481,8 @@ impl SearchField {
             suggest_from: 0,
             selected: None,
             dismissed: false,
+            leaving: Vec::new(),
+            leave_id: 0,
             _subscriptions: subscriptions,
         }
     }
@@ -582,6 +587,21 @@ impl SearchField {
 
     /// Removes chip `at` (its close button, or Backspace at the start of the text).
     fn remove_chip(&mut self, at: usize, cx: &mut Context<Self>) {
+        if let Some(chip) = self.search.read(cx).filters().chips.get(at) {
+            self.leave_id = self.leave_id.wrapping_add(1);
+            let id = self.leave_id;
+            self.leaving.push((at, id, chip.label.clone()));
+            let wait = motion::timing_for(motion::QUICK, motion::reduced(cx)).duration;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |this, cx| {
+                    this.leaving.retain(|(_, leaving, _)| *leaving != id);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
         self.search.update(cx, |search, cx| {
             let mut filters = search.filters().clone();
             filters.remove_chip(at);
@@ -1259,6 +1279,33 @@ impl Render for SearchField {
                     .into_any_element()
             })
             .collect();
+        let mut chips = chips;
+        // Ghosts of removed chips fade and shrink in the place they left.
+        let leave = motion::timing_for(motion::QUICK, motion::reduced(cx));
+        for (at, id, label) in self.leaving.clone().into_iter().rev() {
+            let width = f32::from(u16::try_from(label.chars().count()).unwrap_or(40)) * 7.0 + 36.0;
+            let ghost = div()
+                .flex_none()
+                .overflow_hidden()
+                .pl(space::S8)
+                .py(space::S2)
+                .rounded(radius::MARK)
+                .bg(colors.well)
+                .text_size(text::SMALL.size)
+                .text_color(colors.ink)
+                .whitespace_nowrap()
+                .child(SharedString::from(label))
+                .with_animation(
+                    SharedString::from(format!("tag-chip-out-{id}")),
+                    leave.animation(),
+                    move |chip, delta| {
+                        chip.opacity(1.0 - delta)
+                            .max_w(gpui::px(motion::lerp(width, 0.0, delta)))
+                    },
+                )
+                .into_any_element();
+            chips.insert(at.min(chips.len()), ghost);
+        }
         let query = self
             .buffer
             .text
