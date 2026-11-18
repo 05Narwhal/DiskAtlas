@@ -90,6 +90,56 @@ pub fn thumbnail(path: &Path, edge: u32) -> Option<image::RgbaImage> {
     }
 }
 
+/// What `decode_image` reads: a host file, or bytes already in memory (a file inside a disk).
+#[derive(Clone, Copy)]
+pub enum ImageSource<'a> {
+    Path(&'a Path),
+    Bytes(&'a [u8]),
+}
+
+/// Largest input `decode_image` hands to the codecs: 256 MB. A longer slice or file returns
+/// `None` before Windows Imaging Component sees it.
+#[cfg_attr(not(windows), allow(dead_code))]
+const MAX_DECODE_INPUT: u64 = 256 * 1024 * 1024;
+
+/// True when an input of `len` bytes is within [`MAX_DECODE_INPUT`].
+#[cfg_attr(not(windows), allow(dead_code))]
+fn within_input_cap(len: u64) -> bool {
+    len <= MAX_DECODE_INPUT
+}
+
+/// Size to decode a `w` by `h` frame at so its long side is at most `max_edge`: unchanged when it
+/// already fits, otherwise scaled with the aspect kept and each side at least 1. `None` for a
+/// zero side.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn decode_dims(w: u32, h: u32, max_edge: u32) -> Option<(u32, u32)> {
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let long = w.max(h);
+    if long <= max_edge {
+        return Some((w, h));
+    }
+    let scale = |side: u32| {
+        ((u64::from(side) * u64::from(max_edge) + u64::from(long) / 2) / u64::from(long)).max(1)
+            as u32
+    };
+    Some((scale(w), scale(h)))
+}
+
+/// Decodes through Windows Imaging Component (HEIC, AVIF, JXL, camera RAW with installed codecs).
+/// Blocking. Frame 0 only, at most `max_edge` (1 to 16384) pixels on the long side, 256 MB of
+/// input at most. `None` on any failure.
+pub fn decode_image(source: ImageSource<'_>, max_edge: u32) -> Option<image::RgbaImage> {
+    #[cfg(windows)]
+    return win::decode_image(source, max_edge.clamp(1, 16384));
+    #[cfg(not(windows))]
+    {
+        let _ = (source, max_edge);
+        None
+    }
+}
+
 /// Most paths the share sheet takes in one call.
 #[cfg_attr(not(windows), allow(dead_code))]
 const MAX_SHARE: usize = 512;
@@ -370,13 +420,21 @@ mod win {
     };
     use windows::Foundation::TypedEventHandler;
     use windows::Storage::{IStorageItem, StorageFile, StorageFolder};
+    use windows::Win32::Foundation::GENERIC_READ;
     use windows::Win32::Foundation::{E_FAIL, ERROR_CANCELLED, HWND};
     use windows::Win32::Foundation::{PROPERTYKEY, RPC_E_CHANGED_MODE, SIZE};
     use windows::Win32::Graphics::Gdi::{
         BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
         GetObjectW, HBITMAP, HGDIOBJ, ReleaseDC,
     };
-    use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, IDataObject};
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICBitmapSource,
+        IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant,
+        WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+    };
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, CoCreateInstance, IDataObject,
+    };
     use windows::Win32::System::Com::{
         CLSIDFromString, COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
         IBindCtx,
@@ -390,7 +448,8 @@ mod win {
     use windows::Win32::UI::Shell::{
         BHID_DataObject, DesktopWallpaper, IDataTransferManagerInterop, IDesktopWallpaper,
         IShellItemArray, OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OAIF_REGISTER_EXT, OPENASINFO,
-        SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHOpenWithDialog, SHParseDisplayName,
+        SHCreateMemStream, SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHOpenWithDialog,
+        SHParseDisplayName,
     };
     use windows::Win32::UI::Shell::{
         BHID_EnumItems, IEnumShellItems, IShellItem, IShellItem2, IShellItemImageFactory,
@@ -407,8 +466,8 @@ mod win {
     use windows_collections::IIterable;
 
     use super::{
-        DragOutcome, ShellPlace, bgra_premultiplied_to_rgba, clean_path, fit, outcome_from_effect,
-        parse_resource,
+        DragOutcome, ImageSource, ShellPlace, bgra_premultiplied_to_rgba, clean_path, decode_dims,
+        fit, outcome_from_effect, parse_resource, within_input_cap,
     };
 
     /// Quick access (Home) namespace.
@@ -624,6 +683,94 @@ mod win {
             None => shell_image(&clean_path(resource)?, edge, SIIGBF_ICONONLY)?,
         };
         Some(fit(img, edge))
+    }
+
+    /// Windows Imaging Component decode of frame 0, scaled down to `max_edge`.
+    pub(super) fn decode_image(source: ImageSource<'_>, max_edge: u32) -> Option<image::RgbaImage> {
+        match source {
+            ImageSource::Bytes(bytes) if !within_input_cap(bytes.len() as u64) => return None,
+            ImageSource::Path(path) if !within_input_cap(std::fs::metadata(path).ok()?.len()) => {
+                return None;
+            }
+            _ => {}
+        }
+        ensure_com();
+        // SAFETY: plain COM creation of the in-process WIC factory.
+        let factory: IWICImagingFactory =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+                .ok()?;
+        let decoder = match source {
+            ImageSource::Path(path) => {
+                let mut name: Vec<u16> = path.as_os_str().encode_wide().collect();
+                if name.contains(&0) {
+                    return None;
+                }
+                name.push(0);
+                // SAFETY: `name` is NUL-terminated and outlives the call; the vendor GUID may be
+                // null.
+                unsafe {
+                    factory.CreateDecoderFromFilename(
+                        PCWSTR(name.as_ptr()),
+                        None,
+                        GENERIC_READ,
+                        WICDecodeMetadataCacheOnDemand,
+                    )
+                }
+                .ok()?
+            }
+            ImageSource::Bytes(bytes) => {
+                // SAFETY: `SHCreateMemStream` copies `bytes` before it returns.
+                let stream = unsafe { SHCreateMemStream(Some(bytes)) }?;
+                // SAFETY: `stream` is a live IStream for the duration of the call.
+                unsafe {
+                    factory.CreateDecoderFromStream(
+                        &stream,
+                        std::ptr::null(),
+                        WICDecodeMetadataCacheOnDemand,
+                    )
+                }
+                .ok()?
+            }
+        };
+        // SAFETY: COM calls on live objects; every out value is a live local.
+        unsafe {
+            let frame = decoder.GetFrame(0).ok()?;
+            let (mut w, mut h) = (0u32, 0u32);
+            frame.GetSize(&mut w, &mut h).ok()?;
+            let (out_w, out_h) = decode_dims(w, h, max_edge)?;
+            let mut stage: IWICBitmapSource = frame.cast().ok()?;
+            if (out_w, out_h) != (w, h) {
+                let scaler = factory.CreateBitmapScaler().ok()?;
+                scaler
+                    .Initialize(&stage, out_w, out_h, WICBitmapInterpolationModeFant)
+                    .ok()?;
+                stage = scaler.cast().ok()?;
+            }
+            let converter = factory.CreateFormatConverter().ok()?;
+            converter
+                .Initialize(
+                    &stage,
+                    &GUID_WICPixelFormat32bppRGBA,
+                    WICBitmapDitherTypeNone,
+                    None,
+                    0.0,
+                    WICBitmapPaletteTypeCustom,
+                )
+                .ok()?;
+            // Trust what the converter reports, not what the frame said.
+            let (mut cw, mut ch) = (0u32, 0u32);
+            converter.GetSize(&mut cw, &mut ch).ok()?;
+            if cw == 0 || ch == 0 || cw > max_edge || ch > max_edge {
+                return None;
+            }
+            let stride = cw.checked_mul(4)?;
+            let len = (stride as usize).checked_mul(ch as usize)?;
+            let mut pixels = vec![0u8; len];
+            converter
+                .CopyPixels(std::ptr::null(), stride, &mut pixels)
+                .ok()?;
+            image::RgbaImage::from_raw(cw, ch, pixels)
+        }
     }
 
     pub(super) fn thumbnail(path: &Path, edge: u32) -> Option<image::RgbaImage> {
@@ -1043,6 +1190,50 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decode_dims_and_cap() {
+        assert_eq!(decode_dims(3000, 1000, 300), Some((300, 100)));
+        assert_eq!(decode_dims(100, 50, 300), Some((100, 50)));
+        assert_eq!(decode_dims(10000, 1, 100), Some((100, 1)));
+        assert_eq!(decode_dims(0, 5, 100), None);
+        assert!(within_input_cap(MAX_DECODE_INPUT));
+        assert!(!within_input_cap(MAX_DECODE_INPUT + 1));
+    }
+
+    #[cfg(windows)]
+    fn png_bytes(w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(w, h, image::Rgba([10, 200, 30, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn decode_image_bytes_and_path() {
+        let png = png_bytes(40, 20);
+        let img = decode_image(ImageSource::Bytes(&png), 256).expect("bytes decode");
+        assert_eq!((img.width(), img.height()), (40, 20));
+        assert_eq!(img.get_pixel(5, 5).0, [10, 200, 30, 255]);
+        let path =
+            std::env::temp_dir().join(format!("disk-atlas-decode-{}.png", std::process::id()));
+        std::fs::write(&path, &png).unwrap();
+        let from_path = decode_image(ImageSource::Path(&path), 256);
+        let _ = std::fs::remove_file(&path);
+        let from_path = from_path.expect("path decode");
+        assert_eq!((from_path.width(), from_path.height()), (40, 20));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn decode_image_scales_and_rejects_garbage() {
+        let img = decode_image(ImageSource::Bytes(&png_bytes(3000, 1000)), 300).expect("decode");
+        assert_eq!((img.width(), img.height()), (300, 100));
+        assert!(decode_image(ImageSource::Bytes(b"not an image at all"), 300).is_none());
+        assert!(decode_image(ImageSource::Bytes(&[]), 300).is_none());
+        assert!(decode_image(ImageSource::Path(Path::new("C:/no/such/file.heic")), 300).is_none());
+    }
 
     #[test]
     fn file_uri_encodes() {

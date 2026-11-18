@@ -167,6 +167,8 @@ windows = { version = "0.61", features = [
     "Storage",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    # WIC image decode for `shell::decode_image` (x2 S2).
+    "Win32_Graphics_Imaging",
     "Win32_System_Com",
     "Win32_System_Ole",
     "Win32_System_WinRT",

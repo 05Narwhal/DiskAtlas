@@ -16,6 +16,7 @@
 //! Small questions to the operating system that GPUI 0.2.2 does not answer. Each is blocking and
 //! runs on the background executor.
 
+pub mod console;
 pub mod device_helper;
 #[allow(dead_code)] // Agent entry points: some are used on some systems only.
 pub mod global_shortcut;
