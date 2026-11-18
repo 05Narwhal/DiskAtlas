@@ -169,6 +169,10 @@ pub mod context {
             SearchVolume,
             /// Restart with the rights to read whole disks.
             AllowReadingDisks,
+            /// Eject the disk the menu was opened on.
+            EjectDisk,
+            /// Close the tray of the optical drive the menu was opened on.
+            CloseTray,
             /// Sort by name.
             SortByName,
             /// Sort by the date modified.
@@ -560,6 +564,8 @@ pub mod workspace {
             ToggleDetails,
             /// Open another main window (Ctrl+N).
             NewWindow,
+            /// Eject the disk being browsed.
+            EjectDisk,
             /// Choose a disk image and add it to the sidebar.
             OpenImage,
             /// Choose a disk image that is a folder (a sparse bundle) and add it to the sidebar.

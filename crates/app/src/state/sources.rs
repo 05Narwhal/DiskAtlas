@@ -27,7 +27,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::state::device_access::DeviceAccess;
 use disk_atlas_lib::error::{Error, Result as EngineResult};
@@ -351,10 +351,8 @@ pub struct Disk {
     /// Removable media or attached over USB.
     pub removable: bool,
     /// The bus the device sits on; `Other` for an image.
-    #[allow(dead_code)] // for the sidebar icons (lane L)
     pub bus: Bus,
     /// A CD, DVD or Blu-ray drive.
-    #[allow(dead_code)] // for the sidebar icons (lane L)
     pub optical: bool,
     /// Media is in the drive; true for fixed disks and images.
     pub media_present: bool,
@@ -371,6 +369,60 @@ impl Disk {
     /// The source choosing this disk opens: its first volume, or the whole-disk source.
     pub fn first_source(&self) -> Option<SourceId> {
         self.volumes.first().copied().or(self.whole)
+    }
+
+    /// The disk can be ejected: a physical removable, optical, USB, SD or MMC device.
+    pub fn can_eject(&self) -> bool {
+        can_eject(self.group, self.removable, self.optical, self.bus)
+    }
+
+    /// An optical drive with no disc in it: its tray can be closed.
+    pub fn can_close_tray(&self) -> bool {
+        self.group == SourceGroup::Disks && self.optical && !self.media_present
+    }
+}
+
+/// Whether a disk offers Eject (`x2-look-reach-preview.md` 3.3).
+fn can_eject(group: SourceGroup, removable: bool, optical: bool, bus: Bus) -> bool {
+    group == SourceGroup::Disks
+        && (removable || optical || matches!(bus, Bus::Usb | Bus::Sd | Bus::Mmc))
+}
+
+/// How long the poll leaves a disk the user ejected out of the list while the system still
+/// reports it.
+const EJECT_QUIET: Duration = Duration::from_secs(10);
+
+/// A disk the user ejected: the poll does not add it back while it is still listed in the same
+/// media state.
+#[derive(Debug, Clone)]
+struct Ejected {
+    path: PathBuf,
+    media_present: bool,
+    at: Instant,
+}
+
+/// True when the poll should ignore the listed device `path`: it was ejected a moment ago and its
+/// media state is the one it had then. An optical drive whose disc came out lists as another
+/// state, so it shows up again as "No disc".
+fn is_quiet(ejected: &[Ejected], path: &Path, media_present: bool, now: Instant) -> bool {
+    ejected.iter().any(|e| {
+        e.path == path
+            && e.media_present == media_present
+            && now.saturating_duration_since(e.at) < EJECT_QUIET
+    })
+}
+
+/// The sentence for a refused or failed eject of the disk called `label`.
+pub fn eject_error_text(label: &str, error: &Error) -> String {
+    match error {
+        Error::InUse { holders } if holders.is_empty() => {
+            format!("{label} is in use by another program.")
+        }
+        Error::InUse { holders } => format!(
+            "{label} is in use by {}. Close them and try again.",
+            holders.join(", ")
+        ),
+        other => format!("Could not eject {label}: {other}"),
     }
 }
 
@@ -389,6 +441,13 @@ pub enum SourcesEvent {
     /// Disks or drive letters were unplugged: these sources are gone. A window showing one of
     /// them shows "Disconnected".
     Removed(Vec<SourceId>),
+    /// A line for the footer about a device action (ejecting, a refusal).
+    Notice {
+        /// The sentence.
+        text: String,
+        /// The action failed.
+        failed: bool,
+    },
 }
 
 impl EventEmitter<SourcesEvent> for Sources {}
@@ -967,6 +1026,8 @@ pub struct Sources {
     helper_tried: Vec<PathBuf>,
     /// Counts rescans; only the latest applies its result.
     helper_scan: u64,
+    /// Disks the user ejected a moment ago (see [`is_quiet`]).
+    ejected: Vec<Ejected>,
     _tasks: Vec<Task<()>>,
     _access: Subscription,
 }
@@ -1150,6 +1211,7 @@ impl Sources {
             helper_session: None,
             helper_tried: Vec::new(),
             helper_scan: 0,
+            ejected: Vec::new(),
             _tasks: vec![home_task, roots_task, disks_task, volumes_task, poll_task],
             _access: cx.observe_global::<DeviceAccess>(|this, cx| this.rescan_with_helper(cx)),
         }
@@ -1552,7 +1614,12 @@ impl Sources {
         // Physical disks.
         let mut to_scan = Vec::new();
         match listed {
-            Ok(now) => {
+            Ok(mut now) => {
+                let at = Instant::now();
+                self.ejected
+                    .retain(|e| at.saturating_duration_since(e.at) < EJECT_QUIET);
+                let ejected = &self.ejected;
+                now.retain(|info| !is_quiet(ejected, &info.path, info.media_present, at));
                 let known: Vec<DeviceKey> = self
                     .disks
                     .iter()
@@ -1587,6 +1654,127 @@ impl Sources {
             self.polling = false;
         }
         to_scan
+    }
+
+    /// Ejects the disk `id`. A disk with media is closed first: its sources go (open windows show
+    /// "Disconnected") and nothing of it stays open, then the engine ejects on the background
+    /// executor. A refusal puts the disk back and says why. The caller has asked the user.
+    pub fn eject_disk(&mut self, id: DiskId, cx: &mut Context<Self>) {
+        let Some(disk) = self.disk(id).filter(|disk| disk.can_eject()) else {
+            return;
+        };
+        let (path, media_present, optical) = (disk.path.clone(), disk.media_present, disk.optical);
+        let label = self.disk_label(disk).to_string();
+        let now = Instant::now();
+        if is_quiet(&self.ejected, &path, media_present, now) {
+            // Already on its way out.
+            return;
+        }
+        // An empty optical drive has nothing open: its tray just opens.
+        let close_first = !(optical && !media_present);
+        self.ejected.push(Ejected {
+            path: path.clone(),
+            media_present,
+            at: now,
+        });
+        if close_first {
+            let gone = self.remove_disk(&path);
+            if !gone.is_empty() {
+                cx.emit(SourcesEvent::Removed(gone));
+            }
+            cx.emit(SourcesEvent::Changed);
+            cx.emit(SourcesEvent::Notice {
+                text: format!("Ejecting {label}\u{2026}"),
+                failed: false,
+            });
+            cx.notify();
+        }
+        cx.spawn(async move |this, cx| {
+            let target = path.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { device::eject(&target) })
+                .await;
+            this.update(cx, |this, cx| match result {
+                Ok(()) => {
+                    for e in this.ejected.iter_mut().filter(|e| e.path == path) {
+                        e.at = Instant::now();
+                    }
+                    if !optical {
+                        cx.emit(SourcesEvent::Notice {
+                            text: format!("{label} can be removed safely."),
+                            failed: false,
+                        });
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "could not eject a disk");
+                    this.ejected.retain(|e| e.path != path);
+                    cx.emit(SourcesEvent::Notice {
+                        text: eject_error_text(&label, &error),
+                        failed: true,
+                    });
+                    if close_first {
+                        this.rescan_disk(path, cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Closes the tray of the optical drive `id`; the poll sees the disc arrive.
+    pub fn close_tray(&mut self, id: DiskId, cx: &mut Context<Self>) {
+        let Some(disk) = self.disk(id).filter(|disk| disk.can_close_tray()) else {
+            return;
+        };
+        let path = disk.path.clone();
+        let label = self.disk_label(disk).to_string();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { device::load_media(&path) })
+                .await;
+            if let Err(error) = result {
+                this.update(cx, |_, cx| {
+                    cx.emit(SourcesEvent::Notice {
+                        text: format!("Could not close the tray of {label}: {error}"),
+                        failed: true,
+                    });
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Reads the device at `path` again and lists it, as when it was plugged in.
+    fn rescan_disk(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let cache = Arc::clone(&self.cache);
+        cx.spawn(async move |this, cx| {
+            let Ok(helper) = this.update(cx, |_, cx| DeviceAccess::live_session(cx)) else {
+                return;
+            };
+            let prepared = cx
+                .background_executor()
+                .spawn(async move {
+                    let info = device::list()
+                        .ok()?
+                        .into_iter()
+                        .find(|info| info.path == path)?;
+                    Some(scan_device(&info, &cache, helper))
+                })
+                .await;
+            if let Some(prepared) = prepared {
+                // A disk the poll has already put back is not added twice.
+                this.update(cx, |this, cx| {
+                    this.add_disk(prepared, cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// Removes the host root at `path`. Returns its source id.
@@ -1819,6 +2007,56 @@ mod tests {
             size,
             media_present,
         }
+    }
+
+    #[test]
+    fn eject_is_offered_for_removable_optical_and_usb_disks_only() {
+        let g = SourceGroup::Disks;
+        assert!(can_eject(g, true, false, Bus::Sata));
+        assert!(can_eject(g, false, true, Bus::Sata));
+        assert!(can_eject(g, false, false, Bus::Usb));
+        assert!(can_eject(g, false, false, Bus::Sd));
+        assert!(!can_eject(g, false, false, Bus::Nvme));
+        assert!(!can_eject(SourceGroup::DiskImages, true, false, Bus::Usb));
+    }
+
+    #[test]
+    fn the_poll_ignores_an_ejected_disk_until_its_media_changes_or_time_passes() {
+        let start = Instant::now();
+        let ejected = [Ejected {
+            path: PathBuf::from("d1"),
+            media_present: true,
+            at: start,
+        }];
+        let soon = start + Duration::from_secs(2);
+        assert!(is_quiet(&ejected, Path::new("d1"), true, soon));
+        assert!(!is_quiet(&ejected, Path::new("d1"), false, soon));
+        assert!(!is_quiet(&ejected, Path::new("d2"), true, soon));
+        assert!(!is_quiet(
+            &ejected,
+            Path::new("d1"),
+            true,
+            start + EJECT_QUIET
+        ));
+    }
+
+    #[test]
+    fn eject_errors_name_who_holds_the_disk() {
+        let busy = |holders: &[&str]| Error::InUse {
+            holders: holders.iter().map(|name| (*name).to_owned()).collect(),
+        };
+        assert_eq!(
+            eject_error_text("Stick", &busy(&["a.exe", "b.exe"])),
+            "Stick is in use by a.exe, b.exe. Close them and try again."
+        );
+        assert_eq!(
+            eject_error_text("Stick", &busy(&[])),
+            "Stick is in use by another program."
+        );
+        assert!(
+            eject_error_text("Stick", &Error::unsupported("x"))
+                .starts_with("Could not eject Stick: ")
+        );
     }
 
     #[test]

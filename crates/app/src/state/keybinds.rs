@@ -298,6 +298,14 @@ pub static COMMANDS: &[Command] = &[
         workspace::NewWindow
     ),
     command!(
+        "eject",
+        "Window",
+        "Eject the disk being browsed",
+        ["secondary-shift-e"],
+        App,
+        workspace::EjectDisk
+    ),
+    command!(
         "open_settings",
         "Window",
         "Open Settings",
