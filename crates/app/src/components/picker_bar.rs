@@ -659,7 +659,9 @@ impl Render for PickerBar {
                 .border_color(colors.line)
                 .cursor_pointer()
                 .hover(|style| style.bg(colors.hover))
-                .focus(move |style| crate::theme::keyboard_only(style, |style| style.border_color(ink)))
+                .focus(move |style| {
+                    crate::theme::keyboard_only(style, |style| style.border_color(ink))
+                })
                 .on_action(cx.listener(|this, _: &controls::Press, window, cx| {
                     this.open_filter_menu(window, cx);
                 }))

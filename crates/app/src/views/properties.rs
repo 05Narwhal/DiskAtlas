@@ -322,7 +322,9 @@ impl PropertiesView {
                     .text_color(ink)
                     .cursor_pointer()
                     .hover(|style| style.underline())
-                    .focus(move |style| crate::theme::keyboard_only(style, |style| style.bg(hover).underline()))
+                    .focus(move |style| {
+                        crate::theme::keyboard_only(style, |style| style.bg(hover).underline())
+                    })
                     .child(fact.value.clone())
                     .into_any_element()
             }
@@ -420,7 +422,9 @@ impl PropertiesView {
             .whitespace_nowrap()
             .cursor_pointer()
             .hover(|style| style.opacity(0.85))
-            .focus(move |style| crate::theme::keyboard_only(style, |style| style.border_color(colors.ink3)));
+            .focus(move |style| {
+                crate::theme::keyboard_only(style, |style| style.border_color(colors.ink3))
+            });
         match focus {
             Some(handle) => button.track_focus(handle).child(label),
             None => button.child(label),

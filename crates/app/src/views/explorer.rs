@@ -2790,7 +2790,11 @@ impl Explorer {
                         .cursor_pointer()
                         .hover(move |style| style.bg(colors.hover))
                         .active(move |style| style.bg(colors.field))
-                        .focus(move |style| crate::theme::keyboard_only(style, |style| style.border_color(colors.ink)))
+                        .focus(move |style| {
+                            crate::theme::keyboard_only(style, |style| {
+                                style.border_color(colors.ink)
+                            })
+                        })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.clear_filters(window, cx);
                         }))

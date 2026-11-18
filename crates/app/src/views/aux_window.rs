@@ -433,7 +433,6 @@ pub fn open<V: Render + Focusable>(
         ..Default::default()
     };
     let handle = cx.open_window(window_options, move |window, cx| {
-        crate::theme::watch_input(window);
         let body = build(window, cx);
         window.focus(&body.focus_handle(cx));
         cx.new(|cx| AuxFrame::new(body, key, title, minimizable, pin_setting, window, cx))
@@ -685,6 +684,7 @@ impl<V: Render + Focusable> Render for AuxFrame<V> {
                 this.close(window, cx);
             }))
             .bg(colors.chrome)
+            .map(crate::theme::track_input)
             .text_color(colors.ink)
             .font(fonts::ui_font())
             .text_size(text::BODY.size)

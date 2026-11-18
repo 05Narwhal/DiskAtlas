@@ -310,7 +310,9 @@ impl Details {
             .font_weight(FontWeight::BOLD)
             .border_1()
             .border_color(colors.ink)
-            .focus(move |style| crate::theme::keyboard_only(style, |style| style.border_color(focus_ring)))
+            .focus(move |style| {
+                crate::theme::keyboard_only(style, |style| style.border_color(focus_ring))
+            })
             .child("Copy to this computer");
         let button = if ready {
             button
