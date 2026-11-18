@@ -698,6 +698,23 @@ impl Transfers {
         self.cancel_running();
     }
 
+    /// Shows a line about a device action (ejecting a disk) in the footer's notice place.
+    pub fn post_device_notice(&mut self, text: String, failed: bool, cx: &mut Context<Self>) {
+        self.details_open = false;
+        self.notice = Some(Notice {
+            job: JobId(u64::MAX),
+            kind: if failed {
+                NoticeKind::Failed
+            } else {
+                NoticeKind::Done
+            },
+            text,
+            reveal: None,
+            details: None,
+        });
+        cx.notify();
+    }
+
     /// Hides the notice. True when there was one.
     pub fn dismiss_notice_now(&mut self) -> bool {
         self.details_open = false;

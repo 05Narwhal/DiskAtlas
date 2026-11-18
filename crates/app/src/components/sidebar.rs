@@ -391,6 +391,8 @@ impl Sidebar {
                     .whole
                     .and_then(|id| sources.source(id))
                     .is_some_and(|source| source.availability == Availability::NeedsElevation),
+            can_eject: disk.can_eject(),
+            can_close_tray: disk.can_close_tray(),
         };
         match hit {
             Hit::Pin(index) => {
@@ -918,6 +920,129 @@ impl Sidebar {
         DeviceAccess::allow_once(cx);
     }
 
+    fn context_eject(
+        &mut self,
+        _: &context::EjectDisk,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = self.menu_disk(cx) {
+            self.ask_eject(id, window, cx);
+        }
+    }
+
+    fn context_close_tray(
+        &mut self,
+        _: &context::CloseTray,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = self.menu_disk(cx) {
+            self.sources
+                .update(cx, |sources, cx| sources.close_tray(id, cx));
+        }
+    }
+
+    /// The Eject command: the disk being browsed, when it can be ejected.
+    pub fn eject_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let disk = {
+            let sources = self.sources.read(cx);
+            self.navigation
+                .read(cx)
+                .current()
+                .and_then(|location| sources.source(location.source()))
+                .and_then(|source| match source.kind {
+                    SourceKind::Volume { disk, .. } | SourceKind::WholeDisk { disk } => Some(disk),
+                    SourceKind::Host => None,
+                })
+        };
+        if let Some(id) = disk {
+            self.ask_eject(id, window, cx);
+        }
+    }
+
+    /// Asks once, then ejects. An optical drive with no disc has nothing to lose: its tray just
+    /// opens.
+    fn ask_eject(&mut self, id: DiskId, window: &mut Window, cx: &mut Context<Self>) {
+        let (label, ask) = {
+            let sources = self.sources.read(cx);
+            let Some(disk) = sources.disk(id).filter(|disk| disk.can_eject()) else {
+                return;
+            };
+            (
+                sources.disk_label(disk),
+                !(disk.optical && !disk.media_present),
+            )
+        };
+        if !ask {
+            self.sources
+                .update(cx, |sources, cx| sources.eject_disk(id, cx));
+            return;
+        }
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &format!("Eject {label}?"),
+            Some("Disk Atlas closes anything it has open on this disk first."),
+            &["Eject", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if answer.await == Ok(0) {
+                this.update(cx, |this, cx| {
+                    this.sources
+                        .update(cx, |sources, cx| sources.eject_disk(id, cx));
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// The small eject button at the right of a disk's row: faint until the row is hovered or
+    /// holds the place being browsed. `None` for a disk that cannot be ejected.
+    fn eject_button(
+        &self,
+        disk: &Disk,
+        index: usize,
+        group: SharedString,
+        shown: bool,
+        colors: &Colors,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        if !disk.can_eject() {
+            return None;
+        }
+        let id = disk.id;
+        let field = colors.field;
+        Some(
+            div()
+                .id(("sidebar-eject", index))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .p(space::S4)
+                .rounded(radius::ROW)
+                .cursor_pointer()
+                .opacity(if shown { 1.0 } else { 0.0 })
+                .group_hover(group, |style| style.opacity(1.0))
+                .hover(move |style| style.bg(field))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.ask_eject(id, window, cx);
+                }))
+                .tooltip(|_, cx| tooltip(SharedString::new_static("Eject"), cx))
+                .child(
+                    gpui::svg()
+                        .path(crate::theme::Icon::Eject.path())
+                        .size(metrics::MENU_CHECK_WIDTH)
+                        .text_color(colors.ink2),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn context_copy_device_path(
         &mut self,
         _: &context::CopyDevicePath,
@@ -955,8 +1080,19 @@ impl Sidebar {
         } else {
             metrics::ROW_PADDING
         };
+        // A disk that is one row (no volumes, or an empty drive) carries its own Eject.
+        let group = SharedString::from(format!("sidebar-row-{index}"));
+        let eject = match source.kind {
+            SourceKind::WholeDisk { disk } if !indent => {
+                self.sources.read(cx).disk(disk).and_then(|disk| {
+                    self.eject_button(disk, index, group.clone(), is_current, colors, cx)
+                })
+            }
+            _ => None,
+        };
         let row = div()
             .id(("sidebar-row", index))
+            .group(group)
             .flex()
             .flex_row()
             .items_center()
@@ -1031,7 +1167,8 @@ impl Sidebar {
                     None => label.child(source.label.clone()),
                 }
             })
-            .children(detail.map(|detail| detail_text(detail, colors)));
+            .children(detail.map(|detail| detail_text(detail, colors)))
+            .children(eject);
         if is_current {
             row.bg(colors.hover)
         } else {
@@ -1600,8 +1737,10 @@ impl Sidebar {
             .collect();
         let (hover, pressed) = (colors.hover, colors.field);
         let showing = self.view.read(cx).disk() == Some(id);
+        let group = SharedString::from(format!("sidebar-disk-{index}"));
         div()
             .id(("sidebar-disk", index))
+            .group(group.clone())
             .flex()
             .flex_col()
             .flex_none()
@@ -1670,7 +1809,15 @@ impl Sidebar {
                             .truncate()
                             .child(sources.disk_label(disk)),
                     )
-                    .children(disk_size(disk).map(|size| detail_text(size, colors))),
+                    .children(disk_size(disk).map(|size| detail_text(size, colors)))
+                    .children(self.eject_button(
+                        disk,
+                        index,
+                        group,
+                        parts.iter().any(|part| part.2),
+                        colors,
+                        cx,
+                    )),
             )
             .child(usage_bar(&bar_segments(&parts, disk.size), colors))
     }
@@ -2288,6 +2435,8 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::context_properties))
             .on_action(cx.listener(Self::context_allow))
             .on_action(cx.listener(Self::context_copy_device_path))
+            .on_action(cx.listener(Self::context_eject))
+            .on_action(cx.listener(Self::context_close_tray))
             .size_full()
             .flex()
             .flex_col()

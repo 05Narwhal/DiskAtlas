@@ -37,9 +37,9 @@ use crate::components::{
     toolbar::FilterRow,
 };
 use crate::keymap::workspace::{
-    CopyToComputer, EditPath, FocusNext, FocusPrev, GoBack, GoForward, GoUp, LeaveSearch,
-    NewWindow, OpenImage, OpenImageFolder, OpenLogConsole, OpenSettings, Properties, Refresh,
-    Search as FocusSearch, ShowIcons, ShowList, ShowOnDisk, ShowSpaceMap, ToggleDetails,
+    CopyToComputer, EditPath, EjectDisk, FocusNext, FocusPrev, GoBack, GoForward, GoUp,
+    LeaveSearch, NewWindow, OpenImage, OpenImageFolder, OpenLogConsole, OpenSettings, Properties,
+    Refresh, Search as FocusSearch, ShowIcons, ShowList, ShowOnDisk, ShowSpaceMap, ToggleDetails,
     ToggleFullscreen, ToggleHidden, ToggleHiddenSidebar, ToggleSystemItems,
 };
 use crate::keymap::{context, file_list, pick, quick_look};
@@ -267,6 +267,13 @@ impl Workspace {
                     }
                     // Unplugged: each window's listing shows "Disconnected" by itself.
                     SourcesEvent::Removed(_) => {}
+                    // A line about ejecting: the footer shows it (every window says the same).
+                    SourcesEvent::Notice { text, failed } => {
+                        let (text, failed) = (text.clone(), *failed);
+                        this.transfers.update(cx, |transfers, cx| {
+                            transfers.post_device_notice(text, failed, cx);
+                        });
+                    }
                     // An image the user opened: show it.
                     SourcesEvent::Selected(id) => {
                         // The sources are shared: only the window the user is in follows.
@@ -762,6 +769,12 @@ impl Workspace {
         }
     }
 
+    /// The Eject command: asks, then ejects the disk being browsed.
+    fn eject_disk(&mut self, _: &EjectDisk, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.eject_current(window, cx));
+    }
+
     /// Shows the host folder `path` (from `disk-atlas <path>` or a second launch).
     pub fn open_host_folder(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
         goto::go_to_host(&self.sources, &self.navigation, path, cx);
@@ -927,6 +940,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_hidden_sidebar))
             .on_action(cx.listener(Self::copy_to_computer))
             .on_action(cx.listener(Self::new_window))
+            .on_action(cx.listener(Self::eject_disk))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_log_console))
             .on_action(cx.listener(Self::toggle_fullscreen))

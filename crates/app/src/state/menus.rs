@@ -114,6 +114,10 @@ pub struct DiskFacts {
     pub can_show: bool,
     /// Reading it needs administrator rights, and the app can ask for them.
     pub can_ask_permission: bool,
+    /// A removable, optical or USB disk: it can be ejected.
+    pub can_eject: bool,
+    /// An optical drive with no disc: its tray can be closed.
+    pub can_close_tray: bool,
 }
 
 /// What a volume row offers.
@@ -665,6 +669,12 @@ fn disk_menu(facts: &DiskFacts, state: &MenuState) -> Vec<Vec<MenuItem>> {
             MenuItem::action("Allow reading disks", context::AllowReadingDisks).icon(Icon::Warning),
         );
     }
+    if facts.can_eject {
+        group.push(MenuItem::action("Eject", context::EjectDisk).icon(Icon::Eject));
+    }
+    if facts.can_close_tray {
+        group.push(MenuItem::action("Close tray", context::CloseTray).icon(Icon::Drive));
+    }
     group.push(
         MenuItem::action(
             if facts.image {
@@ -1167,6 +1177,8 @@ mod tests {
             image: false,
             can_show: true,
             can_ask_permission: true,
+            can_eject: false,
+            can_close_tray: false,
         }));
         assert_eq!(
             disk,
@@ -1182,6 +1194,8 @@ mod tests {
             image: true,
             can_show: true,
             can_ask_permission: false,
+            can_eject: false,
+            can_close_tray: false,
         }));
         assert_eq!(image, ["Show this disk", "Copy as path", "-", "Properties"]);
         let volume = menu(&MenuTarget::SidebarVolume(VolumeFacts {
@@ -1216,6 +1230,8 @@ mod tests {
                 image,
                 can_show,
                 can_ask_permission,
+                can_eject: false,
+                can_close_tray: false,
             })
         };
         let volume = |image, browsable| MenuTarget::SidebarVolume(VolumeFacts { image, browsable });
@@ -1306,6 +1322,8 @@ mod tests {
                 image: false,
                 can_show: false,
                 can_ask_permission: false,
+                can_eject: false,
+                can_close_tray: false,
             }),
             rows(source(false, false), Vec::new(), false),
         ];
