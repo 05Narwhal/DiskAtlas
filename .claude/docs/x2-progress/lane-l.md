@@ -45,3 +45,27 @@ Worktree `.worktrees/lane-l`, branch `lane-l-look`. Plan: `.claude/docs/x2-lanes
 ### Checkpoint
 
 fmt, clippy `-D warnings` and `cargo test --workspace` (1162 lib, 914 app) pass. Dark and light screenshots of Settings > Appearance checked. `dev` fast-forwarded to `84b42ca` on 2026-11-18. Other lanes: rebase on `dev` to get the theme engine. L2 is next.
+
+## L2: caption, command bar, top of window (2026-11-18, Sonnet)
+
+### Done
+
+- Caption: gear (a real eight-tooth cog, `assets/icons/gear.svg`), Min, Max, Close. The list/grid buttons, pin and full screen are gone from the main window (F11 and the View menu remain). `window.main.on_top` is no longer read (key kept so saved files load). Aux windows (Quick Look) keep their pin and full screen.
+- Command bar: 36 px (`density.bar_height`), 28 px buttons (`size::BAR_BUTTON`), 4 px gaps. Chevron at the right end collapses it to a 6 px strip (`size::REVEAL_STRIP`); a click on the strip opens it. Height and opacity animate with `Disclosure`; saved as `command_bar.collapsed`. `Explorer::bar_slot` builds it, and `app.rs` draws it over the space map too (item 9; the title bar and path field were already there).
+- Storage header: chevron collapses the bracket row, labels and legend (name, size line and bar stay); animated, saved as `disk_view.header_collapsed`.
+- Focus rings (item 1): GPUI 0.2.2 has no focus-visible, so `theme::keyboard_input` / `keyboard_only` / `track_input` track whether the last input was a key. All 20 `.focus(...)` styles on buttons and panes use it; the root of the main window and of aux windows has the tracker. The three hex-input boxes in `views/bytes.rs` still show their ring on click (they are text inputs).
+- Path field (item 6): the cause was that nothing listened for blur. It now closes on blur (`cx.on_blur`), on a click outside (`on_mouse_down_out`) and on Esc (already there). Width max 480 px (`metrics::PATH_FIELD_MAX_WIDTH`); the search field keeps its width.
+- Checks: fmt, clippy `-D warnings`, `cargo test -p disk-atlas` (914) pass. Dark screenshot of the main window checked, with the bar collapsed and reopened.
+
+### Not done
+
+- Scrollbar widths (item 30): the app draws no scrollbar of its own, so there is nothing to size. `density.scrollbar*` stays parsed and unused until a scrollbar exists.
+- Storage header collapsed form keeps the full-height bar, not a 4 px one; the legend and labels fade and shrink.
+- The crumbs coming back after the path field closes is instant, not animated.
+- No light screenshot (not a checkpoint unit); L3 checkpoint covers both.
+- Command bar still builds `Press::Collapse` from the space-map copy through the explorer's menus, so its New/Sort act on the explorer's folder.
+
+### Asks / surprising
+
+- To run a second copy beside another lane's instance, pass any `--flag` (e.g. `--shot`); a plain launch forwards to the running one and exits.
+- Hand-check for Julian: click Settings switches with the mouse (no ring) and Tab to them (ring); click outside the path field while editing; collapse the toolbar and the disk header, restart, state persists; space map shows the command bar.
