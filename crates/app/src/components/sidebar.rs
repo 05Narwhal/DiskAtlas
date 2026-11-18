@@ -1601,6 +1601,7 @@ impl Render for Sidebar {
             .and_then(|location| sources.host_path_of(location));
         let pinned = Settings::get(cx).list_of("pinned").to_vec();
         if !pinned.is_empty() {
+            let names = pins::display_names(&pinned);
             let rows: Vec<AnyElement> = pinned
                 .iter()
                 .enumerate()
@@ -1611,7 +1612,7 @@ impl Render for Sidebar {
                     self.place_row(
                         ("sidebar-pin", index),
                         Hit::Pin(index),
-                        &pins::display_name(path),
+                        &names[index],
                         PathBuf::from(path),
                         crate::theme::Icon::Pin,
                         None,

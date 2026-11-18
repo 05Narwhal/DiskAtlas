@@ -48,6 +48,28 @@ pub fn display_name(path: &str) -> String {
         .map_or_else(|| path.to_owned(), str::to_owned)
 }
 
+/// The sidebar label of every pin. A name two pins share (two `Pictures` folders on different
+/// drives) gets its parent's name after it, so the rows can be told apart.
+pub fn display_names(list: &[String]) -> Vec<String> {
+    let names: Vec<String> = list.iter().map(|path| display_name(path)).collect();
+    names
+        .iter()
+        .zip(list)
+        .map(|(name, path)| {
+            let shared = names
+                .iter()
+                .filter(|other| other.to_lowercase() == name.to_lowercase())
+                .count()
+                > 1;
+            let parent = Path::new(path.trim_end_matches(['/', '\\'])).parent();
+            match parent.map(|parent| display_name(&parent.display().to_string())) {
+                Some(parent) if shared && !parent.is_empty() => format!("{name} ({parent})"),
+                _ => name.clone(),
+            }
+        })
+        .collect()
+}
+
 fn key(path: &str) -> String {
     let trimmed = path.trim_end_matches(['/', '\\']);
     if cfg!(windows) {
@@ -485,6 +507,19 @@ mod tests {
         } else {
             format!("/{name}")
         }
+    }
+
+    #[test]
+    fn same_names_get_their_parent() {
+        let list = vec![
+            "/a/Pictures".to_owned(),
+            "/b/Pictures".to_owned(),
+            "/a/Docs".to_owned(),
+        ];
+        assert_eq!(
+            display_names(&list),
+            ["Pictures (a)", "Pictures (b)", "Docs"]
+        );
     }
 
     #[test]

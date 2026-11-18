@@ -23,6 +23,8 @@
 pub fn manual_hint() -> &'static str {
     if cfg!(target_os = "macos") {
         "Start Disk Atlas from Terminal with sudo to read physical disks."
+    } else if cfg!(windows) {
+        "The disk helper (disk-atlas-helper.exe) is not next to the app, so it cannot ask for permission. Reinstall Disk Atlas or build the helper."
     } else {
         "Start Disk Atlas with sudo or pkexec to read physical disks."
     }
