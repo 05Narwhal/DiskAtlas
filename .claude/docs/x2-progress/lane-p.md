@@ -52,6 +52,8 @@ Built (commit "P3 (part 1)"):
 - Icons `media_play/pause/volume/mute/repeat` in `assets/icons/`, embedded in `assets.rs` (not themeable yet). Tokens: `metrics::MEDIA_*`, `motion::MEDIA_CONTROLS_*`.
 - Checks: fmt, clippy -D warnings, `cargo test --workspace` pass. Dark and light screenshots of Quick Look on a video (playing, paused with controls, scrub hover tooltip), an audio file with cover, and ffmpeg missing (with poster).
 
+- dev fast-forward: done (rebased on dev at L3, clippy and app tests re-run after the rebase).
+
 ## P3 left / asks
 - **Properties Media section: ask for lane L.** `MediaPreview::facts()` is the provider function; call it through L5's `MetaProvider` when L5 lands on `dev`. Not wired.
 - **Job object `unsafe`: none**, `win32job` does the calls. Ask for lane S: nothing to review.
