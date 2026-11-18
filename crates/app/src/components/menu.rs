@@ -1143,7 +1143,9 @@ impl Menu {
         colors: &Colors,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let appearance = Theme::get(cx).appearance;
+        let theme = Theme::get(cx);
+        let appearance = theme.appearance;
+        let (edge, corner) = (theme.edge(), theme.shape.radius_large);
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut index = 0;
         while index < items.len() {
@@ -1179,7 +1181,9 @@ impl Menu {
             .p(space::S4)
             .bg(colors.raised)
             .shadow(elevation::popover(appearance, colors))
-            .rounded(radius::WELL)
+            .rounded(corner)
+            .border_1()
+            .border_color(edge)
             .text_color(colors.ink)
             .text_size(text::SMALL.size)
             .children(rows)

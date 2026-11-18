@@ -1994,14 +1994,15 @@ struct Tooltip {
 
 impl Render for Tooltip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = Theme::get(cx).colors;
+        let theme = Theme::get(cx);
+        let colors = theme.colors;
         div()
             .max_w(size::TOOLTIP_MAX_WIDTH)
             .px(space::S8)
             .py(space::S4)
-            .rounded(radius::ROW)
+            .rounded(theme.shape.radius)
             .border_1()
-            .border_color(colors.line)
+            .border_color(theme.edge())
             .bg(colors.raised)
             .text_size(text::SMALL.size)
             .text_color(colors.ink)
