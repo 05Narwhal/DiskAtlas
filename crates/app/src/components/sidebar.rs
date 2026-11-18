@@ -1591,22 +1591,15 @@ impl Render for Sidebar {
         let sources = self.sources.clone();
         let sources = sources.read(cx);
 
-        // Host roots and disks, each in the order it was added. A disk the host mounts in full
-        // is left out: its volumes are under This computer.
+        // Host roots and disks, each in the order it was added. Every physical disk is listed,
+        // also when the host mounts all of it (Julian, 2026-11-18: hiding those made the list
+        // change with admin rights, and the second of two twin disks looked lost).
         let entries: Vec<Entry<'_>> = sources
             .items()
             .iter()
             .filter(|source| matches!(source.kind, SourceKind::Host))
             .map(Entry::Host)
-            .chain(
-                sources
-                    .disks()
-                    .iter()
-                    .filter(|disk| {
-                        disk.group != SourceGroup::Disks || !sources.is_host_mounted(disk)
-                    })
-                    .map(Entry::Disk),
-            )
+            .chain(sources.disks().iter().map(Entry::Disk))
             .collect();
         let groups: Vec<SourceGroup> = entries.iter().map(Entry::group).collect();
         // Sparse bundles are folders: where the prompt cannot pick files and folders together,
@@ -1666,7 +1659,6 @@ impl Render for Sidebar {
                     .disks()
                     .iter()
                     .filter(|disk| disk.group == SourceGroup::Disks)
-                    .filter(|disk| !sources.is_host_mounted(disk))
                     .filter_map(|disk| disk.whole.and_then(|id| sources.source(id)))
                     .filter(|source| source.availability == Availability::NeedsElevation)
                     .count()
