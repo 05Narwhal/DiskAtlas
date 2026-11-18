@@ -83,8 +83,12 @@ use crate::search::kind::KindClass;
 pub const MAGIC: [u8; 8] = *b"DATLSMET";
 /// Current format version.
 pub const VERSION: u32 = 1;
-/// Most records a cache holds (and a file may claim).
-pub const MAX_RECORDS: usize = 2_000_000;
+/// Most records a cache holds (and a file may claim). About 200 bytes each in
+/// memory with typical texts, so the cap holds the cache near 100 MB (X2 S1,
+/// `performance.md` › "Memory"). A full cache stores no new paths; their
+/// metadata is read again on the next refine. An older file with more records
+/// fails to load and the cache starts empty.
+pub const MAX_RECORDS: usize = 500_000;
 /// Bytes of a record before its texts.
 pub const RECORD_FIXED: usize = 60;
 /// Longest camera or lens text, in bytes.

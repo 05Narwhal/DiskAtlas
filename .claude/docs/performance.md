@@ -135,7 +135,7 @@ Windows 11, NTFS on NVMe, 24 logical cores, release build, `cargo test --release
 
 The miss against 50 ms was the platform, not the watcher: reading 1,000 folders one after another costs more than 50 ms on NTFS before Disk Atlas does anything. Fable restated the budget on 2026-11-14 (`r10-everyday.md` §3.3 and §14): 200 µs or less per changed folder, 200 ms for 1,000, on every platform. It keeps the cost of applying a flush well inside `WATCH_FLUSH` (500 ms); the engine is unchanged, and batches are merged and capped on the app side in R14.3. The test now prints the 200 ms budget, takes the median of 3 and prints the bare-loop baseline beside it (done with R14.3, 2026-11-14). Still to do: the same test on Linux and macOS.
 
-### Memory (X2 S1, Y12, 2026-11-18; partial)
+### Memory (X2 S1, Y12, 2026-11-18)
 
 Release build, Windows 11, not elevated. Sampled with `tools/memwatch/memwatch.ps1`; the index on its own with `cargo run --release -p disk-atlas-lib --example index_mem -- <folder>`.
 
@@ -147,8 +147,27 @@ Release build, Windows 11, not elevated. Sampled with `tools/memwatch/memwatch.p
 | App after searching Home, sizes off | 468 MB private, peak 588 MB | +369 MB = the index. Stays while the app runs: `Search::indexes` keeps every built index for the session |
 | GPU memory | 26.5 MB dedicated, 2–3 MB shared | Flat in every run so far |
 | Quit (Alt+F4 to exit) | 1.1 s | After the S1 fix (sizes save when they settle, not at quit) |
+| Icon view over 8,792 pictures (`Lumen Library\derivatives\faces`), 100 pages scrolled, End and Home | 159 → peak 287 MB private; GPU 26.5 → 70.5 MB dedicated | Plateaus: the thumbnail cap holds it |
+| Quick Look stepping through 40 of them | GPU peak 106.5 MB, back to 70.5 MB on close | Private stays under the icon-view peak |
+| After leaving the folder | 244 MB private (+85 MB over idle), GPU 70.5 MB | The thumbnail cache and its textures stay, within their caps |
+| Searching Home in the same session | 244 → 612 MB, peak 735 MB | +369 MB, the same as the first run: the index adds on top, nothing else grew |
 
-No leak found in the index: memory comes back when an index is dropped. What grows is the number of indexes held: one per searched place for the whole session, about 80 bytes per entry each, so searching three large drives can hold more than 1 GB. Still to measure: a big picture folder in icon view, Quick Look open, and several drives indexed in one session (S1 session 3).
+No leak found: memory comes back when an index is dropped, and the picture caches plateau at their caps. What grows is the number of search indexes held: one per searched place for the whole session, about 80 bytes per entry each, so searching three large drives can hold more than 1 GB. That is the likely RADAR_PRE_LEAK report (Windows watches commit growth), and P7 adds the index budget below. Two places in one session were not measured side by side (another lane's instance held the single-instance lock); they add up by construction (`Search::indexes` keeps one `Index` per place).
+
+**Caps** (each is also written next to its constant):
+
+| Cache | Cap | Where |
+|---|---|---|
+| Search indexes | **To add in P7**: 768 MB of `Index::heap_bytes` across ready indexes, least recently searched out first (not the current place's) | `state/search.rs` |
+| Picture metadata (`MetaCache`) | 500,000 records, about 100 MB (was 2M, up to about 400 MB) | `lib/search/meta.rs` `MAX_RECORDS` |
+| Thumbnails in memory | 512 entries and 48 MB, textures dropped on evict | `state/thumbnails.rs` |
+| Thumbnail files on disk | 256 MB | `state/thumb_cache.rs` |
+| Quick Look previews | 8 previews and 64 MB | `state/quick_look.rs` |
+| Disk and image blocks (`ChunkCache`) | 256 MB, one shared cache | `lib/io/cache.rs` `DEFAULT_BUDGET` |
+| Folder sizes | One saved size tree per measured host drive (`C:` = 96.7 MB file, about +58 MB in memory) | `state/sizes.rs` |
+| Results Folder column, resolved ids, folder icons | 4,096 paths, 4,096 ids, 512 icons | `state/listing.rs`, `components/file_row.rs` |
+
+Budget for a long session: under 1.5 GB private with folder sizes on, every cache full and the index budget reached. GPU memory under 150 MB.
 
 ## Build settings to adopt in M0
 

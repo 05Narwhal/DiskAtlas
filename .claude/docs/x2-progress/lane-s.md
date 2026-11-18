@@ -6,7 +6,7 @@ Branch `lane-s-system`, worktree `.worktrees/lane-s`. Spec: `design/x2-look-reac
 
 None yet.
 
-## S1: the leak, the crash, the missing disk (§3.1). In progress (session 2 of 3)
+## S1: the leak, the crash, the missing disk (§3.1). Done (3 sessions, 2026-11-18)
 
 ### Done
 
@@ -26,12 +26,13 @@ None yet.
 - **The "leak" is not a leak**: the 475k in the spec was likely 4.75M. Each searched place's index stays in `Search::indexes` for the whole session at ~80 B/entry, so Home + `C:\` + `X:\` can hold well over 1 GB, plus the size trees. That is what Windows flagged (RADAR_PRE_LEAK watches commit growth). The fix (an index budget with eviction) belongs in `state/search.rs`, which P7 rewrites: written as an ask for P below.
 - Driving the app: `WScript.Shell.SendKeys` lost keys (Ctrl+L typed into the list). `tools/screenshot/shot.ps1 key|type -ProcId` works. Driver script: `scratchpad/drive2.ps1` (not kept; it is short: launch, memwatch, `shot.ps1 key ctrl+f`, `type`, waits, Alt+F4).
 
-### Left for session 3
+### Session 3 (2026-11-18)
 
-1. Measure a big picture folder in icon view (`C:\Users\Julian\Pictures\Lumen Library\derivatives\faces`, 8,792 images) and Quick Look stepping through 40 of them: private bytes and GPU memory, and whether they come back down. Navigate with `shot.ps1 key ctrl+l` then `type`.
-2. Measure two places indexed in one session (Home, then `X:\`) to confirm the indexes add up.
-3. Caps for every cache the spec names, written next to each (rule 5) and into `performance.md`: thumbnails (512 / 48 MB, already), Quick Look (`PREVIEW_CACHE` 8), `ChunkCache` 256 MB, `MetaCache` 2M records (lower it: suggest 500k), host size trees (one per drive). The search index budget is P's ask.
-4. Hypothesis 4 (elevated: helper, keyboard hook agent) only if the measurements do not explain the crashes of CPM and Seelen UI.
+- **Picture folder measured** (`performance.md` › "Memory"): icon view over 8,792 pictures, 100 pages scrolled, then Quick Look through 40. Private 159 → peak 287 MB, GPU 26.5 → 70.5 MB (106.5 MB peak in Quick Look, back to 70.5 on close). Both plateau at the caps; after leaving the folder 244 MB private (+85 MB over idle, the thumbnail cache). No leak in thumbnails or images: hypothesis 2 is out.
+- **Home searched again in the same session: +369 MB**, the same as session 2. Two places side by side were not measured: lane P kept an instance open and the app is one instance per user. They add up by construction (`Search::indexes`, one per place).
+- **Caps written** into `performance.md` (a table of every cache and a session budget: under 1.5 GB private, GPU under 150 MB). **`MetaCache::MAX_RECORDS` lowered from 2M to 500k** (about 100 MB instead of up to about 400 MB); a full cache stores no new paths, and an older, bigger file fails to load and starts empty.
+- **Hypothesis 4 (the elevated helper, the keyboard hook agent) not pursued**: the measurements explain the report. Commit grows by about 80 bytes per indexed entry for each place searched, and elevated runs can index whole drives. Windows' RADAR_PRE_LEAK watches exactly that growth. If CPM or Seelen UI still crash after P7's index budget is in, reopen it.
+- Driving the app: `shot.ps1 type` into the path field stops after a backslash (the field's completion appears to take the keys), so open folders with a command-line argument instead (`disk-atlas.exe "<folder>"`; a running instance takes it over). In PowerShell, `'X:'` and not `"X:\"`: `\"` escapes the quote. Wait for every other lane's `disk-atlas.exe` to exit first (one instance per user).
 
 ### Asks for lane P (from S1)
 
@@ -39,6 +40,7 @@ None yet.
 
 ### Hand-check for Julian
 
+- After P7's index budget is on `dev`: an elevated session that searches Home, `C:\` and `X:\`, with CPM and Seelen UI open. Neither should crash, and Task Manager should show Disk Atlas under about 1.5 GB.
 - Quit after a long session (a whole drive measured): the window closes at once and the log has no `timed out waiting on app_will_quit`.
 
 - Sidebar › Disks lists both Lexar NM790s and the ADATA, elevated and not, each Lexar with its letter in the detail column.
