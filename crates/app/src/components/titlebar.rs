@@ -654,7 +654,16 @@ impl Render for TitleBar {
             // The breadcrumb takes the free width and shrinks first, which pushes the field to
             // the right edge.
             .child(if editing {
-                self.path_field.clone().into_any_element()
+                // The field stops at its widest; a spacer takes the rest so the search field
+                // stays at the right edge.
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.path_field.clone())
+                    .child(div().flex_1())
+                    .into_any_element()
             } else {
                 Breadcrumb::new(names, go_to_crumb)
                     .drop_targets(self.crumb_host_paths(cx))

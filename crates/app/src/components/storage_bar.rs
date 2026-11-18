@@ -1441,13 +1441,25 @@ impl Render for StorageBar {
             .hover(|style| style.bg(colors.hover))
             .tooltip(move |_, cx| {
                 tooltip(
-                    if collapsed { "Show the details" } else { "Hide the details" }.into(),
+                    if collapsed {
+                        "Show the details"
+                    } else {
+                        "Hide the details"
+                    }
+                    .into(),
                     cx,
                 )
             })
             .child(
                 svg()
-                    .path(if collapsed { crate::theme::Icon::ChevronDown } else { crate::theme::Icon::ChevronUp }.path())
+                    .path(
+                        if collapsed {
+                            crate::theme::Icon::ChevronDown
+                        } else {
+                            crate::theme::Icon::ChevronUp
+                        }
+                        .path(),
+                    )
                     .size(metrics::ICON_SMALL)
                     .text_color(colors.ink2),
             )

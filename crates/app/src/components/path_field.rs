@@ -34,7 +34,7 @@ use crate::state::path_input::{self, Env, Place};
 use crate::state::rename::RenameEdit;
 use crate::state::sources::Sources;
 use crate::theme::{
-    Colors, Theme,
+    Colors, Theme, metrics,
     motion::{self, QUICK},
     scale::{size, space, text},
 };
@@ -59,6 +59,8 @@ pub struct PathField {
     shakes: usize,
     /// The newest jump asked for; an answer for an older one is dropped.
     generation: u64,
+    /// Ends editing when the focus moves elsewhere (a click on another control, Tab).
+    blur: Option<gpui::Subscription>,
 }
 
 impl PathField {
@@ -75,6 +77,7 @@ impl PathField {
             error: None,
             shakes: 0,
             generation: 0,
+            blur: None,
         }
     }
 
@@ -91,12 +94,20 @@ impl PathField {
         self.edit = Some(edit);
         self.error = None;
         window.focus(&self.focus);
+        // Without this the field stayed open when the focus went elsewhere.
+        let focus = self.focus.clone();
+        self.blur = Some(cx.on_blur(&focus, window, |this, _, cx| {
+            if this.edit.is_some() {
+                this.close(cx);
+            }
+        }));
         cx.notify();
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
         self.edit = None;
         self.error = None;
+        self.blur = None;
         self.generation += 1;
         cx.emit(Closed);
         cx.notify();
@@ -290,6 +301,8 @@ impl Render for PathField {
         let field = div()
             .id("path-field")
             .track_focus(&self.focus)
+            // A click outside the field ends editing; a click on empty chrome moves no focus.
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.key_down(event, window, cx);
             }))
@@ -318,6 +331,7 @@ impl Render for PathField {
         div()
             .flex_1()
             .min_w_0()
+            .max_w(metrics::PATH_FIELD_MAX_WIDTH)
             .px(space::S8)
             .flex()
             .flex_col()

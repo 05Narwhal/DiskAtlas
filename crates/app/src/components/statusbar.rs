@@ -337,7 +337,9 @@ impl StatusBar {
             .cursor_pointer()
             .text_color(if revealed { colors.ink } else { colors.ink2 })
             .hover(|style| style.bg(colors.hover))
-            .focus(move |style| crate::theme::keyboard_only(style, |style| style.border_color(colors.ink)))
+            .focus(move |style| {
+                crate::theme::keyboard_only(style, |style| style.border_color(colors.ink))
+            })
             .tooltip(move |_, cx| tooltip(tip.clone(), cx))
             .child(SharedString::from(text))
             .into_any_element()

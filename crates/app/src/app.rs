@@ -882,6 +882,7 @@ impl Render for Workspace {
                 }),
             )
             .bg(colors.chrome)
+            .map(crate::theme::track_input)
             .text_color(colors.ink)
             .font(fonts::ui_font())
             .text_size(text::BODY.size)
