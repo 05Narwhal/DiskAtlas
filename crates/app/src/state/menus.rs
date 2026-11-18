@@ -420,6 +420,48 @@ fn rows_menu(
         if single { "Copy name" } else { "Copy names" },
         context::CopyName,
     )];
+    let host_only = "Only for files on this computer";
+    let gate = |item: MenuItem, ok: bool, why: &'static str| {
+        if ok { item } else { item.disabled(why) }
+    };
+    let host_ok = on_host && state.built.host_operations;
+    more.push(gate(
+        MenuItem::action(
+            if single {
+                "Copy path in quotes"
+            } else {
+                "Copy paths in quotes"
+            },
+            context::CopyPathQuoted,
+        ),
+        on_host,
+        host_only,
+    ));
+    more.push(gate(
+        MenuItem::action("Duplicate", context::Duplicate),
+        host_ok,
+        host_only,
+    ));
+    more.push(gate(
+        MenuItem::action("Open in terminal", context::OpenTerminal),
+        on_host,
+        host_only,
+    ));
+    more.push(gate(
+        MenuItem::action("Checksum\u{2026}", context::ChecksumItem),
+        single && first.is_some_and(|row| !row.folder),
+        "Pick one file",
+    ));
+    more.push(gate(
+        MenuItem::action("Hide or show", context::ToggleHidden),
+        host_ok,
+        host_only,
+    ));
+    more.push(gate(
+        MenuItem::action("Select all of this kind", context::SelectSameKind),
+        single && !in_search,
+        "Pick one item",
+    ));
     if source.hfs_family {
         more.push(MenuItem::action(
             if single {

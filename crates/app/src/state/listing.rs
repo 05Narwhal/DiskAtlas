@@ -1429,6 +1429,38 @@ impl Listing {
         cx.notify();
     }
 
+    /// Selects every row of the same kind as the one under the cursor ("Select all of this kind").
+    /// Returns how many rows are selected.
+    pub fn select_same_kind(&mut self, cx: &mut Context<Self>) -> usize {
+        let Some(cursor) = self.shown.cursor_position else {
+            return 0;
+        };
+        let Some(want) = self
+            .row(cursor)
+            .map(|row| crate::format::kind(row.entry.name, row.entry.kind))
+        else {
+            return 0;
+        };
+        let matching: Vec<u32> = self
+            .shown
+            .order
+            .iter()
+            .copied()
+            .filter(|&arrival| {
+                self.shown
+                    .rows
+                    .get(arrival)
+                    .is_some_and(|entry| crate::format::kind(entry.name, entry.kind) == want)
+            })
+            .collect();
+        self.shown.selection.clear();
+        for &arrival in &matching {
+            self.shown.selection.toggle(arrival);
+        }
+        cx.notify();
+        matching.len()
+    }
+
     /// Selects nothing; the cursor stays.
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
         if self.shown.selection.count() > 0 {

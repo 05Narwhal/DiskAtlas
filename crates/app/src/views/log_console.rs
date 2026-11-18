@@ -25,9 +25,9 @@ use std::time::Duration;
 
 use gpui::{
     AnimationElement, AnimationExt, AnyElement, AnyWindowHandle, App, ClickEvent, ClipboardItem,
-    Context, Div, FocusHandle, Focusable, FontWeight, Global, Hsla, IntoElement, KeyDownEvent,
-    Pixels, Render, ScrollStrategy, SharedString, Stateful, Task, UniformListScrollHandle,
-    WeakEntity, Window, div, hsla, prelude::*, px, size, transparent_black, uniform_list,
+    Context, Div, FocusHandle, Focusable, FontWeight, Global, HighlightStyle, Hsla, IntoElement,
+    KeyDownEvent, ListAlignment, ListState, Render, SharedString, Stateful, StyledText, Task,
+    WeakEntity, Window, div, hsla, list, prelude::*, px, size, transparent_black,
 };
 use tracing::Level;
 
@@ -43,8 +43,6 @@ const WINDOW_SIZE: (f32, f32) = (900., 560.);
 const MIN_SIZE: (f32, f32) = (480., 280.);
 /// How often the ring is looked at.
 const POLL: Duration = Duration::from_millis(250);
-/// One row of the list.
-const LINE_HEIGHT: Pixels = px(18.);
 /// Longest find text, in bytes.
 const MAX_QUERY_BYTES: usize = 200;
 
@@ -91,6 +89,71 @@ fn filter_indices(lines: &[LogLine], levels: Levels, query: &str) -> Vec<usize> 
         })
         .map(|(index, _)| index)
         .collect()
+}
+
+/// One log line cut into the parts the window colours differently.
+#[derive(Debug, PartialEq, Eq)]
+struct Split<'a> {
+    /// The leading timestamp, if the line starts with one.
+    time: &'a str,
+    /// The level word, target and `file:line`, up to the message.
+    meta: String,
+    message: &'a str,
+}
+
+/// The crate-relative form of a `file:line:` token: what follows `crates/`, with `\` as `/`.
+fn shorten_location(token: &str) -> String {
+    let unified = token.replace('\\', "/");
+    match unified.find("crates/") {
+        Some(at) => unified[at + "crates/".len()..].to_owned(),
+        None => unified,
+    }
+}
+
+/// Cuts `text` into timestamp, meta and message. It never fails: a line that does not look like
+/// the usual format is all message. At most two `token:` words after the level are meta, so a
+/// message that itself contains a colon is not eaten.
+fn split_line(text: &str) -> Split<'_> {
+    let mut rest = text.trim_start();
+    let mut time = "";
+    if let Some(end) = rest.find(char::is_whitespace) {
+        let first = &rest[..end];
+        let looks_like_time = first.len() >= 10
+            && first.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            && first.contains('-')
+            && first.contains(':');
+        if looks_like_time {
+            time = first;
+            rest = rest[end..].trim_start();
+        }
+    }
+    let mut meta = String::new();
+    let mut taken = 0usize;
+    let mut level_seen = false;
+    while let Some(end) = rest.find(char::is_whitespace) {
+        let token = &rest[..end];
+        let is_level =
+            !level_seen && matches!(token, "ERROR" | "WARN" | "INFO" | "DEBUG" | "TRACE");
+        if !is_level && !(token.ends_with(':') && token.len() > 1 && taken < 2) {
+            break;
+        }
+        if !meta.is_empty() {
+            meta.push(' ');
+        }
+        if is_level {
+            level_seen = true;
+            meta.push_str(token);
+        } else {
+            taken += 1;
+            meta.push_str(&shorten_location(token));
+        }
+        rest = rest[end..].trim_start();
+    }
+    Split {
+        time,
+        meta,
+        message: rest,
+    }
 }
 
 /// The open console, so a second request brings it forward.
@@ -146,8 +209,12 @@ pub struct LogConsole {
     levels: Levels,
     query: String,
     follow: bool,
+    /// Long lines wrap (the default); off, each line is one clipped row.
+    wrap: bool,
+    /// The line (an index into `lines`) the user clicked.
+    selected: Option<usize>,
     seen: u64,
-    scroll: UniformListScrollHandle,
+    list: ListState,
     _poll: Task<()>,
 }
 
@@ -169,8 +236,10 @@ impl LogConsole {
             levels: Levels::ALL,
             query: String::new(),
             follow: true,
+            wrap: true,
+            selected: None,
             seen: 0,
-            scroll: UniformListScrollHandle::new(),
+            list: ListState::new(0, ListAlignment::Top, px(400.)),
             _poll: poll,
         };
         console.refresh(cx);
@@ -195,16 +264,23 @@ impl LogConsole {
         self.seen = pushed;
         self.lines.extend(fresh);
         if self.lines.len() > held {
-            self.lines.drain(..self.lines.len() - held);
+            let gone = self.lines.len() - held;
+            self.lines.drain(..gone);
+            self.selected = self.selected.and_then(|at| at.checked_sub(gone));
         }
         self.refilter(cx);
     }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
+        let before = self.list.logical_scroll_top();
         self.shown = filter_indices(&self.lines, self.levels, &self.query);
+        // Row heights are measured, so a changed set re-measures; the place the user was reading
+        // is kept unless the console follows the tail.
+        self.list.reset(self.shown.len());
         if self.follow && !self.shown.is_empty() {
-            self.scroll
-                .scroll_to_item(self.shown.len() - 1, ScrollStrategy::Bottom);
+            self.list.scroll_to_reveal_item(self.shown.len() - 1);
+        } else {
+            self.list.scroll_to(before);
         }
         cx.notify();
     }
@@ -212,6 +288,15 @@ impl LogConsole {
     fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
         self.query = query;
         self.refilter(cx);
+    }
+
+    /// Copies the clicked line, when there is one.
+    fn copy_selected(&self, cx: &mut Context<Self>) -> bool {
+        let Some(line) = self.selected.and_then(|at| self.lines.get(at)) else {
+            return false;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(line.text.clone()));
+        true
     }
 
     fn copy(&self, cx: &mut Context<Self>) {
@@ -255,36 +340,53 @@ impl LogConsole {
         self.set_query(query, cx);
     }
 
-    fn render_rows(
-        &mut self,
-        range: std::ops::Range<usize>,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    /// The row at `row` of the filtered list: dim time and place, the message in the level's
+    /// colour. A click selects it (Ctrl+C copies it).
+    fn render_row(&mut self, row: usize, cx: &mut Context<Self>) -> AnyElement {
         let colors = Theme::get(cx).colors;
-        range
-            .filter_map(|row| {
-                let line = self.lines.get(*self.shown.get(row)?)?;
-                Some(
-                    div()
-                        .id(("log-line", row))
-                        .h(LINE_HEIGHT)
-                        .px(space::S12)
-                        .flex()
-                        .items_center()
-                        .font(fonts::mono_font())
-                        .text_size(text::SMALL.size)
-                        .text_color(level_colour(line.level, colors))
-                        .when(line.level == Level::ERROR, |row| {
-                            row.font_weight(FontWeight::BOLD)
-                        })
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .child(SharedString::from(line.text.clone()))
-                        .into_any_element(),
-                )
+        let Some(&at) = self.shown.get(row) else {
+            return div().into_any_element();
+        };
+        let Some(line) = self.lines.get(at) else {
+            return div().into_any_element();
+        };
+        let parts = split_line(&line.text);
+        let mut shown = String::new();
+        let mut highlights = Vec::new();
+        let dim = HighlightStyle {
+            color: Some(colors.ink3),
+            ..HighlightStyle::default()
+        };
+        for dimmed in [parts.time, parts.meta.as_str()] {
+            if !dimmed.is_empty() {
+                let start = shown.len();
+                shown.push_str(dimmed);
+                highlights.push((start..shown.len(), dim));
+                shown.push(' ');
+            }
+        }
+        shown.push_str(parts.message);
+        let selected = self.selected == Some(at);
+        div()
+            .id(("log-line", row))
+            .w_full()
+            .px(space::S12)
+            .py(px(1.))
+            .font(fonts::mono_font())
+            .text_size(text::SMALL.size)
+            .text_color(level_colour(line.level, colors))
+            .when(line.level == Level::ERROR, |row| {
+                row.font_weight(FontWeight::BOLD)
             })
-            .collect()
+            .when(selected, |row| row.bg(colors.hover))
+            .when(!self.wrap, |row| row.whitespace_nowrap().overflow_hidden())
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.selected = Some(at);
+                cx.notify();
+            }))
+            .child(StyledText::new(SharedString::from(shown)).with_highlights(highlights))
+            .into_any_element()
     }
 
     /// A toggle or action button; `on` draws it filled, and a change of `on` cross-fades the
@@ -324,6 +426,12 @@ impl LogConsole {
             .whitespace_nowrap()
             .when(enabled, |chip| {
                 chip.cursor_pointer()
+                    .tab_stop(true)
+                    .focus(move |style| {
+                        crate::theme::keyboard_only(style, |style| {
+                            style.border_1().border_color(colors.ink)
+                        })
+                    })
                     .hover(|style| style.opacity(0.85))
                     .on_click(on_click)
             })
@@ -348,12 +456,16 @@ pub(crate) fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
 /// Colour per level, from the theme's tokens. The accent is not used (it means the selection);
 /// errors are told apart by weight instead.
 fn level_colour(level: Level, colors: Colors) -> Hsla {
-    if level == Level::ERROR || level == Level::WARN {
-        colors.ink
+    if level == Level::ERROR {
+        colors.log_error
+    } else if level == Level::WARN {
+        colors.log_warn
     } else if level == Level::INFO {
-        colors.ink2
+        colors.log_info
+    } else if level == Level::DEBUG {
+        colors.log_debug
     } else {
-        colors.ink3
+        colors.log_trace
     }
 }
 
@@ -446,6 +558,18 @@ impl Render for LogConsole {
             }))
             .child(find)
             .child(Self::chip(
+                "log-wrap",
+                "Wrap",
+                Some(self.wrap),
+                true,
+                colors,
+                reduced,
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.wrap = !this.wrap;
+                    this.refilter(cx);
+                }),
+            ))
+            .child(Self::chip(
                 "log-follow",
                 "Follow",
                 Some(self.follow),
@@ -495,12 +619,10 @@ impl Render for LogConsole {
                 })
                 .into_any_element()
         } else {
-            uniform_list(
-                "log-lines",
-                self.shown.len(),
-                cx.processor(Self::render_rows),
-            )
-            .track_scroll(self.scroll.clone())
+            let console = cx.entity();
+            list(self.list.clone(), move |row, _, cx| {
+                console.update(cx, |this, cx| this.render_row(row, cx))
+            })
             .flex_1()
             .into_any_element()
         };
@@ -508,6 +630,15 @@ impl Render for LogConsole {
         div()
             .id("log-console")
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                if key.modifiers.secondary()
+                    && key.key == "c"
+                    && !this.find_focus.is_focused(window)
+                {
+                    this.copy_selected(cx);
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -553,6 +684,28 @@ mod tests {
             ..only_errors
         };
         assert_eq!(filter_indices(&lines, with_debug, ""), vec![0, 2, 3]);
+    }
+
+    #[test]
+    fn a_line_splits_into_time_meta_and_message() {
+        let parts = split_line(
+            "2026-11-18T10:11:12.123456Z  INFO disk_atlas::x: crates/app/src/x.rs:12: opened: ok",
+        );
+        assert_eq!(parts.time, "2026-11-18T10:11:12.123456Z");
+        assert_eq!(parts.meta, "INFO disk_atlas::x: app/src/x.rs:12:");
+        assert_eq!(parts.message, "opened: ok");
+    }
+
+    #[test]
+    fn odd_lines_are_all_message_and_never_panic() {
+        for text in ["", " ", "plain words", "::: :", "é\u{0}ñ: x", "ERROR"] {
+            let parts = split_line(text);
+            assert!(parts.time.is_empty());
+        }
+        assert_eq!(split_line("plain words").message, "plain words");
+        // A message that holds a colon is kept whole once two meta words are taken.
+        let long = split_line("INFO a: b: c: d: e");
+        assert_eq!(long.message, "c: d: e");
     }
 
     #[test]
