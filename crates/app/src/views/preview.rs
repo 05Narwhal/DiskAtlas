@@ -51,7 +51,7 @@ use crate::preview::html as html_rules;
 use crate::preview::markdown::{self, Doc};
 use crate::preview::media::MediaKind;
 use crate::preview::{
-    ImagePreview, MAX_TEXT_BYTES, MediaPreview, ModelPreview, Preview, TextPreview,
+    ImagePreview, MAX_TEXT_BYTES, MediaPreview, ModelPreview, Preview, TablePreview, TextPreview,
 };
 use crate::state::facts::{DetailRow, kind_text, tab_rows};
 use crate::state::listing::Motion;
@@ -65,6 +65,7 @@ use crate::views::aux_window::{self, AuxOptions};
 use crate::views::bytes::BytesView;
 use crate::views::media_view::{MediaView, SEEK_STEP};
 use crate::views::model_view::{self, ModelView};
+use crate::views::table_view::TableView;
 
 /// A horizontal key press scrolls the text by this fraction of its width.
 const HORIZONTAL_STEP_DIVISOR: f32 = 4.0;
@@ -162,6 +163,8 @@ pub struct QuickLookPanel {
     model: Option<Entity<ModelView>>,
     /// The player of the video or audio file on screen.
     media: Option<Entity<MediaView>>,
+    /// The grid of the CSV file on screen.
+    table: Option<Entity<TableView>>,
     /// Rendered (true) or Source for Markdown files; kept while the window lives.
     rendered: bool,
     /// The parsed Markdown, with the generation it was parsed for.
@@ -201,6 +204,7 @@ impl QuickLookPanel {
             remote_focus: cx.focus_handle().tab_stop(true),
             html: cx.new(|_| HtmlPane::default()),
             model: None,
+            table: None,
             media: None,
             rendered: true,
             markdown: None,
@@ -699,6 +703,22 @@ impl QuickLookPanel {
             LoadState::Ready(Preview::Image(image)) => Self::image_tab(&image).into_any_element(),
             LoadState::Ready(Preview::Model(model)) => self.model_tab(&model, colors, cx),
             LoadState::Ready(Preview::Media(media)) => self.media_tab(&media, colors, cx),
+            LoadState::Ready(Preview::Table(table)) => self.table_tab(&table, cx),
+        }
+    }
+
+    /// A CSV or TSV file: the grid.
+    fn table_tab(&mut self, table: &TablePreview, cx: &mut Context<Self>) -> AnyElement {
+        if self
+            .table
+            .as_ref()
+            .is_none_or(|view| !view.read(cx).is_for(table))
+        {
+            self.table = Some(cx.new(|_| TableView::new(table.clone())));
+        }
+        match &self.table {
+            Some(view) => div().size_full().child(view.clone()).into_any_element(),
+            None => div().into_any_element(),
         }
     }
 

@@ -59,6 +59,7 @@ pub mod model;
 pub mod pictures;
 pub mod raw;
 pub mod structure;
+pub mod table;
 pub mod text;
 
 /// How much of the stream every provider gets to look at before deciding.
@@ -294,6 +295,7 @@ impl ImagePreview {
 
 pub use media::MediaPreview;
 pub use model::ModelPreview;
+pub use table::TablePreview;
 
 /// What a provider made of the file.
 pub enum Content {
@@ -307,6 +309,8 @@ pub enum Content {
     Model(ModelPreview),
     /// A video or audio file, probed, with a poster when there is one.
     Media(MediaPreview),
+    /// A delimited file as a grid.
+    Table(TablePreview),
 }
 
 /// What the Preview tab shows.
@@ -320,6 +324,8 @@ pub enum Preview {
     Model(ModelPreview),
     /// A video or audio file.
     Media(MediaPreview),
+    /// A CSV or TSV grid.
+    Table(TablePreview),
     /// No provider wanted the file. The panel opens on the Bytes tab.
     None,
 }
@@ -332,6 +338,7 @@ impl Preview {
             Self::Image(image) => image.cost(),
             Self::Model(model) => model.cost(),
             Self::Media(media) => media.cost(),
+            Self::Table(table) => table.cost(),
             Self::None => 0,
         }
     }
@@ -379,6 +386,7 @@ pub fn providers() -> &'static [&'static dyn PreviewProvider] {
         &image::ImageProvider,
         &model::ModelProvider,
         &media::MediaProvider,
+        &table::TableProvider,
         &text::TextProvider,
     ]
 }
@@ -458,6 +466,7 @@ fn load_with(
         Content::Text(text) => Preview::Text(text),
         Content::Model(model) => Preview::Model(model),
         Content::Media(media) => Preview::Media(media),
+        Content::Table(table) => Preview::Table(table),
         Content::Pixels(image) => Preview::Image(image),
         Content::Image(encoded) => {
             check_image(&encoded)?;

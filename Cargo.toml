@@ -123,6 +123,12 @@ cpal = "0.18"
 # Job object around the ffmpeg children so they die with the app (X2 P3). MIT OR Apache-2.0, 2.1.0
 # released 2026-11-10. A safe wrapper: no `unsafe` of ours, so no ask for lane S.
 win32job = "2"
+# CSV and TSV grid in Quick Look (X2 P4, 2026-11-18). MIT OR Unlicense, the standard Rust CSV reader.
+csv = "1"
+# PDF pages for Quick Look (X2 P4, 2026-11-18). MIT OR Apache-2.0. Binds pdfium.dll / libpdfium.so
+# / libpdfium.dylib at run time from beside the exe (bblanchon/pdfium-binaries, BSD-3 / Apache-2.0),
+# so it adds no native build. `thread_safe` serialises the library; no `image` feature (we take raw BGRA).
+pdfium-render = { version = "0.9", default-features = false, features = ["pdfium_latest", "thread_safe"] }
 # Markdown parser for the rendered preview (MIT, 0.13.6 current as of 2026-11-16). Lane Q, X12.
 pulldown-cmark = { version = "0.13", default-features = false }
 

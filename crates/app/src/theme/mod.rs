@@ -441,6 +441,12 @@ pub mod metrics {
     pub const MEDIA_CONTROLS_HEIGHT: Pixels = px(44.);
     /// Height of the "Install ffmpeg" notice under a poster.
     pub const MEDIA_NOTICE_HEIGHT: Pixels = px(88.);
+    /// A row of the CSV grid (and its header row).
+    pub const TABLE_ROW_HEIGHT: Pixels = px(26.);
+    /// The row-number column of the CSV grid.
+    pub const TABLE_NUMBER_WIDTH: Pixels = px(64.);
+    /// Width of one character when sizing a grid column.
+    pub const TABLE_CHAR_WIDTH: Pixels = px(7.5);
     /// Side of the kind icon an audio file with no cover shows.
     pub const MEDIA_COVER_ICON: Pixels = px(72.);
     /// Side of a player button.

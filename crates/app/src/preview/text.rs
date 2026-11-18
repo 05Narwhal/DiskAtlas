@@ -128,7 +128,7 @@ fn looks_like_text(head: &[u8]) -> bool {
 
 /// What to read bytes that are neither UTF-8 nor marked as UTF-16.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SingleByte {
+pub(super) enum SingleByte {
     Windows1252,
     MacRoman,
 }
@@ -144,7 +144,7 @@ impl SingleByte {
 
 /// The single-byte encoding to fall back to. The one place the choice is
 /// made.
-fn fallback(subject: &Subject) -> SingleByte {
+pub(super) fn fallback(subject: &Subject) -> SingleByte {
     // A classic HFS volume, or a file whose type code is TEXT, is Mac OS
     // Roman.
     let roman = subject.format == Some("HFS")
@@ -160,7 +160,11 @@ fn fallback(subject: &Subject) -> SingleByte {
 
 /// Decodes `bytes`; the first of: a byte-order mark, UTF-8, the fallback.
 /// `truncated` allows a character cut off at the end of the bytes.
-fn decode(bytes: &[u8], truncated: bool, fallback: SingleByte) -> (String, &'static str) {
+pub(super) fn decode(
+    bytes: &[u8],
+    truncated: bool,
+    fallback: SingleByte,
+) -> (String, &'static str) {
     match bom(bytes) {
         Some(Bom::Utf8) => {
             let body = bytes.get(Bom::Utf8.len()..).unwrap_or_default();
