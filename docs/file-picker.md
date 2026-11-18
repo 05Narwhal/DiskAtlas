@@ -88,3 +88,29 @@ paths are returned. The caller owns the copies and should delete them when done.
 > echo %ERRORLEVEL%
 0
 ```
+
+## Linux portal
+
+`disk-atlas --portal` serves `org.freedesktop.impl.portal.FileChooser` on the session bus, so
+other programs' Open and Save dialogs (through xdg-desktop-portal) can use this picker. Each
+request starts one `disk-atlas --pick ...` and turns its answer into the portal's reply; the
+service leaves after five idle minutes and D-Bus starts it again when needed. The picker cannot
+choose the starting filter, so `current_filter` is ignored; MIME-type filters are dropped.
+
+Install, with the package or by hand:
+
+| File | Where |
+|---|---|
+| `packaging/linux/diskatlas.portal` | `/usr/share/xdg-desktop-portal/portals/` |
+| `packaging/linux/org.freedesktop.impl.portal.desktop.diskatlas.service` | `/usr/share/dbus-1/services/` |
+
+Then choose it, either with Settings > General > "Use Disk Atlas for file dialogs" or by putting
+this in `~/.config/xdg-desktop-portal/portals.conf` (or `<desktop>-portals.conf`; only the first
+file xdg-desktop-portal finds is read, so keep your other lines):
+
+```
+[preferred]
+org.freedesktop.impl.portal.FileChooser=diskatlas
+```
+
+Sign out and in (or restart `xdg-desktop-portal`) for it to take effect.

@@ -39,6 +39,10 @@ windows-service.workspace = true
 raw-window-handle.workspace = true
 wry.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The FileChooser portal service (`portal.rs`).
+zbus.workspace = true
+
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 
