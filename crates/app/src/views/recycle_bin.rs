@@ -17,15 +17,16 @@
 //! Original location, Date deleted and Size, and Restore, Delete permanently and Empty Recycle
 //! Bin. It replaces the folder in the main area while the sidebar's row is chosen.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::time::Instant;
 
 use disk_atlas_lib::fs::Timestamp;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, Entity, IntoElement, MouseButton, ParentElement, Render,
-    SharedString, Stateful, Subscription, UniformListScrollHandle, Window, div, prelude::*, px,
-    relative, svg, uniform_list,
+    AnimationExt, AnyElement, ClickEvent, Context, Div, Entity, IntoElement, MouseButton,
+    ParentElement, Render, SharedString, Stateful, Subscription, UniformListScrollHandle, Window,
+    div, prelude::*, px, relative, svg, uniform_list,
 };
 
 use crate::format;
@@ -55,6 +56,9 @@ pub struct RecycleBinView {
     entrance: Option<Entrance>,
     /// Whether the view was showing at the last look, to notice it opening.
     was_shown: bool,
+    /// Whether each button was enabled at the last look and how often that changed, so a
+    /// button dims and wakes with a fade (it plays once per change).
+    buttons: RefCell<HashMap<&'static str, (bool, usize)>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -84,6 +88,7 @@ impl RecycleBinView {
             scroll: UniformListScrollHandle::new(),
             entrance: None,
             was_shown: false,
+            buttons: RefCell::new(HashMap::new()),
             _subscriptions: subscriptions,
         }
     }
@@ -266,9 +271,21 @@ impl RecycleBinView {
         colors: Colors,
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> AnyElement {
         let hover = colors.hover;
-        div()
+        // The first look sets the baseline; a later flip of `enabled` bumps the change count,
+        // which keys a fresh fade.
+        let changes = {
+            let mut buttons = self.buttons.borrow_mut();
+            let entry = buttons.entry(id).or_insert((enabled, 0));
+            if entry.0 != enabled {
+                *entry = (enabled, entry.1 + 1);
+            }
+            entry.1
+        };
+        let timing = motion::timing_for(motion::QUICK, motion::reduced(cx));
+        let dimmed = 0.4;
+        let button = div()
             .id(id)
             .flex()
             .flex_row()
@@ -280,7 +297,6 @@ impl RecycleBinView {
             .border_1()
             .border_color(colors.line)
             .text_color(colors.ink)
-            .when(!enabled, |button| button.opacity(0.4))
             .when(enabled, |button| {
                 button
                     .cursor_pointer()
@@ -293,7 +309,21 @@ impl RecycleBinView {
                     .size(metrics::MENU_CHECK_WIDTH)
                     .text_color(colors.ink2),
             )
-            .child(label)
+            .child(label);
+        if changes == 0 {
+            return button
+                .opacity(if enabled { 1.0 } else { dimmed })
+                .into_any_element();
+        }
+        button
+            .with_animation((id, changes), timing.animation(), move |button, delta| {
+                button.opacity(if enabled {
+                    dimmed + (1.0 - dimmed) * delta
+                } else {
+                    1.0 - (1.0 - dimmed) * delta
+                })
+            })
+            .into_any_element()
     }
 }
 

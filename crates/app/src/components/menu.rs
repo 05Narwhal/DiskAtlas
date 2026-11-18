@@ -1055,8 +1055,13 @@ impl Menu {
                     .rounded(radius::ROW)
                     .border_1()
                     .border_color(gpui::transparent_black())
-                    .text_color(if usable { colors.ink } else { colors.ink3 })
-                    .child(svg().path(icon.path()).size(metrics::MENU_CHECK_WIDTH))
+                    .child(
+                        // The colour goes on the svg itself: it does not inherit one.
+                        svg()
+                            .path(icon.path())
+                            .size(metrics::MENU_CHECK_WIDTH)
+                            .text_color(if usable { colors.ink } else { colors.ink3 }),
+                    )
                     .tooltip(move |_, cx| tooltip(tip.clone(), cx));
                 if usable {
                     let hover = colors.field;

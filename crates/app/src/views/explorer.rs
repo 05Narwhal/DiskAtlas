@@ -513,6 +513,8 @@ pub struct Explorer {
     folder_width: Rc<Cell<Pixels>>,
     /// Folder paths cut to `folder_width`, for the visible result rows.
     folder_cache: FolderCache,
+    /// What the Size column of the open folder showed, so a changed number cross-fades.
+    size_fades: crate::state::size_fade::SizeFades,
     /// Focus of the "Clear filters" button, a tab stop while it is shown.
     clear_focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -623,6 +625,7 @@ impl Explorer {
             ranges: Vec::new(),
             folder_width: Rc::new(Cell::new(Pixels::ZERO)),
             folder_cache: FolderCache::default(),
+            size_fades: Default::default(),
             clear_focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
@@ -1458,17 +1461,26 @@ impl Explorer {
                         &mut wants,
                         cx,
                     );
-                    let mut file_row =
-                        FileRow::new(&row, position, resource_column, listing.local_times())
-                            .system(listing.system_of(&row))
-                            .label(label_folder.as_ref().map_or(0, |folder| {
-                                crate::state::labels::get(&folder.join(row.entry.name))
-                            }))
-                            .thumbnail(picture)
-                            .fresh(fresh)
-                            .hover(hover)
-                            .under_plate(under_plate)
-                            .editing(self.edit_of(position));
+                    let file_row =
+                        FileRow::new(&row, position, resource_column, listing.local_times());
+                    let swap = self.size_fades.note(
+                        label_folder.as_deref(),
+                        row.entry.name,
+                        file_row.size_text(),
+                        Instant::now(),
+                        crate::theme::motion::QUICK.duration,
+                    );
+                    let mut file_row = file_row
+                        .size_swap(swap)
+                        .system(listing.system_of(&row))
+                        .label(label_folder.as_ref().map_or(0, |folder| {
+                            crate::state::labels::get(&folder.join(row.entry.name))
+                        }))
+                        .thumbnail(picture)
+                        .fresh(fresh)
+                        .hover(hover)
+                        .under_plate(under_plate)
+                        .editing(self.edit_of(position));
                     if in_results {
                         match_ranges(row.entry.name, listing.terms(), &mut self.ranges);
                         let folder = listing.folder_of(position).unwrap_or_default();
