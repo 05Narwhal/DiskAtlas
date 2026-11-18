@@ -218,6 +218,8 @@ enum Hit {
     Source(SourceId),
     /// A pinned folder, by its place in the list.
     Pin(usize),
+    /// The heading of the pinned section.
+    PinHeader,
     /// A cloud or app place, by its place in the list.
     Cloud(usize),
 }
@@ -294,6 +296,7 @@ impl Sidebar {
             }),
         ];
         pins::first_run(cx);
+        pins::migrate(cx);
         let mut this = Self {
             cloud: Vec::new(),
             cloud_generation: 0,
@@ -375,6 +378,7 @@ impl Sidebar {
                     last: index + 1 == count,
                 })
             }
+            Hit::PinHeader => Some(MenuTarget::SidebarPins),
             Hit::Cloud(index) => (index < self.cloud.len()).then_some(MenuTarget::SidebarCloud),
             Hit::Disk(id) => Some(MenuTarget::SidebarDisk(disk_facts(sources.disk(id)?))),
             Hit::Source(id) => {
@@ -467,7 +471,7 @@ impl Sidebar {
     fn menu_disk(&self, cx: &Context<Self>) -> Option<DiskId> {
         let sources = self.sources.read(cx);
         match self.hit? {
-            Hit::Pin(_) | Hit::Cloud(_) => None,
+            Hit::Pin(_) | Hit::Cloud(_) | Hit::PinHeader => None,
             Hit::Disk(id) => Some(id),
             Hit::Source(id) => match sources.source(id)?.kind {
                 SourceKind::Volume { disk, .. } | SourceKind::WholeDisk { disk } => Some(disk),
@@ -480,7 +484,7 @@ impl Sidebar {
     fn menu_source(&self, cx: &Context<Self>) -> Option<Source> {
         let sources = self.sources.read(cx);
         match self.hit? {
-            Hit::Pin(_) | Hit::Cloud(_) => None,
+            Hit::Pin(_) | Hit::Cloud(_) | Hit::PinHeader => None,
             Hit::Disk(id) => sources.source(sources.disk(id)?.first_source()?),
             Hit::Source(id) => sources.source(id),
         }
@@ -490,16 +494,27 @@ impl Sidebar {
     /// The path of the pinned folder or cloud place the open menu is about.
     fn menu_place_path(&self, cx: &Context<Self>) -> Option<PathBuf> {
         match self.hit? {
-            Hit::Pin(index) => Settings::get(cx)
-                .list_of("pinned")
-                .get(index)
-                .map(PathBuf::from),
+            Hit::Pin(index) => match Settings::get(cx).list_of("pinned").get(index)?.as_str() {
+                pins::HOME_MARK => pins::home(),
+                pins::BIN_MARK => None,
+                path => Some(PathBuf::from(path)),
+            },
             Hit::Cloud(index) => self.cloud.get(index).map(|(place, _)| place.path.clone()),
-            Hit::Disk(_) | Hit::Source(_) => None,
+            Hit::Disk(_) | Hit::Source(_) | Hit::PinHeader => None,
         }
     }
 
     fn open_hit(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(Hit::Pin(index)) = self.hit
+            && Settings::get(cx)
+                .list_of("pinned")
+                .get(index)
+                .map(String::as_str)
+                == Some(pins::BIN_MARK)
+        {
+            self.view.update(cx, |view, cx| view.show_recycle(cx));
+            return true;
+        }
         if let Some(path) = self.menu_place_path(cx) {
             goto::go_to_host(&self.sources, &self.navigation, path, cx);
             return true;
@@ -517,6 +532,15 @@ impl Sidebar {
         if let Some(Hit::Pin(index)) = self.hit {
             pins::edit(cx, index, None);
         }
+    }
+
+    fn context_restore_pins(
+        &mut self,
+        _: &context::RestorePins,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        pins::restore(cx);
     }
 
     fn context_pin_up(&mut self, _: &context::MovePinUp, _: &mut Window, cx: &mut Context<Self>) {
@@ -564,7 +588,7 @@ impl Sidebar {
             return;
         };
         let target = match hit {
-            Hit::Pin(_) | Hit::Cloud(_) => return,
+            Hit::Pin(_) | Hit::Cloud(_) | Hit::PinHeader => return,
             Hit::Disk(disk) => PropertiesTarget::Disk { disk },
             Hit::Source(source) => match self.sources.read(cx).source(source).map(|s| s.kind) {
                 Some(SourceKind::WholeDisk { disk }) => PropertiesTarget::Disk { disk },
@@ -652,13 +676,32 @@ impl Sidebar {
                     this.open_menu_for(Hit::Source(id), event.position, window, cx);
                 }),
             )
-            .child(
+            .child(if indent {
                 div()
                     .flex_none()
                     .size(metrics::DOT)
                     .rounded_full()
-                    .bg(if is_current { colors.pin } else { colors.line }),
-            )
+                    .bg(if is_current { colors.pin } else { colors.line })
+                    .into_any_element()
+            } else {
+                // A drive of this computer or a disk that failed to open: its glyph.
+                let sources = self.sources.read(cx);
+                let glyph = match source.kind {
+                    SourceKind::WholeDisk { disk } => sources
+                        .disk(disk)
+                        .map_or(crate::theme::Icon::DiskInternal, |disk| {
+                            disk_icon(disk.group, disk.removable, &disk.label, disk.size)
+                        }),
+                    SourceKind::Host if source.label == "Home" => crate::theme::Icon::Home,
+                    _ => crate::theme::Icon::DiskInternal,
+                };
+                gpui::svg()
+                    .path(glyph.path())
+                    .flex_none()
+                    .size(metrics::MENU_CHECK_WIDTH)
+                    .text_color(colors.ink2)
+                    .into_any_element()
+            })
             .child({
                 let label = div()
                     .flex_1()
@@ -774,6 +817,7 @@ impl Sidebar {
         glyph: crate::theme::Icon,
         image: Option<Arc<RenderImage>>,
         current: bool,
+        bin: bool,
         colors: &Colors,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -793,7 +837,11 @@ impl Sidebar {
             .cursor_pointer()
             .text_color(colors.ink)
             .on_click(cx.listener(move |this, _, _, cx| {
-                goto::go_to_host(&this.sources, &this.navigation, path.clone(), cx);
+                if bin {
+                    this.view.update(cx, |view, cx| view.show_recycle(cx));
+                } else {
+                    goto::go_to_host(&this.sources, &this.navigation, path.clone(), cx);
+                }
             }))
             .on_mouse_down(
                 MouseButton::Right,
@@ -828,7 +876,11 @@ impl Sidebar {
                 .active(move |style| style.bg(pressed))
         };
         // Files dropped on a place go into that folder; a pinned row also reorders by drag.
-        let row = accept_drops(row, drop_path);
+        let row = if bin {
+            row
+        } else {
+            accept_drops(row, drop_path)
+        };
         match hit {
             Hit::Pin(index) => {
                 let ghost_name = SharedString::from(name.to_owned());
@@ -845,55 +897,6 @@ impl Sidebar {
                 })
             }
             _ => row,
-        }
-    }
-
-    /// The Recycle Bin row, fixed under the places (`x1-explorer-parity.md` 3.5).
-    fn bin_row(&self, colors: &Colors, cx: &Context<Self>) -> Stateful<Div> {
-        let shown = self.view.read(cx).recycle();
-        let (hover, pressed) = (colors.hover, colors.field);
-        let row = div()
-            .id("sidebar-recycle-bin")
-            .flex()
-            .flex_row()
-            .items_center()
-            .flex_none()
-            .h(Density::default().sidebar_row_height())
-            .mx(space::S8)
-            .mb(space::S8)
-            .pl(metrics::ROW_PADDING)
-            .pr(space::S8)
-            .gap(space::S8)
-            .rounded(radius::ROW)
-            .cursor_pointer()
-            .text_color(colors.ink)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.view.update(cx, |view, cx| view.show_recycle(cx));
-            }))
-            .child(
-                gpui::svg()
-                    .path(crate::theme::Icon::Delete.path())
-                    .flex_none()
-                    .size(metrics::MENU_CHECK_WIDTH)
-                    .text_color(colors.ink2),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .when(shown, |label| label.font_weight(FontWeight::BOLD))
-                    .child(if cfg!(target_os = "windows") {
-                        "Recycle Bin"
-                    } else {
-                        "Trash"
-                    }),
-            );
-        if shown {
-            row.bg(colors.hover)
-        } else {
-            row.hover(move |style| style.bg(hover))
-                .active(move |style| style.bg(pressed))
         }
     }
 
@@ -1172,11 +1175,21 @@ impl Sidebar {
     /// This frame of `fold`'s opening or closing, `None` at rest.
     /// A heading over a column of rows.
     fn section(title: &'static str, rows: Vec<AnyElement>, colors: &Colors) -> Div {
+        Self::section_with(title, rows, colors, |header| header)
+    }
+
+    /// A section whose heading `header` may decorate (a menu on right click).
+    fn section_with(
+        title: &'static str,
+        rows: Vec<AnyElement>,
+        colors: &Colors,
+        header: impl FnOnce(Div) -> Div,
+    ) -> Div {
         div()
             .flex()
             .flex_col()
             .flex_none()
-            .child(
+            .child(header(
                 div()
                     .px(space::S8)
                     .pb(space::S4)
@@ -1184,7 +1197,7 @@ impl Sidebar {
                     .font_weight(text::SMALL_BOLD.weight)
                     .text_color(colors.ink3)
                     .child(title),
-            )
+            ))
             .child(
                 div()
                     .flex()
@@ -1329,6 +1342,17 @@ impl Sidebar {
                                 cx.notify();
                             }))
                             .child(chevron(is_open, colors)),
+                    )
+                    .child(
+                        gpui::svg()
+                            .path(
+                                disk_icon(disk.group, disk.removable, &disk.label, disk.size)
+                                    .path(),
+                            )
+                            .flex_none()
+                            .mt(space::S4)
+                            .size(metrics::MENU_CHECK_WIDTH)
+                            .text_color(colors.ink2),
                     )
                     .child(div().flex_1().min_w_0().child(sources.disk_label(disk)))
                     .children(disk_size(disk).map(|size| detail_text(size, colors))),
@@ -1594,97 +1618,6 @@ impl Render for Sidebar {
             .pb(metrics::ROW_PADDING)
             .overflow_y_scroll();
 
-        let here = self
-            .navigation
-            .read(cx)
-            .current()
-            .and_then(|location| sources.host_path_of(location));
-        let pinned = Settings::get(cx).list_of("pinned").to_vec();
-        if !pinned.is_empty() {
-            let names = pins::display_names(&pinned);
-            let rows: Vec<AnyElement> = pinned
-                .iter()
-                .enumerate()
-                .map(|(index, path)| {
-                    let current = here
-                        .as_deref()
-                        .is_some_and(|here| pins::same(&here.display().to_string(), path));
-                    self.place_row(
-                        ("sidebar-pin", index),
-                        Hit::Pin(index),
-                        &names[index],
-                        PathBuf::from(path),
-                        crate::theme::Icon::Pin,
-                        None,
-                        current,
-                        &colors,
-                        cx,
-                    )
-                    .into_any_element()
-                })
-                .collect();
-            list = list.child(
-                Self::section("Pinned", rows, &colors)
-                    .id("sidebar-pinned")
-                    .drag_over::<DragPaths>(|style, _, _, cx| {
-                        crate::state::dnd::drop_style(style, cx)
-                    })
-                    .on_drop(|dragged: &DragPaths, _, cx| {
-                        // A folder dropped on the header (or between rows) is pinned.
-                        for item in dragged.get() {
-                            if item.path().is_dir() {
-                                pins::pin(cx, item.path());
-                            }
-                        }
-                    }),
-            );
-        }
-        if !self.cloud.is_empty() {
-            let rows: Vec<AnyElement> = self
-                .cloud
-                .iter()
-                .enumerate()
-                .map(|(index, (place, image))| {
-                    self.place_row(
-                        ("sidebar-cloud", index),
-                        Hit::Cloud(index),
-                        &place.name,
-                        place.path.clone(),
-                        crate::theme::Icon::Cloud,
-                        image.clone(),
-                        false,
-                        &colors,
-                        cx,
-                    )
-                    .into_any_element()
-                })
-                .collect();
-            list = list.child(Self::section("Cloud and apps", rows, &colors));
-        }
-        let counts = crate::state::labels::counts();
-        let rows: Vec<AnyElement> = crate::state::labels::MENU_ORDER
-            .iter()
-            .filter(|&&colour| counts[usize::from(colour)] > 0)
-            .map(|&colour| {
-                // A colour that comes into use opens from nothing with a fade (x1 §9).
-                let timing = motion::timing_for(motion::STANDARD, motion::reduced(cx));
-                let height = Density::default().sidebar_row_height();
-                let row = self.label_row(colour, counts[usize::from(colour)], &colors, cx);
-                div()
-                    .overflow_hidden()
-                    .child(row)
-                    .with_animation(
-                        ("sidebar-label-in", usize::from(colour)),
-                        timing.animation(),
-                        move |frame, delta| frame.h(height * delta).opacity(delta),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-        if !rows.is_empty() {
-            list = list.child(Self::section("Labels", rows, &colors));
-        }
-
         let mut next_index = 0usize;
         for (group, indices) in group_indices(&groups) {
             let mut rows: Vec<AnyElement> = Vec::new();
@@ -1764,7 +1697,119 @@ impl Render for Sidebar {
             );
         }
 
-        let bin_row = crate::state::recycle::SUPPORTED.then(|| self.bin_row(&colors, cx));
+        let here = self
+            .navigation
+            .read(cx)
+            .current()
+            .and_then(|location| sources.host_path_of(location));
+        let pinned = Settings::get(cx).list_of("pinned").to_vec();
+        if !pinned.is_empty() {
+            let names = pins::display_names(&pinned);
+            let rows: Vec<AnyElement> = pinned
+                .iter()
+                .enumerate()
+                .filter(|(_, pin)| {
+                    pin.as_str() != pins::BIN_MARK || crate::state::recycle::SUPPORTED
+                })
+                .map(|(index, path)| {
+                    let bin = path == pins::BIN_MARK;
+                    let (target, glyph) = match path.as_str() {
+                        pins::HOME_MARK => {
+                            (pins::home().unwrap_or_default(), crate::theme::Icon::Home)
+                        }
+                        pins::BIN_MARK => (PathBuf::new(), crate::theme::Icon::RecycleBin),
+                        other => (PathBuf::from(other), pins::pin_icon(other)),
+                    };
+                    let current = if bin {
+                        self.view.read(cx).recycle()
+                    } else {
+                        here.as_deref().is_some_and(|here| {
+                            pins::same(&here.display().to_string(), &target.display().to_string())
+                        })
+                    };
+                    self.place_row(
+                        ("sidebar-pin", index),
+                        Hit::Pin(index),
+                        &names[index],
+                        target,
+                        glyph,
+                        None,
+                        current,
+                        bin,
+                        &colors,
+                        cx,
+                    )
+                    .into_any_element()
+                })
+                .collect();
+            list = list.child(
+                Self::section_with("Pinned", rows, &colors, |header| {
+                    header.on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            this.open_menu_for(Hit::PinHeader, event.position, window, cx);
+                        }),
+                    )
+                })
+                .id("sidebar-pinned")
+                .drag_over::<DragPaths>(|style, _, _, cx| crate::state::dnd::drop_style(style, cx))
+                .on_drop(|dragged: &DragPaths, _, cx| {
+                    // A folder dropped on the header (or between rows) is pinned.
+                    for item in dragged.get() {
+                        if item.path().is_dir() {
+                            pins::pin(cx, item.path());
+                        }
+                    }
+                }),
+            );
+        }
+        if !self.cloud.is_empty() {
+            let rows: Vec<AnyElement> = self
+                .cloud
+                .iter()
+                .enumerate()
+                .map(|(index, (place, image))| {
+                    self.place_row(
+                        ("sidebar-cloud", index),
+                        Hit::Cloud(index),
+                        &place.name,
+                        place.path.clone(),
+                        crate::theme::Icon::Cloud,
+                        image.clone(),
+                        false,
+                        false,
+                        &colors,
+                        cx,
+                    )
+                    .into_any_element()
+                })
+                .collect();
+            list = list.child(Self::section("Cloud and apps", rows, &colors));
+        }
+        let counts = crate::state::labels::counts();
+        let rows: Vec<AnyElement> = crate::state::labels::MENU_ORDER
+            .iter()
+            .filter(|&&colour| counts[usize::from(colour)] > 0)
+            .map(|&colour| {
+                // A colour that comes into use opens from nothing with a fade (x1 §9).
+                let timing = motion::timing_for(motion::STANDARD, motion::reduced(cx));
+                let height = Density::default().sidebar_row_height();
+                let row = self.label_row(colour, counts[usize::from(colour)], &colors, cx);
+                div()
+                    .overflow_hidden()
+                    .child(row)
+                    .with_animation(
+                        ("sidebar-label-in", usize::from(colour)),
+                        timing.animation(),
+                        move |frame, delta| frame.h(height * delta).opacity(delta),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        if !rows.is_empty() {
+            list = list.child(Self::section("Labels", rows, &colors));
+        }
+
         div()
             .id("sidebar")
             .key_context(SIDEBAR)
@@ -1772,6 +1817,7 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::open_menu))
             .on_action(cx.listener(Self::context_open))
             .on_action(cx.listener(Self::context_unpin))
+            .on_action(cx.listener(Self::context_restore_pins))
             .on_action(cx.listener(Self::context_pin_up))
             .on_action(cx.listener(Self::context_pin_down))
             .on_action(cx.listener(Self::context_search))
@@ -1782,7 +1828,6 @@ impl Render for Sidebar {
             .flex()
             .flex_col()
             .child(list)
-            .children(bin_row)
             .children(self.menu.entity())
     }
 }
@@ -1940,5 +1985,200 @@ mod tests {
             group_indices(&[ThisComputer, ThisComputer]),
             vec![(ThisComputer, vec![0, 1])]
         );
+    }
+}
+
+/// The glyph of a disk, from the facts there are: an image, removable media (its size and name
+/// tell a stick from a card, a disc or a phone), else an internal disk. S3 adds bus types.
+fn disk_icon(group: SourceGroup, removable: bool, label: &str, size: u64) -> crate::theme::Icon {
+    use crate::theme::Icon;
+    if group == SourceGroup::DiskImages {
+        return Icon::DiskImage;
+    }
+    let name = label.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
+    if has(&["dvd", "cd-rom", "cdrom", "bd-", "blu-ray", "optical"]) {
+        Icon::Optical
+    } else if has(&["iphone", "ipad", "android", "pixel", "galaxy"]) {
+        Icon::Phone
+    } else if has(&["camera", "eos ", "nikon", "gopro"]) {
+        Icon::Camera
+    } else if has(&[
+        "sd card",
+        "sdxc",
+        "sdhc",
+        "card reader",
+        "microsd",
+        "multi-card",
+    ]) {
+        Icon::SdCard
+    } else if !removable {
+        Icon::DiskInternal
+    } else if size > 0 && size <= 512 * 1024 * 1024 * 1024 {
+        Icon::UsbStick
+    } else {
+        Icon::DiskExternal
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+    use crate::theme::Icon;
+
+    #[test]
+    fn disks_get_their_glyph_from_the_facts() {
+        let gib = 1024u64 * 1024 * 1024;
+        assert_eq!(
+            disk_icon(SourceGroup::DiskImages, false, "a.dmg", 0),
+            Icon::DiskImage
+        );
+        assert_eq!(
+            disk_icon(SourceGroup::Disks, false, "Samsung SSD", 500 * gib),
+            Icon::DiskInternal
+        );
+        assert_eq!(
+            disk_icon(SourceGroup::Disks, true, "Lexar USB", 64 * gib),
+            Icon::UsbStick
+        );
+        assert_eq!(
+            disk_icon(SourceGroup::Disks, true, "WD Elements", 4096 * gib),
+            Icon::DiskExternal
+        );
+        assert_eq!(
+            disk_icon(SourceGroup::Disks, true, "Generic SD Card Reader", 0),
+            Icon::SdCard
+        );
+        assert_eq!(
+            disk_icon(SourceGroup::Disks, true, "HL-DT-ST DVD-RAM", 0),
+            Icon::Optical
+        );
+        assert_eq!(
+            disk_icon(SourceGroup::Disks, true, "Apple iPhone", 0),
+            Icon::Phone
+        );
+        // An unreadable size on removable media is not guessed to be a stick.
+        assert_eq!(
+            disk_icon(SourceGroup::Disks, true, "Mystery", 0),
+            Icon::DiskExternal
+        );
+    }
+}
+
+// ---- width (X2 L3, item 13) ----
+
+/// The narrowest the sidebar is dragged to.
+pub const MIN_WIDTH: f32 = 180.;
+/// The widest.
+pub const MAX_WIDTH: f32 = 420.;
+/// The width at the start and after a double click on the handle.
+pub const DEFAULT_WIDTH: f32 = 240.;
+/// How wide the drag handle's hit area is.
+const HANDLE: f32 = 8.;
+
+/// The width of the sidebar while it is dragged, shared by every window of the process.
+#[derive(Clone, Copy)]
+struct LiveWidth(f32);
+
+impl gpui::Global for LiveWidth {}
+
+/// The saved width: `sidebar.width`, clamped; the default when absent or not a number.
+pub fn saved_width(text: Option<&str>) -> f32 {
+    text.and_then(|text| text.trim().parse::<f32>().ok())
+        .filter(|width| width.is_finite())
+        .map_or(DEFAULT_WIDTH, |width| width.clamp(MIN_WIDTH, MAX_WIDTH))
+}
+
+/// The width of the sidebar now: the dragged one, else the saved one.
+pub fn width(cx: &gpui::App) -> Pixels {
+    let live = cx.try_global::<LiveWidth>().map(|live| live.0);
+    gpui::px(live.unwrap_or_else(|| saved_width(Settings::get(cx).text_of("sidebar.width"))))
+}
+
+fn set_live_width(width: f32, cx: &mut gpui::App) {
+    let width = if width.is_finite() {
+        width.clamp(MIN_WIDTH, MAX_WIDTH)
+    } else {
+        DEFAULT_WIDTH
+    };
+    cx.set_global(LiveWidth(width));
+}
+
+/// Writes the dragged width to the settings once the drag is over.
+pub fn persist_width(cx: &mut gpui::App) {
+    let Some(live) = cx.try_global::<LiveWidth>().map(|live| live.0) else {
+        return;
+    };
+    let saved = saved_width(Settings::get(cx).text_of("sidebar.width"));
+    if (live - saved).abs() >= 0.5 {
+        let text = if (live - DEFAULT_WIDTH).abs() < 0.5 {
+            String::new()
+        } else {
+            format!("{live:.0}")
+        };
+        Settings::set(
+            cx,
+            "sidebar.width",
+            crate::state::settings::SettingValue::Text(text),
+        );
+    }
+}
+
+/// What a drag of the handle carries.
+pub struct ResizeSidebar;
+
+/// The drag shows nothing of its own: the sidebar itself follows the pointer.
+struct NoGhost;
+
+impl Render for NoGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// The drag handle on the sidebar's right edge. It sits inside the edge and takes no layout.
+pub fn resize_handle(colors: &Colors) -> Stateful<Div> {
+    let line = colors.line;
+    div()
+        .id("sidebar-resize")
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right_0()
+        .w(gpui::px(HANDLE))
+        .cursor(gpui::CursorStyle::ResizeLeftRight)
+        .hover(move |style| style.bg(line.opacity(0.5)))
+        .on_drag(ResizeSidebar, |_, _, _, cx| cx.new(|_| NoGhost))
+        .on_click(|event, _, cx| {
+            if event.click_count() == 2 {
+                set_live_width(DEFAULT_WIDTH, cx);
+                persist_width(cx);
+            }
+        })
+}
+
+/// Follows the pointer while the handle is dragged; the sidebar starts at the window's left edge.
+pub fn follow_drag(
+    event: &gpui::DragMoveEvent<ResizeSidebar>,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    set_live_width(f32::from(event.event.position.x), cx);
+    window.refresh();
+}
+
+#[cfg(test)]
+mod width_tests {
+    use super::*;
+
+    #[test]
+    fn saved_widths_are_clamped_and_hostile_text_falls_back() {
+        assert_eq!(saved_width(None), DEFAULT_WIDTH);
+        assert_eq!(saved_width(Some("300")), 300.);
+        assert_eq!(saved_width(Some("5")), MIN_WIDTH);
+        assert_eq!(saved_width(Some("99999")), MAX_WIDTH);
+        assert_eq!(saved_width(Some("NaN")), DEFAULT_WIDTH);
+        assert_eq!(saved_width(Some("inf")), DEFAULT_WIDTH);
+        assert_eq!(saved_width(Some("wide")), DEFAULT_WIDTH);
     }
 }

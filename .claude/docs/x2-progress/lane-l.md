@@ -69,3 +69,25 @@ fmt, clippy `-D warnings` and `cargo test --workspace` (1162 lib, 914 app) pass.
 
 - To run a second copy beside another lane's instance, pass any `--flag` (e.g. `--shot`); a plain launch forwards to the running one and exits.
 - Hand-check for Julian: click Settings switches with the mouse (no ring) and Tab to them (ring); click outside the path field while editing; collapse the toolbar and the disk header, restart, state persists; space map shows the command bar.
+
+## L3: sidebar (2026-11-18, Sonnet)
+
+### Done
+
+- Order: Disks, This computer, then Pinned, Cloud and apps, Labels. Home and the Recycle Bin (Trash) are entries in `pinned` (`home:`, `bin:`), so they unpin and reorder like any pin; the fixed bottom Recycle Bin row is gone. Migration once (`sidebar.pins_v2`) puts them at the top. "Restore default pins" is in the pin menu and in a right-click on the Pinned heading (`pins::restore`, `Known::DEFAULT_ORDER`).
+- Width: 8 px handle inside the sidebar's right edge, drag 180 to 420, double click resets, saved as `sidebar.width` when the button goes up (`sidebar::persist_width`; the dragged width is a process-wide global so every window follows). The storage bar reads it too.
+- Icons: 15 new `ui_*.svg` (`folder_pin`, `pictures`, `music`, `videos`, `recycle_bin`, `recycle_bin_full`, `disk_internal`, `disk_external`, `usb_stick`, `sd_card`, `optical`, `phone`, `camera`, `disk_image`, `network`). Pins use the known folder's glyph (`pins::known_dirs`: shell names on Windows, `user-dirs.dirs` on Linux, home subfolders on macOS), else `folder_pin`. The same glyph shows on that folder's row and tile in a list (`known_children` once per paint). Disks: `disk_icon` from group, removable, size and name; drive rows and disk headings carry it.
+- Tests: migration, restore, cap, XDG parsing, width clamp and hostile text, disk glyph choice.
+- Checkpoint: fmt, clippy `-D warnings`, `cargo test --workspace` pass. Dark screenshot checked (`shots/l3-dark.png`).
+
+### Not done
+
+- Light screenshot (the OS was dark; not switched). Drag resize not exercised by the screenshot tool (no drag command): the code is checked, Julian should try it.
+- `recycle_bin_full` exists but is unused: whether the bin has items needs a disk read; the row shows the empty glyph. `network` is drawn nowhere yet (no network source). `camera`, `phone`, `sd_card`, `optical` are chosen from the device name until S3 gives bus types.
+- Pins that are two known folders with the same name get the parent in brackets as before.
+
+### Hand-check for Julian
+
+- Drag the sidebar edge; double click resets; restart keeps the width; a second window uses it.
+- Unpin Home, Restore default pins brings it back at the top. Drag Recycle Bin below Desktop.
+- Light mode glyph colours of the new icons.

@@ -1204,7 +1204,7 @@ impl Render for StorageBar {
         let reduced = motion::reduced(cx);
         // The bar spans the content panel: the window less the sidebar and the side padding.
         let width = f32::from(window.viewport_size().width)
-            - f32::from(size::SIDEBAR)
+            - f32::from(crate::components::sidebar::width(cx))
             - 2.0 * f32::from(space::S16);
         let mut laid = layout(&model.bars, width);
         if self.animate(&model, &mut laid, reduced, window) {

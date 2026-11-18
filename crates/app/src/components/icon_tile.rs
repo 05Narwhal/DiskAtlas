@@ -42,6 +42,8 @@ type MouseDownHandler = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'st
 pub struct IconTile {
     name: SharedString,
     glyph: Glyph,
+    /// A known folder's own icon, drawn in place of the kind glyph.
+    folder_icon: Option<crate::theme::Icon>,
     /// Decoded picture of the file, when the thumbnail pipeline has one.
     thumbnail: Option<Arc<RenderImage>>,
     /// The thumbnail just arrived: it fades in.
@@ -69,6 +71,7 @@ impl IconTile {
         Self {
             name: SharedString::from(entry.name.to_owned()),
             glyph: Glyph::from_class(classify_entry(entry.name, entry.is_browsable(), None)),
+            folder_icon: None,
             thumbnail: None,
             fresh: false,
             link: entry.kind == NodeKind::Symlink,
@@ -89,6 +92,12 @@ impl IconTile {
     /// Draws `image` in place of the glyph.
     pub fn thumbnail(mut self, image: Option<Arc<RenderImage>>) -> Self {
         self.thumbnail = image;
+        self
+    }
+
+    /// Draws a known folder's own icon in place of the kind glyph.
+    pub fn folder_icon(mut self, icon: Option<crate::theme::Icon>) -> Self {
+        self.folder_icon = icon;
         self
     }
 
@@ -213,7 +222,10 @@ impl RenderOnce for IconTile {
                 .when(!self.selected, |tile| tile.bg(colors.wash(self.glyph)))
                 .child(
                     svg()
-                        .path(self.glyph.path())
+                        .path(
+                            self.folder_icon
+                                .map_or_else(|| self.glyph.path(), crate::theme::Icon::path),
+                        )
                         .size(glyph_side)
                         .text_color(icon_color),
                 ),

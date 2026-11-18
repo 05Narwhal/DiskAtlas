@@ -490,6 +490,10 @@ pub static SETTINGS: &[SettingDef] = &[
     hidden("window.main.on_top", Section::Advanced),
     // "on" while the command bar is collapsed to its strip.
     hidden("command_bar.collapsed", Section::Advanced),
+    // "yes" once Home and the Recycle Bin were put in the pinned list (X2 L3).
+    hidden("sidebar.pins_v2", Section::Advanced),
+    // The sidebar width in pixels, 180 to 420; absent for the default.
+    hidden("sidebar.width", Section::Advanced),
     // "on" while the disk view's header is collapsed to one line.
     hidden("disk_view.header_collapsed", Section::Advanced),
     hidden("window.quick_look", Section::Advanced),

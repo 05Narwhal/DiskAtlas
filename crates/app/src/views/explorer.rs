@@ -1470,6 +1470,10 @@ impl Explorer {
         let label_folder = (!in_results)
             .then(|| listing.host_folder_path(cx))
             .flatten();
+        let known_here = label_folder
+            .as_deref()
+            .map(crate::state::pins::known_children)
+            .unwrap_or_default();
         let rows = range
             .map(|position| match listing.row(position) {
                 Some(row) => {
@@ -1485,6 +1489,9 @@ impl Explorer {
                         &mut wants,
                         cx,
                     );
+                    let folder_icon = (row.entry.kind == NodeKind::Directory)
+                        .then(|| crate::state::pins::known_icon(&known_here, row.entry.name))
+                        .flatten();
                     let file_row =
                         FileRow::new(&row, position, resource_column, listing.local_times());
                     let swap = self.size_fades.note(
@@ -1495,6 +1502,7 @@ impl Explorer {
                         crate::theme::motion::QUICK.duration,
                     );
                     let mut file_row = file_row
+                        .folder_icon(folder_icon)
                         .size_swap(swap)
                         .system(listing.system_of(&row))
                         .dimmed(picker_dims(&row))
@@ -2472,6 +2480,10 @@ impl Explorer {
             .then(|| listing.host_folder_path(cx))
             .flatten();
         let len = listing.len();
+        let known_here = label_folder
+            .as_deref()
+            .map(crate::state::pins::known_children)
+            .unwrap_or_default();
         let rows = range
             .clone()
             .map(|grid_row| {
@@ -2489,6 +2501,16 @@ impl Explorer {
                         let decorate = self.dnd_decorate(position, cx);
                         Some(
                             IconTile::new(&row, position, px(side))
+                                .folder_icon(
+                                    (row.entry.kind == NodeKind::Directory)
+                                        .then(|| {
+                                            crate::state::pins::known_icon(
+                                                &known_here,
+                                                row.entry.name,
+                                            )
+                                        })
+                                        .flatten(),
+                                )
                                 .decorate_with(decorate)
                                 .label(label_folder.as_ref().map_or(0, |folder| {
                                     crate::state::labels::get(&folder.join(row.entry.name))

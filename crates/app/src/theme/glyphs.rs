@@ -145,6 +145,21 @@ macro_rules! ui_icons {
 }
 
 ui_icons! {
+    Camera => "camera",
+    DiskExternal => "disk_external",
+    DiskImage => "disk_image",
+    DiskInternal => "disk_internal",
+    FolderPin => "folder_pin",
+    Music => "music",
+    Network => "network",
+    Optical => "optical",
+    Phone => "phone",
+    Pictures => "pictures",
+    RecycleBin => "recycle_bin",
+    RecycleBinFull => "recycle_bin_full",
+    SdCard => "sd_card",
+    UsbStick => "usb_stick",
+    Videos => "videos",
     Check => "check",
     ChevronDown => "chevron_down",
     ChevronUp => "chevron_up",

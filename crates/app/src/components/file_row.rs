@@ -261,6 +261,8 @@ pub struct FileRow {
     resource: Option<Option<SharedString>>,
     kind: &'static str,
     glyph: Glyph,
+    /// A known folder's own icon, drawn in place of the kind glyph.
+    folder_icon: Option<crate::theme::Icon>,
     /// A picture's thumbnail, drawn in place of the glyph.
     thumbnail: Option<std::sync::Arc<gpui::RenderImage>>,
     /// The thumbnail just arrived: it fades in.
@@ -323,6 +325,7 @@ impl FileRow {
             }),
             kind: format::kind(entry.name, entry.kind),
             glyph: Glyph::from_class(classify_entry(entry.name, browsable, None)),
+            folder_icon: None,
             thumbnail: None,
             fresh: false,
             package: bundle::is_package(entry.name, entry.kind, entry.flags)
@@ -353,6 +356,12 @@ impl FileRow {
     /// change plays once.
     pub fn size_swap(mut self, swap: Option<(SharedString, u64)>) -> Self {
         self.size_swap = swap;
+        self
+    }
+
+    /// Draws a known folder's own icon in place of the kind glyph.
+    pub fn folder_icon(mut self, icon: Option<crate::theme::Icon>) -> Self {
+        self.folder_icon = icon;
         self
     }
 
@@ -567,7 +576,10 @@ impl RenderOnce for FileRow {
                                     }
                                 }
                                 None => svg()
-                                    .path(self.glyph.path())
+                                    .path(self.folder_icon.map_or_else(
+                                        || self.glyph.path(),
+                                        crate::theme::Icon::path,
+                                    ))
                                     .flex_none()
                                     .size(glyph_size)
                                     .text_color(icon_color)
