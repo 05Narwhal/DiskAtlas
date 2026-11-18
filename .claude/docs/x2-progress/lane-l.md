@@ -198,3 +198,19 @@ fmt, clippy `-D warnings` and `cargo test --workspace` (1162 lib, 977 app) pass 
 
 - Night and Day: sidebar, bars and menus should show the desktop through them; Settings > Appearance > Transparency off makes everything opaque at once.
 - Settings > Keyboard and Label names: chips outlined, dividers between rows.
+
+## L7, session 2 (2026-11-18, Sonnet): rest of the glass pass
+
+### Done
+- `Theme::edge()`: a one-pixel highlight rim (white alpha on glass, `line` without glass). Menus, tooltips and toasts use it.
+- Radii from the theme's `shape`: menus and toasts `radius_large`, tooltips `radius`. Tooltips and toasts take the `menu_alpha` through `colors.raised`.
+- Dark and light screenshots of a context menu (`shots/l7-menu-dark2.png`, `shots/l7-menu-light.png`): rim and radius show, both read well.
+- Checkpoint: fmt, clippy `-D warnings`, `cargo test --workspace` pass (982 app tests).
+
+### Not done
+- Other components (rows, fields, sheet) still use `scale::radius` constants, not `shape.*`. Left: no visible change at built-in values; do it when a theme changes radii.
+- Motion pass: menus and toasts already animate (entrance, exit); I did not re-audit every L surface against X1 section 9.
+- Blur itself is not captured by the screenshot tool; Julian checks live.
+
+### Hand-check for Julian
+- Right-click a file in Night and Day: the menu has a light rim and shows the desktop through it. Tooltips and toasts likewise.

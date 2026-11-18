@@ -115,6 +115,18 @@ impl Theme {
         self.transparency && self.glass.enabled
     }
 
+    /// The one-pixel highlight along the top of menus, tooltips and toasts: a light rim that
+    /// catches the light on glass. Without glass the plain separator colour.
+    pub fn edge(&self) -> gpui::Hsla {
+        if !self.glass_on() {
+            return self.colors.line;
+        }
+        match self.appearance {
+            Appearance::Night => gpui::hsla(0., 0., 1., 0.14),
+            Appearance::Day => gpui::hsla(0., 0., 1., 0.85),
+        }
+    }
+
     /// How a window's background is drawn now: blurred with glass, opaque without.
     pub fn window_background(&self) -> WindowBackgroundAppearance {
         if self.glass_on() && self.glass.window_blur {
