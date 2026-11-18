@@ -75,7 +75,7 @@ None yet.
 - From a terminal: `disk-atlas.exe --new-window C:\Windows` opens a second window in the running app; `disk-atlas.exe --pick ...` prints to that terminal; a plain launch from Explorer shows no console, debug build included.
 - A HEIC or AVIF photo once P2 wires the fallback (needs the HEIF/AV1 extensions from the Store).
 
-## S3 ◆: removable media and optical drives (§3.3). In progress (session 1 of ~2, 2026-11-18)
+## S3 ◆: removable media and optical drives (§3.3). Done (2 sessions, 2026-11-18)
 
 ### Done (session 1, `4f2c151`, engine only)
 
@@ -85,7 +85,25 @@ None yet.
 - windows-sys features added in `crates/lib/Cargo.toml`: `Win32_Devices_DeviceAndDriverInstallation`, `Win32_Devices_Properties`, `Win32_System_RestartManager`.
 - Checks: clippy `-D warnings` clean, `cargo test -p disk-atlas-lib device` 30/30. Eject, RM and CM have never run against real hardware (no optical drive here; the ADATA was not ejected).
 
-### Left for session 2
+### Done (session 2, 2026-11-18, app side; sonnet-builder ×2, lead reviewed)
+
+- **2a `65556c1`**: `Disk { bus, optical, media_present }` from `DeviceInfo` (images: `Found::plain`, `Bus::Other`). Hot-plug by a 2 s poll in `Sources` (`device::list` + `native::host_roots`), skipped while the first scan or the last poll runs; `diff_devices` on `(path, size, media_present)`, only changed devices are rescanned (sizes come from `DeviceInfo`, so an unreadable disk does not rescan every tick). New `SourcesEvent::Removed(ids)`; `Listing` shows a designed **Disconnected** state ("Go to Home") and empty optical drives show **No disc** (`Availability::NoDisc`, device not opened). New disk rows fade in (`Entrance`, `motion::STANDARD`); removal is not animated. `remove_disk` now also drops snapshot sources of the removed volumes (they leaked).
+- **2b**: Eject on Disks rows (button faint until hover or current, menu item, command `eject` Ctrl+Shift+E) for removable, optical, USB/SD/MMC disks. Native prompt "Eject <label>?" (skipped for an empty optical drive). The disk is removed from `Sources` first (rule 1; `Removed` reaches Search and Sizes), then `device::eject` on the background executor; failure puts it back and the footer says who holds it (`eject_error_text`). The poll ignores an ejected path for 10 s unless its media state changes. Close tray for empty optical drives.
+- Checkpoint: fmt, clippy `-D warnings`, `cargo test --workspace` (lib 1165, app 971) pass. Shots: `shots/s3-sidebar-light.png` (Disks rows). The dark shot `s3-sidebar-dark.png` shows lane P's test folder (lane P had instances running; may be their window): retake. Hover button, prompt, notices, Disconnected and No disc not seen live.
+
+### Left / deviations
+
+- Windows notifications (`CM_Register_Notification`) not built: the poll is the first cut the spec allows. Linux UDisks2 eject/PowerOff and macOS `diskutil eject` not built (engine returns `Unsupported` there).
+- `ChunkCache` has no drop-by-source API: an ejected disk's cached chunks stay until evicted (bytes, no handles).
+- No Eject on drive-letter rows or on volume rows; only disk rows. Notices go to the footer, not a toast.
+- Optical data discs: `fs/probe` checks `CD001`/`NSR02|03` at fixed byte offsets, so a 2048-byte-sector disc should probe; unverified, as is UDF 2.60 and the `.iso` probe. Audio CD tracks not built.
+- "Close tray" uses `Icon::Drive` (no tray glyph).
+
+### Asks for lane L (from S3)
+
+- **L3**: `Disk::bus` (`Bus::{Usb, Sd, Mmc, Sata, Nvme, Scsi, Other}`), `optical`, `media_present` are on `dev` for the disk icons.
+
+### Was "Left for session 2"
 
 - Hot-plug: Windows `CM_Register_Notification` or `WM_DEVICECHANGE` (or poll `device::list` every 2 s as the first cut, like Linux `/sys/block` and macOS `/Volumes`); Linux UDisks2 over `zbus`. The sidebar adds and removes rows with the slide/fade motion; an open disk that goes away shows "Disconnected".
 - Eject in the app: hover button on the Disks row and its menu item, confirmation, an app-open disk closed first (rule 1), the `InUse` holders in the message. Close tray for optical. Linux UDisks2 `Unmount` + `PowerOff`, macOS `diskutil eject`.
