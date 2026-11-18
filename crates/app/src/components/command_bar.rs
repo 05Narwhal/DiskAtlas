@@ -455,7 +455,11 @@ fn command_button(cmd: Cmd, facts: &BarFacts, colors: Colors, on_press: OnPress)
                     .text_color(ink),
             )
         })
-        .tooltip(move |_, cx| tooltip(tip.clone(), cx));
+        // A button that already shows its name needs no tooltip saying it again; the tooltip
+        // sat over the button and hid the icon and label.
+        .when(cmd.label().is_none() || reason.is_some(), |button| {
+            button.tooltip(move |_, cx| tooltip(tip.clone(), cx))
+        });
     if reason.is_some() {
         return button;
     }
