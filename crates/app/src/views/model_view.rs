@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use gpui::{
     Bounds, Context, Entity, ImageSource, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ObjectFit, Pixels, Point, Render, RenderImage, ScrollWheelEvent, StyledImage,
-    Window, canvas, div, img, prelude::*, px,
+    Task, Window, canvas, div, img, prelude::*, px,
 };
 
 use crate::preview::ModelPreview;
@@ -59,7 +59,14 @@ pub struct ModelView {
     drag: Option<(Drag, Point<Pixels>)>,
     /// The window scale factor at the last render.
     scale: f32,
+    /// A still for the details pane: fixed view, no input, redrawn [`STILL_DEBOUNCE`] after the
+    /// pane stops changing size (X2 P6).
+    still: bool,
+    debounce: Option<Task<()>>,
 }
+
+/// How long the pane's size must hold before its still is drawn again.
+const STILL_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(150);
 
 impl ModelView {
     /// A viewport for `model`.
@@ -77,6 +84,16 @@ impl ModelView {
             error: None,
             drag: None,
             scale: 1.0,
+            still: false,
+            debounce: None,
+        }
+    }
+
+    /// A fixed three-quarter still, shaded, that takes no input.
+    pub fn new_still(model: ModelPreview) -> Self {
+        Self {
+            still: true,
+            ..Self::new(model, false)
         }
     }
 
@@ -182,7 +199,15 @@ impl Render for ModelView {
         self.scale = window.scale_factor();
         // A change of size (or the first paint) asks for a frame.
         if self.pixel_size() != self.drawn_size && !self.busy {
-            self.want_frame(cx);
+            if self.still && self.image.is_some() {
+                // Resizing: keep the old picture, draw the new size once the size has settled.
+                self.debounce = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(STILL_DEBOUNCE).await;
+                    this.update(cx, |this, cx| this.want_frame(cx)).ok();
+                }));
+            } else {
+                self.want_frame(cx);
+            }
         }
         let cell = Rc::clone(&self.bounds);
         let this = cx.entity();
@@ -203,7 +228,19 @@ impl Render for ModelView {
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(colors.well)
+            .bg(colors.well);
+        if self.still {
+            return match (&self.image, &self.error) {
+                (Some(image), None) => body.child(measure).child(
+                    img(ImageSource::Render(Arc::clone(image)))
+                        .absolute()
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                ),
+                _ => body.child(measure),
+            };
+        }
+        let body = body
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
@@ -280,6 +317,11 @@ impl Render for ModelView {
             (None, None) => body,
         }
     }
+}
+
+/// A still-picture entity for `model`, for the details pane.
+pub fn make_still(model: ModelPreview, cx: &mut gpui::App) -> Entity<ModelView> {
+    cx.new(|_| ModelView::new_still(model))
 }
 
 /// A viewport entity for `model`.

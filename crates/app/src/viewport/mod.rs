@@ -30,6 +30,54 @@ use disk_atlas_lib::model::Mesh;
 
 pub use camera::Camera;
 
+/// Most renders in flight at once, whoever asks (the viewer, the pane's still, thumbnails): the
+/// one shared device is not made to queue a dozen 4x MSAA frames (X2 P6).
+const MAX_RENDERS: usize = 2;
+
+/// Counts the renders in flight; `render` waits here when [`MAX_RENDERS`] are running.
+static RENDERS: (std::sync::Mutex<usize>, std::sync::Condvar) =
+    (std::sync::Mutex::new(0), std::sync::Condvar::new());
+
+/// One slot of [`RENDERS`], given back on drop.
+struct Permit;
+
+impl Permit {
+    fn take() -> Self {
+        let (lock, wake) = &RENDERS;
+        let mut running = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *running >= MAX_RENDERS {
+            running = wake
+                .wait(running)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        *running += 1;
+        Self
+    }
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        let (lock, wake) = &RENDERS;
+        *lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) -= 1;
+        wake.notify_one();
+    }
+}
+
+/// One still of `mesh` at the fixed three-quarter view, `width` by `height`, as straight RGBA
+/// (what the thumbnail pipeline and its disk cache hold). Blocking: uploads, draws, frees.
+pub fn still(mesh: Arc<Mesh>, width: u32, height: u32, color: [f32; 3]) -> Result<Vec<u8>, String> {
+    let mut scene = Scene::upload(mesh)?;
+    let mut pixels = render(&mut scene, &Camera::default(), width, height, false, color)?;
+    for pixel in pixels.as_chunks_mut::<4>().0.iter_mut() {
+        pixel.swap(0, 2);
+    }
+    Ok(pixels)
+}
+
 const SHADER: &str = r"
 struct U {
     mvp: mat4x4<f32>,
@@ -281,6 +329,7 @@ pub fn render(
     color: [f32; 3],
 ) -> Result<Vec<u8>, String> {
     let gpu = gpu()?;
+    let _permit = Permit::take();
     let (width, height) = (width.clamp(8, MAX_SIDE), height.clamp(8, MAX_SIDE));
     let device = &gpu.device;
     let extent = wgpu::Extent3d {
@@ -433,4 +482,26 @@ pub fn render(
     drop(mapped);
     readback.unmap();
     Ok(pixels)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn at_most_two_renders_hold_a_permit() {
+        let a = Permit::take();
+        let b = Permit::take();
+        let waiter = std::thread::spawn(|| {
+            let _c = Permit::take();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!waiter.is_finished(), "a third render must wait");
+        drop(a);
+        waiter
+            .join()
+            .expect("the waiting render ran once a slot freed");
+        drop(b);
+        assert_eq!(*RENDERS.0.lock().unwrap(), 0);
+    }
 }
