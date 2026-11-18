@@ -46,11 +46,8 @@ pub enum Token {
     Type,
     Constant,
     Punct,
-}
-
-impl Token {
-    /// Number of tokens, the length of `Colors::syntax`.
-    pub const COUNT: usize = 8;
+    Tag,
+    Attribute,
 }
 
 /// A coloured run: a byte range of the text, or of one row once a preview has split it.
@@ -95,8 +92,8 @@ fn table() -> &'static [(Scope, Token)] {
             ("support.class", Token::Type),
             ("support.constant", Token::Constant),
             ("variable.language", Token::Constant),
-            ("entity.name.tag", Token::Keyword),
-            ("entity.other.attribute-name", Token::Function),
+            ("entity.name.tag", Token::Tag),
+            ("entity.other.attribute-name", Token::Attribute),
             ("markup.heading", Token::Keyword),
             ("meta.annotation", Token::Function),
         ];

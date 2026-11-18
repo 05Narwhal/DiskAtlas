@@ -535,12 +535,15 @@ impl QuickLookPanel {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Div> {
-        let colors = Theme::get(cx).colors;
+        let (colors, syntax) = {
+            let theme = Theme::get(cx);
+            (theme.colors, theme.syntax)
+        };
         let LoadState::Ready(Preview::Text(text)) = self.quick_look.read(cx).state() else {
             return Vec::new();
         };
         range
-            .filter_map(|index| code_line(text, index, &colors))
+            .filter_map(|index| code_line(text, index, &syntax))
             .map(|line| {
                 div()
                     .h(metrics::QUICK_LOOK_LINE_HEIGHT)

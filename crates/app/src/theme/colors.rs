@@ -21,7 +21,6 @@
 use gpui::{Hsla, Rgba, rgb};
 
 use super::glyphs::Glyph;
-use crate::preview::highlight::Token;
 
 /// Every color the interface may use.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -66,9 +65,6 @@ pub struct Colors {
     pub sheet_edge: Hsla,
     /// Close caption button under the pointer: the one fixed system red, the same in both themes.
     pub caption_close_hover: Hsla,
-    /// Code colours, indexed by `Token` (comment, keyword, string, number, function, type,
-    /// constant, punctuation); each reads on `sheet` and `well`. L1 moves them to the theme files.
-    pub syntax: [Hsla; Token::COUNT],
     /// Tint per kind glyph, indexed by `Glyph`; read through [`Colors::tint`].
     kind_tints: [Hsla; 12],
     /// Alpha of a kind's wash: 12 percent by day, 13 by night.
@@ -95,8 +91,6 @@ struct Palette {
     water: u32,
     water_line: u32,
     sheet_edge: u32,
-    /// In `Token` order.
-    syntax: [u32; Token::COUNT],
     /// In `Glyph::ALL` order.
     kinds: [u32; 12],
     wash_alpha: f32,
@@ -121,9 +115,6 @@ const DAY: Palette = Palette {
     water: 0xDCEAEF,
     water_line: 0xA9C7D3,
     sheet_edge: 0xD5DDDA,
-    syntax: [
-        0x5E6B67, 0x8A2BB0, 0x1F7A4D, 0xA84E26, 0x2A67A3, 0x7A6010, 0x0F7480, 0x46534F,
-    ],
     // Folder, Document, Picture, Audio, Movie, Code, Archive, Application, 3D model, Font,
     // Disk image, Other.
     kinds: [
@@ -152,9 +143,6 @@ const NIGHT: Palette = Palette {
     water: 0x183039,
     water_line: 0x26495A,
     sheet_edge: 0x22303A,
-    syntax: [
-        0x8D9C98, 0xC9A0F0, 0x7FD1A0, 0xEB9A72, 0x7FB0E3, 0xD9B65A, 0x5CC6D3, 0xAEBBB7,
-    ],
     kinds: [
         0x8EB4C6, 0x7FB0E3, 0x6FC3A0, 0xB79BE6, 0xEB9A72, 0xD9B65A, 0xC4A285, 0x9AA3F0, 0x5CC6D3,
         0xBFB3A6, 0xA8BF7A, 0xA7B2AF,
@@ -236,7 +224,6 @@ impl Colors {
             water_line: c(p.water_line),
             sheet_edge: c(p.sheet_edge),
             caption_close_hover: c(0xC42B1C),
-            syntax: p.syntax.map(c),
             kind_tints: p.kinds.map(c),
             wash_alpha: p.wash_alpha,
         }
@@ -352,16 +339,6 @@ impl Colors {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn code_colours_read_on_sheet_and_well() {
-        for colors in [Colors::day(), Colors::night()] {
-            for token in colors.syntax {
-                assert!(contrast(token, colors.sheet) >= 4.5, "{token:?} on sheet");
-                assert!(contrast(token, colors.well) >= 4.5, "{token:?} on well");
-            }
-        }
-    }
 
     #[test]
     fn palettes_differ_and_share_only_on_mark() {
