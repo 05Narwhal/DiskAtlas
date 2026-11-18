@@ -520,7 +520,7 @@ fn primary_frame(label: &'static str, focus: &FocusHandle, colors: &Colors) -> S
         .font_weight(FontWeight::BOLD)
         .border_1()
         .border_color(colors.ink)
-        .focus(move |style| style.border_color(ring))
+        .focus(move |style| crate::theme::keyboard_only(style, |style| style.border_color(ring)))
         .child(label)
 }
 
@@ -659,7 +659,7 @@ impl Render for PickerBar {
                 .border_color(colors.line)
                 .cursor_pointer()
                 .hover(|style| style.bg(colors.hover))
-                .focus(move |style| style.border_color(ink))
+                .focus(move |style| crate::theme::keyboard_only(style, |style| style.border_color(ink)))
                 .on_action(cx.listener(|this, _: &controls::Press, window, cx| {
                     this.open_filter_menu(window, cx);
                 }))

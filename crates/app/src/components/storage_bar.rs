@@ -622,7 +622,12 @@ struct Model {
 }
 
 /// The storage bar view.
+/// The settings key of the header's collapsed state ("on" when collapsed).
+pub const HEADER_COLLAPSED_KEY: &str = "disk_view.header_collapsed";
+
 pub struct StorageBar {
+    /// The header opening or closing, while it does.
+    collapse_motion: Option<motion::Disclosure>,
     sources: Entity<Sources>,
     navigation: Entity<Navigation>,
     sizes: Entity<Sizes>,
@@ -724,6 +729,7 @@ impl StorageBar {
             prev: None,
             legend_shown: None,
             legend_timer: None,
+            collapse_motion: None,
             _subscriptions: subscriptions,
         }
     }
@@ -1382,6 +1388,85 @@ impl Render for StorageBar {
             None
         };
 
+        let collapsed = crate::state::settings::Settings::get(cx)
+            .text_of(HEADER_COLLAPSED_KEY)
+            .is_some_and(|v| v == "on");
+        let reveal = self.collapse_motion.and_then(|m| m.at(Instant::now()));
+        if reveal.is_some() {
+            window.request_animation_frame();
+        } else {
+            self.collapse_motion = None;
+        }
+        // The part under the bar: the bracket, the labels and the legend. Collapsed, it is gone;
+        // opening or closing, its height and opacity follow the motion.
+        let below_full = f32::from(metrics::STORAGE_BRACKET_HEIGHT)
+            + f32::from(metrics::STORAGE_LABEL_HEIGHT)
+            + f32::from(space::S8) * 2.0
+            + if legend_row.is_some() { 56.0 } else { 0.0 };
+        let below = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(space::S8)
+            .overflow_hidden()
+            // The bracket row is always there, so the bar does not jump when a selection appears.
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(metrics::STORAGE_BRACKET_HEIGHT)
+                    .when_some(bracket, ParentElement::child),
+            )
+            .child(labels)
+            .when_some(legend_row, ParentElement::child);
+        let below = match reveal {
+            Some(r) => Some(
+                below
+                    .max_h(px(below_full * r.extent))
+                    .opacity(r.opacity)
+                    .into_any_element(),
+            ),
+            None if collapsed => None,
+            None => Some(below.into_any_element()),
+        };
+        let chevron = div()
+            .id("storage-collapse")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(size::BAR_BUTTON)
+            .rounded(radius::ROW)
+            .cursor_pointer()
+            .hover(|style| style.bg(colors.hover))
+            .tooltip(move |_, cx| {
+                tooltip(
+                    if collapsed { "Show the details" } else { "Hide the details" }.into(),
+                    cx,
+                )
+            })
+            .child(
+                svg()
+                    .path(if collapsed { crate::theme::Icon::ChevronDown } else { crate::theme::Icon::ChevronUp }.path())
+                    .size(metrics::ICON_SMALL)
+                    .text_color(colors.ink2),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.collapse_motion = Some(motion::Disclosure::new(
+                    collapsed,
+                    Instant::now(),
+                    motion::reduced(cx),
+                ));
+                crate::state::settings::Settings::set(
+                    cx,
+                    HEADER_COLLAPSED_KEY,
+                    crate::state::settings::SettingValue::Text(
+                        if collapsed { "off" } else { "on" }.into(),
+                    ),
+                );
+                cx.notify();
+            }));
+
         div()
             .id("storage-bar")
             .key_context("StorageBar")
@@ -1465,20 +1550,12 @@ impl Render for StorageBar {
                             .items_center()
                             .gap(space::S12)
                             .child(right)
-                            .when_some(switch, ParentElement::child),
+                            .when_some(switch, ParentElement::child)
+                            .child(chevron),
                     ),
             )
             .child(bar_row)
-            // The bracket row is always there, so the bar does not jump when a selection appears.
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .h(metrics::STORAGE_BRACKET_HEIGHT)
-                    .when_some(bracket, ParentElement::child),
-            )
-            .child(labels)
-            .when_some(legend_row, ParentElement::child)
+            .children(below)
             .when_some(self.menu.entity(), ParentElement::child)
     }
 }

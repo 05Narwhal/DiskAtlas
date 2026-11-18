@@ -433,6 +433,7 @@ pub fn open<V: Render + Focusable>(
         ..Default::default()
     };
     let handle = cx.open_window(window_options, move |window, cx| {
+        crate::theme::watch_input(window);
         let body = build(window, cx);
         window.focus(&body.focus_handle(cx));
         cx.new(|cx| AuxFrame::new(body, key, title, minimizable, pin_setting, window, cx))

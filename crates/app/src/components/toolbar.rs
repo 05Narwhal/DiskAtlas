@@ -539,7 +539,7 @@ impl FilterRow {
                     .hover(|style| style.bg(colors.hover))
                     .active(|style| style.bg(colors.line))
             })
-            .focus(move |style| style.border_color(edge_focused))
+            .focus(move |style| crate::theme::keyboard_only(style, |style| style.border_color(edge_focused)))
             .child(label)
             .child(
                 canvas(move |bounds, _, _| cell.set(bounds), |_, (), _, _| {})

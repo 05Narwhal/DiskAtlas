@@ -32,7 +32,9 @@ pub mod scale;
 
 use std::{sync::Arc, time::Instant};
 
-use gpui::{App, BorrowAppContext, Global, WindowAppearance, WindowBackgroundAppearance};
+use gpui::{
+    App, BorrowAppContext, Global, Window, WindowAppearance, WindowBackgroundAppearance,
+};
 
 pub use colors::Colors;
 pub use data::{Density, Glass, Shape, Syntax, ThemeData};
@@ -549,4 +551,39 @@ mod tests {
             Appearance::Day
         );
     }
+}
+
+/// Whether the last input was the keyboard. GPUI 0.2.2 has no `:focus-visible`, so a focus ring
+/// is drawn only when this is true: a click that focuses a control leaves no ring (X1 0.4).
+static KEYBOARD_INPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True when the last key or click was a key.
+pub fn keyboard_input() -> bool {
+    KEYBOARD_INPUT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `focus` is the style a control takes while it holds the focus. It applies only after keyboard
+/// input, so the ring never shows after a click. Use as
+/// `.focus(move |style| theme::keyboard_only(style, |s| s.border_color(ink)))`.
+pub fn keyboard_only(
+    style: gpui::StyleRefinement,
+    ring: impl FnOnce(gpui::StyleRefinement) -> gpui::StyleRefinement,
+) -> gpui::StyleRefinement {
+    if keyboard_input() { ring(style) } else { style }
+}
+
+/// Tracks, for `window`, whether the last input was the keyboard or the pointer. Call once for
+/// every window that is opened; a change repaints the window so a ring appears or goes.
+pub fn watch_input(window: &mut Window) {
+    use std::sync::atomic::Ordering::Relaxed;
+    window.on_key_event(|_: &gpui::KeyDownEvent, phase, window, _| {
+        if phase == gpui::DispatchPhase::Capture && !KEYBOARD_INPUT.swap(true, Relaxed) {
+            window.refresh();
+        }
+    });
+    window.on_mouse_event(|_: &gpui::MouseDownEvent, phase, window, _| {
+        if phase == gpui::DispatchPhase::Capture && KEYBOARD_INPUT.swap(false, Relaxed) {
+            window.refresh();
+        }
+    });
 }

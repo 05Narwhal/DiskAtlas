@@ -67,7 +67,7 @@ pub fn outline_button(
         .text_color(colors.ink)
         .cursor_pointer()
         .hover(|style| style.bg(colors.hover))
-        .focus(move |style| style.border_color(ink))
+        .focus(move |style| crate::theme::keyboard_only(style, |style| style.border_color(ink)))
         .child(label)
 }
 
@@ -170,7 +170,7 @@ impl Render for ForkStrip {
             .border_1()
             .border_color(colors.ink2)
             .cursor_pointer()
-            .focus(move |style| style.border_color(ink))
+            .focus(move |style| crate::theme::keyboard_only(style, |style| style.border_color(ink)))
             .tooltip(move |_, cx| tooltip(tip.clone(), cx))
             .when(keep, |checkbox| checkbox.child("\u{2713}"));
         let copy = outline_button("copy-strip-copy", "Copy", &self.copy, &colors)
