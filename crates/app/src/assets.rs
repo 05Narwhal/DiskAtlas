@@ -99,12 +99,37 @@ static ICONS: &[(&str, &[u8])] = embed![
     "kind_picture",
 ];
 
-/// The asset source handed to `Application::with_assets`. Serves only what is compiled in.
+/// Every embedded icon's asset path, for validating a theme's icon overrides.
+pub fn icon_paths() -> impl Iterator<Item = &'static str> {
+    ICONS
+        .iter()
+        .chain(crate::theme::glyphs::ICON_ASSETS)
+        .map(|(name, _)| *name)
+}
+
+/// Icons the active theme replaces, by asset path. Written by `theme` when a theme is applied.
+static OVERRIDES: std::sync::RwLock<Vec<(String, std::sync::Arc<Vec<u8>>)>> =
+    std::sync::RwLock::new(Vec::new());
+
+/// Replaces the icon overrides with `icons` (the active theme's).
+pub fn set_overrides(icons: &std::collections::BTreeMap<String, std::sync::Arc<Vec<u8>>>) {
+    if let Ok(mut slot) = OVERRIDES.write() {
+        *slot = icons.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    }
+}
+
+/// The asset source handed to `Application::with_assets`. Serves what is compiled in, with the
+/// active theme's icon overrides (`x2` 2.1) first.
 pub struct Assets;
 
 impl AssetSource for Assets {
     /// An unknown path is `Ok(None)`, not an error.
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Ok(overrides) = OVERRIDES.read()
+            && let Some((_, bytes)) = overrides.iter().find(|(name, _)| name == path)
+        {
+            return Ok(Some(Cow::Owned(bytes.as_ref().clone())));
+        }
         Ok(ICONS
             .iter()
             .chain(crate::theme::glyphs::ICON_ASSETS)

@@ -39,7 +39,7 @@ use gpui::{
     Action, AnimationExt, AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, ClipboardItem,
     Context, Div, FocusHandle, Focusable, Global, IntoElement, KeyDownEvent, Pixels, Render,
     SharedString, Stateful, Subscription, Transformation, WeakEntity, Window, canvas, div, point,
-    prelude::*, px, radians, size, svg, transparent_black,
+    prelude::*, px, radians, relative, size, svg, transparent_black,
 };
 
 use crate::assets::icon;
@@ -723,11 +723,18 @@ pub struct SettingsView {
     recorder: Option<Subscription>,
     /// The label whose name is being typed (Appearance), with the text so far.
     label_edit: Option<(u8, crate::state::rename::RenameEdit)>,
+    /// One tab stop per theme card, made when the card is first drawn.
+    theme_focus: HashMap<String, FocusHandle>,
+    /// The Open themes folder button.
+    themes_folder_focus: FocusHandle,
+    /// The theme just picked: which, which pick, and when (for the card outline fade).
+    theme_picked: Option<(String, u64, Instant)>,
     /// Rows added by tests, to draw kinds the table has none of.
     #[cfg(test)]
     extra: Vec<&'static SettingDef>,
     _settings: Subscription,
     _access: Subscription,
+    _themes: Subscription,
 }
 
 impl SettingsView {
@@ -766,10 +773,14 @@ impl SettingsView {
             key_focus: HashMap::new(),
             recorder: None,
             label_edit: None,
+            theme_focus: HashMap::new(),
+            themes_folder_focus: cx.focus_handle().tab_stop(true),
+            theme_picked: None,
             #[cfg(test)]
             extra: Vec::new(),
             _settings: cx.observe_global::<Settings>(|_, cx| cx.notify()),
             _access: cx.observe_global::<DeviceAccess>(|_, cx| cx.notify()),
+            _themes: cx.observe_global::<crate::theme::Library>(|_, cx| cx.notify()),
         }
     }
 
@@ -978,6 +989,266 @@ impl SettingsView {
             .filter(|n| Some(n.as_str()) != crate::state::labels::default_name(colour));
         Settings::set_dynamic(cx, &crate::state::labels::name_key(colour), name);
         cx.notify();
+    }
+
+    /// Chooses the theme `id` for `slot`. A theme for the other slot also switches the
+    /// Light/Dark choice, so the pick shows at once.
+    fn pick_theme(&mut self, id: &str, slot: crate::theme::Appearance, cx: &mut Context<Self>) {
+        use crate::theme::Appearance;
+        Settings::set_dynamic(cx, crate::theme::slot_key(slot), Some(id.to_owned()));
+        if crate::theme::Theme::get(cx).appearance != slot {
+            let mode = match slot {
+                Appearance::Day => "light",
+                Appearance::Night => "dark",
+            };
+            Settings::set(cx, "theme", SettingValue::Choice(mode));
+        }
+        self.moves += 1;
+        self.theme_picked = Some((id.to_owned(), self.moves, Instant::now()));
+        cx.notify();
+    }
+
+    /// One theme card: a mini window in the theme's own colours, its name, and where it is from.
+    fn render_theme_card(
+        &mut self,
+        index: usize,
+        theme: &crate::theme::ThemeData,
+        selected: bool,
+        colors: Colors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = theme.meta.id.clone();
+        let slot = theme.meta.appearance;
+        let focus = self
+            .theme_focus
+            .entry(id.clone())
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone();
+        let t = theme.colors;
+        let line = |share: f32| {
+            div()
+                .h(metrics::THEME_CARD_LINE)
+                .w(relative(share))
+                .rounded_full()
+                .bg(t.ink3)
+        };
+        let preview = div()
+            .flex()
+            .flex_row()
+            .w_full()
+            .h(metrics::THEME_CARD_PREVIEW_HEIGHT)
+            .overflow_hidden()
+            .rounded(radius::ROW)
+            .border_1()
+            .border_color(t.line)
+            .bg(t.chrome)
+            .child(
+                div()
+                    .flex_none()
+                    .w(metrics::THEME_CARD_SIDEBAR)
+                    .h_full()
+                    .p(space::S4)
+                    .flex()
+                    .flex_col()
+                    .gap(space::S4)
+                    .child(line(0.9))
+                    .child(line(0.6))
+                    .child(line(0.75)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .m(space::S4)
+                    .p(space::S4)
+                    .rounded(radius::MARK)
+                    .bg(t.sheet)
+                    .flex()
+                    .flex_col()
+                    .gap(space::S4)
+                    .child(
+                        div()
+                            .h(metrics::THEME_CARD_ROW)
+                            .rounded(radius::MARK)
+                            .bg(t.mark),
+                    )
+                    .child(line(0.8))
+                    .child(line(0.55)),
+            );
+        let caption = div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .text_size(text::BODY.size)
+                    .text_color(colors.ink)
+                    .truncate()
+                    .child(theme.meta.name.clone()),
+            )
+            .child(
+                div()
+                    .text_size(text::SMALL.size)
+                    .text_color(colors.ink3)
+                    .child(if theme.meta.builtin {
+                        "Built in"
+                    } else {
+                        "Yours"
+                    }),
+            );
+        let pick = {
+            let id = id.clone();
+            cx.listener(move |this, _: &controls::Press, _, cx| this.pick_theme(&id, slot, cx))
+        };
+        let click = {
+            let id = id.clone();
+            cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if !event.is_keyboard() {
+                    this.pick_theme(&id, slot, cx);
+                }
+            })
+        };
+        let mark = colors.mark;
+        let outline = if selected { mark } else { colors.line };
+        let card = div()
+            .id(("settings-theme", index))
+            .key_context(BUTTON)
+            .track_focus(&focus)
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(metrics::THEME_CARD_WIDTH)
+            .gap(space::S8)
+            .p(space::S8)
+            .rounded(radius::WELL)
+            .border_1()
+            .border_color(outline)
+            .bg(colors.well)
+            .cursor_pointer()
+            .hover(|style| style.opacity(0.9))
+            .focus(move |style| style.border_color(colors.ink))
+            .on_action(pick)
+            .on_click(click)
+            .child(preview)
+            .child(caption);
+        // The outline of a card just picked fades in.
+        let reduced = motion::reduced(cx);
+        match &self.theme_picked {
+            Some((picked, count, at))
+                if *picked == id
+                    && selected
+                    && !reduced
+                    && at.elapsed() < motion::QUICK.duration =>
+            {
+                card.with_animation(
+                    ("settings-theme-pick", *count as usize),
+                    motion::QUICK.animation(),
+                    move |card, delta| {
+                        card.border_color(crate::theme::colors::mix(colors.line, mark, delta))
+                    },
+                )
+                .into_any_element()
+            }
+            _ => card.into_any_element(),
+        }
+    }
+
+    /// The themes: a row of cards for each slot, the notes on the active theme, and the folder.
+    fn render_themes(&mut self, colors: Colors, cx: &mut Context<Self>) -> Div {
+        use crate::theme::{Appearance, Library, Theme, data};
+        let library = cx
+            .try_global::<Library>()
+            .cloned()
+            .unwrap_or_else(Library::builtins);
+        let mut block = div()
+            .flex()
+            .flex_col()
+            .child(Self::group_head("Themes", true, colors));
+        let mut index = 0;
+        for (slot, heading, builtin) in [
+            (
+                Appearance::Day,
+                "Used when the window is light",
+                data::DAY_ID,
+            ),
+            (
+                Appearance::Night,
+                "Used when the window is dark",
+                data::NIGHT_ID,
+            ),
+        ] {
+            let chosen = Settings::get(cx)
+                .dynamic(crate::theme::slot_key(slot))
+                .filter(|id| {
+                    library
+                        .get(id)
+                        .is_some_and(|theme| theme.meta.appearance == slot)
+                })
+                .unwrap_or(builtin)
+                .to_owned();
+            let mut cards = div().flex().flex_row().flex_wrap().gap(space::S12);
+            for theme in library.for_slot(slot) {
+                let selected = theme.meta.id == chosen;
+                cards = cards.child(self.render_theme_card(index, theme, selected, colors, cx));
+                index += 1;
+            }
+            block = block
+                .child(
+                    div()
+                        .mb(space::S8)
+                        .text_size(text::SMALL.size)
+                        .text_color(colors.ink2)
+                        .child(heading),
+                )
+                .child(cards.mb(space::S16));
+        }
+        let active = Theme::get(cx);
+        let mut notes: Vec<String> = active
+            .warnings
+            .iter()
+            .map(|warning| format!("{}: {warning}", active.name))
+            .collect();
+        notes.extend(
+            library
+                .errors
+                .iter()
+                .map(|(folder, why)| format!("{folder} was not loaded: {why}")),
+        );
+        if !notes.is_empty() {
+            block = block.child(Self::group_head("Notes on your themes", false, colors));
+            for note in notes {
+                block = block.child(
+                    div()
+                        .text_size(text::SMALL.size)
+                        .text_color(colors.ink2)
+                        .pb(space::S4)
+                        .child(note),
+                );
+            }
+        }
+        let open = Self::text_button(
+            "settings-themes-folder",
+            "Open themes folder",
+            &self.themes_folder_focus,
+            colors,
+            true,
+            false,
+        );
+        let open = Self::pressable(open, cx, |_, _, cx| {
+            let Some(dir) = crate::theme::library::themes_dir() else {
+                return;
+            };
+            cx.spawn(async move |_, cx| {
+                let made = dir.clone();
+                cx.background_executor()
+                    .spawn(async move {
+                        let _ = std::fs::create_dir_all(&made);
+                    })
+                    .await;
+                let _ = cx.update(|cx| cx.open_with_system(&dir));
+            })
+            .detach();
+        });
+        block.child(div().flex().flex_row().mt(space::S8).child(open))
     }
 
     /// The seven label names, each a button that turns into a text entry.
@@ -2842,8 +3113,10 @@ impl SettingsView {
             Section::Keyboard => body = body.child(self.render_keyboard(colors, cx)),
             Section::Appearance
                 if self.query.is_empty()
-                    || "label names colour".contains(&self.query.to_lowercase()) =>
+                    || "label names colour theme themes glass transparency appearance"
+                        .contains(&self.query.to_lowercase()) =>
             {
+                body = body.child(self.render_themes(colors, cx));
                 body = body.child(self.render_label_names(colors, cx));
             }
             Section::Advanced | Section::Browsing => {

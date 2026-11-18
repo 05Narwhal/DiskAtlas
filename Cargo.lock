@@ -1647,6 +1647,7 @@ dependencies = [
  "raw-window-handle",
  "resvg",
  "sha2 0.10.9",
+ "toml 1.2.1+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
  "trash",

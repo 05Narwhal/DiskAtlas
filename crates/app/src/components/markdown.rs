@@ -80,7 +80,7 @@ fn block_element(block: &Block, colors: &Colors) -> AnyElement {
             .p(space::S12)
             .rounded(radius::ROW)
             .bg(colors.field)
-            .font_family(fonts::MONO_FONT)
+            .font_family(fonts::mono_family())
             .text_size(text::MONO.size)
             .whitespace_nowrap()
             .overflow_hidden()

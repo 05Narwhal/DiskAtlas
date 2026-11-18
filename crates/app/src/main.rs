@@ -41,8 +41,8 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext, Application, Bounds, Pixels, Size, TitlebarOptions,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions, point, px, size,
+    App, AppContext, Application, Bounds, Pixels, Size, TitlebarOptions, WindowBounds,
+    WindowHandle, WindowOptions, point, px, size,
 };
 
 use crate::app::Workspace;
@@ -244,7 +244,7 @@ fn main() {
                 }),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(min_size),
-                window_background: WindowBackgroundAppearance::Opaque,
+                window_background: theme::window_background(cx),
                 ..Default::default()
             };
 

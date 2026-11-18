@@ -15,9 +15,15 @@
 
 //! The bundled interface typeface: Atkinson Hyperlegible Next, embedded in the binary.
 
-use std::{borrow::Cow, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::HashSet,
+    sync::{Arc, Mutex, RwLock},
+};
 
-use gpui::{App, Font, FontFeatures};
+use gpui::{App, Font, FontFeatures, SharedString};
+
+use super::data::Fonts;
 
 /// The family name of the monospaced face of the bytes view, as the font files declare it.
 pub const MONO_FONT: &str = "Atkinson Hyperlegible Mono";
@@ -51,9 +57,33 @@ static MONO_BOLD: &[u8] = include_bytes!(concat!(
     "/../../assets/fonts/AtkinsonHyperlegibleMono-Bold.ttf"
 ));
 
+/// The families the active theme asks for: (interface, monospaced). The built-in ones until a
+/// theme with others has loaded its font files.
+static ACTIVE: RwLock<Option<(SharedString, SharedString)>> = RwLock::new(None);
+/// Hashes of the font files already given to the text system, so a reload does not add them twice.
+static LOADED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// The interface family now: the theme's, else the bundled one.
+pub fn ui_family() -> SharedString {
+    ACTIVE
+        .read()
+        .ok()
+        .and_then(|a| a.as_ref().map(|(ui, _)| ui.clone()))
+        .unwrap_or_else(|| SharedString::new_static(UI_FONT))
+}
+
+/// The monospaced family now.
+pub fn mono_family() -> SharedString {
+    ACTIVE
+        .read()
+        .ok()
+        .and_then(|a| a.as_ref().map(|(_, mono)| mono.clone()))
+        .unwrap_or_else(|| SharedString::new_static(MONO_FONT))
+}
+
 /// The monospaced face, for `Styled::font`: every character the same width, so columns line up.
 pub fn mono_font() -> Font {
-    gpui::font(MONO_FONT)
+    gpui::font(mono_family())
 }
 
 /// Tabular figures, so sizes and dates line up in columns.
@@ -66,7 +96,7 @@ pub fn ui_font_features() -> FontFeatures {
 /// GPUI's `Styled` has no setter for font features alone; `.font(ui_font())` sets the family and
 /// the features together (and resets weight and style to regular, so set those after it).
 pub fn ui_font() -> Font {
-    let mut font = gpui::font(UI_FONT);
+    let mut font = gpui::font(ui_family());
     font.features = ui_font_features();
     font
 }
@@ -94,6 +124,51 @@ pub fn load(cx: &mut App) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn hash_of(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Gives the theme's font files to the text system and makes its families the active ones. A
+/// file the text system refuses, or a family that does not exist afterwards, falls back to the
+/// bundled face for that role. Returns a note for each fallback.
+pub fn activate(fonts: &Fonts, cx: &mut App) -> Vec<String> {
+    let mut notes = Vec::new();
+    let text_system = cx.text_system().clone();
+    for file in &fonts.files {
+        let id = hash_of(file);
+        let Ok(mut loaded) = LOADED.lock() else {
+            continue;
+        };
+        if loaded.contains(&id) {
+            continue;
+        }
+        match text_system.add_fonts(vec![Cow::Owned(file.as_ref().clone())]) {
+            Ok(()) => loaded.push(id),
+            Err(error) => notes.push(format!("a font file could not be loaded: {error}")),
+        }
+    }
+    let names: HashSet<String> = text_system.all_font_names().into_iter().collect();
+    let mut pick = |wanted: &str, bundled: &'static str, role: &str| -> SharedString {
+        if wanted == bundled || names.contains(wanted) {
+            SharedString::from(wanted.to_owned())
+        } else {
+            notes.push(format!(
+                "font \"{wanted}\" ({role}) is not installed; using {bundled}"
+            ));
+            SharedString::new_static(bundled)
+        }
+    };
+    let ui = pick(&fonts.ui, UI_FONT, "interface");
+    let mono = pick(&fonts.mono, MONO_FONT, "monospace");
+    if let Ok(mut active) = ACTIVE.write() {
+        *active = Some((ui, mono));
+    }
+    notes
 }
 
 #[cfg(test)]

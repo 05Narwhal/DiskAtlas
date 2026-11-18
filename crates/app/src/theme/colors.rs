@@ -18,7 +18,7 @@
 //! The values are the "Color" table in `.claude/docs/ui-design.md` (1.2). All text pairs meet
 //! 4.5:1 contrast; keep it that way when adding a token (a test checks it).
 
-use gpui::{Hsla, rgb};
+use gpui::{Hsla, Rgba, rgb};
 
 use super::glyphs::Glyph;
 
@@ -150,6 +150,39 @@ const NIGHT: Palette = Palette {
     wash_alpha: 0.13,
 };
 
+/// Relative luminance of a colour (WCAG), alpha ignored.
+fn luminance(hsla: Hsla) -> f32 {
+    let c = Rgba::from(hsla);
+    let lin = |v: f32| {
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+}
+
+/// WCAG contrast ratio of two colours, alpha ignored.
+pub fn contrast(a: Hsla, b: Hsla) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// `from` moved `t` (0 to 1) of the way to `to`, in RGB, alpha included.
+pub fn mix(from: Hsla, to: Hsla, t: f32) -> Hsla {
+    let (a, b) = (Rgba::from(from), Rgba::from(to));
+    let t = t.clamp(0., 1.);
+    let lerp = |x: f32, y: f32| x + (y - x) * t;
+    Rgba {
+        r: lerp(a.r, b.r),
+        g: lerp(a.g, b.g),
+        b: lerp(a.b, b.b),
+        a: lerp(a.a, b.a),
+    }
+    .into()
+}
+
 /// The colour of a Finder label, 1 to 7 (`r10-everyday.md` 5.4). Fixed data colours, the same in
 /// both themes: a label means a colour, not a surface. Violet is `#8E5BD9` so it reads apart
 /// from the overprint magenta. `None` for 0 and for anything above 7.
@@ -206,6 +239,91 @@ impl Colors {
         Self::from_palette(&NIGHT)
     }
 
+    /// The key of a kind's tint in a theme file's `[colors]` table: the name of its icon file,
+    /// `kind_folder`, `kind_model`, `kind_disk_image`, ...
+    pub fn kind_key(glyph: Glyph) -> &'static str {
+        glyph
+            .path()
+            .strip_prefix("icons/")
+            .and_then(|name| name.strip_suffix(".svg"))
+            .unwrap_or("kind_other")
+    }
+
+    /// Sets the colour a theme file's `[colors]` key names. `false` when the key is unknown.
+    pub fn set(&mut self, key: &str, colour: Hsla) -> bool {
+        let slot = match key {
+            "desk" => &mut self.desk,
+            "chrome" => &mut self.chrome,
+            "sheet" => &mut self.sheet,
+            "raised" => &mut self.raised,
+            "field" => &mut self.field,
+            "hover" => &mut self.hover,
+            "well" => &mut self.well,
+            "track" => &mut self.track,
+            "line" => &mut self.line,
+            "ink" => &mut self.ink,
+            "ink2" => &mut self.ink2,
+            "ink3" => &mut self.ink3,
+            "mark" => &mut self.mark,
+            "on_mark" => &mut self.on_mark,
+            "pin" => &mut self.pin,
+            "relief" => &mut self.relief,
+            "water" => &mut self.water,
+            "water_line" => &mut self.water_line,
+            "sheet_edge" => &mut self.sheet_edge,
+            "caption_close_hover" => &mut self.caption_close_hover,
+            _ => {
+                let Some(glyph) = Glyph::ALL
+                    .into_iter()
+                    .find(|glyph| Self::kind_key(*glyph) == key)
+                else {
+                    return false;
+                };
+                &mut self.kind_tints[glyph as usize]
+            }
+        };
+        *slot = colour;
+        true
+    }
+
+    /// This palette moved `t` (0 to 1) of the way to `other`: the frame of a theme cross-fade.
+    pub fn mixed(&self, other: &Colors, t: f32) -> Colors {
+        let m = |a: Hsla, b: Hsla| mix(a, b, t);
+        let mut kind_tints = self.kind_tints;
+        for (slot, to) in kind_tints.iter_mut().zip(other.kind_tints) {
+            *slot = m(*slot, to);
+        }
+        Colors {
+            desk: m(self.desk, other.desk),
+            chrome: m(self.chrome, other.chrome),
+            sheet: m(self.sheet, other.sheet),
+            raised: m(self.raised, other.raised),
+            field: m(self.field, other.field),
+            hover: m(self.hover, other.hover),
+            well: m(self.well, other.well),
+            track: m(self.track, other.track),
+            line: m(self.line, other.line),
+            ink: m(self.ink, other.ink),
+            ink2: m(self.ink2, other.ink2),
+            ink3: m(self.ink3, other.ink3),
+            mark: m(self.mark, other.mark),
+            on_mark: m(self.on_mark, other.on_mark),
+            pin: m(self.pin, other.pin),
+            relief: m(self.relief, other.relief),
+            water: m(self.water, other.water),
+            water_line: m(self.water_line, other.water_line),
+            sheet_edge: m(self.sheet_edge, other.sheet_edge),
+            caption_close_hover: m(self.caption_close_hover, other.caption_close_hover),
+            kind_tints,
+            wash_alpha: self.wash_alpha + (other.wash_alpha - self.wash_alpha) * t.clamp(0., 1.),
+        }
+    }
+
+    /// Sets the alpha of a kind's wash (`wash_alpha`), clamped to 0 to 1.
+    pub fn set_wash_alpha(&mut self, alpha: f32) {
+        self.wash_alpha = alpha.clamp(0., 1.);
+    }
+
     /// The tint of a kind: its glyph color, also fine as text on `sheet`.
     pub fn tint(&self, glyph: Glyph) -> Hsla {
         self.kind_tints[glyph as usize]
@@ -221,25 +339,6 @@ impl Colors {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::Rgba;
-
-    fn luminance(hsla: Hsla) -> f32 {
-        let c = Rgba::from(hsla);
-        let lin = |v: f32| {
-            if v <= 0.03928 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
-    }
-
-    /// WCAG contrast ratio of two opaque colors.
-    fn contrast(a: Hsla, b: Hsla) -> f32 {
-        let (la, lb) = (luminance(a), luminance(b));
-        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
-    }
 
     #[test]
     fn palettes_differ_and_share_only_on_mark() {

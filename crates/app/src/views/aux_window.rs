@@ -35,8 +35,8 @@ use std::time::Duration;
 use gpui::{
     AnyWindowHandle, App, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, Global,
     IntoElement, MouseButton, Pixels, Point, Render, SharedString, Size, Stateful, Subscription,
-    Task, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
-    WindowKind, WindowOptions, div, point, prelude::*, px, size,
+    Task, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowKind, WindowOptions, div,
+    point, prelude::*, px, size,
 };
 
 use crate::assets::icon;
@@ -428,7 +428,7 @@ pub fn open<V: Render + Focusable>(
         is_resizable: true,
         // Most of these windows belong to the main one and have nothing to minimise to.
         is_minimizable: options.minimizable,
-        window_background: WindowBackgroundAppearance::Opaque,
+        window_background: crate::theme::window_background(cx),
         window_min_size: Some(options.min_size),
         ..Default::default()
     };

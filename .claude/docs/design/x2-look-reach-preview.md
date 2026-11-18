@@ -223,3 +223,4 @@ Quick Look (every previewer), the preview pane, the search field and suggestions
 ## 5. Changes during build
 
 (One line per change later work must know, with the unit id and date.)
+- L1 (2026-11-18): themes are in `crates/app/src/theme/{data,library}.rs`; new colour tokens go in both `assets/themes/*/theme.toml` and `theme/colors.rs` (`Colors::set` needs the key). Built-ins ship `glass.enabled = false` until L7, and `density.row_height` / `sidebar_row` are 30 / 28 (today's look; live through `scale::Density`). Only those two density keys are read by components so far; `shape`, `bar_height`, `scrollbar*`, `fonts.size*` and the glass alphas are parsed and carried in `Theme` for L2 to L7 to read. The theme choice per slot is the settings family keys `theme.day` and `theme.night`; Transparency is the `window_material` key.

@@ -1,0 +1,83 @@
+# The built-in Night theme: the look of the app before themes existed. See docs/themes.md.
+schema = 1
+name = "Night"
+appearance = "dark"
+
+[colors]
+desk = "#0B1113"
+chrome = "#121A1C"
+sheet = "#172124"
+raised = "#24323A"
+field = "#1C272A"
+hover = "#243236"
+well = "#101719"
+track = "#1F2B2F"
+line = "#2D3C40"
+ink = "#E4ECE9"
+ink2 = "#AEBBB7"
+ink3 = "#8D9C98"
+mark = "#C8207F"
+on_mark = "#FFFFFF"
+pin = "#F25CA2"
+relief = "#C9D6D2"
+water = "#183039"
+water_line = "#26495A"
+sheet_edge = "#22303A"
+caption_close_hover = "#C42B1C"
+kind_folder = "#8EB4C6"
+kind_document = "#7FB0E3"
+kind_picture = "#6FC3A0"
+kind_audio = "#B79BE6"
+kind_movie = "#EB9A72"
+kind_code = "#D9B65A"
+kind_archive = "#C4A285"
+kind_application = "#9AA3F0"
+kind_model = "#5CC6D3"
+kind_font = "#BFB3A6"
+kind_disk_image = "#A8BF7A"
+kind_other = "#A7B2AF"
+wash_alpha = 0.13
+
+[glass]
+# Off in the built-ins until the glass pass (X2 L7); a theme of your own may turn it on.
+enabled = false
+window_blur = true
+sidebar_alpha = 0.72
+bar_alpha = 0.80
+menu_alpha = 0.86
+list_alpha = 0.96
+
+[shape]
+radius_small = 4
+radius = 6
+radius_large = 10
+border = 1
+
+[density]
+bar_height = 36
+row_height = 30
+tile_gap = 8
+scrollbar = 10
+scrollbar_hover = 12
+sidebar_row = 28
+
+[fonts]
+ui = "Atkinson Hyperlegible Next"
+mono = "Atkinson Hyperlegible Mono"
+size = 13
+size_small = 11
+
+[icons]
+set = "default"
+
+[syntax]
+keyword = "#F28CC0"
+string = "#6FC3A0"
+comment = "#8D9C98"
+number = "#EB9A72"
+function = "#7FB0E3"
+type = "#5CC6D3"
+constant = "#B79BE6"
+tag = "#F28CC0"
+attribute = "#D9B65A"
+punctuation = "#AEBBB7"
