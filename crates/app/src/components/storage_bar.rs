@@ -71,6 +71,10 @@ const LEGEND_INTERVAL: Duration = Duration::from_millis(250);
 
 /// A partition is never narrower than this many pixels.
 pub const MIN_PARTITION_PX: u32 = 28;
+
+/// A label under a partition narrower than this is left out; the tooltip has its text.
+const MIN_LABEL_WIDTH: f32 = 44.0;
+
 /// A kind narrower than this many pixels joins Other.
 pub const MIN_SEGMENT_PX: u32 = 3;
 /// Space between partitions, in pixels.
@@ -1354,34 +1358,50 @@ impl Render for StorageBar {
             .relative()
             .w_full()
             .h(metrics::STORAGE_LABEL_HEIGHT)
-            .children(model.parts.iter().zip(laid.iter()).map(|(part, laid)| {
-                div()
-                    .absolute()
-                    .top_0()
-                    .left(px(laid.x))
-                    .w(px(laid.w))
-                    .flex()
-                    .flex_col()
-                    .text_size(text::SMALL.size)
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_color(colors.ink)
-                            .font_weight(if part.current {
-                                FontWeight::BOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .child(part.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_color(colors.ink2)
-                            .child(part.caption.clone()),
-                    )
-            }));
+            .children(model.parts.iter().zip(laid.iter()).enumerate().map(
+                |(index, (part, laid))| {
+                    // A label narrower than a few letters would read "WI…": it is left out and the
+                    // whole text is in the tooltip (X2 L4, item 23).
+                    let readable = laid.w >= MIN_LABEL_WIDTH;
+                    let full: SharedString = if part.caption.is_empty() {
+                        part.name.clone()
+                    } else {
+                        format!("{} - {}", part.name, part.caption).into()
+                    };
+                    div()
+                        .id(("storage-label", index))
+                        .absolute()
+                        .top_0()
+                        .left(px(laid.x))
+                        .w(px(laid.w))
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .text_size(text::SMALL.size)
+                        .overflow_hidden()
+                        .tooltip(move |_, cx| crate::components::sidebar::tooltip(full.clone(), cx))
+                        .when(readable, |label| {
+                            label
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_color(colors.ink)
+                                        .font_weight(if part.current {
+                                            FontWeight::BOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .child(part.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_color(colors.ink2)
+                                        .child(part.caption.clone()),
+                                )
+                        })
+                },
+            ));
         let legend_row = if mode == "full" && !chips.is_empty() {
             Some(self.legend_row(&chips, used_total, width, cursor_at, &colors, cx))
         } else {

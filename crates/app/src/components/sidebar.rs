@@ -1354,7 +1354,13 @@ impl Sidebar {
                             .size(metrics::MENU_CHECK_WIDTH)
                             .text_color(colors.ink2),
                     )
-                    .child(div().flex_1().min_w_0().child(sources.disk_label(disk)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(sources.disk_label(disk)),
+                    )
                     .children(disk_size(disk).map(|size| detail_text(size, colors))),
             )
             .child(usage_bar(&bar_segments(&parts, disk.size), colors))

@@ -56,6 +56,8 @@ pub enum MenuItem {
         /// Dispatched to the element that was focused before the menu opened.
         action: Box<dyn Action>,
         glyph: Option<&'static str>,
+        /// A filled dot in this colour replaces the glyph (the Label menu, X2 L4).
+        dot: Option<gpui::Hsla>,
         /// `Some(true)` draws a check mark; `Some(false)` and `None` draw nothing.
         checked: Option<bool>,
         enabled: Enabled,
@@ -86,6 +88,7 @@ impl MenuItem {
             label: label.into(),
             action: Box::new(action),
             glyph: None,
+            dot: None,
             checked: None,
             enabled: Enabled::Yes,
             keep_open: false,
@@ -128,6 +131,14 @@ impl MenuItem {
         match &mut self {
             MenuItem::Action { glyph, .. } | MenuItem::Submenu { glyph, .. } => *glyph = Some(path),
             MenuItem::IconButton { .. } | MenuItem::Separator => {}
+        }
+        self
+    }
+
+    /// Draws a filled dot in `colour` in the icon column.
+    pub fn dot(mut self, colour: gpui::Hsla) -> Self {
+        if let MenuItem::Action { dot, .. } = &mut self {
+            *dot = Some(colour);
         }
         self
     }
@@ -908,6 +919,10 @@ impl Menu {
         colors: &Colors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let dot = match item {
+            MenuItem::Action { dot, .. } => *dot,
+            _ => None,
+        };
         let (label, glyph, checked, enabled) = match item {
             MenuItem::Separator => {
                 return div()
@@ -937,7 +952,14 @@ impl Menu {
             .justify_center()
             .w(metrics::MENU_CHECK_WIDTH)
             .h(metrics::MENU_CHECK_WIDTH);
-        if checked {
+        if let Some(colour) = dot {
+            mark = mark.child(
+                div()
+                    .size(metrics::LABEL_DOT + px(2.))
+                    .rounded_full()
+                    .bg(colour),
+            );
+        } else if checked {
             mark = mark.child("\u{2713}");
         } else if let Some(glyph) = glyph {
             mark = mark.child(
@@ -960,6 +982,10 @@ impl Menu {
             .whitespace_nowrap()
             .child(mark)
             .child(div().flex_1().min_w_0().truncate().child(label.clone()));
+        // A coloured row keeps its check at the end, where a shortcut would be.
+        if dot.is_some() && checked {
+            row = row.child(div().flex_none().text_color(colors.ink2).child("\u{2713}"));
+        }
         if let Some(shortcut) = shortcut {
             row = row.child(
                 div()
