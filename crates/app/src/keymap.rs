@@ -72,6 +72,9 @@ pub const BYTES_GO_TO: &str = "BytesGoTo";
 /// Key context of the bytes view's Find field, bound like [`BYTES_GO_TO`].
 pub const BYTES_FIND: &str = "BytesFind";
 
+/// Key context of the PDF viewer's Find and password boxes, bound like [`BYTES_GO_TO`].
+pub const PDF_INPUT: &str = "PdfInput";
+
 /// Key context of a focusable button.
 pub const BUTTON: &str = "Button";
 
@@ -427,6 +430,31 @@ pub mod quick_look {
             PlayPause,
             /// Mute or unmute the video or audio on screen (M).
             ToggleMute,
+            /// Open Find in the PDF on screen (Ctrl+F).
+            PdfFind,
+            /// Zoom the PDF on screen in (Ctrl+=).
+            PdfZoomIn,
+            /// Zoom the PDF on screen out (Ctrl+-).
+            PdfZoomOut,
+            /// Fit the PDF on screen to the panel's width (Ctrl+0).
+            PdfFitWidth,
+        ]
+    );
+}
+
+/// Actions of the PDF viewer's two text boxes (Find and the password).
+pub mod pdf {
+    gpui::actions!(
+        pdf,
+        [
+            /// Go to the next match, or try the password.
+            Confirm,
+            /// Go to the previous match.
+            Previous,
+            /// Close the box.
+            Close,
+            /// A key the box swallows so the panel does not act on it.
+            Ignore,
         ]
     );
 }
@@ -750,6 +778,29 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("right", quick_look::ScrollRight, panel),
         KeyBinding::new("k", quick_look::PlayPause, panel),
         KeyBinding::new("m", quick_look::ToggleMute, panel),
+        KeyBinding::new("secondary-f", quick_look::PdfFind, panel),
+        KeyBinding::new("secondary-=", quick_look::PdfZoomIn, panel),
+        KeyBinding::new("secondary-+", quick_look::PdfZoomIn, panel),
+        KeyBinding::new("secondary--", quick_look::PdfZoomOut, panel),
+        KeyBinding::new("secondary-0", quick_look::PdfFitWidth, panel),
+    ]);
+    let pdf_input = Some(PDF_INPUT);
+    cx.bind_keys([
+        KeyBinding::new("enter", pdf::Confirm, pdf_input),
+        KeyBinding::new("shift-enter", pdf::Previous, pdf_input),
+        KeyBinding::new("escape", pdf::Close, pdf_input),
+        KeyBinding::new("secondary-f", pdf::Ignore, pdf_input),
+        KeyBinding::new("space", pdf::Ignore, pdf_input),
+        KeyBinding::new("k", pdf::Ignore, pdf_input),
+        KeyBinding::new("m", pdf::Ignore, pdf_input),
+        KeyBinding::new("left", pdf::Ignore, pdf_input),
+        KeyBinding::new("right", pdf::Ignore, pdf_input),
+        KeyBinding::new("up", pdf::Ignore, pdf_input),
+        KeyBinding::new("down", pdf::Ignore, pdf_input),
+        KeyBinding::new("home", pdf::Ignore, pdf_input),
+        KeyBinding::new("end", pdf::Ignore, pdf_input),
+        KeyBinding::new("pageup", pdf::Ignore, pdf_input),
+        KeyBinding::new("pagedown", pdf::Ignore, pdf_input),
     ]);
     // The bytes grid: deeper than the panel, so its arrows win there.
     let grid = Some(BYTES_GRID);
