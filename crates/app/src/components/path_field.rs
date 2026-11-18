@@ -158,9 +158,19 @@ impl PathField {
                 .collect();
             path_input::plan(&target, &places)
         };
-        let (source_id, names) = match planned {
-            Ok(planned) => planned,
-            Err(error) => return self.refuse(error.message(), cx),
+        // A host folder outside every open place becomes a place of its own, as a pinned folder does.
+        let (source_id, names) = match (planned, &target) {
+            (Ok(planned), _) => planned,
+            (Err(path_input::PathError::NoPlace), path_input::Target::Host(path)) => {
+                let opened = self
+                    .sources
+                    .update(cx, |sources, cx| sources.open_host_folder(path.clone(), cx));
+                match opened {
+                    Some(id) => (id, Vec::new()),
+                    None => return self.refuse(path_input::PathError::NoPlace.message(), cx),
+                }
+            }
+            (Err(error), _) => return self.refuse(error.message(), cx),
         };
         let Some(source) = self.sources.read(cx).source(source_id) else {
             return self.refuse(path_input::PathError::NoPlace.message(), cx);
