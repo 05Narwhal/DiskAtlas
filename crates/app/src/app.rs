@@ -890,8 +890,17 @@ impl Render for Workspace {
                     crate::components::sidebar::follow_drag(event, window, cx);
                 },
             )
+            .on_drag_move(
+                |event: &gpui::DragMoveEvent<crate::components::file_row::ResizeColumn>,
+                 window,
+                 cx| {
+                    crate::state::columns::follow(f32::from(event.event.position.x), cx);
+                    window.refresh();
+                },
+            )
             .on_mouse_up(MouseButton::Left, |_, _, cx| {
-                crate::components::sidebar::persist_width(cx)
+                crate::components::sidebar::persist_width(cx);
+                crate::state::columns::persist(cx);
             })
             .text_color(colors.ink)
             .font(fonts::ui_font())

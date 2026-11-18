@@ -91,3 +91,24 @@ fmt, clippy `-D warnings` and `cargo test --workspace` (1162 lib, 914 app) pass.
 - Drag the sidebar edge; double click resets; restart keeps the width; a second window uses it.
 - Unpin Home, Restore default pins brings it back at the top. Drag Recycle Bin below Desktop.
 - Light mode glyph colours of the new icons.
+
+## L4: the list (2026-11-18, Sonnet)
+
+### Done
+
+- Column resize (item 24): `state/columns.rs` (`ListKind` Host/Disk/Results, `Col` Modified/Size/Resource/Kind, clamp 48 to 640, saved as `columns.<kind>.<column>`, new family prefix `columns.`; a dragged width is a process-wide global until the button goes up, `app.rs` follows and persists). The handle sits in the gap before each header cell (`file_row::resizable`); drag left to widen. Double click fits the column to the widest value among the rows drawn last (`Explorer::fit_column`). Name stays flexible, minimum now 120 px (`COLUMN_NAME_MIN`). Folder column in results is still flex. The old fixed `COLUMN_MODIFIED/SIZE/RESOURCE_FORK/KIND` consts in `theme/mod.rs` are unused now.
+- Ellipsis and tooltips (23, 24): Modified and Kind cells truncate; Size text truncates inside its cell; a cut name, Modified, Kind or cut result folder path shows its full text in a tooltip (measured per visible row against the width; the Name width comes from a probe in the header, like the Folder width). Storage bar labels narrower than 44 px are left out and every label has a tooltip with name and caption. Sidebar disk row name now truncates.
+- Label menu (19): filled colour dots, check at the right end on the shared label of the selection (`RowFacts.label`, `MenuItem::dot`), Clear label keeps its glyph.
+- Folder look (31): Settings > Appearance "Show contents on folder icons", off by default; gates the picture fan on folder tiles in the icon view (`folder_contents`).
+- Tests: width parsing and hostile text, family key. fmt, clippy `-D warnings`, `cargo test -p disk-atlas` (922) pass. Dark screenshots checked: list header, fit by double click, Label submenu.
+
+### Not done
+
+- Drag resize was not exercised (the screenshot tool has no drag); the double-click fit was. Light screenshot not taken (L5 checkpoint).
+- Grid (icon) view tile names and the details pane were not looked at for overflow. Narrow partition labels were checked by code only (no readable disk here).
+- Header cell dividers show on hover as a line; no fade animation (hover style only).
+- Aux windows do not persist a dragged width on mouse up (main window only).
+
+### Hand-check for Julian
+
+- Drag each header divider; restart keeps widths per view kind (folder, disk, search results). Double click a divider fits it. Hover a cut name or path: tooltip. Right click > Label: dots, check on the current label. Settings > Appearance > Show contents on folder icons with the icon view at 96 px or more.

@@ -40,7 +40,9 @@ const TEMP_NAME: &str = "settings.tmp";
 /// Keys that may repeat, one line per value.
 const REPEATED_KEYS: [&str; 2] = ["pinned", "recent_image"];
 /// Prefixes of the key families; each key of a family is one hidden text entry.
-const FAMILY_PREFIXES: [&str; 6] = [
+const FAMILY_PREFIXES: [&str; 7] = [
+    // Widths of the list columns: `columns.<kind>.<column>` (X2 L4).
+    "columns.",
     "extension.",
     "hfs_encoding.",
     "key.",
@@ -270,6 +272,13 @@ pub static SETTINGS: &[SettingDef] = &[
             ("hidden", "Hidden"),
         ],
         "full",
+    ),
+    boolean(
+        "folder_contents",
+        Section::Appearance,
+        "Show contents on folder icons",
+        "Draw a folder's pictures on its icon in the icon view",
+        false,
     ),
     boolean(
         "label_dots",

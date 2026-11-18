@@ -101,6 +101,8 @@ pub struct RowFacts {
     pub original: bool,
     /// A picture the system can use as a desktop background.
     pub picture: bool,
+    /// The Finder label colour, 0 for none.
+    pub label: u8,
 }
 
 /// What a disk heading or a failed whole-disk row offers.
@@ -403,7 +405,7 @@ fn rows_menu(
 
     // Disk Atlas's own labels, ZIP and rotation: host files only (spec 3.10, 3.3).
     if on_host && !in_search && state.built.host_operations {
-        place.push(label_submenu());
+        place.push(label_submenu(rows));
         place.push(MenuItem::action("Compress to ZIP", context::Compress).icon(Icon::Compress));
         if single && first.is_some_and(|row| row.picture) {
             place.push(MenuItem::action("Rotate left", context::RotateLeft).icon(Icon::RotateLeft));
@@ -453,8 +455,13 @@ fn rows_menu(
 
 /// The Label entry: the seven colours in the Finder's order, then Clear. (A row of dots needs a
 /// menu row that draws colour; a submenu with named rows reads the same and works by keyboard.)
-fn label_submenu() -> MenuItem {
+fn label_submenu(rows: &[RowFacts]) -> MenuItem {
     use crate::state::labels::{MENU_ORDER, name as label_name};
+    // The label every selected row has, if they agree.
+    let shared = rows
+        .first()
+        .map(|row| row.label)
+        .filter(|&label| rows.iter().all(|row| row.label == label));
     let mut items: Vec<MenuItem> = MENU_ORDER
         .iter()
         .map(|&colour| {
@@ -468,7 +475,8 @@ fn label_submenu() -> MenuItem {
                 3 => MenuItem::action(name, context::LabelPurple),
                 _ => MenuItem::action(name, context::LabelGray),
             }
-            .icon(Icon::Label)
+            .dot(crate::theme::colors::label_colour(colour).unwrap_or_default())
+            .checked(shared == Some(colour))
         })
         .collect();
     items.push(MenuItem::Separator);
@@ -673,6 +681,7 @@ mod tests {
             package: false,
             original: false,
             picture: false,
+            label: 0,
         }
     }
 

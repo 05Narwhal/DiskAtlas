@@ -305,7 +305,7 @@ pub mod metrics {
     /// Gap between columns of the file list.
     pub const COLUMN_GAP: Pixels = px(14.);
     /// Smallest width of the Name column; it takes the space the others leave.
-    pub const COLUMN_NAME_MIN: Pixels = px(220.);
+    pub const COLUMN_NAME_MIN: Pixels = px(120.);
     /// Smallest width of the Folder column in search results; it shares the free space with the
     /// Name column.
     pub const COLUMN_FOLDER_MIN: Pixels = px(160.);

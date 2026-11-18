@@ -38,8 +38,8 @@ use crate::assets::icon;
 use crate::components::command_bar::{self, BarFacts, Cmd, Press};
 use crate::components::drag_ghost::DragGhost;
 use crate::components::file_row::{
-    FileRow, FolderCache, columns, folder_cell, kind_cell, modified_cell, name_cell, resource_cell,
-    row_frame, size_cell,
+    FileRow, FolderCache, columns, fit_width, folder_cell, kind_cell, modified_cell, name_cell,
+    resizable, resource_cell, row_frame, size_cell,
 };
 use crate::components::icon_tile::IconTile;
 use crate::components::menu::MenuSlot;
@@ -52,6 +52,7 @@ use crate::keymap::{
     quick_look,
 };
 use crate::ops::{self, Conflict, DeletePlan, HostPath, Step, UndoStack};
+use crate::state::columns::{self as col_widths, Col, ListKind};
 use crate::state::device_access::DeviceAccess;
 use crate::state::dnd::{self, DragPaths};
 use crate::state::icon_grid;
@@ -525,6 +526,11 @@ pub struct Explorer {
     /// The width of the Folder column as the header last laid it out, read by the rows of the
     /// same frame: the header is prepainted before the list.
     folder_width: Rc<Cell<Pixels>>,
+    /// The width of the Name column as the header last laid it out, for the tooltips of names
+    /// that are cut.
+    name_width: Rc<Cell<Pixels>>,
+    /// The positions the list drew last, for fitting a column to its widest visible value.
+    visible_rows: Cell<(usize, usize)>,
     /// Folder paths cut to `folder_width`, for the visible result rows.
     folder_cache: FolderCache,
     /// What the Size column of the open folder showed, so a changed number cross-fades.
@@ -639,6 +645,8 @@ impl Explorer {
             bar_motion: None,
             ranges: Vec::new(),
             folder_width: Rc::new(Cell::new(Pixels::ZERO)),
+            name_width: Rc::new(Cell::new(Pixels::ZERO)),
+            visible_rows: Cell::new((0, 0)),
             folder_cache: FolderCache::default(),
             size_fades: Default::default(),
             clear_focus: cx.focus_handle().tab_stop(true),
@@ -1087,6 +1095,7 @@ impl Explorer {
                     package: listing.is_package_row(position, cx),
                     original: listing.is_link_row(position),
                     picture: !folder && is_picture(row.entry.name),
+                    label: row.entry.flags.label(),
                 }
             })
             .collect();
@@ -1466,6 +1475,8 @@ impl Explorer {
             self.folder_cache.clear();
         }
         let folder_width = self.folder_width.get();
+        let name_width = self.name_width.get();
+        self.visible_rows.set((range.start, range.end));
         let thumbs = self.thumbnails.read(cx);
         let mut wants = Vec::new();
         let edge = thumbnails::edge_for(f32::from(Density::default().icon_size()));
@@ -1473,6 +1484,14 @@ impl Explorer {
         let label_folder = (!in_results)
             .then(|| listing.host_folder_path(cx))
             .flatten();
+        let list_kind = if in_results {
+            ListKind::Results
+        } else if label_folder.is_some() {
+            ListKind::Host
+        } else {
+            ListKind::Disk
+        };
+        let widths = col_widths::widths(list_kind, cx);
         let known_here = label_folder
             .as_deref()
             .map(crate::state::pins::known_children)
@@ -1496,7 +1515,9 @@ impl Explorer {
                         .then(|| crate::state::pins::known_icon(&known_here, row.entry.name))
                         .flatten();
                     let file_row =
-                        FileRow::new(&row, position, resource_column, listing.local_times());
+                        FileRow::new(&row, position, resource_column, listing.local_times())
+                            .widths(widths)
+                            .name_width(name_width);
                     let swap = self.size_fades.note(
                         label_folder.as_deref(),
                         row.entry.name,
@@ -1521,8 +1542,11 @@ impl Explorer {
                         match_ranges(row.entry.name, listing.terms(), &mut self.ranges);
                         let folder = listing.folder_of(position).unwrap_or_default();
                         // The end of a path tells two results apart: cut from the middle.
-                        let folder = self.folder_cache.fit(window, folder, folder_width);
-                        file_row = file_row.in_results(folder, self.ranges.clone());
+                        let fitted = self.folder_cache.fit(window, folder.clone(), folder_width);
+                        let full = (fitted != folder).then_some(folder);
+                        file_row = file_row
+                            .in_results(fitted, self.ranges.clone())
+                            .folder_full(full);
                     }
                     if let Some(decorate) = self.dnd_decorate(position, cx) {
                         file_row = file_row.decorate(decorate);
@@ -2475,6 +2499,7 @@ impl Explorer {
     ) -> Vec<AnyElement> {
         let columns = self.grid_columns;
         let side = Self::tile_side();
+        let folder_contents = crate::state::settings::Settings::get(cx).bool_of("folder_contents");
         let listing = self.listing.read(cx);
         let thumbs = self.thumbnails.read(cx);
         let mut wants = Vec::new();
@@ -2497,7 +2522,7 @@ impl Explorer {
                             listing,
                             thumbs,
                             &row,
-                            (position, edge, side >= FAN_FROM),
+                            (position, edge, side >= FAN_FROM && folder_contents),
                             &mut wants,
                             cx,
                         );
@@ -2828,6 +2853,37 @@ impl Explorer {
             })
     }
 
+    /// Which saved widths the open list uses.
+    fn list_kind(&self, cx: &App) -> ListKind {
+        let listing = self.listing.read(cx);
+        if listing.in_results() {
+            ListKind::Results
+        } else if listing.host_folder_path(cx).is_some() {
+            ListKind::Host
+        } else {
+            ListKind::Disk
+        }
+    }
+
+    /// Sets `column` to the width of its widest value among the rows drawn last (item 24).
+    fn fit_column(&mut self, column: Col, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = self.list_kind(cx);
+        let listing = self.listing.read(cx);
+        let resource_column = listing.resource_forks();
+        let local_times = listing.local_times();
+        let mut widest = 0f32;
+        let (first, last) = self.visible_rows.get();
+        for position in first..last {
+            if let Some(row) = listing.row(position) {
+                let cell = FileRow::new(&row, position, resource_column, local_times);
+                widest = widest.max(fit_width(window, cell.column_text(column)));
+            }
+        }
+        // The text plus a hairline of slack, so the fit is not itself cut.
+        col_widths::set_now(kind, column, widest.ceil() + 2., cx);
+        cx.notify();
+    }
+
     fn render_header(
         &self,
         sort: SortSpec,
@@ -2837,6 +2893,30 @@ impl Explorer {
         cx: &Context<Self>,
     ) -> Div {
         let label = |column, text| self.header_label(column, text, sort, colors, cx);
+        let kind = self.list_kind(cx);
+        let widths = col_widths::widths(kind, cx);
+        let line = colors.line;
+        let handle = |column: Col, cell: Div| {
+            resizable(
+                kind,
+                column,
+                widths.of(column),
+                cell,
+                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    if event.click_count() == 2 {
+                        this.fit_column(column, window, cx);
+                    }
+                }),
+                line,
+            )
+        };
+        let name_width = self.name_width.clone();
+        let name_probe = canvas(
+            move |bounds, _, _| name_width.set(bounds.size.width),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
         // Records the width the Folder column was given, for the rows to cut their paths to.
         let folder_width = self.folder_width.clone();
         let folder_probe = canvas(
@@ -2856,7 +2936,12 @@ impl Explorer {
             )
             .child(
                 columns(Pixels::ZERO)
-                    .child(name_cell().child(label(SortColumn::Name, "Name")))
+                    .child(
+                        name_cell()
+                            .relative()
+                            .child(name_probe)
+                            .child(label(SortColumn::Name, "Name")),
+                    )
                     .when(in_results, |header| {
                         header.child(
                             folder_cell()
@@ -2865,14 +2950,26 @@ impl Explorer {
                                 .child(label(SortColumn::Folder, "Folder")),
                         )
                     })
-                    .child(modified_cell().child(label(SortColumn::Modified, "Modified")))
-                    .child(size_cell().child(label(SortColumn::Size, "Size")))
+                    .child(handle(
+                        Col::Modified,
+                        modified_cell(widths.of(Col::Modified))
+                            .child(label(SortColumn::Modified, "Modified")),
+                    ))
+                    .child(handle(
+                        Col::Size,
+                        size_cell(widths.of(Col::Size)).child(label(SortColumn::Size, "Size")),
+                    ))
                     .when(resource_column, |header| {
-                        header.child(
-                            resource_cell().child(label(SortColumn::ResourceFork, "Resource fork")),
-                        )
+                        header.child(handle(
+                            Col::Resource,
+                            resource_cell(widths.of(Col::Resource))
+                                .child(label(SortColumn::ResourceFork, "Resource fork")),
+                        ))
                     })
-                    .child(kind_cell().child(label(SortColumn::Kind, "Kind"))),
+                    .child(handle(
+                        Col::Kind,
+                        kind_cell(widths.of(Col::Kind)).child(label(SortColumn::Kind, "Kind")),
+                    )),
             )
     }
 }

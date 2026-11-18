@@ -28,11 +28,12 @@ use disk_atlas_lib::search::kind::classify_entry;
 use gpui::{
     AnimationExt, AnyElement, App, Div, ElementId, FontWeight, HighlightStyle, Hsla, IntoElement,
     MouseButton, MouseDownEvent, Pixels, RenderOnce, SharedString, StyledText, Window, div,
-    prelude::*, svg,
+    prelude::*, px, svg,
 };
 
 use crate::components::sidebar::tooltip;
 use crate::format;
+use crate::state::columns::{Col, ListKind, Widths};
 use crate::state::listing::Row;
 use crate::state::settings::Settings;
 use crate::state::sizes::{LOWER_BOUND_TIP, SizeState, size_text};
@@ -166,19 +167,15 @@ impl FolderCache {
 }
 
 /// The Modified column.
-pub fn modified_cell() -> Div {
-    div()
-        .flex_none()
-        .w(metrics::COLUMN_MODIFIED)
-        .whitespace_nowrap()
-        .overflow_hidden()
+pub fn modified_cell(width: Pixels) -> Div {
+    div().flex_none().w(width).truncate()
 }
 
 /// The Size column, right-aligned.
-pub fn size_cell() -> Div {
+pub fn size_cell(width: Pixels) -> Div {
     div()
         .flex_none()
-        .w(metrics::COLUMN_SIZE)
+        .w(width)
         .flex()
         .flex_row()
         .justify_end()
@@ -194,7 +191,7 @@ fn size_content(
     cx: &App,
 ) -> AnyElement {
     let Some((old, id)) = swap else {
-        return div().children(size).into_any_element();
+        return div().min_w_0().truncate().children(size).into_any_element();
     };
     let timing = crate::theme::motion::timing_for(
         crate::theme::motion::QUICK,
@@ -224,10 +221,10 @@ fn size_content(
 }
 
 /// The Resource fork column, right-aligned.
-pub fn resource_cell() -> Div {
+pub fn resource_cell(width: Pixels) -> Div {
     div()
         .flex_none()
-        .w(metrics::COLUMN_RESOURCE_FORK)
+        .w(width)
         .flex()
         .flex_row()
         .justify_end()
@@ -236,8 +233,89 @@ pub fn resource_cell() -> Div {
 }
 
 /// The Kind column.
-pub fn kind_cell() -> Div {
-    div().flex_none().w(metrics::COLUMN_KIND).truncate()
+pub fn kind_cell(width: Pixels) -> Div {
+    div().flex_none().w(width).truncate()
+}
+
+/// What a drag of a column's left edge carries.
+pub struct ResizeColumn;
+
+struct NoGhost;
+
+impl gpui::Render for NoGhost {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// A header cell with a drag handle on its left edge, in the gap before it.
+pub fn resizable(
+    kind: ListKind,
+    column: Col,
+    width: Pixels,
+    cell: Div,
+    handle_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    line: Hsla,
+) -> Div {
+    let handle = div()
+        .id(("col-resize", column as usize))
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(-(metrics::COLUMN_GAP * 0.5 + px(4.)))
+        .w(px(8.))
+        .cursor(gpui::CursorStyle::ResizeLeftRight)
+        .child(
+            div()
+                .absolute()
+                .top(px(4.))
+                .bottom(px(4.))
+                .left(px(3.5))
+                .w(px(1.))
+                .opacity(0.)
+                .hover(move |style| style.opacity(1.).bg(line)),
+        )
+        .hover(move |style| style.bg(line.opacity(0.35)))
+        .on_drag(ResizeColumn, move |_, _, window, cx| {
+            crate::state::columns::begin(kind, column, f32::from(window.mouse_position().x), cx);
+            cx.new(|_| NoGhost)
+        })
+        .on_click(handle_click);
+    div()
+        .flex_none()
+        .w(width)
+        .relative()
+        .child(cell.w_full())
+        .child(handle)
+}
+
+/// True when `text` drawn in the window's current text style is wider than `width`.
+fn overflows(window: &Window, text: &str, width: Pixels) -> bool {
+    if text.is_empty() || width <= Pixels::ZERO {
+        return false;
+    }
+    let style = window.text_style();
+    let font_size = style.font_size.to_pixels(window.rem_size());
+    let measured = window
+        .text_system()
+        .layout_line(text, font_size, &[style.to_run(text.len())], None)
+        .width;
+    measured > width
+}
+
+/// The text of one cell as the width fit measures it.
+pub fn fit_width(window: &Window, text: &str) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let style = window.text_style();
+    let font_size = style.font_size.to_pixels(window.rem_size());
+    f32::from(
+        window
+            .text_system()
+            .layout_line(text, font_size, &[style.to_run(text.len())], None)
+            .width,
+    )
 }
 
 /// One entry of the folder, as a list row.
@@ -248,6 +326,10 @@ pub struct FileRow {
     highlights: Vec<Range<usize>>,
     /// The folder holding the entry. `Some` only in search results, which add the column.
     folder: Option<SharedString>,
+    /// The folder's full path when `folder` was cut: shown in a tooltip.
+    folder_full: Option<SharedString>,
+    widths: Widths,
+    name_width: Pixels,
     modified: Option<SharedString>,
     size: Option<SharedString>,
     /// The size this row showed a moment ago and a counter that keys the cross-fade to the
@@ -304,6 +386,9 @@ impl FileRow {
             name: SharedString::from(entry.name.to_owned()),
             highlights: Vec::new(),
             folder: None,
+            folder_full: None,
+            widths: Widths::default(),
+            name_width: Pixels::ZERO,
             modified: entry
                 .modified
                 .map(|time| SharedString::from(format::date_time_on(time, local_times))),
@@ -345,6 +430,33 @@ impl FileRow {
             on_context_menu: None,
             on_hover: None,
         }
+    }
+
+    /// The column widths of this list.
+    pub fn widths(mut self, widths: Widths) -> Self {
+        self.widths = widths;
+        self
+    }
+
+    /// The width the Name column was given last frame, for the tooltip of a cut name.
+    pub fn name_width(mut self, width: Pixels) -> Self {
+        self.name_width = width;
+        self
+    }
+
+    /// The text of `column` in this row, for fitting the column to its widest value.
+    pub fn column_text(&self, column: Col) -> &str {
+        match column {
+            Col::Modified => self.modified.as_ref().map(|text| text.as_ref()),
+            Col::Size => self.size.as_ref().map(|text| text.as_ref()),
+            Col::Resource => self
+                .resource
+                .as_ref()
+                .and_then(|text| text.as_ref())
+                .map(|text| text.as_ref()),
+            Col::Kind => Some(self.kind),
+        }
+        .unwrap_or("")
     }
 
     /// The text the Size column shows.
@@ -433,6 +545,12 @@ impl FileRow {
         self
     }
 
+    /// The whole folder path of a result whose Folder cell was cut; shown in a tooltip.
+    pub fn folder_full(mut self, full: Option<SharedString>) -> Self {
+        self.folder_full = full;
+        self
+    }
+
     /// Called on a right press on the row, inset included.
     pub fn on_context_menu(
         mut self,
@@ -462,7 +580,7 @@ impl FileRow {
 }
 
 impl RenderOnce for FileRow {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = Theme::get(cx).colors;
         let settings = cx.try_global::<Settings>();
         let as_folders = settings.is_some_and(|s| s.bool_of("packages_as_folders"));
@@ -515,7 +633,28 @@ impl RenderOnce for FileRow {
             inner = inner.border(metrics::HAIRLINE).border_color(colors.ink3);
         }
 
-        let mut name = div().flex_1().min_w_0().truncate().text_color(name_color);
+        let widths = self.widths;
+        // A name wider than its cell gets its full text in a tooltip after the hover delay.
+        let name_room = self.name_width
+            - icon_size
+            - metrics::ICON_GAP * 2.
+            - if self.label > 0 {
+                metrics::LABEL_DOT
+            } else {
+                Pixels::ZERO
+            };
+        let name_tip = (self.editing.is_none() && overflows(window, &self.name, name_room))
+            .then(|| self.name.clone());
+        let position = self.position;
+        let mut name = div()
+            .id(("row-name", position))
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_color(name_color);
+        if let Some(text) = name_tip {
+            name = name.tooltip(move |_, cx| tooltip(text.clone(), cx));
+        }
         name = if self.highlights.is_empty() {
             name.child(self.name)
         } else {
@@ -533,6 +672,7 @@ impl RenderOnce for FileRow {
         }
         if let Some(edit) = &self.editing {
             name = div()
+                .id(("row-name", position))
                 .flex_1()
                 .min_w_0()
                 .child(crate::components::rename_text::rename_text(edit, &colors));
@@ -589,15 +729,30 @@ impl RenderOnce for FileRow {
                     .children(label_dot)
                     .child(name),
             )
-            .children(
-                self.folder
-                    .map(|folder| folder_cell().text_color(other_color).child(folder)),
-            )
-            .child(
-                modified_cell()
+            .children(self.folder.map(|folder| {
+                let cell = folder_cell()
+                    .id(("row-folder", position))
                     .text_color(other_color)
-                    .children(self.modified),
-            )
+                    .child(folder);
+                match self.folder_full {
+                    Some(full) => cell.tooltip(move |_, cx| tooltip(full.clone(), cx)),
+                    None => cell,
+                }
+            }))
+            .child({
+                let tip = self
+                    .modified
+                    .clone()
+                    .filter(|text| overflows(window, text, widths.of(Col::Modified)));
+                let cell = modified_cell(widths.of(Col::Modified))
+                    .id(("row-modified", position))
+                    .text_color(other_color)
+                    .children(self.modified);
+                match tip {
+                    Some(text) => cell.tooltip(move |_, cx| tooltip(text.clone(), cx)),
+                    None => cell,
+                }
+            })
             .child(if self.size_bound {
                 let tip = SharedString::new_static(LOWER_BOUND_TIP);
                 let quiet = if self.selected {
@@ -605,7 +760,7 @@ impl RenderOnce for FileRow {
                 } else {
                     colors.ink3
                 };
-                size_cell()
+                size_cell(widths.of(Col::Size))
                     .id((ElementId::from("size-bound"), size_id))
                     .text_color(quiet)
                     .tooltip(move |_, cx| tooltip(tip.clone(), cx))
@@ -623,7 +778,7 @@ impl RenderOnce for FileRow {
                 } else {
                     colors.ink3
                 };
-                size_cell()
+                size_cell(widths.of(Col::Size))
                     .text_color(quiet)
                     .child(size_content(
                         self.size.clone(),
@@ -633,7 +788,7 @@ impl RenderOnce for FileRow {
                     ))
                     .into_any_element()
             } else {
-                size_cell()
+                size_cell(widths.of(Col::Size))
                     .text_color(other_color)
                     .child(size_content(
                         self.size.clone(),
@@ -643,11 +798,24 @@ impl RenderOnce for FileRow {
                     ))
                     .into_any_element()
             })
-            .children(
-                self.resource
-                    .map(|text| resource_cell().text_color(other_color).children(text)),
-            )
-            .child(kind_cell().text_color(other_color).child(self.kind));
+            .children(self.resource.map(|text| {
+                resource_cell(widths.of(Col::Resource))
+                    .text_color(other_color)
+                    .children(text)
+            }))
+            .child({
+                let kind = self.kind;
+                let tip = overflows(window, kind, widths.of(Col::Kind));
+                let cell = kind_cell(widths.of(Col::Kind))
+                    .id(("row-kind", position))
+                    .text_color(other_color)
+                    .child(kind);
+                if tip {
+                    cell.tooltip(move |_, cx| tooltip(SharedString::new_static(kind), cx))
+                } else {
+                    cell
+                }
+            });
 
         let inner = inner.when(self.system || self.dimmed, |inner| {
             inner.opacity(metrics::SYSTEM_ITEM_OPACITY)
