@@ -56,6 +56,7 @@ pub mod image;
 pub mod markdown;
 pub mod media;
 pub mod model;
+pub mod pdf;
 pub mod pictures;
 pub mod raw;
 pub mod structure;
@@ -295,6 +296,7 @@ impl ImagePreview {
 
 pub use media::MediaPreview;
 pub use model::ModelPreview;
+pub use pdf::PdfPreview;
 pub use table::TablePreview;
 
 /// What a provider made of the file.
@@ -311,6 +313,8 @@ pub enum Content {
     Media(MediaPreview),
     /// A delimited file as a grid.
     Table(TablePreview),
+    /// A PDF: pages, facts and a poster.
+    Pdf(PdfPreview),
 }
 
 /// What the Preview tab shows.
@@ -326,6 +330,8 @@ pub enum Preview {
     Media(MediaPreview),
     /// A CSV or TSV grid.
     Table(TablePreview),
+    /// A PDF.
+    Pdf(PdfPreview),
     /// No provider wanted the file. The panel opens on the Bytes tab.
     None,
 }
@@ -339,6 +345,7 @@ impl Preview {
             Self::Model(model) => model.cost(),
             Self::Media(media) => media.cost(),
             Self::Table(table) => table.cost(),
+            Self::Pdf(pdf) => pdf.cost(),
             Self::None => 0,
         }
     }
@@ -348,6 +355,7 @@ impl Preview {
         match self {
             Self::Image(image) => Some(&image.image),
             Self::Media(media) => media.poster.as_ref().map(|poster| &poster.image),
+            Self::Pdf(pdf) => pdf.poster.as_ref().map(|poster| &poster.image),
             _ => None,
         }
     }
@@ -382,6 +390,7 @@ pub trait PreviewProvider: Send + Sync {
 /// recognised by signature, while "looks like text" is a guess.
 pub fn providers() -> &'static [&'static dyn PreviewProvider] {
     &[
+        &pdf::PdfProvider,
         &pictures::PictureProvider,
         &image::ImageProvider,
         &model::ModelProvider,
@@ -467,6 +476,7 @@ fn load_with(
         Content::Model(model) => Preview::Model(model),
         Content::Media(media) => Preview::Media(media),
         Content::Table(table) => Preview::Table(table),
+        Content::Pdf(pdf) => Preview::Pdf(pdf),
         Content::Pixels(image) => Preview::Image(image),
         Content::Image(encoded) => {
             check_image(&encoded)?;

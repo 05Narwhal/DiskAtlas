@@ -51,7 +51,8 @@ use crate::preview::html as html_rules;
 use crate::preview::markdown::{self, Doc};
 use crate::preview::media::MediaKind;
 use crate::preview::{
-    ImagePreview, MAX_TEXT_BYTES, MediaPreview, ModelPreview, Preview, TablePreview, TextPreview,
+    ImagePreview, MAX_TEXT_BYTES, MediaPreview, ModelPreview, PdfPreview, Preview, TablePreview,
+    TextPreview,
 };
 use crate::state::facts::{DetailRow, kind_text, tab_rows};
 use crate::state::listing::Motion;
@@ -704,6 +705,55 @@ impl QuickLookPanel {
             LoadState::Ready(Preview::Model(model)) => self.model_tab(&model, colors, cx),
             LoadState::Ready(Preview::Media(media)) => self.media_tab(&media, colors, cx),
             LoadState::Ready(Preview::Table(table)) => self.table_tab(&table, cx),
+            LoadState::Ready(Preview::Pdf(pdf)) => Self::pdf_tab(&pdf, colors),
+        }
+    }
+
+    /// A PDF: its first page with the facts under it, or the reason there is no page.
+    /// (The scrolling viewer with zoom and Find is the rest of P4.)
+    fn pdf_tab(pdf: &PdfPreview, colors: &Colors) -> AnyElement {
+        use crate::preview::pdf::PdfStatus;
+        match (pdf.status, pdf.poster.as_ref()) {
+            (PdfStatus::NoLibrary, _) => message(
+                "Install pdfium to read PDF files here.",
+                Some("Put pdfium.dll (libpdfium.so, libpdfium.dylib) next to Disk Atlas."),
+                colors,
+            )
+            .into_any_element(),
+            (PdfStatus::Locked, _) => message(
+                "This PDF is password protected.",
+                Some("Opening it with a password is not built yet."),
+                colors,
+            )
+            .into_any_element(),
+            (PdfStatus::Ready, Some(poster)) => {
+                let facts = pdf
+                    .facts()
+                    .into_iter()
+                    .map(|(label, value)| format!("{label}: {value}"));
+                let line = facts.collect::<Vec<_>>().join("  ·  ");
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_1().min_h_0().child(Self::image_tab(poster)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(space::S16)
+                            .py(space::S4)
+                            .border_t_1()
+                            .border_color(colors.line)
+                            .text_size(text::SMALL.size)
+                            .text_color(colors.ink3)
+                            .truncate()
+                            .child(SharedString::from(line)),
+                    )
+                    .into_any_element()
+            }
+            (PdfStatus::Ready, None) => {
+                message("The first page could not be drawn.", None, colors).into_any_element()
+            }
         }
     }
 

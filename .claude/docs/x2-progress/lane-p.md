@@ -65,3 +65,22 @@ Built (commit "P3 (part 1)"):
 - Play a real .mp4 / .mkv (H.264) in Quick Look: sound and picture together, scrub by dragging, Left/Right, K, M, loop, volume. Click the picture to pause. A 1080p or 4K clip: smooth?
 - Arrow to the next file while playing: the old one stops at once (check Task Manager for stray ffmpeg).
 - A video and an audio file inside a mounted HFS+ image: Quick Look plays them; icon view shows video posters.
+
+## P4 part 1 done (2026-11-18); P4 is NOT finished
+Built (commits "P4 (part 1)" and "P4 (part 2 engine)"):
+- Deps (Cargo.toml comments): `csv` 1.4.0 (MIT/Unlicense, 2025-10-17), `pdfium-render` 0.9.5 (MIT/Apache, 2026-11-01; features `pdfium_latest` + `thread_safe`, no `image`). pdfium itself is bound at run time (`DISK_ATLAS_PDFIUM_DIR`, exe dir, system).
+- CSV/TSV: `preview/table.rs` (`TableProvider` by extension csv/tsv/tab/psv, `TablePreview` = one string arena + offset tables, `TableBuilder` for P5 to reuse; caps 32 MiB read, 1M rows, 256 columns, 512 B/cell, 16M cells; delimiter sniffed from the first 64 KB, UTF-8/UTF-16 BOM/fallback through `text::decode`), `views/table_view.rs` (virtual grid, sticky header that follows the horizontal scroll, row numbers, footer with counts, delimiter and encoding, "Showing the first N rows" note). 6 tests incl. hostile input.
+- PDF engine: `preview/pdf.rs` (`PdfProvider`, `PdfSession` open/render/find, `PdfPreview::facts()` = the provider function for Properties' PDF section, caps: 128 MiB file, 20k pages, bitmap 8192 px edge / 40 MP, page sizes clamped, panics caught). Quick Look shows page 1 with a facts line; the pane peek shows page 1. Missing library: "Install pdfium" notice; encrypted: a notice (no password prompt yet).
+- Checks: fmt, `cargo clippy -p disk-atlas --all-targets -D warnings`, `cargo test -p disk-atlas table` and `preview::pdf` pass.
+
+## P4 left (do these next, "P4 part 2")
+- **The PDF tests that need pdfium did not run**: auto mode refused to load the downloaded `pdfium.dll` (I fetched bblanchon/pdfium-binaries' `pdfium-win-x64.tgz` into the session scratch folder). `a_real_page_renders_and_is_searched` and the hostile-file test pass trivially without the DLL. Julian: put `pdfium.dll` next to the exe (or set `DISK_ATLAS_PDFIUM_DIR`) and run `cargo test -p disk-atlas preview::pdf`, or allow the run in the next session.
+- **Scrolling viewer** (`views/pdf_view.rs`): `gpui::list` with variable page heights from `PdfPreview::pages`, pages rendered on demand through `PdfSession::render` on the background executor, a small LRU of page pictures (drop textures with `cx.drop_image`), fit width / fit page / zoom, "page n of m", Find over `PdfSession::find` with highlight rectangles drawn over the page, password prompt for `PdfStatus::Locked` (`PdfSession::open(bytes, Some(pw))`).
+- Properties PDF section: ask for lane L: call `PdfPreview::facts()` through L5's `MetaProvider` when L5 is on `dev` (same as P3's `MediaPreview::facts()`).
+- No screenshot of the CSV grid or the PDF page yet. Dark and light shots of both belong to P4's finish.
+- No fuzz target (the CSV parser is the `csv` crate; the PDF parser is pdfium): nothing in `crates/lib`.
+- Ask for lane S: none (no `unsafe`).
+
+## Hand-check for Julian (P4)
+- Open a .csv, a .tsv and a semicolon file with Windows-1252 text in Quick Look: header row stays while you scroll down and sideways; footer shows the delimiter and encoding. A huge CSV (hundreds of MB): opens quickly with the "first N rows" note.
+- With `pdfium.dll` beside the exe: open a PDF in Quick Look and the pane: page 1 and a facts line. Without it: the "Install pdfium" notice.

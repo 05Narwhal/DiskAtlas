@@ -247,7 +247,7 @@ pub fn delimiter_name(delimiter: u8) -> &'static str {
 pub fn sniff_delimiter(text: &str) -> u8 {
     let head = cut(text, SNIFF_TEXT_BYTES);
     let mut best = (0usize, 0usize, b',');
-    for delimiter in [b',', b';', b'\t', b'|'] {
+    for delimiter in *b",;\t|" {
         let mut counts = Vec::new();
         let mut reader = reader(head.as_bytes(), delimiter);
         let mut record = csv::StringRecord::new();
@@ -292,7 +292,7 @@ pub fn parse(
     let mut record = csv::StringRecord::new();
     let mut ended = true;
     loop {
-        if builder.rows() % 4096 == 0 && cancel.load(Ordering::Relaxed) {
+        if builder.rows().is_multiple_of(4096) && cancel.load(Ordering::Relaxed) {
             return None;
         }
         match reader.read_record(&mut record) {
