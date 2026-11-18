@@ -26,6 +26,7 @@ mod platform;
 mod preview;
 mod state;
 mod theme;
+mod viewport;
 mod views;
 
 use gpui::{

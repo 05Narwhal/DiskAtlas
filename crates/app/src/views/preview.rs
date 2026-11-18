@@ -50,7 +50,7 @@ use crate::keymap::{self, QUICK_LOOK, QUICK_LOOK_BUTTON, controls, quick_look as
 use crate::platform::keep_on_top;
 use crate::preview::html as html_rules;
 use crate::preview::markdown::{self, Doc};
-use crate::preview::{ImagePreview, MAX_TEXT_BYTES, Preview, TextPreview};
+use crate::preview::{ImagePreview, MAX_TEXT_BYTES, ModelPreview, Preview, TextPreview};
 use crate::state::facts::{DetailRow, kind_text, tab_rows};
 use crate::state::listing::Motion;
 use crate::state::quick_look::{LoadState, QuickLook, Tab, tab_after_fork_switch};
@@ -61,6 +61,7 @@ use crate::theme::{
 };
 use crate::views::aux_window::{self, AuxOptions};
 use crate::views::bytes::BytesView;
+use crate::views::model_view::{self, ModelView};
 
 /// A horizontal key press scrolls the text by this fraction of its width.
 const HORIZONTAL_STEP_DIVISOR: f32 = 4.0;
@@ -156,6 +157,8 @@ pub struct QuickLookPanel {
     remote_focus: FocusHandle,
     /// The webview behind the rendered view of an HTML file.
     html: Entity<HtmlPane>,
+    /// The 3D viewport of the model on screen.
+    model: Option<Entity<ModelView>>,
     /// Rendered (true) or Source for Markdown files; kept while the window lives.
     rendered: bool,
     /// The parsed Markdown, with the generation it was parsed for.
@@ -196,6 +199,7 @@ impl QuickLookPanel {
             view_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             remote_focus: cx.focus_handle().tab_stop(true),
             html: cx.new(|_| HtmlPane::default()),
+            model: None,
             rendered: true,
             markdown: None,
             on_top: false,
@@ -223,6 +227,10 @@ impl QuickLookPanel {
                 order.push(self.remote_focus.clone());
             }
         }
+        if self.shows_model(cx) {
+            order.extend(self.view_focus.iter().cloned());
+            order.push(self.remote_focus.clone());
+        }
         if self.quick_look.read(cx).tab() == Tab::Bytes {
             order.push(self.bytes.read(cx).focus_stop());
         }
@@ -241,6 +249,13 @@ impl QuickLookPanel {
                 markdown::is_markdown_name(&subject.name)
                     || (HTML_WEBVIEW && html_rules::is_html_name(&subject.name))
             })
+    }
+
+    /// Whether the Preview tab shows a 3D model, so Shaded / Wireframe / Reset are on screen.
+    fn shows_model(&self, cx: &Context<Self>) -> bool {
+        let quick_look = self.quick_look.read(cx);
+        quick_look.tab() == Tab::Preview
+            && matches!(quick_look.state(), LoadState::Ready(Preview::Model(_)))
     }
 
     /// Whether the Rendered view of an HTML file is on screen, so the webview is shown.
@@ -704,7 +719,124 @@ impl QuickLookPanel {
                 .text_tab(&text, generation, colors, cx)
                 .into_any_element(),
             LoadState::Ready(Preview::Image(image)) => Self::image_tab(&image).into_any_element(),
+            LoadState::Ready(Preview::Model(model)) => self.model_tab(&model, colors, cx),
         }
+    }
+
+    /// A 3D model: Shaded / Wireframe / Reset over the GPU viewport, the facts under it.
+    fn model_tab(
+        &mut self,
+        model: &ModelPreview,
+        colors: &Colors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let stale = self
+            .model
+            .as_ref()
+            .is_some_and(|view| !view.read(cx).is_for(model));
+        if stale && let Some(old) = self.model.take() {
+            old.update(cx, |view, cx| view.release(cx));
+        }
+        let wire_default = Settings::get(cx).choice_of("ql_model_view") == "wireframe";
+        let viewport = match &self.model {
+            Some(view) => view.clone(),
+            None => {
+                let view = model_view::make(model.clone(), wire_default, cx);
+                cx.observe(&view, |_, _, cx| cx.notify()).detach();
+                self.model = Some(view.clone());
+                view
+            }
+        };
+        let wireframe = viewport.read(cx).wireframe();
+        let modes = [(false, "Shaded"), (true, "Wireframe")];
+        let mut buttons = Vec::new();
+        for (index, (wire, label)) in modes.into_iter().enumerate() {
+            let target = viewport.clone();
+            buttons.push(
+                Self::button(
+                    ("quick-look-model-mode", index),
+                    &self.view_focus[index],
+                    wireframe == wire,
+                    colors.hover,
+                    colors,
+                    move |_, _, cx| target.update(cx, |view, cx| view.set_wireframe(wire, cx)),
+                    cx,
+                )
+                .h(metrics::QUICK_LOOK_FORK_HEIGHT)
+                .px(space::S8)
+                .text_size(text::SMALL.size)
+                .child(label),
+            );
+        }
+        let reset_target = viewport.clone();
+        let reset = Self::button(
+            "quick-look-model-reset",
+            &self.remote_focus,
+            false,
+            colors.hover,
+            colors,
+            move |_, _, cx| reset_target.update(cx, |view, cx| view.reset(cx)),
+            cx,
+        )
+        .h(metrics::QUICK_LOOK_FORK_HEIGHT)
+        .px(space::S8)
+        .text_size(text::SMALL.size)
+        .child("Reset view");
+        let bar = div()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .px(space::S16)
+            .py(space::S4)
+            .border_b_1()
+            .border_color(colors.line)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(space::S4)
+                    .child(reset)
+                    .children(buttons),
+            );
+        let f = &model.facts;
+        let [w, h, d] = f.size();
+        let unit = if model.format.millimetres() {
+            " mm"
+        } else {
+            ""
+        };
+        let mut facts = format!(
+            "{} triangles \u{b7} {} vertices \u{b7} {w:.2} \u{d7} {h:.2} \u{d7} {d:.2}{unit}",
+            format::grouped(f.triangles as u64),
+            format::grouped(f.vertices as u64),
+        );
+        match f.watertight {
+            Some(true) => facts.push_str(" \u{b7} Watertight"),
+            Some(false) => facts.push_str(" \u{b7} Not watertight"),
+            None => {}
+        }
+        if model.format.millimetres() {
+            facts.push_str(" \u{b7} Millimetres assumed");
+        }
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(bar)
+            .child(div().flex_1().min_h_0().child(viewport))
+            .child(
+                div()
+                    .flex_none()
+                    .px(space::S16)
+                    .py(space::S8)
+                    .border_t_1()
+                    .border_color(colors.line)
+                    .text_size(text::SMALL.size)
+                    .text_color(colors.ink3)
+                    .child(facts),
+            )
+            .into_any_element()
     }
 
     /// A Markdown file: the Rendered / Source control over either the rendered document or the

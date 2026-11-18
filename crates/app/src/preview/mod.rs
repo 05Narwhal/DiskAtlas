@@ -53,6 +53,7 @@ pub mod exif;
 pub mod html;
 pub mod image;
 pub mod markdown;
+pub mod model;
 pub mod structure;
 pub mod text;
 
@@ -234,12 +235,16 @@ impl ImagePreview {
     }
 }
 
+pub use model::ModelPreview;
+
 /// What a provider made of the file.
 pub enum Content {
     /// Text to show.
     Text(TextPreview),
     /// A picture for the pipeline to check and decode.
     Image(EncodedImage),
+    /// A 3D model, already parsed and welded.
+    Model(ModelPreview),
 }
 
 /// What the Preview tab shows.
@@ -249,6 +254,8 @@ pub enum Preview {
     Text(TextPreview),
     /// A picture.
     Image(ImagePreview),
+    /// A 3D model: the viewer draws it.
+    Model(ModelPreview),
     /// No provider wanted the file. The panel opens on the Bytes tab.
     None,
 }
@@ -259,6 +266,7 @@ impl Preview {
         match self {
             Self::Text(text) => text.cost(),
             Self::Image(image) => image.cost(),
+            Self::Model(model) => model.cost(),
             Self::None => 0,
         }
     }
@@ -292,7 +300,11 @@ pub trait PreviewProvider: Send + Sync {
 /// The providers, in the order they are asked. Pictures go first: they are
 /// recognised by signature, while "looks like text" is a guess.
 pub fn providers() -> &'static [&'static dyn PreviewProvider] {
-    &[&image::ImageProvider, &text::TextProvider]
+    &[
+        &image::ImageProvider,
+        &model::ModelProvider,
+        &text::TextProvider,
+    ]
 }
 
 /// Turns an encoded picture into pixels. Blocking.
@@ -368,6 +380,7 @@ fn load_with(
     };
     let preview = match content {
         Content::Text(text) => Preview::Text(text),
+        Content::Model(model) => Preview::Model(model),
         Content::Image(encoded) => {
             check_image(&encoded)?;
             if cancel.load(Ordering::Relaxed) {

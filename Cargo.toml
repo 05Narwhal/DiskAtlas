@@ -92,6 +92,12 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # SVG thumbnails (Q4, X11): rasterises SVG files. Apache-2.0 OR MIT, 0.45.1, already in the lock
 # file through GPUI; no default features, so no font loading of its own.
 resvg = { version = "0.45", default-features = false }
+# 3D model viewer (Q8, design r1 7.2): the GPU renderer, drawn offscreen and read back (the
+# design's "readback" presenter; no child window, no unsafe). MIT OR Apache-2.0, 30.0.2
+# (2026-11), maintained by the gfx-rs project. Only the native backends and WGSL.
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "vulkan", "wgsl"] }
+# Blocks on wgpu's adapter and device futures on a background thread. MIT OR Apache-2.0.
+pollster = "0.4"
 # Markdown parser for the rendered preview (MIT, 0.13.6 current as of 2026-11-16). Lane Q, X12.
 pulldown-cmark = { version = "0.13", default-features = false }
 
