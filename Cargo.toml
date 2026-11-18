@@ -101,6 +101,12 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # Compress to ZIP (E9, spec 3.3). MIT, 9.6.1 current as of 2026-11-17 (the zip-rs project);
 # deflate only, no encryption or other codecs, so the compile cost stays small.
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# Code highlighting in the preview pane and Quick Look (X2, P1, spec 4.1). syntect 5.3 (MIT) with the
+# pure-Rust regex engine, parsing only (scopes are mapped to our own theme tokens, so no bundled
+# themes); two-face 0.5.2 (MIT OR Apache-2.0, 2026 release) supplies bat's extra syntaxes
+# (TypeScript, TOML, Dockerfile and the rest). Both compatible with GPL-3.0-or-later.
+syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }
+two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
 # SVG thumbnails (Q4, X11): rasterises SVG files. Apache-2.0 OR MIT, 0.45.1, already in the lock
 # file through GPUI; no default features, so no font loading of its own.
 resvg = { version = "0.45", default-features = false }

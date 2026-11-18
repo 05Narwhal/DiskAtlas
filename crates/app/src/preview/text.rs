@@ -26,7 +26,9 @@ use std::sync::atomic::AtomicBool;
 use disk_atlas_lib::fs::hfs::encoding::Encoding;
 use disk_atlas_lib::io::block::BlockSource;
 
-use super::{Content, MAX_TEXT_BYTES, PreviewProvider, Sniff, Subject, TextPreview, read_prefix};
+use super::{
+    Content, MAX_TEXT_BYTES, PreviewProvider, Sniff, Subject, TextPreview, highlight, read_prefix,
+};
 
 const TEXT_TYPE: [u8; 4] = *b"TEXT";
 const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
@@ -67,9 +69,17 @@ impl PreviewProvider for TextProvider {
         let truncated = sniff.len > bytes.len() as u64;
         let (decoded, encoding) = decode(&bytes, truncated, fallback(subject));
         let text = normalise(&decoded);
-        Ok(Some(Content::Text(TextPreview::new(
-            text, encoding, truncated,
-        ))))
+        // Highlighting runs here, on the background executor the providers run on. The text is at
+        // most `MAX_TEXT_BYTES`, so the whole of it is done at once rather than in chunks.
+        let spans = highlight::highlight(&text, &subject.name, cancel);
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let mut preview = TextPreview::new(text, encoding, truncated);
+        if let Some(spans) = spans {
+            preview = preview.with_highlights(&spans);
+        }
+        Ok(Some(Content::Text(preview)))
     }
 }
 

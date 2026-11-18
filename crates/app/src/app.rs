@@ -1136,14 +1136,6 @@ mod quick_look_window {
     }
 
     #[gpui::test]
-    fn the_close_button_closes(cx: &mut TestAppContext) {
-        let (main, panel) = open_quick_look(cx);
-        click(cx, panel, "quick-look-close");
-        assert!(!is_open(cx, main));
-        assert_eq!(windows_open(cx), 1);
-    }
-
-    #[gpui::test]
     fn ctrl_w_closes_quick_look_and_its_window(cx: &mut TestAppContext) {
         let (main, panel) = open_quick_look(cx);
         // "secondary" is Ctrl here and Cmd on macOS, as the keymap says.

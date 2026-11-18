@@ -50,6 +50,7 @@ use disk_atlas_lib::io::block::BlockSource;
 use gpui::{App, ImageFormat, RenderImage, SharedString};
 
 pub mod exif;
+pub mod highlight;
 pub mod html;
 pub mod image;
 pub mod markdown;
@@ -118,6 +119,10 @@ pub struct TextPreview {
     pub encoding: &'static str,
     /// True when the file is longer than what was read.
     pub truncated: bool,
+    /// Coloured runs, row-relative, for every row in turn; empty when the text is plain.
+    spans: Arc<[highlight::Span]>,
+    /// For each row, the range of `spans` that belongs to it.
+    row_spans: Arc<[Range<u32>]>,
 }
 
 impl TextPreview {
@@ -166,7 +171,51 @@ impl TextPreview {
             rows: rows.into(),
             encoding,
             truncated,
+            spans: Arc::from([]),
+            row_spans: Arc::from([]),
         }
+    }
+
+    /// Attaches highlighting: `spans` are byte ranges into the whole text, in order and without
+    /// overlap (what [`highlight::highlight`] returns). They are cut at row boundaries and made
+    /// row-relative. Spans that do not fit the text are dropped.
+    pub fn with_highlights(mut self, spans: &[highlight::Span]) -> Self {
+        let mut out: Vec<highlight::Span> = Vec::new();
+        let mut per_row: Vec<Range<u32>> = Vec::with_capacity(self.rows.len());
+        let mut first = 0usize;
+        for row in self.rows.iter() {
+            // Skip spans that end before this row.
+            while spans.get(first).is_some_and(|span| span.end <= row.start) {
+                first += 1;
+            }
+            let begin = to_u32(out.len());
+            for span in spans.iter().skip(first) {
+                if span.start >= row.end {
+                    break;
+                }
+                let start = span.start.max(row.start);
+                let end = span.end.min(row.end);
+                if start < end {
+                    out.push(highlight::Span {
+                        start: start - row.start,
+                        end: end - row.start,
+                        token: span.token,
+                    });
+                }
+            }
+            per_row.push(begin..to_u32(out.len()));
+        }
+        self.spans = out.into();
+        self.row_spans = per_row.into();
+        self
+    }
+
+    /// The coloured runs of row `index`, relative to the row's text.
+    pub fn row_spans(&self, index: usize) -> &[highlight::Span] {
+        self.row_spans
+            .get(index)
+            .and_then(|range| self.spans.get(range.start as usize..range.end as usize))
+            .unwrap_or_default()
     }
 
     /// Number of rows.
@@ -187,7 +236,10 @@ impl TextPreview {
 
     /// Bytes this preview keeps alive, for the cache's budget.
     fn cost(&self) -> u64 {
-        (self.text.len() + self.rows.len() * size_of::<Range<u32>>()) as u64
+        (self.text.len()
+            + self.rows.len() * size_of::<Range<u32>>()
+            + self.row_spans.len() * size_of::<Range<u32>>()
+            + self.spans.len() * size_of::<highlight::Span>()) as u64
     }
 }
 

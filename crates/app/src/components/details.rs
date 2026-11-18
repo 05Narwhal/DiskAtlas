@@ -29,14 +29,16 @@ use disk_atlas_lib::error::Error;
 use disk_atlas_lib::fs::{EntryFlags, NodeKind, Stream, Timestamp};
 use disk_atlas_lib::search::kind::classify_entry;
 use gpui::{
-    Context, Div, Entity, FocusHandle, FontWeight, ImageSource, IntoElement, ObjectFit, Render,
-    SharedString, StyledImage, Subscription, Task, Window, div, img, prelude::*, svg,
+    Context, Div, Entity, FocusHandle, FontWeight, HighlightStyle, ImageSource, IntoElement,
+    ObjectFit, Render, SharedString, StyledImage, StyledText, Subscription, Task, Window, div, img,
+    prelude::*, svg,
 };
 
 use crate::components::sidebar::tooltip;
 use crate::format;
 use crate::keymap::{BUTTON, controls};
-use crate::preview::Preview;
+use crate::preview::highlight::{Span, Token};
+use crate::preview::{Preview, TextPreview};
 use crate::state::facts::{Extra, facts, journal_text, selection_text, subtitle};
 use crate::state::listing::{Listing, ReachKey};
 use crate::state::quick_look::{LoadState, QuickLook};
@@ -365,14 +367,14 @@ impl Details {
             ),
             Some(Preview::Text(text)) if !text.text().is_empty() => {
                 let lines = (0..text.row_count().min(metrics::PEEK_LINES))
-                    .filter_map(|index| text.row(index))
-                    .map(|row| {
+                    .filter_map(|index| code_line(text, index, colors))
+                    .map(|line| {
                         div()
                             .flex_none()
                             .w_full()
                             .h(metrics::PEEK_LINE_HEIGHT)
                             .truncate()
-                            .child(display_line(row))
+                            .child(line)
                     });
                 well(metrics::PEEK_TEXT_WELL_HEIGHT)
                     .items_start()
@@ -470,9 +472,57 @@ pub fn display_line(row: &str) -> SharedString {
     SharedString::from(row.replace('\t', "    "))
 }
 
+/// Row `index` of `text` as a styled line: tabs as spaces and the highlighter's runs coloured
+/// from `colors.syntax`. A plain file gives a line with no runs.
+pub fn code_line(text: &TextPreview, index: usize, colors: &Colors) -> Option<StyledText> {
+    let row = text.row(index)?;
+    let (line, runs) = code_runs(row, text.row_spans(index));
+    let highlights = runs.into_iter().map(|(range, token)| {
+        let style = HighlightStyle {
+            color: colors.syntax.get(token as usize).copied(),
+            ..HighlightStyle::default()
+        };
+        (range, style)
+    });
+    Some(StyledText::new(line).with_highlights(highlights))
+}
+
+/// `row` with tabs as four spaces, and `spans` moved to match (each tab before an offset adds
+/// three bytes). Runs that fall outside the row or off a character boundary are dropped.
+fn code_runs(row: &str, spans: &[Span]) -> (SharedString, Vec<(std::ops::Range<usize>, Token)>) {
+    let line = display_line(row);
+    let shift = |offset: usize| -> Option<usize> {
+        let before = row.get(..offset)?;
+        Some(offset + before.bytes().filter(|&byte| byte == b'\t').count() * 3)
+    };
+    let runs = spans
+        .iter()
+        .filter_map(|span| {
+            let start = shift(span.start as usize)?;
+            let end = shift(span.end as usize)?;
+            (start < end && line.is_char_boundary(start) && line.is_char_boundary(end))
+                .then_some((start..end, span.token))
+        })
+        .collect();
+    (line, runs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runs_follow_tabs_and_drop_bad_offsets() {
+        let span = |start, end| Span {
+            start,
+            end,
+            token: Token::Keyword,
+        };
+        let (line, runs) = code_runs("	fn é", &[span(1, 3), span(5, 6), span(0, 99), span(5, 5)]);
+        assert_eq!(line.as_ref(), "    fn é");
+        // "fn" moved past the tab; the run inside "é" and the out-of-range one are dropped.
+        assert_eq!(runs, vec![(4..6, Token::Keyword)]);
+    }
 
     #[test]
     fn tabs_become_spaces_in_a_line() {

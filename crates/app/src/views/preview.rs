@@ -41,8 +41,7 @@ use gpui::{
     prelude::*, px, size, svg, transparent_black, uniform_list,
 };
 
-use crate::assets::icon;
-use crate::components::details::display_line;
+use crate::components::details::code_line;
 use crate::components::html_pane::{HtmlPane, html_view};
 use crate::components::markdown as markdown_view;
 use crate::format;
@@ -57,7 +56,7 @@ use crate::state::quick_look::{LoadState, QuickLook, Tab, tab_after_fork_switch}
 use crate::state::settings::Settings;
 use crate::theme::{
     Colors, Glyph, Theme, fonts, metrics, motion,
-    scale::{radius, size, space, text},
+    scale::{radius, space, text},
 };
 use crate::views::aux_window::{self, AuxOptions};
 use crate::views::bytes::BytesView;
@@ -149,8 +148,6 @@ pub struct QuickLookPanel {
     /// (while it shows), then the close button.
     tab_focus: [FocusHandle; 3],
     fork_focus: [FocusHandle; 2],
-    close_focus: FocusHandle,
-    fullscreen_focus: FocusHandle,
     /// The Rendered / Source control of a Markdown file.
     view_focus: [FocusHandle; 2],
     /// The "Load remote content" button of an HTML file.
@@ -194,8 +191,6 @@ impl QuickLookPanel {
             bytes,
             tab_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             fork_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
-            close_focus: cx.focus_handle().tab_stop(true),
-            fullscreen_focus: cx.focus_handle().tab_stop(true),
             view_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             remote_focus: cx.focus_handle().tab_stop(true),
             html: cx.new(|_| HtmlPane::default()),
@@ -234,8 +229,6 @@ impl QuickLookPanel {
         if self.quick_look.read(cx).tab() == Tab::Bytes {
             order.push(self.bytes.read(cx).focus_stop());
         }
-        order.push(self.fullscreen_focus.clone());
-        order.push(self.close_focus.clone());
         order
     }
 
@@ -453,46 +446,6 @@ impl QuickLookPanel {
                 .child(label)
             })
             .collect::<Vec<_>>();
-        let fullscreen = Self::button(
-            "quick-look-fullscreen",
-            &self.fullscreen_focus,
-            false,
-            colors.hover,
-            colors,
-            |_, window, _| window.toggle_fullscreen(),
-            cx,
-        )
-        .debug_selector(|| "quick-look-fullscreen".to_owned())
-        .w(metrics::QUICK_LOOK_TOOL_WIDTH)
-        .h(size::CONTROL)
-        .px(Pixels::ZERO)
-        .child(
-            svg()
-                .path(icon::MAXIMIZE)
-                .flex_none()
-                .size(metrics::ICON_CAPTION)
-                .text_color(colors.ink2),
-        );
-        let close = Self::button(
-            "quick-look-close",
-            &self.close_focus,
-            false,
-            colors.hover,
-            colors,
-            |this, window, cx| this.close(window, cx),
-            cx,
-        )
-        .debug_selector(|| "quick-look-close".to_owned())
-        .w(metrics::QUICK_LOOK_TOOL_WIDTH)
-        .h(size::CONTROL)
-        .px(Pixels::ZERO)
-        .child(
-            svg()
-                .path(icon::CLOSE)
-                .flex_none()
-                .size(metrics::ICON_CAPTION)
-                .text_color(colors.ink2),
-        );
         let glyph = Glyph::from_class(classify_entry(&name, false, None));
         let tile = div()
             .flex_none()
@@ -571,18 +524,8 @@ impl QuickLookPanel {
                     .bg(colors.field)
                     .children(tab_buttons),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_end()
-                    .gap(space::S4)
-                    .child(fullscreen)
-                    .child(close),
-            )
+            // Pin, full screen and close are the window's own cluster in the title bar.
+            .child(div().flex_1().min_w_0())
     }
 
     /// One line of the text preview, for the visible range.
@@ -597,15 +540,15 @@ impl QuickLookPanel {
             return Vec::new();
         };
         range
-            .filter_map(|index| text.row(index))
-            .map(|row| {
+            .filter_map(|index| code_line(text, index, &colors))
+            .map(|line| {
                 div()
                     .h(metrics::QUICK_LOOK_LINE_HEIGHT)
                     .px(space::S16)
                     .whitespace_nowrap()
                     .text_size(text::BODY.size)
                     .text_color(colors.ink)
-                    .child(display_line(row))
+                    .child(line)
             })
             .collect()
     }
@@ -1285,6 +1228,7 @@ impl QuickLookWindow {
                     cascade: false,
                     minimizable: false,
                     pin_setting: Some("ql_keep_on_top"),
+                    full_screen: true,
                 };
                 match aux_window::open(options, cx, move |_, cx| {
                     cx.new(|cx| QuickLookPanel::new(state, cx))
