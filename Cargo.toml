@@ -59,6 +59,8 @@ base64 = "0.22"
 bzip2 = "0.6"
 lzma-rs = "0.3"
 quick-xml = "0.41"
+# glTF JSON (Q9, lead decision under rule 7): MIT OR Apache-2.0, already in the lock file through GPUI.
+serde_json = "1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Search (approved by Julian on 2026-11-11, M4). Parallel query scan, index

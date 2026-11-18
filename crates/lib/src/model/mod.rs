@@ -13,16 +13,19 @@
 //
 // See the LICENSE file for the full license text.
 
-//! 3D model files: STL, OBJ and PLY, parsed into one welded triangle mesh.
+//! 3D model files: STL, OBJ, PLY, glTF/GLB and 3MF, parsed into one welded triangle mesh.
 //!
 //! The bytes are hostile. Every count and index is checked, sizes are
 //! capped by [`MAX_MODEL_FILE`], [`MAX_TRIANGLES`] and [`MAX_VERTICES`], and
 //! a parser returns an error rather than panic. Vertices are welded by
 //! position so STL's three vertices per triangle become an indexed mesh.
 
+mod gltf;
 mod obj;
 mod ply;
 mod stl;
+mod threemf;
+mod xform;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,6 +50,10 @@ pub enum ModelFormat {
     Obj,
     /// Polygon File Format, ASCII or binary.
     Ply,
+    /// glTF 2.0 (JSON) or GLB (binary container).
+    Gltf,
+    /// 3D Manufacturing Format (zip of XML).
+    ThreeMf,
 }
 
 impl ModelFormat {
@@ -57,13 +64,15 @@ impl ModelFormat {
             "stl" => Some(Self::Stl),
             "obj" => Some(Self::Obj),
             "ply" => Some(Self::Ply),
+            "gltf" | "glb" => Some(Self::Gltf),
+            "3mf" => Some(Self::ThreeMf),
             _ => None,
         }
     }
 
     /// Whether file units are assumed to be millimetres (said in the facts).
     pub fn millimetres(self) -> bool {
-        self == Self::Stl
+        matches!(self, Self::Stl | Self::ThreeMf)
     }
 }
 
@@ -261,6 +270,8 @@ pub fn parse(format: ModelFormat, bytes: &[u8], cancel: &AtomicBool) -> Result<M
         ModelFormat::Stl => stl::parse(bytes, cancel),
         ModelFormat::Obj => obj::parse(bytes, cancel),
         ModelFormat::Ply => ply::parse(bytes, cancel),
+        ModelFormat::Gltf => gltf::parse(bytes, cancel),
+        ModelFormat::ThreeMf => threemf::parse(bytes, cancel),
     }
 }
 
@@ -282,3 +293,6 @@ pub(crate) fn fan(b: &mut Builder, polygon: &[u32]) -> Result<(), ModelError> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tests_formats;

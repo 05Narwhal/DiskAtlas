@@ -22,7 +22,13 @@ use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
     let cancel = AtomicBool::new(false);
-    for format in [ModelFormat::Stl, ModelFormat::Obj, ModelFormat::Ply] {
+    for format in [
+        ModelFormat::Stl,
+        ModelFormat::Obj,
+        ModelFormat::Ply,
+        ModelFormat::Gltf,
+        ModelFormat::ThreeMf,
+    ] {
         if let Ok(mesh) = parse(format, data, &cancel) {
             let n = mesh.positions.len();
             assert!(mesh.indices.len() % 3 == 0);
