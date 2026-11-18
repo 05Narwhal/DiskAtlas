@@ -1722,7 +1722,6 @@ mod tests {
         assert_eq!(layout.volumes[1].label, "boot");
     }
 
-
     #[test]
     fn host_roots_match_without_their_trailing_slash() {
         assert_eq!(trim_root(Path::new("C:\\")), "C:");

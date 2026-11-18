@@ -30,8 +30,12 @@ use disk_atlas_lib::sizes::SavedTree;
 const MAX_FILES: usize = 16;
 /// A saved file older than this is never loaded, so it is not kept either.
 const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-/// At most one save of a drive in this time.
+/// A drive whose numbers keep changing is still saved this long after its first unsaved change.
 pub const SAVE_EVERY: Duration = Duration::from_secs(5 * 60);
+/// Numbers still for this long have settled, and are saved.
+pub const QUIET: Duration = Duration::from_secs(5);
+/// Saves are at least this far apart, so a trickle of changes does not rewrite a big file.
+pub const MIN_GAP: Duration = Duration::from_secs(60);
 
 /// The folder the saved sizes live in, a sibling of the saved search indexes.
 pub fn dir() -> Option<PathBuf> {
@@ -210,10 +214,14 @@ fn prune(dir: &Path, keep: &Path, now: SystemTime) {
     }
 }
 
-/// How long to wait before the next save may happen, given when the last one did (or when the
-/// tree was loaded). Zero when it is already allowed.
-pub fn wait_before_save(last: Instant, now: Instant) -> Duration {
-    SAVE_EVERY.saturating_sub(now.saturating_duration_since(last))
+/// When changed numbers are saved (S1): once they have been still for [`QUIET`] (a walk
+/// finished, a burst of changes ended), but never sooner than [`MIN_GAP`] after the last save
+/// (or the app's start), and no later than [`SAVE_EVERY`] after the first unsaved change, for a
+/// drive that never goes quiet. Quit does not save: GPUI gives every quit task together 100 ms,
+/// too little to write a big drive, and the quiet walk corrects a file that is a little old.
+pub fn save_at(last_save: Instant, first_change: Instant, last_change: Instant) -> Instant {
+    let settled = (last_change + QUIET).min(first_change + SAVE_EVERY);
+    settled.max(last_save + MIN_GAP)
 }
 
 #[cfg(test)]
@@ -284,16 +292,20 @@ mod tests {
     }
 
     #[test]
-    fn saving_is_paced_by_the_last_save() {
+    fn saves_wait_for_quiet_within_the_gap_and_the_cap() {
         let start = Instant::now();
-        assert_eq!(wait_before_save(start, start), SAVE_EVERY);
+        let secs = |n| start + Duration::from_secs(n);
+        // A walk that ends at 200 s is saved once it has been quiet.
+        assert_eq!(save_at(start, secs(10), secs(200)), secs(200) + QUIET);
+        // Settled right after the last save: waits out the gap.
         assert_eq!(
-            wait_before_save(start, start + Duration::from_secs(100)),
-            SAVE_EVERY - Duration::from_secs(100)
+            save_at(secs(100), secs(101), secs(102)),
+            secs(100) + MIN_GAP
         );
+        // Never quiet: saved SAVE_EVERY after the first change.
         assert_eq!(
-            wait_before_save(start, start + SAVE_EVERY * 2),
-            Duration::ZERO
+            save_at(start, secs(100), secs(10_000)),
+            secs(100) + SAVE_EVERY
         );
     }
 
