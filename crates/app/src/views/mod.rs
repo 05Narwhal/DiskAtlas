@@ -20,6 +20,7 @@ pub mod bytes;
 pub mod disk_view;
 pub mod explorer;
 pub mod log_console;
+pub mod media_view;
 pub mod model_view;
 pub mod preview;
 pub mod properties;

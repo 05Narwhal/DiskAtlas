@@ -76,7 +76,6 @@ pub struct MediaPreview {
     /// Video or audio.
     pub kind: MediaKind,
     /// The file ffmpeg reads: the host file itself, or the staged copy.
-    #[allow(dead_code, reason = "the player (the rest of X2 P3) plays from it")]
     pub path: Option<Arc<PathBuf>>,
     /// What ffprobe said. `None` when ffmpeg is missing or could not read it.
     pub probe: Option<Arc<Probe>>,
@@ -189,11 +188,18 @@ impl PreviewProvider for MediaProvider {
             return Ok(None);
         };
         let Some(tools) = ffmpeg::get() else {
+            // No ffmpeg: the shell's thumbnail of a host file is still a picture to show.
+            let poster = subject
+                .host_path
+                .as_deref()
+                .filter(|path| path.is_file())
+                .and_then(|path| crate::platform::shell::thumbnail(path, POSTER_WIDTH))
+                .and_then(|found| pictures::finish(image::DynamicImage::ImageRgba8(found), 1).ok());
             return Ok(Some(Content::Media(MediaPreview {
                 kind,
                 path: None,
                 probe: None,
-                poster: None,
+                poster,
                 sidecar: false,
             })));
         };

@@ -30,6 +30,12 @@ use gpui::{Animation, App, Global};
 /// How long Quick Look's window fades in. Not played when reduced motion is on.
 pub const QUICK_LOOK_FADE: Duration = Duration::from_millis(120);
 
+/// How long the player's controls stay up after the last pointer movement.
+pub const MEDIA_CONTROLS_IDLE: Duration = Duration::from_secs(2);
+
+/// How long the player's controls take to fade out or back in. Instant when reduced motion is on.
+pub const MEDIA_CONTROLS_FADE: Duration = Duration::from_millis(200);
+
 /// How long the pointer rests on a menu's submenu row before the submenu opens.
 pub const SUBMENU_REST: Duration = Duration::from_millis(150);
 

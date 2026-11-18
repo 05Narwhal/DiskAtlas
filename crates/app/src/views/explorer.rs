@@ -376,7 +376,10 @@ fn thumbnail_of(
         return (None, false);
     }
     let shell = thumbnails::shell_eligible(entry.name, entry.kind);
-    let origin = if shell || thumbnails::eligible(entry.name, entry.kind, entry.size) {
+    let origin = if shell
+        || thumbnails::eligible(entry.name, entry.kind, entry.size)
+        || thumbnails::video_eligible(entry.name, entry.kind, entry.size)
+    {
         Origin::Picture
     } else if entry.kind == NodeKind::Directory {
         if bundle::is_package(entry.name, entry.kind, entry.flags) {

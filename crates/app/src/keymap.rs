@@ -403,6 +403,10 @@ pub mod quick_look {
             ScrollLeft,
             /// Scroll the preview right.
             ScrollRight,
+            /// Play or pause the video or audio on screen (K).
+            PlayPause,
+            /// Mute or unmute the video or audio on screen (M).
+            ToggleMute,
         ]
     );
 }
@@ -718,6 +722,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("pagedown", quick_look::ScrollPageDown, panel),
         KeyBinding::new("left", quick_look::ScrollLeft, panel),
         KeyBinding::new("right", quick_look::ScrollRight, panel),
+        KeyBinding::new("k", quick_look::PlayPause, panel),
+        KeyBinding::new("m", quick_look::ToggleMute, panel),
     ]);
     // The bytes grid: deeper than the panel, so its arrows win there.
     let grid = Some(BYTES_GRID);
@@ -754,6 +760,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-v", bytes::FindPaste, find),
         KeyBinding::new("secondary-f", bytes::Ignore, find),
         KeyBinding::new("space", bytes::Ignore, find),
+        KeyBinding::new("k", bytes::Ignore, find),
+        KeyBinding::new("m", bytes::Ignore, find),
         KeyBinding::new("left", bytes::Ignore, find),
         KeyBinding::new("right", bytes::Ignore, find),
         KeyBinding::new("up", bytes::Ignore, find),
@@ -768,6 +776,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", bytes::GoToConfirm, go_to),
         KeyBinding::new("escape", bytes::GoToClose, go_to),
         KeyBinding::new("space", bytes::Ignore, go_to),
+        KeyBinding::new("k", bytes::Ignore, go_to),
+        KeyBinding::new("m", bytes::Ignore, go_to),
         KeyBinding::new("left", bytes::Ignore, go_to),
         KeyBinding::new("right", bytes::Ignore, go_to),
         KeyBinding::new("up", bytes::Ignore, go_to),

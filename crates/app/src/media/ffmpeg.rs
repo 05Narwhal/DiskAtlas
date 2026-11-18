@@ -132,16 +132,30 @@ pub fn run_capped(
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    // The reader is done (end of output or the cap) or we are giving up: either way the child ends.
-    let exited = child.try_wait().ok().flatten();
-    if exited.is_none() {
+    // The reader is done (end of output or the cap) or we are giving up.
+    if gave_up {
         let _ = child.kill();
     }
-    let status = child.wait()?;
     let bytes = reader.join().map_err(|_| anyhow!("reader panicked"))?;
+    if bytes.len() > cap {
+        let _ = child.kill();
+    }
+    // Closed output is not yet an exit: give the child the rest of the time to end by itself,
+    // else a clean run is killed half way through leaving and reported as a failure.
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if started.elapsed() > timeout || cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            gave_up = true;
+            let _ = child.kill();
+            break child.wait()?;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
     ensure!(!gave_up, "ffmpeg took too long");
     ensure!(bytes.len() <= cap, "ffmpeg wrote more than {cap} bytes");
-    ensure!(exited.unwrap_or(status).success(), "ffmpeg failed");
+    ensure!(status.success(), "ffmpeg failed");
     Ok(bytes)
 }
 
@@ -249,6 +263,10 @@ mod tests {
         assert_eq!((video.width, video.height), (320, 180));
         assert!(probe.audio.is_some());
         assert!(probe.duration.unwrap() > 1.5);
+        // A child that closes its output a moment before it exits is not a failure.
+        for _ in 0..20 {
+            tools.probe(&clip, None).unwrap();
+        }
         let jpeg = tools.poster(&clip, 0.2, 160, false, None).unwrap();
         assert_eq!(&jpeg[..2], &[0xff, 0xd8]);
         // Not a media file: refused with a sentence, not a hang or a panic.

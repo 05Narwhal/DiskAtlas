@@ -406,6 +406,24 @@ pub mod metrics {
     pub const QUICK_LOOK_IMAGE_INSET: Pixels = px(24.);
     /// Width of the label column in the media facts under the poster.
     pub const QUICK_LOOK_MEDIA_LABEL: Pixels = px(72.);
+    /// Height of the player's control bar.
+    pub const MEDIA_CONTROLS_HEIGHT: Pixels = px(44.);
+    /// Height of the "Install ffmpeg" notice under a poster.
+    pub const MEDIA_NOTICE_HEIGHT: Pixels = px(88.);
+    /// Side of the kind icon an audio file with no cover shows.
+    pub const MEDIA_COVER_ICON: Pixels = px(72.);
+    /// Side of a player button.
+    pub const MEDIA_BUTTON: Pixels = px(28.);
+    /// Side of a player button's icon.
+    pub const MEDIA_ICON: Pixels = px(16.);
+    /// Thickness of the scrub and volume tracks.
+    pub const MEDIA_TRACK: Pixels = px(4.);
+    /// Side of the knob on a track.
+    pub const MEDIA_KNOB: Pixels = px(12.);
+    /// Width of the volume track.
+    pub const MEDIA_VOLUME_WIDTH: Pixels = px(72.);
+    /// Width of the elapsed and total readouts.
+    pub const MEDIA_CLOCK_WIDTH: Pixels = px(52.);
     /// A picture is never drawn larger than this multiple of its pixel size.
     pub const QUICK_LOOK_IMAGE_MAX_SCALE: f32 = 2.0;
     /// Lines of text the details pane's preview well shows.
