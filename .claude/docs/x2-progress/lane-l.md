@@ -41,3 +41,7 @@ Worktree `.worktrees/lane-l`, branch `lane-l-look`. Plan: `.claude/docs/x2-lanes
 - Drop a copy of `assets/themes/night/theme.toml` into `%APPDATA%\DiskAtlas\themes\mine\`, set `extends = "night"`, change `mark`; it appears within a second and the colour changes as you save.
 - A broken `theme.toml` shows a note in Settings, never a crash.
 - With a glass theme (`[glass] enabled = true`), the Transparency switch turns the window blur on and off live. On Windows 10, check resize lag.
+
+### Checkpoint
+
+fmt, clippy `-D warnings` and `cargo test --workspace` (1162 lib, 914 app) pass. Dark and light screenshots of Settings > Appearance checked. `dev` fast-forwarded to `84b42ca` on 2026-11-18. Other lanes: rebase on `dev` to get the theme engine. L2 is next.
