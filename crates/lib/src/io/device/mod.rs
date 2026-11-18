@@ -49,6 +49,33 @@ pub struct DeviceInfo {
     pub sector_size: u32,
     /// Removable media, or attached over USB.
     pub removable: bool,
+    /// The bus the device sits on.
+    pub bus: Bus,
+    /// A CD, DVD or Blu-ray drive.
+    pub optical: bool,
+    /// Media is in the drive. Always true for a fixed disk; false for an
+    /// empty optical drive, which is listed with size 0 and sector size 2048.
+    pub media_present: bool,
+}
+
+/// The bus a storage device is attached to, for the sidebar icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Bus {
+    /// USB.
+    Usb,
+    /// SD card.
+    Sd,
+    /// MMC or eMMC.
+    Mmc,
+    /// SATA or ATA.
+    Sata,
+    /// NVMe.
+    Nvme,
+    /// SCSI or SAS.
+    Scsi,
+    /// Anything else, or a value the driver made up.
+    Other,
 }
 
 /// Every physical disk, in device-number order. Needs no administrator rights.
@@ -63,6 +90,39 @@ pub fn list() -> Result<Vec<DeviceInfo>> {
     #[cfg(not(target_os = "windows"))]
     {
         Ok(Vec::new())
+    }
+}
+
+/// Ejects the media or the device at `path` (a [`DeviceInfo::path`]).
+///
+/// Windows locks and dismounts every host volume on it, then ejects the
+/// media (removable and optical) or asks Plug and Play to eject the USB disk.
+/// When another program holds a volume this fails with
+/// [`Error::InUse`](crate::error::Error::InUse). Elsewhere it is unsupported.
+pub fn eject(path: &Path) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::eject(path)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        Err(crate::error::Error::unsupported("eject on this platform"))
+    }
+}
+
+/// Closes the tray of an optical drive at `path` (or loads its media).
+pub fn load_media(path: &Path) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::load_media(path)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        Err(crate::error::Error::unsupported(
+            "loading media on this platform",
+        ))
     }
 }
 
@@ -443,12 +503,15 @@ mod tests {
             eprintln!("{d:?}");
         }
         assert!(!disks.is_empty(), "no physical disks listed");
-        for d in &disks {
+        for d in disks.iter().filter(|d| d.optical && !d.media_present) {
+            assert_eq!((d.size, d.sector_size), (0, 2048), "{d:?}");
+        }
+        for d in disks.iter().filter(|d| d.media_present) {
             assert!(d.size > 0, "{d:?}");
             assert!(is_legal_sector_size(d.sector_size), "{d:?}");
             assert_eq!(d.size % u64::from(d.sector_size), 0, "{d:?}");
         }
-        let first = &disks[0];
+        let first = disks.iter().find(|d| !d.optical).expect("a physical disk");
         match open(&first.path) {
             Err(Error::AccessDenied { .. }) => {
                 eprintln!(

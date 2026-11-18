@@ -31,21 +31,59 @@ use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 
-use windows_sys::Win32::Storage::FileSystem::{BusTypeUsb, FILE_DEVICE_DISK, STORAGE_BUS_TYPE};
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
+use std::time::Duration;
+
+use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+    CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_Device_Interface_List_SizeW,
+    CM_Get_Device_Interface_ListW, CM_Get_Device_Interface_PropertyW, CM_Get_Parent,
+    CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CM_Request_Device_EjectW, CR_REMOVE_VETOED,
+    CR_SUCCESS,
+};
+use windows_sys::Win32::Devices::Properties::DEVPKEY_Device_InstanceId;
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_BUSY, ERROR_LOCK_VIOLATION, ERROR_MORE_DATA, ERROR_SHARING_VIOLATION,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    BusTypeAta, BusTypeAtapi, BusTypeMmc, BusTypeNvme, BusTypeSas, BusTypeSata, BusTypeScsi,
+    BusTypeSd, BusTypeUsb, FILE_DEVICE_CD_ROM, FILE_DEVICE_DISK, FILE_DEVICE_DVD, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, STORAGE_BUS_TYPE,
+};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{
-    DISK_GEOMETRY, DISK_GEOMETRY_EX, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX,
-    IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
+    DISK_GEOMETRY, DISK_GEOMETRY_EX, FSCTL_DISMOUNT_VOLUME, FSCTL_LOCK_VOLUME,
+    GUID_DEVINTERFACE_DISK, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, IOCTL_STORAGE_CHECK_VERIFY2,
+    IOCTL_STORAGE_EJECT_MEDIA, IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_LOAD_MEDIA,
+    IOCTL_STORAGE_MEDIA_REMOVAL, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
     STORAGE_DEVICE_DESCRIPTOR, STORAGE_DEVICE_NUMBER, STORAGE_PROPERTY_QUERY,
     StorageDeviceProperty,
 };
+use windows_sys::Win32::System::RestartManager::{
+    CCH_RM_SESSION_KEY, RM_PROCESS_INFO, RmEndSession, RmGetList, RmRegisterResources,
+    RmStartSession,
+};
 
-use super::{DeviceInfo, HostVolume, is_legal_sector_size, read_aligned};
+use super::{Bus, DeviceInfo, HostVolume, is_legal_sector_size, read_aligned};
 use crate::error::{Error, IoContext, Result};
 use crate::io::block::check_range;
 
 /// `\\.\PhysicalDrive0` to `\\.\PhysicalDrive63`.
 const MAX_DRIVES: u32 = 64;
+
+/// `\\.\CdRom0` to `\\.\CdRom31`.
+const MAX_OPTICAL: u32 = 32;
+
+/// `STORAGE_DEVICE_DESCRIPTOR.DeviceType` of a CD or DVD drive
+/// (`READ_ONLY_DIRECT_ACCESS`).
+const SCSI_TYPE_CDROM: u8 = 0x05;
+
+/// Sector size of an optical drive with no disc.
+const OPTICAL_SECTOR: u32 = 2048;
+
+/// Most process names `Error::InUse` carries, and the longest one, in chars.
+const MAX_HOLDERS: usize = 8;
+const MAX_HOLDER_CHARS: usize = 64;
 
 /// Output buffer for the geometry query. The full answer (geometry, size,
 /// partition and detection information) is about 100 bytes.
@@ -66,7 +104,15 @@ pub(super) fn list() -> Result<Vec<DeviceInfo>> {
         let path = PathBuf::from(format!(r"\\.\PhysicalDrive{n}"));
         // "Not found" means there is no such drive; any other failure means
         // this drive cannot be described. Either way it is left out.
-        if let Ok(Some(info)) = query(path) {
+        if let Ok(Some(info)) = query(path, false) {
+            disks.push(info);
+        }
+    }
+    // Optical drives sort after the physical disks and are listed even
+    // when empty.
+    for n in 0..MAX_OPTICAL {
+        let path = PathBuf::from(format!(r"\\.\CdRom{n}"));
+        if let Ok(Some(info)) = query(path, true) {
             disks.push(info);
         }
     }
@@ -103,12 +149,18 @@ pub(super) fn host_volumes() -> Result<Vec<HostVolume>> {
 /// The number of the physical disk under drive `letter`, or `None` when the
 /// volume is not on a disk.
 fn volume_disk_number(letter: char) -> io::Result<Option<u32>> {
+    volume_device_number(letter, &[FILE_DEVICE_DISK])
+}
+
+/// The device number under drive `letter` when its device type is one of
+/// `wanted`, else `None`.
+fn volume_device_number(letter: char, wanted: &[u32]) -> io::Result<Option<u32>> {
     let file = OpenOptions::new()
         .access_mode(0)
         .open(format!(r"\\.\{letter}:"))?;
     let mut out = [0u8; size_of::<STORAGE_DEVICE_NUMBER>()];
     let n = ioctl(&file, IOCTL_STORAGE_GET_DEVICE_NUMBER, &[], &mut out)?;
-    parse_device_number(out.get(..n).unwrap_or(&[]))
+    parse_device_number_of(out.get(..n).unwrap_or(&[]), wanted)
 }
 
 /// Parses the bytes of a `STORAGE_DEVICE_NUMBER` the driver returned.
@@ -116,6 +168,11 @@ fn volume_disk_number(letter: char) -> io::Result<Option<u32>> {
 /// Fails when the answer is too short to hold the type and number; returns
 /// `None` when the device is not a disk. The partition number is not read.
 fn parse_device_number(bytes: &[u8]) -> io::Result<Option<u32>> {
+    parse_device_number_of(bytes, &[FILE_DEVICE_DISK])
+}
+
+/// Like [`parse_device_number`], for any device type in `wanted`.
+fn parse_device_number_of(bytes: &[u8], wanted: &[u32]) -> io::Result<Option<u32>> {
     const TYPE: usize = offset_of!(STORAGE_DEVICE_NUMBER, DeviceType);
     const NUMBER: usize = offset_of!(STORAGE_DEVICE_NUMBER, DeviceNumber);
     let short = || {
@@ -126,7 +183,7 @@ fn parse_device_number(bytes: &[u8]) -> io::Result<Option<u32>> {
     };
     let device_type = u32_at(bytes, TYPE).ok_or_else(short)?;
     let number = u32_at(bytes, NUMBER).ok_or_else(short)?;
-    Ok((device_type == FILE_DEVICE_DISK).then_some(number))
+    Ok(wanted.contains(&device_type).then_some(number))
 }
 
 /// The path [`list`] gives disk `number`, such as `\\.\PhysicalDrive0`.
@@ -136,8 +193,11 @@ fn physical_drive_path(number: u32) -> PathBuf {
 
 /// Describes one drive, or `None` when it has no media or an unusable
 /// sector size.
-fn query(path: PathBuf) -> io::Result<Option<DeviceInfo>> {
+fn query(path: PathBuf, optical_slot: bool) -> io::Result<Option<DeviceInfo>> {
     let file = OpenOptions::new().access_mode(0).open(&path)?;
+    if optical_slot {
+        return Ok(Some(query_optical(path, &file)));
+    }
     let Some(geometry) = geometry(&file)? else {
         return Ok(None);
     };
@@ -146,17 +206,39 @@ fn query(path: PathBuf) -> io::Result<Option<DeviceInfo>> {
     }
     // A drive that cannot name itself is still a readable disk: list it
     // without a model rather than hide it.
-    let descriptor = descriptor(&file).unwrap_or(Descriptor {
-        model: None,
-        removable: false,
-    });
+    let descriptor = descriptor(&file).unwrap_or(Descriptor::UNKNOWN);
     Ok(Some(DeviceInfo {
         path,
         model: descriptor.model,
         size: geometry.size,
         sector_size: geometry.sector_size,
         removable: descriptor.removable,
+        bus: descriptor.bus,
+        optical: descriptor.optical,
+        media_present: true,
     }))
+}
+
+/// Describes an optical drive, with or without a disc. An empty drive has
+/// size 0 and a 2048-byte sector.
+fn query_optical(path: PathBuf, file: &File) -> DeviceInfo {
+    let descriptor = descriptor(file).unwrap_or(Descriptor::UNKNOWN);
+    // CHECK_VERIFY2 fails (ERROR_NOT_READY, ERROR_NO_MEDIA_IN_DRIVE) with no disc.
+    let media_present = ioctl(file, IOCTL_STORAGE_CHECK_VERIFY2, &[], &mut []).is_ok();
+    let (size, sector_size) = match media_present.then(|| geometry(file)) {
+        Some(Ok(Some(g))) => (g.size, g.sector_size),
+        _ => (0, OPTICAL_SECTOR),
+    };
+    DeviceInfo {
+        path,
+        model: descriptor.model,
+        size,
+        sector_size,
+        removable: true,
+        bus: descriptor.bus,
+        optical: true,
+        media_present,
+    }
 }
 
 /// Opens a drive with read access only.
@@ -302,7 +384,44 @@ fn parse_geometry(bytes: &[u8]) -> io::Result<Option<Geometry>> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Descriptor {
     model: Option<String>,
+    /// Removable media flag or USB bus.
     removable: bool,
+    /// The `RemovableMedia` byte alone: the media can be ejected.
+    removable_media: bool,
+    bus: Bus,
+    optical: bool,
+}
+
+impl Descriptor {
+    /// A drive that could not name itself.
+    const UNKNOWN: Self = Self {
+        model: None,
+        removable: false,
+        removable_media: false,
+        bus: Bus::Other,
+        optical: false,
+    };
+}
+
+/// Maps a `STORAGE_BUS_TYPE` value; anything unknown is [`Bus::Other`].
+fn bus_from_raw(raw: i32) -> Bus {
+    const TABLE: [(STORAGE_BUS_TYPE, Bus); 8] = [
+        (BusTypeUsb, Bus::Usb),
+        (BusTypeSd, Bus::Sd),
+        (BusTypeMmc, Bus::Mmc),
+        (BusTypeSata, Bus::Sata),
+        (BusTypeAta, Bus::Sata),
+        (BusTypeAtapi, Bus::Sata),
+        (BusTypeNvme, Bus::Nvme),
+        (BusTypeScsi, Bus::Scsi),
+    ];
+    if raw == BusTypeSas {
+        return Bus::Scsi;
+    }
+    TABLE
+        .iter()
+        .find(|(value, _)| *value == raw)
+        .map_or(Bus::Other, |(_, bus)| *bus)
 }
 
 /// The drive's `STORAGE_DEVICE_DESCRIPTOR`, parsed.
@@ -334,6 +453,7 @@ fn parse_descriptor(bytes: &[u8]) -> io::Result<Descriptor> {
     const VENDOR: usize = offset_of!(STORAGE_DEVICE_DESCRIPTOR, VendorIdOffset);
     const PRODUCT: usize = offset_of!(STORAGE_DEVICE_DESCRIPTOR, ProductIdOffset);
     const BUS: usize = offset_of!(STORAGE_DEVICE_DESCRIPTOR, BusType);
+    const KIND: usize = offset_of!(STORAGE_DEVICE_DESCRIPTOR, DeviceType);
     const _: () = assert!(size_of::<STORAGE_BUS_TYPE>() == 4);
     let short = || {
         io::Error::new(
@@ -345,6 +465,7 @@ fn parse_descriptor(bytes: &[u8]) -> io::Result<Descriptor> {
     let vendor = u32_at(bytes, VENDOR).ok_or_else(short)?;
     let product = u32_at(bytes, PRODUCT).ok_or_else(short)?;
     let bus = i32_at(bytes, BUS).ok_or_else(short)?;
+    let device_type = *bytes.get(KIND).ok_or_else(short)?;
 
     let parts: Vec<String> = [vendor, product]
         .into_iter()
@@ -354,6 +475,9 @@ fn parse_descriptor(bytes: &[u8]) -> io::Result<Descriptor> {
     Ok(Descriptor {
         model,
         removable: removable_media || bus == BusTypeUsb,
+        removable_media,
+        bus: bus_from_raw(bus),
+        optical: device_type == SCSI_TYPE_CDROM,
     })
 }
 
@@ -436,6 +560,472 @@ fn ioctl(file: &File, code: u32, input: &[u8], output: &mut [u8]) -> io::Result<
     Ok(usize::try_from(returned)
         .unwrap_or(usize::MAX)
         .min(output.len()))
+}
+
+// ---------------------------------------------------------------------------
+// Eject and load
+// ---------------------------------------------------------------------------
+
+/// What a device path names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Target {
+    /// `\\.\PhysicalDriveN`.
+    Disk(u32),
+    /// `\\.\CdRomN`.
+    Optical(u32),
+}
+
+/// Parses a [`DeviceInfo::path`], case-insensitively. Anything else, or a
+/// number that is not plain decimal digits, is `None`.
+fn parse_target(path: &Path) -> Option<Target> {
+    const DISK: &str = r"\\.\PhysicalDrive";
+    const CD: &str = r"\\.\CdRom";
+    let text = path.to_str()?;
+    let number = |prefix: &str| -> Option<u32> {
+        let head = text.get(..prefix.len())?;
+        if !head.eq_ignore_ascii_case(prefix) {
+            return None;
+        }
+        let digits = text.get(prefix.len()..)?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse().ok()
+    };
+    number(DISK)
+        .map(Target::Disk)
+        .or_else(|| number(CD).map(Target::Optical))
+}
+
+/// The drive letters whose volume is on `target`, in letter order.
+fn letters_on(target: Target) -> Vec<char> {
+    let (wanted, number): (&[u32], u32) = match target {
+        Target::Disk(n) => (&[FILE_DEVICE_DISK], n),
+        Target::Optical(n) => (&[FILE_DEVICE_CD_ROM, FILE_DEVICE_DVD], n),
+    };
+    ('A'..='Z')
+        .filter(|&l| matches!(volume_device_number(l, wanted), Ok(Some(n)) if n == number))
+        .collect()
+}
+
+/// The Win32 error code of `e`, if it has one.
+fn os_code(e: &io::Error) -> Option<u32> {
+    e.raw_os_error().and_then(|c| u32::try_from(c).ok())
+}
+
+/// True for the errors a lock or an open returns when another program holds
+/// the volume (or, for access denied, when a privilege is missing).
+fn is_refusal(e: &io::Error) -> bool {
+    matches!(
+        os_code(e),
+        Some(ERROR_SHARING_VIOLATION | ERROR_ACCESS_DENIED | ERROR_LOCK_VIOLATION | ERROR_BUSY)
+    )
+}
+
+fn eject_context(path: &Path) -> IoContext {
+    IoContext::Path {
+        op: "ejecting",
+        path: path.to_path_buf(),
+    }
+}
+
+/// Turns the failure of a step on a volume into `InUse` (with Restart
+/// Manager's holders) when it looks like a refusal, else an I/O error.
+fn eject_failure(e: io::Error, roots: &[String], path: &Path) -> Error {
+    if is_refusal(&e) {
+        Error::InUse {
+            holders: rm_holders(roots),
+        }
+    } else {
+        Error::io(eject_context(path), e)
+    }
+}
+
+/// Ejects the media or the device at `path`.
+///
+/// Every host volume on the drive is opened read/write (shared), locked
+/// (up to 5 tries, 200 ms apart) and dismounted; the handles stay open until
+/// the eject call is done. Optical drives and removable media then get
+/// `IOCTL_STORAGE_EJECT_MEDIA`; a fixed USB disk gets
+/// `CM_Request_Device_Eject` on its device node's parent (the USB storage
+/// device), then on the disk node itself.
+pub(super) fn eject(path: &Path) -> Result<()> {
+    let target = parse_target(path)
+        .ok_or_else(|| Error::unsupported("eject: not a physical drive or optical drive path"))?;
+    let letters = letters_on(target);
+    let roots: Vec<String> = letters.iter().map(|l| format!("{l}:\\")).collect();
+
+    let mut volumes: Vec<File> = Vec::new();
+    for &letter in &letters {
+        let file = open_volume(letter).map_err(|e| {
+            // Access denied at open is also what a missing privilege looks
+            // like: it counts as a refusal only when someone is named.
+            if os_code(&e) == Some(ERROR_ACCESS_DENIED) {
+                let holders = rm_holders(&roots);
+                if holders.is_empty() {
+                    Error::io(eject_context(path), e)
+                } else {
+                    Error::InUse { holders }
+                }
+            } else {
+                eject_failure(e, &roots, path)
+            }
+        })?;
+        lock_volume(&file).map_err(|e| eject_failure(e, &roots, path))?;
+        volumes.push(file);
+    }
+    for file in &volumes {
+        ioctl(file, FSCTL_DISMOUNT_VOLUME, &[], &mut [])
+            .map_err(|e| eject_failure(e, &roots, path))?;
+    }
+
+    let optical = matches!(target, Target::Optical(_));
+    let removable_media = OpenOptions::new()
+        .access_mode(0)
+        .open(path)
+        .and_then(|f| descriptor(&f))
+        .is_ok_and(|d| d.removable_media);
+    if optical || removable_media {
+        let device;
+        let handle = match volumes.first() {
+            Some(f) => f,
+            None => {
+                device = open_device(path).map_err(|e| eject_failure(e, &roots, path))?;
+                &device
+            }
+        };
+        // Allow removal first; a drive that does not support it still ejects.
+        let _ = ioctl(handle, IOCTL_STORAGE_MEDIA_REMOVAL, &[0u8], &mut []);
+        ioctl(handle, IOCTL_STORAGE_EJECT_MEDIA, &[], &mut [])
+            .map_err(|e| eject_failure(e, &roots, path))?;
+        drop(volumes);
+    } else if let Target::Disk(number) = target {
+        // PnP removal is vetoed by any open handle, ours included: the
+        // volumes are dismounted, so close them before asking.
+        drop(volumes);
+        cm_eject(number, &roots, path)?;
+    }
+    Ok(())
+}
+
+/// Closes the tray of the optical drive at `path` (loads its media).
+pub(super) fn load_media(path: &Path) -> Result<()> {
+    let ctx = || IoContext::Path {
+        op: "loading media in",
+        path: path.to_path_buf(),
+    };
+    if !matches!(parse_target(path), Some(Target::Optical(_))) {
+        return Err(Error::unsupported("load media: not an optical drive path"));
+    }
+    let file = open_device(path).map_err(|e| Error::io(ctx(), e))?;
+    ioctl(&file, IOCTL_STORAGE_LOAD_MEDIA, &[], &mut []).map_err(|e| Error::io(ctx(), e))?;
+    Ok(())
+}
+
+/// Opens a device for the media ioctls: read access, shared.
+fn open_device(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(path)
+}
+
+/// Opens `\\.\X:` read/write, shared, as `FSCTL_LOCK_VOLUME` needs. Nothing
+/// is ever written through this handle.
+fn open_volume(letter: char) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(format!(r"\\.\{letter}:"))
+}
+
+/// `FSCTL_LOCK_VOLUME`, retried: up to 5 tries 200 ms apart.
+fn lock_volume(file: &File) -> io::Result<()> {
+    const TRIES: u32 = 5;
+    for attempt in 1..=TRIES {
+        match ioctl(file, FSCTL_LOCK_VOLUME, &[], &mut []) {
+            Ok(_) => return Ok(()),
+            Err(e) if attempt == TRIES => return Err(e),
+            Err(_) => std::thread::sleep(Duration::from_millis(200)),
+        }
+    }
+    Err(io::Error::other("lock retry bound"))
+}
+
+/// Asks Plug and Play to eject the USB disk `number`. A veto becomes
+/// `InUse`.
+fn cm_eject(number: u32, roots: &[String], path: &Path) -> Result<()> {
+    let fail = |what: String| Error::io(eject_context(path), io::Error::other(what));
+    let disk =
+        disk_devnode(number).ok_or_else(|| fail("no device node found for the disk".to_owned()))?;
+    // The USB storage device above the disk first, then the disk itself.
+    let candidates = [parent_devnode(disk), Some(disk)];
+    let mut last = 0;
+    for node in candidates.into_iter().flatten() {
+        match request_eject(node) {
+            EjectResult::Done => return Ok(()),
+            EjectResult::Vetoed => {
+                return Err(Error::InUse {
+                    holders: rm_holders(roots),
+                });
+            }
+            EjectResult::Failed(cr) => last = cr,
+        }
+    }
+    Err(fail(format!(
+        "CM_Request_Device_Eject failed (CONFIGRET {last})"
+    )))
+}
+
+enum EjectResult {
+    Done,
+    Vetoed,
+    Failed(u32),
+}
+
+/// `CM_Get_Parent`, or `None` on failure.
+#[allow(unsafe_code)]
+fn parent_devnode(node: u32) -> Option<u32> {
+    let mut parent = 0u32;
+    // SAFETY: `parent` is a live, writable u32 and the flags are 0 as
+    // documented; `node` is a plain value the API validates.
+    let cr = unsafe { CM_Get_Parent(&mut parent, node, 0) };
+    (cr == CR_SUCCESS).then_some(parent)
+}
+
+/// `CM_Request_Device_EjectW` with no UI.
+#[allow(unsafe_code)]
+fn request_eject(node: u32) -> EjectResult {
+    let mut veto_type: i32 = 0;
+    let mut veto_name = [0u16; 260];
+    let len = u32::try_from(veto_name.len()).unwrap_or(0);
+    // SAFETY: `veto_type` is a live, writable PNP_VETO_TYPE; `veto_name` is a
+    // live, writable buffer of exactly `len` UTF-16 units; flags 0 as
+    // documented. The call is synchronous.
+    let cr =
+        unsafe { CM_Request_Device_EjectW(node, &mut veto_type, veto_name.as_mut_ptr(), len, 0) };
+    match cr {
+        CR_SUCCESS => EjectResult::Done,
+        CR_REMOVE_VETOED => EjectResult::Vetoed,
+        other => EjectResult::Failed(other),
+    }
+}
+
+/// Longest interface list read, in UTF-16 units, and the most entries tried.
+const MAX_INTERFACE_LIST: u32 = 1 << 18;
+const MAX_INTERFACES: usize = 256;
+
+/// The device node of the disk interface whose device number is `number`.
+#[allow(unsafe_code)]
+fn disk_devnode(number: u32) -> Option<u32> {
+    let guid = GUID_DEVINTERFACE_DISK;
+    let mut chars: u32 = 0;
+    // SAFETY: `chars` is a live, writable u32; `guid` is a live GUID; a null
+    // device id means "all devices", as documented.
+    let cr = unsafe {
+        CM_Get_Device_Interface_List_SizeW(
+            &mut chars,
+            &guid,
+            std::ptr::null(),
+            CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+        )
+    };
+    if cr != CR_SUCCESS || chars == 0 || chars > MAX_INTERFACE_LIST {
+        return None;
+    }
+    let mut list = vec![0u16; usize::try_from(chars).ok()?];
+    // SAFETY: `list` is a live, writable buffer of exactly `chars` UTF-16
+    // units, which the API fills with a double-NUL-terminated list.
+    let cr = unsafe {
+        CM_Get_Device_Interface_ListW(
+            &guid,
+            std::ptr::null(),
+            list.as_mut_ptr(),
+            chars,
+            CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+        )
+    };
+    if cr != CR_SUCCESS {
+        return None;
+    }
+    for entry in list
+        .split(|&c| c == 0)
+        .filter(|e| !e.is_empty())
+        .take(MAX_INTERFACES)
+    {
+        let name = OsString::from_wide(entry);
+        let Ok(file) = OpenOptions::new().access_mode(0).open(&name) else {
+            continue;
+        };
+        let mut out = [0u8; size_of::<STORAGE_DEVICE_NUMBER>()];
+        let Ok(n) = ioctl(&file, IOCTL_STORAGE_GET_DEVICE_NUMBER, &[], &mut out) else {
+            continue;
+        };
+        let found = parse_device_number(out.get(..n).unwrap_or(&[]));
+        if !matches!(found, Ok(Some(d)) if d == number) {
+            continue;
+        }
+        let mut terminated = entry.to_vec();
+        terminated.push(0);
+        let id = interface_instance_id(&terminated)?;
+        return locate_devnode(&id);
+    }
+    None
+}
+
+/// The NUL-terminated instance id of the device behind interface `name`
+/// (itself NUL-terminated).
+#[allow(unsafe_code)]
+fn interface_instance_id(name: &[u16]) -> Option<Vec<u16>> {
+    let mut buf = vec![0u16; 512];
+    let mut size = u32::try_from(buf.len().checked_mul(2)?).ok()?;
+    let mut kind: u32 = 0;
+    // SAFETY: `name` is a live NUL-terminated UTF-16 string; the key is a
+    // static; `kind` is a live, writable u32; `buf` is a live, writable
+    // buffer of `size` bytes, and `size` is a live, writable u32.
+    let cr = unsafe {
+        CM_Get_Device_Interface_PropertyW(
+            name.as_ptr(),
+            &DEVPKEY_Device_InstanceId,
+            &mut kind,
+            buf.as_mut_ptr().cast(),
+            &mut size,
+            0,
+        )
+    };
+    if cr != CR_SUCCESS {
+        return None;
+    }
+    let units = usize::try_from(size).ok()? / 2;
+    buf.truncate(units.min(buf.len()));
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    buf.truncate(end);
+    buf.push(0);
+    Some(buf)
+}
+
+/// `CM_Locate_DevNodeW` for a NUL-terminated instance id.
+#[allow(unsafe_code)]
+fn locate_devnode(id: &[u16]) -> Option<u32> {
+    let mut node = 0u32;
+    // SAFETY: `node` is a live, writable u32 and `id` is a live
+    // NUL-terminated UTF-16 string.
+    let cr = unsafe { CM_Locate_DevNodeW(&mut node, id.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) };
+    (cr == CR_SUCCESS).then_some(node)
+}
+
+/// A Restart Manager session, ended on drop.
+struct RmSession(u32);
+
+impl Drop for RmSession {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        // SAFETY: the handle came from a successful RmStartSession and is
+        // ended exactly once, here.
+        unsafe {
+            RmEndSession(self.0);
+        }
+    }
+}
+
+/// Names of the processes holding any of the volume `roots` (such as
+/// `E:\`), from Restart Manager. Empty when it says nothing or fails.
+#[allow(unsafe_code)]
+fn rm_holders(roots: &[String]) -> Vec<String> {
+    if roots.is_empty() {
+        return Vec::new();
+    }
+    let mut handle = 0u32;
+    let key_len = usize::try_from(CCH_RM_SESSION_KEY).map_or(33, |n| n.saturating_add(1));
+    let mut key = vec![0u16; key_len];
+    // SAFETY: `handle` is a live, writable u32 and `key` is a live, writable
+    // buffer of CCH_RM_SESSION_KEY + 1 UTF-16 units, as documented.
+    let started = unsafe { RmStartSession(&mut handle, 0, key.as_mut_ptr()) };
+    if started != 0 {
+        return Vec::new();
+    }
+    let session = RmSession(handle);
+
+    let wide: Vec<Vec<u16>> = roots
+        .iter()
+        .map(|r| r.encode_utf16().chain(std::iter::once(0)).collect())
+        .collect();
+    let pointers: Vec<*const u16> = wide.iter().map(|w| w.as_ptr()).collect();
+    let Ok(count) = u32::try_from(pointers.len()) else {
+        return Vec::new();
+    };
+    // SAFETY: `pointers` holds `count` pointers to live NUL-terminated
+    // UTF-16 strings (`wide`), all outliving the call; no applications or
+    // services are passed (zero counts, null arrays).
+    let registered = unsafe {
+        RmRegisterResources(
+            session.0,
+            count,
+            pointers.as_ptr(),
+            0,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+        )
+    };
+    if registered != 0 {
+        return Vec::new();
+    }
+
+    // The list can grow between the size query and the fetch: retry a few
+    // times with the size RM asked for, within a hard cap.
+    let mut capacity: u32 = 8;
+    for _ in 0..4 {
+        let Ok(slots) = usize::try_from(capacity) else {
+            break;
+        };
+        let mut infos = vec![RM_PROCESS_INFO::default(); slots];
+        let mut needed = 0u32;
+        let mut have = capacity;
+        let mut reasons = 0u32;
+        // SAFETY: `infos` is a live, writable array of exactly `have`
+        // entries; `needed`, `have` and `reasons` are live, writable u32s;
+        // the session handle is valid until `session` drops.
+        let r = unsafe {
+            RmGetList(
+                session.0,
+                &mut needed,
+                &mut have,
+                infos.as_mut_ptr(),
+                &mut reasons,
+            )
+        };
+        if r == 0 {
+            let n = usize::try_from(have).unwrap_or(0).min(infos.len());
+            return collect_holders(infos.iter().take(n).map(|i| i.strAppName.as_slice()));
+        }
+        if r == ERROR_MORE_DATA {
+            capacity = needed.clamp(capacity.saturating_add(1), 256);
+        } else {
+            break;
+        }
+    }
+    Vec::new()
+}
+
+/// Turns NUL-terminated UTF-16 app names into at most [`MAX_HOLDERS`]
+/// distinct, trimmed, non-empty names of at most [`MAX_HOLDER_CHARS`] chars.
+fn collect_holders<'a>(names: impl IntoIterator<Item = &'a [u16]>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in names {
+        let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
+        let text = String::from_utf16_lossy(raw.get(..end).unwrap_or(&[]));
+        let name: String = text.trim().chars().take(MAX_HOLDER_CHARS).collect();
+        if name.is_empty() || out.contains(&name) {
+            continue;
+        }
+        out.push(name);
+        if out.len() >= MAX_HOLDERS {
+            break;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -524,6 +1114,84 @@ mod tests {
             parse_descriptor(&b).unwrap().model.as_deref(),
             Some("A\u{FFFD}B")
         );
+    }
+
+    #[test]
+    fn descriptor_bus_and_optical() {
+        let cases = [
+            (BusTypeUsb, Bus::Usb),
+            (BusTypeSd, Bus::Sd),
+            (BusTypeMmc, Bus::Mmc),
+            (BusTypeSata, Bus::Sata),
+            (BusTypeAta, Bus::Sata),
+            (BusTypeNvme, Bus::Nvme),
+            (BusTypeScsi, Bus::Scsi),
+            (BusTypeSas, Bus::Scsi),
+            (0, Bus::Other),
+            (9999, Bus::Other),
+            (-1, Bus::Other),
+            (i32::MIN, Bus::Other),
+        ];
+        for (raw, bus) in cases {
+            let b = descriptor_bytes(0, raw, 0, 0, &[]);
+            let d = parse_descriptor(&b).unwrap();
+            assert_eq!(d.bus, bus, "{raw}");
+            assert!(!d.optical);
+        }
+        let mut b = descriptor_bytes(1, BUS_SATA, 0, 0, &[]);
+        b[offset_of!(STORAGE_DEVICE_DESCRIPTOR, DeviceType)] = 0x05;
+        let d = parse_descriptor(&b).unwrap();
+        assert!(d.optical && d.removable_media);
+        assert_eq!(offset_of!(STORAGE_DEVICE_DESCRIPTOR, DeviceType), 8);
+    }
+
+    #[test]
+    fn device_number_of_optical_and_targets() {
+        let wanted = [FILE_DEVICE_CD_ROM, FILE_DEVICE_DVD];
+        let b = device_number_bytes(CD_ROM, 2, 0);
+        assert_eq!(parse_device_number_of(&b, &wanted).unwrap(), Some(2));
+        assert_eq!(parse_device_number(&b).unwrap(), None);
+        let b = device_number_bytes(FILE_DEVICE_DISK, 2, 0);
+        assert_eq!(parse_device_number_of(&b, &wanted).unwrap(), None);
+        assert!(parse_device_number_of(&b[..3], &wanted).is_err());
+
+        let t = |s: &str| parse_target(Path::new(s));
+        assert_eq!(t(r"\\.\PhysicalDrive3"), Some(Target::Disk(3)));
+        assert_eq!(t(r"\\.\CdRom0"), Some(Target::Optical(0)));
+        assert_eq!(t(r"\\.\CDROM12"), Some(Target::Optical(12)));
+        for bad in [
+            "",
+            r"\\.\CdRom",
+            r"\\.\CdRom+1",
+            r"\\.\CdRom99999999999",
+            r"\\.\PhysicalDrive-1",
+            r"C:\",
+            r"\\.\C:",
+        ] {
+            assert_eq!(t(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn holder_names_are_capped_and_cleaned() {
+        fn w(s: &str) -> Vec<u16> {
+            let mut v: Vec<u16> = s.encode_utf16().collect();
+            v.push(0);
+            v.extend_from_slice(&[0x41; 4]); // junk after the NUL is ignored
+            v
+        }
+        let long = "x".repeat(500);
+        let mut names: Vec<Vec<u16>> = vec![w("  Notepad  "), w("Notepad"), w(""), w(&long)];
+        names.extend((0..20).map(|i| w(&format!("app{i}"))));
+        let got = collect_holders(names.iter().map(Vec::as_slice));
+        assert_eq!(got.len(), MAX_HOLDERS);
+        assert_eq!(got[0], "Notepad");
+        assert_eq!(got[1].chars().count(), MAX_HOLDER_CHARS);
+        assert_eq!(got[2], "app0");
+        // A lone surrogate with no NUL is decoded lossily.
+        let lossy = collect_holders([&[0xD800u16, 0x41][..]]);
+        assert_eq!(lossy, vec!["\u{FFFD}A".to_owned()]);
+        assert!(collect_holders(std::iter::empty()).is_empty());
     }
 
     #[test]
