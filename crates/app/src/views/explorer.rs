@@ -1281,12 +1281,7 @@ impl Explorer {
     }
 
     /// "Open in terminal": in the selected folder, else the folder shown.
-    fn open_terminal(
-        &mut self,
-        _: &context::OpenTerminal,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_terminal(&mut self, _: &context::OpenTerminal, _: &mut Window, cx: &mut Context<Self>) {
         let selected = self.selected_host_paths(cx);
         let dir = match selected.as_slice() {
             [one] if one.path().is_dir() => Some(one.path().to_path_buf()),

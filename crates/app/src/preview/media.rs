@@ -93,9 +93,13 @@ impl MediaPreview {
     /// The facts for Properties' Media section and the Quick Look caption, label and value. This is
     /// the provider function X2 asks L5's `MetaProvider` to call; empty when nothing is known.
     pub fn facts(&self) -> Vec<(&'static str, String)> {
-        let Some(probe) = self.probe.as_ref() else {
-            return Vec::new();
-        };
+        self.probe.as_deref().map(facts_of).unwrap_or_default()
+    }
+}
+
+/// The facts of one probe, worded for people (Properties' Media section and Quick Look).
+pub fn facts_of(probe: &Probe) -> Vec<(&'static str, String)> {
+    {
         let mut out = Vec::new();
         for (label, value) in [
             ("Title", probe.title.clone()),

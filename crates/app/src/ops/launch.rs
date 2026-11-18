@@ -44,7 +44,10 @@ pub fn terminal_command(
         ));
     }
     if cfg!(target_os = "macos") {
-        return Some(("open".into(), vec!["-a".into(), "Terminal".into(), dir_text]));
+        return Some((
+            "open".into(),
+            vec!["-a".into(), "Terminal".into(), dir_text],
+        ));
     }
     let env_terminal = env_terminal.filter(|name| !name.trim().is_empty());
     if let Some(name) = env_terminal {

@@ -53,6 +53,9 @@ gpui::actions!(
     ]
 );
 
+/// A value longer than this many characters folds to two lines, with "More" to open it.
+const FOLD_FROM_CHARS: usize = 120;
+
 /// Opens the window for `target`. The registry in `state/properties.rs` calls this.
 pub fn open(
     target: PropertiesTarget,
@@ -99,6 +102,8 @@ pub struct PropertiesView {
     menu: MenuSlot,
     /// What "Copy" puts on the clipboard for the row the menu was opened on.
     menu_text: Option<SharedString>,
+    /// Long values the user opened with "More", by section slot and row.
+    unfolded: std::collections::HashSet<(usize, usize)>,
     _subscription: Subscription,
 }
 
@@ -112,6 +117,7 @@ impl PropertiesView {
             stops: HashMap::new(),
             menu: MenuSlot::default(),
             menu_text: None,
+            unfolded: std::collections::HashSet::new(),
             _subscription: subscription,
         }
     }
@@ -254,7 +260,7 @@ impl PropertiesView {
     ) -> Stateful<Div> {
         let hover = colors.hover;
         let mut head = div()
-            .id(("properties-head", id as usize))
+            .id(("properties-head", id.slot()))
             .key_context(BUTTON)
             .on_action(cx.listener(move |this, _: &controls::Press, _, cx| {
                 this.state.update(cx, |state, cx| state.toggle(id, cx));
@@ -307,7 +313,7 @@ impl PropertiesView {
             (Some(link), Some(handle)) => {
                 let (pressed, clicked) = (link.clone(), link.clone());
                 div()
-                    .id(("properties-link", id as usize * 1000 + index))
+                    .id(("properties-link", id.slot() * 1000 + index))
                     .key_context(BUTTON)
                     .track_focus(handle)
                     .on_action(cx.listener(move |this, _: &controls::Press, _, cx| {
@@ -329,12 +335,38 @@ impl PropertiesView {
                     .child(fact.value.clone())
                     .into_any_element()
             }
-            _ => div()
-                .flex_1()
-                .min_w_0()
-                .text_color(ink)
-                .child(fact.value.clone())
-                .into_any_element(),
+            _ => {
+                let key = (id.slot(), index);
+                let long = fact.value.chars().count() > FOLD_FROM_CHARS;
+                let open = self.unfolded.contains(&key);
+                let text = div()
+                    .min_w_0()
+                    .text_color(ink)
+                    .when(long && !open, |text| text.line_clamp(2))
+                    .child(fact.value.clone());
+                let more = long.then(|| {
+                    div()
+                        .id(("properties-more", id.slot() * 1000 + index))
+                        .text_color(colors.ink3)
+                        .cursor_pointer()
+                        .hover(|style| style.underline())
+                        .child(if open { "Less" } else { "More" })
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if !this.unfolded.remove(&key) {
+                                this.unfolded.insert(key);
+                            }
+                            cx.notify();
+                        }))
+                });
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(text)
+                    .children(more)
+                    .into_any_element()
+            }
         };
         if fact.heading {
             return div()
@@ -346,7 +378,7 @@ impl PropertiesView {
         let hint = fact.hint.clone();
         let click_copy = fact.hint.is_some().then(|| copy.clone());
         div()
-            .id(("properties-fact", id as usize * 1000 + index))
+            .id(("properties-fact", id.slot() * 1000 + index))
             .flex()
             .flex_row()
             .gap(metrics::ROW_PADDING)

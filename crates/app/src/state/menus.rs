@@ -794,6 +794,12 @@ mod tests {
                 "-",
                 "More >",
                 "  Copy name",
+                "  Copy path in quotes (off: Only for files on this computer)",
+                "  Duplicate (off: Only for files on this computer)",
+                "  Open in terminal (off: Only for files on this computer)",
+                "  Checksum…",
+                "  Hide or show (off: Only for files on this computer)",
+                "  Select all of this kind",
                 "  Copy node id",
                 "-",
                 "Properties"
@@ -881,6 +887,12 @@ mod tests {
                 "-",
                 "More >",
                 "  Copy name",
+                "  Copy path in quotes",
+                "  Duplicate",
+                "  Open in terminal",
+                "  Checksum…",
+                "  Hide or show",
+                "  Select all of this kind",
                 "-",
                 "Properties"
             ]
@@ -956,6 +968,12 @@ mod tests {
                 "-",
                 "More >",
                 "  Copy names",
+                "  Copy paths in quotes",
+                "  Duplicate",
+                "  Open in terminal",
+                "  Checksum… (off: Pick one file)",
+                "  Hide or show",
+                "  Select all of this kind (off: Pick one item)",
                 "  Copy Mac paths",
                 "-",
                 "Properties"
@@ -976,6 +994,12 @@ mod tests {
                 "-",
                 "More >",
                 "  Copy name",
+                "  Copy path in quotes (off: Only for files on this computer)",
+                "  Duplicate (off: Only for files on this computer)",
+                "  Open in terminal (off: Only for files on this computer)",
+                "  Checksum…",
+                "  Hide or show (off: Only for files on this computer)",
+                "  Select all of this kind (off: Pick one item)",
                 "-",
                 "Properties"
             ]
@@ -997,13 +1021,7 @@ mod tests {
         .iter()
         .flat_map(menu)
         .collect();
-        for word in [
-            "Paste",
-            "Recycle",
-            "Show original",
-            "Open a copy",
-            "Duplicate",
-        ] {
+        for word in ["Paste", "Recycle", "Show original", "Open a copy"] {
             assert!(
                 !all.iter().any(|line| line.contains(word)),
                 "{word} must be left out"

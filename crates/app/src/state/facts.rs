@@ -602,9 +602,33 @@ pub enum SectionId {
     Disk,
     /// Picture details: size, EXIF, GPS, IPTC, XMP.
     Image,
+    /// A section a `MetaProvider` supplies (`state/meta.rs`), by its key.
+    Provided(&'static str),
 }
 
 impl SectionId {
+    /// A small number that tells sections apart in element ids.
+    pub fn slot(self) -> usize {
+        match self {
+            Self::General => 0,
+            Self::Inside => 1,
+            Self::Mac => 2,
+            Self::OnDisk => 3,
+            Self::Permissions => 4,
+            Self::Xattrs => 5,
+            Self::Checksum => 6,
+            Self::Volume => 7,
+            Self::Disk => 8,
+            Self::Image => 9,
+            Self::Provided(key) => {
+                10 + crate::state::meta::PROVIDED_IDS
+                    .iter()
+                    .position(|held| *held == key)
+                    .unwrap_or(0)
+            }
+        }
+    }
+
     /// The head of the section.
     pub fn title(self) -> &'static str {
         match self {
@@ -618,6 +642,10 @@ impl SectionId {
             Self::Volume => "Volume",
             Self::Disk => "Disk",
             Self::Image => "Image details",
+            Self::Provided("media") => "Media",
+            Self::Provided("document") => "Document",
+            Self::Provided("labels") => "Labels, rating and comment",
+            Self::Provided(other) => other,
         }
     }
 }
