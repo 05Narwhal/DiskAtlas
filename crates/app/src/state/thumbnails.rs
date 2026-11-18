@@ -483,7 +483,7 @@ fn icns_image(icns: &Icns, edge: u32) -> Option<image::RgbaImage> {
 
 /// Draws an SVG document inside `edge` x `edge`, keeping its shape. Nothing outside the
 /// document is loaded; `None` for a document that does not parse or has no size.
-fn rasterize_svg(bytes: &[u8], edge: u32) -> Option<image::RgbaImage> {
+pub(crate) fn rasterize_svg(bytes: &[u8], edge: u32) -> Option<image::RgbaImage> {
     let options = resvg::usvg::Options::default();
     let tree = resvg::usvg::Tree::from_data(bytes, &options).ok()?;
     let size = tree.size();

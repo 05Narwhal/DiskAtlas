@@ -96,8 +96,9 @@ wry = { version = "0.57", default-features = false, features = ["os-webview"] }
 
 # Picture thumbnails (R6): decoding and shrinking pictures before they are cached. Approved by
 # Julian on 2026-11-15. MIT OR Apache-2.0, already in the lock file through GPUI (the 0.25 line
-# GPUI uses); only the decoders the preview providers recognise.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff", "ico"] }
+# GPUI uses); only the decoders the preview providers recognise. X2 P2 (2026-11-18) adds tga, dds,
+# hdr, exr, qoi and pnm (same crate; `exr` brings a small pure-Rust tree).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff", "ico", "tga", "dds", "hdr", "exr", "qoi", "pnm"] }
 # Compress to ZIP (E9, spec 3.3). MIT, 9.6.1 current as of 2026-11-17 (the zip-rs project);
 # deflate only, no encryption or other codecs, so the compile cost stays small.
 zip = { version = "9", default-features = false, features = ["deflate"] }
