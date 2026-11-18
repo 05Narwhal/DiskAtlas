@@ -878,6 +878,8 @@ fn describe_disk(sources: &Sources, id: DiskId) -> Option<DiskDescription> {
                     Err(SharedString::from("needs administrator rights"))
                 }
                 Availability::Failed(text) => Err(text.clone()),
+                Availability::NoDisc => Err(SharedString::from("no disc")),
+                Availability::Disconnected => Err(SharedString::from("disconnected")),
             };
             Some((
                 source.label.clone(),

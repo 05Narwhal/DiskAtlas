@@ -265,6 +265,8 @@ impl Workspace {
                                 .update(cx, |navigation, cx| navigation.navigate(to, cx));
                         }
                     }
+                    // Unplugged: each window's listing shows "Disconnected" by itself.
+                    SourcesEvent::Removed(_) => {}
                     // An image the user opened: show it.
                     SourcesEvent::Selected(id) => {
                         // The sources are shared: only the window the user is in follows.

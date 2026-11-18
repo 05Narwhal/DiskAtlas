@@ -49,7 +49,7 @@ use super::settings::Settings;
 use super::sizes::{
     LiveResolved, Mode, ResortGuard, SizeState, VISIBLE_MAX, VISIBLE_SETTLE, resolve_live,
 };
-use super::sources::{Availability, SourceId, SourceKind, Sources};
+use super::sources::{Availability, SourceId, SourceKind, Sources, SourcesEvent};
 use super::visibility::{Rule, Visibility};
 
 /// The loading text appears only if no row has arrived after this long.
@@ -650,6 +650,17 @@ impl Listing {
         sources: Entity<Sources>,
         cx: &mut Context<Self>,
     ) -> Self {
+        // A place whose disk was unplugged shows "Disconnected" instead of listing a dead source.
+        let unplugged = cx.subscribe(&sources, |this, _sources, event: &SourcesEvent, cx| {
+            if let SourcesEvent::Removed(ids) = event
+                && this
+                    .location
+                    .as_ref()
+                    .is_some_and(|here| ids.contains(&here.source()))
+            {
+                this.load(None, cx);
+            }
+        });
         let subscription = cx.subscribe(
             &navigation,
             |this, _navigation, event: &NavigationEvent, cx| match event {
@@ -698,6 +709,7 @@ impl Listing {
             visible_task: None,
             _subscriptions: vec![
                 subscription,
+                unplugged,
                 cx.observe_global::<Settings>(|this, cx| this.visibility_changed(cx)),
             ],
         };
@@ -705,6 +717,13 @@ impl Listing {
             listing.load(None, cx);
         }
         listing
+    }
+
+    /// Shows the user's home folder (the way out of the "Disconnected" state).
+    pub fn go_home(&self, cx: &mut Context<Self>) {
+        if let Some(home) = std::env::home_dir() {
+            super::goto::go_to_host(&self.sources, &self.navigation, home, cx);
+        }
     }
 
     /// The folder listed. While results are shown, the folder the search started from.
@@ -2007,12 +2026,12 @@ impl Listing {
         };
         // A source that cannot be browsed has nothing to load. The generation was bumped above,
         // so a step still in flight for the previous folder is dropped on arrival.
-        if let Some(state) = self
-            .sources
-            .read(cx)
-            .source(location.source())
-            .and_then(|source| unavailable_state(&source.availability))
-        {
+        let unavailable = match self.sources.read(cx).source(location.source()) {
+            // The source was removed: its disk or drive was unplugged.
+            None => Some(LoadState::Unavailable(Availability::Disconnected)),
+            Some(source) => unavailable_state(&source.availability),
+        };
+        if let Some(state) = unavailable {
             self.shown.state = state;
             self.load_task = None;
             self.loading_timer = None;
