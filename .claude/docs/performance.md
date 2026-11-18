@@ -135,6 +135,21 @@ Windows 11, NTFS on NVMe, 24 logical cores, release build, `cargo test --release
 
 The miss against 50 ms was the platform, not the watcher: reading 1,000 folders one after another costs more than 50 ms on NTFS before Disk Atlas does anything. Fable restated the budget on 2026-11-14 (`r10-everyday.md` §3.3 and §14): 200 µs or less per changed folder, 200 ms for 1,000, on every platform. It keeps the cost of applying a flush well inside `WATCH_FLUSH` (500 ms); the engine is unchanged, and batches are merged and capped on the app side in R14.3. The test now prints the 200 ms budget, takes the median of 3 and prints the bare-loop baseline beside it (done with R14.3, 2026-11-14). Still to do: the same test on Linux and macOS.
 
+### Memory (X2 S1, Y12, 2026-11-18; partial)
+
+Release build, Windows 11, not elevated. Sampled with `tools/memwatch/memwatch.ps1`; the index on its own with `cargo run --release -p disk-atlas-lib --example index_mem -- <folder>`.
+
+| What | Measured | Note |
+|---|---|---|
+| App idle, folder sizes off | 99 MB private | |
+| App idle, folder sizes on | 157 MB private | `C:`'s saved size tree (96.7 MB file) loaded at start |
+| Search index of `C:\Users\Julian` | 4,767,917 entries, 361 MB, 79.4 bytes per entry, built in 84 s | Inside the 80-byte budget. Build peak 499 MB (1.38x), all of it returned on drop |
+| App after searching Home, sizes off | 468 MB private, peak 588 MB | +369 MB = the index. Stays while the app runs: `Search::indexes` keeps every built index for the session |
+| GPU memory | 26.5 MB dedicated, 2–3 MB shared | Flat in every run so far |
+| Quit (Alt+F4 to exit) | 1.1 s | After the S1 fix (sizes save when they settle, not at quit) |
+
+No leak found in the index: memory comes back when an index is dropped. What grows is the number of indexes held: one per searched place for the whole session, about 80 bytes per entry each, so searching three large drives can hold more than 1 GB. Still to measure: a big picture folder in icon view, Quick Look open, and several drives indexed in one session (S1 session 3).
+
 ## Build settings to adopt in M0
 
 - Release: `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`. Keep unwinding so a parser bug in one volume cannot take the app down.
