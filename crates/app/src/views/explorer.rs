@@ -386,6 +386,7 @@ fn thumbnail_of(
     let origin = if shell
         || thumbnails::eligible(entry.name, entry.kind, entry.size)
         || thumbnails::video_eligible(entry.name, entry.kind, entry.size)
+        || thumbnails::model_eligible(entry.name, entry.kind, entry.size)
     {
         Origin::Picture
     } else if entry.kind == NodeKind::Directory {

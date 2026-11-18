@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 use disk_atlas_lib::fs::{FileSystem, NodeId, NodeKind, Stream};
 use disk_atlas_lib::mac::bundle;
 use disk_atlas_lib::mac::icns::{Icns, IconImage, MAX_ICNS};
+use disk_atlas_lib::model::{self, ModelFormat};
 use gpui::{Context, RenderImage, SharedString, Task};
 use image::{DynamicImage, Frame, ImageFormat, ImageReader, Limits, imageops::FilterType};
 
@@ -131,6 +132,20 @@ pub fn video_eligible(name: &str, kind: NodeKind, size: Option<u64>) -> bool {
         && size.is_some_and(|size| size > 0 && size <= MAX_VIDEO_THUMB_FILE)
         && MediaKind::of_name(name) == Some(MediaKind::Video)
         && ffmpeg::get().is_some()
+}
+
+/// Largest 3D model parsed just for its thumbnail (the file is read whole).
+const MAX_MODEL_THUMB_FILE: u64 = 48 * 1024 * 1024;
+
+/// The model's colour in a thumbnail: thumbnails are cached on disk and shared by both themes, so
+/// it is a mid grey that reads on the light and the dark tile.
+const MODEL_THUMB_COLOR: [f32; 3] = [0.62, 0.64, 0.68];
+
+/// True for an STL, OBJ, PLY, glTF/GLB or 3MF small enough to draw a still of (X2 P6).
+pub fn model_eligible(name: &str, kind: NodeKind, size: Option<u64>) -> bool {
+    kind == NodeKind::File
+        && size.is_some_and(|size| size > 0 && size <= MAX_MODEL_THUMB_FILE)
+        && ModelFormat::from_name(name).is_some()
 }
 
 /// Files the shell can draw a thumbnail of that no in-app decoder reads: video, PDF, Office,
@@ -385,6 +400,7 @@ fn make(want: &Want) -> Option<(Arc<RenderImage>, u64)> {
         return render_image(hit);
     }
     let small = picture(want.fs.as_ref(), want.key.node, &want.name, want.key.edge)
+        .or_else(|| model_still(want))
         .or_else(|| shell(want))
         .or_else(|| video_poster(want))?;
     if let (Some((_, dir)), Some(name)) = (&cache, &cache_name) {
@@ -422,6 +438,29 @@ fn shell(want: &Want) -> Option<image::RgbaImage> {
     } else {
         found
     })
+}
+
+/// A still of a 3D model at the fixed three-quarter view, on the shared GPU device (at most two
+/// renders in flight, see `viewport`). `None` when the file is not a model, is damaged or there
+/// is no usable GPU.
+fn model_still(want: &Want) -> Option<image::RgbaImage> {
+    let format = ModelFormat::from_name(&want.name)?;
+    if want.size > MAX_MODEL_THUMB_FILE {
+        return None;
+    }
+    let never = AtomicBool::new(false);
+    let source = want.fs.open(want.key.node, Stream::Data).ok()?;
+    let bytes = read_prefix(
+        source.as_ref(),
+        usize::try_from(MAX_MODEL_THUMB_FILE).ok()?,
+        &never,
+    )
+    .ok()??;
+    let mesh = model::parse(format, &bytes, &never).ok()?;
+    drop(bytes);
+    let edge = want.key.edge;
+    let pixels = crate::viewport::still(Arc::new(mesh), edge, edge, MODEL_THUMB_COLOR).ok()?;
+    image::RgbaImage::from_raw(edge, edge, pixels)
 }
 
 /// A frame at 10% of a video, by the ffmpeg sidecar. A file inside a disk is copied to the
@@ -725,6 +764,28 @@ mod tests {
             .write_to(&mut out, ImageFormat::Png)
             .expect("encodes");
         out.into_inner()
+    }
+
+    #[test]
+    fn only_small_model_files_get_a_still() {
+        let file = NodeKind::File;
+        assert!(model_eligible("part.STL", file, Some(1000)));
+        assert!(model_eligible("scene.glb", file, Some(1000)));
+        assert!(!model_eligible("part.stl", file, Some(0)));
+        assert!(!model_eligible(
+            "part.stl",
+            file,
+            Some(MAX_MODEL_THUMB_FILE + 1)
+        ));
+        assert!(!model_eligible("part.stl", file, None));
+        assert!(!model_eligible("part.stl", NodeKind::Directory, Some(10)));
+        assert!(!model_eligible("notes.txt", file, Some(10)));
+    }
+
+    #[test]
+    fn a_damaged_model_gives_no_still_and_no_panic() {
+        let mesh = model::parse(ModelFormat::Stl, &[7u8; 90], &AtomicBool::new(false));
+        assert!(mesh.is_err());
     }
 
     #[test]

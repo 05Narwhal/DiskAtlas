@@ -50,6 +50,7 @@ use crate::theme::{
     Colors, Glyph, Syntax, Theme, metrics,
     scale::{radius, space, text},
 };
+use crate::views::model_view::{self, ModelView};
 
 /// The selected row: the source it belongs to and which row it is there (a node, or a hit of a
 /// search whose ids are not the filesystem's).
@@ -92,6 +93,8 @@ pub struct Details {
     extra: Option<(Key, Extra)>,
     /// Replacing the task drops the previous one.
     task: Option<Task<()>>,
+    /// The 3D still in the well, for the model it was made for (X2 P6).
+    model_still: Option<Entity<ModelView>>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -116,6 +119,7 @@ impl Details {
             requested: None,
             extra: None,
             task: None,
+            model_still: None,
             _subscriptions: [subscription, preview_subscription],
         };
         details.follow_selection(cx);
@@ -340,7 +344,32 @@ impl Details {
 
     /// The well above the name: the selection's picture or first lines when `QuickLook` has them
     /// ready, otherwise the kind's icon.
-    fn preview_well(&self, glyph: Glyph, colors: &Colors, cx: &Context<Self>) -> Div {
+    fn preview_well(&mut self, glyph: Glyph, colors: &Colors, cx: &mut Context<Self>) -> Div {
+        // The still belongs to one model: another file, or none, gives its texture back.
+        let model = {
+            let quick_look = self.quick_look.read(cx);
+            match quick_look.state() {
+                LoadState::Ready(Preview::Model(model)) if quick_look.stream() == Stream::Data => {
+                    Some(model.clone())
+                }
+                _ => None,
+            }
+        };
+        let stale = self.model_still.as_ref().is_some_and(|view| {
+            model
+                .as_ref()
+                .is_none_or(|model| !view.read(cx).is_for(model))
+        });
+        if stale && let Some(old) = self.model_still.take() {
+            old.update(cx, |view, cx| view.release(cx));
+        }
+        if let Some(model) = model
+            && self.model_still.is_none()
+        {
+            let view = model_view::make_still(model, cx);
+            cx.observe(&view, |_, _, cx| cx.notify()).detach();
+            self.model_still = Some(view);
+        }
         let syntax = Theme::get(cx).syntax;
         let quick_look = self.quick_look.read(cx);
         // A resource fork has no preview; show the file's own.
@@ -348,6 +377,7 @@ impl Details {
             LoadState::Ready(preview) if quick_look.stream() == Stream::Data => Some(preview),
             _ => None,
         };
+
         let well = |height| {
             div()
                 .flex_none()
@@ -385,6 +415,13 @@ impl Details {
                             .object_fit(ObjectFit::Contain)
                             .size_full()
                     }))
+            }
+            Some(Preview::Model(_)) if self.model_still.is_some() => {
+                well(metrics::PREVIEW_WELL_HEIGHT).children(
+                    self.model_still
+                        .clone()
+                        .map(|view| div().size_full().child(view)),
+                )
             }
             Some(Preview::Text(text)) if !text.text().is_empty() => {
                 let lines = (0..text.row_count().min(metrics::PEEK_LINES))

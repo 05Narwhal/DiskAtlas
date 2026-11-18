@@ -139,3 +139,15 @@ Built (commit "P5 (part 2)"):
 - With Office installed: Quick Look a .docx, .xlsx, .pptx on a normal disk: Word/Excel/PowerPoint's own preview appears in the body within a second or two (built-in view shows first); resize and move the Quick Look window; switch tabs and files; close. No stray WINWORD/EXCEL beyond the one Office keeps for previews.
 - Inside a mounted disk image the built-in view shows (no handler). `DISK_ATLAS_NO_PREVIEW_HANDLER=1` shows it for host files.
 - Properties on a PDF and on an Office file: Document section with title, author, pages, words.
+
+## P6 done (2026-11-18)
+- `viewport`: `render` now takes a permit (at most 2 renders in flight, whoever asks); `viewport::still(mesh, w, h, colour)` = fixed three-quarter view, straight RGBA.
+- Pane: `ModelView::new_still` (no input, shaded, `Contain`), held by `Details` per model and released with it; on resize the old picture stays and a new one is drawn 150 ms after the size settles (`STILL_DEBOUNCE`).
+- Thumbnails: `thumbnails::model_eligible` (STL OBJ PLY glTF/GLB 3MF, <= 48 MiB), `model_still` in `make`, tried before the shell (Windows draws its own blue STL thumbnail otherwise), cached on disk with the other thumbnails; neutral grey so one file serves both themes. Wired in `explorer.rs`.
+- Checks: fmt, clippy -D warnings, `cargo test --workspace` pass (3 new tests). Dark screenshots: pane still (pyramid, torus) and list thumbnails (`shots/p6-c.png`). Light not screenshotted (P6 is not a checkpoint).
+- Not built / not seen: glTF and 3MF stills (same path, only OBJ and STL seen); pane resize debounce by eye; a model inside a disk image; thumbnail grey is fixed, not themed.
+- dev fast-forward: pending (P5 waits for lane S's `unsafe` review; P6 sits on top of it).
+
+## Hand-check for Julian (P6)
+- Select an .stl, .obj, .ply, .glb, .3mf in the pane: a still model appears in the well; drag the pane's width: it redraws shortly after you stop.
+- Icon view / list: models show a grey render instead of Windows' own thumbnail.
