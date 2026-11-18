@@ -1125,7 +1125,7 @@ impl SettingsView {
             .bg(colors.well)
             .cursor_pointer()
             .hover(|style| style.opacity(0.9))
-            .focus(move |style| style.border_color(colors.ink))
+            .focus(move |style| crate::theme::keyboard_only(style, |style| style.border_color(colors.ink)))
             .on_action(pick)
             .on_click(click)
             .child(preview)
@@ -1896,7 +1896,7 @@ impl SettingsView {
                 button
                     .cursor_pointer()
                     .hover(|style| style.opacity(0.85))
-                    .focus(move |style| style.border_color(colors.ink3))
+                    .focus(move |style| crate::theme::keyboard_only(style, |style| style.border_color(colors.ink3)))
             })
             .child(label.into())
     }
@@ -1994,7 +1994,7 @@ impl SettingsView {
             .rounded(radius::FIELD)
             .border_1()
             .border_color(transparent_black())
-            .focus(move |style| style.border_color(colors.ink))
+            .focus(move |style| crate::theme::keyboard_only(style, |style| style.border_color(colors.ink)))
             .cursor_pointer()
             .child(track)
     }
@@ -2027,7 +2027,7 @@ impl SettingsView {
             .bg(colors.field)
             .border_1()
             .border_color(transparent_black())
-            .focus(move |style| style.border_color(colors.ink))
+            .focus(move |style| crate::theme::keyboard_only(style, |style| style.border_color(colors.ink)))
             .children(options.iter().enumerate().map(|(index, (value, label))| {
                 let value = *value;
                 let selected = value == current;
@@ -2185,7 +2185,7 @@ impl SettingsView {
             .bg(colors.field)
             .border_1()
             .border_color(transparent_black())
-            .focus(move |style| style.border_color(colors.ink))
+            .focus(move |style| crate::theme::keyboard_only(style, |style| style.border_color(colors.ink)))
             .child(step(0, "\u{2212}", -1, cx))
             .child(
                 div()
@@ -2253,7 +2253,7 @@ impl SettingsView {
         .text_color(colors.ink2)
         .opacity(if revealed { 1. } else { 0. })
         .group_hover(group.clone(), |style| style.opacity(1.))
-        .focus(move |style| style.opacity(1.).border_color(colors.ink));
+        .focus(move |style| crate::theme::keyboard_only(style, |style| style.opacity(1.).border_color(colors.ink)));
         let reset = Self::pressable(reset, cx, move |_, _, cx| Settings::reset(cx, key));
 
         div()

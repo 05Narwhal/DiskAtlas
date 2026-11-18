@@ -393,7 +393,7 @@ impl QuickLookPanel {
                     .hover(move |style| style.bg(hover_fill))
                     .active(move |style| style.bg(pressed_fill))
             })
-            .focus(move |style| style.border_color(edge_focused))
+            .focus(move |style| crate::theme::keyboard_only(style, |style| style.border_color(edge_focused)))
     }
 
     /// The kind tile, name and meta line (with the fork switch), the tabs centred, and the

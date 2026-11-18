@@ -249,6 +249,7 @@ fn main() {
             };
 
             match cx.open_window(options, |window, cx| {
+                crate::theme::watch_input(window);
                 cx.new(|cx| Workspace::new(window, cx))
             }) {
                 Ok(main) => {

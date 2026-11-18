@@ -89,7 +89,7 @@ fn button(
             button
                 .cursor_pointer()
                 .hover(|style| style.opacity(0.85))
-                .focus(move |style| style.border_color(colors.ink))
+                .focus(move |style| crate::theme::keyboard_only(style, |style| style.border_color(colors.ink)))
                 .on_action(move |_: &controls::Press, _, cx| which.run(cx))
                 .on_click(move |event, _, cx| {
                     // Enter and Space arrive as `Press`; a keyboard "click" would run twice.
