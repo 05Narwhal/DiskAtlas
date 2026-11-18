@@ -488,6 +488,10 @@ pub static SETTINGS: &[SettingDef] = &[
     hidden("window.main", Section::Advanced),
     // "on" while the main window is kept above the others; absent or "off" otherwise.
     hidden("window.main.on_top", Section::Advanced),
+    // "on" while the command bar is collapsed to its strip.
+    hidden("command_bar.collapsed", Section::Advanced),
+    // "on" while the disk view's header is collapsed to one line.
+    hidden("disk_view.header_collapsed", Section::Advanced),
     hidden("window.quick_look", Section::Advanced),
     hidden("window.settings", Section::Advanced),
     hidden("window.properties", Section::Advanced),

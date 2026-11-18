@@ -193,7 +193,7 @@ impl Cmd {
 
     /// An estimate of the button's width, for deciding what fits. Not drawn from.
     fn width(self) -> f32 {
-        let control = f32::from(size::CONTROL);
+        let control = f32::from(size::BAR_BUTTON);
         match self.label() {
             // Icon, a gap, the word at about 7 px a letter, and the chevron.
             Some(label) => control + 4.0 + label.len() as f32 * 7.0 + 12.0,
@@ -322,6 +322,8 @@ pub enum Press {
     Cmd(Cmd),
     More,
     Preview,
+    /// The chevron: hides the bar, or shows it again from the strip.
+    Collapse,
 }
 
 /// Called with the button pressed and where, for a button that opens a menu.
@@ -333,6 +335,7 @@ pub fn bar(
     facts: &BarFacts,
     available: Pixels,
     colors: Colors,
+    height: Pixels,
     on_press: OnPress,
     hidden: &mut Vec<Cmd>,
     cx: &App,
@@ -344,10 +347,11 @@ pub fn bar(
         .chain(context.iter().copied())
         .collect();
     let widths: Vec<f32> = all.iter().map(|cmd| cmd.width()).collect();
-    let control = f32::from(size::CONTROL);
+    let control = f32::from(size::BAR_BUTTON);
     let divider = f32::from(space::S8) * 2.0 + 1.0;
     let preview = control + 4.0 + 7.0 * "Preview".len() as f32 + 12.0;
-    let fixed = preview + divider * 2.0 + f32::from(space::S8) * 2.0;
+    // The chevron button at the right end is fixed too.
+    let fixed = preview + control + divider * 2.0 + f32::from(space::S8) * 2.0;
     let shown = fit(&widths, control, fixed, f32::from(available));
     hidden.clear();
     hidden.extend(all[shown..].iter().copied());
@@ -360,9 +364,9 @@ pub fn bar(
         .flex_none()
         .items_center()
         .w_full()
-        .h(size::CONTROL + space::S8)
+        .h(height)
         .px(space::S8)
-        .gap(space::S2);
+        .gap(space::S4);
     for cmd in &all[..main_shown] {
         let cmd = *cmd;
         // The divider after Delete and the one after View.
@@ -382,7 +386,7 @@ pub fn bar(
             .flex()
             .flex_row()
             .items_center()
-            .gap(space::S2)
+            .gap(space::S4)
             .children(context_shown.iter().map(|cmd| button_for(*cmd)));
         row = row.child(if timing.duration.is_zero() {
             group.into_any_element()
@@ -398,7 +402,66 @@ pub fn bar(
     }
     row.child(div().flex_1())
         .child(more_button(colors, on_press.clone(), !hidden.is_empty()))
-        .child(preview_button(facts.details_open, colors, on_press))
+        .child(preview_button(facts.details_open, colors, on_press.clone()))
+        .child(collapse_button(colors, on_press))
+}
+
+/// The bar in its slot: the bar, the strip when collapsed, or, while it opens or closes, the
+/// bar in a box whose height follows `reveal`.
+pub fn slot(
+    bar: Div,
+    strip: Stateful<Div>,
+    full: Pixels,
+    collapsed: bool,
+    reveal: Option<motion::Reveal>,
+) -> gpui::AnyElement {
+    match reveal {
+        Some(reveal) => div()
+            .w_full()
+            .flex_none()
+            .overflow_hidden()
+            .h(Pixels::from(f32::from(full) * reveal.extent).max(size::REVEAL_STRIP))
+            .child(bar.opacity(reveal.opacity))
+            .into_any_element(),
+        None if collapsed => strip.into_any_element(),
+        None => bar.into_any_element(),
+    }
+}
+
+/// What takes the bar's place while it is collapsed: a thin strip that opens it on a click.
+pub fn reveal_strip(colors: Colors, on_press: OnPress) -> Stateful<Div> {
+    let hover = colors.hover;
+    div()
+        .id("command-reveal")
+        .flex_none()
+        .w_full()
+        .h(size::REVEAL_STRIP)
+        .cursor_pointer()
+        .border_b_1()
+        .border_color(colors.line)
+        .hover(move |style| style.bg(hover))
+        .tooltip(|_, cx| tooltip("Show the toolbar".into(), cx))
+        .on_click(move |event: &ClickEvent, window, cx| {
+            on_press(Press::Collapse, event.position(), window, cx);
+        })
+}
+
+fn collapse_button(colors: Colors, on_press: OnPress) -> Stateful<Div> {
+    let (hover, pressed) = (colors.hover, colors.field);
+    base_button("command-collapse", false, &colors)
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover))
+        .active(move |style| style.bg(pressed))
+        .tooltip(|_, cx| tooltip("Hide the toolbar".into(), cx))
+        .child(
+            svg()
+                .path(Icon::ChevronUp.path())
+                .size(metrics::ICON_SMALL)
+                .text_color(colors.ink2),
+        )
+        .on_click(move |event: &ClickEvent, window, cx| {
+            on_press(Press::Collapse, event.position(), window, cx);
+        })
 }
 
 fn divider_line(colors: Colors) -> Div {
@@ -419,8 +482,8 @@ fn base_button(id: impl Into<gpui::ElementId>, wide: bool, colors: &Colors) -> S
         .items_center()
         .justify_center()
         .gap(space::S4)
-        .h(size::CONTROL)
-        .min_w(size::CONTROL)
+        .h(size::BAR_BUTTON)
+        .min_w(size::BAR_BUTTON)
         .when(wide, |button| button.px(space::S8))
         .rounded(radius::ROW)
         .text_size(text::BODY.size)

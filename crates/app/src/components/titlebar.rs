@@ -34,9 +34,9 @@ use crate::state::menus::{BUILT, MenuState, MenuTarget, build};
 use crate::state::navigation::Navigation;
 use crate::state::order::SortSpec;
 use crate::state::properties::{PropertiesTarget, PropertiesWindows, Request};
-use crate::state::settings::{SettingValue, Settings};
+use crate::state::settings::Settings;
 use crate::state::sources::Sources;
-use crate::state::view::{ViewMode, ViewState};
+use crate::state::view::ViewState;
 use crate::theme::{
     Colors, Theme, metrics, motion,
     scale::{radius, size, space},
@@ -49,8 +49,6 @@ pub struct TitleBar {
     search_field: Entity<SearchField>,
     /// The editable path that replaces the crumbs.
     path_field: Entity<PathField>,
-    /// Which layout the view buttons show as chosen.
-    view: Entity<ViewState>,
     /// Holds the focus while a breadcrumb menu is open, so a chosen item reaches this view.
     focus: FocusHandle,
     /// The breadcrumb's context menu, while one is open.
@@ -62,39 +60,20 @@ pub struct TitleBar {
     /// Per window control, whether the pointer is over it; `None` until it first was, so a
     /// button at rest does not play a fade-out at start.
     hover: [Option<bool>; Control::COUNT],
-    /// The keep on top state last applied to the window, so a saved "on" is restored on the
-    /// first frame and a change reaches the window once.
-    on_top_applied: Option<bool>,
-    /// Whether the pin has been toggled, which turns its icon cross-fade on.
-    pin_toggled: bool,
-    /// Whether full screen was last seen on.
-    fullscreen_seen: Option<bool>,
-    /// Whether full screen ever changed, which turns its icon cross-fade on.
-    fullscreen_changed: bool,
     _subscription: Subscription,
-}
-
-/// The settings key of the main window's keep on top state.
-const ON_TOP_KEY: &str = "window.main.on_top";
-
-/// Whether `settings` keep the main window on top. Absent, or anything but "on", is off.
-fn main_on_top(settings: &Settings) -> bool {
-    settings.text_of(ON_TOP_KEY) == Some("on")
 }
 
 /// The window controls that fade under the pointer.
 #[derive(Clone, Copy)]
 enum Control {
     Settings,
-    OnTop,
-    Fullscreen,
     Minimize,
     Maximize,
     Close,
 }
 
 impl Control {
-    const COUNT: usize = 6;
+    const COUNT: usize = 4;
 }
 
 impl TitleBar {
@@ -123,16 +102,11 @@ impl TitleBar {
             sources,
             search_field,
             path_field,
-            view,
             focus: cx.focus_handle(),
             menu: MenuSlot::default(),
             depth: 0,
             previous: None,
             hover: [None; Control::COUNT],
-            on_top_applied: None,
-            pin_toggled: false,
-            fullscreen_seen: None,
-            fullscreen_changed: false,
             _subscription: subscription,
         }
     }
@@ -329,15 +303,12 @@ impl TitleBar {
         })
     }
 
-    /// The right cluster: Settings, Keep on top, Full screen, a divider, then Minimize,
-    /// Maximize or Restore, and Close. macOS keeps its traffic lights and draws only the first
-    /// three.
+    /// The right cluster: Settings, then Minimize, Maximize or Restore, and Close. macOS keeps
+    /// its traffic lights and draws only Settings.
     fn window_cluster(
         &self,
         colors: Colors,
         reduced: bool,
-        on_top: bool,
-        fullscreen: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -361,64 +332,13 @@ impl TitleBar {
             // The same call the Ctrl+, action makes.
             Some(Box::new(|_, _, cx| crate::views::settings::open(cx))),
         );
-        let pin = window_control(
-            ControlSpec {
-                previous: Some(if on_top { icon::PIN } else { icon::PIN_FILLED }),
-                swap: self.pin_toggled,
-                state: on_top,
-                tone: if on_top { Tone::On } else { Tone::Rest },
-                ..spec(
-                    "keep-on-top",
-                    if on_top { icon::PIN_FILLED } else { icon::PIN },
-                    Control::OnTop,
-                )
-            },
-            colors,
-            reduced,
-            self.hover_of(Control::OnTop, cx),
-            Some(Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.pin_toggled = true;
-                let on = !main_on_top(Settings::get(cx));
-                Settings::set(
-                    cx,
-                    ON_TOP_KEY,
-                    SettingValue::Text(if on { "on" } else { "off" }.into()),
-                );
-            }))),
-        );
-        let full = window_control(
-            ControlSpec {
-                previous: Some(if fullscreen {
-                    icon::EXPAND
-                } else {
-                    icon::CONTRACT
-                }),
-                swap: self.fullscreen_changed,
-                state: fullscreen,
-                ..spec(
-                    "full-screen",
-                    if fullscreen {
-                        icon::CONTRACT
-                    } else {
-                        icon::EXPAND
-                    },
-                    Control::Fullscreen,
-                )
-            },
-            colors,
-            reduced,
-            self.hover_of(Control::Fullscreen, cx),
-            Some(Box::new(|_, window, _| window.toggle_fullscreen())),
-        );
         let cluster = div()
             .flex()
             .flex_row()
             .flex_none()
             .h(size::TOP_BAR)
             .items_start()
-            .child(settings)
-            .child(pin)
-            .child(full);
+            .child(settings);
         if cfg!(target_os = "macos") {
             return cluster.mr(space::S4);
         }
@@ -436,7 +356,6 @@ impl TitleBar {
             })
         };
         cluster
-            .child(caption_divider(colors))
             .child(window_control(
                 ControlSpec {
                     area: area(WindowControlArea::Min),
@@ -506,35 +425,6 @@ fn nav_button(
     } else {
         button
     }
-}
-
-/// One of the two layout buttons: `chosen` fills it.
-fn view_button(
-    id: &'static str,
-    glyph: &'static str,
-    chosen: bool,
-    colors: Colors,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(size::CONTROL)
-        .rounded(radius::ROW)
-        .occlude()
-        .cursor_pointer()
-        .when(chosen, |button| button.bg(colors.field))
-        .hover(|style| style.bg(colors.hover))
-        .on_click(on_click)
-        .child(
-            svg()
-                .path(glyph)
-                .size(metrics::ICON_SMALL)
-                .text_color(if chosen { colors.ink } else { colors.ink2 }),
-        )
 }
 
 /// How a window control's glyph is toned.
@@ -685,7 +575,6 @@ impl Render for TitleBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = Theme::get(cx).colors;
         let navigation = self.navigation.read(cx);
-        let mode = self.view.read(cx).mode();
         let can_go_back = navigation.can_go_back();
         let can_go_forward = navigation.can_go_forward();
         let names: Vec<SharedString> = navigation
@@ -701,17 +590,6 @@ impl Render for TitleBar {
 
         let is_macos = cfg!(target_os = "macos");
         let reduced = motion::reduced(cx);
-        let want_on_top = main_on_top(Settings::get(cx));
-        if self.on_top_applied != Some(want_on_top) {
-            // The saved state is applied on the first frame; a change, once.
-            self.on_top_applied = Some(want_on_top);
-            crate::platform::keep_on_top::set(window, want_on_top);
-        }
-        let fullscreen = window.is_fullscreen();
-        if self.fullscreen_seen.is_some_and(|seen| seen != fullscreen) {
-            self.fullscreen_changed = true;
-        }
-        self.fullscreen_seen = Some(fullscreen);
         let left_padding = if is_macos {
             metrics::TRAFFIC_LIGHT_SPACE
         } else {
@@ -792,34 +670,8 @@ impl Render for TitleBar {
                     .occlude()
                     .child(self.search_field.clone()),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_none()
-                    .child(view_button(
-                        "view-list",
-                        icon::LIST_VIEW,
-                        mode == ViewMode::List,
-                        colors,
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.view
-                                .update(cx, |view, cx| view.set_mode(ViewMode::List, cx));
-                        }),
-                    ))
-                    .child(view_button(
-                        "view-icons",
-                        icon::ICON_VIEW,
-                        mode == ViewMode::Icons,
-                        colors,
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.view
-                                .update(cx, |view, cx| view.set_mode(ViewMode::Icons, cx));
-                        }),
-                    )),
-            )
             // Out of the row's flow, so the gap does not open while the menu is shown.
             .children(self.menu.entity().map(|menu| div().absolute().child(menu)))
-            .child(self.window_cluster(colors, reduced, want_on_top, fullscreen, window, cx))
+            .child(self.window_cluster(colors, reduced, window, cx))
     }
 }

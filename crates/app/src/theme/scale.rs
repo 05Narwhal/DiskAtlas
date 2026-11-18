@@ -64,6 +64,10 @@ pub mod size {
     pub const CONTROL: Pixels = px(32.);
     /// Widest a tooltip grows before its text wraps.
     pub const TOOLTIP_MAX_WIDTH: Pixels = px(320.);
+    /// Height of a button in the command bar.
+    pub const BAR_BUTTON: Pixels = px(28.);
+    /// What is left of a collapsed command bar or storage header: a strip that reveals it.
+    pub const REVEAL_STRIP: Pixels = px(6.);
     /// Control height inside a segmented control.
     pub const CONTROL_SEGMENT: Pixels = px(28.);
 }
