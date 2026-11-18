@@ -147,24 +147,46 @@ pub fn remember(cx: &mut App, key: &'static str, bounds: Bounds<Pixels>) {
 // ---------------------------------------------------------------------------------------------
 // Open windows.
 
-/// Every open auxiliary window, oldest first, and the main window they belong to.
+/// Every open auxiliary window, oldest first, and the main windows they belong to.
 #[derive(Default)]
 struct AuxWindows {
     open: Vec<(AnyWindowHandle, &'static str)>,
-    main: Option<AnyWindowHandle>,
+    /// The main windows ever registered, the most recently activated last.
+    mains: Vec<AnyWindowHandle>,
 }
 
 impl Global for AuxWindows {}
 
-/// Records the main window. When it closes, every auxiliary window closes with it.
+/// Records a main window, as the most recently activated one. When the last main window closes,
+/// every auxiliary window closes with it.
 pub fn register_main(cx: &mut App, main: AnyWindowHandle) {
-    cx.default_global::<AuxWindows>().main = Some(main);
+    activate_main(cx, main);
 }
 
-/// The main window, while it is open.
+/// Makes `main` the active main window: the one [`main_window`] returns.
+pub fn activate_main(cx: &mut App, main: AnyWindowHandle) {
+    let mains = &mut cx.default_global::<AuxWindows>().mains;
+    mains.retain(|handle| *handle != main);
+    mains.push(main);
+}
+
+/// How many main windows are open.
+pub fn main_count(cx: &App) -> usize {
+    let live = cx.windows();
+    cx.try_global::<AuxWindows>().map_or(0, |windows| {
+        windows.mains.iter().filter(|m| live.contains(m)).count()
+    })
+}
+
+/// The active main window (the one last activated), while it is open.
 pub fn main_window(cx: &App) -> Option<AnyWindowHandle> {
-    let main = cx.try_global::<AuxWindows>()?.main?;
-    cx.windows().contains(&main).then_some(main)
+    let live = cx.windows();
+    cx.try_global::<AuxWindows>()?
+        .mains
+        .iter()
+        .rev()
+        .find(|main| live.contains(main))
+        .copied()
 }
 
 /// Closes every auxiliary window.
@@ -234,14 +256,16 @@ fn remove(window: &mut Window, cx: &mut App) {
 }
 
 /// The rule for what a closed window means; install it once with `App::on_window_closed`. It
-/// forgets auxiliary windows that are gone, closes the rest when the main window is gone, and
-/// returns true when no window is left (the caller quits).
+/// forgets windows that are gone, closes the auxiliary ones when the last main window is gone,
+/// and returns true when no window is left (the caller quits).
 pub fn window_closed(cx: &mut App) -> bool {
     let live = cx.windows();
     let main_gone = {
         let windows = cx.default_global::<AuxWindows>();
         windows.open.retain(|(handle, _)| live.contains(handle));
-        windows.main.is_some_and(|main| !live.contains(&main))
+        let had_main = !windows.mains.is_empty();
+        windows.mains.retain(|handle| live.contains(handle));
+        had_main && windows.mains.is_empty()
     };
     if main_gone {
         close_all(cx);
@@ -1033,6 +1057,36 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.windows().is_empty(), "windows are still open");
         assert!(!is_open(cx, first) && !is_open(cx, second));
+    }
+
+    #[gpui::test]
+    fn aux_windows_stay_until_the_last_main_window_closes(cx: &mut TestAppContext) {
+        setup(cx);
+        let first: WindowHandle<Empty> = cx.add_window(|_, _| Empty);
+        let second: WindowHandle<Empty> = cx.add_window(|_, _| Empty);
+        cx.update(|cx| {
+            register_main(cx, first.into());
+            register_main(cx, second.into());
+            assert!(main_window(cx) == Some(second.into()));
+            activate_main(cx, first.into());
+            assert!(main_window(cx) == Some(first.into()));
+        });
+        let aux = open_aux(cx, false);
+        cx.update(|cx| {
+            first
+                .update(cx, |_, window, _| window.remove_window())
+                .expect("open");
+        });
+        cx.run_until_parked();
+        assert!(is_open(cx, aux) && is_open(cx, second.into()));
+        cx.update(|cx| assert!(main_window(cx) == Some(second.into())));
+        cx.update(|cx| {
+            second
+                .update(cx, |_, window, _| window.remove_window())
+                .expect("open");
+        });
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty(), "windows are still open");
     }
 
     #[gpui::test]
