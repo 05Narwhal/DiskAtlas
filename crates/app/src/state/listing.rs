@@ -33,7 +33,7 @@ use std::sync::atomic::{self, AtomicBool};
 use std::time::{Duration, Instant};
 
 use disk_atlas_lib::error::Error;
-use disk_atlas_lib::fs::{DirEntry, FileSystem, JournalState, NodeId};
+use disk_atlas_lib::fs::{DirEntry, FileSystem, JournalState, NodeId, NodeKind};
 use disk_atlas_lib::search::{HEAD, HitOrder, Hits, Index, order_hits};
 use disk_atlas_lib::sizes::{HostSizes, IndexSizes, Priority, Totals};
 use gpui::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task};
@@ -44,6 +44,7 @@ use super::navigation::{Crumb, Location, Navigation, NavigationEvent};
 use super::order::{
     Positions, SortColumn, SortSpec, compare_tokens, position_in, starts_with_folded,
 };
+use super::portable::PortableWriter;
 use super::selection::Selection;
 use super::settings::Settings;
 use super::sizes::{
@@ -94,6 +95,19 @@ fn unavailable_state(availability: &Availability) -> Option<LoadState> {
         Availability::Browsable => None,
         other => Some(LoadState::Unavailable(other.clone())),
     }
+}
+
+/// Where a write onto a phone or camera goes: the storage and one of its folders.
+#[derive(Clone)]
+pub struct PortableTarget {
+    /// The source (storage) shown.
+    pub source: SourceId,
+    /// What writes to it go through.
+    pub writer: PortableWriter,
+    /// The storage's name, for the words.
+    pub label: gpui::SharedString,
+    /// The folder.
+    pub dir: NodeId,
 }
 
 /// One row as the list draws it.
@@ -2016,12 +2030,74 @@ impl Listing {
         let id = self.location.as_ref()?.source();
         let sources = self.sources.read(cx);
         let source = sources.source(id)?;
+        let writer = match &source.kind {
+            SourceKind::Portable { writer, .. } => writer.as_ref(),
+            _ => None,
+        };
         Some(SourceFacts {
             host: matches!(source.kind, SourceKind::Host),
+            portable: matches!(source.kind, SourceKind::Portable { .. }),
+            portable_write: writer.is_some_and(PortableWriter::writable),
+            portable_delete: writer.is_some_and(PortableWriter::can_delete),
             hfs_family: source
                 .format
                 .as_ref()
                 .is_some_and(|format| format.starts_with("HFS")),
+        })
+    }
+
+    /// The storage of a phone or camera the listing shows, for writes into the folder shown. Not
+    /// for search results (their ids are the index's). Only reads memory.
+    pub fn portable_here(&self, cx: &App) -> Option<PortableTarget> {
+        if self.in_results() {
+            return None;
+        }
+        let location = self.location.as_ref()?;
+        let source = self.sources.read(cx).source(location.source())?;
+        let SourceKind::Portable {
+            writer: Some(writer),
+            ..
+        } = &source.kind
+        else {
+            return None;
+        };
+        Some(PortableTarget {
+            source: source.id,
+            writer: writer.clone(),
+            label: source.label.clone(),
+            dir: location.node(),
+        })
+    }
+
+    /// The same for the folder row at `position`: a drop on it goes inside that folder.
+    pub fn portable_row_folder(&self, position: usize, cx: &App) -> Option<PortableTarget> {
+        let row = self.row(position)?;
+        if row.entry.kind != NodeKind::Directory {
+            return None;
+        }
+        let node = row.entry.node;
+        self.portable_here(cx).map(|target| PortableTarget {
+            dir: node,
+            ..target
+        })
+    }
+
+    /// The names and nodes of the selected rows, for a delete on a device.
+    pub fn selected_named(&self, limit: usize) -> Vec<(NodeId, String)> {
+        self.selected_positions(limit)
+            .into_iter()
+            .filter_map(|position| self.row(position))
+            .map(|row| (row.entry.node, row.entry.name.to_owned()))
+            .collect()
+    }
+
+    /// True when a row of the folder shown has `name` (names compare without case, as a device
+    /// does). Reads the rows shown, so it is only as complete as the listing.
+    pub fn has_name(&self, name: &str) -> bool {
+        let wanted = name.to_lowercase();
+        (0..self.len()).any(|position| {
+            self.row(position)
+                .is_some_and(|row| row.entry.name.to_lowercase() == wanted)
         })
     }
 

@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 use crate::state::archives::{ExtractMode, archive_stem, eviction_choice, open_failure_text};
 use crate::state::device_access::DeviceAccess;
 use crate::state::navigation::{Location, Navigation};
+use crate::state::portable::PortableWriter;
 use crate::state::transfers::{Spec, Transfers, Work};
 use disk_atlas_lib::archive::{ArchiveFs, ArchiveOptions, ExtractionCache};
 use disk_atlas_lib::error::{Error, Result as EngineResult};
@@ -136,6 +137,8 @@ pub enum SourceKind {
         disk: DiskId,
         /// The storage's object id on the device.
         storage: String,
+        /// What writes to the storage go through; `None` when it could not be opened.
+        writer: Option<PortableWriter>,
     },
 }
 
@@ -425,6 +428,8 @@ struct PortableOpened {
     capacity: Option<u64>,
     /// The filesystem, or why it could not be opened.
     fs: Result<Arc<dyn FileSystem>, String>,
+    /// The write side of the filesystem, when it opened.
+    writer: Option<PortableWriter>,
 }
 
 /// How a device list differs from the one before, by device id.
@@ -1215,21 +1220,27 @@ fn wpd_poll(
             let storages = device
                 .storages
                 .iter()
-                .map(|storage| PortableOpened {
-                    object_id: storage.object_id.clone(),
-                    name: storage.name.clone(),
-                    capacity: storage.capacity,
-                    fs: match &cache {
+                .map(|storage| {
+                    let opened = match &cache {
                         Some(cache) => wpd::open_storage(
                             &device.id,
                             &storage.object_id,
                             storage.name.clone(),
                             Arc::clone(cache),
                         )
-                        .map(|fs| -> Arc<dyn FileSystem> { fs })
                         .map_err(|error| error.to_string()),
                         None => Err(String::from("no cache folder")),
-                    },
+                    };
+                    PortableOpened {
+                        object_id: storage.object_id.clone(),
+                        name: storage.name.clone(),
+                        capacity: storage.capacity,
+                        fs: match &opened {
+                            Ok(fs) => Ok(Arc::clone(fs) as Arc<dyn FileSystem>),
+                            Err(text) => Err(text.clone()),
+                        },
+                        writer: opened.ok().map(PortableWriter::new),
+                    }
                 })
                 .collect();
             opened.push((device.clone(), storages, replaces));
@@ -1694,6 +1705,7 @@ impl Sources {
                 kind: SourceKind::Portable {
                     disk,
                     storage: storage.object_id,
+                    writer: storage.writer,
                 },
                 availability,
                 system: None,

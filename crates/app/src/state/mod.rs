@@ -39,6 +39,7 @@ pub mod order;
 pub mod path_input;
 pub mod picture_meta;
 pub mod pins;
+pub mod portable;
 pub mod properties;
 pub mod quick_look;
 pub mod recycle;

@@ -41,6 +41,8 @@ use gpui::{AnyWindowHandle, App, Context, EventEmitter, PathPromptOptions, Task}
 
 use super::archives::{ExtractMode, ExtractPlan, extract_plan};
 use super::listing::Listing;
+use super::portable::{CopiedIn, CopyingIn, PortableWriter};
+use super::sources::SourceId;
 use crate::format;
 
 /// How often the entity empties the event channel while a job runs.
@@ -81,13 +83,15 @@ pub enum Kind {
     Extract,
     /// Host files made into a new archive.
     Compress,
+    /// Host files copied onto a phone or camera.
+    CopyIn,
 }
 
 impl Kind {
     /// "Copied 12 items to Downloads".
     fn done(self) -> &'static str {
         match self {
-            Self::Copy => "Copied",
+            Self::Copy | Self::CopyIn => "Copied",
             Self::Extract => "Extracted",
             Self::Compress => "Created",
         }
@@ -96,7 +100,7 @@ impl Kind {
     /// The start of the notice of a job the user stopped.
     fn stopped(self) -> &'static str {
         match self {
-            Self::Copy => "Copy stopped",
+            Self::Copy | Self::CopyIn => "Copy stopped",
             Self::Extract => "Extract stopped",
             Self::Compress => "Compress stopped",
         }
@@ -116,7 +120,7 @@ pub fn progress_text(
 ) -> String {
     let mut line = if items == 0 && bytes == 0 {
         match kind {
-            Kind::Copy => "Starting the copy\u{2026}",
+            Kind::Copy | Kind::CopyIn => "Starting the copy\u{2026}",
             Kind::Extract => "Starting the extract\u{2026}",
             Kind::Compress => "Starting to compress\u{2026}",
         }
@@ -133,7 +137,7 @@ pub fn progress_text(
     } else {
         format!(
             "{} {} \u{b7} {}",
-            if kind == Kind::Copy {
+            if matches!(kind, Kind::Copy | Kind::CopyIn) {
                 "Copying"
             } else {
                 "Extracting"
@@ -361,6 +365,7 @@ pub fn failure_notice(kind: Kind, job: JobId, dest: &Path, error: &str) -> Notic
             destination_label(dest)
         ),
         Kind::Compress => format!("Could not compress: {error}."),
+        Kind::CopyIn => format!("Could not copy to {}: {error}.", destination_label(dest)),
     };
     Notice {
         job,
@@ -529,6 +534,15 @@ pub enum Work {
         level: u8,
         password: Option<String>,
     },
+    /// Copy host files and folders into the folder `dir` of a phone or camera storage. The job's
+    /// destination is only the storage's name, for the words.
+    CopyIn {
+        writer: PortableWriter,
+        /// The source the folder is shown in, so its listing can be read again.
+        source: SourceId,
+        dir: NodeId,
+        sources: Vec<PathBuf>,
+    },
 }
 
 impl Work {
@@ -538,6 +552,7 @@ impl Work {
             Self::Copy { .. } => Kind::Copy,
             Self::Extract { .. } => Kind::Extract,
             Self::Compress { .. } => Kind::Compress,
+            Self::CopyIn { .. } => Kind::CopyIn,
         }
     }
 }
@@ -567,10 +582,20 @@ fn finished_of(kind: Kind, job: &Job, notice: &Notice) -> Finished {
             .map_or_else(|| job.dest.clone(), Path::to_path_buf),
         _ => job.dest.clone(),
     };
+    let device = match &job.work {
+        Work::CopyIn { source, dir, .. } => Some((*source, *dir)),
+        _ => None,
+    };
+    let text = if kind == Kind::CopyIn {
+        notice.text.trim_end_matches('.').to_owned()
+    } else {
+        format!("{} {name}", kind.done())
+    };
     Finished {
-        text: format!("{} {name}", kind.done()),
+        text,
         reveal,
         folder,
+        device,
         origin: job.origin,
     }
 }
@@ -684,6 +709,12 @@ impl Launch {
                 level,
                 password,
             } => self.compress(*format, sources, *level, password.clone()),
+            Work::CopyIn {
+                writer,
+                dir,
+                sources,
+                ..
+            } => self.copy_in(writer, *dir, sources),
         };
         self.tx.send(Msg::Done(result)).ok();
     }
@@ -703,6 +734,38 @@ impl Launch {
         copy_out(fs, items, dest, &self.options, &self.cancel, &mut on_event)
             .map(Outcome::Copied)
             .map_err(|error| error.to_string())
+    }
+
+    /// Copies host files onto a device. Cancelling keeps what was finished and says so.
+    fn copy_in(
+        &self,
+        writer: &PortableWriter,
+        dir: NodeId,
+        sources: &[PathBuf],
+    ) -> Result<Outcome, String> {
+        let done_files = std::cell::Cell::new(0u64);
+        let total_sent = std::cell::Cell::new(0u64);
+        let progress = |p: CopyingIn| {
+            if total_sent.replace(p.total_bytes) != p.total_bytes {
+                self.tx.send(Msg::Total(p.total_bytes)).ok();
+            }
+            if p.files_done > done_files.get() {
+                done_files.set(p.files_done);
+                self.tx.send(Msg::Item).ok();
+            }
+            self.tx.send(Msg::Bytes(p.bytes_done)).ok();
+            !self.cancel.load(Ordering::Relaxed)
+        };
+        match writer.copy_in(dir, sources, &progress) {
+            Ok(report) => Ok(Outcome::Copied(summary_of(report))),
+            Err(EngineError::Cancelled) => {
+                let mut summary = CopySummary::default();
+                summary.files = done_files.get();
+                summary.cancelled = true;
+                Ok(Outcome::Copied(summary))
+            }
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     fn extract(
@@ -754,6 +817,17 @@ impl Launch {
     }
 }
 
+/// What a copy to a device did, in the words of a copy-out summary.
+fn summary_of(report: CopiedIn) -> CopySummary {
+    let mut summary = CopySummary::default();
+    summary.files = report.files;
+    summary.folders = report.folders;
+    summary.bytes = report.bytes;
+    summary.skipped_links = report.skipped_links;
+    summary.skipped_other = report.skipped_names;
+    summary
+}
+
 /// What one drain of the channel changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Drained {
@@ -784,6 +858,8 @@ pub struct Finished {
     pub reveal: Option<PathBuf>,
     /// The folder the job wrote into, so a window showing it can read it again.
     pub folder: PathBuf,
+    /// For a copy to a device: its source and folder, which `folder` cannot name.
+    pub device: Option<(SourceId, NodeId)>,
     /// The window that asked.
     pub origin: Option<AnyWindowHandle>,
 }
