@@ -166,7 +166,7 @@ impl Toast {
                             .items_center()
                             .h(size::CONTROL)
                             .px(space::S12)
-                            .rounded(radius::ROW)
+                            .rounded(radius::row())
                             .cursor_pointer()
                             .font_weight(text::SMALL_BOLD.weight)
                             .text_color(colors.ink)

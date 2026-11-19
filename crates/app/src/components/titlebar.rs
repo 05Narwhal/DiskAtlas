@@ -408,7 +408,7 @@ fn nav_button(
         .items_center()
         .justify_center()
         .size(size::CONTROL)
-        .rounded(radius::ROW)
+        .rounded(radius::row())
         // A button is not part of the bar's drag area.
         .occlude()
         .child(

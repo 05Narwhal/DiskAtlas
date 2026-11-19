@@ -40,7 +40,7 @@ impl Render for DragGhost {
             .px(space::S8)
             .py(space::S4)
             .max_w(gpui::px(260.))
-            .rounded(radius::ROW)
+            .rounded(radius::row())
             .bg(colors.raised)
             .border_1()
             .border_color(colors.line)

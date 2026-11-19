@@ -403,7 +403,7 @@ impl QuickLookPanel {
             .justify_center()
             .h(metrics::QUICK_LOOK_SEGMENT_HEIGHT)
             .px(metrics::QUICK_LOOK_SEGMENT_PADDING)
-            .rounded(radius::ROW)
+            .rounded(radius::row())
             .border_1()
             .border_color(edge)
             .bg(fill)
@@ -483,7 +483,7 @@ impl QuickLookPanel {
             .items_center()
             .justify_center()
             .size(metrics::QUICK_LOOK_KIND_TILE)
-            .rounded(radius::ROW)
+            .rounded(radius::row())
             .bg(colors.wash(glyph))
             .child(
                 svg()
@@ -550,7 +550,7 @@ impl QuickLookPanel {
                     .flex()
                     .flex_row()
                     .p(metrics::QUICK_LOOK_SEGMENT_INSET)
-                    .rounded(radius::ROW)
+                    .rounded(radius::row())
                     .bg(colors.field)
                     .children(tab_buttons),
             )
@@ -1281,7 +1281,7 @@ impl Render for QuickLookPanel {
                     .min_h_0()
                     .mx(metrics::QUICK_LOOK_WELL_MARGIN)
                     .mb(metrics::QUICK_LOOK_WELL_MARGIN)
-                    .rounded(radius::SHEET)
+                    .rounded(radius::sheet())
                     .bg(colors.well)
                     .overflow_hidden()
                     .child(body),

@@ -78,7 +78,7 @@ fn block_element(block: &Block, colors: &Colors) -> AnyElement {
         Block::Paragraph(inline) => div().child(inline_text(inline, colors)).into_any_element(),
         Block::Code(code) => div()
             .p(space::S12)
-            .rounded(radius::ROW)
+            .rounded(radius::row())
             .bg(colors.field)
             .font_family(fonts::mono_family())
             .text_size(text::MONO.size)
@@ -167,7 +167,7 @@ fn table(header: &[Inline], rows: &[Vec<Inline>], colors: &Colors) -> Div {
         .flex_col()
         .border_1()
         .border_color(colors.line)
-        .rounded(radius::ROW)
+        .rounded(radius::row())
         .overflow_hidden()
         .child(row(header, true))
         .children(rows.iter().map(|cells| row(cells, false)))

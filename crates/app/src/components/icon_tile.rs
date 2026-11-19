@@ -196,7 +196,7 @@ impl RenderOnce for IconTile {
                         .max_w(well)
                         .max_h(well)
                         .object_fit(ObjectFit::Contain)
-                        .rounded(radius::MARK);
+                        .rounded(radius::mark());
                     if self.fresh {
                         let timing = crate::theme::motion::timing_for(
                             crate::theme::motion::QUICK,
@@ -218,7 +218,7 @@ impl RenderOnce for IconTile {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(radius::WELL)
+                .rounded(radius::well())
                 .when(!self.selected, |tile| tile.bg(colors.wash(self.glyph)))
                 .child(
                     svg()
@@ -301,7 +301,7 @@ impl RenderOnce for IconTile {
             .gap(space::S4)
             .p(space::S8)
             .pb(space::S4)
-            .rounded(radius::ROW)
+            .rounded(radius::row())
             .child(picture)
             .child(label);
         tile = if self.selected {

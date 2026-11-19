@@ -621,7 +621,7 @@ impl RenderOnce for FileRow {
             Pixels::ZERO
         };
 
-        let mut inner = columns(outline).rounded(radius::ROW);
+        let mut inner = columns(outline).rounded(radius::row());
         if self.selected {
             if !self.under_plate {
                 inner = inner.bg(colors.mark);
@@ -689,7 +689,7 @@ impl RenderOnce for FileRow {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(radius::MARK)
+                            .rounded(radius::mark())
                             .when(!self.selected && self.thumbnail.is_none(), |tile| {
                                 tile.bg(colors.wash(self.glyph))
                             })

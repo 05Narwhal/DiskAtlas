@@ -421,7 +421,7 @@ impl LogConsole {
             .justify_center()
             .h(sizes::CONTROL_SEGMENT)
             .px(space::S12)
-            .rounded(radius::FIELD)
+            .rounded(radius::field())
             .text_size(text::BODY.size)
             .whitespace_nowrap()
             .when(enabled, |chip| {
@@ -508,7 +508,7 @@ impl Render for LogConsole {
             .min_w_0()
             .h(sizes::CONTROL_SEGMENT)
             .px(space::S8)
-            .rounded(radius::FIELD)
+            .rounded(radius::field())
             .bg(colors.field)
             .border_1()
             .border_color(transparent_black())

@@ -80,7 +80,7 @@ fn button(
         .justify_center()
         .h(size::CONTROL)
         .px(space::S12)
-        .rounded(radius::FIELD)
+        .rounded(radius::field())
         .border_1()
         .border_color(colors.line)
         .text_size(text::BODY.size)
