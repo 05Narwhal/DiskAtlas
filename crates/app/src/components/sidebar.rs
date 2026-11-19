@@ -1829,6 +1829,19 @@ impl Sidebar {
                         cx,
                     )),
             )
+            // An iPhone seen only through WPD: what it shows and what to install for the rest.
+            .children(sources.disk_hint(disk).map(|hint| {
+                let full = hint.clone();
+                div()
+                    .id(("sidebar-disk-hint", index))
+                    .pl(metrics::MENU_CHECK_WIDTH)
+                    .min_w_0()
+                    .truncate()
+                    .text_size(text::SMALL.size)
+                    .text_color(colors.ink3)
+                    .child(hint)
+                    .tooltip(move |_, cx| tooltip(full.clone(), cx))
+            }))
             .child(usage_bar(&bar_segments(&parts, disk.size), colors))
     }
 

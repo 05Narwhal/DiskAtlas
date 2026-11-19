@@ -26,7 +26,6 @@ pub mod gvfs;
 pub mod hide;
 #[allow(dead_code)] // The undo record and its planning are pure and built everywhere.
 pub mod integration;
-#[allow(dead_code)] // Some engine items are for part c (writes) or only used by the tests.
 pub mod ios;
 pub mod keep_on_top;
 pub mod picker_parent;
@@ -38,6 +37,7 @@ pub mod registry;
 #[allow(dead_code)] // Stubs (x1 §6.6) filled in W3 and W7; lanes E and Q call them.
 pub mod shell;
 pub mod single_instance;
+pub mod upload;
 pub mod volume;
 #[cfg(windows)]
 pub mod wpd;

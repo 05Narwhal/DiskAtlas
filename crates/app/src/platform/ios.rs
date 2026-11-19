@@ -13,13 +13,18 @@
 //
 // See the LICENSE file for the full license text.
 
-//! iPhone and iPad over USB (x2 §3.7), read-only, through usbmuxd and the `idevice` crate.
+//! iPhone and iPad over USB (x2 §3.7), through usbmuxd and the `idevice` crate.
 //!
 //! `list_devices` asks usbmuxd for the devices and lockdown for their names, pairing state and
 //! storage. [`open_media`] opens the media partition (DCIM, Downloads, Books, Recordings) over AFC
 //! as an [`IosFs`]. [`open_apps`] opens a virtual folder with one subfolder per app that has File
 //! Sharing on; entering an app opens its Documents folder through house_arrest. The discovery code
 //! began as `photos-import/src/iphone.rs` in Lumen (same author, GPL-3.0-or-later).
+//!
+//! Writes (x2 §3.7, last bullet) are the same set as `wpd.rs`: [`IosFs::create_folder`],
+//! [`IosFs::copy_in`] and [`IosFs::delete`], only on the user's explicit action. AFC has no
+//! `O_EXCL` and its write modes truncate, so every write first asks the device whether the path
+//! exists and never opens an existing file for writing.
 //!
 //! # Threading
 //!
@@ -42,8 +47,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::future::Future;
-use std::io::{self, Write};
-use std::path::PathBuf;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -68,6 +73,11 @@ use idevice::lockdown::LockdownClient;
 use idevice::provider::{IdeviceProvider, UsbmuxdProvider};
 use idevice::usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection, UsbmuxdDevice};
 use idevice::{IdeviceError, IdeviceService};
+
+use super::upload::{
+    CopyInProgress, CopyInReport, MAX_NAME_TRIES, Plan, PlanLimits, check_device_name, fold,
+    free_name, plan_sources,
+};
 
 /// Label sent to lockdown; shows up in the device's pairing records.
 const LABEL: &str = "Disk Atlas";
@@ -120,6 +130,16 @@ const MAX_OPEN_APPS: usize = 16;
 
 /// Bytes asked of AFC per read.
 const READ_CHUNK: usize = 1 << 20;
+
+/// Longest wait for one delete (a folder is one `remove_all` call).
+const DELETE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// What the caller waits for a delete: a little longer than the worker does, so the worker's own
+/// timeout is the one that fires.
+const DELETE_WAIT: Duration = Duration::from_secs(310);
+
+/// Bytes sent to AFC per write.
+const WRITE_CHUNK: usize = 1 << 20;
 
 /// A transfer may run past the declared size by this much before it is cut off.
 const SIZE_MARGIN: u64 = 1 << 20;
@@ -460,10 +480,6 @@ pub struct IosApp {
     pub name: String,
 }
 
-fn fold(name: &str) -> String {
-    name.chars().flat_map(char::to_lowercase).collect()
-}
-
 /// The apps with `UIFileSharingEnabled` true out of an installation_proxy lookup, named by display
 /// name, then bundle name, then bundle id; sorted by name and capped at [`MAX_APPS`]. Entries that
 /// are not dictionaries and bundle ids that are empty or too long are skipped.
@@ -506,6 +522,7 @@ async fn apps_for(
 
 /// The apps of device `udid` that have File Sharing on, sorted by name, at most [`MAX_APPS`].
 /// Blocking: call it from a plain thread.
+#[allow(dead_code)] // `open_apps` lists them inside its worker; kept for Properties and tests.
 pub fn list_file_sharing_apps(udid: &str) -> std::result::Result<Vec<IosApp>, IosError> {
     let rt = runtime().map_err(IosError::Device)?;
     rt.block_on(async {
@@ -539,6 +556,7 @@ enum Fail {
     NotConnected,
     Denied,
     NotFound,
+    Exists,
     TimedOut,
     TooLarge,
     Other,
@@ -612,6 +630,7 @@ impl IosFail {
                 let kind = match fail {
                     Fail::NotConnected => io::ErrorKind::NotConnected,
                     Fail::NotFound => io::ErrorKind::NotFound,
+                    Fail::Exists => io::ErrorKind::AlreadyExists,
                     Fail::TimedOut => io::ErrorKind::TimedOut,
                     _ => io::ErrorKind::Other,
                 };
@@ -760,7 +779,8 @@ fn node_key(app: Option<&str>, path: &str) -> String {
 /// Nodes by consecutive [`NodeId`]s from 1. Bounded: it never grows past `cap`, and a key is
 /// interned once however often its folder is listed.
 struct Interner {
-    recs: Vec<NodeRec>,
+    /// `None` for a node whose path was deleted (the slot stays used).
+    recs: Vec<Option<NodeRec>>,
     by_key: HashMap<String, usize>,
     cap: usize,
 }
@@ -770,7 +790,7 @@ impl Interner {
         let mut by_key = HashMap::new();
         by_key.insert(root.key.clone(), 0);
         Self {
-            recs: vec![root],
+            recs: vec![Some(root)],
             by_key,
             cap: cap.max(1),
         }
@@ -780,7 +800,7 @@ impl Interner {
     fn intern(&mut self, rec: NodeRec) -> Option<NodeId> {
         if let Some(&index) = self.by_key.get(&rec.key) {
             let slot = self.recs.get_mut(index)?;
-            *slot = rec;
+            *slot = Some(rec);
             return Some(NodeId(index as u64 + 1));
         }
         if self.recs.len() >= self.cap {
@@ -788,13 +808,41 @@ impl Interner {
         }
         let index = self.recs.len();
         self.by_key.insert(rec.key.clone(), index);
-        self.recs.push(rec);
+        self.recs.push(Some(rec));
         Some(NodeId(index as u64 + 1))
     }
 
     fn get(&self, node: NodeId) -> Option<&NodeRec> {
         let index = usize::try_from(node.0.checked_sub(1)?).ok()?;
-        self.recs.get(index)
+        self.recs.get(index)?.as_ref()
+    }
+
+    /// Forgets `node` and everything below it (its path was deleted from the device). The slots
+    /// stay used; a later `intern` of the same path makes a new node. Returns the forgotten nodes.
+    fn remove_tree(&mut self, node: NodeId) -> Vec<NodeId> {
+        let Some(rec) = self.get(node) else {
+            return Vec::new();
+        };
+        let own = rec.key.clone();
+        let prefix = node_key(
+            rec.app.as_deref(),
+            &format!("{}/", rec.path.trim_end_matches('/')),
+        );
+        let doomed: Vec<(String, usize)> = self
+            .by_key
+            .iter()
+            .filter(|(key, _)| **key == own || key.starts_with(&prefix))
+            .map(|(key, &index)| (key.clone(), index))
+            .collect();
+        let mut out = Vec::with_capacity(doomed.len());
+        for (key, index) in doomed {
+            self.by_key.remove(&key);
+            if let Some(slot) = self.recs.get_mut(index) {
+                *slot = None;
+            }
+            out.push(NodeId(index as u64 + 1));
+        }
+        out
     }
 }
 
@@ -823,6 +871,26 @@ impl FolderCache {
                 self.maps.remove(&old);
             }
         }
+    }
+
+    /// Drops the listing of `dir`.
+    fn remove(&mut self, dir: NodeId) {
+        if self.maps.remove(&dir).is_some() {
+            self.order.retain(|d| *d != dir);
+        }
+    }
+
+    /// Drops the listing of every folder that holds one of `nodes`, and of the nodes themselves.
+    fn forget_nodes(&mut self, nodes: &[NodeId]) {
+        self.maps
+            .retain(|dir, map| !nodes.contains(dir) && !map.values().any(|n| nodes.contains(n)));
+        let maps = &self.maps;
+        self.order.retain(|d| maps.contains_key(d));
+    }
+
+    fn clear(&mut self) {
+        self.maps.clear();
+        self.order.clear();
     }
 }
 
@@ -864,13 +932,40 @@ enum Cmd {
         limit: u64,
         expected: Option<u64>,
     },
+    /// Makes a folder; the path must not exist.
+    MakeDir {
+        app: Option<String>,
+        path: String,
+    },
+    /// Sends a host file to a path that must not exist.
+    Put {
+        app: Option<String>,
+        path: String,
+        src: PathBuf,
+        size: u64,
+        /// Modification time in nanoseconds since the epoch, set after the copy.
+        mtime: Option<u64>,
+        cancel: Arc<AtomicBool>,
+    },
+    /// Removes a file, or a folder with what is in it.
+    Delete {
+        app: Option<String>,
+        path: String,
+        is_dir: bool,
+    },
 }
 
 enum Reply {
     Handle(u64),
-    Entries { items: Vec<RawEntry>, done: bool },
+    Entries {
+        items: Vec<RawEntry>,
+        done: bool,
+    },
     Fetched(u64),
-    Progress(()),
+    /// Bytes moved since the last message: a sign of life, and what a caller's progress counts.
+    Progress(u64),
+    Done,
+    Cancelled,
     Failed(IosFail),
 }
 
@@ -920,6 +1015,39 @@ async fn lockdown_storage(mux: &mut UsbmuxdConnection, d: &UsbmuxdDevice) -> Opt
     .await
     .ok()?;
     usage.as_dictionary().and_then(storage_from_disk_usage)
+}
+
+/// True when `path` exists on the device. A missing path is `false`; any other failure is an error.
+async fn afc_exists(client: &mut AfcClient, path: &str) -> WResult<bool> {
+    match limited(REQUEST_TIMEOUT, client.get_file_info_raw(path.to_owned())).await {
+        Ok(_) => Ok(true),
+        Err(e) => {
+            let fail = IosFail::from_idevice(&e);
+            if fail.fail == Fail::NotFound {
+                Ok(false)
+            } else {
+                Err(fail)
+            }
+        }
+    }
+}
+
+fn exists_error() -> IosFail {
+    IosFail::new(Fail::Exists, "the name is already in use")
+}
+
+/// Reads until `buf` is full or the file ends; the count read. Bounded by `buf.len()`.
+fn fill(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
+    let mut n = 0usize;
+    while n < buf.len() {
+        match file.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n = n.saturating_add(k).min(buf.len()),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
 }
 
 impl Worker {
@@ -1098,7 +1226,7 @@ impl Worker {
                             IosFail::new(Fail::Other, format!("writing the copy: {e}"))
                         })?;
                         // A closed reply channel means the caller gave up: stop reading.
-                        if !send(Reply::Progress(())) {
+                        if !send(Reply::Progress(chunk.len() as u64)) {
                             return Err(IosFail::new(Fail::Other, "the caller stopped waiting"));
                         }
                         // Reaching the declared size ends the file (one round trip saved). With
@@ -1123,6 +1251,105 @@ impl Worker {
                 file.flush()
                     .map_err(|e| IosFail::new(Fail::Other, format!("writing the copy: {e}")))?;
                 Ok(Reply::Fetched(total))
+            }
+            Cmd::MakeDir { app, path } => {
+                let client = self.client(app.as_deref()).await?;
+                if afc_exists(client, &path).await? {
+                    return Err(exists_error());
+                }
+                idev(limited(REQUEST_TIMEOUT, client.mk_dir(path)).await)?;
+                Ok(Reply::Done)
+            }
+            Cmd::Put {
+                app,
+                path,
+                src,
+                size,
+                mtime,
+                cancel,
+            } => {
+                let mut file = File::open(&src).map_err(|e| {
+                    IosFail::new(Fail::Other, format!("reading {}: {e}", src.display()))
+                })?;
+                let client = self.client(app.as_deref()).await?;
+                // AFC has no O_EXCL and its write modes truncate: never open an existing path.
+                if afc_exists(client, &path).await? {
+                    return Err(exists_error());
+                }
+                let mut fd = idev(
+                    limited(
+                        REQUEST_TIMEOUT,
+                        client.open(path.clone(), AfcFopenMode::WrOnly),
+                    )
+                    .await,
+                )?;
+                let mut buf = vec![0u8; WRITE_CHUNK];
+                let mut total = 0u64;
+                // The loop runs in a block so the handle is closed on every way out. `Ok(false)`
+                // is a stop (cancelled, or the caller gave up). Bounded: each pass moves at least
+                // one byte and `size` caps the total.
+                let sent: WResult<bool> = async {
+                    loop {
+                        if cancel.load(Ordering::Acquire) {
+                            return Ok(false);
+                        }
+                        let n = fill(&mut file, &mut buf).map_err(|e| {
+                            IosFail::new(Fail::Other, format!("reading {}: {e}", src.display()))
+                        })?;
+                        if n == 0 {
+                            break;
+                        }
+                        total = total.saturating_add(n as u64);
+                        if total > size {
+                            return Err(IosFail::new(
+                                Fail::Other,
+                                "the file grew while it was copied",
+                            ));
+                        }
+                        let chunk = buf.get(..n).unwrap_or_default();
+                        idev(limited(REQUEST_TIMEOUT, fd.write_entire(chunk)).await)?;
+                        if !send(Reply::Progress(n as u64)) {
+                            return Ok(false);
+                        }
+                    }
+                    if total < size {
+                        return Err(IosFail::new(
+                            Fail::Other,
+                            "the file shrank while it was copied",
+                        ));
+                    }
+                    Ok(true)
+                }
+                .await;
+                let closed = limited(REQUEST_TIMEOUT, fd.close()).await;
+                let fatal = sent.as_ref().err().is_some_and(IosFail::is_fatal);
+                match sent {
+                    Ok(true) => {
+                        idev(closed)?;
+                        if let Some(mtime) = mtime {
+                            // Best effort: the copy is right without its date.
+                            let _ =
+                                limited(REQUEST_TIMEOUT, client.set_file_time(path, mtime)).await;
+                        }
+                        Ok(Reply::Done)
+                    }
+                    other => {
+                        // A partial file is never left behind (when the device still answers).
+                        if !fatal {
+                            let _ = limited(REQUEST_TIMEOUT, client.remove(path)).await;
+                        }
+                        other.map(|_| Reply::Cancelled)
+                    }
+                }
+            }
+            Cmd::Delete { app, path, is_dir } => {
+                let client = self.client(app.as_deref()).await?;
+                if is_dir {
+                    idev(limited(DELETE_TIMEOUT, client.remove_all(path)).await)?;
+                } else {
+                    idev(limited(DELETE_TIMEOUT, client.remove(path)).await)?;
+                }
+                Ok(Reply::Done)
             }
         }
     }
@@ -1183,6 +1410,18 @@ impl Link {
 
     /// Sends `cmd` and waits for its answer. Progress messages restart the wait.
     fn request(&self, cmd: Cmd) -> Result<Reply> {
+        self.request_op(cmd, REQUEST_TIMEOUT, "reading", &mut |_| {})
+    }
+
+    /// As [`Link::request`], for a write: waits at most `wait` without a sign of life, tells
+    /// `on_progress` the bytes of every progress message, and words errors as `op`.
+    fn request_op(
+        &self,
+        cmd: Cmd,
+        wait: Duration,
+        op: &'static str,
+        on_progress: &mut dyn FnMut(u64),
+    ) -> Result<Reply> {
         if self.dead.load(Ordering::Acquire) {
             return Err(self.dead_error());
         }
@@ -1196,19 +1435,19 @@ impl Link {
             return Err(self.dead_error());
         }
         loop {
-            match reply_rx.recv_timeout(REQUEST_TIMEOUT) {
-                Ok(Reply::Progress(())) => {}
+            match reply_rx.recv_timeout(wait) {
+                Ok(Reply::Progress(bytes)) => on_progress(bytes),
                 Ok(Reply::Failed(e)) => {
                     if e.is_fatal() {
                         self.dead.store(true, Ordering::Release);
                     }
-                    return Err(e.into_error(&self.label));
+                    return Err(e.into_error_op(&self.label, op));
                 }
                 Ok(other) => return Ok(other),
                 Err(RecvTimeoutError::Timeout) => {
                     self.dead.store(true, Ordering::Release);
                     return Err(IosFail::new(Fail::TimedOut, "the device did not answer")
-                        .into_error(&self.label));
+                        .into_error_op(&self.label, op));
                 }
                 Err(RecvTimeoutError::Disconnected) => {
                     self.dead.store(true, Ordering::Release);
@@ -1306,7 +1545,8 @@ impl Inner {
     }
 }
 
-/// The media partition of an iPhone or iPad, or its File Sharing apps, read-only.
+/// The media partition of an iPhone or iPad, or its File Sharing apps. Reads go through the
+/// [`FileSystem`] trait; writes through the methods of `impl IosFs`.
 pub struct IosFs {
     inner: Arc<Inner>,
 }
@@ -1436,6 +1676,318 @@ impl IosFs {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         folders.get(dir).ok_or(Error::NotFound { node: dir.0 })
+    }
+}
+
+/// The modification time of a host file, in nanoseconds since the epoch.
+fn host_mtime_nanos(path: &Path) -> Option<u64> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    u64::try_from(since.as_nanos()).ok().filter(|&n| n > 0)
+}
+
+// Writes (x2 §3.7): the same API as `WpdFs`, behind the app's explicit action and confirmation.
+impl IosFs {
+    /// True while the device answers. (AFC has no read-only flag to ask; a write the device
+    /// refuses comes back as an error.)
+    pub fn writable(&self) -> bool {
+        !self.inner.link.dead.load(Ordering::Acquire)
+    }
+
+    /// True while the device answers (same rule as [`IosFs::writable`]).
+    pub fn can_delete(&self) -> bool {
+        self.writable()
+    }
+
+    fn check_writable(&self) -> Result<()> {
+        if self.writable() {
+            Ok(())
+        } else {
+            Err(self.inner.link.dead_error())
+        }
+    }
+
+    fn name_error(&self, name: &str, why: &str) -> Error {
+        Error::unsupported(format!(
+            "\"{name}\" cannot be used on {}: {why}",
+            self.inner.label
+        ))
+    }
+
+    /// The folder `dir` as a place to write into: not the Apps virtual root.
+    fn write_target(&self, dir: NodeId) -> Result<NodeRec> {
+        let rec = self.inner.folder_rec(dir)?;
+        if self.inner.is_apps_root(&rec) {
+            return Err(Error::unsupported(
+                "Choose an app's folder first: files can only go into an app's Documents",
+            ));
+        }
+        Ok(rec)
+    }
+
+    fn forget_listing(&self, dir: NodeId) {
+        self.inner
+            .folders
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(dir);
+    }
+
+    fn path_error() -> Error {
+        limit_error("folder depth or path length", MAX_DEPTH as u64)
+    }
+
+    /// Remembers a path the app just created.
+    fn intern_created(
+        &self,
+        parent: &NodeRec,
+        path: String,
+        depth: usize,
+        kind: NodeKind,
+        size: Option<u64>,
+    ) -> Option<NodeId> {
+        self.inner.nodes().intern(NodeRec {
+            key: node_key(parent.app.as_deref(), &path),
+            app: parent.app.clone(),
+            path,
+            depth,
+            kind,
+            size,
+            modified: None,
+            link_target: None,
+        })
+    }
+
+    /// Makes the folder `name` in `dir`. Blocking: never from the UI thread. Refuses a name the
+    /// device cannot take and a name already in use (the device is asked: AFC would not say).
+    pub fn create_folder(&self, dir: NodeId, name: &str) -> Result<NodeId> {
+        self.check_writable()?;
+        let parent = self.write_target(dir)?;
+        check_device_name(name).map_err(|why| self.name_error(name, why))?;
+        let path = child_path(&parent.path, parent.depth, name).ok_or_else(Self::path_error)?;
+        let reply = self.inner.link.request_op(
+            Cmd::MakeDir {
+                app: parent.app.clone(),
+                path: path.clone(),
+            },
+            REQUEST_TIMEOUT,
+            "creating",
+            &mut |_| {},
+        );
+        self.forget_listing(dir);
+        let Reply::Done = reply? else {
+            return Err(self.inner.link.dead_error());
+        };
+        self.intern_created(&parent, path, parent.depth + 1, NodeKind::Directory, None)
+            .ok_or_else(|| limit_error("entries on one device", MAX_NODES as u64))
+    }
+
+    /// Copies host files and folders into `dir`. Blocking: never from the UI thread.
+    ///
+    /// The host tree is walked and bounded first, so nothing is written for a tree that is too
+    /// large. A top-level name already in `dir` gets a free "name (2)"; nothing is overwritten
+    /// (AFC truncates on open, so the device is asked whether a path exists before every write).
+    /// `progress` hears bytes after every chunk; returning false cancels: the file being sent is
+    /// closed and removed, items already copied stay, and the result is `Error::Cancelled`.
+    pub fn copy_in(
+        &self,
+        dir: NodeId,
+        sources: &[PathBuf],
+        progress: &dyn Fn(CopyInProgress<'_>) -> bool,
+    ) -> Result<CopyInReport> {
+        self.check_writable()?;
+        let target = self.write_target(dir)?;
+        let plan = plan_sources(
+            sources,
+            PlanLimits {
+                max_children: MAX_CHILDREN,
+                max_total: MAX_NODES,
+                max_depth: MAX_DEPTH,
+            },
+        )?;
+        let listing = self.listing(dir)?;
+        let mut taken: HashSet<String> = listing.keys().cloned().collect();
+        let mut names = Vec::with_capacity(plan.items.len());
+        for item in &plan.items {
+            if item.parent.is_some() {
+                names.push(item.name.clone());
+                continue;
+            }
+            let name = free_name(&taken, &item.name)
+                .ok_or_else(|| limit_error("tries for a free name", u64::from(MAX_NAME_TRIES)))?;
+            taken.insert(fold(&name));
+            names.push(name);
+        }
+        let result = self.run_copy(&target, &plan, &names, progress);
+        // Whatever was written, the folder must be listed again.
+        self.forget_listing(dir);
+        result
+    }
+
+    fn run_copy(
+        &self,
+        target: &NodeRec,
+        plan: &Plan,
+        names: &[String],
+        progress: &dyn Fn(CopyInProgress<'_>) -> bool,
+    ) -> Result<CopyInReport> {
+        let link = &self.inner.link;
+        let mut report = CopyInReport {
+            skipped_links: plan.skipped_links,
+            skipped_names: plan.skipped_names,
+            ..CopyInReport::default()
+        };
+        // The device path and depth of every planned item, in plan order (a folder comes before
+        // what is in it).
+        let mut made: Vec<(String, usize)> = Vec::with_capacity(plan.items.len());
+        let mut done = 0u64;
+        for (item, name) in plan.items.iter().zip(names) {
+            let report_progress = |bytes_done: u64, files_done: u64| {
+                progress(CopyInProgress {
+                    bytes_done,
+                    total_bytes: plan.bytes,
+                    files_done,
+                    current: name,
+                })
+            };
+            if !report_progress(done, report.files) {
+                return Err(Error::Cancelled);
+            }
+            let (parent_path, parent_depth) = match item.parent {
+                None => (target.path.clone(), target.depth),
+                Some(p) => made.get(p).cloned().ok_or_else(|| link.dead_error())?,
+            };
+            let path = child_path(&parent_path, parent_depth, name).ok_or_else(Self::path_error)?;
+            let depth = parent_depth + 1;
+            if item.is_dir {
+                let reply = link.request_op(
+                    Cmd::MakeDir {
+                        app: target.app.clone(),
+                        path: path.clone(),
+                    },
+                    REQUEST_TIMEOUT,
+                    "writing",
+                    &mut |_| {},
+                )?;
+                let Reply::Done = reply else {
+                    return Err(link.dead_error());
+                };
+                report.folders += 1;
+            } else {
+                let cancel = Arc::new(AtomicBool::new(false));
+                let stopped = std::cell::Cell::new(false);
+                let base = done;
+                let files_done = report.files;
+                let sent = std::cell::Cell::new(0u64);
+                let reply = link.request_op(
+                    Cmd::Put {
+                        app: target.app.clone(),
+                        path: path.clone(),
+                        src: item.path.clone(),
+                        size: item.size,
+                        mtime: host_mtime_nanos(&item.path),
+                        cancel: Arc::clone(&cancel),
+                    },
+                    REQUEST_TIMEOUT,
+                    "writing",
+                    &mut |bytes| {
+                        sent.set(sent.get().saturating_add(bytes));
+                        if !report_progress(base.saturating_add(sent.get()), files_done) {
+                            stopped.set(true);
+                            cancel.store(true, Ordering::Release);
+                        }
+                    },
+                )?;
+                if stopped.get() || matches!(reply, Reply::Cancelled) {
+                    return Err(Error::Cancelled);
+                }
+                let Reply::Done = reply else {
+                    return Err(link.dead_error());
+                };
+                done = done.saturating_add(item.size);
+                report.files += 1;
+            }
+            if item.parent.is_none() {
+                // A full table only means the folder is found by listing instead.
+                let (kind, size) = if item.is_dir {
+                    (NodeKind::Directory, None)
+                } else {
+                    (NodeKind::File, Some(item.size))
+                };
+                let _ = self.intern_created(target, path.clone(), depth, kind, size);
+                report.names.push(name.clone());
+            }
+            made.push((path, depth));
+        }
+        report.bytes = done;
+        Ok(report)
+    }
+
+    /// Deletes `nodes` and what is in them, one after the other (a folder is one `remove_all`
+    /// call, waited for up to [`DELETE_TIMEOUT`]). There is no undo on a device: the app asks
+    /// first. Blocking: never from the UI thread. Refuses the root, the Apps virtual root, an
+    /// app's folder and each app's Documents root. Stops at the first failure; what was already
+    /// deleted stays deleted and is forgotten.
+    pub fn delete(&self, nodes: &[NodeId]) -> Result<()> {
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        self.check_writable()?;
+        let mut seen = HashSet::new();
+        let mut unique = Vec::with_capacity(nodes.len());
+        for &node in nodes {
+            let rec = self.inner.rec(node)?;
+            if node == self.root() || self.inner.is_apps_root(&rec) {
+                return Err(Error::unsupported("the device itself cannot be deleted"));
+            }
+            if rec.app.is_some() && rec.path.trim_end_matches('/') == "/Documents" {
+                return Err(Error::unsupported(
+                    "an app's folder cannot be deleted: delete what is inside it",
+                ));
+            }
+            if seen.insert(node.0) {
+                unique.push(node);
+            }
+        }
+        for node in unique {
+            // A node below a folder that was just deleted is already gone.
+            let Some(rec) = self.inner.nodes().get(node).cloned() else {
+                continue;
+            };
+            let reply = self.inner.link.request_op(
+                Cmd::Delete {
+                    app: rec.app.clone(),
+                    path: rec.path.clone(),
+                    is_dir: rec.kind == NodeKind::Directory,
+                },
+                DELETE_WAIT,
+                "deleting",
+                &mut |_| {},
+            );
+            // The node table and the listings are locked one after the other, never together.
+            let gone =
+                matches!(reply, Ok(Reply::Done)).then(|| self.inner.nodes().remove_tree(node));
+            let mut folders = self
+                .inner
+                .folders
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            match reply {
+                Ok(Reply::Done) => {
+                    folders.forget_nodes(gone.as_deref().unwrap_or_default());
+                }
+                Ok(_) => {
+                    folders.clear();
+                    return Err(self.inner.link.dead_error());
+                }
+                Err(e) => {
+                    // Part of a folder may be gone: every listing is read again.
+                    folders.clear();
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -2125,6 +2677,93 @@ mod tests {
         );
         assert_eq!(fs.lookup(fs.root(), "nothing").unwrap(), None);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn writes_into_the_apps_root_and_deletes_of_app_folders_are_refused() {
+        let (fs, dir) = dead_fs(Mode::Apps);
+        let documents = fs
+            .inner
+            .nodes()
+            .intern(NodeRec {
+                key: node_key(Some("com.x"), "/Documents"),
+                app: Some("com.x".into()),
+                path: "/Documents".into(),
+                depth: 1,
+                kind: NodeKind::Directory,
+                ..rec("/")
+            })
+            .unwrap();
+        // No file or folder goes beside the app folders.
+        let err = fs.create_folder(fs.root(), "New").unwrap_err().to_string();
+        assert!(err.contains("Choose an app's folder first"), "{err}");
+        assert!(fs.copy_in(fs.root(), &[], &|_| true).is_err());
+        // Neither the root, nor an app's Documents root can be deleted.
+        let err = fs.delete(&[fs.root()]).unwrap_err().to_string();
+        assert!(err.contains("cannot be deleted"), "{err}");
+        let err = fs.delete(&[documents]).unwrap_err().to_string();
+        assert!(err.contains("app's folder"), "{err}");
+        // The refusals did not need (or kill) the device.
+        assert!(fs.writable());
+        assert!(fs.delete(&[]).is_ok());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn new_folder_names_and_paths_are_bounded_before_the_device_is_asked() {
+        let (fs, dir) = dead_fs(Mode::Media);
+        for bad in ["", "a/b", "..", "x:y", &"n".repeat(256)] {
+            let err = fs.create_folder(fs.root(), bad);
+            assert!(err.is_err(), "{bad:?}");
+            assert!(fs.writable(), "{bad:?} must be refused without a request");
+        }
+        // A folder at the depth limit takes no child.
+        let deep = fs
+            .inner
+            .nodes()
+            .intern(NodeRec {
+                key: "/deep".into(),
+                path: "/deep".into(),
+                depth: MAX_DEPTH,
+                kind: NodeKind::Directory,
+                ..rec("/")
+            })
+            .unwrap();
+        assert!(fs.create_folder(deep, "child").is_err());
+        assert!(fs.writable(), "the depth limit is checked before a request");
+        // A file is not a folder to write into.
+        assert!(fs.create_folder(NodeId(2), "x").is_err());
+        assert!(fs.writable());
+        // A good name reaches the device, which is gone: an error, and the fs is dead.
+        assert!(fs.create_folder(fs.root(), "Fine").is_err());
+        assert!(!fs.writable() && !fs.can_delete());
+        assert!(fs.delete(&[NodeId(2)]).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn deleted_paths_are_forgotten_with_what_was_below_them() {
+        let mut table = Interner::new(rec("/"), 10);
+        let dir = |path: &str| NodeRec {
+            kind: NodeKind::Directory,
+            ..rec(path)
+        };
+        let a = table.intern(dir("/a")).unwrap();
+        let inner = table.intern(rec("/a/b.txt")).unwrap();
+        let sibling = table.intern(rec("/ab")).unwrap();
+        let gone = table.remove_tree(a);
+        assert!(gone.contains(&a) && gone.contains(&inner) && !gone.contains(&sibling));
+        assert!(table.get(a).is_none() && table.get(inner).is_none());
+        assert!(table.get(sibling).is_some() && table.get(NodeId(1)).is_some());
+        assert!(table.remove_tree(a).is_empty());
+        let again = table.intern(dir("/a")).unwrap();
+        assert_ne!(again, a);
+        let mut cache = FolderCache::default();
+        cache.put(NodeId(1), &[("a".to_owned(), a)]);
+        cache.put(NodeId(7), &[("z".to_owned(), NodeId(9))]);
+        cache.forget_nodes(&gone);
+        assert!(cache.get(NodeId(1)).is_none() && cache.get(NodeId(7)).is_some());
+        assert_eq!(cache.order.len(), 1);
     }
 
     #[test]
