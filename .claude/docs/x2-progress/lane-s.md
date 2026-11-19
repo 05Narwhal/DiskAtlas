@@ -125,7 +125,7 @@ None yet.
 - Also `unsafe` from earlier: P3's job object uses `win32job`, no `unsafe` of ours.
 - **Done: accepted with two fixes** (`ba18c96` on `dev`: post-abandon calls count as stuck, no timer re-arm with id 0); details in `lane-p.md`.
 
-## S4: archive engine (§3.4). In progress (session 1 of ~3, 2026-11-19)
+## S4: archive engine (§3.4). Done (3 sessions, 2026-11-19)
 
 ### Done (session 1, `756a5c1`, opus-engineer, lead reviewed the caps one by one: accepted)
 
@@ -144,10 +144,23 @@ None yet.
 - Checks: `cargo test -p disk-atlas-lib archive` 23 pass, clippy `-D warnings` clean, fmt.
 - Not tested: the rename fallback, links skipped, zip files over 4 GiB; the 7z writer checks cancel only between reads, not inside the encoder.
 
-### Left for S4 session 3
+### Done (session 3, 2026-11-19, `9c5f54e`, opus-engineer, lead reviewed)
 
-- **Session 3**: RAR 4/5 read-only through libarchive (Y5). No crate is known to build it statically on MSVC (`libarchive2` lists MSVC untested and wants vcpkg; `compress-tools` wants vcpkg; `libarchive_src` vendors the source, Linux only shown). CMake is installed here and libarchive's RAR/RAR5 readers need no compression libraries, so: try `libarchive_src` on MSVC, else vendor libarchive and build it from `build.rs` with the `cmake` crate (minimal options, no OpenSSL), hand-written FFI for the dozen calls (the `unsafe` is reviewed by the lead). If neither builds: **stop and ask Julian** (the rest ships without RAR).
-- Then S4's checkpoint: fmt, clippy, `cargo test --workspace`, rebase, fast-forward `dev`.
+- **RAR 4/5 read-only (Y5)** through libarchive **3.8.11**, vendored in `vendor/libarchive/` (sha256, kept/removed files and the two CMake patches in `vendor/libarchive/DISK_ATLAS.md`; 4.7 MB, no C source changed). `libarchive_src` failed freshness (last release 2023-01); `zmanager-libarchive-sys` needs vcpkg + OpenSSL. New crate `crates/libarchive-sys` (`disk-atlas-libarchive-sys`): `build.rs` through the `cmake` crate (new build-dep, MIT/Apache), static `archive_static`, every external library off (zlib, bzip2, lzma, zstd, lz4, OpenSSL, CNG, xml, iconv, ACL, xattr, pcre), `POSIX_REGEX_LIB=NONE`, Release flags, CRT from `+crt-static`; hand-written FFI. **Building now needs CMake** (Linux/macOS untested); `disk-atlas-lib` feature `rar` (default on) can be turned off, then RAR opens as `Unsupported`.
+- `archive/rar.rs`: `ArchiveFormat::Rar` (RAR4 and RAR5 magic). Listing walks headers with one handle; an entry is a fresh handle skipped to its index, streamed into `ExtractionCache` under `Guard`. Same name caps as 7z. Encrypted entries or headers → `Unsupported` (libarchive cannot decrypt RAR). Running declared-size cap during listing.
+- **`unsafe` reviewed line by line, accepted**: callback state `Box::into_raw`, freed after `archive_read_free`; callbacks behind `catch_unwind`, null state checked; `*out` points into the state's buffer, live until the next callback; strings copied at once; FFI types checked against the vendored headers (`la_ssize_t` = isize, `__LA_MODE_T` u16 on Windows, `time_t` i64 on MSVC).
+- **Memory audit** (table in `rar.rs`'s module doc, file:line): RAR4 PPMd ≤ 256 MiB, window ≤ 4 MiB; RAR5 window refused above 64 MiB (RAR7 big dictionaries error), ≤ 128 MiB with filter buffer; headers ≤ 2 MiB. Bounded inside libarchive only (no pre-check possible); ~260 MiB per open handle worst case.
+- Tests (6, fixtures decoded from libarchive's BSD test files, origin in `fixtures/rar/README.txt`): RAR4 list/read with symlink and empty folder, RAR5 stored and compressed, RAR5 solid out of order, encrypted entry and encrypted headers, every prefix plus ~97 flipped bytes per fixture without panic, declared-size cap. Fuzz target `archive_rar` + 4 seeds (type-checks, not run). Release build linked (CRT matches).
+- Checkpoint: fmt, clippy `-D warnings`, `cargo test --workspace` (lib 1194, app 982) pass. Engine only: no screenshots.
+
+### Left / deviations (S4)
+
+- **RAR4 solid archives do not open**: libarchive 3.8.11 has no RAR4 solid support ("RAR solid archive support unavailable", rar.c 1432) and fails the whole listing with `Unsupported`. RAR5 solid works. Fixing it means a RAR4 solid decoder upstream; not ours.
+- **RAR5 solid listing decodes everything** (libarchive's skip decodes, rar5.c 4526), bounded by the declared-size cap but with no cancel or progress. S5 lists on the background executor anyway.
+- Multi-volume RAR: only the first volume; a split last entry fails the listing (not traced further).
+- libarchive error text goes out as `Error::Io(InvalidData, "RAR: …")` because `CorruptKind::Other` only takes `&'static str`. Fine for the app's message; an owned-text corruption kind is a later cleanup.
+- Hardlink entries (RAR5 redir) untested; RAR4 non-Unicode names rely on libarchive's default charset (Windows falls back to `pathname_w`).
+- `Limits::xz_memory_kib` is documented as covering PPMd; it does not cover RAR's (libarchive's own 256 MiB cap).
 
 ### Notes for S5
 
@@ -155,4 +168,10 @@ None yet.
 - `ArchiveFs` is not registered in `fs/probe`; S5 opens archives explicitly by `detect`.
 - Panics inside the `zip` and `tar` crates are not caught; fuzzing on Linux should cover them.
 - Compress uses `archive::create` and replaces `ops/zip_up.rs`; show `CreateResult::path` (it may be "name (2).zip"). Run it on the background executor with the progress callback wired to `state/transfers.rs`.
+- RAR: each entry read opens a fresh libarchive handle and skips to it, so a solid RAR5 has the same O(n²) cost as solid 7z; RAR4 solid shows `Unsupported` (say so plainly in the UI). Encrypted RAR has no password sheet: it is `Unsupported`, not `PasswordRequired`.
 - Opening entries one by one in a solid 7z folder decodes from the folder start each time (O(n²) over the folder). Fine for opening a few files; Extract of a whole solid archive should walk each folder once (a later engine API), or accept it for S5's first cut.
+
+### Hand-check for Julian (S4, once S5 shows archives)
+
+- A RAR5 and a non-solid RAR4 file from the wild (with folders and non-ASCII names) list and open; a solid RAR4 says plainly that it is not supported.
+- A fresh clone builds on a machine with CMake installed; without CMake, `cargo build` fails in `disk-atlas-libarchive-sys` with CMake's message.
