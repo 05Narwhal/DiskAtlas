@@ -171,6 +171,30 @@ None yet.
 - RAR: each entry read opens a fresh libarchive handle and skips to it, so a solid RAR5 has the same O(n²) cost as solid 7z; RAR4 solid shows `Unsupported` (say so plainly in the UI). Encrypted RAR has no password sheet: it is `Unsupported`, not `PasswordRequired`.
 - Opening entries one by one in a solid 7z folder decodes from the folder start each time (O(n²) over the folder). Fine for opening a few files; Extract of a whole solid archive should walk each folder once (a later engine API), or accept it for S5's first cut.
 
+## S5 ◆: archives in the app (§3.5). In progress (session 1, 2026-11-19)
+
+Split into parts: **a** open as folder, breadcrumb, Quick Look, password (done); **b** Extract here / to "<name>/" / to…, Compress to <name>.zip and the Compress… sheet replacing `ops/zip_up.rs`, progress through `state/transfers.rs`, toast with "Show"; **c** drag out of an archive, drop onto an archive row → "Add to a new archive…", then the ◆ checkpoint (light + dark shots, full checks, rebase, ff `dev`).
+
+### Done (part a, `4d83677`, sonnet-builder, lead reviewed: accepted)
+
+- An archive is a hidden source: `SourceKind::Archive { path }`, `SourceGroup::Archives` (never in the sidebar). `Sources::open_archive(path, outer, navigation)` opens on the background executor (request counter drops stale results), reuses an open one, caps at `MAX_OPEN_ARCHIVES` = 8 (evicts the oldest not shown in any window; `track_navigation` holds weak `Navigation`s). One app-wide `ExtractionCache` in `cache_sibling("archives")`, size from new setting `archive.cache_gb` (2, clamp 1..=64, read at first use: a change applies after restart).
+- `Location::outer` = the host folder holding the archive: breadcrumb shows host crumbs, the archive with `Glyph::Archive`, then inner folders; Up from the archive root returns with the cursor on the archive; path field shows `<host>\<archive>\<inner>`. `Listing::activate` opens host rows named like archives (`state/archives.rs::is_archive_name`); Enter does too.
+- Password: `components/archive_password.rs` `PasswordStrip` above the footer (like the fork strip), masked; wrong password says "Wrong password. Try again."; the password lives in the source's `PasswordFn`. Failures go to the footer (`open_failure_text`; RAR `Unsupported` says so plainly).
+- Quick Look: `preview/archive.rs` lists the top level as text (folders first, sizes, cap 2000); encrypted → "Encrypted archive".
+- Checks: check, clippy `-D warnings` (app), `cargo test -p disk-atlas archive` 4 pass. Live in dark: `shots/s5a-archive-dark.png`.
+
+### Left for parts b/c (from a)
+
+- **No loading state** between double-click and arrival (navigation waits for the open). Add an "Opening <name>…" footer note or a listing loading state in part b.
+- **The password strip does not animate in** (neither does the fork strip): add an entrance from `theme::motion` in part b (design rule).
+- An entry read that needs a password later (zip with plaintext directory, encrypted entries) is not prompted; check what the error says.
+- No search, storage bar or space map inside an archive; typing an archive path into the path field does not work; crumb context menu off inside an archive; archives inside archives and on non-host sources keep old behaviour; rename/move of an open archive file not tracked. If the cache folder cannot be made, the engine falls back to its private temp cache.
+- Copy-out from an archive was checked by reading only (transfers take the non-host `copy_out` path): verify live in part c.
+
+### Hand-check for Julian (S5 part a)
+
+- Double-click a zip in Downloads: it opens as a folder, the breadcrumb shows the archive glyph, Back and Up leave it. A password 7z asks once and opens.
+
 ### Hand-check for Julian (S4, once S5 shows archives)
 
 - A RAR5 and a non-solid RAR4 file from the wild (with folders and non-ASCII names) list and open; a solid RAR4 says plainly that it is not supported.
