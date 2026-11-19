@@ -125,6 +125,15 @@ impl TitleBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The menus act on host or volume folders; inside an archive there is none to offer.
+        if self
+            .navigation
+            .read(cx)
+            .current()
+            .is_some_and(|location| location.outer().is_some())
+        {
+            return;
+        }
         let last = self
             .navigation
             .read(cx)
@@ -182,6 +191,29 @@ impl TitleBar {
         let Some(location) = self.navigation.read(cx).current() else {
             return Vec::new();
         };
+        if let Some(outer) = location.outer() {
+            // The host path of the archive file has drop targets; the archive's own segments do not.
+            let sources = self.sources.read(cx);
+            let mut targets = Vec::new();
+            if let Some(mut path) = sources
+                .host_root(outer.source())
+                .map(std::path::Path::to_path_buf)
+            {
+                for (depth, crumb) in outer.crumbs().iter().enumerate() {
+                    if depth > 0 {
+                        path.push(crumb.name.as_ref());
+                    }
+                    targets.push(Some(path.clone()));
+                }
+            }
+            targets.resize(
+                location
+                    .outer_depth()
+                    .saturating_add(location.crumbs().len()),
+                None,
+            );
+            return targets;
+        }
         let Some(root) = self.sources.read(cx).host_root(location.source()) else {
             return vec![None; location.crumbs().len()];
         };
@@ -580,14 +612,13 @@ impl Render for TitleBar {
         let can_go_forward = navigation.can_go_forward();
         let names: Vec<SharedString> = navigation
             .current()
-            .map(|location| {
-                location
-                    .crumbs()
-                    .iter()
-                    .map(|crumb| crumb.name.clone())
-                    .collect()
-            })
+            .map(|location| location.flat_names())
             .unwrap_or_default();
+        // Inside an archive the segment after the host path is the archive itself.
+        let archive_at = navigation
+            .current()
+            .filter(|location| location.outer().is_some())
+            .map(|location| location.outer_depth());
 
         let is_macos = cfg!(target_os = "macos");
         let reduced = motion::reduced(cx);
@@ -600,7 +631,7 @@ impl Render for TitleBar {
         let go_to_crumb = {
             let navigation = self.navigation.clone();
             move |depth: usize, _: &mut Window, cx: &mut App| {
-                navigation.update(cx, |navigation, cx| navigation.go_to_crumb(depth, cx));
+                navigation.update(cx, |navigation, cx| navigation.go_to_flat_crumb(depth, cx));
             }
         };
 
@@ -667,6 +698,7 @@ impl Render for TitleBar {
                     .into_any_element()
             } else {
                 Breadcrumb::new(names, go_to_crumb)
+                    .archive_at(archive_at)
                     .drop_targets(self.crumb_host_paths(cx))
                     .on_context_menu(on_crumb_menu)
                     .on_empty_click(on_empty)

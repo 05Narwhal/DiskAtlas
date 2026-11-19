@@ -29,7 +29,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
+use crate::state::archives::{eviction_choice, open_failure_text};
 use crate::state::device_access::DeviceAccess;
+use crate::state::navigation::{Location, Navigation};
+use disk_atlas_lib::archive::{ArchiveFs, ArchiveOptions, ExtractionCache};
 use disk_atlas_lib::error::{Error, Result as EngineResult};
 use disk_atlas_lib::fs::native::{self, NativeFs};
 use disk_atlas_lib::fs::probe::{
@@ -41,11 +44,13 @@ use disk_atlas_lib::image;
 use disk_atlas_lib::io::block::{BlockSource, Slice};
 use disk_atlas_lib::io::cache::{CachedSource, ChunkCache, DEFAULT_BUDGET};
 use disk_atlas_lib::io::device::{self, Bus, DeviceInfo, HostVolume};
+use disk_atlas_lib::io::file::FileSource;
 use disk_atlas_lib::ipc::{Device, HelperSession};
 use disk_atlas_lib::mac::sidecar_fs::SidecarFs;
 use disk_atlas_lib::mac::trash::{TrashFolder, find_trash};
 use disk_atlas_lib::partition::{self, Guid, Partition, PartitionType, Scheme, TypeHint};
-use gpui::{Context, EventEmitter, SharedString, Subscription, Task};
+use gpui::{Context, Entity, EventEmitter, SharedString, Subscription, Task, WeakEntity};
+use std::sync::{Mutex, OnceLock};
 
 /// Names a source for as long as the app runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -80,6 +85,9 @@ pub enum SourceGroup {
     DiskImages,
     /// Folders and drives of the host.
     ThisComputer,
+    /// Archives opened as folders. The sidebar never lists this group: an archive is reached
+    /// from the folder holding it.
+    Archives,
 }
 
 impl SourceGroup {
@@ -89,15 +97,21 @@ impl SourceGroup {
             Self::Disks => "Disks",
             Self::DiskImages => "Disk images",
             Self::ThisComputer => "This computer",
+            Self::Archives => "Archives",
         }
     }
 }
 
 /// Where a source comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceKind {
     /// A folder or drive of the host.
     Host,
+    /// An archive file of the host, opened as a folder.
+    Archive {
+        /// The archive file.
+        path: PathBuf,
+    },
     /// One volume of a disk or image: the bytes `start..start + len` of it.
     Volume {
         /// The disk or image it lies on.
@@ -448,6 +462,43 @@ pub enum SourcesEvent {
         /// The action failed.
         failed: bool,
     },
+}
+
+/// An archive that needs a password before it opens: the sheet asks, then the open is retried.
+struct PasswordAsk {
+    path: PathBuf,
+    outer: Location,
+    navigation: WeakEntity<Navigation>,
+    /// A password was tried and refused.
+    wrong: bool,
+}
+
+/// Opens the archive file at `path`. Blocking: call it on the background executor.
+///
+/// `cache` is the one extraction cache of the app, made on the first open in `dir` with room for
+/// `cache_bytes` (a later change of the setting applies after a restart).
+fn open_archive_file(
+    path: &Path,
+    dir: Option<PathBuf>,
+    cache_bytes: u64,
+    cache: &OnceLock<Option<Arc<ExtractionCache>>>,
+    secret: Arc<Mutex<Option<String>>>,
+) -> EngineResult<Arc<ArchiveFs>> {
+    let source: Arc<dyn BlockSource> = Arc::new(FileSource::open(path)?);
+    let mut opts = ArchiveOptions::default();
+    opts.cache = cache
+        .get_or_init(|| {
+            dir.and_then(|dir| ExtractionCache::new(dir, cache_bytes).ok())
+                .map(Arc::new)
+        })
+        .clone();
+    opts.password = Some(Arc::new(move || {
+        secret.lock().ok().and_then(|slot| slot.clone())
+    }));
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    ArchiveFs::open(source, &name, opts)
 }
 
 impl EventEmitter<SourcesEvent> for Sources {}
@@ -1028,6 +1079,19 @@ pub struct Sources {
     helper_scan: u64,
     /// Disks the user ejected a moment ago (see [`is_quiet`]).
     ejected: Vec<Ejected>,
+    /// The archives open as sources, each with a counter that grows with every use. At most
+    /// [`crate::state::archives::MAX_OPEN_ARCHIVES`]: opening one more closes the least recently
+    /// used that no window shows (see `open_archive`).
+    archives: Vec<(SourceId, u64)>,
+    archive_clock: u64,
+    /// Counts archive openings; only the latest applies its result.
+    archive_request: u64,
+    /// The one extraction cache of the app, made when the first archive opens.
+    archive_cache: Arc<OnceLock<Option<Arc<ExtractionCache>>>>,
+    /// The archive waiting for a password.
+    password_ask: Option<PasswordAsk>,
+    /// The navigation of every window, to tell which archives a window shows.
+    navigations: Vec<WeakEntity<Navigation>>,
     _tasks: Vec<Task<()>>,
     _access: Subscription,
 }
@@ -1212,6 +1276,12 @@ impl Sources {
             helper_tried: Vec::new(),
             helper_scan: 0,
             ejected: Vec::new(),
+            archives: Vec::new(),
+            archive_clock: 0,
+            archive_request: 0,
+            archive_cache: Arc::new(OnceLock::new()),
+            password_ask: None,
+            navigations: Vec::new(),
             _tasks: vec![home_task, roots_task, disks_task, volumes_task, poll_task],
             _access: cx.observe_global::<DeviceAccess>(|this, cx| this.rescan_with_helper(cx)),
         }
@@ -1240,7 +1310,9 @@ impl Sources {
             .iter()
             .filter_map(|&id| match self.source(id)?.kind {
                 SourceKind::Volume { start, len, .. } => Some((id, start, len)),
-                SourceKind::Host | SourceKind::WholeDisk { .. } => None,
+                SourceKind::Host | SourceKind::Archive { .. } | SourceKind::WholeDisk { .. } => {
+                    None
+                }
             })
             .collect();
         group_spans(&volumes)
@@ -1446,7 +1518,7 @@ impl Sources {
             label: SharedString::from(label),
             format: parent.format.clone(),
             fs,
-            kind: parent.kind,
+            kind: parent.kind.clone(),
             availability,
             system: parent.system,
             role: parent.role,
@@ -1851,6 +1923,216 @@ impl Sources {
             .iter()
             .find(|disk| disk.group == SourceGroup::DiskImages && disk.path == path)
             .and_then(Disk::first_source)
+    }
+
+    /// Tells the sources which folder a window shows, so an archive on screen is never closed.
+    pub fn track_navigation(&mut self, navigation: &Entity<Navigation>) {
+        self.navigations.retain(|weak| weak.upgrade().is_some());
+        let weak = navigation.downgrade();
+        if !self.navigations.iter().any(|have| have == &weak) {
+            self.navigations.push(weak);
+        }
+    }
+
+    /// Opens the archive file at `path` in the background as a source, then `navigation` goes to
+    /// its top, with `outer` (the host folder holding the file) before it in the breadcrumb. An
+    /// archive already open is reused. A password-protected one asks first
+    /// ([`Self::password_ask`]); a failure is a footer notice.
+    ///
+    /// At most 8 archives stay open (spec 0.5, a few at a time): adding a 9th closes the least
+    /// recently used one that no window shows. A closed source's filesystem stays alive in the
+    /// history entries that hold it.
+    pub fn open_archive(
+        &mut self,
+        path: PathBuf,
+        outer: Location,
+        navigation: WeakEntity<Navigation>,
+        cx: &mut Context<Self>,
+    ) {
+        self.begin_archive(path, outer, navigation, None, cx);
+    }
+
+    /// The archive waiting for a password: its file name, and whether a password was refused.
+    pub fn password_ask(&self) -> Option<(SharedString, bool)> {
+        self.password_ask.as_ref().map(|ask| {
+            let name = ask.path.file_name().map_or_else(
+                || ask.path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            (SharedString::from(name), ask.wrong)
+        })
+    }
+
+    /// Tries the password the sheet collected.
+    pub fn submit_archive_password(&mut self, password: String, cx: &mut Context<Self>) {
+        let Some(ask) = self.password_ask.take() else {
+            return;
+        };
+        cx.notify();
+        self.begin_archive(ask.path, ask.outer, ask.navigation, Some(password), cx);
+    }
+
+    /// Drops the question without opening the archive.
+    pub fn cancel_archive_password(&mut self, cx: &mut Context<Self>) {
+        self.archive_request = self.archive_request.wrapping_add(1);
+        if self.password_ask.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn begin_archive(
+        &mut self,
+        path: PathBuf,
+        outer: Location,
+        navigation: WeakEntity<Navigation>,
+        password: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.archive_request = self.archive_request.wrapping_add(1);
+        let request = self.archive_request;
+        self.password_ask = None;
+        if password.is_none()
+            && let Some(id) = self.find_archive(&path)
+        {
+            self.touch_archive(id);
+            self.show_archive(id, outer, &navigation, cx);
+            return;
+        }
+        let gigabytes = cx
+            .try_global::<crate::state::settings::Settings>()
+            .map_or(2, |settings| settings.int_of("archive.cache_gb"))
+            .clamp(1, 64);
+        let cache_bytes = u64::try_from(gigabytes)
+            .unwrap_or(2)
+            .saturating_mul(1024 * 1024 * 1024);
+        let cache = Arc::clone(&self.archive_cache);
+        let dir = crate::state::search::cache_sibling("archives");
+        let tried = password.is_some();
+        let secret = Arc::new(Mutex::new(password));
+        let background = (path.clone(), Arc::clone(&secret));
+        cx.spawn(async move |this, cx| {
+            let (file, secret) = background;
+            let opened = cx
+                .background_executor()
+                .spawn(async move { open_archive_file(&file, dir, cache_bytes, &cache, secret) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.archive_request != request {
+                    return;
+                }
+                this.finish_archive(path, outer, navigation, tried, opened, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_archive(
+        &mut self,
+        path: PathBuf,
+        outer: Location,
+        navigation: WeakEntity<Navigation>,
+        tried: bool,
+        opened: EngineResult<Arc<ArchiveFs>>,
+        cx: &mut Context<Self>,
+    ) {
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        match opened {
+            Ok(fs) => {
+                let id = match self.find_archive(&path) {
+                    Some(existing) => existing,
+                    None => self.add_archive(path, &name, fs, cx),
+                };
+                self.touch_archive(id);
+                self.show_archive(id, outer, &navigation, cx);
+            }
+            Err(Error::PasswordRequired | Error::WrongPassword) => {
+                self.password_ask = Some(PasswordAsk {
+                    path,
+                    outer,
+                    navigation,
+                    wrong: tried,
+                });
+                cx.notify();
+            }
+            Err(error) => cx.emit(SourcesEvent::Notice {
+                text: open_failure_text(&name, &error),
+                failed: true,
+            }),
+        }
+    }
+
+    fn find_archive(&self, path: &Path) -> Option<SourceId> {
+        self.items.iter().find_map(|source| match &source.kind {
+            SourceKind::Archive { path: have } if have == path => Some(source.id),
+            _ => None,
+        })
+    }
+
+    fn touch_archive(&mut self, id: SourceId) {
+        self.archive_clock = self.archive_clock.saturating_add(1);
+        let clock = self.archive_clock;
+        if let Some(entry) = self.archives.iter_mut().find(|(have, _)| *have == id) {
+            entry.1 = clock;
+        }
+    }
+
+    fn show_archive(
+        &mut self,
+        id: SourceId,
+        outer: Location,
+        navigation: &WeakEntity<Navigation>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.source(id) else {
+            return;
+        };
+        let to = Location::archive_root(source, outer);
+        navigation
+            .update(cx, |navigation, cx| navigation.navigate(to, cx))
+            .ok();
+    }
+
+    /// Adds an opened archive as a source, closing the least recently used one first when 8 are
+    /// open.
+    fn add_archive(
+        &mut self,
+        path: PathBuf,
+        name: &str,
+        fs: Arc<ArchiveFs>,
+        cx: &mut Context<Self>,
+    ) -> SourceId {
+        let shown: Vec<SourceId> = self
+            .navigations
+            .iter()
+            .filter_map(WeakEntity::upgrade)
+            .filter_map(|navigation| navigation.read(cx).current().map(Location::source))
+            .collect();
+        if let Some(evicted) = eviction_choice(&self.archives, &shown) {
+            self.archives.retain(|(id, _)| *id != evicted);
+            self.items.retain(|source| source.id != evicted);
+        }
+        let id = self.next_source_id();
+        let format = fs.format().name();
+        self.items.push(Source {
+            id,
+            group: SourceGroup::Archives,
+            label: SharedString::from(name.to_owned()),
+            format: Some(SharedString::from(format)),
+            fs,
+            kind: SourceKind::Archive { path },
+            availability: Availability::Browsable,
+            system: None,
+            role: None,
+            snapshot: None,
+        });
+        self.archives.push((id, self.archive_clock));
+        cx.emit(SourcesEvent::Changed);
+        cx.notify();
+        id
     }
 
     fn next_source_id(&mut self) -> SourceId {

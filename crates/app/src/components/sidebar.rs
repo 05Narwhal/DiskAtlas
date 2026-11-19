@@ -410,6 +410,8 @@ impl Sidebar {
                 let source = sources.source(id)?;
                 match source.kind {
                     SourceKind::Host => Some(MenuTarget::SidebarPlace),
+                    // The sidebar never lists an archive.
+                    SourceKind::Archive { .. } => None,
                     SourceKind::Volume { .. } => Some(MenuTarget::SidebarVolume(VolumeFacts {
                         image: source.group == SourceGroup::DiskImages,
                         browsable: source.availability.is_browsable(),
@@ -501,7 +503,7 @@ impl Sidebar {
             Hit::Disk(id) => Some(id),
             Hit::Source(id) => match sources.source(id)?.kind {
                 SourceKind::Volume { disk, .. } | SourceKind::WholeDisk { disk } => Some(disk),
-                SourceKind::Host => None,
+                SourceKind::Host | SourceKind::Archive { .. } => None,
             },
         }
     }
@@ -900,13 +902,15 @@ impl Sidebar {
         let target = match hit {
             Hit::Pin(_) | Hit::Cloud(_) | Hit::PinHeader | Hit::Heading => return,
             Hit::Disk(disk) => PropertiesTarget::Disk { disk },
-            Hit::Source(source) => match self.sources.read(cx).source(source).map(|s| s.kind) {
-                Some(SourceKind::WholeDisk { disk }) => PropertiesTarget::Disk { disk },
-                Some(SourceKind::Host | SourceKind::Volume { .. }) => {
-                    PropertiesTarget::Volume { source }
+            Hit::Source(source) => {
+                match self.sources.read(cx).source(source).map(|s| s.kind.clone()) {
+                    Some(SourceKind::WholeDisk { disk }) => PropertiesTarget::Disk { disk },
+                    Some(
+                        SourceKind::Host | SourceKind::Archive { .. } | SourceKind::Volume { .. },
+                    ) => PropertiesTarget::Volume { source },
+                    None => return,
                 }
-                None => return,
-            },
+            }
         };
         PropertiesWindows::open_here(target, Request::default(), cx);
     }
@@ -953,7 +957,7 @@ impl Sidebar {
                 .and_then(|location| sources.source(location.source()))
                 .and_then(|source| match source.kind {
                     SourceKind::Volume { disk, .. } | SourceKind::WholeDisk { disk } => Some(disk),
-                    SourceKind::Host => None,
+                    SourceKind::Host | SourceKind::Archive { .. } => None,
                 })
         };
         if let Some(id) = disk {
@@ -2203,6 +2207,8 @@ impl Render for Sidebar {
                     SourceGroup::Disks => Section::Disks,
                     SourceGroup::DiskImages => Section::DiskImages,
                     SourceGroup::ThisComputer => Section::ThisComputer,
+                    // Never listed here: `entries` holds hosts and disks only.
+                    SourceGroup::Archives => continue,
                 };
                 sections.push((
                     section,

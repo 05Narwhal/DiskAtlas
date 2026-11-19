@@ -200,7 +200,7 @@ impl SpaceMap {
         let Some(source) = self.sources.read(cx).source(source_id) else {
             return;
         };
-        let kind = source.kind;
+        let kind = source.kind.clone();
         let browsable = source.availability.is_browsable();
         let fs = Arc::clone(&source.fs);
         // Free space is the volume's: shown at the top of a volume or a drive, not of a folder
@@ -213,6 +213,10 @@ impl SpaceMap {
                 .is_none_or(crate::components::storage_bar::is_drive_root);
 
         let input = match kind {
+            SourceKind::Archive { .. } => {
+                self.unavailable("An archive has no map of it.", cx);
+                return;
+            }
             SourceKind::WholeDisk { .. } => {
                 self.unavailable("This disk cannot be read, so there is no map of it.", cx);
                 return;

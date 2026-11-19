@@ -422,6 +422,19 @@ pub static SETTINGS: &[SettingDef] = &[
         },
         platforms: Platforms::ALL,
     },
+    SettingDef {
+        key: "archive.cache_gb",
+        section: Section::Disks,
+        label: "Archive cache",
+        help: "How much disk space the files taken out of opened archives may use",
+        kind: SettingKind::Int {
+            min: 1,
+            max: 64,
+            default: 2,
+            unit: "GB",
+        },
+        platforms: Platforms::ALL,
+    },
     // Quick Look
     SettingDef {
         platforms: Platforms {

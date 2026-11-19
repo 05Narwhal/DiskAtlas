@@ -42,6 +42,9 @@ pub struct Location {
     crumbs: Arc<[Crumb]>,
     /// A copy of the last crumb, so `node` and `name` need no fallible lookup.
     current: Crumb,
+    /// For the inside of an archive: the host folder holding the archive file. The breadcrumb
+    /// shows its path before the archive's own, and Up from the archive's root goes there.
+    outer: Option<Arc<Location>>,
 }
 
 impl Location {
@@ -56,7 +59,40 @@ impl Location {
             fs: Arc::clone(&source.fs),
             crumbs: Arc::from(vec![current.clone()]),
             current,
+            outer: None,
         }
+    }
+
+    /// The top of the archive `source`, opened from the host folder `outer`.
+    pub fn archive_root(source: &Source, outer: Location) -> Self {
+        Self {
+            outer: Some(Arc::new(outer)),
+            ..Self::root(source)
+        }
+    }
+
+    /// The host folder holding the archive this location is inside, if it is inside one.
+    pub fn outer(&self) -> Option<&Location> {
+        self.outer.as_deref()
+    }
+
+    /// How many breadcrumb segments come before this location's own path (the host path of the
+    /// archive file).
+    pub fn outer_depth(&self) -> usize {
+        self.outer.as_ref().map_or(0, |outer| {
+            outer.crumbs.len().saturating_add(outer.outer_depth())
+        })
+    }
+
+    /// The names of every breadcrumb segment: the host path, then the archive, then the folders
+    /// inside it.
+    pub fn flat_names(&self) -> Vec<SharedString> {
+        let mut names = self
+            .outer
+            .as_ref()
+            .map_or_else(Vec::new, |o| o.flat_names());
+        names.extend(self.crumbs.iter().map(|crumb| crumb.name.clone()));
+        names
     }
 
     /// The source this folder belongs to.
@@ -101,6 +137,7 @@ impl Location {
             fs: Arc::clone(&self.fs),
             crumbs,
             current,
+            outer: self.outer.clone(),
         }
     }
 
@@ -113,12 +150,17 @@ impl Location {
             fs: Arc::clone(&self.fs),
             crumbs: Arc::from(crumbs),
             current,
+            outer: self.outer.clone(),
         })
     }
 
-    /// The folder above, or `None` at the root.
+    /// The folder above, or `None` at the root. The root of an archive has the host folder that
+    /// holds the archive file above it.
     pub fn parent(&self) -> Option<Self> {
-        self.ancestor(self.crumbs.len().checked_sub(2)?)
+        match self.crumbs.len().checked_sub(2) {
+            Some(depth) => self.ancestor(depth),
+            None => self.outer.as_deref().cloned(),
+        }
     }
 
     /// The folder at `depth` on the path (0 is the root), or `None` when the path is not that deep.
@@ -130,6 +172,7 @@ impl Location {
             fs: Arc::clone(&self.fs),
             crumbs: Arc::from(path),
             current,
+            outer: self.outer.clone(),
         })
     }
 
@@ -182,7 +225,7 @@ impl History {
         expect(dead_code, reason = "no Up button yet; the history tests use it")
     )]
     pub fn can_go_up(&self) -> bool {
-        self.current().is_some_and(|here| here.crumbs.len() > 1)
+        self.current().is_some_and(|here| here.parent().is_some())
     }
 
     /// Goes to `to`, dropping any forward entries. `None` (and no change) when `to` is the folder
@@ -207,6 +250,25 @@ impl History {
         let focus = here.crumbs().get(below)?.name.clone();
         let target = here.ancestor(depth)?;
         self.push(target, Some(focus))
+    }
+
+    /// Goes to the segment at `depth` of the whole breadcrumb (see [`Location::flat_names`]):
+    /// a segment of the host path of an archive goes to that host folder, one of the archive's
+    /// own path to that folder inside it.
+    pub fn go_to_flat(&mut self, depth: usize) -> Option<Arrival> {
+        let here = self.current()?;
+        let offset = here.outer_depth();
+        let Some(inner) = depth.checked_sub(offset) else {
+            let outer = here.outer()?;
+            let host_depth = depth.checked_sub(outer.outer_depth())?;
+            let focus = match outer.crumbs().get(host_depth.saturating_add(1)) {
+                Some(crumb) => crumb.name.clone(),
+                None => here.crumbs().first()?.name.clone(),
+            };
+            let target = outer.ancestor(host_depth)?;
+            return self.push(target, Some(focus));
+        };
+        self.go_to_crumb(inner)
     }
 
     /// Steps back in history.
@@ -327,6 +389,12 @@ impl Navigation {
     /// Goes to the crumb at `depth` of the current path.
     pub fn go_to_crumb(&mut self, depth: usize, cx: &mut Context<Self>) {
         let arrival = self.history.go_to_crumb(depth);
+        Self::arrived(arrival, cx);
+    }
+
+    /// Goes to the segment at `depth` of the whole breadcrumb, archive path included.
+    pub fn go_to_flat_crumb(&mut self, depth: usize, cx: &mut Context<Self>) {
+        let arrival = self.history.go_to_flat(depth);
         Self::arrived(arrival, cx);
     }
 

@@ -49,6 +49,7 @@ use disk_atlas_lib::fs::{FileSystem, FinderCodes, NodeId, Stream};
 use disk_atlas_lib::io::block::BlockSource;
 use gpui::{App, ImageFormat, RenderImage, SharedString};
 
+pub mod archive;
 pub mod exif;
 pub mod highlight;
 pub mod html;
@@ -412,6 +413,7 @@ pub fn providers() -> &'static [&'static dyn PreviewProvider] {
         &media::MediaProvider,
         &table::TableProvider,
         &office::OfficeProvider,
+        &archive::ArchiveProvider,
         &text::TextProvider,
     ]
 }
