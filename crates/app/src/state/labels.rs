@@ -13,27 +13,37 @@
 //
 // See the LICENSE file for the full license text.
 
-//! Colour labels on host files and folders (`x1-explorer-parity.md` 3.10, decision X7).
+//! Colour labels, ratings and comments on host files and folders (`x1-explorer-parity.md` 3.10,
+//! decision X7; `x2-look-reach-preview.md` 3.8, unit S8).
 //!
 //! Windows and Linux have no Finder label, so Disk Atlas keeps its own: one file in the config
-//! folder, `labels`, holding a colour number (1 to 7, the Finder numbers) per absolute path. The
-//! store is one process-wide table, so the file operations (which know nothing of the UI) can
-//! keep it right when an item is renamed, moved or deleted, and lane Q's `label:` search tag
-//! can ask [`matches`] from any thread. The file is read from disk, so it is hostile: a size cap,
-//! an entry cap, every line checked, bad lines skipped.
+//! folder, `labels`, holding per absolute path a colour number (1 to 7, the Finder numbers), a
+//! star rating, a comment and the time of the last change. The store is one process-wide table,
+//! so the file operations (which know nothing of the UI) can keep it right when an item is
+//! renamed, moved or deleted, and lane Q's `label:` search tag can ask [`matches`] from any
+//! thread. The file is read from disk, so it is hostile: a size cap, an entry cap, every line
+//! checked, bad lines skipped.
 
 #![allow(
     dead_code,
-    reason = "`matches`, `paths_with` are the search tag's and tests' hooks"
+    reason = "`matches`, `paths_with` are the search tag's and tests' hooks; the rating, comment \
+              and sync items wait for S8 part b"
 )]
 
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The file's first line.
-const MAGIC: &str = "DATLABELS 1";
+use crate::platform::file_meta::{
+    ExternalMeta, ExternalTag, MAX_COMMENT, clean_comment, clean_rating,
+};
+
+/// The first line of the current file format.
+const MAGIC: &str = "DATLABELS 2";
+/// The first line of the older format (`colour <tab> path`), still read.
+const MAGIC_V1: &str = "DATLABELS 1";
 /// The largest labels file read.
 const MAX_FILE: u64 = 16 * 1024 * 1024;
 /// The most labelled paths kept.
@@ -123,10 +133,72 @@ pub fn colour_named(name: &str) -> Option<u8> {
     (1..=7).find(|&c| default_name(c).is_some_and(|n| n.eq_ignore_ascii_case(name.trim())))
 }
 
-/// The table: a normalised path to its colour.
+/// What the app keeps for one path.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// The label colour, 1 to 7, 0 for none.
+    pub colour: u8,
+    /// Stars, 1 to 5; `None` for unset.
+    pub rating: Option<u8>,
+    /// The comment, at most [`MAX_COMMENT`] bytes.
+    pub comment: Option<String>,
+    /// Unix seconds when the user last set any of the three in the app; 0 when unknown.
+    pub changed_at: u64,
+}
+
+impl Entry {
+    /// True when nothing is set (such an entry is not kept).
+    fn is_empty(&self) -> bool {
+        self.colour == 0 && self.rating.is_none() && self.comment.is_none()
+    }
+}
+
+/// The table: a normalised path to its entry.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Labels {
-    map: HashMap<String, u8>,
+    map: HashMap<String, Entry>,
+}
+
+/// Seconds since the Unix epoch, 0 if the clock is before it.
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// A comment as stored on a file line: backslash, tab and line breaks escaped.
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The inverse of [`escape`]; an unknown escape keeps the character after the backslash.
+fn unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('t') => out.push('\t'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some(other) => out.push(other),
+            None => {}
+        }
+    }
+    out
 }
 
 /// The key a path is stored under: lossy text, lower-cased on Windows (paths there ignore case).
@@ -149,71 +221,165 @@ fn is_within(candidate: &str, parent: &str) -> bool {
 }
 
 impl Labels {
-    /// Reads the file's text. Bad lines are skipped; too many entries end the read.
+    /// Reads the file's text (version 2, or the older version 1). Bad lines are skipped; too
+    /// many entries end the read.
     pub fn parse(text: &str) -> Self {
         let mut map = HashMap::new();
         let mut lines = text.lines();
-        if lines.next() != Some(MAGIC) {
-            return Self::default();
-        }
+        let v2 = match lines.next() {
+            Some(MAGIC) => true,
+            Some(MAGIC_V1) => false,
+            _ => return Self::default(),
+        };
         for line in lines {
             if map.len() >= MAX_ENTRIES {
                 break;
             }
-            let Some((colour, path)) = line.split_once('\t') else {
-                continue;
+            let parsed = if v2 {
+                Self::parse_v2(line)
+            } else {
+                Self::parse_v1(line)
             };
-            let Ok(colour) = colour.parse::<u8>() else {
-                continue;
-            };
-            if !(1..=7).contains(&colour) || path.is_empty() || path.len() > MAX_PATH {
-                continue;
+            if let Some((path, entry)) = parsed {
+                map.insert(key(Path::new(path)), entry);
             }
-            map.insert(key(Path::new(path)), colour);
         }
         Self { map }
     }
 
+    fn parse_v1(line: &str) -> Option<(&str, Entry)> {
+        let (colour, path) = line.split_once('\t')?;
+        let colour = colour.parse::<u8>().ok()?;
+        if !(1..=7).contains(&colour) || path.is_empty() || path.len() > MAX_PATH {
+            return None;
+        }
+        Some((
+            path,
+            Entry {
+                colour,
+                ..Entry::default()
+            },
+        ))
+    }
+
+    /// `colour <tab> rating <tab> changed_at <tab> comment <tab> path`; the path is the rest of
+    /// the line, so it may hold anything but a tab-free assumption does not apply to it.
+    fn parse_v2(line: &str) -> Option<(&str, Entry)> {
+        let mut parts = line.splitn(5, '\t');
+        let colour = parts.next()?.parse::<u8>().ok().filter(|c| *c <= 7)?;
+        let rating = match parts.next()? {
+            "-" => None,
+            text => clean_rating(Some(text.parse::<u8>().ok()?)),
+        };
+        let changed_at = parts.next()?.parse::<u64>().ok()?;
+        let comment = parts.next()?;
+        let path = parts.next()?;
+        if path.is_empty() || path.len() > MAX_PATH || comment.len() > MAX_COMMENT * 2 {
+            return None;
+        }
+        let entry = Entry {
+            colour,
+            rating,
+            comment: clean_comment(&unescape(comment)),
+            changed_at,
+        };
+        (!entry.is_empty()).then_some((path, entry))
+    }
+
     /// The file's text. Sorted, so a save of an unchanged table is the same bytes.
     pub fn render(&self) -> String {
-        let mut rows: Vec<(&String, &u8)> = self.map.iter().collect();
-        rows.sort();
+        let mut rows: Vec<(&String, &Entry)> = self.map.iter().collect();
+        rows.sort_by(|a, b| a.0.cmp(b.0));
         let mut out = String::with_capacity(16 + rows.len() * 48);
         out.push_str(MAGIC);
         out.push('\n');
-        for (path, colour) in rows {
+        for (path, entry) in rows {
             // A path with a line break could forge another row; none is ever stored.
             if path.contains(['\n', '\r']) {
                 continue;
             }
-            out.push_str(&format!("{colour}\t{path}\n"));
+            let rating = entry
+                .rating
+                .map_or_else(|| "-".to_owned(), |r| r.to_string());
+            let comment = entry.comment.as_deref().map(escape).unwrap_or_default();
+            out.push_str(&format!(
+                "{}\t{rating}\t{}\t{comment}\t{path}\n",
+                entry.colour, entry.changed_at
+            ));
         }
         out
     }
 
+    /// The entry of `path`, if any of its fields is set.
+    pub fn entry(&self, path: &Path) -> Option<Entry> {
+        self.map.get(&key(path)).cloned()
+    }
+
     /// The colour of `path`, 0 for none.
     pub fn get(&self, path: &Path) -> u8 {
-        self.map.get(&key(path)).copied().unwrap_or(0)
+        self.map.get(&key(path)).map_or(0, |e| e.colour)
+    }
+
+    /// The key `path` is stored under, if it can be stored.
+    fn storable(path: &Path) -> Option<String> {
+        let k = key(path);
+        (!k.is_empty() && k.len() <= MAX_PATH && !k.contains(['\n', '\r', '\t'])).then_some(k)
+    }
+
+    /// Applies `change` to the entry of each path (a missing one starts empty), stamps a changed
+    /// entry and drops an emptied one. True when anything changed.
+    fn edit(&mut self, paths: &[PathBuf], mut change: impl FnMut(&mut Entry) -> bool) -> bool {
+        let mut changed = false;
+        for path in paths {
+            let Some(k) = Self::storable(path) else {
+                continue;
+            };
+            if self.map.len() >= MAX_ENTRIES && !self.map.contains_key(&k) {
+                continue;
+            }
+            let mut entry = self.map.get(&k).cloned().unwrap_or_default();
+            if !change(&mut entry) {
+                continue;
+            }
+            changed = true;
+            entry.changed_at = now_secs();
+            if entry.is_empty() {
+                self.map.remove(&k);
+            } else {
+                self.map.insert(k, entry);
+            }
+        }
+        changed
     }
 
     /// Sets (1 to 7) or clears (0) the label of each path. Returns true when anything changed.
     pub fn set(&mut self, paths: &[PathBuf], colour: u8) -> bool {
-        let mut changed = false;
-        for path in paths {
-            let k = key(path);
-            if k.is_empty() || k.len() > MAX_PATH || k.contains(['\n', '\r', '\t']) {
-                continue;
-            }
-            if (1..=7).contains(&colour) {
-                if self.map.len() >= MAX_ENTRIES && !self.map.contains_key(&k) {
-                    continue;
-                }
-                changed |= self.map.insert(k, colour) != Some(colour);
-            } else {
-                changed |= self.map.remove(&k).is_some();
-            }
-        }
-        changed
+        let colour = if (1..=7).contains(&colour) { colour } else { 0 };
+        self.edit(paths, |e| {
+            let was = e.colour;
+            e.colour = colour;
+            was != colour
+        })
+    }
+
+    /// Sets (1 to 5 stars) or clears (`None`, 0) the rating of each path.
+    pub fn set_rating(&mut self, paths: &[PathBuf], rating: Option<u8>) -> bool {
+        let rating = clean_rating(rating);
+        self.edit(paths, |e| {
+            let was = e.rating;
+            e.rating = rating;
+            was != rating
+        })
+    }
+
+    /// Sets or clears the comment of one path (cleaned and cut as [`clean_comment`] says).
+    pub fn set_comment(&mut self, path: &Path, comment: Option<String>) -> bool {
+        let comment = comment.as_deref().and_then(clean_comment);
+        self.edit(&[path.to_path_buf()], |e| {
+            let changed = e.comment != comment;
+            e.comment.clone_from(&comment);
+            changed
+        })
     }
 
     /// An item (and everything under it) moved or was renamed.
@@ -229,9 +395,9 @@ impl Labels {
             .cloned()
             .collect();
         for old in &hit {
-            if let Some(colour) = self.map.remove(old) {
+            if let Some(entry) = self.map.remove(old) {
                 self.map
-                    .insert(format!("{to}{}", &old[from.len()..]), colour);
+                    .insert(format!("{to}{}", &old[from.len()..]), entry);
             }
         }
         !hit.is_empty()
@@ -251,8 +417,8 @@ impl Labels {
     /// How many paths carry each colour (index 1 to 7; index 0 is unused).
     pub fn counts(&self) -> [usize; 8] {
         let mut counts = [0; 8];
-        for &colour in self.map.values() {
-            counts[usize::from(colour & 7)] += 1;
+        for entry in self.map.values() {
+            counts[usize::from(entry.colour & 7)] += 1;
         }
         counts
     }
@@ -262,7 +428,7 @@ impl Labels {
         let mut paths: Vec<PathBuf> = self
             .map
             .iter()
-            .filter(|&(_, &c)| c == colour)
+            .filter(|&(_, e)| e.colour == colour)
             .map(|(k, _)| PathBuf::from(k))
             .collect();
         paths.sort();
@@ -333,6 +499,21 @@ pub fn set(paths: &[PathBuf], colour: u8) -> bool {
     store().set(paths, colour)
 }
 
+/// The whole entry of `path`.
+pub fn entry(path: &Path) -> Option<Entry> {
+    store().entry(path)
+}
+
+/// Sets or clears the star rating of each path. True when anything changed (then [`save`] it).
+pub fn set_rating(paths: &[PathBuf], rating: Option<u8>) -> bool {
+    store().set_rating(paths, rating)
+}
+
+/// Sets or clears the comment of a path. True when anything changed (then [`save`] it).
+pub fn set_comment(path: &Path, comment: Option<String>) -> bool {
+    store().set_comment(path, comment)
+}
+
 /// Hook for rename and move. True when anything changed.
 pub fn moved(from: &Path, to: &Path) -> bool {
     store().moved(from, to)
@@ -353,6 +534,76 @@ pub fn paths_with(colour: u8) -> Vec<PathBuf> {
     store().paths_with(colour)
 }
 
+/// What the app does with a file's own copy of the metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resolution {
+    /// The file's values replace ours.
+    TakeFile,
+    /// Ours stand; `write` says the file differs and should be rewritten from ours.
+    KeepOurs { write: bool },
+    /// Both agree; nothing to do.
+    Same,
+}
+
+/// The label colour a file's tags say: the first tag with a Finder colour index, else the first
+/// whose name is a default label name.
+pub fn colour_from_tags(tags: &[ExternalTag]) -> Option<u8> {
+    tags.iter()
+        .find_map(|t| t.colour.filter(|c| (1..=7).contains(c)))
+        .or_else(|| tags.iter().find_map(|t| colour_named(&t.name)))
+}
+
+/// The tag list to write for a label: `existing` without any label-named tag, plus the label's
+/// display name with its Finder colour index (when `colour` is 1 to 7).
+pub fn tags_for(colour: u8, existing: &[ExternalTag]) -> Vec<ExternalTag> {
+    let label = (1..=7).contains(&colour).then(|| name(colour));
+    let mut out: Vec<ExternalTag> = existing
+        .iter()
+        .filter(|t| {
+            colour_named(&t.name).is_none()
+                && !label
+                    .as_deref()
+                    .is_some_and(|l| l.eq_ignore_ascii_case(t.name.trim()))
+        })
+        .cloned()
+        .collect();
+    if let Some(label) = label {
+        out.push(ExternalTag {
+            name: label,
+            colour: Some(colour),
+        });
+    }
+    out
+}
+
+/// The conflict rule (spec 3.8): the file wins when its mtime is newer than our `changed_at`,
+/// else ours wins. Values compared are colour, rating (0 is unset) and comment; tags that are
+/// not label names do not count. With nothing of ours, a file that carries any value wins.
+/// `KeepOurs { write: false }` is never returned today: values that agree give `Same`.
+pub fn resolve(
+    ours: Option<&Entry>,
+    file: Option<&ExternalMeta>,
+    file_mtime: Option<u64>,
+) -> Resolution {
+    let (f_colour, f_rating, f_comment) = file.map_or((0, None, None), |m| {
+        (
+            colour_from_tags(&m.tags).unwrap_or(0),
+            clean_rating(m.rating),
+            m.comment.as_deref().and_then(clean_comment),
+        )
+    });
+    let (o_colour, o_rating, o_comment, o_at) = ours.map_or((0, None, None, 0), |e| {
+        (e.colour, e.rating, e.comment.clone(), e.changed_at)
+    });
+    if (f_colour, f_rating, &f_comment) == (o_colour, o_rating, &o_comment) {
+        return Resolution::Same;
+    }
+    if ours.is_none() || file_mtime.is_some_and(|m| m > o_at) {
+        return Resolution::TakeFile;
+    }
+    Resolution::KeepOurs { write: true }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,11 +612,18 @@ mod tests {
         PathBuf::from(s)
     }
 
+    fn tag(name: &str, colour: Option<u8>) -> ExternalTag {
+        ExternalTag {
+            name: name.into(),
+            colour,
+        }
+    }
+
     #[test]
     fn names_are_cleaned_and_fall_back() {
         assert_eq!(
             clean_name(
-                "  Work 
+                "  Work
 "
             ),
             Some("Work".into())
@@ -409,7 +667,7 @@ mod tests {
     #[test]
     fn hostile_file_is_survived() {
         let text = format!(
-            "{MAGIC}\n9\t/bad-colour\nx\t/nan\n3\t\n3\t{}\nno tab\n4\t/ok\n",
+            "{MAGIC_V1}\n9\t/bad-colour\nx\t/nan\n3\t\n3\t{}\nno tab\n4\t/ok\n",
             "z".repeat(MAX_PATH + 1)
         );
         let l = Labels::parse(&text);
@@ -427,5 +685,117 @@ mod tests {
         assert_eq!(colour_named(" red "), Some(6));
         assert_eq!(colour_named("nope"), None);
         assert_eq!(default_name(0), None);
+    }
+
+    #[test]
+    fn v1_file_still_loads_and_v2_round_trips() {
+        let l = Labels::parse("DATLABELS 1\n6\t/a/b\n");
+        assert_eq!(l.get(&p("/a/b")), 6);
+        let mut l = Labels::default();
+        let nasty = "line1\nline2\twith tab \\ backslash \\n literal";
+        assert!(l.set(&[p("/a/b")], 3));
+        assert!(l.set_rating(&[p("/a/b"), p("/c")], Some(4)));
+        assert!(l.set_comment(&p("/c"), Some(nasty.into())));
+        assert!(!l.set_comment(&p("/c"), Some(nasty.into())));
+        let text = l.render();
+        assert!(text.starts_with("DATLABELS 2\n"));
+        let again = Labels::parse(&text);
+        assert_eq!(again, l);
+        assert_eq!(
+            again.entry(&p("/c")).unwrap().comment.as_deref(),
+            Some(nasty)
+        );
+        assert_eq!(again.get(&p("/c")), 0);
+        // An entry with nothing set is dropped.
+        assert!(l.set(&[p("/a/b")], 0));
+        assert!(l.set_rating(&[p("/a/b")], None));
+        assert!(l.entry(&p("/a/b")).is_none());
+        assert!(l.entry(&p("/c")).unwrap().changed_at > 0);
+    }
+
+    #[test]
+    fn hostile_v2_lines() {
+        let long = "c".repeat(10_000);
+        let text = format!(
+            "{MAGIC}\n\
+             0\t9\t5\t\t/clamped\n\
+             0\tx\t5\t\t/bad-rating\n\
+             0\t-\t5\t{long}\t/huge-comment\n\
+             0\t-\t5\t\t/empty\n\
+             8\t3\t5\t\t/bad-colour\n\
+             1\t-\tx\t\t/bad-time\n\
+             1\t-\t5\n\
+             2\t-\t7\t\ta\tpath with tab\n"
+        );
+        let l = Labels::parse(&text);
+        assert_eq!(l.entry(&p("/clamped")).unwrap().rating, Some(5));
+        assert!(l.entry(&p("/bad-rating")).is_none());
+        assert!(l.entry(&p("/huge-comment")).is_none());
+        assert!(l.entry(&p("/empty")).is_none());
+        assert!(l.entry(&p("/bad-colour")).is_none());
+        assert!(l.entry(&p("/bad-time")).is_none());
+        // The path is the rest of the line, so a tab inside it survives the read.
+        assert_eq!(l.get(&p("a\tpath with tab")), 2);
+        let mut l = Labels::default();
+        let big = "é".repeat(5000);
+        assert!(l.set_comment(&p("/x"), Some(big)));
+        assert!(l.entry(&p("/x")).unwrap().comment.unwrap().len() <= MAX_COMMENT);
+    }
+
+    #[test]
+    fn conflict_rule() {
+        let ours = Entry {
+            colour: 6,
+            rating: Some(3),
+            comment: Some("mine".into()),
+            changed_at: 1000,
+        };
+        let same = ExternalMeta {
+            tags: vec![tag("Red", Some(6)), tag("other", None)],
+            rating: Some(3),
+            comment: Some("mine".into()),
+        };
+        assert_eq!(
+            resolve(Some(&ours), Some(&same), Some(5000)),
+            Resolution::Same
+        );
+        let theirs = ExternalMeta {
+            rating: Some(5),
+            ..same.clone()
+        };
+        assert_eq!(
+            resolve(Some(&ours), Some(&theirs), Some(2000)),
+            Resolution::TakeFile
+        );
+        assert_eq!(
+            resolve(Some(&ours), Some(&theirs), Some(500)),
+            Resolution::KeepOurs { write: true }
+        );
+        assert_eq!(
+            resolve(Some(&ours), Some(&theirs), None),
+            Resolution::KeepOurs { write: true }
+        );
+        assert_eq!(resolve(None, Some(&theirs), Some(1)), Resolution::TakeFile);
+        assert_eq!(resolve(None, None, None), Resolution::Same);
+        assert_eq!(
+            resolve(None, Some(&ExternalMeta::default()), Some(9)),
+            Resolution::Same
+        );
+    }
+
+    #[test]
+    fn label_and_tags() {
+        let existing = [tag("Work", None), tag("red", Some(6)), tag("Green", None)];
+        assert_eq!(
+            tags_for(4, &existing),
+            vec![tag("Work", None), tag("Blue", Some(4))]
+        );
+        assert_eq!(tags_for(0, &existing), vec![tag("Work", None)]);
+        assert_eq!(colour_from_tags(&existing), Some(6));
+        assert_eq!(
+            colour_from_tags(&[tag("Work", None), tag("green", None)]),
+            Some(2)
+        );
+        assert_eq!(colour_from_tags(&[tag("Work", Some(0))]), None);
     }
 }

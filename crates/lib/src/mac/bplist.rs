@@ -465,6 +465,94 @@ fn civil(seconds: i64) -> Option<String> {
     ))
 }
 
+/// Appends a string object: ASCII as marker 0x5_, anything else as UTF-16BE 0x6_. A length of
+/// 15 or more goes in an integer object after the marker.
+fn push_string(out: &mut Vec<u8>, text: &str) {
+    let (kind, units, body): (u8, usize, Vec<u8>) = if text.is_ascii() {
+        (0x50, text.len(), text.as_bytes().to_vec())
+    } else {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let body = units.iter().flat_map(|unit| unit.to_be_bytes()).collect();
+        (0x60, units.len(), body)
+    };
+    push_count(out, kind, units);
+    out.extend_from_slice(&body);
+}
+
+/// A marker of `kind` with the count in its low nibble, or in an integer object after it.
+fn push_count(out: &mut Vec<u8>, kind: u8, count: usize) {
+    if let Ok(small) = u8::try_from(count)
+        && small < 15
+    {
+        out.push(kind | small);
+    } else if let Ok(n) = u8::try_from(count) {
+        out.extend_from_slice(&[kind | 0x0F, 0x10, n]);
+    } else if let Ok(n) = u16::try_from(count) {
+        out.extend_from_slice(&[kind | 0x0F, 0x11]);
+        out.extend_from_slice(&n.to_be_bytes());
+    } else {
+        let n = u32::try_from(count).unwrap_or(u32::MAX);
+        out.extend_from_slice(&[kind | 0x0F, 0x12]);
+        out.extend_from_slice(&n.to_be_bytes());
+    }
+}
+
+/// The low `size` bytes of `n`, big-endian.
+fn push_uint(out: &mut Vec<u8>, n: usize, size: u8) {
+    let wide = u64::try_from(n).unwrap_or(u64::MAX).to_be_bytes();
+    let skip = wide.len().saturating_sub(usize::from(size));
+    out.extend(wide.iter().skip(skip));
+}
+
+/// The offset table and trailer after the objects, whose start offsets are `offsets`.
+fn finish(mut out: Vec<u8>, offsets: &[usize]) -> Vec<u8> {
+    let table = out.len();
+    let offset_size: u8 = if table <= 0xFF {
+        1
+    } else if table <= 0xFFFF {
+        2
+    } else {
+        4
+    };
+    let ref_size: u8 = if offsets.len() <= 0xFF { 1 } else { 2 };
+    for &offset in offsets {
+        push_uint(&mut out, offset, offset_size);
+    }
+    out.extend_from_slice(&[0; 6]);
+    out.push(offset_size);
+    out.push(ref_size);
+    out.extend_from_slice(&u64::try_from(offsets.len()).unwrap_or(0).to_be_bytes());
+    out.extend_from_slice(&0u64.to_be_bytes());
+    out.extend_from_slice(&u64::try_from(table).unwrap_or(0).to_be_bytes());
+    out
+}
+
+/// A property list whose root is a single string.
+pub fn encode_string(text: &str) -> Vec<u8> {
+    let mut out = MAGIC.to_vec();
+    let at = out.len();
+    push_string(&mut out, text);
+    finish(out, &[at])
+}
+
+/// A property list whose root is an array of strings (the shape of a tag list). The caller keeps
+/// the count and lengths sane; at most 65,534 items are written.
+pub fn encode_strings(items: &[&str]) -> Vec<u8> {
+    let items = items.get(..usize::from(u16::MAX - 1)).unwrap_or(items);
+    let ref_size: u8 = if items.len() < 0xFF { 1 } else { 2 };
+    let mut out = MAGIC.to_vec();
+    let mut offsets = vec![out.len()];
+    push_count(&mut out, 0xA0, items.len());
+    for number in 1..=items.len() {
+        push_uint(&mut out, number, ref_size);
+    }
+    for item in items {
+        offsets.push(out.len());
+        push_string(&mut out, item);
+    }
+    finish(out, &offsets)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -610,6 +698,46 @@ mod tests {
             }
             let _ = parse(&bytes);
         }
+    }
+
+    #[test]
+    fn encoder_round_trips_through_the_parser() {
+        let long = "x".repeat(300);
+        let wide = "é".repeat(20);
+        for items in [
+            vec![],
+            vec![
+                "Red
+6",
+            ],
+            vec![
+                "Zażółć
+2",
+                "plain",
+                long.as_str(),
+                wide.as_str(),
+            ],
+        ] {
+            let bytes = encode_strings(&items);
+            let value = parse(&bytes).unwrap();
+            let got: Vec<&str> = value
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect();
+            assert_eq!(got, items);
+        }
+        let many: Vec<String> = (0..300).map(|n| format!("tag number {n}")).collect();
+        let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+        let value = parse(&encode_strings(&refs)).unwrap();
+        assert_eq!(value.as_array().unwrap().len(), 300);
+        for text in ["", "short", "exactly15chars!", &long, &wide, "日本語"] {
+            let value = parse(&encode_string(text)).unwrap();
+            assert_eq!(value.as_str(), Some(text));
+        }
+        // A string past 64 KiB makes a list the parser's own cap refuses, not one that panics.
+        let _ = parse(&encode_string(&"y".repeat(70_000)));
     }
 }
 
