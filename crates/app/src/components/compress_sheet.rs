@@ -442,9 +442,11 @@ impl Render for CompressSheet {
                 .on_action(cx.listener(move |this, _: &controls::Press, _, cx| {
                     this.pick_format(index, cx);
                 }))
-                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     if !event.is_keyboard() {
                         this.pick_format(index, cx);
+                        // A mouse pick hands the keys back to the name, so typing and Enter work.
+                        window.focus(&this.name_focus);
                     }
                 }));
             formats = formats.child(fade_chip(
@@ -463,9 +465,10 @@ impl Render for CompressSheet {
                 .on_action(cx.listener(move |this, _: &controls::Press, _, cx| {
                     this.pick_level(index, cx);
                 }))
-                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     if !event.is_keyboard() {
                         this.pick_level(index, cx);
+                        window.focus(&this.name_focus);
                     }
                 }));
             levels = levels.child(fade_chip(button, id, index == self.level, &colors, reduced));

@@ -97,7 +97,29 @@ pub fn file_name(typed: &str, format: WriteFormat) -> String {
     };
     let stem = stem.trim().trim_matches('.');
     let stem = if stem.is_empty() { "Archive" } else { stem };
+    // Windows maps CON, NUL, COM1 and the rest to devices whatever the ending: keep them names.
+    if is_device_name(stem) {
+        return format!("_{stem}{ending}");
+    }
     format!("{stem}{ending}")
+}
+
+/// A name Windows reads as a device ("CON", "nul", "COM1", "LPT9"), checked on the part before
+/// the first dot, as Windows does.
+fn is_device_name(stem: &str) -> bool {
+    let base = stem
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((base.starts_with("COM") || base.starts_with("LPT"))
+            && base.len() == 4
+            && base
+                .as_bytes()
+                .get(3)
+                .is_some_and(|digit| (b'1'..=b'9').contains(digit)))
 }
 
 /// The archive's path: beside the first item.
@@ -108,6 +130,15 @@ pub fn destination(items: &[PathBuf], name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_names_stay_names() {
+        assert_eq!(file_name("CON", WriteFormat::Zip), "_CON.zip");
+        assert_eq!(file_name("nul.tar.gz", WriteFormat::TarGz), "_nul.tar.gz");
+        assert_eq!(file_name("com1", WriteFormat::SevenZ), "_com1.7z");
+        assert_eq!(file_name("COM0", WriteFormat::Zip), "COM0.zip");
+        assert_eq!(file_name("console", WriteFormat::Zip), "console.zip");
+    }
 
     #[test]
     fn the_default_name_follows_the_selection() {
