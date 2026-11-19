@@ -880,6 +880,7 @@ fn describe_disk(sources: &Sources, id: DiskId) -> Option<DiskDescription> {
                 Availability::Failed(text) => Err(text.clone()),
                 Availability::NoDisc => Err(SharedString::from("no disc")),
                 Availability::Disconnected => Err(SharedString::from("disconnected")),
+                Availability::DeviceLocked => Err(SharedString::from("locked")),
             };
             Some((
                 source.label.clone(),
@@ -1606,7 +1607,10 @@ impl Properties {
         let fs = Arc::clone(&src.fs);
         let volume_len = match src.kind {
             SourceKind::Volume { len, .. } => Some(len),
-            SourceKind::Host | SourceKind::Archive { .. } | SourceKind::WholeDisk { .. } => None,
+            SourceKind::Host
+            | SourceKind::Archive { .. }
+            | SourceKind::WholeDisk { .. }
+            | SourceKind::Portable { .. } => None,
         };
         let sizes = self.env.sizes.read(cx);
         let table = sizes.table(source);

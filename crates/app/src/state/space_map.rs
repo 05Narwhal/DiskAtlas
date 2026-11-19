@@ -217,6 +217,13 @@ impl SpaceMap {
                 self.unavailable("An archive has no map of it.", cx);
                 return;
             }
+            SourceKind::Portable { .. } => {
+                self.unavailable(
+                    "A phone or camera does not say where its files lie on its storage.",
+                    cx,
+                );
+                return;
+            }
             SourceKind::WholeDisk { .. } => {
                 self.unavailable("This disk cannot be read, so there is no map of it.", cx);
                 return;
