@@ -13,7 +13,14 @@ readme = "../../README.md"
 name = "disk_atlas_lib"
 path = "src/lib.rs"
 
+# `rar` (default): the RAR reader on a vendored libarchive, built with CMake by
+# disk-atlas-libarchive-sys. A machine without CMake builds with `--no-default-features`.
+[features]
+default = ["rar"]
+rar = ["dep:disk-atlas-libarchive-sys"]
+
 [dependencies]
+disk-atlas-libarchive-sys = { workspace = true, optional = true }
 base64.workspace = true
 flate2.workspace = true
 lzma-rust2.workspace = true

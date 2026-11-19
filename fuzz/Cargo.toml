@@ -268,3 +268,10 @@ path = "fuzz_targets/archive_7z.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "archive_rar"
+path = "fuzz_targets/archive_rar.rs"
+test = false
+doc = false
+bench = false
