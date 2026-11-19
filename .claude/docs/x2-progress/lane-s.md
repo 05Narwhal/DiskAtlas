@@ -284,7 +284,7 @@ Parts: **a** WPD engine + GVfs discovery (done); **b** devices in the app: Disks
 - The footer bar is indeterminate until `copy_in` has planned the host walk and sent its total.
 - Linux GVfs not wired (`gvfs_devices()` exists; cannot compile here). From earlier parts: `Metadata::new` in the lib, dates as UTC unchecked, a big `Commit` or recursive delete is one COM call under the 30 s timeout.
 
-## S7 ◆: iPhone and iPad over `idevice` (§3.7). In progress
+## S7 ◆: iPhone and iPad over `idevice` (§3.7). Done (3 sessions, 2026-11-19; `dev` fast-forwarded)
 
 Parts: **a** engine (done); **b** devices in the app: Disks rows (phone glyph), two volumes per device ("Media" over AFC, "Apps" with one folder per File Sharing app), states on the row (`ServiceMissing` → `service_hint()`, Trust/Locked/NotPaired), a poll like WPD's, copy-out through the existing path; **c** writes (upload into AFC folders and app Documents, New folder, Delete always asks) through a `PortableWriter` that wraps `IosFs` as it wraps `WpdFs`, then the ◆ checkpoint.
 
@@ -312,11 +312,24 @@ Parts: **a** engine (done); **b** devices in the app: Disks rows (phone glyph), 
 - **Run against Julian's real iPhone (iPhone 12, iOS, USB + Wi-Fi)**: "Julian's iPhone" 119.2 GB, phone glyph, Media lists DCIM, Downloads, Books, Recordings, etc. (21 items, first page 30 ms); Apps lists 14 File Sharing apps; VLC's Documents opens through house_arrest (4 ms). The WPD "Apple iPhone" row is gone. Shots: `shots/s7b-sidebar-dark.png`, `s7b-apps-dark.png`, `s7b-vlc-dark.png`.
 - Checks: fmt, clippy `-D warnings` (app) clean, `cargo test -p disk-atlas -- ios portable wpd sources` 61 pass (new: `ios_diff_finds_plugs_unplugs_and_unlocks`, `ios_wait_text_says_what_to_do`, `same_iphone_matches_the_serial_in_a_pnp_id`, `an_apple_wpd_interface_is_the_one_ready_iphone`). Workspace tests not run (checkpoint is part c).
 
-### Left for part c
+### Done (part c, session 3, 2026-11-19, `a3683df`, opus-engineer for the engine, lead inline for the app; ◆ checkpoint)
 
-- Writes (upload into Media folders and app Documents, New folder, Delete always asks) through `PortableWriter` wrapping `IosFs`; the engine is read-only (AFC `RdOnly`), so this needs an engine part first (opus-engineer) and the lead's review.
-- The ServiceMissing hint on a row (above). Not seen yet: the waiting text (phone was already trusted and unlocked), unplug while listing, copy-out of a big video. `platform/mod.rs` still has `allow(dead_code)` on `ios` (part c items and test-only helpers).
-- Light screenshots and the workspace gates at the ◆ checkpoint.
+- **Engine** (`platform/ios.rs`, no `unsafe`): `IosFs::{writable, can_delete, create_folder, copy_in, delete}` with `WpdFs`'s signatures. WPD's host-side planning (`check_device_name`, `free_name`, `plan_sources`, `CopyInProgress`/`CopyInReport`, `limit_error`) moved to the new `platform/upload.rs` (all platforms) and is shared. **AFC has no O_EXCL and `WrOnly` truncates**: every `MakeDir` and `Put` asks `get_file_info_raw` first and refuses an existing path (`Fail::Exists`); top-level clashes get "name (2)" from the listing. Upload in 1 MiB chunks, each a `Reply::Progress(bytes)` that resets the 30 s wait; cancel or any non-fatal error closes the handle and removes the partial file; host mtime set afterwards (best effort). Delete is `remove`/`remove_all` per node, 300 s on the device (310 s wait); refuses the root, the Apps root, app folders and each app's `/Documents`; forgets removed subtrees, clears every listing after a failure. Writing into the Apps root says "Choose an app's folder first". Lead review: accepted; **one fix**: `delete` held the listing lock while taking the node table (un-nested).
+- **App**: `PortableWriter` is now `Backend::{Wpd (Windows), Ios}` on every platform (the uninhabited non-Windows form is gone); `PortableWriter::ios(fs)` is set on the Media and Apps volumes, so New folder, Paste/drop (`Work::CopyIn`) and Delete (always asks) from S6 apply to iPhones. `Sources::disk_hint`: an Apple WPD device (`vid_05ac`) while usbmuxd is missing gets a faint second line under its heading, "Photos only. Install Apple Devices from the Microsoft Store, or iTunes." (tooltip with the full text). `allow(dead_code)` removed from `ios` and `upload` (kept on `list_file_sharing_apps` only).
+- Checkpoint: fmt, clippy `-D warnings` (workspace), `cargo test --workspace` (lib 1206, app 1062) pass. Live with Julian's iPhone (read-only on purpose; no writes to his phone without him): Media lists, a file row's menu offers Delete (`shots/s7c-menu-dark.png`), `s7c-sidebar-dark.png`. **No light pair**: no new surface shows here (the hint needs the service missing), and the settings file is not live-reloaded (Settings › Appearance would be the way).
+
+### Left / deviations (S7)
+
+- **Writes never run against a device.** First hand-check below.
+- New folder and Paste are offered at the Apps root and fail there with the footer error (no per-folder writability in `SourceFacts`). Command bar New/Paste/Delete stay host-gated (as S6).
+- The exists check races with another AFC client; names in the listing are display names (sanitised), so a raw device name that sanitised differently is caught by the device check as an error instead of a free name.
+- From part b: the waiting text, unplug while listing, a big video copy-out not seen; two iPhones on USB keep both WPD rows; idevice's AFC packet length unbounded inside the library.
+
+### Hand-check for Julian (S7 part c)
+
+- On the iPhone: Media › Downloads, New folder (Ctrl+Shift+N) makes "New folder"; drag a host folder of a few files onto it: footer progress, toast "Copied N items to Media"; the files show with their host dates. Cancel a big file mid-way: no half file on the phone. Delete the folder: "Delete “New folder” from Media? This cannot be undone.", then it is gone (check in the Files app too).
+- Apps › VLC (or any File Sharing app): drop a video into it; VLC shows it. Delete it from there. New folder on the Apps list itself says "Choose an app's folder first".
+- With Apple Devices uninstalled or its service stopped: the WPD "Apple iPhone" row shows "Photos only. Install Apple Devices…".
 
 ### Hand-check for Julian (S7 part b)
 
