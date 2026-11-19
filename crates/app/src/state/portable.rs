@@ -14,15 +14,17 @@
 // See the LICENSE file for the full license text.
 
 //! Writing to a phone or camera (`x2-look-reach-preview.md` 3.6): the handle a portable source
-//! keeps for its writes, and the words and rules around them. Only Windows has the WPD backend;
-//! elsewhere the handle cannot exist, so the rest of the app needs no `cfg`.
+//! keeps for its writes, and the words and rules around them. WPD exists only on Windows; the
+//! iPhone backend (AFC, 3.7) everywhere. The rest of the app needs no `cfg`.
 
 use std::path::PathBuf;
-#[cfg(windows)]
 use std::sync::Arc;
 
 use disk_atlas_lib::error::Error;
 use disk_atlas_lib::fs::NodeId;
+
+use crate::platform::ios::IosFs;
+use crate::platform::upload::CopyInProgress;
 
 /// What a copy to a device did, for the transfer queue.
 #[derive(Debug, Default, Clone, Copy)]
@@ -42,13 +44,18 @@ pub struct CopyingIn {
     pub files_done: u64,
 }
 
-/// The write side of one storage of a phone or camera.
+/// The write side of one storage of a phone or camera: a WPD storage (Windows) or an iPhone's
+/// Media or Apps volume over AFC (every platform, `x2-look-reach-preview.md` 3.7).
 #[derive(Clone)]
 pub struct PortableWriter {
+    backend: Backend,
+}
+
+#[derive(Clone)]
+enum Backend {
     #[cfg(windows)]
-    fs: Arc<crate::platform::wpd::WpdFs>,
-    #[cfg(not(windows))]
-    never: std::convert::Infallible,
+    Wpd(Arc<crate::platform::wpd::WpdFs>),
+    Ios(Arc<IosFs>),
 }
 
 impl std::fmt::Debug for PortableWriter {
@@ -58,72 +65,64 @@ impl std::fmt::Debug for PortableWriter {
 }
 
 impl PartialEq for PortableWriter {
-    #[cfg(windows)]
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.fs, &other.fs)
-    }
-
-    #[cfg(not(windows))]
-    fn eq(&self, _: &Self) -> bool {
-        match self.never {}
+        match (&self.backend, &other.backend) {
+            #[cfg(windows)]
+            (Backend::Wpd(a), Backend::Wpd(b)) => Arc::ptr_eq(a, b),
+            (Backend::Ios(a), Backend::Ios(b)) => Arc::ptr_eq(a, b),
+            #[cfg(windows)]
+            _ => false,
+        }
     }
 }
 
 impl Eq for PortableWriter {}
 
-#[cfg(windows)]
-impl PortableWriter {
-    /// The writer of an opened storage.
-    pub fn new(fs: Arc<crate::platform::wpd::WpdFs>) -> Self {
-        Self { fs }
-    }
+/// Calls the same method on whichever backend the writer holds (both have the same API).
+macro_rules! each {
+    ($self:expr, $fs:ident => $call:expr) => {
+        match &$self.backend {
+            #[cfg(windows)]
+            Backend::Wpd($fs) => $call,
+            Backend::Ios($fs) => $call,
+        }
+    };
 }
 
 impl PortableWriter {
+    /// The writer of an opened WPD storage.
+    #[cfg(windows)]
+    pub fn new(fs: Arc<crate::platform::wpd::WpdFs>) -> Self {
+        Self {
+            backend: Backend::Wpd(fs),
+        }
+    }
+
+    /// The writer of an opened iPhone or iPad volume.
+    pub fn ios(fs: Arc<IosFs>) -> Self {
+        Self {
+            backend: Backend::Ios(fs),
+        }
+    }
+
     /// The storage takes new files and folders.
     pub fn writable(&self) -> bool {
-        #[cfg(windows)]
-        {
-            self.fs.writable()
-        }
-        #[cfg(not(windows))]
-        match self.never {}
+        each!(self, fs => fs.writable())
     }
 
     /// The storage lets objects be deleted.
     pub fn can_delete(&self) -> bool {
-        #[cfg(windows)]
-        {
-            self.fs.can_delete()
-        }
-        #[cfg(not(windows))]
-        match self.never {}
+        each!(self, fs => fs.can_delete())
     }
 
     /// Makes the folder `name` in `dir`. Blocking.
     pub fn create_folder(&self, dir: NodeId, name: &str) -> Result<NodeId, Error> {
-        #[cfg(windows)]
-        {
-            self.fs.create_folder(dir, name)
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (dir, name);
-            match self.never {}
-        }
+        each!(self, fs => fs.create_folder(dir, name))
     }
 
     /// Deletes `nodes` for good. Blocking.
     pub fn delete(&self, nodes: &[NodeId]) -> Result<(), Error> {
-        #[cfg(windows)]
-        {
-            self.fs.delete(nodes)
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = nodes;
-            match self.never {}
-        }
+        each!(self, fs => fs.delete(nodes))
     }
 
     /// Copies host files and folders into `dir`; `progress` returns false to cancel. Blocking.
@@ -133,29 +132,21 @@ impl PortableWriter {
         sources: &[PathBuf],
         progress: &dyn Fn(CopyingIn) -> bool,
     ) -> Result<CopiedIn, Error> {
-        #[cfg(windows)]
-        {
-            self.fs
-                .copy_in(dir, sources, &|p| {
-                    progress(CopyingIn {
-                        bytes_done: p.bytes_done,
-                        total_bytes: p.total_bytes,
-                        files_done: p.files_done,
-                    })
-                })
-                .map(|report| CopiedIn {
-                    files: report.files,
-                    folders: report.folders,
-                    bytes: report.bytes,
-                    skipped_links: report.skipped_links,
-                    skipped_names: report.skipped_names,
-                })
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (dir, sources, progress);
-            match self.never {}
-        }
+        let progress = |p: CopyInProgress<'_>| {
+            progress(CopyingIn {
+                bytes_done: p.bytes_done,
+                total_bytes: p.total_bytes,
+                files_done: p.files_done,
+            })
+        };
+        let report = each!(self, fs => fs.copy_in(dir, sources, &progress))?;
+        Ok(CopiedIn {
+            files: report.files,
+            folders: report.folders,
+            bytes: report.bytes,
+            skipped_links: report.skipped_links,
+            skipped_names: report.skipped_names,
+        })
     }
 }
 

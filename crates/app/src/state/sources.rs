@@ -527,8 +527,12 @@ fn same_iphone(wpd_id: &str, udid: &str) -> bool {
     udid.len() >= 24 && wpd_id.to_lowercase().contains(&udid)
 }
 
+/// The hint under an iPhone seen only through WPD: photos only, and what to install for the rest.
+fn ios_missing_hint(service: &str) -> String {
+    format!("Photos only. {service}")
+}
+
 /// True when the WPD device `wpd_id` is an Apple one (USB vendor 05AC).
-#[cfg_attr(not(windows), allow(dead_code))]
 fn is_apple_wpd(wpd_id: &str) -> bool {
     wpd_id.to_lowercase().contains("vid_05ac")
 }
@@ -609,7 +613,7 @@ fn ios_poll(
             let cache = cache
                 .get_or_insert_with(|| shared_cache(cell, dir.clone(), cache_bytes))
                 .clone();
-            let open = |media: bool| -> Result<Arc<dyn FileSystem>, String> {
+            let open = |media: bool| -> Result<Arc<ios::IosFs>, String> {
                 let cache = cache
                     .clone()
                     .ok_or_else(|| String::from("no cache folder"))?;
@@ -619,16 +623,18 @@ fn ios_poll(
                 } else {
                     ios::open_apps(&device.udid, label, cache)
                 };
-                fs.map(|fs| fs as Arc<dyn FileSystem>)
-                    .map_err(|error| error.to_string())
+                fs.map_err(|error| error.to_string())
             };
             for (media, object_id, name) in [(true, "media", "Media"), (false, "apps", "Apps")] {
+                let opened = open(media);
+                // Writes go through AFC, behind the app's own action and confirmation (3.7).
+                let writer = opened.as_ref().ok().cloned().map(PortableWriter::ios);
                 volumes.push(PortableOpened {
                     object_id: object_id.to_owned(),
                     name: name.to_owned(),
                     capacity: if media { device.capacity } else { None },
-                    fs: open(media),
-                    writer: None,
+                    fs: opened.map(|fs| fs as Arc<dyn FileSystem>),
+                    writer,
                 });
             }
         }
@@ -1932,8 +1938,9 @@ impl Sources {
                         hint = crate::platform::ios::service_hint(),
                         "iPhones and iPads cannot be listed: usbmuxd is not reachable"
                     );
+                    // An Apple WPD row now says what to install (`disk_hint`).
+                    cx.notify();
                 }
-                // S7 part c: say what to install on a row, when a WPD device looks like an Apple one.
                 self.ios_service_missing = true;
                 // The service stopped: the devices it listed cannot be read any more.
                 let gone: Vec<SourceId> = std::mem::take(&mut self.ios_known)
@@ -1957,7 +1964,9 @@ impl Sources {
                 opened,
             } => (now, removed, opened),
         };
-        self.ios_service_missing = false;
+        if std::mem::take(&mut self.ios_service_missing) {
+            cx.notify();
+        }
         let mut gone: Vec<SourceId> = Vec::new();
         for udid in &removed {
             gone.extend(self.remove_disk(&ios_path(udid)));
@@ -2233,6 +2242,16 @@ impl Sources {
             Some(note) => SharedString::from(format!("{} \u{00b7} {note}", disk.label)),
             None => disk.label.clone(),
         }
+    }
+
+    /// The line under an iPhone that shows only through WPD because the Apple service is missing:
+    /// it says what the row shows and what to install (`x2-look-reach-preview.md` 3.7).
+    pub fn disk_hint(&self, disk: &Disk) -> Option<SharedString> {
+        let wpd = disk
+            .portable
+            .as_ref()
+            .is_some_and(|portable| self.ios_service_missing && is_apple_wpd(&portable.device_id));
+        wpd.then(|| ios_missing_hint(crate::platform::ios::service_hint()).into())
     }
 
     /// What tells `disk` apart from another disk of its group with the same label: its drive
