@@ -69,6 +69,7 @@ pub enum Cmd {
     Forward,
     Terminal,
     Duplicate,
+    Extract,
 }
 
 /// What the bar needs to know about the window. Filled by the explorer on every frame.
@@ -86,6 +87,8 @@ pub struct BarFacts {
     pub picture: bool,
     /// Exactly one disk image is selected.
     pub disk_image: bool,
+    /// Every selected row is an archive file of the host.
+    pub archive: bool,
     /// The details pane is open.
     pub details_open: bool,
     /// Rows of a disk Disk Atlas reads can be copied to this computer.
@@ -122,6 +125,7 @@ impl Cmd {
             Self::Forward => Icon::Forward,
             Self::Terminal => Icon::Terminal,
             Self::Duplicate => Icon::Copy,
+            Self::Extract => Icon::CopyTo,
         }
     }
 
@@ -187,11 +191,12 @@ impl Cmd {
             Self::Forward => "forward",
             Self::Terminal => "terminal",
             Self::Duplicate => "duplicate",
+            Self::Extract => "extract",
         }
     }
 
     pub fn from_key(key: &str) -> Option<Self> {
-        const EVERY: [Cmd; 27] = [
+        const EVERY: [Cmd; 28] = [
             Cmd::New,
             Cmd::Cut,
             Cmd::Copy,
@@ -219,6 +224,7 @@ impl Cmd {
             Cmd::Forward,
             Cmd::Terminal,
             Cmd::Duplicate,
+            Cmd::Extract,
         ];
         EVERY.into_iter().find(|cmd| cmd.key() == key)
     }
@@ -285,6 +291,7 @@ impl Cmd {
             Self::Forward => "Forward",
             Self::Terminal => "Open in terminal",
             Self::Duplicate => "Duplicate",
+            Self::Extract => "Extract here",
         }
     }
 
@@ -320,6 +327,7 @@ impl Cmd {
             Self::Forward => workspace::GoForward.boxed_clone(),
             Self::Terminal => context::OpenTerminal.boxed_clone(),
             Self::Duplicate => context::Duplicate.boxed_clone(),
+            Self::Extract => context::ExtractHere.boxed_clone(),
             Self::New | Self::Sort | Self::View => return None,
         })
     }
@@ -381,6 +389,9 @@ pub fn context_cmds(facts: &BarFacts) -> Vec<Cmd> {
     }
     if facts.disk_image && facts.host {
         out.push(Cmd::OpenImage);
+    }
+    if facts.archive && facts.host {
+        out.push(Cmd::Extract);
     }
     if facts.copy_to_computer && !facts.host && facts.selected > 0 {
         out.push(Cmd::CopyToComputer);

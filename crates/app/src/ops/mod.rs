@@ -30,7 +30,6 @@ use std::path::{Path, PathBuf};
 pub mod launch;
 pub mod rotate;
 pub mod undo;
-pub mod zip_up;
 
 pub use undo::{Step, UndoStack};
 

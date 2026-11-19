@@ -13,14 +13,15 @@
 //
 // See the LICENSE file for the full license text.
 
-//! Copy jobs to the host: the queue, the progress and the results (`m5-quicklook-copy.md` 6).
+//! Jobs on the host: the queue, the progress and the results (`m5-quicklook-copy.md` 6).
 //!
-//! [`Transfers`] holds a queue of jobs and runs one at a time. A job owns the `Arc<dyn
-//! FileSystem>` it reads, so it outlives navigation. It runs `extract::copy_out` on the
-//! background executor; the events go through a channel, and the entity empties the channel on a
-//! 50 ms timer while a job runs and notifies at most once per drain, never from the callback
-//! itself. Every message belongs to the job whose channel it came from, so a result for a job
-//! that is gone cannot land on another one.
+//! [`Transfers`] holds a queue of jobs and runs one at a time. There are three kinds of work
+//! ([`Work`]): copying rows of a disk out, extracting an archive (a copy-out of its top level),
+//! and compressing host files into a new archive. A copying job owns the `Arc<dyn FileSystem>`
+//! it reads, so it outlives navigation. It runs on the background executor; the events go
+//! through a channel, and the entity empties the channel on a 50 ms timer while a job runs and
+//! notifies at most once per drain, never from the callback itself. Every message belongs to the
+//! job whose channel it came from, so a result for a job that is gone cannot land on another one.
 //!
 //! The words (the footer's progress line, the notices, the details) and the arithmetic behind
 //! them are plain functions above the entity, tested without a window.
@@ -28,14 +29,17 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::Duration;
 
+use disk_atlas_lib::archive::{CreateOptions, CreateResult, ProgressFn, WriteFormat, create};
+use disk_atlas_lib::error::Error as EngineError;
 use disk_atlas_lib::extract::{CopyEvent, CopyOptions, CopySummary, Item, copy_out};
-use disk_atlas_lib::fs::{FileSystem, NodeId, NodeKind};
-use gpui::{App, Context, PathPromptOptions, Task};
+use disk_atlas_lib::fs::{DirBatch, DirProgress, FileSystem, NodeId, NodeKind};
+use gpui::{AnyWindowHandle, App, Context, EventEmitter, PathPromptOptions, Task};
 
+use super::archives::{ExtractMode, ExtractPlan, extract_plan};
 use super::listing::Listing;
 use crate::format;
 
@@ -68,15 +72,72 @@ fn counted(count: u64, one: &str, many: &str) -> String {
     )
 }
 
+/// What a job does, for its words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Rows of a disk copied to a folder of this computer.
+    Copy,
+    /// An archive's contents copied out of it.
+    Extract,
+    /// Host files made into a new archive.
+    Compress,
+}
+
+impl Kind {
+    /// "Copied 12 items to Downloads".
+    fn done(self) -> &'static str {
+        match self {
+            Self::Copy => "Copied",
+            Self::Extract => "Extracted",
+            Self::Compress => "Created",
+        }
+    }
+
+    /// The start of the notice of a job the user stopped.
+    fn stopped(self) -> &'static str {
+        match self {
+            Self::Copy => "Copy stopped",
+            Self::Extract => "Extract stopped",
+            Self::Compress => "Compress stopped",
+        }
+    }
+}
+
 /// The footer's progress line while a job runs: "Copying 1,204 items \u{b7} 3.1 GB", plus
 /// "\u{b7} 2 more waiting" when jobs are queued behind it. Before the first file starts there is
-/// nothing to count, so it says that the copy is starting.
-pub fn progress_text(items: u64, bytes: u64, waiting: usize) -> String {
+/// nothing to count, so it says that the job is starting. A compress knows its total once the
+/// archive writer has walked the files: "Compressing 1.2 GB of 3.1 GB".
+pub fn progress_text(
+    kind: Kind,
+    items: u64,
+    bytes: u64,
+    total: Option<u64>,
+    waiting: usize,
+) -> String {
     let mut line = if items == 0 && bytes == 0 {
-        "Starting the copy\u{2026}".to_owned()
+        match kind {
+            Kind::Copy => "Starting the copy\u{2026}",
+            Kind::Extract => "Starting the extract\u{2026}",
+            Kind::Compress => "Starting to compress\u{2026}",
+        }
+        .to_owned()
+    } else if kind == Kind::Compress {
+        match total {
+            Some(total) => format!(
+                "Compressing {} of {}",
+                format::size(bytes),
+                format::size(total)
+            ),
+            None => format!("Compressing {}", format::size(bytes)),
+        }
     } else {
         format!(
-            "Copying {} \u{b7} {}",
+            "{} {} \u{b7} {}",
+            if kind == Kind::Copy {
+                "Copying"
+            } else {
+                "Extracting"
+            },
             items_text(items),
             format::size(bytes)
         )
@@ -214,7 +275,7 @@ pub struct Notice {
 
 /// The notice for a finished job. Housekeeping files left behind on purpose are mentioned but do
 /// not make the copy a problem; failures, links and other skipped entries do.
-pub fn notice_for(job: JobId, dest: &Path, summary: &CopySummary) -> Notice {
+pub fn notice_for(kind: Kind, job: JobId, dest: &Path, summary: &CopySummary) -> Notice {
     let copied = summary.files.saturating_add(summary.folders);
     let reveal = summary.created.first().cloned();
     if summary.cancelled {
@@ -222,9 +283,11 @@ pub fn notice_for(job: JobId, dest: &Path, summary: &CopySummary) -> Notice {
             job,
             kind: NoticeKind::Stopped,
             text: format!(
-                "Copy stopped. {} {} copied.",
+                "{}. {} {} {}.",
+                kind.stopped(),
                 items_text(copied),
-                if copied == 1 { "was" } else { "were" }
+                if copied == 1 { "was" } else { "were" },
+                kind.done().to_lowercase()
             ),
             reveal,
             details: None,
@@ -238,7 +301,7 @@ pub fn notice_for(job: JobId, dest: &Path, summary: &CopySummary) -> Notice {
         .saturating_add(summary.skipped_other)
         > 0;
     if !problems {
-        let mut text = format!("Copied {} to {place}.", items_text(copied));
+        let mut text = format!("{} {} to {place}.", kind.done(), items_text(copied));
         if summary.skipped_system > 0 {
             text.push(' ');
             text.push_str(&capitalised(&parts.join(", ")));
@@ -258,7 +321,8 @@ pub fn notice_for(job: JobId, dest: &Path, summary: &CopySummary) -> Notice {
         .saturating_add(summary.skipped_other)
         .saturating_add(summary.skipped_system);
     let heading = format!(
-        "Copied {} of {} to {place}",
+        "{} {} of {} to {place}",
+        kind.done(),
         format::grouped(copied),
         items_text(total)
     );
@@ -267,7 +331,8 @@ pub fn notice_for(job: JobId, dest: &Path, summary: &CopySummary) -> Notice {
         job,
         kind: NoticeKind::Problems,
         text: format!(
-            "Copied {} of {}. {}.",
+            "{} {} of {}. {}.",
+            kind.done(),
             format::grouped(copied),
             items_text(total),
             capitalised(&parts.join(", "))
@@ -284,15 +349,46 @@ pub fn notice_for(job: JobId, dest: &Path, summary: &CopySummary) -> Notice {
 
 /// The notice for a job `copy_out` refused (the destination is not a writable folder, the host
 /// disk is full): the engine's words, then what to do.
-pub fn failure_notice(job: JobId, dest: &Path, error: &str) -> Notice {
+pub fn failure_notice(kind: Kind, job: JobId, dest: &Path, error: &str) -> Notice {
     let error = error.trim_end_matches('.');
-    Notice {
-        job,
-        kind: NoticeKind::Failed,
-        text: format!(
+    let text = match kind {
+        Kind::Copy => format!(
             "Could not copy to {}: {error}. {CHOOSE_ANOTHER}",
             destination_label(dest)
         ),
+        Kind::Extract => format!(
+            "Could not extract to {}: {error}. {CHOOSE_ANOTHER}",
+            destination_label(dest)
+        ),
+        Kind::Compress => format!("Could not compress: {error}."),
+    };
+    Notice {
+        job,
+        kind: NoticeKind::Failed,
+        text,
+        reveal: None,
+        details: None,
+    }
+}
+
+/// The notice for an archive that was made.
+pub fn created_notice(job: JobId, made: &CreateResult) -> Notice {
+    let name = destination_label(&made.path);
+    Notice {
+        job,
+        kind: NoticeKind::Done,
+        text: format!("Created {name}."),
+        reveal: Some(made.path.clone()),
+        details: None,
+    }
+}
+
+/// The notice for a compress the user stopped. Nothing was left behind.
+pub fn compress_stopped_notice(job: JobId) -> Notice {
+    Notice {
+        job,
+        kind: NoticeKind::Stopped,
+        text: format!("{}.", Kind::Compress.stopped()),
         reveal: None,
         details: None,
     }
@@ -411,48 +507,188 @@ pub struct Progress {
     pub total_bytes: Option<u64>,
 }
 
-/// One copy, waiting or running.
+/// What a job does.
+#[derive(Clone)]
+pub enum Work {
+    /// Copy these rows of a disk to the destination folder.
+    Copy {
+        fs: Arc<dyn FileSystem>,
+        items: Vec<Item>,
+    },
+    /// Copy the top level of an archive to the destination folder, or into a new folder there
+    /// named from `stem` (`mode` and the top level decide, see [`extract_plan`]).
+    Extract {
+        fs: Arc<dyn FileSystem>,
+        mode: ExtractMode,
+        stem: String,
+    },
+    /// Make `sources` (host files, all in one folder) into the archive at the destination path.
+    Compress {
+        format: WriteFormat,
+        sources: Vec<PathBuf>,
+        level: u8,
+        password: Option<String>,
+    },
+}
+
+impl Work {
+    /// What kind of job it is, for its words.
+    pub fn kind(&self) -> Kind {
+        match self {
+            Self::Copy { .. } => Kind::Copy,
+            Self::Extract { .. } => Kind::Extract,
+            Self::Compress { .. } => Kind::Compress,
+        }
+    }
+}
+
+/// A job to queue: the work, where it goes, and who asked.
+pub struct Spec {
+    pub work: Work,
+    /// The destination folder; for a compress, the path of the archive to make.
+    pub dest: PathBuf,
+    /// The byte total when it is known before the job starts.
+    pub total_bytes: Option<u64>,
+    /// The volume has resource forks (the fork question applies); copies only.
+    pub resource_forks: bool,
+    /// The window to tell when the job is over (its toast); `None` for none.
+    pub origin: Option<AnyWindowHandle>,
+}
+
+/// What the window that asked is told when an extract or a compress ends well.
+fn finished_of(kind: Kind, job: &Job, notice: &Notice) -> Finished {
+    let reveal = notice.reveal.clone();
+    let name = destination_label(reveal.as_deref().unwrap_or(&job.dest));
+    let folder = match kind {
+        // The archive is made at `dest`: its folder is what changed.
+        Kind::Compress => job
+            .dest
+            .parent()
+            .map_or_else(|| job.dest.clone(), Path::to_path_buf),
+        _ => job.dest.clone(),
+    };
+    Finished {
+        text: format!("{} {name}", kind.done()),
+        reveal,
+        folder,
+        origin: job.origin,
+    }
+}
+
+/// One job, waiting or running.
 struct Job {
     id: JobId,
-    fs: Arc<dyn FileSystem>,
-    items: Vec<Item>,
+    work: Work,
     dest: PathBuf,
     options: CopyOptions,
     cancel: Arc<AtomicBool>,
     progress: Progress,
+    origin: Option<AnyWindowHandle>,
+    /// The folder an extract made for itself, once it has.
+    made: Option<PathBuf>,
 }
 
-/// What the copy thread sends back.
+/// How a job that ran ended.
+enum Outcome {
+    /// A copy or an extract ended (or was cancelled): its summary.
+    Copied(CopySummary),
+    /// An archive was made.
+    Created(CreateResult),
+    /// A compress was cancelled; nothing was left behind.
+    CompressStopped,
+}
+
+/// What the job thread sends back.
 enum Msg {
     /// A file started.
     Item,
-    /// Cumulative bytes written.
+    /// Cumulative bytes written (or read, for a compress).
     Bytes(u64),
-    /// The job is over: its summary, or the engine's words for why it could not run.
-    Done(Result<CopySummary, String>),
+    /// The byte total of a compress, once the writer has walked the files.
+    Total(u64),
+    /// An extract made this folder for its files.
+    Made(PathBuf),
+    /// The job is over: its outcome, or the words for why it could not run.
+    Done(Result<Outcome, String>),
 }
 
-/// The job being copied and the channel its events arrive on.
+/// The job being run and the channel its events arrive on.
 struct Running {
     job: Job,
     rx: Receiver<Msg>,
-    /// The copy itself on the background executor. Held so that it lives as long as the job.
+    /// The work itself on the background executor. Held so that it lives as long as the job.
     task: Option<Task<()>>,
 }
 
 /// A job ready to run on a background thread. Owns everything it needs.
 pub struct Launch {
-    fs: Arc<dyn FileSystem>,
-    items: Vec<Item>,
+    work: Work,
     dest: PathBuf,
     options: CopyOptions,
     cancel: Arc<AtomicBool>,
     tx: Sender<Msg>,
 }
 
+/// Most top-level entries of an archive an extract reads before it gives up.
+const MAX_TOP_LEVEL: usize = 100_000;
+
+/// The top level of `fs`: the items to copy and whether each is a folder.
+fn list_top_level(fs: &dyn FileSystem) -> Result<(Vec<Item>, Vec<bool>), String> {
+    let mut stream = fs.read_dir(fs.root()).map_err(|error| error.to_string())?;
+    let mut items = Vec::new();
+    let mut folders = Vec::new();
+    loop {
+        let mut batch = DirBatch::new();
+        let progress = stream
+            .next_batch(&mut batch, 256)
+            .map_err(|error| error.to_string())?;
+        for entry in batch.iter() {
+            items.push(Item {
+                node: entry.node,
+                name: entry.name.to_owned(),
+            });
+            folders.push(entry.is_browsable());
+        }
+        if items.len() > MAX_TOP_LEVEL {
+            return Err("the archive has too many entries at its top level".to_owned());
+        }
+        if progress == DirProgress::Done {
+            return Ok((items, folders));
+        }
+    }
+}
+
+/// Makes the folder `stem` (or `stem (2)`, ...) in `dest`.
+fn make_folder(dest: &Path, stem: &str) -> Result<PathBuf, String> {
+    for _ in 0..1000 {
+        let path = dest.join(crate::ops::unique_name(dest, stem));
+        match std::fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            // Someone else took the name between the check and the make: look again.
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err("no free folder name".to_owned())
+}
+
 impl Launch {
-    /// Copies, sending events to the entity. Blocking: run it on the background executor.
+    /// Runs the work, sending events to the entity. Blocking: run it on the background executor.
     pub fn run(self) {
+        let result = match &self.work {
+            Work::Copy { fs, items } => self.copy(fs.as_ref(), items, &self.dest),
+            Work::Extract { fs, mode, stem } => self.extract(fs.as_ref(), *mode, stem),
+            Work::Compress {
+                format,
+                sources,
+                level,
+                password,
+            } => self.compress(*format, sources, *level, password.clone()),
+        };
+        self.tx.send(Msg::Done(result)).ok();
+    }
+
+    fn copy(&self, fs: &dyn FileSystem, items: &[Item], dest: &Path) -> Result<Outcome, String> {
         let tx = self.tx.clone();
         let mut on_event = |event: CopyEvent<'_>| match event {
             CopyEvent::Started { .. } => {
@@ -464,16 +700,57 @@ impl Launch {
             // Failures and skips are in the summary, with their text.
             _ => {}
         };
-        let result = copy_out(
-            self.fs.as_ref(),
-            &self.items,
-            &self.dest,
-            &self.options,
-            &self.cancel,
-            &mut on_event,
-        )
-        .map_err(|error| error.to_string());
-        self.tx.send(Msg::Done(result)).ok();
+        copy_out(fs, items, dest, &self.options, &self.cancel, &mut on_event)
+            .map(Outcome::Copied)
+            .map_err(|error| error.to_string())
+    }
+
+    fn extract(
+        &self,
+        fs: &dyn FileSystem,
+        mode: ExtractMode,
+        stem: &str,
+    ) -> Result<Outcome, String> {
+        let (items, folders) = list_top_level(fs)?;
+        let target = match extract_plan(mode, &folders) {
+            ExtractPlan::Direct => self.dest.clone(),
+            ExtractPlan::Wrapped => {
+                let made = make_folder(&self.dest, stem)?;
+                self.tx.send(Msg::Made(made.clone())).ok();
+                made
+            }
+        };
+        self.copy(fs, &items, &target)
+    }
+
+    fn compress(
+        &self,
+        format: WriteFormat,
+        sources: &[PathBuf],
+        level: u8,
+        password: Option<String>,
+    ) -> Result<Outcome, String> {
+        let tx = self.tx.clone();
+        let cancel = Arc::clone(&self.cancel);
+        let sent_total = AtomicU64::new(0);
+        let progress: ProgressFn = Arc::new(move |done, total| {
+            tx.send(Msg::Bytes(done)).ok();
+            if let Some(total) = total
+                && sent_total.swap(total, Ordering::Relaxed) != total
+            {
+                tx.send(Msg::Total(total)).ok();
+            }
+            !cancel.load(Ordering::Relaxed)
+        });
+        let mut options = CreateOptions::default();
+        options.level = level;
+        options.password = password;
+        options.progress = Some(progress);
+        match create(format, sources, &self.dest, &options) {
+            Ok(made) => Ok(Outcome::Created(made)),
+            Err(EngineError::Cancelled) => Ok(Outcome::CompressStopped),
+            Err(error) => Err(error.to_string()),
+        }
     }
 }
 
@@ -496,7 +773,30 @@ pub struct Pending {
     pub keep_forks: bool,
 }
 
-/// The queue of copy jobs and the session's copy choices.
+/// A job of extract or compress that ended well enough to say so: the explorer that started it
+/// shows a toast with "Show".
+#[derive(Clone)]
+pub struct Finished {
+    /// "Extracted photos" or "Created photos.zip".
+    pub text: String,
+    /// What "Show" selects: the folder an extract made, or the first thing it wrote, or the
+    /// archive.
+    pub reveal: Option<PathBuf>,
+    /// The folder the job wrote into, so a window showing it can read it again.
+    pub folder: PathBuf,
+    /// The window that asked.
+    pub origin: Option<AnyWindowHandle>,
+}
+
+/// What [`Transfers`] tells the windows.
+pub enum TransfersEvent {
+    /// An extract or compress ended (see [`Finished`]).
+    Finished(Finished),
+}
+
+impl EventEmitter<TransfersEvent> for Transfers {}
+
+/// The queue of jobs and the session's copy choices.
 pub struct Transfers {
     waiting: VecDeque<Job>,
     running: Option<Running>,
@@ -513,6 +813,8 @@ pub struct Transfers {
     /// The drain timer. Replaced, never dropped from inside itself.
     ticker: Option<Task<()>>,
     ticking: bool,
+    /// The last extract or compress that ended, until `drain` has told the windows.
+    finished: Option<Finished>,
 }
 
 impl Default for Transfers {
@@ -542,6 +844,7 @@ impl Transfers {
             details_open: false,
             ticker: None,
             ticking: false,
+            finished: None,
         }
     }
 
@@ -557,7 +860,13 @@ impl Transfers {
         let running = self.running.as_ref()?;
         let progress = running.job.progress;
         Some((
-            progress_text(progress.items, progress.bytes, self.waiting.len()),
+            progress_text(
+                running.job.work.kind(),
+                progress.items,
+                progress.bytes,
+                progress.total_bytes,
+                self.waiting.len(),
+            ),
             fraction(progress.bytes, progress.total_bytes),
         ))
     }
@@ -589,22 +898,37 @@ impl Transfers {
 
     // ---- state changes that need no window -------------------------------------------------
 
-    /// Adds a job to the queue and returns its id. A new job clears the last notice.
+    /// Adds a copy to the queue and returns its id. A new job clears the last notice.
     pub fn push(&mut self, selection: Selection, dest: PathBuf) -> JobId {
+        self.push_spec(Spec {
+            work: Work::Copy {
+                fs: selection.fs,
+                items: selection.items,
+            },
+            dest,
+            total_bytes: selection.total_bytes,
+            resource_forks: selection.resource_forks,
+            origin: None,
+        })
+    }
+
+    /// Adds a job to the queue and returns its id.
+    pub fn push_spec(&mut self, spec: Spec) -> JobId {
         let id = JobId(self.next_id);
         self.next_id += 1;
-        let forks = selection.resource_forks && self.forks_on();
+        let forks = spec.resource_forks && self.forks_on();
         self.waiting.push_back(Job {
             id,
-            fs: selection.fs,
-            items: selection.items,
-            dest,
+            work: spec.work,
+            dest: spec.dest,
             options: options_for(forks, self.copy_system_items),
             cancel: Arc::new(AtomicBool::new(false)),
             progress: Progress {
-                total_bytes: selection.total_bytes,
+                total_bytes: spec.total_bytes,
                 ..Progress::default()
             },
+            origin: spec.origin,
+            made: None,
         });
         id
     }
@@ -620,8 +944,7 @@ impl Transfers {
         self.details_open = false;
         let (tx, rx) = mpsc::channel();
         let launch = Launch {
-            fs: Arc::clone(&job.fs),
-            items: job.items.clone(),
+            work: job.work.clone(),
             dest: job.dest.clone(),
             options: job.options,
             cancel: Arc::clone(&job.cancel),
@@ -635,14 +958,14 @@ impl Transfers {
         Some(launch)
     }
 
-    /// Reads everything the copy thread has sent. When it sent the end, the job becomes the
+    /// Reads everything the job thread has sent. When it sent the end, the job becomes the
     /// notice and the next one may start.
     pub fn drain_messages(&mut self) -> Drained {
         let Some(running) = self.running.as_mut() else {
             return Drained::default();
         };
         let mut changed = false;
-        let mut end: Option<Result<CopySummary, String>> = None;
+        let mut end: Option<Result<Outcome, String>> = None;
         loop {
             match running.rx.try_recv() {
                 Ok(Msg::Item) => {
@@ -653,6 +976,11 @@ impl Transfers {
                     running.job.progress.bytes = bytes;
                     changed = true;
                 }
+                Ok(Msg::Total(total)) => {
+                    running.job.progress.total_bytes = Some(total);
+                    changed = true;
+                }
+                Ok(Msg::Made(folder)) => running.job.made = Some(folder),
                 Ok(Msg::Done(result)) => {
                     end = Some(result);
                     break;
@@ -660,7 +988,7 @@ impl Transfers {
                 Err(TryRecvError::Empty) => break,
                 // The thread died without a word (a panic): the job is over.
                 Err(TryRecvError::Disconnected) => {
-                    end = Some(Err("the copy stopped unexpectedly".to_owned()));
+                    end = Some(Err("the job stopped unexpectedly".to_owned()));
                     break;
                 }
             }
@@ -672,10 +1000,24 @@ impl Transfers {
             };
         };
         if let Some(Running { job, .. }) = self.running.take() {
-            self.notice = Some(match result {
-                Ok(summary) => notice_for(job.id, &job.dest, &summary),
-                Err(error) => failure_notice(job.id, &job.dest, &error),
-            });
+            let kind = job.work.kind();
+            let notice = match result {
+                Ok(Outcome::Copied(summary)) => {
+                    let mut notice = notice_for(kind, job.id, &job.dest, &summary);
+                    if let Some(made) = &job.made {
+                        notice.reveal = Some(made.clone());
+                    }
+                    notice
+                }
+                Ok(Outcome::Created(made)) => created_notice(job.id, &made),
+                Ok(Outcome::CompressStopped) => compress_stopped_notice(job.id),
+                Err(error) => failure_notice(kind, job.id, &job.dest, &error),
+            };
+            if kind != Kind::Copy && matches!(notice.kind, NoticeKind::Done | NoticeKind::Problems)
+            {
+                self.finished = Some(finished_of(kind, &job, &notice));
+            }
+            self.notice = Some(notice);
         }
         Drained {
             changed: true,
@@ -683,7 +1025,7 @@ impl Transfers {
         }
     }
 
-    /// Stops the running job. It ends with a "Copy stopped" notice; the next one waiting starts.
+    /// Stops the running job. It ends with a "stopped" notice; the next one waiting starts.
     pub fn cancel_running(&mut self) {
         if let Some(running) = &self.running {
             running.job.cancel.store(true, Ordering::Relaxed);
@@ -807,12 +1149,28 @@ impl Transfers {
     /// Shows the platform's folder prompt, then queues the job. The prompt takes no starting
     /// folder in this GPUI, so the user starts where the system puts them.
     fn choose_folder(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        self.pick_folder(PROMPT_LABEL, cx, move |this, dest, cx| {
+            this.enqueue(selection, dest, cx);
+        });
+    }
+
+    /// Shows the folder prompt with `label` on its button and calls `then` with the folder the
+    /// user chose (never when they cancel). One prompt at a time.
+    pub fn pick_folder(
+        &mut self,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Context<Self>) + 'static,
+    ) {
+        if self.choosing {
+            return;
+        }
         self.choosing = true;
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some(PROMPT_LABEL.into()),
+            prompt: Some(label.into()),
         });
         cx.spawn(async move |this, cx| {
             let answer = chosen.await;
@@ -821,7 +1179,7 @@ impl Transfers {
                 match answer {
                     Ok(Ok(Some(paths))) => {
                         if let Some(dest) = paths.into_iter().next() {
-                            this.enqueue(selection, dest, cx);
+                            then(this, dest, cx);
                         }
                     }
                     Ok(Ok(None)) | Err(_) => {}
@@ -846,6 +1204,13 @@ impl Transfers {
     /// Queues a copy into `dest` and starts it when nothing runs.
     pub fn enqueue(&mut self, selection: Selection, dest: PathBuf, cx: &mut Context<Self>) {
         self.push(selection, dest);
+        self.start_next(cx);
+        cx.notify();
+    }
+
+    /// Queues any job and starts it when nothing runs.
+    pub fn enqueue_spec(&mut self, spec: Spec, cx: &mut Context<Self>) {
+        self.push_spec(spec);
         self.start_next(cx);
         cx.notify();
     }
@@ -878,6 +1243,9 @@ impl Transfers {
     /// after one that ended. False when there is nothing left to wait for.
     fn drain(&mut self, cx: &mut Context<Self>) -> bool {
         let drained = self.drain_messages();
+        if let Some(done) = self.finished.take() {
+            cx.emit(TransfersEvent::Finished(done));
+        }
         if drained.finished {
             self.start_next(cx);
         }
@@ -903,21 +1271,27 @@ mod tests {
 
     #[test]
     fn the_progress_line_counts_items_and_bytes() {
-        assert_eq!(progress_text(0, 0, 0), "Starting the copy\u{2026}");
         assert_eq!(
-            progress_text(1_204, 3_328_599_654, 0),
+            progress_text(Kind::Copy, 0, 0, None, 0),
+            "Starting the copy\u{2026}"
+        );
+        assert_eq!(
+            progress_text(Kind::Copy, 1_204, 3_328_599_654, None, 0),
             "Copying 1,204 items \u{b7} 3.1 GB"
         );
-        assert_eq!(progress_text(1, 512, 0), "Copying 1 item \u{b7} 512 bytes");
+        assert_eq!(
+            progress_text(Kind::Copy, 1, 512, None, 0),
+            "Copying 1 item \u{b7} 512 bytes"
+        );
     }
 
     #[test]
     fn queued_jobs_are_counted_in_the_progress_line() {
         assert_eq!(
-            progress_text(3, 2_048, 2),
+            progress_text(Kind::Copy, 3, 2_048, None, 2),
             "Copying 3 items \u{b7} 2 KB \u{b7} 2 more waiting"
         );
-        assert!(progress_text(0, 0, 1).ends_with("1 more waiting"));
+        assert!(progress_text(Kind::Copy, 0, 0, None, 1).ends_with("1 more waiting"));
     }
 
     #[test]
@@ -976,6 +1350,7 @@ mod tests {
     #[test]
     fn a_clean_copy_says_how_many_and_where() {
         let notice = notice_for(
+            Kind::Copy,
             JobId(1),
             Path::new("/home/me/Downloads"),
             &summary(1_000, 204),
@@ -984,7 +1359,7 @@ mod tests {
         assert_eq!(notice.text, "Copied 1,204 items to Downloads.");
         assert_eq!(notice.reveal, Some(PathBuf::from("/dest/First")));
         assert!(notice.details.is_none());
-        let one = notice_for(JobId(1), Path::new("/d/Here"), &summary(1, 0));
+        let one = notice_for(Kind::Copy, JobId(1), Path::new("/d/Here"), &summary(1, 0));
         assert_eq!(one.text, "Copied 1 item to Here.");
     }
 
@@ -997,7 +1372,12 @@ mod tests {
             ("Docs/a".to_owned(), "read error".to_owned()),
             ("Docs/b".to_owned(), "read error".to_owned()),
         ];
-        let notice = notice_for(JobId(2), Path::new("/home/me/Downloads"), &result);
+        let notice = notice_for(
+            Kind::Copy,
+            JobId(2),
+            Path::new("/home/me/Downloads"),
+            &result,
+        );
         assert_eq!(notice.kind, NoticeKind::Problems);
         assert_eq!(
             notice.text,
@@ -1020,7 +1400,7 @@ mod tests {
         result.skipped_links = 1;
         result.skipped_other = 1;
         result.failed = 1;
-        let notice = notice_for(JobId(1), Path::new("/d/X"), &result);
+        let notice = notice_for(Kind::Copy, JobId(1), Path::new("/d/X"), &result);
         assert_eq!(
             notice.text,
             "Copied 9 of 12 items. 1 could not be read, 1 link was not copied, 1 other item was not copied."
@@ -1031,7 +1411,7 @@ mod tests {
     fn housekeeping_files_left_behind_are_said_but_are_not_a_problem() {
         let mut result = summary(10, 2);
         result.skipped_system = 3;
-        let notice = notice_for(JobId(1), Path::new("/d/Out"), &result);
+        let notice = notice_for(Kind::Copy, JobId(1), Path::new("/d/Out"), &result);
         assert_eq!(notice.kind, NoticeKind::Done);
         assert_eq!(
             notice.text,
@@ -1040,7 +1420,7 @@ mod tests {
         assert!(notice.details.is_none());
         // Next to a real problem they are counted in the total and in the details.
         result.failed = 1;
-        let notice = notice_for(JobId(1), Path::new("/d/Out"), &result);
+        let notice = notice_for(Kind::Copy, JobId(1), Path::new("/d/Out"), &result);
         assert_eq!(notice.kind, NoticeKind::Problems);
         assert!(
             notice
@@ -1053,20 +1433,25 @@ mod tests {
     fn a_stopped_copy_says_what_was_copied() {
         let mut result = summary(300, 12);
         result.cancelled = true;
-        let notice = notice_for(JobId(3), Path::new("/d/Out"), &result);
+        let notice = notice_for(Kind::Copy, JobId(3), Path::new("/d/Out"), &result);
         assert_eq!(notice.kind, NoticeKind::Stopped);
         assert_eq!(notice.text, "Copy stopped. 312 items were copied.");
         result.files = 1;
         result.folders = 0;
         assert_eq!(
-            notice_for(JobId(3), Path::new("/d/Out"), &result).text,
+            notice_for(Kind::Copy, JobId(3), Path::new("/d/Out"), &result).text,
             "Copy stopped. 1 item was copied."
         );
     }
 
     #[test]
     fn a_refused_job_says_what_to_do_next() {
-        let notice = failure_notice(JobId(4), Path::new("/d/Full"), "the disk is full.");
+        let notice = failure_notice(
+            Kind::Copy,
+            JobId(4),
+            Path::new("/d/Full"),
+            "the disk is full.",
+        );
         assert_eq!(notice.kind, NoticeKind::Failed);
         assert_eq!(
             notice.text,
@@ -1172,6 +1557,52 @@ mod tests {
     }
 
     #[test]
+    fn an_extract_wraps_its_files_and_ends_with_its_own_words() {
+        let (_source, selection) = source("extract");
+        let dest = TempDir::new("extract-dest");
+        let mut transfers = Transfers::new();
+        transfers.push_spec(Spec {
+            work: Work::Extract {
+                fs: selection.fs,
+                mode: ExtractMode::Smart,
+                stem: "photos".to_owned(),
+            },
+            dest: dest.0.clone(),
+            total_bytes: None,
+            resource_forks: false,
+            origin: None,
+        });
+        let launch = transfers.take_next().expect("starts");
+        let view = transfers.running_view().expect("a job runs");
+        assert_eq!(view.0, "Starting the extract\u{2026}");
+        run_to_end(&mut transfers, launch);
+        // Two files at the top: they went into a new folder named for the archive.
+        assert_eq!(
+            std::fs::read(dest.0.join("photos").join("a.txt")).unwrap(),
+            b"alpha"
+        );
+        let notice = transfers.notice().expect("a notice");
+        assert_eq!(notice.kind, NoticeKind::Done);
+        assert_eq!(
+            notice.text,
+            format!("Extracted 2 items to {}.", destination_label(&dest.0))
+        );
+        assert_eq!(notice.reveal, Some(dest.0.join("photos")));
+        let done = transfers.finished.take().expect("the window is told");
+        assert_eq!(done.text, "Extracted photos");
+        assert_eq!(done.folder, dest.0);
+        // The other kinds' words.
+        assert_eq!(compress_stopped_notice(JobId(2)).text, "Compress stopped.");
+        let failed = failure_notice(Kind::Compress, JobId(2), Path::new("/d/a.zip"), "no room.");
+        assert_eq!(failed.text, "Could not compress: no room.");
+        let line = progress_text(Kind::Compress, 0, 1_000, Some(4_000), 0);
+        assert!(
+            line.starts_with("Compressing ") && line.contains(" of "),
+            "{line}"
+        );
+    }
+
+    #[test]
     fn cancelling_marks_the_job_stopped() {
         let (_source, selection) = source("cancel");
         let dest = TempDir::new("cancel-dest");
@@ -1263,7 +1694,7 @@ mod tests {
     fn dismissing_clears_the_notice_and_the_panel() {
         let mut transfers = Transfers::new();
         assert!(!transfers.dismiss_notice_now());
-        transfers.notice = Some(failure_notice(JobId(1), Path::new("/x"), "no"));
+        transfers.notice = Some(failure_notice(Kind::Copy, JobId(1), Path::new("/x"), "no"));
         transfers.details_open = true;
         assert!(transfers.dismiss_notice_now());
         assert!(transfers.notice().is_none());

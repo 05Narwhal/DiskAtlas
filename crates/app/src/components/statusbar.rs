@@ -36,6 +36,7 @@ use crate::format;
 use crate::keymap::{BUTTON, controls, transfers as actions};
 use crate::state::listing::Listing;
 use crate::state::search::{IndexState, Search, SearchEvent};
+use crate::state::sources::Sources;
 use crate::state::transfers::{Notice, NoticeKind, Transfers};
 use crate::state::visibility::HIDDEN_TIP;
 use crate::theme::{
@@ -61,6 +62,8 @@ pub struct StatusBar {
     strip: Entity<ForkStrip>,
     /// The password question of an encrypted archive above the footer.
     password: Entity<PasswordStrip>,
+    /// For the "Opening ..." line while an archive opens.
+    sources: Entity<Sources>,
     /// The panel behind "Details".
     panel: Entity<DetailsPanel>,
     /// The "hidden" button.
@@ -89,15 +92,16 @@ impl StatusBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let sources = listing.read(cx).sources().clone();
         let subscriptions = vec![
+            cx.observe(&sources, |_, _, cx| cx.notify()),
             cx.observe(&listing, |_, _, cx| cx.notify()),
             cx.subscribe(&search, |_, _, _: &SearchEvent, cx| cx.notify()),
             cx.observe(&transfers, |_, _, cx| cx.notify()),
         ];
         let details_at = Rc::new(Cell::new(Bounds::default()));
         let strip = cx.new(|cx| ForkStrip::new(transfers.clone(), window, cx));
-        let sources = listing.read(cx).sources().clone();
-        let password = cx.new(|cx| PasswordStrip::new(sources, window, cx));
+        let password = cx.new(|cx| PasswordStrip::new(sources.clone(), window, cx));
         let panel =
             cx.new(|cx| DetailsPanel::new(transfers.clone(), Rc::clone(&details_at), window, cx));
         Self {
@@ -106,6 +110,7 @@ impl StatusBar {
             transfers,
             strip,
             password,
+            sources,
             panel,
             focus: cx.focus_handle().tab_stop(true),
             cancel_focus: cx.focus_handle().tab_stop(true),
@@ -499,6 +504,18 @@ impl Render for StatusBar {
         if let Some(notice) = notice {
             let children = self.notice_row(&notice, &colors, cx);
             return frame(line().children(children));
+        }
+        // An archive is opening for this window: say so until it arrives, asks or fails.
+        if let Some(name) = self.sources.read(cx).opening().cloned() {
+            return frame(
+                line().child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(colors.ink2)
+                        .child(SharedString::from(format!("Opening {name}\u{2026}"))),
+                ),
+            );
         }
 
         let listing = self.listing.read(cx);

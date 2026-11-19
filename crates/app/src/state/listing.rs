@@ -1584,6 +1584,16 @@ impl Listing {
         &self.sources
     }
 
+    /// Goes to the host folder `path` (the toast's "Show" after an extract or a compress).
+    pub fn show_host_folder(&self, path: std::path::PathBuf, cx: &mut App) {
+        super::goto::go_to_host(&self.sources, &self.navigation, path, cx);
+    }
+
+    /// True when this window shows the host folder `path`.
+    pub fn shows_host_folder(&self, path: &std::path::Path, cx: &App) -> bool {
+        self.host_folder_path(cx).as_deref() == Some(path)
+    }
+
     /// True when the row at `position` is a package shown as one item (the `packages_as_folders`
     /// setting is off).
     pub fn is_package_row(&self, position: usize, cx: &App) -> bool {

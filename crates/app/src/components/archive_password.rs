@@ -23,12 +23,13 @@ use gpui::{
     Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Render, SharedString, Subscription,
     Window, div, prelude::*, px,
 };
+use std::time::Instant;
 
 use crate::components::copy_ui::outline_button;
 use crate::keymap::{PDF_INPUT, controls, pdf as actions};
 use crate::state::sources::Sources;
 use crate::theme::{
-    Theme, metrics,
+    Theme, metrics, motion,
     scale::{radius, space, text},
 };
 
@@ -45,6 +46,8 @@ pub struct PasswordStrip {
     /// The strip was showing at the last change, to move the focus once on each side.
     shown: bool,
     previous: Option<FocusHandle>,
+    /// The strip coming in, from the moment it appeared.
+    entrance: Option<motion::Entrance>,
     _subscription: Subscription,
 }
 
@@ -55,6 +58,12 @@ impl PasswordStrip {
             let showing = sources.read(cx).password_ask().is_some();
             if showing && !this.shown {
                 this.previous = window.focused(cx);
+                this.entrance = Some(motion::Entrance::new(
+                    motion::FOLDER_SLIDE,
+                    motion::STANDARD,
+                    Instant::now(),
+                    motion::reduced(cx),
+                ));
                 this.password.clear();
                 window.focus(&this.input);
             } else if showing {
@@ -78,6 +87,7 @@ impl PasswordStrip {
             password: String::new(),
             shown: false,
             previous: None,
+            entrance: None,
             _subscription: subscription,
         }
     }
@@ -188,8 +198,18 @@ impl Render for PasswordStrip {
             .on_action(cx.listener(|this, _: &controls::Press, _, cx| this.submit(cx)))
             .on_click(cx.listener(|this, _, _, cx| this.submit(cx)));
 
+        let frame = self
+            .entrance
+            .and_then(|entrance| entrance.at(Instant::now()));
+        if frame.is_some() {
+            window.request_animation_frame();
+        }
+        let (offset, opacity) = frame.unwrap_or((0.0, 1.0));
         div()
             .id("archive-password-strip")
+            .relative()
+            .top(px(offset))
+            .opacity(opacity)
             .flex_none()
             .w_full()
             .flex()

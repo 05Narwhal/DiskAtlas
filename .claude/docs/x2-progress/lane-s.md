@@ -191,6 +191,22 @@ Split into parts: **a** open as folder, breadcrumb, Quick Look, password (done);
 - No search, storage bar or space map inside an archive; typing an archive path into the path field does not work; crumb context menu off inside an archive; archives inside archives and on non-host sources keep old behaviour; rename/move of an open archive file not tracked. If the cache folder cannot be made, the engine falls back to its private temp cache.
 - Copy-out from an archive was checked by reading only (transfers take the non-host `copy_out` path): verify live in part c.
 
+### Done (part b, session 2, 2026-11-19, sonnet-builder, lead reviewed: accepted)
+
+- Extract here (smart: one top-level folder is copied as is, anything else goes into a new unique "<stem>" folder), Extract to "<stem>/", Extract to… (folder prompt, same smart rule) on host archive rows (menu; command bar "Extract here" when only archives are selected). One job per archive; an encrypted one asks through the password strip (now a queue in `Sources::password_asks`) and continues. `Sources::extract_archive` reuses an open archive source or opens one without registering it.
+- `state/transfers.rs`: `Work { Copy, Extract, Compress }` in the one queue; wording per kind ("Extract stopped", "Compressing X of Y", "Created x.zip"); `TransfersEvent::Finished` → toast "Extracted <name>" / "Created <name>" with "Show" in the window that asked; windows showing the folder refresh.
+- Compress: "Compress to “<name>.zip”" (zip, level 6) and "Compress…" (`components/compress_sheet.rs`: name, format chips zip/7z/tar.gz/tar.zst, level Store/Fast/Normal/Best = 0/1/6/9, masked password for zip/7z only; `motion::Entrance`). `state/compress.rs` sanitises the typed name (no separators, no reserved chars, ending once). `ops/zip_up.rs` deleted.
+- Part a leftovers: footer "Opening <name>…" while an archive opens; the password strip and fork strip animate in.
+- Checks: check, clippy `-D warnings` (app), `cargo test -p disk-atlas -- archive transfers menus compress` 48 pass, fmt. Live (dark): `shots/s5b-menu-dark.png`, the row menu with the two Compress items. **Not yet seen live**: Extract items, the sheet, the toast, cancel mid-compress (the path field did not take typed keys from `shot.ps1`; navigate by clicking next time).
+
+### Left for part c (from b)
+
+- Live check first: open a folder with a zip by clicking (Desktop/Downloads in the sidebar), right-click the zip → three Extract items, Extract here result and toast "Show"; Compress… sheet in dark and light (motion, chips, password row hides for tar forms, Tab/Enter/Esc); cancel a compress from the footer leaves no partial file. Use a small test folder, never a big one like `.cache`.
+- Extract items use `Icon::CopyTo` (no extract glyph); add an `extract` SVG if the set has room.
+- "Opening <name>…" shows in every window's footer (it is per `Sources`), and extract opens show nothing until their job starts.
+- "Show" after a folder change rides `pending_select`, which can miss if the old listing notifies while Ready: check live.
+- Typed reserved device names (CON, NUL) in the Compress name are not refused by `compress::file_name`; check whether the writer's unique-name path catches them.
+
 ### Hand-check for Julian (S5 part a)
 
 - Double-click a zip in Downloads: it opens as a folder, the breadcrumb shows the archive glyph, Back and Up leave it. A password 7z asks once and opens.

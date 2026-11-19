@@ -24,6 +24,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use disk_atlas_lib::archive::WriteFormat;
 use disk_atlas_lib::fs::{NodeId, NodeKind};
 use disk_atlas_lib::mac::bundle;
 use disk_atlas_lib::search::match_ranges;
@@ -37,6 +38,7 @@ use gpui::{
 use crate::assets::icon;
 use crate::components::bar_items;
 use crate::components::command_bar::{self, BarFacts, Cmd, Press};
+use crate::components::compress_sheet::{CompressSheet, CompressSheetEvent};
 use crate::components::customize;
 use crate::components::drag_ghost::DragGhost;
 use crate::components::file_row::{
@@ -54,7 +56,9 @@ use crate::keymap::{
     quick_look,
 };
 use crate::ops::{self, Conflict, DeletePlan, HostPath, Step, UndoStack};
+use crate::state::archives::{self, ExtractMode};
 use crate::state::columns::{self as col_widths, Col, ListKind};
+use crate::state::compress;
 use crate::state::device_access::DeviceAccess;
 use crate::state::dnd::{self, DragPaths};
 use crate::state::icon_grid;
@@ -63,8 +67,9 @@ use crate::state::menus::{BUILT, MAX_ROW_FACTS, MenuState, MenuTarget, RowFacts,
 use crate::state::order::{SortColumn, SortSpec};
 use crate::state::rename::RenameEdit;
 use crate::state::search::{Search, SearchEvent};
-use crate::state::sources::{Availability, SourceId};
+use crate::state::sources::{Availability, ExtractRequest, SourceId};
 use crate::state::thumbnails::{self, Key, Origin, Thumbnails, Want};
+use crate::state::transfers::{Finished, Spec, Transfers, TransfersEvent, Work};
 use crate::state::view::{ViewEvent, ViewMode, ViewState};
 use crate::theme::Glyph;
 use crate::theme::{
@@ -515,8 +520,14 @@ pub struct Explorer {
     ops_notice: Option<SharedString>,
     /// The toast over the bottom of the list ("Moved to Recycle Bin · Undo").
     toast: Option<Toast>,
+    /// What the toast's button does: `None` is Undo, a path is "Show" (select that item).
+    toast_show: Option<std::path::PathBuf>,
     /// A name to select (and start renaming) when the folder has been read again.
     pending_select: Option<(String, bool)>,
+    /// The jobs of the app: extracts and compresses are queued here.
+    transfers: Entity<Transfers>,
+    /// The Compress sheet.
+    compress_sheet: Entity<CompressSheet>,
     /// Pictures' thumbnails, for tiles and list rows.
     thumbnails: Entity<Thumbnails>,
     /// Width of the area the tiles fill, as the last frame measured it.
@@ -599,17 +610,37 @@ const EDGE_STEP: Duration = Duration::from_millis(70);
 
 impl Explorer {
     /// Shows the rows of `listing`, with the filter controls of `filter_row` above them while
-    /// `search` is active.
+    /// `search` is active. `transfers` takes the extracts and compresses it starts.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         listing: Entity<Listing>,
         view: Entity<ViewState>,
         thumbnails: Entity<Thumbnails>,
         search: Entity<Search>,
         filter_row: Entity<FilterRow>,
+        transfers: Entity<Transfers>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let compress_sheet = cx.new(CompressSheet::new);
         let subscriptions = vec![
+            cx.subscribe_in(
+                &transfers,
+                window,
+                |this, _, event: &TransfersEvent, window, cx| match event {
+                    TransfersEvent::Finished(done) => this.job_finished(done, window, cx),
+                },
+            ),
+            cx.subscribe_in(
+                &compress_sheet,
+                window,
+                |this, _, event: &CompressSheetEvent, window, cx| match event {
+                    CompressSheetEvent::Submit(request) => {
+                        this.compress_with(request.clone(), window, cx);
+                    }
+                },
+            ),
+            cx.observe(&compress_sheet, |_, _, cx| cx.notify()),
             cx.subscribe(&search, |_, _, _: &SearchEvent, cx| cx.notify()),
             cx.observe(&thumbnails, |_, _, cx| cx.notify()),
             cx.observe_global_in::<dnd::DropRequests>(window, |this, window, cx| {
@@ -652,7 +683,10 @@ impl Explorer {
             collapse_on_release: None,
             ops_notice: None,
             toast: None,
+            toast_show: None,
             pending_select: None,
+            transfers,
+            compress_sheet,
             thumbnails,
             grid_width: Rc::new(Cell::new(Pixels::ZERO)),
             grid_columns: icon_grid::UNMEASURED_COLUMNS,
@@ -1120,14 +1154,39 @@ impl Explorer {
                     original: listing.is_link_row(position),
                     picture: !folder && is_picture(row.entry.name),
                     label: row.entry.flags.label(),
+                    archive: listing
+                        .is_archive_row(position)
+                        .then(|| archives::archive_stem(row.entry.name)),
                 }
             })
             .collect();
-        (!rows.is_empty()).then_some(MenuTarget::Rows {
+        (!rows.is_empty()).then(|| MenuTarget::Rows {
             source,
             rows,
             in_search,
+            compress_name: self.compress_stem(cx),
         })
+    }
+
+    /// The archive name the one-click Compress makes for the selection, without its ending.
+    fn compress_stem(&self, cx: &App) -> String {
+        let listing = self.listing.read(cx);
+        let single = (listing.selected_count() == 1)
+            .then(|| listing.selected_positions(1).first().copied())
+            .flatten()
+            .and_then(|position| listing.row(position))
+            .map(|row| (row.entry.name.to_owned(), row.entry.is_browsable()));
+        let parent = listing.host_folder_path(cx).and_then(|folder| {
+            folder
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        });
+        compress::default_stem(
+            single
+                .as_ref()
+                .map(|(name, folder)| (name.as_str(), *folder)),
+            parent.as_deref(),
+        )
     }
 
     /// A right press on the row at `position`: a row that is not selected is selected first; one
@@ -1522,44 +1581,142 @@ impl Explorer {
         .detach();
     }
 
-    /// Compress the selection to a ZIP beside it, off the UI thread, then select the archive.
+    /// One-click Compress: the selection into "<name>.zip" beside it, at the normal level, as a
+    /// job in the footer's queue.
     fn compress_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let request = compress::Request {
+            format: WriteFormat::Zip,
+            level: compress::DEFAULT_LEVEL,
+            name: self.compress_stem(cx),
+            password: None,
+        };
+        self.compress_with(request, window, cx);
+    }
+
+    /// "Compress...": the sheet for the selection, starting on the same name.
+    fn compress_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_host_paths(cx).is_empty() {
+            return;
+        }
+        let stem = self.compress_stem(cx);
+        self.compress_sheet
+            .update(cx, |sheet, cx| sheet.open(&stem, window, cx));
+    }
+
+    /// Queues the compress of the selection with what the sheet (or the one-click item) chose.
+    fn compress_with(
+        &mut self,
+        request: compress::Request,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let items = self.selected_host_paths(cx);
         if items.is_empty() || !self.guard_open(&items, cx) {
             return;
         }
-        let paths: Vec<std::path::PathBuf> =
+        let sources: Vec<std::path::PathBuf> =
             items.iter().map(|item| item.path().to_path_buf()).collect();
-        let Some(archive) = ops::zip_up::archive_path(&paths) else {
+        let file = compress::file_name(&request.name, request.format);
+        let Some(dest) = compress::destination(&sources, &file) else {
             return;
         };
-        let name = archive
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        self.ops_notice = Some(format!("Compressing to \u{201c}{name}\u{201d}\u{2026}").into());
+        self.ops_notice = None;
+        let spec = Spec {
+            work: Work::Compress {
+                format: request.format,
+                sources,
+                level: request.level,
+                password: request.password,
+            },
+            dest,
+            total_bytes: None,
+            resource_forks: false,
+            origin: Some(window.window_handle()),
+        };
+        self.transfers
+            .update(cx, |transfers, cx| transfers.enqueue_spec(spec, cx));
         cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            let done = cx
-                .background_executor()
-                .spawn(async move { ops::zip_up::compress(&paths, &archive) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                match done {
-                    Ok(_) => {
-                        this.ops_notice = None;
-                        this.pending_select = Some((name.clone(), false));
-                        this.show_toast(format!("Created {name}"), cx);
-                    }
-                    Err(e) => {
-                        this.ops_notice = Some(format!("Could not compress: {e}").into());
-                    }
-                }
-                this.listing.update(cx, |listing, cx| listing.refresh(cx));
-                cx.notify();
+    }
+
+    /// Extracts each selected archive: into the folder shown (`choose` false), or into a folder
+    /// the system prompt asks for. Each archive is one job.
+    fn extract_selected(
+        &mut self,
+        mode: ExtractMode,
+        choose: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (archives, folder, sources) = {
+            let listing = self.listing.read(cx);
+            let archives: Vec<std::path::PathBuf> = listing
+                .selected_positions(MAX_OP_ITEMS)
+                .into_iter()
+                .filter(|position| listing.is_archive_row(*position))
+                .filter_map(|position| listing.host_path_of(position, cx))
+                .collect();
+            (
+                archives,
+                listing.host_folder_path(cx),
+                listing.sources().clone(),
+            )
+        };
+        if archives.is_empty() {
+            return;
+        }
+        let transfers = self.transfers.clone();
+        let origin = Some(window.window_handle());
+        let start = move |dest: std::path::PathBuf, cx: &mut App| {
+            for path in archives {
+                let request = ExtractRequest {
+                    mode,
+                    dest: dest.clone(),
+                    transfers: transfers.clone(),
+                    origin,
+                };
+                sources.update(cx, |sources, cx| sources.extract_archive(path, request, cx));
+            }
+        };
+        if choose {
+            self.transfers.update(cx, |transfers, cx| {
+                transfers.pick_folder("Extract here", cx, move |_, dest, cx| start(dest, cx));
             });
-        })
-        .detach();
+        } else if let Some(folder) = folder {
+            start(folder, cx);
+        }
+    }
+
+    /// An extract or a compress ended: a window showing the folder it wrote into reads it again,
+    /// and the window that asked says so, with "Show".
+    fn job_finished(&mut self, done: &Finished, window: &mut Window, cx: &mut Context<Self>) {
+        if self.listing.read(cx).shows_host_folder(&done.folder, cx) {
+            self.listing.update(cx, |listing, cx| listing.refresh(cx));
+        }
+        if done.origin != Some(window.window_handle()) {
+            return;
+        }
+        self.show_toast_with(
+            done.text.clone(),
+            done.reveal.as_ref().map(|_| "Show"),
+            done.reveal.clone(),
+            cx,
+        );
+    }
+
+    /// The toast's "Show": selects `path` in its folder, going there first when this window shows
+    /// another.
+    fn show_result(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            return;
+        };
+        self.pending_select = Some((name.to_string_lossy().into_owned(), false));
+        if self.listing.read(cx).shows_host_folder(parent, cx) {
+            self.listing.update(cx, |listing, cx| listing.refresh(cx));
+        } else {
+            let parent = parent.to_path_buf();
+            self.listing
+                .update(cx, |listing, cx| listing.show_host_folder(parent, cx));
+        }
     }
 
     /// A left press on the row at `position`.
@@ -2141,6 +2298,13 @@ impl Explorer {
                 is_disk_image(row.entry.name, folder),
             )
         });
+        let archive = selected > 0 && {
+            let positions = listing.selected_positions(MAX_ROW_FACTS);
+            positions.len() == selected
+                && positions
+                    .iter()
+                    .all(|position| listing.is_archive_row(*position))
+        };
         BarFacts {
             host,
             in_results: listing.in_results(),
@@ -2148,6 +2312,7 @@ impl Explorer {
             can_paste: self.ops_clipboard.is_some(),
             picture,
             disk_image,
+            archive,
             details_open: self.details_shown,
             copy_to_computer: BUILT.copy_to_computer,
         }
@@ -2417,7 +2582,20 @@ impl Explorer {
 
     /// Shows `text` with an Undo button, and arranges for it to leave after its lifetime.
     fn show_toast(&mut self, text: String, cx: &mut Context<Self>) {
-        let toast = Toast::new(text, Some("Undo"), Instant::now(), motion::reduced(cx));
+        self.show_toast_with(text, Some("Undo"), None, cx);
+    }
+
+    /// Shows `text` with a button labelled `action`. A `show` path makes it "Show" for that item;
+    /// without one the button is Undo.
+    fn show_toast_with(
+        &mut self,
+        text: String,
+        action: Option<&str>,
+        show: Option<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.toast_show = show;
+        let toast = Toast::new(text, action, Instant::now(), motion::reduced(cx));
         let wait = toast.gone_at().saturating_duration_since(Instant::now());
         self.toast = Some(toast);
         // One redraw when it is gone; frames in between come from the render itself.
@@ -3398,8 +3576,12 @@ impl Render for Explorer {
         let toast_view = self.toast_frame(window).map(|(toast, frame)| {
             toast.view(
                 frame,
-                cx.listener(|this, _, window, cx| {
-                    this.undo(&host_ops::Undo, window, cx);
+                cx.listener(|this, _, window, cx| match this.toast_show.take() {
+                    Some(path) => {
+                        this.show_result(&path, cx);
+                        this.dismiss_toast(cx);
+                    }
+                    None => this.undo(&host_ops::Undo, window, cx),
                 }),
                 cx,
             )
@@ -3414,6 +3596,7 @@ impl Render for Explorer {
             .children(plate)
             .child(list)
             .children(toast_view)
+            .child(self.compress_sheet.clone())
             .when(icons, |area| {
                 // Measures the width the tiles flow in; a change draws the next frame again.
                 let width = self.grid_width.clone();
@@ -3543,6 +3726,18 @@ impl Render for Explorer {
             .on_action(cx.listener(|this, _: &context::RotateRight, w, cx| this.rotate(1, w, cx)))
             .on_action(cx.listener(|this, _: &context::Compress, w, cx| {
                 this.compress_selection(w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &context::CompressDialog, w, cx| {
+                this.compress_dialog(w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &context::ExtractHere, w, cx| {
+                this.extract_selected(ExtractMode::Smart, false, w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &context::ExtractToFolder, w, cx| {
+                this.extract_selected(ExtractMode::Folder, false, w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &context::ExtractTo, w, cx| {
+                this.extract_selected(ExtractMode::Smart, true, w, cx);
             }))
             .on_action(
                 cx.listener(|this, _: &context::LabelRed, _, cx| this.label_selection(6, cx)),
