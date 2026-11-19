@@ -224,7 +224,7 @@ Split into parts: **a** open as folder, breadcrumb, Quick Look, password (done);
 - The temp `.<name>.<pid>-<n>.partial` shows in the folder while a compress runs (dot files are not hidden on Windows). Could set the hidden attribute.
 - From part b, still open: Extract items use `Icon::CopyTo`; "Opening <name>…" shows in every window's footer; extract opens show nothing until their job starts. From part a: no search, storage bar or space map inside an archive; typed archive paths; archives inside archives.
 
-## S6: Android phones and cameras (§3.6). In progress (session 3 of ~4, 2026-11-19; parts a, b, c1 done; c2 left)
+## S6: Android phones and cameras (§3.6). Done (4 sessions, 2026-11-19)
 
 Parts: **a** WPD engine + GVfs discovery (done); **b** devices in the app: Disks rows with `phone`/`camera` glyphs, storages as volumes, `WpdFs` as a source, listing first page as it arrives (budget-trace it), copy-out through the existing copy UI, Linux GVfs rows as host folders; **c** writes through WPD (copy to device, New folder, Delete always asks, no undo), then checks.
 
@@ -267,17 +267,29 @@ Parts: **a** WPD engine + GVfs discovery (done); **b** devices in the app: Disks
 - Tests: 5 new (`device_names_are_checked`, `free_names_count_up_before_the_extension`, `storage_access_mapping`, `host_walk_is_planned_and_bounded`, `removed_nodes_are_not_found_and_caches_forget_them`); `cargo test -p disk-atlas wpd` 10 pass, clippy `-D warnings` clean. New API carries `allow(dead_code)` until c2. **Never run against a device.**
 - Risks: a recursive delete or a `Commit` of a big file is one COM call under the 30 s timeout (a slow phone could be marked dead). Media content types not used; if a camera refuses generic files, map by extension.
 
-### Left for part c2 (next session; sonnet-builder, lead reviews)
+### Done (part c2, session 4, 2026-11-19, `3530f02`, sonnet-builder, lead reviewed: accepted, no fixes)
 
-- App wiring, read `wpd.rs`'s new API first. `SourceFacts` gains `portable_write` (and `portable_delete`) from the source's `WpdFs` (`Sources` holds it as `Arc<dyn FileSystem>`: keep an `Arc<WpdFs>` on `SourceKind::Portable` or beside it). Host ops stay `host`-gated; portable gets only: **New folder** (name "New folder", free name picked by `lookup`, then the rename-in-place field if it can take a non-host row, else plain), **Delete** (Delete key and menu; native prompt every time: "Delete <n items> from <device>? This cannot be undone." — no Recycle Bin, no undo step), **copy to the device**: paste of host files, drop of host rows / `ExternalPaths` onto a portable folder background or folder row → `Work::CopyIn { fs: Arc<WpdFs>, dir: NodeId, sources }` in `state/transfers.rs` (progress, cancel, toast "Copied N items to <storage>", the shown listing refreshes). Read-only storages show the actions disabled with the reason. Drag from a portable listing onto another portable folder: not in scope (copy out first).
-- Then the ◆-style checks for the unit: fmt, clippy, `cargo test --workspace`, a dark and light shot of the menu on a portable folder if anything can be shown without a device (likely not: record it), rebase, ff `dev`.
-- Linux GVfs still not wired (cannot compile here).
+- `state/portable.rs`: `PortableWriter` (wraps `Arc<WpdFs>` on Windows, an uninhabited type elsewhere, so no `cfg` spreads), held on `SourceKind::Portable { writer }`; pure `free_name`, `delete_prompt`, `read_only_notice`. `SourceFacts` gains `portable`, `portable_write`, `portable_delete`; the menus offer a portable source only New folder, Paste and Delete, greyed with the reason when the storage refuses.
+- **New folder** (Ctrl+Shift+N, menu): "New folder" or the first free "New folder (N)" against the shown rows, `create_folder` through `run_op` (background), then refresh and select. No name-in-place (rename on a device is not built).
+- **Delete** (Delete, Shift+Delete, menu): a native prompt every time, "Delete “x” from <storage>?" / "Delete n items from <storage>?" + "This cannot be undone."; no bin, no undo step.
+- **Copy to the device**: Paste of copied host files (Cut refused with a footer line), drop of host rows (`DragPaths`) or Explorer files (`ExternalPaths`) on the background or a writable folder row → `Work::CopyIn` in the one transfers queue (progress, Cancel keeps finished files, skipped links/names in the summary, toast "Copied N items to <storage>", the shown device folder refreshes). Portable → portable drags not accepted.
+- Host paths fall through to the portable handlers only when the listing has no host folder, so host behaviour is unchanged.
+- Checks: fmt, clippy `-D warnings` (workspace), `cargo test --workspace` (lib 1206, app 1042) pass. Tests: `a_new_folder_takes_the_first_free_name`, `the_delete_question_names_the_item_or_counts_and_the_storage`, `a_phone_menu_offers_only_its_three_actions_and_greys_what_the_storage_refuses`. **No screenshots: nothing new shows without a device.** Never run against a device.
+
+### Left / deviations (S6)
+
+- The command bar's Delete, Paste and New buttons stay host-gated on a phone (keys and menus work).
+- Rename on a device, move/cut onto a device, portable → portable copies: not built.
+- `has_name` sees only loaded rows of the listing; `create_folder` refuses an existing name anyway (footer error).
+- The footer bar is indeterminate until `copy_in` has planned the host walk and sent its total.
+- Linux GVfs not wired (`gvfs_devices()` exists; cannot compile here). From earlier parts: `Metadata::new` in the lib, dates as UTC unchecked, a big `Commit` or recursive delete is one COM call under the 30 s timeout.
 
 ### Hand-check for Julian (S6, once part b lands)
 
 - A locked phone shows "Unlock <name>"; unlocking (File transfer) swaps in its storages within about 5 s. Unplug: the row goes and an open listing shows Disconnected.
 
 - An Android phone over USB (file transfer mode, unlocked): it shows under Disks with a phone glyph, its storage opens, DCIM lists, a photo opens in Quick Look and copies to the Desktop. A camera in PTP mode the same way.
+- Writes on the phone: New folder in Download makes "New folder"; drag a host folder with a few files onto it, the footer shows progress, Cancel mid-way keeps finished files and leaves no half file; Delete asks "… This cannot be undone." and the folder goes. A camera card that says read-only greys those menu items.
 
 ### Hand-check for Julian (S5 part a)
 
