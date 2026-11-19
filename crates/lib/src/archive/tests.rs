@@ -579,3 +579,184 @@ fn sevenz_hostile_headers_are_errors() {
         }
     }
 }
+
+// ---- writer ----
+
+use super::{CreateOptions, WriteFormat, create};
+
+/// A source tree: `root/{sub/nested.txt, empty, big.bin (5 MiB, non-repeating)}`.
+fn write_tree() -> (PathBuf, Vec<u8>) {
+    let base = temp_dir();
+    let root = base.join("root");
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    std::fs::write(root.join("sub").join("nested.txt"), b"nested contents").unwrap();
+    std::fs::write(root.join("empty"), b"").unwrap();
+    let mut x = 0x2545_f491u32;
+    let big: Vec<u8> = (0..5 * 1024 * 1024)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (x >> 8) as u8
+        })
+        .collect();
+    std::fs::write(root.join("big.bin"), &big).unwrap();
+    (base, big)
+}
+
+fn open_made(
+    path: &std::path::Path,
+    pw: Option<&'static str>,
+) -> crate::error::Result<Arc<ArchiveFs>> {
+    let o = ArchiveOptions {
+        password: pw.map(|p| -> super::PasswordFn { Arc::new(move || Some(p.to_owned())) }),
+        ..options(Limits::default())
+    };
+    let bytes = std::fs::read(path).unwrap();
+    ArchiveFs::open(
+        Arc::new(MemSource::new(bytes)),
+        &path.file_name().unwrap().to_string_lossy(),
+        o,
+    )
+}
+
+fn check_tree(fs: &ArchiveFs, big: &[u8]) {
+    assert_eq!(
+        paths(fs),
+        [
+            "root/",
+            "root/big.bin",
+            "root/empty",
+            "root/sub/",
+            "root/sub/nested.txt"
+        ]
+    );
+    assert_eq!(read_path(fs, "root/big.bin").unwrap(), big);
+    assert_eq!(read_path(fs, "root/empty").unwrap(), b"");
+    assert_eq!(
+        read_path(fs, "root/sub/nested.txt").unwrap(),
+        b"nested contents"
+    );
+}
+
+#[test]
+fn writer_round_trips_every_format() {
+    let (base, big) = write_tree();
+    for (format, level) in [
+        (WriteFormat::Zip, 6),
+        (WriteFormat::Zip, 0),
+        (WriteFormat::SevenZ, 1),
+        (WriteFormat::SevenZ, 0),
+        (WriteFormat::TarGz, 6),
+        (WriteFormat::TarZst, 3),
+    ] {
+        let dest = base.join(format!("out{level}.{}", format.extension()));
+        let opts = CreateOptions {
+            level,
+            ..CreateOptions::default()
+        };
+        let r = create(format, &[base.join("root")], &dest, &opts).unwrap();
+        assert_eq!(r.path, dest);
+        assert_eq!((r.files, r.bytes), (3, big.len() as u64 + 15));
+        check_tree(&open_made(&dest, None).unwrap(), &big);
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn writer_passwords_for_zip_and_7z() {
+    let (base, big) = write_tree();
+    for format in [WriteFormat::Zip, WriteFormat::SevenZ] {
+        let dest = base.join(format!("locked.{}", format.extension()));
+        let opts = CreateOptions {
+            level: 1,
+            password: Some("hunter2".into()),
+            ..CreateOptions::default()
+        };
+        create(format, &[base.join("root")], &dest, &opts).unwrap();
+        // 7z hides the header too, so even listing asks; zip asks when reading.
+        let without = open_made(&dest, None).and_then(|fs| read_path(&fs, "root/big.bin"));
+        assert!(
+            matches!(without, Err(Error::PasswordRequired)),
+            "{format:?}"
+        );
+        check_tree(&open_made(&dest, Some("hunter2")).unwrap(), &big);
+    }
+    let tar = CreateOptions {
+        password: Some("x".into()),
+        ..CreateOptions::default()
+    };
+    let e = create(
+        WriteFormat::TarGz,
+        &[base.join("root")],
+        &base.join("t.tar.gz"),
+        &tar,
+    );
+    assert!(matches!(e, Err(Error::Unsupported(_))));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn writer_never_overwrites() {
+    let (base, _) = write_tree();
+    let src = [base.join("root").join("sub")];
+    let dest = base.join("a.zip");
+    std::fs::write(&dest, b"precious").unwrap();
+    let r = create(WriteFormat::Zip, &src, &dest, &CreateOptions::default()).unwrap();
+    assert_eq!(r.path, base.join("a (2).zip"));
+    assert_eq!(std::fs::read(&dest).unwrap(), b"precious");
+    let tgz = base.join("p.tar.gz");
+    std::fs::write(&tgz, b"x").unwrap();
+    let r = create(WriteFormat::TarGz, &src, &tgz, &CreateOptions::default()).unwrap();
+    assert_eq!(r.path, base.join("p (2).tar.gz"));
+    let r = create(WriteFormat::TarGz, &src, &tgz, &CreateOptions::default()).unwrap();
+    assert_eq!(r.path, base.join("p (3).tar.gz"));
+    // No temp file is left behind.
+    assert!(std::fs::read_dir(&base).unwrap().all(|e| {
+        !e.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".partial")
+    }));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn writer_cancel_and_entry_cap_leave_nothing() {
+    let (base, _) = write_tree();
+    let src = [base.join("root")];
+    let before: Vec<_> = std::fs::read_dir(&base)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    let cancel = CreateOptions {
+        progress: Some(Arc::new(|_, _| false)),
+        ..CreateOptions::default()
+    };
+    for format in [
+        WriteFormat::Zip,
+        WriteFormat::SevenZ,
+        WriteFormat::TarGz,
+        WriteFormat::TarZst,
+    ] {
+        let dest = base.join(format!("c.{}", format.extension()));
+        let e = create(format, &src, &dest, &cancel);
+        assert!(matches!(e, Err(Error::Cancelled)), "{format:?}: {e:?}");
+    }
+    // root, sub, nested.txt, empty, big.bin = 5 entries.
+    let capped = CreateOptions {
+        max_entries: 2,
+        ..CreateOptions::default()
+    };
+    let e = create(WriteFormat::Zip, &src, &base.join("d.zip"), &capped).unwrap_err();
+    assert!(is_limit(&e));
+    let mut after: Vec<_> = std::fs::read_dir(&base)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    let mut before = before;
+    before.sort();
+    after.sort();
+    assert_eq!(before, after);
+    let _ = std::fs::remove_dir_all(&base);
+}

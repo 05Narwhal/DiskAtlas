@@ -45,6 +45,7 @@ mod sevenz;
 mod single;
 mod stream;
 mod tar;
+mod write;
 mod zip;
 
 #[cfg(test)]
@@ -53,6 +54,7 @@ mod fuzz_seeds;
 mod tests;
 
 pub use cache::{DEFAULT_CACHE_BYTES, ExtractionCache};
+pub use write::{CreateOptions, CreateResult, WriteFormat, create};
 
 use index::{Index, NO_REC};
 use stream::{Codec, decoder};
