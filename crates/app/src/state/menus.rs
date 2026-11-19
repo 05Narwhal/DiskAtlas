@@ -31,6 +31,7 @@
 use crate::components::menu::MenuItem;
 use crate::keymap::{context, file_list, host_ops, quick_look, search_field, workspace};
 use crate::state::order::{SortColumn, SortSpec};
+use crate::state::portable;
 use crate::theme::Icon;
 
 /// Which features this build has. The milestone that builds a feature turns its field on in the
@@ -84,6 +85,12 @@ pub const BUILT: Built = Built {
 pub struct SourceFacts {
     /// `SourceKind::Host`: the only place file operations exist.
     pub host: bool,
+    /// One storage of a phone or camera: New folder, Delete and Paste go to the device.
+    pub portable: bool,
+    /// The storage takes new files and folders.
+    pub portable_write: bool,
+    /// The storage lets objects be deleted.
+    pub portable_delete: bool,
     /// HFS, HFS+ or HFSX: offers "Mac path with colons".
     pub hfs_family: bool,
 }
@@ -344,6 +351,17 @@ fn rows_menu(
         ));
     }
 
+    // A storage of a phone or camera: only Delete, which always asks (there is no undo there).
+    let mut device = Vec::new();
+    if source.portable && !in_search {
+        let delete = MenuItem::action("Delete", host_ops::MoveToTrash).icon(Icon::Delete);
+        device.push(if source.portable_delete {
+            delete
+        } else {
+            delete.disabled(portable::READ_ONLY_DELETE)
+        });
+    }
+
     let mut open = Vec::new();
     if single && let Some(row) = first {
         if on_host && row.disk_image {
@@ -536,6 +554,7 @@ fn rows_menu(
     // hits and several rows need.
     vec![
         actions,
+        device,
         open,
         copy,
         place,
@@ -594,6 +613,22 @@ fn folder_menu(source: &SourceFacts, in_search: bool, state: &MenuState) -> Vec<
         host.push(MenuItem::action("New folder", host_ops::NewFolder).icon(Icon::NewFolder));
         if state.can_paste_files {
             host.push(MenuItem::action("Paste", host_ops::PasteItems).icon(Icon::Paste));
+        }
+    }
+    if source.portable && !in_search {
+        let new_folder = MenuItem::action("New folder", host_ops::NewFolder).icon(Icon::NewFolder);
+        host.push(if source.portable_write {
+            new_folder
+        } else {
+            new_folder.disabled(portable::READ_ONLY_WRITE)
+        });
+        if state.can_paste_files {
+            let paste = MenuItem::action("Paste", host_ops::PasteItems).icon(Icon::Paste);
+            host.push(if source.portable_write {
+                paste
+            } else {
+                paste.disabled(portable::READ_ONLY_WRITE)
+            });
         }
     }
     let mut first = Vec::new();
@@ -775,6 +810,9 @@ mod tests {
     fn source(host: bool, hfs: bool) -> SourceFacts {
         SourceFacts {
             host,
+            portable: false,
+            portable_write: false,
+            portable_delete: false,
             hfs_family: hfs,
         }
     }
@@ -1367,5 +1405,38 @@ mod tests {
             assert_ne!(got.first().map(String::as_str), Some("-"));
             assert_ne!(got.last().map(String::as_str), Some("-"));
         }
+    }
+
+    #[test]
+    fn a_phone_menu_offers_only_its_three_actions_and_greys_what_the_storage_refuses() {
+        let phone = |write, delete| SourceFacts {
+            portable: true,
+            portable_write: write,
+            portable_delete: delete,
+            ..source(false, false)
+        };
+        let state = MenuState {
+            can_paste_files: true,
+            ..STATE
+        };
+        let folder_lines = |facts| {
+            lines(&build(
+                &MenuTarget::Folder {
+                    source: facts,
+                    in_search: false,
+                },
+                &state,
+            ))
+        };
+        let writable = folder_lines(phone(true, true));
+        assert!(writable.contains(&"New folder".to_owned()));
+        assert!(writable.contains(&"Paste".to_owned()));
+        let read_only = folder_lines(phone(false, false));
+        assert!(read_only.contains(&format!("New folder (off: {})", portable::READ_ONLY_WRITE)));
+        assert!(read_only.contains(&format!("Paste (off: {})", portable::READ_ONLY_WRITE)));
+        // Deleting only: the rows menu has Delete on, the folder menu still greys New folder.
+        let rows = menu(&rows(phone(false, true), vec![file("a")], false));
+        assert!(rows.contains(&"Delete".to_owned()));
+        assert!(!rows.iter().any(|line| line.starts_with("[Cut]")));
     }
 }

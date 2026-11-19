@@ -62,9 +62,10 @@ use crate::state::compress;
 use crate::state::device_access::DeviceAccess;
 use crate::state::dnd::{self, DragEntries, DragPaths};
 use crate::state::icon_grid;
-use crate::state::listing::{Click, Listing, ListingEvent, LoadState, Motion};
+use crate::state::listing::{Click, Listing, ListingEvent, LoadState, Motion, PortableTarget};
 use crate::state::menus::{BUILT, MAX_ROW_FACTS, MenuState, MenuTarget, RowFacts, build};
 use crate::state::order::{SortColumn, SortSpec};
+use crate::state::portable;
 use crate::state::rename::RenameEdit;
 use crate::state::search::{Search, SearchEvent};
 use crate::state::sources::{Availability, ExtractRequest, SourceId};
@@ -1710,7 +1711,13 @@ impl Explorer {
     /// An extract or a compress ended: a window showing the folder it wrote into reads it again,
     /// and the window that asked says so, with "Show".
     fn job_finished(&mut self, done: &Finished, window: &mut Window, cx: &mut Context<Self>) {
-        if self.listing.read(cx).shows_host_folder(&done.folder, cx) {
+        let on_device = done.device.is_some_and(|(source, dir)| {
+            self.listing
+                .read(cx)
+                .location()
+                .is_some_and(|location| location.source() == source && location.node() == dir)
+        });
+        if on_device || self.listing.read(cx).shows_host_folder(&done.folder, cx) {
             self.listing.update(cx, |listing, cx| listing.refresh(cx));
         }
         if done.origin != Some(window.window_handle()) {
@@ -1937,8 +1944,28 @@ impl Explorer {
             if listing.in_results() || listing.source_facts(cx).is_none_or(|facts| facts.host) {
                 return None;
             }
+            // A writable folder of a phone or camera also takes host files dropped on it.
+            let takes_files = listing
+                .portable_row_folder(position, cx)
+                .is_some_and(|target| target.writer.writable());
+            let on_files = cx.listener(move |this, dragged: &DragPaths, window, cx| {
+                if let Some(target) = this.listing.read(cx).portable_row_folder(position, cx) {
+                    let paths = dragged
+                        .get()
+                        .iter()
+                        .map(|item| item.path().to_path_buf())
+                        .collect();
+                    this.copy_to_device(paths, target, window, cx);
+                }
+            });
+            let on_external_files =
+                cx.listener(move |this, dropped: &ExternalPaths, window, cx| {
+                    if let Some(target) = this.listing.read(cx).portable_row_folder(position, cx) {
+                        this.copy_to_device(dropped.paths().to_vec(), target, window, cx);
+                    }
+                });
             return Some(Box::new(move |element: Stateful<Div>| {
-                element.on_drag(DragEntries::default(), move |dragged, _, _, cx| {
+                let element = element.on_drag(DragEntries::default(), move |dragged, _, _, cx| {
                     let selection =
                         this.update(cx, |this, cx| this.drag_start_entries(position, cx));
                     let count = selection.as_ref().map_or(1, |s| s.items.len().max(1));
@@ -1948,7 +1975,16 @@ impl Explorer {
                         glyph,
                         count,
                     })
-                })
+                });
+                if takes_files {
+                    element
+                        .drag_over::<DragPaths>(|style, _, _, cx| dnd::drop_style(style, cx))
+                        .drag_over::<ExternalPaths>(|style, _, _, cx| dnd::drop_style(style, cx))
+                        .on_drop(on_files)
+                        .on_drop(on_external_files)
+                } else {
+                    element
+                }
             }));
         }
         let archive = listing.is_archive_row(position);
@@ -2358,6 +2394,7 @@ impl Explorer {
             return;
         }
         let Some(parent) = HostPath::folder_of(self.listing.read(cx), cx) else {
+            self.new_folder_on_device(window, cx);
             return;
         };
         self.run_op(window, cx, move || match ops::new_folder(&parent) {
@@ -2373,6 +2410,133 @@ impl Explorer {
                 ..OpOutcome::default()
             },
         });
+    }
+
+    /// New folder in a folder of a phone or camera: "New folder" or the first free "New folder
+    /// (2)", made on the device, then selected once the listing is read again. Not named in
+    /// place: renaming on a device is not built.
+    fn new_folder_on_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.listing.read(cx).portable_here(cx) else {
+            return;
+        };
+        if !self.can_write_device(&target, cx) {
+            return;
+        }
+        let name = portable::free_name("New folder", |name| self.listing.read(cx).has_name(name));
+        let PortableTarget { writer, dir, .. } = target;
+        self.run_op(window, cx, move || match writer.create_folder(dir, &name) {
+            Ok(_) => OpOutcome {
+                select: Some((name, false)),
+                ..OpOutcome::default()
+            },
+            Err(error) => OpOutcome {
+                error: Some(format!("Could not make a new folder: {error}")),
+                ..OpOutcome::default()
+            },
+        });
+    }
+
+    /// False, with a line in the footer, when the storage takes no new files.
+    fn can_write_device(&mut self, target: &PortableTarget, cx: &mut Context<Self>) -> bool {
+        if target.writer.writable() {
+            return true;
+        }
+        self.ops_notice = Some(portable::read_only_notice(&target.label).into());
+        cx.notify();
+        false
+    }
+
+    /// Delete on a phone or camera: always asks, never uses a bin, records no undo.
+    fn delete_on_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (target, rows) = {
+            let listing = self.listing.read(cx);
+            (
+                listing.portable_here(cx),
+                listing.selected_named(MAX_OP_ITEMS),
+            )
+        };
+        let Some(target) = target else {
+            return;
+        };
+        if rows.is_empty() {
+            return;
+        }
+        if !target.writer.can_delete() {
+            self.ops_notice = Some(format!("{} does not allow deleting.", target.label).into());
+            cx.notify();
+            return;
+        }
+        let (nodes, names): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+        let (question, detail) = portable::delete_prompt(&names, &target.label);
+        let answer = window.prompt(
+            gpui::PromptLevel::Critical,
+            &question,
+            Some(detail),
+            &["Delete", "Cancel"],
+            cx,
+        );
+        let writer = target.writer;
+        self.after_prompt(answer, window, cx, move |this, window, cx| {
+            this.run_op(window, cx, move || match writer.delete(&nodes) {
+                Ok(()) => OpOutcome::default(),
+                Err(error) => OpOutcome {
+                    error: Some(format!("Could not delete: {error}")),
+                    ..OpOutcome::default()
+                },
+            });
+        });
+    }
+
+    /// Host files go onto a phone or camera: a job in the footer's queue with Cancel.
+    fn copy_to_device(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        target: PortableTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() || !self.can_write_device(&target, cx) {
+            return;
+        }
+        self.ops_notice = None;
+        let spec = Spec {
+            work: Work::CopyIn {
+                writer: target.writer,
+                source: target.source,
+                dir: target.dir,
+                sources: paths,
+            },
+            dest: std::path::PathBuf::from(target.label.replace(['/', '\\'], " ")),
+            total_bytes: None,
+            resource_forks: false,
+            origin: Some(window.window_handle()),
+        };
+        self.transfers
+            .update(cx, |transfers, cx| transfers.enqueue_spec(spec, cx));
+        cx.notify();
+    }
+
+    /// Ctrl+V in a folder of a phone or camera: the copied host files go onto it. Cut is not
+    /// offered: it would have to delete the originals after a copy this app cannot undo.
+    fn paste_to_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.listing.read(cx).portable_here(cx) else {
+            return;
+        };
+        let Some(clipboard) = self.ops_clipboard.as_ref() else {
+            return;
+        };
+        if clipboard.cut {
+            self.ops_notice =
+                Some("Cut does not work onto a phone or camera. Copy the items instead.".into());
+            cx.notify();
+            return;
+        }
+        let paths = clipboard
+            .items
+            .iter()
+            .map(|item| item.path().to_path_buf())
+            .collect();
+        self.copy_to_device(paths, target, window, cx);
     }
 
     /// The command bar's New > Text file: an empty file in the folder shown, named in place.
@@ -2756,7 +2920,11 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         let items = self.selected_host_paths(cx);
-        if items.is_empty() || !self.guard_open(&items, cx) {
+        if items.is_empty() {
+            self.delete_on_device(window, cx);
+            return;
+        }
+        if !self.guard_open(&items, cx) {
             return;
         }
         let confirm = crate::state::settings::Settings::get(cx).bool_of("confirm_recycle");
@@ -2791,7 +2959,11 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         let items = self.selected_host_paths(cx);
-        if items.is_empty() || !self.guard_open(&items, cx) {
+        if items.is_empty() {
+            self.delete_on_device(window, cx);
+            return;
+        }
+        if !self.guard_open(&items, cx) {
             return;
         }
         self.ask_permanent(items, None, window, cx);
@@ -2963,6 +3135,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         let Some(dir) = HostPath::folder_of(self.listing.read(cx), cx) else {
+            self.paste_to_device(window, cx);
             return;
         };
         let Some(clipboard) = self.ops_clipboard.as_ref() else {
@@ -3682,12 +3855,21 @@ impl Render for Explorer {
         .on_drop(cx.listener(|this, dragged: &DragPaths, window, cx| {
             if let Some(dir) = HostPath::folder_of(this.listing.read(cx), cx) {
                 this.drop_into(dragged.get(), dir, window, cx);
+            } else if let Some(target) = this.listing.read(cx).portable_here(cx) {
+                let paths = dragged
+                    .get()
+                    .iter()
+                    .map(|item| item.path().to_path_buf())
+                    .collect();
+                this.copy_to_device(paths, target, window, cx);
             }
         }))
         .on_drop(cx.listener(|this, dropped: &ExternalPaths, window, cx| {
             if let Some(dir) = HostPath::folder_of(this.listing.read(cx), cx) {
                 let items = dropped.paths().iter().cloned().map(HostPath::external);
                 this.drop_into(items.collect(), dir, window, cx);
+            } else if let Some(target) = this.listing.read(cx).portable_here(cx) {
+                this.copy_to_device(dropped.paths().to_vec(), target, window, cx);
             }
         }))
         .on_drop(cx.listener(|this, dragged: &DragEntries, window, cx| {

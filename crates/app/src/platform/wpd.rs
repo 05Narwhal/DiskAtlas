@@ -2074,7 +2074,6 @@ impl WpdFs {
 }
 
 /// How a copy to a device is going, for the progress callback of [`WpdFs::copy_in`].
-#[allow(dead_code)] // The copy-to-device action is the next part.
 pub struct CopyInProgress<'a> {
     /// Bytes of file data sent so far.
     pub bytes_done: u64,
@@ -2083,12 +2082,12 @@ pub struct CopyInProgress<'a> {
     /// Files finished.
     pub files_done: u64,
     /// The name being copied (as it is on the device).
+    #[allow(dead_code)] // Not shown yet: the footer counts items and bytes.
     pub current: &'a str,
 }
 
 /// What [`WpdFs::copy_in`] did.
 #[derive(Debug, Default)]
-#[allow(dead_code)] // The copy-to-device action is the next part.
 pub struct CopyInReport {
     /// The top-level names as created on the device.
     pub names: Vec<String>,
@@ -2104,7 +2103,6 @@ pub struct CopyInReport {
     pub skipped_names: u64,
 }
 
-#[allow(dead_code)] // The copy, New folder and Delete actions are the next part.
 impl WpdFs {
     /// True when the storage takes new files and folders. A device that does not say counts as
     /// writable (many phones omit the property and still accept files).
