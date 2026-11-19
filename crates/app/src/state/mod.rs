@@ -29,6 +29,7 @@ pub mod goto;
 pub mod icon_grid;
 pub mod index_store;
 pub mod keybinds;
+pub mod label_pass;
 pub mod label_sync;
 pub mod labels;
 pub mod listing;
