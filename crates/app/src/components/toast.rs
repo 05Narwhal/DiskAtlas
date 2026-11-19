@@ -141,6 +141,9 @@ impl Toast {
             .justify_center()
             .child(
                 div()
+                    // A press on the pill must not reach the list under it (whose empty area
+                    // clears the selection "Show" is about to make).
+                    .occlude()
                     .relative()
                     .top(px(frame.offset))
                     .opacity(frame.opacity)
