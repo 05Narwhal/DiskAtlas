@@ -41,6 +41,7 @@ use crate::io::block::{BlockSource, MemSource};
 
 mod cache;
 mod index;
+mod sevenz;
 mod single;
 mod stream;
 mod tar;
@@ -61,6 +62,7 @@ use stream::{Codec, decoder};
 #[non_exhaustive]
 pub enum ArchiveFormat {
     Zip,
+    SevenZ,
     Tar,
     TarGz,
     TarBz2,
@@ -78,6 +80,7 @@ impl ArchiveFormat {
     pub fn name(self) -> &'static str {
         match self {
             Self::Zip => "zip",
+            Self::SevenZ => "7z",
             Self::Tar => "tar",
             Self::TarGz => "tar.gz",
             Self::TarBz2 => "tar.bz2",
@@ -96,7 +99,7 @@ impl ArchiveFormat {
             Self::TarBz2 | Self::Bz2 => Some(Codec::Bzip2),
             Self::TarXz | Self::Xz => Some(Codec::Xz),
             Self::TarZst | Self::Zst => Some(Codec::Zstd),
-            Self::Zip | Self::Tar => None,
+            Self::Zip | Self::SevenZ | Self::Tar => None,
         }
     }
 }
@@ -119,8 +122,15 @@ pub struct Limits {
     pub min_total_declared: u64,
     /// Largest declared entry size extracted into memory instead of the cache.
     pub memory_entry: u64,
-    /// Memory an xz stream's dictionary may need, in KiB.
+    /// Memory a decoder may need, in KiB: an xz, LZMA or LZMA2 dictionary, or a PPMd model.
     pub xz_memory_kib: u32,
+    /// Largest 7z header (the plain header, or an encoded header once decoded), in
+    /// bytes. The 7z parser sizes its tables from counts in the header, at up to
+    /// about 100 bytes of memory per header byte, so this bounds that table memory.
+    /// The default, 16 MiB, holds a real header for about 250k entries (about 60
+    /// header bytes each) and bounds a hostile header's transient tables to
+    /// about 1.6 GB, freed when the parse fails.
+    pub max_header_bytes: u64,
 }
 
 impl Default for Limits {
@@ -135,6 +145,7 @@ impl Default for Limits {
             min_total_declared: GIB,
             memory_entry: 4 * 1024 * 1024,
             xz_memory_kib: 256 * 1024,
+            max_header_bytes: 16 * 1024 * 1024,
         }
     }
 }
@@ -239,7 +250,7 @@ impl Shared {
 /// How the content of one file is found.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Rec {
-    /// Zip: entry index. Tar: offset of the data in the (decompressed)
+    /// Zip: entry index. 7z: file index. Tar: offset of the data in the (decompressed)
     /// stream. Single file: 0. Also the cache key.
     pub id: u64,
     pub size: Option<u64>,
@@ -272,6 +283,9 @@ pub fn detect(head: &[u8], name_hint: &str) -> Option<ArchiveFormat> {
         || head.starts_with(b"PK\x07\x08")
     {
         return Some(ArchiveFormat::Zip);
+    }
+    if head.starts_with(&[0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]) {
+        return Some(ArchiveFormat::SevenZ);
     }
     let codec = if head.starts_with(&[0x1f, 0x8b]) {
         Codec::Gzip
@@ -368,6 +382,7 @@ impl ArchiveFs {
         };
         let opened = match format {
             ArchiveFormat::Zip => zip::list(&shared)?,
+            ArchiveFormat::SevenZ => sevenz::list(&shared)?,
             ArchiveFormat::Tar => tar::list(&shared, None)?,
             ArchiveFormat::TarGz
             | ArchiveFormat::TarBz2

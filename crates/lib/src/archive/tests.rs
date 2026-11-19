@@ -436,3 +436,146 @@ fn cache_clears_its_own_files_on_creation() {
         .collect();
     assert_eq!(left, ["not-ours.txt"]);
 }
+
+fn open_7z(bytes: Vec<u8>, password: Option<&'static str>) -> crate::error::Result<Arc<ArchiveFs>> {
+    let o = ArchiveOptions {
+        password: password.map(|p| -> super::PasswordFn { Arc::new(move || Some(p.to_owned())) }),
+        ..options(Limits::default())
+    };
+    ArchiveFs::open(Arc::new(MemSource::new(bytes)), "t.7z", o)
+}
+
+#[test]
+fn sevenz_round_trip_including_a_cached_entry() {
+    use super::fuzz_seeds::sevenz_of;
+    // Larger than the in-memory threshold: goes through the cache.
+    let big: Vec<u8> = (0..5 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect();
+    let bytes = sevenz_of(
+        &[
+            ("dir/", b""),
+            ("dir/a.txt", b"hello 7z"),
+            ("big.bin", &big),
+            ("empty", b""),
+        ],
+        false,
+        None,
+    );
+    let fs = open_7z(bytes, None).unwrap();
+    assert_eq!(fs.format(), ArchiveFormat::SevenZ);
+    assert_eq!(paths(&fs), ["big.bin", "dir/", "dir/a.txt", "empty"]);
+    assert_eq!(read_path(&fs, "dir/a.txt").unwrap(), b"hello 7z");
+    assert_eq!(read_path(&fs, "big.bin").unwrap(), big);
+    assert_eq!(read_path(&fs, "empty").unwrap(), b"");
+    assert_eq!(fs.declared_size(), 8 + big.len() as u64);
+}
+
+#[test]
+fn sevenz_solid_folder_opens_any_entry() {
+    let fs = open_7z(super::fuzz_seeds::sevenz_solid_sample(), None).unwrap();
+    assert_eq!(paths(&fs), ["one.txt", "three.txt", "two.txt"]);
+    // The last entry decodes (and discards) the two before it.
+    assert_eq!(read_path(&fs, "three.txt").unwrap(), b"third file");
+    assert_eq!(
+        read_path(&fs, "two.txt").unwrap(),
+        b"second file ".repeat(50)
+    );
+    assert_eq!(read_path(&fs, "one.txt").unwrap(), b"first file");
+    // The guard counts the discarded bytes: a tiny bomb limit trips on the last entry.
+    let tight = Limits {
+        bomb_output: 100,
+        bomb_ratio: 1,
+        ..Limits::default()
+    };
+    let o = ArchiveOptions {
+        limits: tight,
+        ..options(tight)
+    };
+    let fs = ArchiveFs::open(
+        Arc::new(MemSource::new(super::fuzz_seeds::sevenz_solid_sample())),
+        "t.7z",
+        o,
+    )
+    .unwrap();
+    assert!(is_limit(&read_path(&fs, "three.txt").unwrap_err()));
+}
+
+#[test]
+fn sevenz_aes_passwords() {
+    use super::fuzz_seeds::sevenz_of;
+    let files: &[(&str, &[u8])] = &[("locked.txt", b"top secret contents")];
+    // Encrypted header: listing itself needs the password.
+    let both = sevenz_of(files, false, Some(("secret", true)));
+    assert!(matches!(
+        open_7z(both.clone(), None),
+        Err(Error::PasswordRequired)
+    ));
+    assert!(matches!(
+        open_7z(both.clone(), Some("wrong")),
+        Err(Error::WrongPassword)
+    ));
+    let fs = open_7z(both, Some("secret")).unwrap();
+    assert_eq!(
+        read_path(&fs, "locked.txt").unwrap(),
+        b"top secret contents"
+    );
+    // Plain header, encrypted data: listing works, opening asks.
+    let data_only = sevenz_of(files, false, Some(("secret", false)));
+    assert_eq!(
+        paths(&open_7z(data_only.clone(), None).unwrap()),
+        ["locked.txt"]
+    );
+    assert!(matches!(
+        read_path(&open_7z(data_only.clone(), None).unwrap(), "locked.txt"),
+        Err(Error::PasswordRequired)
+    ));
+    assert!(matches!(
+        read_path(
+            &open_7z(data_only.clone(), Some("wrong")).unwrap(),
+            "locked.txt"
+        ),
+        Err(Error::WrongPassword)
+    ));
+    assert_eq!(
+        read_path(&open_7z(data_only, Some("secret")).unwrap(), "locked.txt").unwrap(),
+        b"top secret contents"
+    );
+}
+
+#[test]
+fn sevenz_hostile_headers_are_errors() {
+    let good = super::fuzz_seeds::sevenz_sample();
+    // Every prefix is an error or a listing, never a panic.
+    for len in 0..good.len() {
+        let _ = open_7z(good[..len].to_vec(), None);
+    }
+    // Next-header size past the end of the file.
+    let mut bad = good.clone();
+    bad[20..28].copy_from_slice(&(good.len() as u64).to_le_bytes());
+    assert!(open_7z(bad, None).is_err());
+    // Next-header offset that overflows when added to the signature header.
+    let mut bad = good.clone();
+    bad[12..20].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert!(open_7z(bad, None).is_err());
+    // A header over the configured cap.
+    let o = options(Limits {
+        max_header_bytes: 4,
+        ..Limits::default()
+    });
+    let Err(e) = ArchiveFs::open(Arc::new(MemSource::new(good.clone())), "t.7z", o) else {
+        panic!("a 4-byte header cap must refuse the archive");
+    };
+    assert!(is_limit(&e), "{e}");
+    // An unfinished archive (start header all zero) and a damaged data area.
+    let mut bad = good.clone();
+    bad[8..32].fill(0);
+    assert!(open_7z(bad, None).is_err());
+    for at in (32..good.len()).step_by(3) {
+        let mut bad = good.clone();
+        bad[at] ^= 0xff;
+        if let Ok(fs) = open_7z(bad, None) {
+            for p in ["dir/a.txt", "b.bin"] {
+                let _ = read_path(&fs, p);
+            }
+        }
+    }
+}

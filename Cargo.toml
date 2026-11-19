@@ -117,6 +117,13 @@ zstd = { version = "0.14", default-features = false }
 # in the lock file through zip's lzma feature. Its `XzReader::new_mem_limit` bounds the dictionary
 # allocation, which a hostile stream header would otherwise choose.
 lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz"] }
+# 7z reader and writer for the archive engine (X2 S4 part 2, 2026-11-19). Apache-2.0 (compatible with
+# GPL-3.0-or-later), 0.25.0 (hasenbanck/sevenz-rust2, maintained, 2026 releases), pure Rust, built on the
+# same lzma-rust2 0.25 as above. Default features off; `aes256` (encrypted 7z), `ppmd`, `bzip2` and
+# `deflate` (the codecs 7-Zip writes) and `compress` (the writer, task B, and the in-test fixtures).
+# Its header parser bounds every count by the header length and takes a memory limit for the header
+# buffer and each decoder dictionary; the audit is in the header of crates/lib/src/archive/sevenz.rs.
+sevenz-rust2 = { version = "0.25", default-features = false, features = ["aes256", "ppmd", "bzip2", "deflate", "compress"] }
 # Code highlighting in the preview pane and Quick Look (X2, P1, spec 4.1). syntect 5.3 (MIT) with the
 # pure-Rust regex engine, parsing only (scopes are mapped to our own theme tokens, so no bundled
 # themes); two-face 0.5.2 (MIT OR Apache-2.0, 2026 release) supplies bat's extra syntaxes
