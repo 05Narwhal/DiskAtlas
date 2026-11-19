@@ -284,6 +284,26 @@ Parts: **a** WPD engine + GVfs discovery (done); **b** devices in the app: Disks
 - The footer bar is indeterminate until `copy_in` has planned the host walk and sent its total.
 - Linux GVfs not wired (`gvfs_devices()` exists; cannot compile here). From earlier parts: `Metadata::new` in the lib, dates as UTC unchecked, a big `Commit` or recursive delete is one COM call under the 30 s timeout.
 
+## S7 ◆: iPhone and iPad over `idevice` (§3.7). In progress
+
+Parts: **a** engine (done); **b** devices in the app: Disks rows (phone glyph), two volumes per device ("Media" over AFC, "Apps" with one folder per File Sharing app), states on the row (`ServiceMissing` → `service_hint()`, Trust/Locked/NotPaired), a poll like WPD's, copy-out through the existing path; **c** writes (upload into AFC folders and app Documents, New folder, Delete always asks) through a `PortableWriter` that wraps `IosFs` as it wraps `WpdFs`, then the ◆ checkpoint.
+
+### Done (part a, session 1, 2026-11-19, `4692b1e`, opus-engineer, lead reviewed: accepted with one fix)
+
+- `crates/app/src/platform/ios.rs` (all platforms, no `unsafe`, `allow(dead_code)` in `platform/mod.rs` until part b). New deps: `idevice` 0.1.68 (MIT; default-features off; `ring`, `usbmuxd`, `afc`, `pair`, `house_arrest`, `installation_proxy`, which pulls `async_zip` and `futures`), `tokio` 1 (MIT; `rt`, `net`, `time` only, used only inside ios.rs workers), `plist` 1.10 (MIT/Apache).
+- `list_devices(&mut IosNames) -> Result<Vec<IosDevice { udid, name, model, state: IosState::{Ready, TrustRequired, Locked, NotPaired}, capacity, free }>, IosError::{ServiceMissing, Device}>`: Lumen's `unique_phones` (USB is preferred over Wi-Fi), lockdown `com.apple.disk_usage`, then AFC device info. Timeouts: usbmuxd connect 3 s, each lockdown step 5 s, the whole call 20 s. Max 64 devices; the name cache holds Ready devices only. `service_hint()` gives the text to show per platform.
+- `list_file_sharing_apps(udid)`: installation_proxy, user apps with `UIFileSharingEnabled`, display name, sorted, cap 1000.
+- `IosFs: FileSystem`, read-only (AFC `RdOnly` only), from `open_media` (AFC "/") or `open_apps` (a virtual root of app folders, each with a lazy house_arrest `vend_documents` at "/Documents", 16 connections at most, the least recently used closed). There is one worker thread per fs with its own current-thread runtime. A reply that takes more than 30 s, or a fatal error (socket, no connection, device gone, usbmuxd, timeout), marks the fs dead; a missing file does not. Device info is read with `get_file_info_raw` and a tolerant parser (`parse_info`). Names go through `sanitize` and `NameSet`. Caps: 100k children, 500k nodes, 64 cached listings, 32 open listings, depth 256, raw path 4096 and raw name 1024 bytes. Spool files are `atlas-ios-*` in the shared cache (the sweep covers them on every platform).
+- **Lead fix**: when a file is fetched, the AFC handle is now closed on every way out, including errors and cancel (before, it stayed open on the device). A short read in the middle of a file of known size now carries on instead of ending the copy ("ended early").
+- Checks: clippy `-D warnings` (app) clean, fmt, `cargo test -p disk-atlas ios` 13 pass (wpd 10, the sweep test 1). The live test `missing_usbmuxd_is_a_distinct_answer_and_quick` checks that `list_devices` answers `ServiceMissing` in under 5 s here, where no Apple service is installed. **Never run against a device.**
+
+### Left / notes for part b
+
+- State mapping: no pair record shows `NotPaired`. A pair record plus `InvalidHostID`/`PairingDialogResponsePending` shows `TrustRequired`. **Any other lockdown failure shows `Locked`**, timeouts included. A phone never asked to pair reads `NotPaired`, and the engine does not start pairing. Part b: the row for `NotPaired` should say "Unlock the iPhone and tap Trust" too; consider starting pairing (`idevice` `pair` feature) only after an explicit click.
+- idevice's AFC packet reader allocates whatever `entire_len` the device sends, and `list_dir` returns a whole folder's names at once. The library bounds neither, and we cap only after it returns. A paired USB device is the one sending them; written down here, not fixed.
+- On a timeout the whole `list_devices` result is dropped, partial results included. Cached names and free space are not refreshed until the device is replugged.
+- Not audited by the lead: the listing `step` and `open`'s spool sharing are ported from wpd.rs; I read the worker, request, fetch and parse paths.
+
 ### Hand-check for Julian (S6, once part b lands)
 
 - A locked phone shows "Unlock <name>"; unlocking (File transfer) swaps in its storages within about 5 s. Unplug: the row goes and an open listing shows Disconnected.
