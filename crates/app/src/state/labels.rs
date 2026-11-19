@@ -24,12 +24,6 @@
 //! thread. The file is read from disk, so it is hostile: a size cap, an entry cap, every line
 //! checked, bad lines skipped.
 
-#![allow(
-    dead_code,
-    reason = "`matches`, `paths_with` are the search tag's and tests' hooks; the rating, comment \
-              and sync items wait for S8 part b"
-)]
-
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -141,7 +135,9 @@ pub fn colour_named(name: &str) -> Option<u8> {
                 .as_deref()
                 .is_some_and(|n| n.eq_ignore_ascii_case(name))
         })
-        .or_else(|| (1..=7).find(|&c| default_name(c).is_some_and(|n| n.eq_ignore_ascii_case(name))))
+        .or_else(|| {
+            (1..=7).find(|&c| default_name(c).is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        })
 }
 
 /// Whether this platform's files carry a rating (Finder has none, so on macOS it is app-only).
@@ -410,7 +406,10 @@ impl Labels {
             entry.rating = clean_rating(file.rating);
         }
         entry.comment = file.comment.as_deref().and_then(clean_comment);
-        entry.changed_at = file_mtime.unwrap_or(0).min(now_secs()).max(entry.changed_at);
+        entry.changed_at = file_mtime
+            .unwrap_or(0)
+            .min(now_secs())
+            .max(entry.changed_at);
         if entry == before {
             return false;
         }
@@ -472,6 +471,7 @@ impl Labels {
     }
 
     /// Every path carrying `colour`, as the keys are stored (lower-cased on Windows).
+    #[allow(dead_code, reason = "the search tag's hook")]
     pub fn paths_with(&self, colour: u8) -> Vec<PathBuf> {
         let mut paths: Vec<PathBuf> = self
             .map
@@ -588,6 +588,7 @@ pub fn counts() -> [usize; 8] {
 }
 
 /// The paths carrying one colour.
+#[allow(dead_code, reason = "the search tag's hook")]
 pub fn paths_with(colour: u8) -> Vec<PathBuf> {
     store().paths_with(colour)
 }
@@ -866,7 +867,7 @@ mod tests {
     fn take_file_and_stamp() {
         let mut labels = Labels::default();
         let path = p("/x/a.jpg");
-        labels.set(&[path.clone()], 6);
+        labels.set(std::slice::from_ref(&path), 6);
         let file = ExternalMeta {
             tags: vec![tag("Blue", None)],
             rating: Some(4),

@@ -40,13 +40,16 @@ use disk_atlas_lib::sizes::{ClassBytes, IndexSizes, Totals};
 use gpui::{AnyWindowHandle, App, Context, Entity, Global, SharedString, Subscription, Task};
 
 use crate::format;
+use crate::platform::file_meta::WriteOutcome;
 use crate::state::checksum::{self, Outcome, PROGRESS_INTERVAL, Phase, Progress};
 use crate::state::facts::{
-    DiskDescription, FactLink, HostFlags, ItemFacts, LISTED_LARGEST, LargestItem, PartitionFacts,
-    PartitionRow, PieceStrip, SectionId, SectionState, copy_everything, disk_sections,
-    general_item, inside_section, mac_item, on_disk_item, permissions_item, scheme_name,
-    several_items, subtitle, volume_sections, xattrs_with_mac,
+    DiskDescription, Fact, FactLink, HostFlags, ItemFacts, LISTED_LARGEST, LargestItem,
+    PartitionFacts, PartitionRow, PieceStrip, SectionId, SectionState, copy_everything,
+    disk_sections, general_item, inside_section, mac_item, on_disk_item, permissions_item,
+    scheme_name, several_items, subtitle, volume_sections, xattrs_with_mac,
 };
+use crate::state::label_sync;
+use crate::state::labels;
 use crate::state::listing::{Listing, Reach};
 use crate::state::meta::{MetaProviders, MetaRequest, Offer, PROVIDED_IDS};
 use crate::state::navigation::{Crumb, Location, Navigation};
@@ -188,9 +191,11 @@ impl Sheet {
     }
 
     /// The sections become `ids`: one that stays keeps its state, a new one starts loading.
+    /// Provided sections (media, documents, labels) are not in `ids`: they are kept, with their
+    /// state, after the picture details (or at the end), in the order they had.
     pub fn relist(&mut self, ids: &[SectionId]) {
         let old = std::mem::take(&mut self.sections);
-        self.sections = ids
+        let mut sections: Vec<(SectionId, SectionState)> = ids
             .iter()
             .map(|&id| {
                 let state = old
@@ -200,6 +205,15 @@ impl Sheet {
                 (id, state)
             })
             .collect();
+        let at = sections
+            .iter()
+            .position(|(id, _)| *id == SectionId::Image)
+            .map_or(sections.len(), |at| at + 1);
+        let provided = old
+            .into_iter()
+            .filter(|(id, _)| matches!(id, SectionId::Provided(_)) && !ids.contains(id));
+        sections.splice(at..at, provided);
+        self.sections = sections;
     }
 
     /// Puts `state` into section `id`. False, and nothing changes, when `generation` is not the
@@ -942,8 +956,37 @@ pub struct Properties {
     tasks: Vec<Task<()>>,
     /// The SHA-256 being calculated, if one is.
     checksum: Option<ChecksumRun>,
+    /// The editable Labels section of a file on this computer.
+    labels: Option<LabelsPanel>,
     env: PropertiesEnv,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The id of the editable Labels section (its title is the reserved key's).
+pub const LABELS_SECTION: SectionId = SectionId::Provided("labels");
+
+/// What the Labels section knows besides the app's own entry (which the window reads from
+/// `labels::entry`): what the file said and how the last write went.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LabelsPanel {
+    /// The file on this computer.
+    pub path: PathBuf,
+    /// The file's tags that are not label names.
+    pub other: Vec<String>,
+    /// The last read or write said this kind of file cannot hold the values.
+    pub unsupported: bool,
+    /// The last write failed: the sentence to show.
+    pub error: Option<SharedString>,
+    /// Counts the times the file's values were read, so the window re-reads the comment.
+    pub loaded: u64,
+}
+
+/// One change from the Labels section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LabelChange {
+    Colour(u8),
+    Rating(Option<u8>),
+    Comment(Option<String>),
 }
 
 impl Properties {
@@ -971,6 +1014,7 @@ impl Properties {
             waiting_for_table: false,
             tasks: Vec::new(),
             checksum: None,
+            labels: None,
             env,
             _subscriptions: subscriptions,
         };
@@ -1255,6 +1299,126 @@ impl Properties {
             .collect()
     }
 
+    /// The Labels section's side data, as the window shows it.
+    pub fn labels_panel(&self) -> Option<&LabelsPanel> {
+        self.labels.as_ref()
+    }
+
+    /// The rows "Copy everything" reports for the Labels section, from the app's entry.
+    fn labels_rows(path: &Path) -> Vec<Fact> {
+        let Some(entry) = labels::entry(path) else {
+            return Vec::new();
+        };
+        let mut rows = Vec::new();
+        if entry.colour != 0 {
+            rows.push(Fact::new("Label", labels::name(entry.colour)));
+        }
+        if let Some(stars) = entry.rating {
+            rows.push(Fact::new("Rating", format!("{stars} of 5")));
+        }
+        if let Some(comment) = entry.comment {
+            rows.push(Fact::new("Comment", comment));
+        }
+        rows
+    }
+
+    /// Reads the file's own labels and settles them with ours, off the UI thread.
+    fn start_labels(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.labels.as_ref().map(|panel| panel.path.clone()) else {
+            return;
+        };
+        let work_path = path.clone();
+        self.spawn(
+            cx,
+            move || label_sync::refresh(&work_path),
+            move |this, synced, generation, cx| {
+                let name = this.title_name();
+                if let Some(panel) = this.labels.as_mut() {
+                    panel.other = synced.other_tags;
+                    panel.unsupported = synced.unsupported;
+                    panel.error = synced.error.map(|error| {
+                        SharedString::from(format!("Could not save the label to {name}: {error}"))
+                    });
+                    panel.loaded += 1;
+                }
+                let rows = Self::labels_rows(&path);
+                this.sheet
+                    .apply(generation, LABELS_SECTION, SectionState::Ready(rows));
+                if synced.took_file {
+                    labels::touch(cx);
+                }
+            },
+        );
+    }
+
+    /// The item's name, for a sentence.
+    fn title_name(&self) -> SharedString {
+        match &self.target {
+            PropertiesTarget::Item { name, .. } => name.clone(),
+            _ => SharedString::default(),
+        }
+    }
+
+    /// A change in the Labels section: the app's value is set and saved at once, then written to
+    /// the file off the UI thread. A kind of file that cannot hold it shows a line; a failure
+    /// shows its sentence; the app's value stays either way.
+    pub fn change_labels(&mut self, change: LabelChange, cx: &mut Context<Self>) {
+        let Some(path) = self.labels.as_ref().map(|panel| panel.path.clone()) else {
+            return;
+        };
+        let changed = match change {
+            LabelChange::Colour(colour) => labels::set(std::slice::from_ref(&path), colour),
+            LabelChange::Rating(rating) => labels::set_rating(std::slice::from_ref(&path), rating),
+            LabelChange::Comment(comment) => labels::set_comment(&path, comment),
+        };
+        let rows = Self::labels_rows(&path);
+        let generation = self.sheet.generation;
+        self.sheet
+            .apply(generation, LABELS_SECTION, SectionState::Ready(rows));
+        labels::touch(cx);
+        cx.notify();
+        if !changed {
+            return;
+        }
+        let name = self.title_name();
+        // Detached, not in `tasks`: closing or reloading the window must not cancel the write
+        // (the store is saved there too). The result is shown only if the window still shows
+        // this file.
+        let shown = path.clone();
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let outcome = label_sync::write_through(&path);
+                    labels::save();
+                    outcome
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if let Some(panel) = this.labels.as_mut().filter(|panel| panel.path == shown) {
+                    match outcome {
+                        Ok(WriteOutcome::Written { .. }) => {
+                            panel.unsupported = false;
+                            panel.error = None;
+                        }
+                        Ok(WriteOutcome::Unsupported) => {
+                            panel.unsupported = true;
+                            panel.error = None;
+                        }
+                        Err(error) => {
+                            panel.error = Some(SharedString::from(format!(
+                                "Could not save the label to {name}: {error}"
+                            )));
+                        }
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// One task per provider; its rows become its section, or nothing when it has none.
     fn start_providers(&mut self, provided: Vec<Offer>, cx: &mut Context<Self>) {
         for (provider, request) in provided {
@@ -1298,8 +1462,26 @@ impl Properties {
                     .map(|(provider, _)| SectionId::Provided(provider.id())),
             );
         }
+        // The editable Labels section: one file on this computer.
+        self.labels = None;
+        if host
+            && !self.env.request.folder
+            && matches!(target, PropertiesTarget::Item { .. })
+            && let Some(path) = self.env.request.host_path.clone()
+        {
+            let at = ids
+                .iter()
+                .position(|id| *id == SectionId::Image)
+                .map_or(ids.len(), |at| at + 1);
+            ids.insert(at, LABELS_SECTION);
+            self.labels = Some(LabelsPanel {
+                path,
+                ..LabelsPanel::default()
+            });
+        }
         self.sheet.begin(&ids);
         self.start_providers(provided, cx);
+        self.start_labels(cx);
         match target {
             PropertiesTarget::Item {
                 source,
@@ -2047,6 +2229,21 @@ mod tests {
             Some(&SectionState::Loading)
         );
         assert_eq!(sheet.state_of(SectionId::Mac), None);
+    }
+
+    #[test]
+    fn relisting_keeps_provided_sections_after_the_picture_details() {
+        use SectionId::*;
+        let mut sheet = Sheet::default();
+        let generation = sheet.begin(&[General, Image, LABELS_SECTION, Permissions]);
+        sheet.apply(generation, LABELS_SECTION, ready("Label", "Red"));
+        sheet.relist(&[General, Image, Permissions, Checksum]);
+        assert_eq!(sheet.state_of(LABELS_SECTION), Some(&ready("Label", "Red")));
+        let order: Vec<SectionId> = sheet.sections.iter().map(|(id, _)| *id).collect();
+        assert_eq!(
+            order,
+            [General, Image, LABELS_SECTION, Permissions, Checksum]
+        );
     }
 
     #[test]

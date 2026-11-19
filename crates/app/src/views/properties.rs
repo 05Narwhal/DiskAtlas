@@ -25,20 +25,28 @@ use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_2;
 
 use gpui::{
-    AnyElement, AnyWindowHandle, App, ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle,
-    Focusable, FontWeight, Hsla, IntoElement, MouseButton, MouseDownEvent, Pixels, Point, Render,
-    SharedString, Stateful, Subscription, Transformation, Window, div, prelude::*, radians,
-    relative, size, svg, transparent_black,
+    AnimationExt, AnyElement, AnyWindowHandle, App, ClickEvent, ClipboardItem, Context, Div,
+    Entity, FocusHandle, Focusable, FontWeight, Hsla, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, Point, Render, SharedString, Stateful, Subscription, Transformation,
+    Window, div, prelude::*, radians, relative, size, svg, transparent_black,
 };
 
 use crate::assets::icon;
 use crate::components::menu::{MenuItem, MenuSlot};
-use crate::keymap::{BUTTON, PROPERTIES, controls, workspace};
+use crate::components::rename_text::rename_text;
+use crate::keymap::{BUTTON, PROPERTIES, RENAMING, controls, host_ops, workspace};
+use crate::platform::file_meta::MAX_COMMENT;
 use crate::state::checksum::{Checksum, Phase, running_text};
 use crate::state::facts::{Fact, SectionId, SectionState};
-use crate::state::properties::{Header, Properties, PropertiesEnv, PropertiesTarget};
+use crate::state::label_sync;
+use crate::state::labels;
+use crate::state::properties::{
+    Header, LABELS_SECTION, LabelChange, Properties, PropertiesEnv, PropertiesTarget,
+};
+use crate::state::rename::RenameEdit;
+use crate::theme::colors::{label_colour, mix};
 use crate::theme::{
-    Colors, Theme, fonts, metrics,
+    Colors, Theme, fonts, metrics, motion,
     scale::{radius, size as sizes, space, text},
 };
 use crate::views::aux_window::{self, AuxOptions};
@@ -90,6 +98,12 @@ enum Stop {
     Link(SectionId, usize),
     /// The one button a section offers at a time: Calculate, then Cancel.
     Action(SectionId),
+    /// One colour of the Labels section (0 is "no label").
+    Colour(u8),
+    /// The stars of the Labels section.
+    Rating,
+    /// The comment field of the Labels section.
+    Comment,
 }
 
 /// The Properties window's body.
@@ -104,6 +118,12 @@ pub struct PropertiesView {
     menu_text: Option<SharedString>,
     /// Long values the user opened with "More", by section slot and row.
     unfolded: std::collections::HashSet<(usize, usize)>,
+    /// The comment being typed in the Labels section.
+    comment: RenameEdit,
+    /// The `loaded` count of the Labels section the comment was last taken from.
+    comment_seen: u64,
+    /// The star the pointer is over.
+    star_hover: Option<u8>,
     _subscription: Subscription,
 }
 
@@ -118,6 +138,9 @@ impl PropertiesView {
             menu: MenuSlot::default(),
             menu_text: None,
             unfolded: std::collections::HashSet::new(),
+            comment: RenameEdit::new(""),
+            comment_seen: 0,
+            star_hover: None,
             _subscription: subscription,
         }
     }
@@ -170,6 +193,19 @@ impl PropertiesView {
                 self.stops
                     .entry(Stop::Action(*id))
                     .or_insert_with(|| cx.focus_handle().tab_stop(true));
+            }
+            if *id == LABELS_SECTION
+                && matches!(section, SectionState::Ready(_))
+                && !state.is_collapsed(*id)
+            {
+                let stops = std::iter::once(Stop::Colour(0))
+                    .chain(labels::MENU_ORDER.into_iter().map(Stop::Colour))
+                    .chain([Stop::Rating, Stop::Comment]);
+                for stop in stops {
+                    self.stops
+                        .entry(stop)
+                        .or_insert_with(|| cx.focus_handle().tab_stop(true));
+                }
             }
             if let SectionState::Ready(rows) = section
                 && !state.is_collapsed(*id)
@@ -547,6 +583,7 @@ impl PropertiesView {
         id: SectionId,
         section: &SectionState,
         colors: &Colors,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Option<Div> {
         let state = self.state.read(cx);
@@ -562,6 +599,9 @@ impl PropertiesView {
                 body.child(self.render_checksum(checksum, colors, cx))
             }
             SectionState::Ready(_) if !open => body,
+            SectionState::Ready(_) if id == LABELS_SECTION => {
+                body.child(self.render_labels(colors, window, cx))
+            }
             SectionState::Ready(rows) => {
                 let mut body = body;
                 // The pieces of a file, on a strip of the volume.
@@ -586,6 +626,375 @@ impl PropertiesView {
         };
         Some(body)
     }
+
+    // ---- the Labels section ----
+
+    /// The comment box as an edit with the caret at the end.
+    fn comment_edit(text: &str) -> RenameEdit {
+        let mut edit = RenameEdit::new(text);
+        edit.end(false);
+        edit
+    }
+
+    /// Takes the comment from the app's entry whenever the file's values were read again.
+    fn sync_comment(&mut self, cx: &Context<Self>) {
+        let Some((loaded, path)) = self
+            .state
+            .read(cx)
+            .labels_panel()
+            .map(|panel| (panel.loaded, panel.path.clone()))
+        else {
+            return;
+        };
+        if loaded != self.comment_seen {
+            self.comment_seen = loaded;
+            let comment = labels::entry(&path)
+                .and_then(|entry| entry.comment)
+                .unwrap_or_default();
+            self.comment = Self::comment_edit(&comment);
+        }
+    }
+
+    /// The app's entry for the file in the Labels section.
+    fn labels_entry(&self, cx: &Context<Self>) -> labels::Entry {
+        self.state
+            .read(cx)
+            .labels_panel()
+            .and_then(|panel| labels::entry(&panel.path))
+            .unwrap_or_default()
+    }
+
+    fn change_labels(&mut self, change: LabelChange, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, cx| state.change_labels(change, cx));
+    }
+
+    /// Typed characters and paste in the comment box, up to the comment's size limit.
+    fn comment_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        let text = if modifiers.secondary() && keystroke.key == "v" {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        } else if modifiers.control || modifiers.platform || modifiers.alt {
+            return;
+        } else if keystroke.key == "space" {
+            // GPUI 0.2.2 on Windows treats Space as a named key with no `key_char`
+            // (`parse_immutable`), so it is typed here.
+            Some(" ".to_owned())
+        } else {
+            keystroke.key_char.clone()
+        };
+        let Some(text) = text else {
+            return;
+        };
+        let mut room = MAX_COMMENT.saturating_sub(self.comment.text().len());
+        let mut fits = String::new();
+        for c in text.lines().next().unwrap_or_default().chars() {
+            if c.is_control() || c.len_utf8() > room {
+                break;
+            }
+            room -= c.len_utf8();
+            fits.push(c);
+        }
+        if !fits.is_empty() {
+            self.comment.insert(&fits);
+            cx.notify();
+        }
+    }
+
+    /// Enter: the typed comment becomes the file's.
+    fn commit_comment(&mut self, cx: &mut Context<Self>) {
+        let text = self.comment.text();
+        let comment = (!text.trim().is_empty()).then(|| text.to_owned());
+        self.change_labels(LabelChange::Comment(comment), cx);
+    }
+
+    /// Escape: back to the comment the app holds.
+    fn revert_comment(&mut self, cx: &mut Context<Self>) {
+        let comment = self.labels_entry(cx).comment.unwrap_or_default();
+        self.comment = Self::comment_edit(&comment);
+        cx.notify();
+    }
+
+    /// Left, Right and 0 to 5 on the stars.
+    fn star_keys(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.control || modifiers.platform || modifiers.alt {
+            return;
+        }
+        let current = self.labels_entry(cx).rating;
+        if let Some(next) = label_sync::star_key(current, &event.keystroke.key) {
+            cx.stop_propagation();
+            if next != current {
+                self.change_labels(LabelChange::Rating(next), cx);
+            }
+        }
+    }
+
+    /// A row of the section: the label column, then the control.
+    fn labels_row(name: &'static str, control: impl IntoElement, colors: &Colors) -> Div {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(metrics::ROW_PADDING)
+            .child(
+                div()
+                    .flex_none()
+                    .w(metrics::PROPERTIES_LABEL_WIDTH)
+                    .text_color(colors.ink3)
+                    .child(name),
+            )
+            .child(control)
+    }
+
+    /// One colour dot (0 is "no label"): a ring marks the one that is set.
+    fn colour_dot(
+        &self,
+        colour: u8,
+        current: u8,
+        colors: &Colors,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let hover = colors.hover;
+        let name: SharedString = if colour == 0 {
+            "No label".into()
+        } else {
+            labels::name(colour).into()
+        };
+        let chosen = colour == current;
+        let fill = label_colour(colour);
+        let mut dot = div()
+            .id(("properties-label-colour", usize::from(colour)))
+            .key_context(BUTTON)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .p(space::S2)
+            .rounded_full()
+            .border_1()
+            .border_color(if chosen {
+                colors.ink
+            } else {
+                transparent_black()
+            })
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .focus(move |style| crate::theme::keyboard_only(style, |style| style.bg(hover)))
+            .tooltip(move |_, cx| crate::components::sidebar::tooltip(name.clone(), cx))
+            .on_action(cx.listener(move |this, _: &controls::Press, _, cx| {
+                this.change_labels(LabelChange::Colour(colour), cx);
+            }))
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if !event.is_keyboard() {
+                    this.change_labels(LabelChange::Colour(colour), cx);
+                }
+            }));
+        if let Some(handle) = self.stops.get(&Stop::Colour(colour)) {
+            dot = dot.track_focus(handle);
+        }
+        let mark = div()
+            .flex_none()
+            .size(metrics::LABEL_DOT * 2.0)
+            .rounded_full()
+            .border_1()
+            .border_color(colors.line);
+        dot.child(match fill {
+            Some(fill) => mark.bg(fill),
+            None => mark,
+        })
+    }
+
+    /// The five stars: a click sets one (the set one clears), the keys step them.
+    fn render_stars(
+        &self,
+        rating: Option<u8>,
+        colors: &Colors,
+        reduced: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let shown = self.star_hover.or(rating).unwrap_or(0);
+        let hover = colors.hover;
+        let mut stars = div()
+            .id("properties-rating")
+            .flex()
+            .flex_row()
+            .items_center()
+            .rounded(radius::row())
+            .focus(move |style| crate::theme::keyboard_only(style, |style| style.bg(hover)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                this.star_keys(event, cx);
+            }));
+        if let Some(handle) = self.stops.get(&Stop::Rating) {
+            stars = stars.track_focus(handle);
+        }
+        let animation = motion::timing_for(motion::QUICK, reduced).animation();
+        for n in 1..=5u8 {
+            let on = n <= shown;
+            let look = |on: bool| if on { colors.ink } else { colors.ink3 };
+            let (from, to) = (look(!on), look(on));
+            let star = div()
+                .id(("properties-star", usize::from(n)))
+                .px(space::S2)
+                .text_size(text::HEADING.size)
+                .cursor_pointer()
+                .child("\u{2605}")
+                .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                    if *over {
+                        this.star_hover = Some(n);
+                    } else if this.star_hover == Some(n) {
+                        this.star_hover = None;
+                    }
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    if !event.is_keyboard() {
+                        let current = this.labels_entry(cx).rating;
+                        let next = label_sync::star_click(current, n);
+                        this.star_hover = None;
+                        this.change_labels(LabelChange::Rating(next), cx);
+                    }
+                }));
+            stars = stars.child(star.with_animation(
+                ("properties-star-fade", usize::from(n) * 2 + usize::from(on)),
+                animation.clone(),
+                move |star, t| star.text_color(mix(from, to, t)),
+            ));
+        }
+        stars
+    }
+
+    /// The Labels section's body: label, rating, comment, the file's other tags, and what the
+    /// file could not take.
+    fn render_labels(&self, colors: &Colors, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let Some(panel) = self.state.read(cx).labels_panel() else {
+            return div().into_any_element();
+        };
+        let entry = self.labels_entry(cx);
+        let reduced = motion::reduced(cx);
+        let dots = std::iter::once(0)
+            .chain(labels::MENU_ORDER)
+            .map(|colour| self.colour_dot(colour, entry.colour, colors, cx));
+        let focused = self
+            .stops
+            .get(&Stop::Comment)
+            .is_some_and(|handle| handle.is_focused(window));
+        let field: AnyElement = if focused {
+            rename_text(&self.comment, colors)
+                .flex_1()
+                .into_any_element()
+        } else if self.comment.text().is_empty() {
+            Self::quiet("Add a comment", colors.ink3)
+                .flex_1()
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(colors.ink)
+                .child(SharedString::from(self.comment.text().to_owned()))
+                .into_any_element()
+        };
+        let mut comment = div()
+            .id("properties-comment")
+            .key_context(RENAMING)
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .rounded(radius::row())
+            .on_action(cx.listener(|this, _: &host_ops::EditLeft, _, cx| {
+                this.comment.left(false);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &host_ops::EditRight, _, cx| {
+                this.comment.right(false);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &host_ops::EditSelectLeft, _, cx| {
+                this.comment.left(true);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &host_ops::EditSelectRight, _, cx| {
+                this.comment.right(true);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &host_ops::EditHome, _, cx| {
+                this.comment.home(false);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &host_ops::EditEnd, _, cx| {
+                this.comment.end(false);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &host_ops::EditBackspace, _, cx| {
+                this.comment.backspace();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &host_ops::EditDelete, _, cx| {
+                this.comment.delete();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &host_ops::EditSelectAll, _, cx| {
+                this.comment.select_all();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &host_ops::EditCommit, _, cx| {
+                this.commit_comment(cx);
+            }))
+            .on_action(cx.listener(|this, _: &host_ops::EditCancel, _, cx| {
+                this.revert_comment(cx);
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                this.comment_key(event, cx);
+            }));
+        if let Some(handle) = self.stops.get(&Stop::Comment) {
+            comment = comment.track_focus(handle);
+        }
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .gap(space::S8)
+            .child(Self::labels_row(
+                "Label",
+                div().flex().flex_row().items_center().children(dots),
+                colors,
+            ))
+            .child(Self::labels_row(
+                "Rating",
+                self.render_stars(entry.rating, colors, reduced, cx),
+                colors,
+            ))
+            .child(Self::labels_row("Comment", comment.child(field), colors));
+        if !panel.other.is_empty() {
+            let fact = Fact::new("Other tags", panel.other.join(", "));
+            column = column.child(self.render_fact(LABELS_SECTION, 0, &fact, colors, cx));
+        }
+        if panel.unsupported {
+            column = column.child(Self::quiet(
+                "This kind of file cannot store these. Disk Atlas keeps them for you.",
+                colors.ink3,
+            ));
+            if cfg!(target_os = "macos") {
+                column = column.child(Self::quiet(
+                    "Finder may also keep comments in .DS_Store; Disk Atlas never writes it.",
+                    colors.ink3,
+                ));
+            }
+        }
+        if let Some(error) = &panel.error {
+            column = column.child(Self::quiet(error.clone(), colors.log_error));
+        }
+        column
+            .with_animation(
+                "properties-labels-in",
+                motion::timing_for(motion::STANDARD, reduced).animation(),
+                |column, t| column.opacity(t),
+            )
+            .into_any_element()
+    }
 }
 
 impl Focusable for PropertiesView {
@@ -595,14 +1004,15 @@ impl Focusable for PropertiesView {
 }
 
 impl Render for PropertiesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.make_stops(cx);
+        self.sync_comment(cx);
         let colors = Theme::get(cx).colors;
         let state = self.state.read(cx);
         let sections: Vec<Div> = state
             .sections()
             .iter()
-            .filter_map(|(id, section)| self.render_section(*id, section, &colors, cx))
+            .filter_map(|(id, section)| self.render_section(*id, section, &colors, window, cx))
             .collect();
         div()
             .key_context(PROPERTIES)

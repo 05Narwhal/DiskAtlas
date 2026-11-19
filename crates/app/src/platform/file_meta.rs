@@ -27,7 +27,10 @@
 //! is thin glue around the same pure functions and could not be built on the machine it was
 //! written on.
 
-#![allow(dead_code, reason = "S8 part b wires the callers")]
+#![allow(
+    dead_code,
+    reason = "the Linux and macOS mappings are built everywhere for the tests"
+)]
 
 use std::io;
 use std::path::Path;
