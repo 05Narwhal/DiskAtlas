@@ -84,14 +84,14 @@ const MIN_TIME: i64 = i64::MIN + 1;
 
 /// What the builder accepts. Fixed to the index's own limits outside tests.
 #[derive(Debug, Clone, Copy)]
-struct Limits {
+pub(crate) struct Limits {
     /// Entries, the root included.
     entries: u32,
     /// Bytes of `names`, separators and the root's name included.
     name_bytes: u64,
 }
 
-const INDEX_LIMITS: Limits = Limits {
+pub(crate) const INDEX_LIMITS: Limits = Limits {
     entries: MAX_ENTRIES,
     name_bytes: MAX_NAME_BYTES as u64,
 };
@@ -243,12 +243,45 @@ fn build_with_limits(
     progress: &mut dyn FnMut(BuildProgress),
     limits: Limits,
 ) -> Result<Option<Index>> {
+    build_scan(
+        ScanSource {
+            root: fs.root(),
+            name: &fs.info().name,
+            identity: fs.identity(),
+            scan: &mut |visit| fs.scan(visit),
+        },
+        cancel,
+        progress,
+        limits,
+    )
+}
+
+/// The walk of a [`ScanSource`]: calls the visitor with every entry.
+type ScanFn<'a> =
+    &'a mut dyn FnMut(&mut dyn FnMut(ScanEntry<'_>) -> ControlFlow<()>) -> Result<ScanSummary>;
+
+/// What [`build_scan`] needs from a scan: the root's id and name, the identity, and the walk.
+pub(crate) struct ScanSource<'a> {
+    pub(crate) root: crate::fs::NodeId,
+    pub(crate) name: &'a str,
+    pub(crate) identity: Option<crate::fs::VolumeIdentity>,
+    pub(crate) scan: ScanFn<'a>,
+}
+
+/// [`build`] over any walk: `source.scan` reports every entry once to the visitor it is given.
+pub(crate) fn build_scan(
+    source: ScanSource<'_>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(BuildProgress),
+    limits: Limits,
+) -> Result<Option<Index>> {
     if cancel.load(Ordering::Relaxed) {
         return Ok(None);
     }
-    let root = fs.root().0;
+    let root = source.root.0;
+    let identity = source.identity;
     let mut root_name = String::new();
-    push_name(&mut root_name, &fs.info().name);
+    push_name(&mut root_name, source.name);
     let len_u64 = |s: &str| u64::try_from(s.len()).unwrap_or(u64::MAX);
     if len_u64(&root_name).saturating_add(1) > limits.name_bytes {
         root_name.clear();
@@ -262,7 +295,7 @@ fn build_with_limits(
     let mut full = false;
     let mut dropped: u64 = 0;
     let mut cancelled = false;
-    let scan = fs.scan(&mut |e| {
+    let scan = (source.scan)(&mut |e| {
         seen = seen.saturating_add(1);
         if seen & CANCEL_MASK == 0 {
             if seen & PROGRESS_MASK == 0 {
@@ -369,7 +402,7 @@ fn build_with_limits(
         modified,
         rsize,
         flags,
-        identity: fs.identity(),
+        identity,
         summary: ScanSummary {
             entries: kept,
             skipped: scan

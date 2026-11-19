@@ -156,7 +156,7 @@ fn block_element(block: &Block, colors: &Colors, images: &[ImagePreview]) -> Any
             .bg(colors.well)
             .border_1()
             .border_color(colors.line)
-            .rounded(radius::ROW)
+            .rounded(radius::row())
             .children(
                 blocks
                     .iter()

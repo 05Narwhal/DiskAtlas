@@ -618,7 +618,7 @@ impl PdfView {
             .h(metrics::PDF_BUTTON)
             .min_w(metrics::PDF_BUTTON)
             .px(space::S8)
-            .rounded(radius::ROW)
+            .rounded(radius::row())
             .cursor_pointer()
             .text_size(text::SMALL.size)
             .text_color(if active { colors.ink } else { colors.ink2 })
@@ -651,7 +651,7 @@ impl PdfView {
             .flex()
             .items_center()
             .overflow_hidden()
-            .rounded(radius::FIELD)
+            .rounded(radius::field())
             .bg(colors.field)
             .border_1()
             .border_color(gpui::transparent_black())
@@ -898,7 +898,7 @@ impl PdfView {
                         .top(height * hit.top)
                         .w(width * (hit.right - hit.left))
                         .h(height * (hit.bottom - hit.top))
-                        .rounded(radius::MARK)
+                        .rounded(radius::mark())
                         .bg(tint),
                 );
             }

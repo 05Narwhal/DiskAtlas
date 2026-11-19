@@ -395,6 +395,14 @@ impl Index {
         Ok(())
     }
 
+    /// This index with `identity` set: a host folder's index gets one made from its path so it
+    /// can be saved and found again.
+    #[must_use]
+    pub fn with_identity(mut self, identity: VolumeIdentity) -> Self {
+        self.identity = Some(identity);
+        self
+    }
+
     /// Number of entries, the root included.
     pub fn len(&self) -> u32 {
         u32::try_from(self.parent.len()).unwrap_or(u32::MAX)

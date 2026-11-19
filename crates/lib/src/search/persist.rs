@@ -223,6 +223,21 @@ pub fn save(index: &Index, out: &mut dyn Write) -> Result<()> {
 /// version, volume or volume state than `expect`. `Err(Error::Corrupt)` when
 /// it claims to match and is malformed; `Err(Error::Io)` when reading fails.
 pub fn load(input: &mut dyn Read, file_len: u64, expect: VolumeIdentity) -> Result<Option<Index>> {
+    load_matching(input, file_len, &|found| *found == expect)
+}
+
+/// [`load`] for a saved index of the volume `id` in whatever state it was saved: the caller
+/// brings the index up to date itself (a host folder has no change marker, so its saved
+/// index is refreshed against the disk instead).
+pub fn load_by_id(input: &mut dyn Read, file_len: u64, id: [u8; 16]) -> Result<Option<Index>> {
+    load_matching(input, file_len, &|found| found.id == id)
+}
+
+fn load_matching(
+    input: &mut dyn Read,
+    file_len: u64,
+    accept: &dyn Fn(&VolumeIdentity) -> bool,
+) -> Result<Option<Index>> {
     // Header, and whether the file is ours.
     if file_len < 8 {
         return Ok(None);
@@ -251,7 +266,7 @@ pub fn load(input: &mut dyn Read, file_len: u64, expect: VolumeIdentity) -> Resu
         id: field.bytes16(24),
         change: field.bytes16(40),
     };
-    if identity != expect {
+    if !accept(&identity) {
         return Ok(None);
     }
 

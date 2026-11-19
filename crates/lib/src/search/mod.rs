@@ -26,6 +26,7 @@ pub use index::{Index, IndexFlags};
 pub use meta::{FileMeta, MetaCache, MetaKey, MetaProgress, MetaQuery, MetaSource, refine};
 pub use order::{HitOrder, order_hits};
 pub use query::{HEAD, Hits, Query, match_ranges, terms};
+pub use refresh::refresh;
 
 pub mod build;
 pub mod dict;
@@ -36,6 +37,7 @@ pub mod meta;
 pub mod order;
 pub mod persist;
 pub mod query;
+pub mod refresh;
 
 #[cfg(test)]
 pub(crate) mod bench;
