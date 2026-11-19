@@ -191,3 +191,20 @@ Built:
 
 ## What remains in lane P
 P7 part 2 (host index persistence + incremental refresh, shared index store, "Name contains" row, measurements), then the lane's dev fast-forward after lane S accepts P5's `unsafe`.
+
+## P7 part 2a done (2026-11-19); P7 is STILL NOT finished (shared store, "Name contains", checkpoint left)
+Built (the engine and app code went into commit 80f560d, which the P8 session made with `git add -A` while this one worked in the same worktree; the measurement, clippy fix and docs are in the next commit):
+- **Host index persistence + incremental refresh.** `lib/search/refresh.rs` `refresh(root, name, &old, cancel, progress) -> (Index, listed)`: a level-by-level walk (BFS, one level's folder times read in parallel with rayon); a folder whose modified time equals the saved one keeps its saved children (rebuilt as `ScanEntry`s from the old index), a changed one is `read_dir`'d again and its sub-folders are matched to saved ones by name. It runs through the ordinary builder (`build.rs` `build_scan` / `ScanSource`, `build` is a thin wrapper), so flags, kind classes, pre-order and housekeeping bits are the same as a full scan. `persist::load_by_id` (match on id only), `Index::with_identity`, `NativeFs::root_path`. A saved host index is keyed by `host_identity(root)` in `state/search.rs` (two FNV-1a runs over the canonical, on Windows lower-cased, path; `change` is zeros) and lives with the volumes' files, so `prune` covers it. `run_job` takes `host_root`: load, refresh, save, dictionaries rebuilt from the index (not saved for hosts; 214 ms at 467k).
+- 5 tests in `refresh.rs` (same tree, changed folders, namesake, cancelled, root gone) + an ignored timing test (`DISK_ATLAS_REFRESH_ROOT`). Measured numbers are in `performance.md`: `C:\Windows`, 467k entries: full build 20 s warm (45 s cold), **refresh 3.8 s** with 4 folders listed again, load 29 ms, save 18 ms.
+- Checks: fmt, clippy `-D warnings` (both crates, all targets), `cargo test -p disk-atlas-lib --lib search` (142), `cargo test -p disk-atlas search` (61) pass. Workspace tests and screenshots not rerun (P8 ran them just before; the checkpoint is part 2b).
+- Not built or not tested: the app path (`run_job` host branch) has no unit test (it needs the cache dir and a Source); 1M-entry timings; the refresh keeps saved sizes for files edited in place in an unchanged folder; a non-UTF-8 folder name forces a re-list of its parent.
+- **Watch out**: a second session was committing in this worktree at the same time (P8). Check `git log` and `git status` before starting part 2b.
+
+## P7 left (do these in "P7 part 2b")
+- Shared index store across windows (S2's ask): move `indexes`, `dicts`, `used`/`clock`, queue, running and `build_tasks` out of `Search` into an app-wide entity in `app::Shared`; each window keeps text, filters, generation, last, query tasks.
+- "Name contains" first suggestion (non-chip row; see the first part-1 bullet above). Folder-name dictionary is still not offered.
+- Checkpoint (◆): `cargo test --workspace`, light and dark screenshots of the search field with suggestions, rebase on `dev`, `merge --ff-only` (still waiting on lane S's review of P5's `unsafe`).
+
+## Hand-check for Julian (P7 part 2a)
+- Search Home (or any big folder) twice with the app closed between: the second start says "Indexing..." only briefly; results appear within a few seconds; a file you added to a folder since then is found, one you deleted is gone.
+

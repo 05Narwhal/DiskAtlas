@@ -22,7 +22,9 @@
 //! [`Index`]. A file edited in place inside an unchanged folder keeps its saved size and time
 //! until its folder changes or the index is rebuilt: that is the price of not listing it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
+
+use rayon::prelude::*;
 use std::fs;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -131,8 +133,8 @@ fn scan_reusing(
     visit: &mut dyn FnMut(ScanEntry<'_>) -> ControlFlow<()>,
 ) -> Result<ScanSummary> {
     let mut summary = ScanSummary::default();
-    let mut queue = VecDeque::new();
-    queue.push_back(Pending {
+    let mut queue = Vec::new();
+    queue.push(Pending {
         id: ROOT,
         path: root.to_path_buf(),
         saved: Some(0),
@@ -140,94 +142,107 @@ fn scan_reusing(
     let mut folders: u64 = 1;
     let mut next_id = FIRST_SCAN_ID.0;
 
-    while let Some(Pending {
-        id: dir,
-        path,
-        saved,
-    }) = queue.pop_front()
-    {
-        if let Some(saved) = saved
-            && unchanged(old, links, saved, &path)
+    // One level of folders at a time: their times are read in parallel (the stat of every
+    // saved folder is the whole cost of a refresh), then the level is walked in order.
+    while !queue.is_empty() {
+        let level: Vec<Pending> = std::mem::take(&mut queue);
+        let same: Vec<bool> = level
+            .par_iter()
+            .map(|p| {
+                p.saved
+                    .is_some_and(|saved| unchanged(old, links, saved, &p.path))
+            })
+            .collect();
+        for (
+            Pending {
+                id: dir,
+                path,
+                saved,
+            },
+            same,
+        ) in level.into_iter().zip(same)
         {
-            for j in links.children(saved) {
-                let Some(e) = old.entry(j) else {
-                    continue;
+            if let (Some(saved), true) = (saved, same) {
+                for j in links.children(saved) {
+                    let Some(e) = old.entry(j) else {
+                        continue;
+                    };
+                    let node = NodeId(next_id);
+                    next_id = next_id.saturating_add(1);
+                    summary.entries = summary.entries.saturating_add(1);
+                    let flow = visit(ScanEntry {
+                        node,
+                        parent: dir,
+                        name: e.name,
+                        kind: e.kind,
+                        size: e.size,
+                        resource_size: e.resource_size,
+                        modified: e.modified,
+                        flags: e.flags,
+                        finder_type: None,
+                    });
+                    if flow.is_break() {
+                        return Ok(summary);
+                    }
+                    if e.kind == NodeKind::Directory && folders < MAX_SCAN_FOLDERS {
+                        folders = folders.saturating_add(1);
+                        queue.push(Pending {
+                            id: node,
+                            path: path.join(e.name),
+                            saved: Some(j),
+                        });
+                    }
+                }
+                continue;
+            }
+
+            *listed = listed.saturating_add(1);
+            let Ok(listing) = fs::read_dir(&path) else {
+                summary.skipped = summary.skipped.saturating_add(1);
+                continue;
+            };
+            // The saved sub-folders by name, to compare their times when they are reached.
+            let by_name: HashMap<&str, u32> = saved
+                .map(|s| {
+                    links
+                        .children(s)
+                        .filter(|&j| old.is_folder(j))
+                        .map(|j| (old.name(j), j))
+                        .collect()
+                })
+                .unwrap_or_default();
+            for item in listing {
+                let Ok(entry) = item else {
+                    summary.skipped = summary.skipped.saturating_add(1);
+                    break;
                 };
+                let g = gather(&entry);
                 let node = NodeId(next_id);
                 next_id = next_id.saturating_add(1);
                 summary.entries = summary.entries.saturating_add(1);
+                let name = g.name.to_string_lossy();
                 let flow = visit(ScanEntry {
                     node,
                     parent: dir,
-                    name: e.name,
-                    kind: e.kind,
-                    size: e.size,
-                    resource_size: e.resource_size,
-                    modified: e.modified,
-                    flags: e.flags,
+                    name: &name,
+                    kind: g.kind,
+                    size: g.size,
+                    resource_size: None,
+                    modified: g.modified,
+                    flags: g.flags,
                     finder_type: None,
                 });
                 if flow.is_break() {
                     return Ok(summary);
                 }
-                if e.kind == NodeKind::Directory && folders < MAX_SCAN_FOLDERS {
+                if g.kind == NodeKind::Directory && folders < MAX_SCAN_FOLDERS {
                     folders = folders.saturating_add(1);
-                    queue.push_back(Pending {
+                    queue.push(Pending {
                         id: node,
-                        path: path.join(e.name),
-                        saved: Some(j),
+                        path: entry.path(),
+                        saved: by_name.get(&*name).copied(),
                     });
                 }
-            }
-            continue;
-        }
-
-        *listed = listed.saturating_add(1);
-        let Ok(listing) = fs::read_dir(&path) else {
-            summary.skipped = summary.skipped.saturating_add(1);
-            continue;
-        };
-        // The saved sub-folders by name, to compare their times when they are reached.
-        let by_name: HashMap<&str, u32> = saved
-            .map(|s| {
-                links
-                    .children(s)
-                    .filter(|&j| old.is_folder(j))
-                    .map(|j| (old.name(j), j))
-                    .collect()
-            })
-            .unwrap_or_default();
-        for item in listing {
-            let Ok(entry) = item else {
-                summary.skipped = summary.skipped.saturating_add(1);
-                break;
-            };
-            let g = gather(&entry);
-            let node = NodeId(next_id);
-            next_id = next_id.saturating_add(1);
-            summary.entries = summary.entries.saturating_add(1);
-            let name = g.name.to_string_lossy();
-            let flow = visit(ScanEntry {
-                node,
-                parent: dir,
-                name: &name,
-                kind: g.kind,
-                size: g.size,
-                resource_size: None,
-                modified: g.modified,
-                flags: g.flags,
-                finder_type: None,
-            });
-            if flow.is_break() {
-                return Ok(summary);
-            }
-            if g.kind == NodeKind::Directory && folders < MAX_SCAN_FOLDERS {
-                folders = folders.saturating_add(1);
-                queue.push_back(Pending {
-                    id: node,
-                    path: entry.path(),
-                    saved: by_name.get(&*name).copied(),
-                });
             }
         }
     }
@@ -383,6 +398,7 @@ mod tests {
     /// disk-atlas-lib --lib --release refresh_timing -- --ignored --nocapture`.
     #[test]
     #[ignore = "a measurement over a real folder"]
+    #[allow(clippy::print_stdout)]
     fn refresh_timing() {
         let Some(root) = std::env::var_os("DISK_ATLAS_REFRESH_ROOT") else {
             return;
