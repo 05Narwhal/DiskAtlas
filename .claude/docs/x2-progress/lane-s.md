@@ -304,6 +304,25 @@ Parts: **a** engine (done); **b** devices in the app: Disks rows (phone glyph), 
 - On a timeout the whole `list_devices` result is dropped, partial results included. Cached names and free space are not refreshed until the device is replugged.
 - Not audited by the lead: the listing `step` and `open`'s spool sharing are ported from wpd.rs; I read the worker, request, fetch and parse paths.
 
+### Done (part b, session 2, 2026-11-19, sonnet-builder, lead reviewed: accepted with three fixes)
+
+- `state/sources.rs`: an iOS poll on every platform (its own 5 s loop, first run after the first scan, `ios_poll` on the background executor, `IosNames` moved in and back). Pure `diff_ios` keys on `(udid, state)`: unplug → `Removed`, a state change (locked → ready) → `Replaced`. One `Disks` disk per device, `path = "ios:<udid>"`, `PortableKind::Phone` (phone glyph). A Ready device gets "Media" (`open_media`) and "Apps" (`open_apps`) as `SourceKind::Portable { storage: "media" | "apps", writer: None }`, format "AFC" (read-only until part c). A device that is not Ready gets one `whole` source with new `Availability::DeviceWaiting { title, detail }` from pure `ios_wait_text` ("Unlock <name>" / "Trust this computer on <name>"). `add_portable` now takes a `PortableDisk` (path, format, waiting state), so WPD is unchanged.
+- **Lead fixes**: (1) usbmuxd going away after devices were listed now removes their rows (they would have gone dead). (2) The WPD-twin removal emitted no `Changed`/notify. (3) **The WPD twin was never matched on a real iPhone**: Windows lists the WPD interface (`USB\VID_05AC&PID_12A8&MI_00\7&64E2E35&1&0000`), and the UDID serial is only on the parent composite device. `wpd_twin` keeps the serial match and adds: one Apple (`vid_05ac`) WPD device + one Ready iPhone = the same phone. The iOS apply checks every WPD disk each poll, so a twin added earlier goes within 5 s. Two iPhones on USB at once: both WPD rows stay (finding the parent needs cfgmgr32 `CM_Get_Parent`, new `unsafe`; not done).
+- ServiceMissing: logged once (`info`, with `service_hint()`), no row. Spec says the row says what to install; without usbmuxd we cannot know an iPhone is there. Left for part c: show the hint under an Apple WPD device when the service is missing.
+- **Run against Julian's real iPhone (iPhone 12, iOS, USB + Wi-Fi)**: "Julian's iPhone" 119.2 GB, phone glyph, Media lists DCIM, Downloads, Books, Recordings, etc. (21 items, first page 30 ms); Apps lists 14 File Sharing apps; VLC's Documents opens through house_arrest (4 ms). The WPD "Apple iPhone" row is gone. Shots: `shots/s7b-sidebar-dark.png`, `s7b-apps-dark.png`, `s7b-vlc-dark.png`.
+- Checks: fmt, clippy `-D warnings` (app) clean, `cargo test -p disk-atlas -- ios portable wpd sources` 61 pass (new: `ios_diff_finds_plugs_unplugs_and_unlocks`, `ios_wait_text_says_what_to_do`, `same_iphone_matches_the_serial_in_a_pnp_id`, `an_apple_wpd_interface_is_the_one_ready_iphone`). Workspace tests not run (checkpoint is part c).
+
+### Left for part c
+
+- Writes (upload into Media folders and app Documents, New folder, Delete always asks) through `PortableWriter` wrapping `IosFs`; the engine is read-only (AFC `RdOnly`), so this needs an engine part first (opus-engineer) and the lead's review.
+- The ServiceMissing hint on a row (above). Not seen yet: the waiting text (phone was already trusted and unlocked), unplug while listing, copy-out of a big video. `platform/mod.rs` still has `allow(dead_code)` on `ios` (part c items and test-only helpers).
+- Light screenshots and the workspace gates at the ◆ checkpoint.
+
+### Hand-check for Julian (S7 part b)
+
+- With the Apple Devices app installed: plug in the iPhone, unlocked. One row "<name>" with a phone glyph (no second "Apple iPhone" row); Media shows DCIM and Downloads; a photo opens in Quick Look and copies to the Desktop; Apps lists the File Sharing apps and each opens its Documents.
+- Lock the phone, unplug it, then plug it back in while it is locked: the row says "Unlock <name>". Unlock it and the Media and Apps rows appear within about 5 s.
+
 ### Hand-check for Julian (S6, once part b lands)
 
 - A locked phone shows "Unlock <name>"; unlocking (File transfer) swaps in its storages within about 5 s. Unplug: the row goes and an open listing shows Disconnected.

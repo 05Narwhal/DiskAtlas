@@ -3453,6 +3453,11 @@ impl Explorer {
                 ),
                 &colors,
             )),
+            Availability::DeviceWaiting { title, detail } => state.child(state_message(
+                title.clone(),
+                Some(detail.clone()),
+                &colors,
+            )),
             Availability::Disconnected => state
                 .child(state_message(
                     "Disconnected".into(),

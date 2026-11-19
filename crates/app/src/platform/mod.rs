@@ -26,8 +26,7 @@ pub mod gvfs;
 pub mod hide;
 #[allow(dead_code)] // The undo record and its planning are pure and built everywhere.
 pub mod integration;
-#[allow(dead_code)]
-// Engine only (x2 S7 part a): the sidebar and mount wiring come in part b.
+#[allow(dead_code)] // Some engine items are for part c (writes) or only used by the tests.
 pub mod ios;
 pub mod keep_on_top;
 pub mod picker_parent;

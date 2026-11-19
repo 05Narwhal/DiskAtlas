@@ -881,6 +881,7 @@ fn describe_disk(sources: &Sources, id: DiskId) -> Option<DiskDescription> {
                 Availability::NoDisc => Err(SharedString::from("no disc")),
                 Availability::Disconnected => Err(SharedString::from("disconnected")),
                 Availability::DeviceLocked => Err(SharedString::from("locked")),
+                Availability::DeviceWaiting { .. } => Err(SharedString::from("waiting")),
             };
             Some((
                 source.label.clone(),

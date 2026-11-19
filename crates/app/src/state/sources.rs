@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
+use crate::platform::ios::{IosDevice, IosNames, IosState};
 use crate::state::archives::{ExtractMode, archive_stem, eviction_choice, open_failure_text};
 use crate::state::device_access::DeviceAccess;
 use crate::state::navigation::{Location, Navigation};
@@ -252,6 +253,12 @@ pub enum Availability {
     Disconnected,
     /// A phone that shows no storage until it is unlocked and set to transfer files.
     DeviceLocked,
+    /// An iPhone or iPad that waits for the user (unlock, or "Trust this computer"). The texts
+    /// say what to do.
+    DeviceWaiting {
+        title: SharedString,
+        detail: SharedString,
+    },
 }
 
 impl Availability {
@@ -421,6 +428,19 @@ fn portable_format(kind: PortableKind) -> &'static str {
     }
 }
 
+/// What `add_portable` needs to know of the device itself.
+struct PortableDisk {
+    /// Identifies the disk row.
+    path: PathBuf,
+    device_id: String,
+    name: String,
+    kind: PortableKind,
+    /// Shown at the right of each storage.
+    format: &'static str,
+    /// What the device's single source says while it has no storage.
+    waiting: Availability,
+}
+
 /// A storage of a portable device as the background executor opened it.
 struct PortableOpened {
     object_id: String,
@@ -464,6 +484,164 @@ fn diff_portable(known: &[(String, Vec<String>)], now: &[(String, Vec<String>)])
         }
     }
     diff
+}
+
+/// Compares two listings of iPhones and iPads: a device is the same while its udid and state
+/// are; the same udid in another state (locked, then unlocked) is `changed`.
+fn diff_ios(known: &[IosDevice], now: &[IosDevice]) -> PortableDiff {
+    let key = |device: &IosDevice| (device.udid.clone(), vec![format!("{:?}", device.state)]);
+    let known: Vec<_> = known.iter().map(key).collect();
+    let now: Vec<_> = now.iter().map(key).collect();
+    diff_portable(&known, &now)
+}
+
+/// The title and the detail line of a device that waits for the user.
+fn ios_wait_text(state: IosState, name: &str) -> (String, String) {
+    match state {
+        IosState::Locked => (
+            format!("Unlock {name}"),
+            "Disk Atlas shows its files a few seconds after it is unlocked.".to_owned(),
+        ),
+        IosState::TrustRequired | IosState::NotPaired | IosState::Ready => {
+            let more = if cfg!(windows) {
+                "If it never asks, open Apple Devices or iTunes once with it connected."
+            } else {
+                "If it never asks, unplug it and plug it in again."
+            };
+            (
+                format!("Trust this computer on {name}"),
+                format!("Unlock it and tap Trust when it asks. {more}"),
+            )
+        }
+    }
+}
+
+/// True when the WPD device `wpd_id` (a PnP id carrying the serial) is the iPhone `udid`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn same_iphone(wpd_id: &str, udid: &str) -> bool {
+    let udid: String = udid
+        .chars()
+        .filter(|c| *c != '-')
+        .flat_map(char::to_lowercase)
+        .collect();
+    udid.len() >= 24 && wpd_id.to_lowercase().contains(&udid)
+}
+
+/// True when the WPD device `wpd_id` is an Apple one (USB vendor 05AC).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_apple_wpd(wpd_id: &str) -> bool {
+    wpd_id.to_lowercase().contains("vid_05ac")
+}
+
+/// True when the WPD device `wpd_id` is one of the ready iPhones `ready` (udids). The WPD id of an
+/// iPhone is its interface (`…&mi_00#7&64e2e35&1&0000`), which carries the serial only on some
+/// systems; when it does not, one Apple WPD device (`apple_wpd` of them listed) and one ready
+/// iPhone are taken to be the same phone.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn wpd_twin(wpd_id: &str, ready: &[&str], apple_wpd: usize) -> bool {
+    ready.iter().any(|udid| same_iphone(wpd_id, udid))
+        || (is_apple_wpd(wpd_id) && apple_wpd == 1 && ready.len() == 1)
+}
+
+/// The path that identifies an iPhone's row, so it never collides with a drive or a PnP id.
+fn ios_path(udid: &str) -> PathBuf {
+    PathBuf::from(format!("ios:{udid}"))
+}
+
+/// What one poll of the iPhones and iPads found.
+struct IosPolled {
+    /// The device names the poll learned, handed back for the next one.
+    names: IosNames,
+    outcome: IosOutcome,
+}
+
+enum IosOutcome {
+    /// usbmuxd is not reachable.
+    ServiceMissing,
+    /// Listing failed; the rows stay as they were.
+    Failed(String),
+    Listed {
+        now: Vec<IosDevice>,
+        /// Udids of the devices that are gone.
+        removed: Vec<String>,
+        /// New devices and devices in another state (`true`), with their volumes opened when
+        /// they are ready.
+        opened: Vec<(IosDevice, Vec<PortableOpened>, bool)>,
+    },
+}
+
+/// Lists the iPhones and iPads, compares them with `known` and opens the volumes of the ready
+/// new ones. Blocking.
+fn ios_poll(
+    known: &[IosDevice],
+    mut names: IosNames,
+    cell: &OnceLock<Option<Arc<ExtractionCache>>>,
+    dir: Option<PathBuf>,
+    cache_bytes: u64,
+) -> IosPolled {
+    use crate::platform::ios::{self, IosError};
+    let now = match ios::list_devices(&mut names) {
+        Ok(now) => now,
+        Err(IosError::ServiceMissing) => {
+            return IosPolled {
+                names,
+                outcome: IosOutcome::ServiceMissing,
+            };
+        }
+        Err(IosError::Device(text)) => {
+            return IosPolled {
+                names,
+                outcome: IosOutcome::Failed(text),
+            };
+        }
+    };
+    names.retain(|udid, _| now.iter().any(|device| &device.udid == udid));
+    let diff = diff_ios(known, &now);
+    let mut opened = Vec::new();
+    let mut cache = None;
+    for device in &now {
+        let replaces = diff.changed.contains(&device.udid);
+        if !replaces && !diff.added.contains(&device.udid) {
+            continue;
+        }
+        let mut volumes = Vec::new();
+        if device.state == IosState::Ready {
+            let cache = cache
+                .get_or_insert_with(|| shared_cache(cell, dir.clone(), cache_bytes))
+                .clone();
+            let open = |media: bool| -> Result<Arc<dyn FileSystem>, String> {
+                let cache = cache
+                    .clone()
+                    .ok_or_else(|| String::from("no cache folder"))?;
+                let label = String::from(if media { "Media" } else { "Apps" });
+                let fs = if media {
+                    ios::open_media(&device.udid, label, cache)
+                } else {
+                    ios::open_apps(&device.udid, label, cache)
+                };
+                fs.map(|fs| fs as Arc<dyn FileSystem>)
+                    .map_err(|error| error.to_string())
+            };
+            for (media, object_id, name) in [(true, "media", "Media"), (false, "apps", "Apps")] {
+                volumes.push(PortableOpened {
+                    object_id: object_id.to_owned(),
+                    name: name.to_owned(),
+                    capacity: if media { device.capacity } else { None },
+                    fs: open(media),
+                    writer: None,
+                });
+            }
+        }
+        opened.push((device.clone(), volumes, replaces));
+    }
+    IosPolled {
+        names,
+        outcome: IosOutcome::Listed {
+            now,
+            removed: diff.removed,
+            opened,
+        },
+    }
 }
 
 /// Deletes the files in `dir` whose name starts with `prefix`: spool files a crash left behind.
@@ -1161,12 +1339,10 @@ fn probe(path: PathBuf, label: String) -> Option<Probed> {
 /// How often the physical disks and drive letters are listed again to see a plug or an unplug.
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
-/// How often the portable devices are listed again.
-#[cfg(windows)]
+/// How often the portable devices (and iPhones) are listed again.
 const WPD_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 /// How often the portable poll looks whether the first scan is done, before its first run.
-#[cfg(windows)]
 const WPD_FIRST_CHECK: Duration = Duration::from_millis(500);
 
 /// What one poll of the portable devices found.
@@ -1326,6 +1502,14 @@ pub struct Sources {
     wpd_known: Vec<crate::platform::wpd::WpdDevice>,
     /// The source of each host root, by its path.
     host_roots: Vec<(SourceId, PathBuf)>,
+    /// True while a poll of the iPhones and iPads is running.
+    ios_polling: bool,
+    /// The iPhones and iPads the last poll saw.
+    ios_known: Vec<IosDevice>,
+    /// What lockdown told about the ready devices, kept between polls.
+    ios_names: IosNames,
+    /// True while usbmuxd is not reachable.
+    ios_service_missing: bool,
     /// Which physical disk each host drive letter lives on. Empty until the lookup is done.
     host_volumes: Vec<HostVolume>,
     /// The Trash and Desktop rows of each volume that has any.
@@ -1541,6 +1725,34 @@ impl Sources {
                 }
             }
         });
+        // iPhones and iPads (usbmuxd), on the same clock as the phones above.
+        let ios_task = cx.spawn({
+            let cell = Arc::clone(&archive_cache);
+            async move |this, cx| {
+                let mut wait = WPD_FIRST_CHECK;
+                loop {
+                    cx.background_executor().timer(wait).await;
+                    let Ok(begun) = this.update(cx, |this, cx| this.ios_begin(cx)) else {
+                        return;
+                    };
+                    let Some((known, names, cache_bytes)) = begun else {
+                        wait = WPD_FIRST_CHECK;
+                        continue;
+                    };
+                    wait = WPD_POLL_INTERVAL;
+                    let cell = Arc::clone(&cell);
+                    let dir = crate::state::search::cache_sibling("archives");
+                    let polled = cx
+                        .background_executor()
+                        .spawn(async move { ios_poll(&known, names, &cell, dir, cache_bytes) })
+                        .await;
+                    let applied = this.update(cx, |this, cx| this.ios_apply(polled, cx));
+                    if applied.is_err() {
+                        return;
+                    }
+                }
+            }
+        });
         // Which disk each drive letter is on: a quick query that needs no rights.
         let volumes_task = cx.spawn(async move |this, cx| {
             let listed = cx
@@ -1573,6 +1785,10 @@ impl Sources {
             wpd_polling: false,
             #[cfg(windows)]
             wpd_known: Vec::new(),
+            ios_polling: false,
+            ios_known: Vec::new(),
+            ios_names: IosNames::new(),
+            ios_service_missing: false,
             host_roots: Vec::new(),
             host_volumes: Vec::new(),
             trash: Vec::new(),
@@ -1595,7 +1811,14 @@ impl Sources {
             navigations: Vec::new(),
             _tasks: {
                 #[allow(unused_mut)]
-                let mut tasks = vec![home_task, roots_task, disks_task, volumes_task, poll_task];
+                let mut tasks = vec![
+                    home_task,
+                    roots_task,
+                    disks_task,
+                    volumes_task,
+                    poll_task,
+                    ios_task,
+                ];
                 #[cfg(windows)]
                 tasks.push(wpd_task);
                 tasks
@@ -1640,15 +1863,41 @@ impl Sources {
             cx.emit(SourcesEvent::Changed);
             cx.notify();
         }
-        for (device, storages, replaces) in opened {
+        let ready: Vec<&str> = self
+            .ios_known
+            .iter()
+            .filter(|ios| ios.state == IosState::Ready)
+            .map(|ios| ios.udid.as_str())
+            .collect();
+        let apple = now.iter().filter(|d| is_apple_wpd(&d.id)).count();
+        let twins: Vec<bool> = opened
+            .iter()
+            .map(|(device, _, _)| wpd_twin(&device.id, &ready, apple))
+            .collect();
+        for ((device, storages, replaces), twin) in opened.into_iter().zip(twins) {
             let id = device.id.clone();
+            // The iPhone is shown through its own, fuller view.
+            if twin {
+                continue;
+            }
             let kind = match device.kind {
                 crate::platform::wpd::WpdKind::Phone => PortableKind::Phone,
                 crate::platform::wpd::WpdKind::Camera => PortableKind::Camera,
                 crate::platform::wpd::WpdKind::Other => PortableKind::Other,
             };
             let old = replaces.then(|| self.remove_disk(Path::new(&id)));
-            let new = self.add_portable(id, device.name, kind, storages, cx);
+            let new = self.add_portable(
+                PortableDisk {
+                    path: PathBuf::from(&id),
+                    device_id: id,
+                    name: device.name,
+                    kind,
+                    format: portable_format(kind),
+                    waiting: Availability::DeviceLocked,
+                },
+                storages,
+                cx,
+            );
             if let Some(old) = old {
                 cx.emit(SourcesEvent::Replaced { old, new });
             }
@@ -1656,18 +1905,150 @@ impl Sources {
         self.wpd_known = now;
     }
 
+    /// Starts a poll of the iPhones and iPads: `None` while the first scan or an earlier poll
+    /// still runs, else what the last poll saw, the names it learned and the cache size.
+    fn ios_begin(&mut self, cx: &mut Context<Self>) -> Option<(Vec<IosDevice>, IosNames, u64)> {
+        if self.scanning || self.ios_polling {
+            return None;
+        }
+        self.ios_polling = true;
+        Some((
+            self.ios_known.clone(),
+            std::mem::take(&mut self.ios_names),
+            cache_budget(cx),
+        ))
+    }
+
+    /// Applies a poll of the iPhones and iPads: unplugged ones go, new ones are added, a device
+    /// in another state (unlocked) replaces its old row.
+    fn ios_apply(&mut self, polled: IosPolled, cx: &mut Context<Self>) {
+        self.ios_polling = false;
+        let IosPolled { names, outcome } = polled;
+        self.ios_names = names;
+        let (now, removed, opened) = match outcome {
+            IosOutcome::ServiceMissing => {
+                if !self.ios_service_missing {
+                    tracing::info!(
+                        hint = crate::platform::ios::service_hint(),
+                        "iPhones and iPads cannot be listed: usbmuxd is not reachable"
+                    );
+                }
+                // S7 part c: say what to install on a row, when a WPD device looks like an Apple one.
+                self.ios_service_missing = true;
+                // The service stopped: the devices it listed cannot be read any more.
+                let gone: Vec<SourceId> = std::mem::take(&mut self.ios_known)
+                    .iter()
+                    .flat_map(|device| self.remove_disk(&ios_path(&device.udid)))
+                    .collect();
+                if !gone.is_empty() {
+                    cx.emit(SourcesEvent::Removed(gone));
+                    cx.emit(SourcesEvent::Changed);
+                    cx.notify();
+                }
+                return;
+            }
+            IosOutcome::Failed(text) => {
+                tracing::debug!(error = %text, "could not list the iPhones and iPads");
+                return;
+            }
+            IosOutcome::Listed {
+                now,
+                removed,
+                opened,
+            } => (now, removed, opened),
+        };
+        self.ios_service_missing = false;
+        let mut gone: Vec<SourceId> = Vec::new();
+        for udid in &removed {
+            gone.extend(self.remove_disk(&ios_path(udid)));
+        }
+        if !gone.is_empty() {
+            cx.emit(SourcesEvent::Removed(gone));
+            cx.emit(SourcesEvent::Changed);
+            cx.notify();
+        }
+        for (device, volumes, replaces) in opened {
+            let path = ios_path(&device.udid);
+            let (title, detail) = ios_wait_text(device.state, &device.name);
+            let old = replaces.then(|| self.remove_disk(&path));
+            let new = self.add_portable(
+                PortableDisk {
+                    path,
+                    device_id: device.udid,
+                    name: device.name,
+                    kind: PortableKind::Phone,
+                    format: "AFC",
+                    waiting: Availability::DeviceWaiting {
+                        title: title.into(),
+                        detail: detail.into(),
+                    },
+                },
+                volumes,
+                cx,
+            );
+            if let Some(old) = old {
+                cx.emit(SourcesEvent::Replaced { old, new });
+            }
+        }
+        // The same phone also shows through WPD (its photos only): the fuller view replaces it.
+        #[cfg(windows)]
+        {
+            let ready: Vec<&str> = now
+                .iter()
+                .filter(|d| d.state == IosState::Ready)
+                .map(|d| d.udid.as_str())
+                .collect();
+            // WPD disks only: an iPhone row's device id is its udid, never a PnP id.
+            let wpd: Vec<(PathBuf, String)> = self
+                .disks
+                .iter()
+                .filter_map(|disk| {
+                    let portable = disk.portable.as_ref()?;
+                    (disk.path != ios_path(&portable.device_id))
+                        .then(|| (disk.path.clone(), portable.device_id.clone()))
+                })
+                .collect();
+            let apple = wpd.iter().filter(|(_, id)| is_apple_wpd(id)).count();
+            for (path, id) in wpd {
+                if !wpd_twin(&id, &ready, apple) {
+                    continue;
+                }
+                let udid = ready
+                    .iter()
+                    .find(|udid| same_iphone(&id, udid))
+                    .or(ready.first())
+                    .copied()
+                    .unwrap_or_default();
+                let old = self.remove_disk(&path);
+                let new = self
+                    .disks
+                    .iter()
+                    .find(|disk| disk.path == ios_path(udid))
+                    .and_then(Disk::first_source);
+                cx.emit(SourcesEvent::Replaced { old, new });
+                cx.emit(SourcesEvent::Changed);
+                cx.notify();
+            }
+        }
+        self.ios_known = now;
+    }
+
     /// Adds a phone or camera with the storages it opened. A device with none (a locked phone)
     /// gets one source that says to unlock it. Returns its first source.
-    #[cfg_attr(not(windows), allow(dead_code))]
     fn add_portable(
         &mut self,
-        device_id: String,
-        name: String,
-        kind: PortableKind,
+        device: PortableDisk,
         storages: Vec<PortableOpened>,
         cx: &mut Context<Self>,
     ) -> Option<SourceId> {
-        let path = PathBuf::from(&device_id);
+        let PortableDisk {
+            path,
+            device_id,
+            name,
+            kind,
+            format,
+            waiting,
+        } = device;
         if self
             .disks
             .iter()
@@ -1701,7 +2082,7 @@ impl Sources {
                 id,
                 group: SourceGroup::Disks,
                 label: storage_label,
-                format: Some(SharedString::from(portable_format(kind))),
+                format: Some(SharedString::from(format)),
                 fs,
                 kind: SourceKind::Portable {
                     disk,
@@ -1723,7 +2104,7 @@ impl Sources {
                 format: None,
                 fs: Unavailable::arc(&label),
                 kind: SourceKind::WholeDisk { disk },
-                availability: Availability::DeviceLocked,
+                availability: waiting,
                 system: None,
                 role: None,
                 snapshot: None,
@@ -2802,6 +3183,67 @@ impl Sources {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ios(udid: &str, state: IosState) -> IosDevice {
+        IosDevice {
+            udid: udid.to_owned(),
+            name: "Phone".to_owned(),
+            model: None,
+            state,
+            capacity: None,
+            free: None,
+        }
+    }
+
+    #[test]
+    fn ios_diff_finds_plugs_unplugs_and_unlocks() {
+        let known = [ios("a", IosState::Locked), ios("b", IosState::Ready)];
+        let now = [ios("a", IosState::Ready), ios("c", IosState::Locked)];
+        let diff = diff_ios(&known, &now);
+        assert_eq!(diff.removed, vec!["b".to_owned()]);
+        assert_eq!(diff.added, vec!["c".to_owned()]);
+        assert_eq!(diff.changed, vec!["a".to_owned()]);
+        assert_eq!(diff_ios(&now, &now), PortableDiff::default());
+    }
+
+    #[test]
+    fn ios_wait_text_says_what_to_do() {
+        let (title, detail) = ios_wait_text(IosState::Locked, "Ann's iPhone");
+        assert_eq!(title, "Unlock Ann's iPhone");
+        assert!(detail.contains("unlocked"));
+        for state in [IosState::TrustRequired, IosState::NotPaired] {
+            let (title, detail) = ios_wait_text(state, "X");
+            assert_eq!(title, "Trust this computer on X");
+            assert!(detail.starts_with("Unlock it and tap Trust"));
+        }
+    }
+
+    #[test]
+    fn an_apple_wpd_interface_is_the_one_ready_iphone() {
+        // As Windows 11 lists an iPhone 12 over USB: the WPD id is the interface, no serial.
+        let wpd = r"\\?\usb#vid_05ac&pid_12a8&mi_00#7&64e2e35&1&0000#{6ac27878-a6fa-4155-ba85-f98f491d4f33}";
+        let udid = "00008101-00115C6801E0001E";
+        assert!(wpd_twin(wpd, &[udid], 1));
+        // Two Apple devices or two iPhones: only a serial match counts.
+        assert!(!wpd_twin(wpd, &[udid], 2));
+        assert!(!wpd_twin(wpd, &[udid, "00008030-001A35E22E88802E"], 1));
+        // No ready iPhone, or not an Apple device.
+        assert!(!wpd_twin(wpd, &[], 1));
+        assert!(!wpd_twin(r"\\?\usb#vid_04e8&pid_6860#r58m#{x}", &[udid], 1));
+    }
+
+    #[test]
+    fn same_iphone_matches_the_serial_in_a_pnp_id() {
+        let pnp = r"\\?\usb#vid_05ac&pid_12a8#00008030001a35e22e88802e#{6ac27878-a6fa-4155-ba85-f98f491d4f33}";
+        assert!(same_iphone(pnp, "00008030-001A35E22E88802E"));
+        let old = "0123456789abcdef0123456789abcdef01234567";
+        assert!(same_iphone(&format!(r"\\?\usb#vid_05ac#{old}#{{x}}"), old));
+        assert!(!same_iphone(
+            pnp,
+            "0123456789abcdef0123456789abcdef01234567"
+        ));
+        assert!(!same_iphone("abc", "abc"));
+    }
 
     fn device(id: &str, storages: &[&str]) -> (String, Vec<String>) {
         (

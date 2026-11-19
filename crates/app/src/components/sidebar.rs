@@ -118,6 +118,7 @@ fn placement(system: Option<SystemKind>, availability: &Availability) -> Placeme
         | Availability::NeedsElevation
         | Availability::NoDisc
         | Availability::DeviceLocked
+        | Availability::DeviceWaiting { .. }
         | Availability::Disconnected => Placement::Listed,
         Availability::Unsupported { format: name } => {
             Placement::Other(unsupported_reason(name).into())
