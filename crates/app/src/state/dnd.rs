@@ -39,12 +39,33 @@ impl DragPaths {
     }
 }
 
+/// Rows of a disk, an image or an archive being dragged out: the selection a copy-out job
+/// needs. Filled when the drag starts; `None` when nothing could be read.
+#[derive(Clone, Default)]
+pub struct DragEntries {
+    selection: std::sync::Arc<std::sync::Mutex<Option<crate::state::transfers::Selection>>>,
+}
+
+impl DragEntries {
+    pub fn set(&self, selection: Option<crate::state::transfers::Selection>) {
+        if let Ok(mut held) = self.selection.lock() {
+            *held = selection;
+        }
+    }
+
+    pub fn get(&self) -> Option<crate::state::transfers::Selection> {
+        self.selection.lock().ok().and_then(|held| held.clone())
+    }
+}
+
 /// Drops that landed on a part of the window that is not the explorer (a breadcrumb crumb, a
 /// sidebar row). The explorer owns the transfer queue, so it drains this when it changes.
 #[derive(Default)]
 pub struct DropRequests {
     seq: u64,
     pending: Vec<(Vec<PathBuf>, PathBuf)>,
+    /// Rows dragged out of a disk, image or archive, with the host folder they landed on.
+    entries: Vec<(crate::state::transfers::Selection, PathBuf)>,
 }
 
 impl gpui::Global for DropRequests {}
@@ -60,10 +81,44 @@ impl DropRequests {
             .map_or_else(Self::default, |held| Self {
                 seq: held.seq,
                 pending: held.pending.clone(),
+                entries: held.entries.clone(),
             });
         requests.seq = requests.seq.wrapping_add(1);
         requests.pending.push((items, target));
         cx.set_global(requests);
+    }
+
+    /// Queues a copy-out of `selection` into the host folder `target` and wakes the explorer.
+    pub fn push_entries(
+        cx: &mut gpui::App,
+        selection: crate::state::transfers::Selection,
+        target: PathBuf,
+    ) {
+        let mut requests = cx
+            .try_global::<Self>()
+            .map_or_else(Self::default, |held| Self {
+                seq: held.seq,
+                pending: held.pending.clone(),
+                entries: held.entries.clone(),
+            });
+        requests.seq = requests.seq.wrapping_add(1);
+        requests.entries.push((selection, target));
+        cx.set_global(requests);
+    }
+
+    /// Takes the queued copy-outs, without waking anyone.
+    pub fn take_entries(cx: &mut gpui::App) -> Vec<(crate::state::transfers::Selection, PathBuf)> {
+        if cx
+            .try_global::<Self>()
+            .is_none_or(|held| held.entries.is_empty())
+        {
+            return Vec::new();
+        }
+        let mut taken = Vec::new();
+        gpui::BorrowAppContext::update_global::<Self, _>(cx, |held, _| {
+            taken = std::mem::take(&mut held.entries);
+        });
+        taken
     }
 
     /// Takes what is queued, without waking anyone.
@@ -99,10 +154,16 @@ pub fn accept_drops(
     target: PathBuf,
 ) -> gpui::Stateful<gpui::Div> {
     use gpui::prelude::*;
-    let (a, b) = (target.clone(), target);
+    let (a, b, c) = (target.clone(), target.clone(), target);
     element
         .drag_over::<DragPaths>(|style, _, _, cx| drop_style(style, cx))
         .drag_over::<gpui::ExternalPaths>(|style, _, _, cx| drop_style(style, cx))
+        .drag_over::<DragEntries>(|style, _, _, cx| drop_style(style, cx))
+        .on_drop(move |dragged: &DragEntries, _, cx| {
+            if let Some(selection) = dragged.get() {
+                DropRequests::push_entries(cx, selection, c.clone());
+            }
+        })
         .on_drop(move |dragged: &DragPaths, _, cx| {
             let items = dragged
                 .get()

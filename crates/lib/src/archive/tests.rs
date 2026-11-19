@@ -113,6 +113,8 @@ fn zip_round_trip_including_a_cached_entry() {
     )
     .unwrap();
     assert_eq!(fs.format(), ArchiveFormat::Zip);
+    // MS-DOS times are the creator's clock: shown as they are, not shifted to the viewer's zone.
+    assert!(fs.info().local_times);
     assert_eq!(
         paths(&fs),
         ["big.bin", "dir/", "dir/deflated.txt", "stored.txt"]

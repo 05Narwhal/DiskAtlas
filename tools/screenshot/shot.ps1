@@ -2,13 +2,15 @@
 # Usage: see README.md. Windows only.
 param(
     [Parameter(Position = 0, Mandatory = $true)]
-    [ValidateSet('capture', 'click', 'type', 'key', 'launch')]
+    [ValidateSet('capture', 'click', 'drag', 'type', 'key', 'launch')]
     [string]$Command,
     [string]$Title,
     [int]$ProcId,
     [string]$Out,
     [int]$X,
     [int]$Y,
+    [int]$ToX,
+    [int]$ToY,
     [switch]$Right,
     [switch]$Double,
     [switch]$Print,
@@ -103,6 +105,20 @@ public static class ShotNative {
             Send(i);
             System.Threading.Thread.Sleep(60);
         }
+    }
+
+    // A left-button drag from (x, y) to (tx, ty) in small steps, so the app sees the moves.
+    public static void Drag(int x, int y, int tx, int ty) {
+        SetCursorPos(x, y);
+        System.Threading.Thread.Sleep(80);
+        var d = new INPUT[1]; d[0].type = 0; d[0].u.mi.flags = 0x2u; Send(d);
+        for (int n = 1; n <= 20; n++) {
+            SetCursorPos(x + (tx - x) * n / 20, y + (ty - y) * n / 20);
+            var m = new INPUT[1]; m[0].type = 0; m[0].u.mi.flags = 0x1u; Send(m);
+            System.Threading.Thread.Sleep(30);
+        }
+        System.Threading.Thread.Sleep(150);
+        var u = new INPUT[1]; u[0].type = 0; u[0].u.mi.flags = 0x4u; Send(u);
     }
 
     static INPUT Key(ushort vk, ushort scan, uint flags) {
@@ -209,6 +225,13 @@ switch ($Command) {
         Focus-Win $h
         $r = [ShotNative]::Bounds($h)
         [ShotNative]::Click($r.L + $X, $r.T + $Y, [bool]$Right, [bool]$Double)
+        Start-Sleep -Milliseconds 200
+    }
+    'drag' {
+        $h = Get-Win $Title
+        Focus-Win $h
+        $r = [ShotNative]::Bounds($h)
+        [ShotNative]::Drag($r.L + $X, $r.T + $Y, $r.L + $ToX, $r.T + $ToY)
         Start-Sleep -Milliseconds 200
     }
     'type' {
