@@ -325,7 +325,7 @@ Parts: **a** engine (done); **b** devices in the app: Disks rows (phone glyph), 
 - The exists check races with another AFC client; names in the listing are display names (sanitised), so a raw device name that sanitised differently is caught by the device check as an error instead of a free name.
 - From part b: the waiting text, unplug while listing, a big video copy-out not seen; two iPhones on USB keep both WPD rows; idevice's AFC packet length unbounded inside the library.
 
-## S8 ◆: labels, ratings and comments sync (§3.8). In progress
+## S8 ◆: labels, ratings and comments sync (§3.8). Done (4 sessions, 2026-11-19)
 
 Parts: **a** engine (done); **b** app: Properties shows label, rating (0–5 stars) and comment editable (L5's `MetaProvider`, `state/meta.rs:46`) plus "This kind of file cannot store these" on `Unsupported`; write-through on the background executor after the user sets a value (toast on failure; record `WriteOutcome::Written.mtime`); read-back and `resolve` on Properties and Quick Look open; label ↔ tag through `tags_for`/`colour_from_tags`, other tags as a read-only list; macOS note that Finder may keep comments in `.DS_Store` (never written); **c** the throttled background pass over the shown folder (≤ 50 files/s, idle, cached by (path, mtime)), Mac disks' Finder tags from HFS+ xattrs read-only (`mac::xattr::read_attributes`), then the ◆ checkpoint.
 
@@ -365,6 +365,29 @@ Parts: **a** engine (done); **b** app: Properties shows label, rating (0–5 sta
 - **Space in other text fields (finding, not fixed)**: the list's rename (`explorer.rs::key_down`), the Compress sheet's name, Settings' and the log console's fields take text only from `key_char`, so on Windows Space may type nothing there too. Check live with a real keyboard; if confirmed, one shared helper (`key == "space"` → " ") fixes all (an ask for lane L, or do it in part c).
 - Windows writing Rating/Comment adds EXIF tags the Image section shows raw ("Tag 0x9C9C 79, 0, 107…" is XPComment as UTF-16 bytes): lane P's image facts should decode or hide XP* tags. Ask for P.
 - Typed but uncommitted comment text stays shown after focus leaves (no commit on blur). Properties' Modified row does not refresh after a write. "Unsupported" is learned only from a write (`read` gives `None` for both). Star is a text glyph, not an SVG.
+
+### Done (part c, session 4, 2026-11-19, `9cac264`, lead inline; ◆ checkpoint)
+
+- `state/label_pass.rs`, started from `Explorer::start_label_pass` once per folder when the listing is `Ready` (not in results); leaving the folder drops the task. **Host**: chunks of 10 rows on the background executor, then a timer of 20 ms per file actually read (≤ 50/s); at most 20k rows; Windows skips folders. Each file: stat → `Seen` (path, mtime; 200k, starts over when full) → `label_sync::take_if_newer` (read + `resolve`; only `TakeFile` acts, **never writes**) → save the store when something was taken, `labels::touch` + notify. **Mac disks** (any non-host fs; others answer `read_xattr` with `None`): `_kMDItemUserTags` of each row's node in chunks of 256 → colour (Finder index first, then label name) in `Explorer::mac_labels` by node; rows and tiles use it when there is no host folder. Read-only, not stored.
+- New HFS+ seed volume `tags` in `fuzz_seeds.rs` (four tagged items, a comment, a garbage tag value), also the live test image (`write_fuzz_seeds` → `hfsplus_mount/tags`, open with `DISK_ATLAS_OPEN_IMAGE`).
+- Tests: `seen_is_keyed_by_path_and_mtime_and_bounded`, `finder_tags_give_the_label_colour`, `hostile_tag_values_are_no_label`.
+- Live: JPEGs tagged by Windows (WPF `BitmapMetadata`: Keywords Green/Purple/Holiday, rating, comment) show green and purple dots after the pass, "Holiday" only stays unlabelled; Properties shows green, 4 stars, "set by Windows", other tag Holiday. The `tags` image: orange folder, red, blue (index beats the name "Work"), "Green" by name, garbage and plain none. Shots: `shots/s8c-host-dark.png`, `s8c-host-light.png`, `s8c-mac-dark.png`, `s8c-mac-light.png`, `s8c-props-light.png` (Labels section in light).
+- Checkpoint: fmt, clippy `-D warnings` (workspace), `cargo test --workspace` (lib 1207, app 1083) pass.
+
+### Left / deviations (S8)
+
+- The pass reads a folder once per visit; a file another program tags while the folder is shown updates on the next visit (or on Properties/Quick Look open). Search results get no pass.
+- Mac disk Finder comments are shown in Properties (existing xattrs section) but not in a Labels section; Mac disk labels are not searchable with `label:` (the store holds host paths only).
+- From part b, still open: Space in other text fields (rename, Compress name, Settings, log console) may type nothing on Windows: check with a real keyboard; lane P should decode or hide XP* EXIF tags (the shot shows "Tag 0x9C9C 115, 0, 101…" for XPComment and "Tag 0x4746 4" for the rating); no commit on blur; Modified row not refreshed after a write.
+
+### Asks for lane P (from S8)
+
+- Image details: decode the Windows XP* EXIF tags (0x9C9B title, 0x9C9C comment, 0x9C9D author, 0x9C9E keywords, 0x9C9F subject; UTF-16LE bytes) and the rating tags 0x4746/0x4749, or hide them: they now show raw on every JPEG labelled through Windows.
+
+### Hand-check for Julian (S8 part c)
+
+- Tag a JPEG in Explorer (Details tab: Tags "Red", 3 stars) while Disk Atlas is closed, then open its folder: within a second or two the row gets a red dot; Properties shows 3 stars.
+- A Mac disk or image with Finder-tagged files: the rows show the tag colours.
 
 ### Hand-check for Julian (S8 part b)
 
