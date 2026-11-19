@@ -15,6 +15,8 @@ path = "src/lib.rs"
 
 [dependencies]
 base64.workspace = true
+flate2.workspace = true
+lzma-rust2.workspace = true
 ext4-view.workspace = true
 bzip2.workspace = true
 lzfse_rust.workspace = true
@@ -23,6 +25,9 @@ miniz_oxide.workspace = true
 notify = "8.2"
 quick-xml.workspace = true
 serde_json.workspace = true
+tar.workspace = true
+zip.workspace = true
+zstd.workspace = true
 rayon.workspace = true
 thiserror.workspace = true
 

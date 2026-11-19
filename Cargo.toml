@@ -101,7 +101,22 @@ wry = { version = "0.57", default-features = false, features = ["os-webview"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff", "ico", "tga", "dds", "hdr", "exr", "qoi", "pnm"] }
 # Compress to ZIP (E9, spec 3.3). MIT, 9.6.1 current as of 2026-11-17 (the zip-rs project);
 # deflate only, no encryption or other codecs, so the compile cost stays small.
-zip = { version = "9", default-features = false, features = ["deflate"] }
+# X2 S4 (archive engine, 2026-11-19) adds deflate64, bzip2, lzma/xz, zstd and AES decryption so the
+# archive reader opens what other tools write; the extra codecs are all MIT/Apache or zlib-style licensed.
+zip = { version = "9", default-features = false, features = ["deflate", "deflate64", "bzip2", "lzma", "xz", "zstd", "aes-crypto"] }
+# Tar reader for the archive engine (X2 S4, Y13). MIT OR Apache-2.0, 0.4.46 (the alexcrichton/tar-rs
+# project, released 2026). Default features off: no xattr or permission restoring, we never unpack.
+tar = { version = "0.4", default-features = false }
+# gzip decoder for .gz and .tar.gz (X2 S4). MIT OR Apache-2.0, 1.1.x (rust-lang/flate2-rs), pure-Rust
+# zlib-rs backend, the same one zip's deflate feature already uses.
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+# zstd decoder for .zst and .tar.zst (X2 S4). MIT, 0.14.x (gyscos/zstd-rs), the crate zip's zstd feature
+# uses, so it adds no second copy of the C library.
+zstd = { version = "0.14", default-features = false }
+# xz decoder for .xz and .tar.xz (X2 S4). Apache-2.0 (compatible with GPL-3.0-or-later), 0.25.0, already
+# in the lock file through zip's lzma feature. Its `XzReader::new_mem_limit` bounds the dictionary
+# allocation, which a hostile stream header would otherwise choose.
+lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz"] }
 # Code highlighting in the preview pane and Quick Look (X2, P1, spec 4.1). syntect 5.3 (MIT) with the
 # pure-Rust regex engine, parsing only (scopes are mapped to our own theme tokens, so no bundled
 # themes); two-face 0.5.2 (MIT OR Apache-2.0, 2026 release) supplies bat's extra syntaxes
