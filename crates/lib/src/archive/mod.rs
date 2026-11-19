@@ -492,6 +492,9 @@ impl FileSystem for ArchiveFs {
     fn info(&self) -> VolumeInfo {
         let mut info = VolumeInfo::new(self.name.clone());
         info.format = Some(self.format.name());
+        // Zip keeps MS-DOS times on the creator's clock (`zip::timestamp` reads them as UTC);
+        // tar and 7z keep UTC, and libarchive turns RAR's into UTC.
+        info.local_times = matches!(self.format, ArchiveFormat::Zip);
         info
     }
 

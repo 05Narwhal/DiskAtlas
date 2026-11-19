@@ -90,7 +90,14 @@ pub struct CompressSheet {
     level_focus: [FocusHandle; 4],
     /// Where the keyboard was before the sheet took it.
     previous: Option<FocusHandle>,
+    /// The heading: [`TITLE`] or [`ADD_TITLE`].
+    title: &'static str,
 }
+
+/// The heading for the selection.
+pub const TITLE: &str = "Compress";
+/// The heading when files were dropped onto an archive: they go into a new one beside it.
+pub const ADD_TITLE: &str = "Add to a new archive";
 
 impl CompressSheet {
     /// A closed sheet.
@@ -108,6 +115,7 @@ impl CompressSheet {
             format_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             level_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             previous: None,
+            title: TITLE,
         }
     }
 
@@ -116,11 +124,19 @@ impl CompressSheet {
         matches!(self.phase, Phase::Open(_))
     }
 
-    /// Opens the sheet on `stem` (the name without its ending), with zip at the normal level.
-    pub fn open(&mut self, stem: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the sheet headed `title` on `stem` (the name without its ending), with zip at the
+    /// normal level.
+    pub fn open(
+        &mut self,
+        title: &'static str,
+        stem: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_open() {
             return;
         }
+        self.title = title;
         self.previous = window.focused(cx);
         self.name = RenameEdit::new(stem);
         self.name.select_all();
@@ -559,7 +575,7 @@ impl Render for CompressSheet {
                 div()
                     .font_weight(text::HEADING.weight)
                     .text_size(text::HEADING.size)
-                    .child("Compress"),
+                    .child(self.title),
             )
             .child(name)
             .child(formats)

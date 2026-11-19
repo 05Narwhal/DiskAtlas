@@ -122,6 +122,28 @@ fn is_device_name(stem: &str) -> bool {
                 .is_some_and(|digit| (b'1'..=b'9').contains(digit)))
 }
 
+/// The name a new archive made from files dropped onto `archive` starts with: the archive's own
+/// name without its ending (".tar.gz" counts as one), so the writer's free-name rule offers
+/// "name (2)" beside it.
+pub fn archive_stem(archive: &std::path::Path) -> String {
+    let name = archive
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let lower = name.to_ascii_lowercase();
+    let cut = [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst"]
+        .iter()
+        .find(|ending| lower.ends_with(*ending))
+        .map(|ending| name.len() - ending.len())
+        .or_else(|| name.rfind('.').filter(|&dot| dot > 0));
+    let stem = cut.and_then(|cut| name.get(..cut)).unwrap_or(&name);
+    if stem.trim().is_empty() {
+        "Archive".to_owned()
+    } else {
+        stem.to_owned()
+    }
+}
+
 /// The archive's path: beside the first item.
 pub fn destination(items: &[PathBuf], name: &str) -> Option<PathBuf> {
     items.first()?.parent().map(|dir| dir.join(name))
@@ -130,6 +152,15 @@ pub fn destination(items: &[PathBuf], name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dropped_on_archive_names_the_new_one() {
+        use std::path::Path;
+        assert_eq!(archive_stem(Path::new("C:/a/photos.zip")), "photos");
+        assert_eq!(archive_stem(Path::new("C:/a/src.TAR.GZ")), "src");
+        assert_eq!(archive_stem(Path::new("C:/a/.zip")), ".zip");
+        assert_eq!(archive_stem(Path::new("C:/a/ü.tar.zst")), "ü");
+    }
 
     #[test]
     fn device_names_stay_names() {

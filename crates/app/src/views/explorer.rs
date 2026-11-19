@@ -38,7 +38,7 @@ use gpui::{
 use crate::assets::icon;
 use crate::components::bar_items;
 use crate::components::command_bar::{self, BarFacts, Cmd, Press};
-use crate::components::compress_sheet::{CompressSheet, CompressSheetEvent};
+use crate::components::compress_sheet::{self, CompressSheet, CompressSheetEvent};
 use crate::components::customize;
 use crate::components::drag_ghost::DragGhost;
 use crate::components::file_row::{
@@ -60,7 +60,7 @@ use crate::state::archives::{self, ExtractMode};
 use crate::state::columns::{self as col_widths, Col, ListKind};
 use crate::state::compress;
 use crate::state::device_access::DeviceAccess;
-use crate::state::dnd::{self, DragPaths};
+use crate::state::dnd::{self, DragEntries, DragPaths};
 use crate::state::icon_grid;
 use crate::state::listing::{Click, Listing, ListingEvent, LoadState, Motion};
 use crate::state::menus::{BUILT, MAX_ROW_FACTS, MenuState, MenuTarget, RowFacts, build};
@@ -69,7 +69,7 @@ use crate::state::rename::RenameEdit;
 use crate::state::search::{Search, SearchEvent};
 use crate::state::sources::{Availability, ExtractRequest, SourceId};
 use crate::state::thumbnails::{self, Key, Origin, Thumbnails, Want};
-use crate::state::transfers::{Finished, Spec, Transfers, TransfersEvent, Work};
+use crate::state::transfers::{self, Finished, Spec, Transfers, TransfersEvent, Work};
 use crate::state::view::{ViewEvent, ViewMode, ViewState};
 use crate::theme::Glyph;
 use crate::theme::{
@@ -79,6 +79,9 @@ use crate::theme::{
 };
 use disk_atlas_lib::search::kind::classify_entry;
 use gpui::{ExternalPaths, Stateful};
+
+/// What a row or tile is wrapped in for drag and drop.
+type Decorate = Box<dyn FnOnce(Stateful<Div>) -> Stateful<Div> + 'static>;
 
 /// How long a pause ends the name being typed: a keystroke later than this starts a new one.
 /// The settings key of the command bar's collapsed state ("on" when collapsed).
@@ -528,6 +531,9 @@ pub struct Explorer {
     transfers: Entity<Transfers>,
     /// The Compress sheet.
     compress_sheet: Entity<CompressSheet>,
+    /// Files dropped onto an archive row, with the folder the new archive goes in: what the
+    /// open sheet compresses instead of the selection.
+    compress_drop: Option<(Vec<HostPath>, std::path::PathBuf)>,
     /// Pictures' thumbnails, for tiles and list rows.
     thumbnails: Entity<Thumbnails>,
     /// Width of the area the tiles fill, as the last frame measured it.
@@ -636,7 +642,8 @@ impl Explorer {
                 window,
                 |this, _, event: &CompressSheetEvent, window, cx| match event {
                     CompressSheetEvent::Submit(request) => {
-                        this.compress_with(request.clone(), window, cx);
+                        let drop = this.compress_drop.take();
+                        this.compress_with(request.clone(), drop, window, cx);
                     }
                 },
             ),
@@ -647,6 +654,9 @@ impl Explorer {
                 for (items, target) in dnd::DropRequests::take(cx) {
                     let items = items.into_iter().map(HostPath::external).collect();
                     this.drop_into(items, HostPath::external(target), window, cx);
+                }
+                for (selection, target) in dnd::DropRequests::take_entries(cx) {
+                    this.copy_out_to(selection, target, window, cx);
                 }
             }),
             cx.observe_global::<DeviceAccess>(|_, cx| cx.notify()),
@@ -687,6 +697,7 @@ impl Explorer {
             pending_select: None,
             transfers,
             compress_sheet,
+            compress_drop: None,
             thumbnails,
             grid_width: Rc::new(Cell::new(Pixels::ZERO)),
             grid_columns: icon_grid::UNMEASURED_COLUMNS,
@@ -1590,7 +1601,7 @@ impl Explorer {
             name: self.compress_stem(cx),
             password: None,
         };
-        self.compress_with(request, window, cx);
+        self.compress_with(request, None, window, cx);
     }
 
     /// "Compress...": the sheet for the selection, starting on the same name.
@@ -1599,26 +1610,36 @@ impl Explorer {
             return;
         }
         let stem = self.compress_stem(cx);
-        self.compress_sheet
-            .update(cx, |sheet, cx| sheet.open(&stem, window, cx));
+        self.compress_drop = None;
+        self.compress_sheet.update(cx, |sheet, cx| {
+            sheet.open(compress_sheet::TITLE, &stem, window, cx);
+        });
     }
 
     /// Queues the compress of the selection with what the sheet (or the one-click item) chose.
     fn compress_with(
         &mut self,
         request: compress::Request,
+        drop: Option<(Vec<HostPath>, std::path::PathBuf)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let items = self.selected_host_paths(cx);
+        let (items, folder) = match drop {
+            Some((items, folder)) => (items, Some(folder)),
+            None => (self.selected_host_paths(cx), None),
+        };
         if items.is_empty() || !self.guard_open(&items, cx) {
             return;
         }
         let sources: Vec<std::path::PathBuf> =
             items.iter().map(|item| item.path().to_path_buf()).collect();
         let file = compress::file_name(&request.name, request.format);
-        let Some(dest) = compress::destination(&sources, &file) else {
-            return;
+        let dest = match folder {
+            Some(folder) => folder.join(&file),
+            None => match compress::destination(&sources, &file) {
+                Some(dest) => dest,
+                None => return,
+            },
         };
         self.ops_notice = None;
         let spec = Spec {
@@ -1897,15 +1918,11 @@ impl Explorer {
     // Drag and drop (x1 3.7)
     // ---------------------------------------------------------------------------------------
 
-    /// What to hang on a row or tile: it drags the selection (host rows only) and, when it is a
-    /// folder, takes drops.
-    fn dnd_decorate(
-        &self,
-        position: usize,
-        cx: &Context<Self>,
-    ) -> Option<impl FnOnce(Stateful<Div>) -> Stateful<Div> + 'static> {
+    /// What to hang on a row or tile. A host row drags the selection as paths and, when it is a
+    /// folder, takes drops; a host archive row takes drops for a new archive. A row of a disk,
+    /// an image or an archive drags its selection out (copied, never moved).
+    fn dnd_decorate(&self, position: usize, cx: &Context<Self>) -> Option<Decorate> {
         let listing = self.listing.read(cx);
-        HostPath::of(listing, position, cx)?;
         let row = listing.row(position)?;
         let folder = row.entry.kind == NodeKind::Directory;
         let name = SharedString::from(row.entry.name.to_owned());
@@ -1915,6 +1932,45 @@ impl Explorer {
             Glyph::from_class(classify_entry(row.entry.name, false, None))
         };
         let this = cx.entity();
+        if HostPath::of(listing, position, cx).is_none() {
+            // Not the host's: only a plain row of a disk, image or archive drags out.
+            if listing.in_results() || listing.source_facts(cx).is_none_or(|facts| facts.host) {
+                return None;
+            }
+            return Some(Box::new(move |element: Stateful<Div>| {
+                element.on_drag(DragEntries::default(), move |dragged, _, _, cx| {
+                    let selection =
+                        this.update(cx, |this, cx| this.drag_start_entries(position, cx));
+                    let count = selection.as_ref().map_or(1, |s| s.items.len().max(1));
+                    dragged.set(selection);
+                    cx.new(|_| DragGhost {
+                        name: name.clone(),
+                        glyph,
+                        count,
+                    })
+                })
+            }));
+        }
+        let archive = listing.is_archive_row(position);
+        let on_entries = cx.listener(move |this, dragged: &DragEntries, window, cx| {
+            let target = HostPath::of(this.listing.read(cx), position, cx);
+            if let (Some(target), Some(selection)) = (target, dragged.get()) {
+                this.copy_out_to(selection, target.path().to_path_buf(), window, cx);
+            }
+        });
+        let on_archive = cx.listener(move |this, dragged: &DragPaths, window, cx| {
+            let target = HostPath::of(this.listing.read(cx), position, cx);
+            if let Some(target) = target {
+                this.add_to_new_archive(dragged.get(), target, window, cx);
+            }
+        });
+        let on_archive_external = cx.listener(move |this, dropped: &ExternalPaths, window, cx| {
+            let target = HostPath::of(this.listing.read(cx), position, cx);
+            if let Some(target) = target {
+                let items = dropped.paths().iter().cloned().map(HostPath::external);
+                this.add_to_new_archive(items.collect(), target, window, cx);
+            }
+        });
         let on_drop = cx.listener(move |this, dragged: &DragPaths, window, cx| {
             let target = HostPath::of(this.listing.read(cx), position, cx);
             if let Some(target) = target {
@@ -1941,7 +1997,7 @@ impl Explorer {
         let on_release = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
             this.release_row(position, cx);
         });
-        Some(move |element: Stateful<Div>| {
+        Some(Box::new(move |element: Stateful<Div>| {
             let dragged = DragPaths::default();
             let mut element =
                 element
@@ -1960,12 +2016,79 @@ impl Explorer {
                 element = element
                     .drag_over::<DragPaths>(|style, _, _, cx| dnd::drop_style(style, cx))
                     .drag_over::<ExternalPaths>(|style, _, _, cx| dnd::drop_style(style, cx))
+                    .drag_over::<DragEntries>(|style, _, _, cx| dnd::drop_style(style, cx))
                     .on_drag_move(on_hover)
                     .on_drop(on_drop)
-                    .on_drop(on_external);
+                    .on_drop(on_external)
+                    .on_drop(on_entries);
+            } else if archive {
+                // Never into the archive itself: the drop makes a new one beside it.
+                element = element
+                    .drag_over::<DragPaths>(|style, _, _, cx| dnd::drop_style(style, cx))
+                    .drag_over::<ExternalPaths>(|style, _, _, cx| dnd::drop_style(style, cx))
+                    .on_drop(on_archive)
+                    .on_drop(on_archive_external);
             }
             element
-        })
+        }))
+    }
+
+    /// A drag of disk, image or archive rows starts on row `position`: it carries the
+    /// selection (the row alone when it was not selected).
+    fn drag_start_entries(
+        &mut self,
+        position: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<transfers::Selection> {
+        let selected = self.listing.read(cx).selected_positions(MAX_OP_ITEMS);
+        if !selected.contains(&position) {
+            self.listing.update(cx, |listing, cx| {
+                listing.click(position, Click::Replace, cx)
+            });
+        }
+        transfers::Selection::from_listing(self.listing.read(cx), cx)
+    }
+
+    /// Rows dragged out of a disk, image or archive land in the host folder `dest`: a copy-out
+    /// job in the footer's queue (the source is only read).
+    fn copy_out_to(
+        &mut self,
+        selection: transfers::Selection,
+        dest: std::path::PathBuf,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ops_notice = None;
+        self.transfers
+            .update(cx, |transfers, cx| transfers.enqueue(selection, dest, cx));
+        cx.notify();
+    }
+
+    /// Files dropped onto the archive `archive`: the Compress sheet, titled "Add to a new
+    /// archive", for those files, writing beside the archive. The archive is never changed; the
+    /// writer picks a free name ("name (2).zip") when the one asked for is taken.
+    fn add_to_new_archive(
+        &mut self,
+        items: Vec<HostPath>,
+        archive: HostPath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items: Vec<HostPath> = items
+            .into_iter()
+            .filter(|item| item.path() != archive.path())
+            .collect();
+        if items.is_empty() || !self.guard_open(&items, cx) {
+            return;
+        }
+        let Some(folder) = archive.path().parent().map(std::path::Path::to_path_buf) else {
+            return;
+        };
+        let stem = compress::archive_stem(archive.path());
+        self.compress_drop = Some((items, folder));
+        self.compress_sheet.update(cx, |sheet, cx| {
+            sheet.open(compress_sheet::ADD_TITLE, &stem, window, cx);
+        });
     }
 
     /// A drag is over (or has left) the folder row `position`: after [`SPRING_DELAY`] over it
@@ -3557,6 +3680,12 @@ impl Render for Explorer {
             if let Some(dir) = HostPath::folder_of(this.listing.read(cx), cx) {
                 let items = dropped.paths().iter().cloned().map(HostPath::external);
                 this.drop_into(items.collect(), dir, window, cx);
+            }
+        }))
+        .on_drop(cx.listener(|this, dragged: &DragEntries, window, cx| {
+            let dir = HostPath::folder_of(this.listing.read(cx), cx);
+            if let (Some(dir), Some(selection)) = (dir, dragged.get()) {
+                this.copy_out_to(selection, dir.path().to_path_buf(), window, cx);
             }
         }))
         .on_mouse_down(
