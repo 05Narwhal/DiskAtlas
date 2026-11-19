@@ -199,14 +199,20 @@ windows = { version = "0.61", features = [
     "ApplicationModel_DataTransfer",
     "Foundation_Collections",
     "Storage",
+    # WPD (x2 S6): IPortableDevice and friends, the Android phone and camera backend.
+    "Win32_Devices_PortableDevices",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     # WIC image decode for `shell::decode_image` (x2 S2).
     "Win32_Graphics_Imaging",
     "Win32_System_Com",
+    # WPD (x2 S6): PROPVARIANT, which carries an object's modified date.
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_Ole",
     "Win32_System_WinRT",
     "Win32_System_SystemServices",
+    # WPD (x2 S6): VT_DATE, the type of an object's modified date.
+    "Win32_System_Variant",
     "Win32_UI_Shell",
     # IPreviewHandler lives behind Shell_Common (x2 §4.5 preview handler host).
     "Win32_UI_Shell_Common",
