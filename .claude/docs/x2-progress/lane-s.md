@@ -224,7 +224,7 @@ Split into parts: **a** open as folder, breadcrumb, Quick Look, password (done);
 - The temp `.<name>.<pid>-<n>.partial` shows in the folder while a compress runs (dot files are not hidden on Windows). Could set the hidden attribute.
 - From part b, still open: Extract items use `Icon::CopyTo`; "Opening <name>…" shows in every window's footer; extract opens show nothing until their job starts. From part a: no search, storage bar or space map inside an archive; typed archive paths; archives inside archives.
 
-## S6: Android phones and cameras (§3.6). In progress (session 2 of ~3, 2026-11-19; parts a and b done)
+## S6: Android phones and cameras (§3.6). In progress (session 3 of ~4, 2026-11-19; parts a, b, c1 done; c2 left)
 
 Parts: **a** WPD engine + GVfs discovery (done); **b** devices in the app: Disks rows with `phone`/`camera` glyphs, storages as volumes, `WpdFs` as a source, listing first page as it arrives (budget-trace it), copy-out through the existing copy UI, Linux GVfs rows as host folders; **c** writes through WPD (copy to device, New folder, Delete always asks, no undo), then checks.
 
@@ -257,6 +257,21 @@ Parts: **a** WPD engine + GVfs discovery (done); **b** devices in the app: Disks
 - Linux GVfs is not wired (`gvfs_devices()` exists, `allow(dead_code)` stays). It needs a host-folder source under a portable `Disk`, and that cannot be compiled here.
 - Unchecked: a phone unplugged while a copy from it runs; whether `Replaced` listeners handle an old `WholeDisk` source being replaced by `Portable` ones (locked → unlocked); storages open one after another in one poll, so a slow phone delays other new devices. Free space on storage rows is not shown (`Source` has no free-space field). `WpdDevice::manufacturer` is unused (`allow(dead_code)`, kept for Properties).
 - From part a, still open: `Metadata::new` in the lib (WpdFs stats a `NativeFs` template); dates treated as UTC, check on a real phone.
+
+### Done (part c1, session 3, 2026-11-19, `2947eeb`, opus-engineer, lead reviewed: `unsafe` accepted, no fixes)
+
+- Engine side of the writes, all in `platform/wpd.rs` (no new features or deps). `WpdStorage::access: StorageAccess::{ReadWrite, ReadOnly, ReadOnlyWithDeletion, Unknown}` from `WPD_STORAGE_ACCESS_CAPABILITY` (Unknown counts as ReadWrite: many phones omit it). `WpdFs::{writable, can_delete}`.
+- **A write connection opens only on the first write command** (`writer_ctx`, GENERIC_READ|WRITE, kept for the worker's life, retried if it failed); reads keep the read-only one (rule 1).
+- `WpdFs::create_folder(dir, name) -> Result<NodeId>` (refuses an existing name), `copy_in(dir, &[PathBuf], &dyn Fn(CopyInProgress) -> bool) -> Result<CopyInReport { names, files, folders, bytes, skipped_links, skipped_names }>` (host walk planned before any write: depth 256, 100k per folder, 500k total; links, reparse points (OneDrive placeholders too) and special files skipped; top-level clashes get "name (2)", never overwrite; cancel reverts the current upload, items already copied stay), `delete(&[NodeId])` (root refused; `WITH_RECURSION`, falling back to depth-first `NO_RECURSION` on E_INVALIDARG / ERROR_NOT_SUPPORTED, capped). Uploads: generic-file content type, optimal chunk clamped 64 KiB..1 MiB, `Progress(bytes)` resets the 30 s timeout, a file that shrinks or grows against its size reverts. Names to the device: `check_device_name` (no `/\:*?"<>|`, control chars, `.`/`..`, > 255 UTF-16 units). Caches invalidated after each write.
+- Review notes: `PROPVARIANT` drop is `PropVariantClear` (windows 0.61 `extensions/.../StructuredStorage.rs:32`), so `lpwstr_variant`'s CoTaskMemAlloc block is freed once; every `take_pwstr` frees; per-item delete results read `scode` only for VT_ERROR, bounded by the ids asked.
+- Tests: 5 new (`device_names_are_checked`, `free_names_count_up_before_the_extension`, `storage_access_mapping`, `host_walk_is_planned_and_bounded`, `removed_nodes_are_not_found_and_caches_forget_them`); `cargo test -p disk-atlas wpd` 10 pass, clippy `-D warnings` clean. New API carries `allow(dead_code)` until c2. **Never run against a device.**
+- Risks: a recursive delete or a `Commit` of a big file is one COM call under the 30 s timeout (a slow phone could be marked dead). Media content types not used; if a camera refuses generic files, map by extension.
+
+### Left for part c2 (next session; sonnet-builder, lead reviews)
+
+- App wiring, read `wpd.rs`'s new API first. `SourceFacts` gains `portable_write` (and `portable_delete`) from the source's `WpdFs` (`Sources` holds it as `Arc<dyn FileSystem>`: keep an `Arc<WpdFs>` on `SourceKind::Portable` or beside it). Host ops stay `host`-gated; portable gets only: **New folder** (name "New folder", free name picked by `lookup`, then the rename-in-place field if it can take a non-host row, else plain), **Delete** (Delete key and menu; native prompt every time: "Delete <n items> from <device>? This cannot be undone." — no Recycle Bin, no undo step), **copy to the device**: paste of host files, drop of host rows / `ExternalPaths` onto a portable folder background or folder row → `Work::CopyIn { fs: Arc<WpdFs>, dir: NodeId, sources }` in `state/transfers.rs` (progress, cancel, toast "Copied N items to <storage>", the shown listing refreshes). Read-only storages show the actions disabled with the reason. Drag from a portable listing onto another portable folder: not in scope (copy out first).
+- Then the ◆-style checks for the unit: fmt, clippy, `cargo test --workspace`, a dark and light shot of the menu on a portable folder if anything can be shown without a device (likely not: record it), rebase, ff `dev`.
+- Linux GVfs still not wired (cannot compile here).
 
 ### Hand-check for Julian (S6, once part b lands)
 
