@@ -1,0 +1,168 @@
+// Disk Atlas - A cross-platform filesystem explorer.
+//
+// Copyright (C) 2026 Julian A. Loy.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//
+// See the LICENSE file for the full license text.
+
+//! Builds small valid archives (with the `zip` and `tar` writers, nothing
+//! checked in) for the fuzz targets and the tests, and writes them out as
+//! seeds.
+
+use std::fs;
+use std::io::{Cursor, Write};
+use std::path::Path;
+use std::sync::Arc;
+
+use super::{ArchiveFs, ArchiveOptions};
+use crate::fs::FileSystem;
+use crate::io::block::MemSource;
+
+/// Writer options for one zip entry.
+fn zip_options(method: zip::CompressionMethod) -> zip::write::SimpleFileOptions {
+    zip::write::SimpleFileOptions::default().compression_method(method)
+}
+
+/// A zip with a stored file, a deflated file and a folder.
+pub(super) fn zip_sample() -> Vec<u8> {
+    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    w.start_file("stored.txt", zip_options(zip::CompressionMethod::Stored))
+        .unwrap();
+    w.write_all(b"stored bytes").unwrap();
+    w.add_directory("dir/", zip_options(zip::CompressionMethod::Stored))
+        .unwrap();
+    w.start_file(
+        "dir/deflated.txt",
+        zip_options(zip::CompressionMethod::Deflated),
+    )
+    .unwrap();
+    w.write_all(&b"deflated text ".repeat(200)).unwrap();
+    w.finish().unwrap().into_inner()
+}
+
+/// A zip with a large-file entry written the zip64 way.
+pub(super) fn zip64_sample() -> Vec<u8> {
+    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    w.start_file(
+        "big.bin",
+        zip_options(zip::CompressionMethod::Stored).large_file(true),
+    )
+    .unwrap();
+    w.write_all(b"zip64 entry").unwrap();
+    w.finish().unwrap().into_inner()
+}
+
+/// One tar entry with a name written straight into the header, so names a
+/// well-behaved writer refuses (`..`, drive letters) can be tested.
+pub(super) fn raw_entry(builder: &mut tar::Builder<Vec<u8>>, name: &[u8], data: &[u8]) {
+    let mut header = tar::Header::new_gnu();
+    header.as_old_mut().name[..name.len()].copy_from_slice(name);
+    header.set_size(data.len() as u64);
+    header.set_mode(0o644);
+    header.set_mtime(1_700_000_000);
+    header.set_entry_type(tar::EntryType::Regular);
+    header.set_cksum();
+    builder.append(&header, data).unwrap();
+}
+
+pub(super) fn tar_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut b = tar::Builder::new(Vec::new());
+    for (name, data) in entries {
+        raw_entry(&mut b, name.as_bytes(), data);
+    }
+    b.into_inner().unwrap()
+}
+
+/// A tar with a folder, files and a symlink.
+pub(super) fn tar_sample() -> Vec<u8> {
+    let mut b = tar::Builder::new(Vec::new());
+    let mut dir = tar::Header::new_gnu();
+    dir.set_entry_type(tar::EntryType::Directory);
+    dir.set_size(0);
+    dir.set_mode(0o755);
+    b.append_data(&mut dir, "d/", &b""[..]).unwrap();
+    for (name, data) in [("d/a.txt", &b"hello tar"[..]), ("b.bin", &[7u8; 700][..])] {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(data.len() as u64);
+        h.set_mode(0o644);
+        h.set_mtime(1_700_000_000);
+        b.append_data(&mut h, name, data).unwrap();
+    }
+    let mut link = tar::Header::new_gnu();
+    link.set_entry_type(tar::EntryType::Symlink);
+    link.set_size(0);
+    b.append_link(&mut link, "link", "d/a.txt").unwrap();
+    b.into_inner().unwrap()
+}
+
+pub(super) fn gzip(data: &[u8], file_name: Option<&str>) -> Vec<u8> {
+    let mut builder = flate2::GzBuilder::new();
+    if let Some(name) = file_name {
+        builder = builder.filename(name);
+    }
+    let mut enc = builder.write(Vec::new(), flate2::Compression::default());
+    enc.write_all(data).unwrap();
+    enc.finish().unwrap()
+}
+
+pub(super) fn targz_sample() -> Vec<u8> {
+    gzip(&tar_sample(), None)
+}
+
+/// Opens bytes as an archive with default options.
+pub(super) fn open_bytes(bytes: Vec<u8>, name: &str) -> crate::error::Result<Arc<ArchiveFs>> {
+    ArchiveFs::open(
+        Arc::new(MemSource::new(bytes)),
+        name,
+        ArchiveOptions::default(),
+    )
+}
+
+/// Writes the seeds into `$DISK_ATLAS_FUZZ_SEEDS/archive_zip` and
+/// `archive_tar`. Run with
+/// `cargo test -p disk-atlas-lib --lib write_fuzz_seeds -- --ignored`.
+#[test]
+#[ignore = "writes files; run by the fuzz CI job"]
+fn write_fuzz_seeds() {
+    let Some(root) = std::env::var_os("DISK_ATLAS_FUZZ_SEEDS") else {
+        return;
+    };
+    let root = Path::new(&root);
+    let zip_dir = root.join("archive_zip");
+    let tar_dir = root.join("archive_tar");
+    for dir in [&zip_dir, &tar_dir] {
+        fs::create_dir_all(dir).expect("create seed directory");
+    }
+    fs::write(zip_dir.join("archive-basic.zip"), zip_sample()).unwrap();
+    fs::write(zip_dir.join("archive-zip64.zip"), zip64_sample()).unwrap();
+    fs::write(tar_dir.join("archive-plain.tar"), tar_sample()).unwrap();
+    fs::write(tar_dir.join("archive-plain.tar.gz"), targz_sample()).unwrap();
+    fs::write(
+        tar_dir.join("archive-single.gz"),
+        gzip(b"single file", Some("one.txt")),
+    )
+    .unwrap();
+}
+
+/// Every seed opens and lists its root, so the targets start on the valid path.
+#[test]
+fn seeds_are_valid() {
+    for (name, bytes) in [
+        ("a.zip", zip_sample()),
+        ("b.zip", zip64_sample()),
+        ("c.tar", tar_sample()),
+        ("d.tar.gz", targz_sample()),
+        ("e.gz", gzip(b"x", Some("one.txt"))),
+    ] {
+        let fs = open_bytes(bytes, name).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(fs.read_dir(fs.root()).is_ok(), "{name}");
+    }
+}

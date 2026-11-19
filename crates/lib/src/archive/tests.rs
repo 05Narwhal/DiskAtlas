@@ -1,0 +1,438 @@
+// Disk Atlas - A cross-platform filesystem explorer.
+//
+// Copyright (C) 2026 Julian A. Loy.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//
+// See the LICENSE file for the full license text.
+
+//! Archive engine tests: round trips, hostile names and sizes, passwords and
+//! the extraction cache.
+
+use std::io::{Cursor, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use super::fuzz_seeds::{gzip, open_bytes, tar_of, tar_sample, targz_sample, zip_sample};
+use super::stream::from_io;
+use super::{ArchiveFormat, ArchiveFs, ArchiveOptions, ExtractionCache, Limits, detect};
+use crate::error::{CorruptKind, Error};
+use crate::fs::{DirBatch, DirProgress, FileSystem, NodeId, NodeKind, Stream};
+use crate::io::block::MemSource;
+
+fn temp_dir() -> PathBuf {
+    static N: AtomicU32 = AtomicU32::new(0);
+    std::env::temp_dir().join(format!(
+        "da-archive-test-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+fn options(limits: Limits) -> ArchiveOptions {
+    ArchiveOptions {
+        limits,
+        cache: Some(Arc::new(ExtractionCache::new(temp_dir(), 1 << 30).unwrap())),
+        ..ArchiveOptions::default()
+    }
+}
+
+/// Every path in the tree, folders suffixed with `/`, sorted.
+fn paths(fs: &ArchiveFs) -> Vec<String> {
+    fn walk(fs: &ArchiveFs, dir: NodeId, prefix: &str, out: &mut Vec<String>) {
+        let mut stream = fs.read_dir(dir).unwrap();
+        let mut batch = DirBatch::new();
+        loop {
+            batch.clear();
+            let progress = stream.next_batch(&mut batch, 7).unwrap();
+            for e in batch.iter() {
+                let path = format!("{prefix}{}", e.name);
+                if e.kind == NodeKind::Directory {
+                    out.push(format!("{path}/"));
+                    walk(fs, e.node, &format!("{path}/"), out);
+                } else {
+                    out.push(path);
+                }
+            }
+            if progress == DirProgress::Done {
+                break;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(fs, fs.root(), "", &mut out);
+    out.sort();
+    out
+}
+
+fn read_path(fs: &ArchiveFs, path: &str) -> crate::error::Result<Vec<u8>> {
+    let mut node = fs.root();
+    for part in path.split('/') {
+        node = fs.lookup(node, part)?.expect("path exists");
+    }
+    let src = fs.open(node, Stream::Data)?;
+    let mut buf = vec![0u8; usize::try_from(src.len()).unwrap()];
+    src.read_at(0, &mut buf)?;
+    Ok(buf)
+}
+
+fn is_limit(e: &Error) -> bool {
+    matches!(e, Error::Corrupt(c) if matches!(c.kind, CorruptKind::LimitExceeded { .. }))
+}
+
+#[test]
+fn zip_round_trip_including_a_cached_entry() {
+    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let deflated = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    w.start_file("stored.txt", stored).unwrap();
+    w.write_all(b"stored bytes").unwrap();
+    w.add_directory("dir/", stored).unwrap();
+    w.start_file("dir/deflated.txt", deflated).unwrap();
+    w.write_all(&b"deflated text ".repeat(200)).unwrap();
+    // Larger than the in-memory threshold: goes through the cache.
+    let big: Vec<u8> = (0..5 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect();
+    w.start_file("big.bin", deflated).unwrap();
+    w.write_all(&big).unwrap();
+    let bytes = w.finish().unwrap().into_inner();
+
+    let fs = ArchiveFs::open(
+        Arc::new(MemSource::new(bytes)),
+        "t.zip",
+        options(Limits::default()),
+    )
+    .unwrap();
+    assert_eq!(fs.format(), ArchiveFormat::Zip);
+    assert_eq!(
+        paths(&fs),
+        ["big.bin", "dir/", "dir/deflated.txt", "stored.txt"]
+    );
+    assert_eq!(read_path(&fs, "stored.txt").unwrap(), b"stored bytes");
+    assert_eq!(
+        read_path(&fs, "dir/deflated.txt").unwrap(),
+        b"deflated text ".repeat(200)
+    );
+    assert_eq!(read_path(&fs, "big.bin").unwrap(), big);
+    let dir = fs.lookup(fs.root(), "dir").unwrap().unwrap();
+    assert!(matches!(
+        fs.open(dir, Stream::Data),
+        Err(Error::IsADirectory { .. })
+    ));
+}
+
+#[test]
+fn tar_and_targz_round_trip() {
+    for (bytes, name, format) in [
+        (tar_sample(), "t.tar", ArchiveFormat::Tar),
+        (targz_sample(), "t.tar.gz", ArchiveFormat::TarGz),
+        // The name does not matter: the header checksum decides.
+        (targz_sample(), "t.bin", ArchiveFormat::TarGz),
+    ] {
+        let fs = open_bytes(bytes, name).unwrap();
+        assert_eq!(fs.format(), format);
+        assert_eq!(paths(&fs), ["b.bin", "d/", "d/a.txt", "link"]);
+        assert_eq!(read_path(&fs, "d/a.txt").unwrap(), b"hello tar");
+        assert_eq!(read_path(&fs, "b.bin").unwrap(), vec![7u8; 700]);
+        // The symlink is listed with its target text and is not followed.
+        let link = fs.lookup(fs.root(), "link").unwrap().unwrap();
+        let meta = fs.metadata(link).unwrap();
+        assert_eq!(meta.kind, NodeKind::Symlink);
+        assert_eq!(meta.link_target.as_deref(), Some("d/a.txt"));
+        assert!(fs.open(link, Stream::Data).is_err());
+    }
+}
+
+#[test]
+fn single_gz_takes_its_name_from_the_header_or_the_file_name() {
+    let named = open_bytes(gzip(b"payload", Some("inner.txt")), "whatever.gz").unwrap();
+    assert_eq!(named.format(), ArchiveFormat::Gz);
+    assert_eq!(paths(&named), ["inner.txt"]);
+    assert_eq!(read_path(&named, "inner.txt").unwrap(), b"payload");
+
+    let unnamed = open_bytes(gzip(b"payload", None), "notes.txt.gz").unwrap();
+    assert_eq!(paths(&unnamed), ["notes.txt"]);
+    assert_eq!(read_path(&unnamed, "notes.txt").unwrap(), b"payload");
+
+    // A hostile stored name loses its path.
+    let evil = open_bytes(gzip(b"x", Some("../../evil")), "e.gz").unwrap();
+    assert_eq!(paths(&evil), ["evil"]);
+}
+
+#[test]
+fn detect_tells_single_from_tar_by_the_header() {
+    let head = gzip(b"just text, not a tar header", None);
+    assert_eq!(detect(&head, "a.tar.gz"), Some(ArchiveFormat::Gz));
+    assert_eq!(detect(&targz_sample(), "a.gz"), Some(ArchiveFormat::TarGz));
+    assert_eq!(detect(b"nothing known here", "a.bin"), None);
+    assert_eq!(detect(&[], ""), None);
+}
+
+#[test]
+fn hostile_names_stay_inside_the_root() {
+    let bytes = tar_of(&[
+        ("../../evil", b"1"),
+        ("C:\\x", b"2"),
+        ("/abs/file", b"3"),
+        ("CON", b"4"),
+        ("a/./b/../c", b"5"),
+        ("./", b""),
+        ("..", b""),
+        ("dir\\back\\slash.txt", b"6"),
+    ]);
+    let fs = open_bytes(bytes, "h.tar").unwrap();
+    let all = paths(&fs);
+    for expected in [
+        "evil",
+        "x",
+        "abs/",
+        "abs/file",
+        "a/",
+        "a/b/",
+        "a/b/c",
+        "dir/back/slash.txt",
+    ] {
+        assert!(all.iter().any(|p| p == expected), "{expected} in {all:?}");
+    }
+    assert!(!all.iter().any(|p| p == "CON"), "device name kept: {all:?}");
+    for p in &all {
+        assert!(!p.contains(".."), "{p}");
+        assert!(!p.contains(':'), "{p}");
+        assert!(!p.starts_with('/'), "{p}");
+    }
+}
+
+#[test]
+fn duplicate_names_are_made_unique() {
+    let fs = open_bytes(
+        tar_of(&[("same.txt", b"1"), ("same.txt", b"2"), ("SAME.txt", b"3")]),
+        "d.tar",
+    )
+    .unwrap();
+    assert_eq!(paths(&fs), ["SAME (3).txt", "same (2).txt", "same.txt"]);
+    assert_eq!(read_path(&fs, "same.txt").unwrap(), b"1");
+    assert_eq!(read_path(&fs, "same (2).txt").unwrap(), b"2");
+}
+
+#[test]
+fn entry_count_and_depth_caps() {
+    let names: Vec<String> = (0..20).map(|i| format!("f{i}")).collect();
+    let entries: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x"[..])).collect();
+    let bytes = tar_of(&entries);
+    let limits = Limits {
+        max_entries: 10,
+        ..Limits::default()
+    };
+    let err = ArchiveFs::open(Arc::new(MemSource::new(bytes)), "c.tar", options(limits))
+        .err()
+        .expect("past the cap");
+    assert!(is_limit(&err), "{err}");
+    let limits = Limits {
+        max_depth: 2,
+        ..Limits::default()
+    };
+    let deep = tar_of(&[("a/b/c/d", b"x")]);
+    assert!(ArchiveFs::open(Arc::new(MemSource::new(deep)), "c.tar", options(limits)).is_err());
+}
+
+#[test]
+fn declared_total_is_capped() {
+    let mut bytes = tar_of(&[("big", b"x")]);
+    // Size field at offset 124 (12 octal digits): claim about 2 MiB.
+    bytes[124..136].copy_from_slice(b"00007777777\0");
+    let sum: u32 = bytes[..512]
+        .iter()
+        .enumerate()
+        .map(|(i, &b)| {
+            if (148..156).contains(&i) {
+                32
+            } else {
+                u32::from(b)
+            }
+        })
+        .sum();
+    bytes[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    let limits = Limits {
+        min_total_declared: 1024,
+        bomb_ratio: 10,
+        ..Limits::default()
+    };
+    let err = ArchiveFs::open(Arc::new(MemSource::new(bytes)), "d.tar", options(limits))
+        .err()
+        .expect("declared total past the cap");
+    assert!(is_limit(&err), "{err}");
+}
+
+#[test]
+fn a_bomb_stops_at_the_cap() {
+    // 8 MiB of zeros in a few KiB; the cap is lowered to 1 MiB at 100:1.
+    let bytes = gzip(&vec![0u8; 8 * 1024 * 1024], Some("zeros"));
+    let limits = Limits {
+        bomb_output: 1024 * 1024,
+        bomb_ratio: 100,
+        ..Limits::default()
+    };
+    let fs = ArchiveFs::open(Arc::new(MemSource::new(bytes)), "z.gz", options(limits)).unwrap();
+    let err = read_path(&fs, "zeros").unwrap_err();
+    assert!(is_limit(&err), "{err}");
+    // Under the default limits the same stream is fine (far below 1 GiB).
+    let ok = open_bytes(gzip(&vec![0u8; 8 * 1024 * 1024], Some("zeros")), "z.gz").unwrap();
+    assert_eq!(read_path(&ok, "zeros").unwrap().len(), 8 * 1024 * 1024);
+}
+
+#[test]
+fn a_zip_entry_may_not_outgrow_its_declared_size() {
+    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let o = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    w.start_file("z", o).unwrap();
+    w.write_all(&[0u8; 10_000]).unwrap();
+    let mut bytes = w.finish().unwrap().into_inner();
+    // Lie: declare 100 bytes in the local and the central header.
+    let needle = 10_000u32.to_le_bytes();
+    let mut patched = 0;
+    for i in 0..bytes.len() - 4 {
+        if bytes[i..i + 4] == needle {
+            bytes[i..i + 4].copy_from_slice(&100u32.to_le_bytes());
+            patched += 1;
+        }
+    }
+    assert!(patched >= 2);
+    let fs = open_bytes(bytes, "lie.zip").unwrap();
+    assert!(read_path(&fs, "z").is_err());
+}
+
+#[test]
+fn damaged_input_returns_errors_not_panics() {
+    for (name, bytes) in [
+        ("a.zip", zip_sample()),
+        ("a.tar", tar_sample()),
+        ("a.tar.gz", targz_sample()),
+        ("a.gz", gzip(b"some text to compress", Some("n"))),
+    ] {
+        let mut variants: Vec<Vec<u8>> = (0..bytes.len())
+            .step_by(37)
+            .map(|n| bytes[..n].to_vec())
+            .collect();
+        for at in (0..bytes.len()).step_by(29) {
+            let mut v = bytes.clone();
+            v[at] ^= 0xff;
+            variants.push(v);
+        }
+        for v in variants {
+            if let Ok(fs) = open_bytes(v, name) {
+                for p in paths(&fs) {
+                    if !p.ends_with('/') {
+                        let _ = read_path(&fs, &p);
+                    }
+                }
+            }
+        }
+    }
+    assert!(open_bytes(b"PK\x03\x04 and then garbage".to_vec(), "x.zip").is_err());
+    assert!(open_bytes(Vec::new(), "empty").is_err());
+    // A gzip header with nothing after it lists one entry that cannot be read.
+    let cut = open_bytes(vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3], "x.gz").unwrap();
+    assert!(read_path(&cut, "x").is_err());
+}
+
+fn aes_zip() -> Vec<u8> {
+    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let o = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .with_aes_encryption(zip::AesMode::Aes256, "secret");
+    w.start_file("locked.txt", o).unwrap();
+    w.write_all(b"top secret contents").unwrap();
+    w.finish().unwrap().into_inner()
+}
+
+#[test]
+fn aes_zip_passwords() {
+    let open = |password: Option<&'static str>| {
+        let o = ArchiveOptions {
+            password: password
+                .map(|p| -> super::PasswordFn { Arc::new(move || Some(p.to_owned())) }),
+            ..options(Limits::default())
+        };
+        ArchiveFs::open(Arc::new(MemSource::new(aes_zip())), "a.zip", o).unwrap()
+    };
+    // Listing needs no password.
+    assert_eq!(paths(&open(None)), ["locked.txt"]);
+    assert!(matches!(
+        read_path(&open(None), "locked.txt"),
+        Err(Error::PasswordRequired)
+    ));
+    assert!(matches!(
+        read_path(&open(Some("wrong")), "locked.txt"),
+        Err(Error::WrongPassword)
+    ));
+    assert_eq!(
+        read_path(&open(Some("secret")), "locked.txt").unwrap(),
+        b"top secret contents"
+    );
+}
+
+#[test]
+fn cache_evicts_least_recently_used_and_never_an_open_file() {
+    let cache = ExtractionCache::new(temp_dir(), 100).unwrap();
+    let put = |entry: u64, byte: u8| {
+        cache.get_or_extract(1, entry, None, &mut |w| {
+            w.write_all(&[byte; 40]).map_err(from_io)
+        })
+    };
+    let a = put(1, 0xa).unwrap(); // held open
+    let b = put(2, 0xb).unwrap();
+    drop(b);
+    let c = put(3, 0xc).unwrap(); // 120 > 100: evicts 2; 1 is open so it stays
+    assert_eq!(cache.used_bytes(), 80);
+    let mut buf = [0u8; 40];
+    a.read_at(0, &mut buf).unwrap();
+    assert_eq!(buf, [0xa; 40]);
+    drop(c);
+    // 2 was evicted: it is extracted again, evicting the free file 3 (1 is still open).
+    let _again = put(2, 0xb).unwrap();
+    assert_eq!(cache.used_bytes(), 80);
+
+    // A file larger than the cap is an error, from the hint or from the stream.
+    let big = cache.get_or_extract(1, 9, Some(101), &mut |_| Ok(()));
+    assert!(matches!(big, Err(Error::Corrupt(_))));
+    let big = cache.get_or_extract(1, 10, None, &mut |w| {
+        w.write_all(&[0u8; 101]).map_err(from_io)
+    });
+    assert!(matches!(big, Err(Error::Corrupt(_))));
+
+    // When every cached file is open, a new one does not fit.
+    let cache = ExtractionCache::new(temp_dir(), 100).unwrap();
+    let put = |entry: u64| {
+        cache.get_or_extract(1, entry, None, &mut |w| {
+            w.write_all(&[1u8; 60]).map_err(from_io)
+        })
+    };
+    let _held = put(1).unwrap();
+    assert!(put(2).is_err());
+}
+
+#[test]
+fn cache_clears_its_own_files_on_creation() {
+    let dir = temp_dir();
+    let first = ExtractionCache::new(dir.clone(), 100).unwrap();
+    let _kept = first
+        .get_or_extract(1, 1, None, &mut |w| w.write_all(b"x").map_err(from_io))
+        .unwrap();
+    std::fs::write(dir.join("not-ours.txt"), b"keep").unwrap();
+    let _second = ExtractionCache::new(dir.clone(), 100).unwrap();
+    let left: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, ["not-ours.txt"]);
+}

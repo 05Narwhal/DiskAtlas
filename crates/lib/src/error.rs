@@ -112,6 +112,17 @@ pub enum Error {
     /// tried belongs in a log.
     #[error("the password did not unlock the volume")]
     WrongPassword,
+
+    /// An archive entry is encrypted and no password was available: none is
+    /// configured in the archive options, or the callback declined to give one.
+    /// The caller asks the person and retries.
+    #[error("a password is required")]
+    PasswordRequired,
+
+    /// A long operation (extracting an archive entry) was stopped because the
+    /// caller's progress callback returned `false`.
+    #[error("cancelled")]
+    Cancelled,
 }
 
 impl Error {
