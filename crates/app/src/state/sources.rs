@@ -130,6 +130,13 @@ pub enum SourceKind {
         /// The disk or image.
         disk: DiskId,
     },
+    /// One storage of a phone or camera (MTP or PTP): read-only.
+    Portable {
+        /// The device.
+        disk: DiskId,
+        /// The storage's object id on the device.
+        storage: String,
+    },
 }
 
 /// A partition the computer needs and a person does not browse: the sidebar keeps these behind
@@ -240,6 +247,8 @@ pub enum Availability {
     /// The disk or drive this place lay on was unplugged. Never stored on a source: the listing
     /// shows it for a place whose source is gone.
     Disconnected,
+    /// A phone that shows no storage until it is unlocked and set to transfer files.
+    DeviceLocked,
 }
 
 impl Availability {
@@ -381,6 +390,108 @@ pub struct Disk {
     /// The source that stands for the whole disk when it could not be opened or its map could
     /// not be read. Then `volumes` is empty.
     pub whole: Option<SourceId>,
+    /// Set for a phone or camera read through WPD; `None` for every disk and image.
+    pub portable: Option<Portable>,
+}
+
+/// What a portable device is, for its icon and the format shown on its storages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortableKind {
+    Phone,
+    Camera,
+    Other,
+}
+
+/// The device behind a portable [`Disk`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Portable {
+    pub kind: PortableKind,
+    /// The id the system gives the device.
+    pub device_id: String,
+}
+
+/// "PTP" for a camera, "MTP" for everything else.
+fn portable_format(kind: PortableKind) -> &'static str {
+    match kind {
+        PortableKind::Camera => "PTP",
+        PortableKind::Phone | PortableKind::Other => "MTP",
+    }
+}
+
+/// A storage of a portable device as the background executor opened it.
+struct PortableOpened {
+    object_id: String,
+    name: String,
+    capacity: Option<u64>,
+    /// The filesystem, or why it could not be opened.
+    fs: Result<Arc<dyn FileSystem>, String>,
+}
+
+/// How a device list differs from the one before, by device id.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct PortableDiff {
+    removed: Vec<String>,
+    added: Vec<String>,
+    /// Same device, other storages (a phone unlocked).
+    changed: Vec<String>,
+}
+
+/// Compares two listings of `(device id, storage object ids)`.
+fn diff_portable(known: &[(String, Vec<String>)], now: &[(String, Vec<String>)]) -> PortableDiff {
+    let sorted = |ids: &[String]| {
+        let mut ids = ids.to_vec();
+        ids.sort();
+        ids
+    };
+    let mut diff = PortableDiff::default();
+    for (id, _) in known {
+        if !now.iter().any(|(have, _)| have == id) {
+            diff.removed.push(id.clone());
+        }
+    }
+    for (id, storages) in now {
+        match known.iter().find(|(have, _)| have == id) {
+            None => diff.added.push(id.clone()),
+            Some((_, before)) if sorted(before) != sorted(storages) => {
+                diff.changed.push(id.clone());
+            }
+            Some(_) => {}
+        }
+    }
+    diff
+}
+
+/// Deletes the files in `dir` whose name starts with `prefix`: spool files a crash left behind.
+fn sweep_spool(dir: &Path, prefix: &str) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(prefix)
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// The one extraction cache of the app, made on first use in `dir` with room for `cache_bytes`
+/// (a later change of the setting applies after a restart). Making it also removes the spool
+/// files of a crashed run.
+fn shared_cache(
+    cell: &OnceLock<Option<Arc<ExtractionCache>>>,
+    dir: Option<PathBuf>,
+    cache_bytes: u64,
+) -> Option<Arc<ExtractionCache>> {
+    cell.get_or_init(|| {
+        dir.and_then(|dir| {
+            #[cfg(windows)]
+            sweep_spool(&dir, crate::platform::wpd::SPOOL_PREFIX);
+            ExtractionCache::new(dir, cache_bytes).ok()
+        })
+        .map(Arc::new)
+    })
+    .clone()
 }
 
 impl Disk {
@@ -391,7 +502,7 @@ impl Disk {
 
     /// The disk can be ejected: a physical removable, optical, USB, SD or MMC device.
     pub fn can_eject(&self) -> bool {
-        can_eject(self.group, self.removable, self.optical, self.bus)
+        self.portable.is_none() && can_eject(self.group, self.removable, self.optical, self.bus)
     }
 
     /// An optical drive with no disc in it: its tray can be closed.
@@ -500,6 +611,17 @@ struct PasswordAsk {
     wrong: bool,
 }
 
+/// The size of the extraction cache from the settings, in bytes.
+fn cache_budget(cx: &App) -> u64 {
+    let gigabytes = cx
+        .try_global::<crate::state::settings::Settings>()
+        .map_or(2, |settings| settings.int_of("archive.cache_gb"))
+        .clamp(1, 64);
+    u64::try_from(gigabytes)
+        .unwrap_or(2)
+        .saturating_mul(1024 * 1024 * 1024)
+}
+
 /// Opens the archive file at `path`. Blocking: call it on the background executor.
 ///
 /// `cache` is the one extraction cache of the app, made on the first open in `dir` with room for
@@ -513,12 +635,7 @@ fn open_archive_file(
 ) -> EngineResult<Arc<ArchiveFs>> {
     let source: Arc<dyn BlockSource> = Arc::new(FileSource::open(path)?);
     let mut opts = ArchiveOptions::default();
-    opts.cache = cache
-        .get_or_init(|| {
-            dir.and_then(|dir| ExtractionCache::new(dir, cache_bytes).ok())
-                .map(Arc::new)
-        })
-        .clone();
+    opts.cache = shared_cache(cache, dir, cache_bytes);
     opts.password = Some(Arc::new(move || {
         secret.lock().ok().and_then(|slot| slot.clone())
     }));
@@ -1038,6 +1155,93 @@ fn probe(path: PathBuf, label: String) -> Option<Probed> {
 /// How often the physical disks and drive letters are listed again to see a plug or an unplug.
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
+/// How often the portable devices are listed again.
+#[cfg(windows)]
+const WPD_POLL_INTERVAL: Duration = Duration::from_secs(5);
+
+/// How often the portable poll looks whether the first scan is done, before its first run.
+#[cfg(windows)]
+const WPD_FIRST_CHECK: Duration = Duration::from_millis(500);
+
+/// What one poll of the portable devices found.
+#[cfg(windows)]
+struct WpdPolled {
+    /// Every device now, to compare with next time.
+    now: Vec<crate::platform::wpd::WpdDevice>,
+    /// Ids of the devices that are gone.
+    removed: Vec<String>,
+    /// New devices and devices whose storages changed (`true`), with their storages opened.
+    opened: Vec<(crate::platform::wpd::WpdDevice, Vec<PortableOpened>, bool)>,
+}
+
+/// Lists the portable devices, compares them with `known` and opens the storages of the new
+/// ones. `None` when the listing failed. Blocking: opening a phone can take seconds.
+#[cfg(windows)]
+fn wpd_poll(
+    known: &[crate::platform::wpd::WpdDevice],
+    cell: &OnceLock<Option<Arc<ExtractionCache>>>,
+    dir: Option<PathBuf>,
+    cache_bytes: u64,
+) -> Option<WpdPolled> {
+    use crate::platform::wpd::{self, WpdDevice};
+    let now = match wpd::list_devices(known) {
+        Ok(now) => now,
+        Err(error) => {
+            tracing::debug!(%error, "could not list the portable devices");
+            return None;
+        }
+    };
+    let key = |device: &WpdDevice| {
+        (
+            device.id.clone(),
+            device
+                .storages
+                .iter()
+                .map(|storage| storage.object_id.clone())
+                .collect::<Vec<_>>(),
+        )
+    };
+    let before: Vec<_> = known.iter().map(key).collect();
+    let after: Vec<_> = now.iter().map(key).collect();
+    let diff = diff_portable(&before, &after);
+    let mut opened = Vec::new();
+    if !diff.added.is_empty() || !diff.changed.is_empty() {
+        let cache = shared_cache(cell, dir, cache_bytes);
+        for device in &now {
+            let replaces = diff.changed.contains(&device.id);
+            if !replaces && !diff.added.contains(&device.id) {
+                continue;
+            }
+            let storages = device
+                .storages
+                .iter()
+                .map(|storage| PortableOpened {
+                    object_id: storage.object_id.clone(),
+                    name: storage.name.clone(),
+                    capacity: storage.capacity,
+                    fs: match &cache {
+                        Some(cache) => wpd::open_storage(
+                            &device.id,
+                            &storage.object_id,
+                            storage.name.clone(),
+                            Arc::clone(cache),
+                        )
+                        .map(|fs| -> Arc<dyn FileSystem> { fs })
+                        .map_err(|error| error.to_string()),
+                        None => Err(String::from("no cache folder")),
+                    },
+                })
+                .collect();
+            opened.push((device.clone(), storages, replaces));
+        }
+    }
+    Some(WpdPolled {
+        now,
+        removed: diff.removed,
+        opened,
+    })
+}
+
 /// What the poll compares of a physical disk between two listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DeviceKey {
@@ -1102,6 +1306,12 @@ pub struct Sources {
     scanning: bool,
     /// True while a poll is running.
     polling: bool,
+    /// True while a poll of the portable devices is running.
+    #[cfg(windows)]
+    wpd_polling: bool,
+    /// The portable devices the last poll saw, with their storages.
+    #[cfg(windows)]
+    wpd_known: Vec<crate::platform::wpd::WpdDevice>,
     /// The source of each host root, by its path.
     host_roots: Vec<(SourceId, PathBuf)>,
     /// Which physical disk each host drive letter lives on. Empty until the lookup is done.
@@ -1152,6 +1362,7 @@ impl Sources {
     /// Starts looking for the host's roots and the physical disks in the background.
     pub fn new(cx: &mut Context<Self>) -> Self {
         let cache = Arc::new(ChunkCache::new(DEFAULT_BUDGET));
+        let archive_cache: Arc<OnceLock<Option<Arc<ExtractionCache>>>> = Arc::new(OnceLock::new());
 
         // Probing drive letters can be slow, so the home folder gets its own, quicker task.
         let home_task = cx.spawn(async move |this, cx| {
@@ -1287,6 +1498,37 @@ impl Sources {
                 }
             }
         });
+        // Phones and cameras (WPD), listed again every few seconds on their own clock: opening
+        // one can take seconds and must not hold up the disk poll. The first poll starts as soon
+        // as the first scan is done.
+        #[cfg(windows)]
+        let wpd_task = cx.spawn({
+            let cell = Arc::clone(&archive_cache);
+            async move |this, cx| {
+                let mut wait = WPD_FIRST_CHECK;
+                loop {
+                    cx.background_executor().timer(wait).await;
+                    let Ok(begun) = this.update(cx, |this, cx| this.wpd_begin(cx)) else {
+                        return;
+                    };
+                    let Some((known, cache_bytes)) = begun else {
+                        wait = WPD_FIRST_CHECK;
+                        continue;
+                    };
+                    wait = WPD_POLL_INTERVAL;
+                    let cell = Arc::clone(&cell);
+                    let dir = crate::state::search::cache_sibling("archives");
+                    let polled = cx
+                        .background_executor()
+                        .spawn(async move { wpd_poll(&known, &cell, dir, cache_bytes) })
+                        .await;
+                    let applied = this.update(cx, |this, cx| this.wpd_apply(polled, cx));
+                    if applied.is_err() {
+                        return;
+                    }
+                }
+            }
+        });
         // Which disk each drive letter is on: a quick query that needs no rights.
         let volumes_task = cx.spawn(async move |this, cx| {
             let listed = cx
@@ -1315,6 +1557,10 @@ impl Sources {
             failed_roots: Vec::new(),
             scanning: true,
             polling: false,
+            #[cfg(windows)]
+            wpd_polling: false,
+            #[cfg(windows)]
+            wpd_known: Vec::new(),
             host_roots: Vec::new(),
             host_volumes: Vec::new(),
             trash: Vec::new(),
@@ -1331,13 +1577,164 @@ impl Sources {
             archives: Vec::new(),
             archive_clock: 0,
             archive_request: 0,
-            archive_cache: Arc::new(OnceLock::new()),
+            archive_cache,
             password_asks: VecDeque::new(),
             opening: None,
             navigations: Vec::new(),
-            _tasks: vec![home_task, roots_task, disks_task, volumes_task, poll_task],
+            _tasks: {
+                #[allow(unused_mut)]
+                let mut tasks = vec![home_task, roots_task, disks_task, volumes_task, poll_task];
+                #[cfg(windows)]
+                tasks.push(wpd_task);
+                tasks
+            },
             _access: cx.observe_global::<DeviceAccess>(|this, cx| this.rescan_with_helper(cx)),
         }
+    }
+
+    /// Starts a poll of the portable devices: `None` while the first scan or an earlier poll
+    /// still runs, else the devices seen last and the cache size.
+    #[cfg(windows)]
+    fn wpd_begin(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<(Vec<crate::platform::wpd::WpdDevice>, u64)> {
+        if self.scanning || self.wpd_polling {
+            return None;
+        }
+        self.wpd_polling = true;
+        Some((self.wpd_known.clone(), cache_budget(cx)))
+    }
+
+    /// Applies a poll of the portable devices: unplugged ones go (one `Removed` event), new ones
+    /// are added, an unlocked phone replaces its "locked" row.
+    #[cfg(windows)]
+    fn wpd_apply(&mut self, polled: Option<WpdPolled>, cx: &mut Context<Self>) {
+        self.wpd_polling = false;
+        let Some(WpdPolled {
+            now,
+            removed,
+            opened,
+        }) = polled
+        else {
+            return;
+        };
+        let mut gone: Vec<SourceId> = Vec::new();
+        for id in &removed {
+            gone.extend(self.remove_disk(Path::new(id)));
+        }
+        if !gone.is_empty() {
+            cx.emit(SourcesEvent::Removed(gone));
+            cx.emit(SourcesEvent::Changed);
+            cx.notify();
+        }
+        for (device, storages, replaces) in opened {
+            let id = device.id.clone();
+            let kind = match device.kind {
+                crate::platform::wpd::WpdKind::Phone => PortableKind::Phone,
+                crate::platform::wpd::WpdKind::Camera => PortableKind::Camera,
+                crate::platform::wpd::WpdKind::Other => PortableKind::Other,
+            };
+            let old = replaces.then(|| self.remove_disk(Path::new(&id)));
+            let new = self.add_portable(id, device.name, kind, storages, cx);
+            if let Some(old) = old {
+                cx.emit(SourcesEvent::Replaced { old, new });
+            }
+        }
+        self.wpd_known = now;
+    }
+
+    /// Adds a phone or camera with the storages it opened. A device with none (a locked phone)
+    /// gets one source that says to unlock it. Returns its first source.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn add_portable(
+        &mut self,
+        device_id: String,
+        name: String,
+        kind: PortableKind,
+        storages: Vec<PortableOpened>,
+        cx: &mut Context<Self>,
+    ) -> Option<SourceId> {
+        let path = PathBuf::from(&device_id);
+        if self
+            .disks
+            .iter()
+            .any(|disk| disk.group == SourceGroup::Disks && disk.path == path)
+        {
+            return None;
+        }
+        let disk = DiskId(self.next_disk);
+        self.next_disk = self.next_disk.saturating_add(1);
+        let label = SharedString::from(name);
+        let size = storages
+            .iter()
+            .filter_map(|storage| storage.capacity)
+            .fold(0u64, u64::saturating_add);
+        let locked = storages.is_empty();
+        let mut volumes = Vec::with_capacity(storages.len());
+        for storage in storages {
+            let id = self.next_source_id();
+            volumes.push(id);
+            let storage_label = SharedString::from(storage.name);
+            let (fs, availability) = match storage.fs {
+                Ok(fs) => (fs, Availability::Browsable),
+                Err(text) => (
+                    Unavailable::arc(&storage_label),
+                    Availability::Failed(
+                        format!("{storage_label} could not be read ({text}).").into(),
+                    ),
+                ),
+            };
+            self.items.push(Source {
+                id,
+                group: SourceGroup::Disks,
+                label: storage_label,
+                format: Some(SharedString::from(portable_format(kind))),
+                fs,
+                kind: SourceKind::Portable {
+                    disk,
+                    storage: storage.object_id,
+                },
+                availability,
+                system: None,
+                role: None,
+                snapshot: None,
+            });
+        }
+        let whole = locked.then(|| {
+            let id = self.next_source_id();
+            self.items.push(Source {
+                id,
+                group: SourceGroup::Disks,
+                label: label.clone(),
+                format: None,
+                fs: Unavailable::arc(&label),
+                kind: SourceKind::WholeDisk { disk },
+                availability: Availability::DeviceLocked,
+                system: None,
+                role: None,
+                snapshot: None,
+            });
+            id
+        });
+        self.disks.push(Disk {
+            id: disk,
+            group: SourceGroup::Disks,
+            label,
+            path,
+            size,
+            removable: false,
+            bus: Bus::Other,
+            optical: false,
+            media_present: true,
+            scheme: None,
+            volumes,
+            whole,
+            portable: Some(Portable { kind, device_id }),
+        });
+        cx.emit(SourcesEvent::Changed);
+        cx.notify();
+        self.disks.last().and_then(Disk::first_source)
     }
 
     /// Every source, in the order they were added.
@@ -1363,9 +1760,10 @@ impl Sources {
             .iter()
             .filter_map(|&id| match self.source(id)?.kind {
                 SourceKind::Volume { start, len, .. } => Some((id, start, len)),
-                SourceKind::Host | SourceKind::Archive { .. } | SourceKind::WholeDisk { .. } => {
-                    None
-                }
+                SourceKind::Host
+                | SourceKind::Archive { .. }
+                | SourceKind::WholeDisk { .. }
+                | SourceKind::Portable { .. } => None,
             })
             .collect();
         group_spans(&volumes)
@@ -1748,7 +2146,8 @@ impl Sources {
                 let known: Vec<DeviceKey> = self
                     .disks
                     .iter()
-                    .filter(|disk| disk.group == SourceGroup::Disks)
+                    // Phones and cameras have their own poll: `device::list` never lists them.
+                    .filter(|disk| disk.group == SourceGroup::Disks && disk.portable.is_none())
                     .map(|disk| DeviceKey {
                         path: disk.path.clone(),
                         size: disk.size,
@@ -2084,13 +2483,7 @@ impl Sources {
             self.opening = Some(SharedString::from(name));
             cx.notify();
         }
-        let gigabytes = cx
-            .try_global::<crate::state::settings::Settings>()
-            .map_or(2, |settings| settings.int_of("archive.cache_gb"))
-            .clamp(1, 64);
-        let cache_bytes = u64::try_from(gigabytes)
-            .unwrap_or(2)
-            .saturating_mul(1024 * 1024 * 1024);
+        let cache_bytes = cache_budget(cx);
         let cache = Arc::clone(&self.archive_cache);
         let dir = crate::state::search::cache_sibling("archives");
         let tried = password.is_some();
@@ -2349,6 +2742,7 @@ impl Sources {
             scheme,
             volumes: volume_ids,
             whole,
+            portable: None,
         });
         let first = self.disks.last().and_then(Disk::first_source);
         let listed = self
@@ -2395,6 +2789,52 @@ impl Sources {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn device(id: &str, storages: &[&str]) -> (String, Vec<String>) {
+        (
+            id.to_owned(),
+            storages.iter().map(|s| (*s).to_owned()).collect(),
+        )
+    }
+
+    #[test]
+    fn portable_diff_finds_plugs_unplugs_and_unlocks() {
+        let known = [
+            device("a", &[]),
+            device("b", &["s1", "s2"]),
+            device("c", &["x"]),
+        ];
+        let now = [
+            device("a", &["s1"]),
+            device("b", &["s2", "s1"]),
+            device("d", &[]),
+        ];
+        let diff = diff_portable(&known, &now);
+        assert_eq!(diff.removed, vec!["c".to_owned()]);
+        assert_eq!(diff.added, vec!["d".to_owned()]);
+        assert_eq!(diff.changed, vec!["a".to_owned()]);
+        assert_eq!(diff_portable(&now, &now), PortableDiff::default());
+        assert_eq!(portable_format(PortableKind::Camera), "PTP");
+        assert_eq!(portable_format(PortableKind::Phone), "MTP");
+    }
+
+    #[test]
+    fn spool_sweep_removes_only_matching_files() {
+        let dir = std::env::temp_dir().join(format!("atlas-sweep-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["atlas-wpd-1-0.bin", "atlas-wpd-2-1.bin", "keep.bin"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        sweep_spool(&dir, "atlas-wpd-");
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(left, vec!["keep.bin".to_owned()]);
+    }
 
     fn key(path: &str, size: u64, media_present: bool) -> DeviceKey {
         DeviceKey {

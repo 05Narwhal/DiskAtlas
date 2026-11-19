@@ -38,6 +38,4 @@ pub mod shell;
 pub mod single_instance;
 pub mod volume;
 #[cfg(windows)]
-#[allow(dead_code)]
-// Backend only (x2 S6 part a): the sidebar and mount wiring come in a later part.
 pub mod wpd;

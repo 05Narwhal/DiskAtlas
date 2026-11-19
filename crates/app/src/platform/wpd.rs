@@ -111,7 +111,7 @@ const MAX_STORAGES: usize = 64;
 const SIZE_MARGIN: u64 = 1 << 20;
 
 /// File name prefix of the spooled copies in the cache folder.
-const SPOOL_PREFIX: &str = "atlas-wpd-";
+pub(crate) const SPOOL_PREFIX: &str = "atlas-wpd-";
 
 /// What the device says it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +132,7 @@ pub struct WpdDevice {
     /// The friendly name.
     pub name: String,
     /// The manufacturer, empty when the device does not say.
+    #[allow(dead_code)] // Kept for a later Properties line.
     pub manufacturer: String,
     /// Phone, camera or other.
     pub kind: WpdKind,
@@ -271,6 +272,7 @@ fn fold(name: &str) -> String {
 #[derive(Debug, Clone)]
 struct NodeRec {
     object_id: String,
+    #[allow(dead_code)]
     name: String,
     kind: NodeKind,
     size: Option<u64>,
@@ -675,12 +677,22 @@ impl DeviceCtx {
 
 /// The portable devices on this machine and their storages. Blocking: opens every device, so it
 /// can take seconds. Zero devices is `Ok(vec![])`.
-pub fn list_devices() -> Result<Vec<WpdDevice>> {
+///
+/// A device listed in `reuse` with at least one storage is not opened again: its entry is copied
+/// as it is, so a poll costs one `GetDevices` while nothing changes. A device in `reuse` with no
+/// storages (a locked phone) is opened again, so it shows its storages once unlocked. A storage
+/// added to a device already listed (an SD card put in) shows only after it is plugged in again.
+pub fn list_devices(reuse: &[WpdDevice]) -> Result<Vec<WpdDevice>> {
+    let reuse: Vec<WpdDevice> = reuse
+        .iter()
+        .filter(|d| !d.storages.is_empty())
+        .cloned()
+        .collect();
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("wpd-list".into())
         .spawn(move || {
-            let _ = tx.send(list_on_this_thread());
+            let _ = tx.send(list_on_this_thread(&reuse));
         })
         .map_err(|e| {
             Error::io(
@@ -701,7 +713,7 @@ pub fn list_devices() -> Result<Vec<WpdDevice>> {
     }
 }
 
-fn list_on_this_thread() -> WResult<Vec<WpdDevice>> {
+fn list_on_this_thread(reuse: &[WpdDevice]) -> WResult<Vec<WpdDevice>> {
     let _com = ComGuard::new()?;
     // SAFETY: COM calls on an initialized thread. `GetDevices` is called twice: first for the
     // count, then with a buffer of exactly that many slots (capped at MAX_DEVICES, and the count
@@ -748,6 +760,9 @@ fn list_on_this_thread() -> WResult<Vec<WpdDevice>> {
     Ok(found
         .into_iter()
         .map(|(id, name, manufacturer)| {
+            if let Some(known) = reuse.iter().find(|d| d.id == id) {
+                return known.clone();
+            }
             let (kind, storages) = match open_device(&id) {
                 Ok(ctx) => (ctx.device_kind(), ctx.storages()),
                 Err(_) => (WpdKind::Other, Vec::new()),
@@ -1609,7 +1624,7 @@ mod tests {
     #[test]
     #[allow(clippy::print_stdout)] // Shows what this machine has.
     fn listing_devices_does_not_fail_here() {
-        let devices = list_devices().expect("listing works with or without devices");
+        let devices = list_devices(&[]).expect("listing works with or without devices");
         println!("portable devices: {devices:#?}");
     }
 }

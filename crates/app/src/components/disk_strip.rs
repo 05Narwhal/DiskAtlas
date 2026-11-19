@@ -497,7 +497,9 @@ impl Render for DiskStrip {
         let on_disk = current.and_then(|id| {
             let disk = match sources.source(id)?.kind {
                 SourceKind::Volume { disk, .. } | SourceKind::WholeDisk { disk } => disk,
-                SourceKind::Host | SourceKind::Archive { .. } => return None,
+                SourceKind::Host | SourceKind::Archive { .. } | SourceKind::Portable { .. } => {
+                    return None;
+                }
             };
             Some((id, sources.disk(disk)?))
         });

@@ -3272,6 +3272,14 @@ impl Explorer {
                 Some(format!("Insert a disc in {label}.").into()),
                 &colors,
             )),
+            Availability::DeviceLocked => state.child(state_message(
+                format!("Unlock {label}").into(),
+                Some(
+                    "Unlock the phone and allow access to its files (on Android: USB \u{203a} File transfer). It shows up here a few seconds later."
+                        .into(),
+                ),
+                &colors,
+            )),
             Availability::Disconnected => state
                 .child(state_message(
                     "Disconnected".into(),

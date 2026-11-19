@@ -875,7 +875,7 @@ impl StorageBar {
         let current_source = sources.source(current)?;
         match current_source.kind {
             // An archive has no free space or partitions to show.
-            SourceKind::Archive { .. } => None,
+            SourceKind::Archive { .. } | SourceKind::Portable { .. } => None,
             SourceKind::Host => {
                 // Drives of this computer only: Home and folders are not a drive.
                 let root = sources.host_root(current)?;

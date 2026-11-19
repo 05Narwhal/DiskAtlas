@@ -117,6 +117,7 @@ fn placement(system: Option<SystemKind>, availability: &Availability) -> Placeme
         Availability::Browsable
         | Availability::NeedsElevation
         | Availability::NoDisc
+        | Availability::DeviceLocked
         | Availability::Disconnected => Placement::Listed,
         Availability::Unsupported { format: name } => {
             Placement::Other(unsupported_reason(name).into())
@@ -412,10 +413,12 @@ impl Sidebar {
                     SourceKind::Host => Some(MenuTarget::SidebarPlace),
                     // The sidebar never lists an archive.
                     SourceKind::Archive { .. } => None,
-                    SourceKind::Volume { .. } => Some(MenuTarget::SidebarVolume(VolumeFacts {
-                        image: source.group == SourceGroup::DiskImages,
-                        browsable: source.availability.is_browsable(),
-                    })),
+                    SourceKind::Volume { .. } | SourceKind::Portable { .. } => {
+                        Some(MenuTarget::SidebarVolume(VolumeFacts {
+                            image: source.group == SourceGroup::DiskImages,
+                            browsable: source.availability.is_browsable(),
+                        }))
+                    }
                     SourceKind::WholeDisk { disk } => {
                         Some(MenuTarget::SidebarDisk(disk_facts(sources.disk(disk)?)))
                     }
@@ -502,7 +505,9 @@ impl Sidebar {
             Hit::Pin(_) | Hit::Cloud(_) | Hit::PinHeader | Hit::Heading => None,
             Hit::Disk(id) => Some(id),
             Hit::Source(id) => match sources.source(id)?.kind {
-                SourceKind::Volume { disk, .. } | SourceKind::WholeDisk { disk } => Some(disk),
+                SourceKind::Volume { disk, .. }
+                | SourceKind::WholeDisk { disk }
+                | SourceKind::Portable { disk, .. } => Some(disk),
                 SourceKind::Host | SourceKind::Archive { .. } => None,
             },
         }
@@ -906,7 +911,10 @@ impl Sidebar {
                 match self.sources.read(cx).source(source).map(|s| s.kind.clone()) {
                     Some(SourceKind::WholeDisk { disk }) => PropertiesTarget::Disk { disk },
                     Some(
-                        SourceKind::Host | SourceKind::Archive { .. } | SourceKind::Volume { .. },
+                        SourceKind::Host
+                        | SourceKind::Archive { .. }
+                        | SourceKind::Volume { .. }
+                        | SourceKind::Portable { .. },
                     ) => PropertiesTarget::Volume { source },
                     None => return,
                 }
@@ -956,7 +964,9 @@ impl Sidebar {
                 .current()
                 .and_then(|location| sources.source(location.source()))
                 .and_then(|source| match source.kind {
-                    SourceKind::Volume { disk, .. } | SourceKind::WholeDisk { disk } => Some(disk),
+                    SourceKind::Volume { disk, .. }
+                    | SourceKind::WholeDisk { disk }
+                    | SourceKind::Portable { disk, .. } => Some(disk),
                     SourceKind::Host | SourceKind::Archive { .. } => None,
                 })
         };
@@ -1137,9 +1147,7 @@ impl Sidebar {
                 let glyph = match source.kind {
                     SourceKind::WholeDisk { disk } => sources
                         .disk(disk)
-                        .map_or(crate::theme::Icon::DiskInternal, |disk| {
-                            disk_icon(disk.group, disk.removable, &disk.label, disk.size)
-                        }),
+                        .map_or(crate::theme::Icon::DiskInternal, disk_glyph),
                     SourceKind::Host if source.label == "Home" => crate::theme::Icon::Home,
                     _ => crate::theme::Icon::DiskInternal,
                 };
@@ -1797,10 +1805,7 @@ impl Sidebar {
                     )
                     .child(
                         gpui::svg()
-                            .path(
-                                disk_icon(disk.group, disk.removable, &disk.label, disk.size)
-                                    .path(),
-                            )
+                            .path(disk_glyph(disk).path())
                             .flex_none()
                             .mt(space::S4)
                             .size(metrics::MENU_CHECK_WIDTH)
@@ -2639,6 +2644,18 @@ fn disk_icon(group: SourceGroup, removable: bool, label: &str, size: u64) -> cra
         Icon::UsbStick
     } else {
         Icon::DiskExternal
+    }
+}
+
+/// The glyph of a disk: a phone or camera by what the device says it is, else [`disk_icon`].
+fn disk_glyph(disk: &crate::state::sources::Disk) -> crate::theme::Icon {
+    use crate::state::sources::PortableKind;
+    use crate::theme::Icon;
+    match disk.portable.as_ref().map(|portable| portable.kind) {
+        Some(PortableKind::Phone) => Icon::Phone,
+        Some(PortableKind::Camera) => Icon::Camera,
+        Some(PortableKind::Other) => Icon::DiskExternal,
+        None => disk_icon(disk.group, disk.removable, &disk.label, disk.size),
     }
 }
 
