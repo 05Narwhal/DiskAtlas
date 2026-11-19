@@ -224,6 +224,30 @@ Split into parts: **a** open as folder, breadcrumb, Quick Look, password (done);
 - The temp `.<name>.<pid>-<n>.partial` shows in the folder while a compress runs (dot files are not hidden on Windows). Could set the hidden attribute.
 - From part b, still open: Extract items use `Icon::CopyTo`; "Opening <name>…" shows in every window's footer; extract opens show nothing until their job starts. From part a: no search, storage bar or space map inside an archive; typed archive paths; archives inside archives.
 
+## S6: Android phones and cameras (§3.6). In progress (session 1 of ~3, 2026-11-19)
+
+Parts: **a** WPD engine + GVfs discovery (done); **b** devices in the app: Disks rows with `phone`/`camera` glyphs, storages as volumes, `WpdFs` as a source, listing first page as it arrives (budget-trace it), copy-out through the existing copy UI, Linux GVfs rows as host folders; **c** writes through WPD (copy to device, New folder, Delete always asks, no undo), then checks.
+
+### Done (part a, `4539f69`, opus-engineer, lead reviewed: `unsafe` accepted with one fix)
+
+- `crates/app/src/platform/wpd.rs` (cfg windows): `list_devices() -> Result<Vec<WpdDevice { id, name, manufacturer, kind: WpdKind::{Phone, Camera, Other}, storages: Vec<WpdStorage { object_id, name, capacity, free }> }>>` (own `wpd-list` thread, 90 s wait, opens each device for type and storages; a device that fails to open is listed as Other with no storages). `open_storage(device_id, storage_object_id, label, Arc<ExtractionCache>) -> Result<Arc<WpdFs>>`; `WpdFs: FileSystem`, read-only (opened `GENERIC_READ`).
+- Threading: one `wpd-device` MTA thread per opened storage owns every interface; requests over a channel, 30 s timeout per reply (transfers send `Progress`, which resets it); timeout or device-gone marks the fs dead (every later call errors at once). Last handle dropped → enumerators, `Close`, interfaces, `CoUninitialize`; never joined, so a hung device cannot block a caller.
+- `read_dir` lazy: one round trip per ≤ 64 objects, per-object `GetValues` (no bulk API yet). Names through `sanitize(HostRules::Windows)` + `NameSet::unique`, empty → "Unnamed". Caps: 100k children per folder (the next one is `Corrupt LimitExceeded`, entries already given stay), 500k interned nodes per storage, 32 open enumerators, 64 storages, 64 devices, 64-folder listing cache. Lead fix: a folder ends only on `S_FALSE` or an empty chunk (short chunks mid-folder happen).
+- `open`: streams `WPD_RESOURCE_DEFAULT` into `cache.dir()/atlas-wpd-<pid>-<n>.bin` (≤ 1 MiB reads, cut at declared size + 1 MiB, short read is an error, refused above the cache cap), deleted when the source drops; a second open of the same object shares it.
+- `crates/app/src/platform/gvfs.rs`: `gvfs_devices()` (Linux: `$XDG_RUNTIME_DIR/gvfs`, `mtp:` → Phone, `gphoto2:` → Camera, name from `host=` percent-decoded) and the pure `parse_entry`.
+- `windows` features: `Win32_Devices_PortableDevices`, `Win32_System_Com_StructuredStorage`, `Win32_System_Variant`. Tests: 8 (`platform::wpd`, `platform::gvfs`), clippy clean. **Never run against a device** (none here: `list_devices()` = []).
+
+### Left / notes for part b
+
+- The WPD spool files are outside `ExtractionCache`'s accounting (`get_or_extract`/`register` are `pub(crate)` in the lib): not counted in `used_bytes`, not swept after a crash (`ExtractionCache::new` sweeps only `atlas-archive-*`). Part b: make the lib API public and switch `WpdFs::open` to it, or sweep `atlas-wpd-*` at start.
+- `WpdFs::metadata` builds `Metadata` from a `NativeFs` template (one stat per call) because `Metadata` is `#[non_exhaustive]` with no constructor: add `Metadata::new` in the lib.
+- Dates treated as UTC (`local_times` false); check against a real phone. Locked phones show zero storages until unlocked: the row should say "Unlock the phone".
+- `platform/mod.rs` has `#[allow(dead_code)]` on `wpd` and `gvfs` until part b wires them.
+
+### Hand-check for Julian (S6, once part b lands)
+
+- An Android phone over USB (file transfer mode, unlocked): it shows under Disks with a phone glyph, its storage opens, DCIM lists, a photo opens in Quick Look and copies to the Desktop. A camera in PTP mode the same way.
+
 ### Hand-check for Julian (S5 part a)
 
 - Double-click a zip in Downloads: it opens as a folder, the breadcrumb shows the archive glyph, Back and Up leave it. A password 7z asks once and opens.
