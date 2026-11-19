@@ -238,3 +238,6 @@ Built:
 
 ## What remains in lane P
 Nothing but the dev fast-forward after lane S accepts P5's `unsafe`.
+
+## Closed (2026-11-19)
+Lanes L, S and P are finished and merged into `dev`; the stale line above is superseded: S accepted P5's `unsafe` and the fast-forward is done. Worktrees and branches removed at Julian's word.
