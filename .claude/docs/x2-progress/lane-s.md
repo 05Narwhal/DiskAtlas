@@ -224,7 +224,7 @@ Split into parts: **a** open as folder, breadcrumb, Quick Look, password (done);
 - The temp `.<name>.<pid>-<n>.partial` shows in the folder while a compress runs (dot files are not hidden on Windows). Could set the hidden attribute.
 - From part b, still open: Extract items use `Icon::CopyTo`; "Opening <name>…" shows in every window's footer; extract opens show nothing until their job starts. From part a: no search, storage bar or space map inside an archive; typed archive paths; archives inside archives.
 
-## S6: Android phones and cameras (§3.6). In progress (session 1 of ~3, 2026-11-19)
+## S6: Android phones and cameras (§3.6). In progress (session 2 of ~3, 2026-11-19; parts a and b done)
 
 Parts: **a** WPD engine + GVfs discovery (done); **b** devices in the app: Disks rows with `phone`/`camera` glyphs, storages as volumes, `WpdFs` as a source, listing first page as it arrives (budget-trace it), copy-out through the existing copy UI, Linux GVfs rows as host folders; **c** writes through WPD (copy to device, New folder, Delete always asks, no undo), then checks.
 
@@ -244,7 +244,23 @@ Parts: **a** WPD engine + GVfs discovery (done); **b** devices in the app: Disks
 - Dates treated as UTC (`local_times` false); check against a real phone. Locked phones show zero storages until unlocked: the row should say "Unlock the phone".
 - `platform/mod.rs` has `#[allow(dead_code)]` on `wpd` and `gvfs` until part b wires them.
 
+### Done (part b, session 2, 2026-11-19, `fe3c961`, sonnet-builder, lead reviewed: accepted with one fix)
+
+- `Disk.portable: Option<Portable { kind: PortableKind::{Phone, Camera, Other}, device_id }>`; a WPD device is a `Disks` disk (`path` = PnP id, `Bus::Other`, size = sum of capacities, no Eject). Each storage is a `SourceKind::Portable { disk, storage }` source, format "PTP" (camera) or "MTP", fs = `WpdFs`; a storage that fails to open is `Failed` with the reason. A locked phone (no storages) gets a `whole` source with new `Availability::DeviceLocked`: the explorer shows "Unlock <name>" and what to do (`state_message`).
+- Discovery: a WPD poll of its own every 5 s (`wpd_polling`, first run once the first scan is done), all on the background executor (`wpd_poll`: list, diff, open storages). `wpd::list_devices(reuse)` copies devices already described with storages instead of reopening them (lead change, no new `unsafe`), so a quiet poll is one `GetDevices`; a locked one is reopened each poll. Pure `diff_portable` (removed / added / storages changed → `Replaced`). **Lead fix**: the 2 s disk poll built its `known` list from every `Disks` disk, so it would have removed each phone every tick; it now skips portable disks.
+- `shared_cache()` makes the one `ExtractionCache` for archives and phones, sweeping `atlas-wpd-*` crash leftovers when first made (`sweep_spool`). Sidebar `disk_glyph`: `Icon::Phone` / `Icon::Camera` / `Icon::DiskExternal`. Writes and drops are already gated on `SourceKind::Host`, so portable sources are read-only; copy-out goes through the existing non-host path. Not indexed for search (search covers `Volume` and `Host` only), so no size walk over MTP. Listing already shows each `read_dir` batch as it arrives, and `listed folder` (debug) logs `first_page_ms` and `done_ms` for every folder: that is the budget trace.
+- Checks: fmt, clippy `-D warnings` (app), `cargo test -p disk-atlas -- wpd sources portable spool` 37 pass (new: `portable_diff_finds_plugs_unplugs_and_unlocks`, `spool_sweep_removes_only_matching_files`). The app ran 14 s through the first WPD poll with no device and did not crash. No screenshot: nothing new is visible without a device.
+
+### Left for part c
+
+- Writes through WPD (copy to device, New folder, Delete always asks, no undo): spec §3.6. Needs `opus-engineer` for the COM side (`IPortableDeviceContent::CreateObjectWithPropertiesAndData`, `Delete`) and the lead's `unsafe` review. Opening for writing is allowed only once that writer passes its checks (rule 1).
+- Linux GVfs is not wired (`gvfs_devices()` exists, `allow(dead_code)` stays). It needs a host-folder source under a portable `Disk`, and that cannot be compiled here.
+- Unchecked: a phone unplugged while a copy from it runs; whether `Replaced` listeners handle an old `WholeDisk` source being replaced by `Portable` ones (locked → unlocked); storages open one after another in one poll, so a slow phone delays other new devices. Free space on storage rows is not shown (`Source` has no free-space field). `WpdDevice::manufacturer` is unused (`allow(dead_code)`, kept for Properties).
+- From part a, still open: `Metadata::new` in the lib (WpdFs stats a `NativeFs` template); dates treated as UTC, check on a real phone.
+
 ### Hand-check for Julian (S6, once part b lands)
+
+- A locked phone shows "Unlock <name>"; unlocking (File transfer) swaps in its storages within about 5 s. Unplug: the row goes and an open listing shows Disconnected.
 
 - An Android phone over USB (file transfer mode, unlocked): it shows under Disks with a phone glyph, its storage opens, DCIM lists, a photo opens in Quick Look and copies to the Desktop. A camera in PTP mode the same way.
 
