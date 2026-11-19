@@ -221,3 +221,7 @@ Julian's list of 33 features and fixes. Spec: `design/x1-explorer-parity.md`. Pl
 ## X2. Look, reach and preview (2026-11-18)
 
 Julian's list of 35 items: glass and a theme engine, a compact and customizable chrome, devices (SD, USB, discs, Android, iPhone), archives, label/rating/comment sync, Ctrl+N windows, the memory leak behind the 2026-11-18 crashes, and Quick Look for video, audio, PDF, Office, CSV, code and more images. Spec: `design/x2-look-reach-preview.md`. Plan, lanes L (Sonnet), S (Opus) and P (Sonnet), rules and start prompts: `x2-lanes.md`. **Built and merged into `dev` (2026-11-19)**: all of L1 to L7, S1 to S8, P1 to P8; gates pass. Julian's checks: `x2-progress/hand-check.md`. The X2 worktrees stay until Julian says to remove them.
+
+## X3. Polish, speed and formats (2026-11-19)
+
+Julian's list of 28 items after testing X2, plus NTFS and more formats: the freeze of other apps (CPM, Seelen), window behaviour in Alt-Tab and Seelen, X2 regressions (column ellipsis, real search suggestions), a background cached search index with an optional NTFS index service, a Rust/GPUI installer with a logo, Quick Look zoom and Office readers, NTFS through Windows, VHD/VHDX/VMDK/VDI, XFS, Btrfs, LUKS and BitLocker unlock. Spec: `design/x3-polish-speed-formats.md`. Plan, lanes L (Sonnet), S (Opus), P (Sonnet), F (Sonnet), rules and start prompts: `x3-lanes.md`. Not started.
