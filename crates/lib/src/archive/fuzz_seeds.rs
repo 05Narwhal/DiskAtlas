@@ -198,6 +198,29 @@ pub(super) fn targz_sample() -> Vec<u8> {
     gzip(&tar_sample(), None)
 }
 
+/// RAR seeds: libarchive's own test files (RAR4 compressed, RAR5 stored, compressed and solid).
+#[cfg(feature = "rar")]
+pub(super) fn rar_seeds() -> [(&'static str, &'static [u8]); 4] {
+    [
+        (
+            "archive-rar4.rar",
+            include_bytes!("fixtures/rar/rar_compress_normal.rar"),
+        ),
+        (
+            "archive-rar5-stored.rar",
+            include_bytes!("fixtures/rar/rar5_stored.rar"),
+        ),
+        (
+            "archive-rar5-compressed.rar",
+            include_bytes!("fixtures/rar/rar5_compressed.rar"),
+        ),
+        (
+            "archive-rar5-solid.rar",
+            include_bytes!("fixtures/rar/rar5_multiple_files_solid.rar"),
+        ),
+    ]
+}
+
 /// Opens bytes as an archive with default options.
 pub(super) fn open_bytes(bytes: Vec<u8>, name: &str) -> crate::error::Result<Arc<ArchiveFs>> {
     ArchiveFs::open(
@@ -207,8 +230,8 @@ pub(super) fn open_bytes(bytes: Vec<u8>, name: &str) -> crate::error::Result<Arc
     )
 }
 
-/// Writes the seeds into `$DISK_ATLAS_FUZZ_SEEDS/archive_zip`, `archive_tar`
-/// and `archive_7z` (the encrypted seed's password is `secret`). Run with
+/// Writes the seeds into `$DISK_ATLAS_FUZZ_SEEDS/archive_zip`, `archive_tar`,
+/// `archive_7z` and `archive_rar` (the encrypted seed's password is `secret`). Run with
 /// `cargo test -p disk-atlas-lib --lib write_fuzz_seeds -- --ignored`.
 #[test]
 #[ignore = "writes files; run by the fuzz CI job"]
@@ -220,7 +243,8 @@ fn write_fuzz_seeds() {
     let zip_dir = root.join("archive_zip");
     let tar_dir = root.join("archive_tar");
     let sevenz_dir = root.join("archive_7z");
-    for dir in [&zip_dir, &tar_dir, &sevenz_dir] {
+    let rar_dir = root.join("archive_rar");
+    for dir in [&zip_dir, &tar_dir, &sevenz_dir, &rar_dir] {
         fs::create_dir_all(dir).expect("create seed directory");
     }
     fs::write(zip_dir.join("archive-basic.zip"), zip_sample()).unwrap();
@@ -232,6 +256,10 @@ fn write_fuzz_seeds() {
         sevenz_encrypted_sample(),
     )
     .unwrap();
+    #[cfg(feature = "rar")]
+    for (name, bytes) in rar_seeds() {
+        fs::write(rar_dir.join(name), bytes).unwrap();
+    }
     fs::write(tar_dir.join("archive-plain.tar"), tar_sample()).unwrap();
     fs::write(tar_dir.join("archive-plain.tar.gz"), targz_sample()).unwrap();
     fs::write(
@@ -252,6 +280,11 @@ fn seeds_are_valid() {
         ("e.gz", gzip(b"x", Some("one.txt"))),
     ] {
         let fs = open_bytes(bytes, name).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(fs.read_dir(fs.root()).is_ok(), "{name}");
+    }
+    #[cfg(feature = "rar")]
+    for (name, bytes) in rar_seeds() {
+        let fs = open_bytes(bytes.to_vec(), name).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(fs.read_dir(fs.root()).is_ok(), "{name}");
     }
 }

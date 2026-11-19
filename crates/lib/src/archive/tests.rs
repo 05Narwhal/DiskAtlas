@@ -760,3 +760,184 @@ fn writer_cancel_and_entry_cap_leave_nothing() {
     assert_eq!(before, after);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+// ---- RAR (libarchive). Fixtures are libarchive's own test files, see fixtures/rar/README.txt.
+
+#[cfg(feature = "rar")]
+mod rar {
+    use super::*;
+
+    const RAR4_COMPRESSED: &[u8] = include_bytes!("fixtures/rar/rar_compress_normal.rar");
+    const RAR5_STORED: &[u8] = include_bytes!("fixtures/rar/rar5_stored.rar");
+    const RAR5_COMPRESSED: &[u8] = include_bytes!("fixtures/rar/rar5_compressed.rar");
+    const RAR5_SOLID: &[u8] = include_bytes!("fixtures/rar/rar5_multiple_files_solid.rar");
+    const RAR5_ENCRYPTED: &[u8] = include_bytes!("fixtures/rar/rar5_encrypted.rar");
+    const RAR5_ENCRYPTED_NAMES: &[u8] = include_bytes!("fixtures/rar/rar5_encrypted_filenames.rar");
+
+    fn open_rar(bytes: &[u8]) -> crate::error::Result<Arc<ArchiveFs>> {
+        ArchiveFs::open(
+            Arc::new(MemSource::new(bytes.to_vec())),
+            "t.rar",
+            options(Limits::default()),
+        )
+    }
+
+    /// The data libarchive's RAR5 tests generate: `k*k - 3k + 1 + magic` as little-endian i32.
+    fn pattern(magic: i32, size: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        for i in 0..size / 4 {
+            let k = i32::try_from(i).unwrap() + 1;
+            let v = (k * k - 3 * k + 1 + magic).max(0);
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn rar4_lists_and_reads() {
+        let fs = open_rar(RAR4_COMPRESSED).unwrap();
+        assert_eq!(fs.format(), ArchiveFormat::Rar);
+        assert_eq!(detect(RAR4_COMPRESSED, "x"), Some(ArchiveFormat::Rar));
+        assert_eq!(
+            paths(&fs),
+            [
+                "LibarchiveAddingTest.html",
+                "testdir/",
+                "testdir/LibarchiveAddingTest.html",
+                "testdir/test.txt",
+                "testemptydir/",
+                "testlink"
+            ]
+        );
+        assert_eq!(
+            read_path(&fs, "testdir/test.txt").unwrap(),
+            b"test text document\r\n"
+        );
+        let html = read_path(&fs, "LibarchiveAddingTest.html").unwrap();
+        assert_eq!(html.len(), 20111);
+        assert!(html.ends_with(b"</P>\n</BODY>\n</HTML>"));
+        assert_eq!(
+            read_path(&fs, "testdir/LibarchiveAddingTest.html").unwrap(),
+            html
+        );
+        // The link is listed with its target and never opened.
+        let link = fs.lookup(fs.root(), "testlink").unwrap().unwrap();
+        let meta = fs.metadata(link).unwrap();
+        assert_eq!(meta.kind, NodeKind::Symlink);
+        assert_eq!(
+            meta.link_target.as_deref(),
+            Some("LibarchiveAddingTest.html")
+        );
+        assert!(matches!(
+            fs.open(link, Stream::Data),
+            Err(Error::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn rar5_stored_and_compressed() {
+        let fs = open_rar(RAR5_STORED).unwrap();
+        assert_eq!(paths(&fs), ["helloworld.txt"]);
+        assert_eq!(
+            read_path(&fs, "helloworld.txt").unwrap(),
+            b"hello libarchive test suite!\n"
+        );
+        let fs = open_rar(RAR5_COMPRESSED).unwrap();
+        assert_eq!(paths(&fs), ["test.bin"]);
+        assert_eq!(read_path(&fs, "test.bin").unwrap(), pattern(0, 1200));
+    }
+
+    #[test]
+    fn rar5_solid_archive_reads_later_entries_first() {
+        let fs = open_rar(RAR5_SOLID).unwrap();
+        assert_eq!(
+            paths(&fs),
+            ["test1.bin", "test2.bin", "test3.bin", "test4.bin"]
+        );
+        // Out of order: each open walks a fresh handle and decodes what precedes the target.
+        assert_eq!(read_path(&fs, "test4.bin").unwrap(), pattern(4, 4096));
+        assert_eq!(read_path(&fs, "test2.bin").unwrap(), pattern(2, 4096));
+        assert_eq!(read_path(&fs, "test1.bin").unwrap(), pattern(1, 4096));
+    }
+
+    #[test]
+    fn rar_encrypted_entries_and_headers_are_unsupported() {
+        // a.txt and c.txt are plain, b.txt and d.txt are encrypted.
+        let fs = open_rar(RAR5_ENCRYPTED).unwrap();
+        assert_eq!(paths(&fs), ["a.txt", "b.txt", "c.txt", "d.txt"]);
+        assert_eq!(read_path(&fs, "a.txt").unwrap(), b"This is from a.txt");
+        assert_eq!(read_path(&fs, "c.txt").unwrap(), b"This is from c.txt");
+        assert!(matches!(
+            read_path(&fs, "b.txt"),
+            Err(Error::Unsupported(_))
+        ));
+        // Encrypted headers: nothing can be listed.
+        let result = open_rar(RAR5_ENCRYPTED_NAMES);
+        assert!(
+            matches!(&result, Err(Error::Unsupported(_))),
+            "{:?}",
+            result.err()
+        );
+    }
+
+    #[test]
+    fn rar_damaged_input_returns_errors_not_panics() {
+        for (name, good) in [
+            ("rar4", RAR4_COMPRESSED),
+            ("rar5", RAR5_COMPRESSED),
+            ("rar5 solid", RAR5_SOLID),
+        ] {
+            // Every prefix: an error, or a smaller archive; never a panic.
+            let step = (good.len() / 97).max(1);
+            for len in (0..good.len()).step_by(step) {
+                if let Ok(fs) = open_rar(&good[..len]) {
+                    for p in paths(&fs) {
+                        if !p.ends_with('/') {
+                            let _ = read_path(&fs, &p);
+                        }
+                    }
+                }
+            }
+            // One damaged byte at a time, spread over the file.
+            for at in (0..good.len()).step_by(step) {
+                let mut bad = good.to_vec();
+                bad[at] ^= 0xA5;
+                if let Ok(fs) = open_rar(&bad) {
+                    for p in paths(&fs) {
+                        if !p.ends_with('/') {
+                            let _ = read_path(&fs, &p);
+                        }
+                    }
+                }
+            }
+            assert!(open_rar(&good[..5]).is_err(), "{name}: five bytes");
+            assert!(
+                open_rar(&good[..good.len() / 2]).is_err() || name == "rar4",
+                "{name}"
+            );
+        }
+        // A cut file: the data of its entry is not all there.
+        let cut = &RAR5_STORED[..RAR5_STORED.len() - 12];
+        let broken = open_rar(cut).and_then(|fs| read_path(&fs, "helloworld.txt").map(|_| ()));
+        assert!(broken.is_err());
+    }
+
+    #[test]
+    fn rar_declared_size_is_capped_at_listing() {
+        let limits = Limits {
+            min_total_declared: 10,
+            bomb_ratio: 0,
+            ..Limits::default()
+        };
+        let result = ArchiveFs::open(
+            Arc::new(MemSource::new(RAR5_SOLID.to_vec())),
+            "t.rar",
+            options(limits),
+        );
+        assert!(
+            matches!(&result, Err(e) if is_limit(e)),
+            "{:?}",
+            result.err()
+        );
+    }
+}

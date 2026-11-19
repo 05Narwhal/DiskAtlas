@@ -41,6 +41,9 @@ use crate::io::block::{BlockSource, MemSource};
 
 mod cache;
 mod index;
+#[cfg(feature = "rar")]
+#[allow(unsafe_code)] // the libarchive FFI; every site has a SAFETY comment
+mod rar;
 mod sevenz;
 mod single;
 mod stream;
@@ -65,6 +68,8 @@ use stream::{Codec, decoder};
 pub enum ArchiveFormat {
     Zip,
     SevenZ,
+    /// RAR 4 and RAR 5, read through libarchive (the `rar` feature).
+    Rar,
     Tar,
     TarGz,
     TarBz2,
@@ -83,6 +88,7 @@ impl ArchiveFormat {
         match self {
             Self::Zip => "zip",
             Self::SevenZ => "7z",
+            Self::Rar => "rar",
             Self::Tar => "tar",
             Self::TarGz => "tar.gz",
             Self::TarBz2 => "tar.bz2",
@@ -101,7 +107,7 @@ impl ArchiveFormat {
             Self::TarBz2 | Self::Bz2 => Some(Codec::Bzip2),
             Self::TarXz | Self::Xz => Some(Codec::Xz),
             Self::TarZst | Self::Zst => Some(Codec::Zstd),
-            Self::Zip | Self::SevenZ | Self::Tar => None,
+            Self::Zip | Self::SevenZ | Self::Rar | Self::Tar => None,
         }
     }
 }
@@ -271,6 +277,10 @@ pub(crate) struct Opened {
     pub backend: Box<dyn Backend>,
 }
 
+/// Magic of RAR 1.5 to 4.x and of RAR 5 archives.
+const RAR4_MAGIC: &[u8] = b"Rar!\x1A\x07\x00";
+const RAR5_MAGIC: &[u8] = b"Rar!\x1A\x07\x01\x00";
+
 /// Bytes read from the archive's start to detect its format.
 const HEAD: u64 = 64 * 1024;
 
@@ -288,6 +298,9 @@ pub fn detect(head: &[u8], name_hint: &str) -> Option<ArchiveFormat> {
     }
     if head.starts_with(&[0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]) {
         return Some(ArchiveFormat::SevenZ);
+    }
+    if head.starts_with(RAR4_MAGIC) || head.starts_with(RAR5_MAGIC) {
+        return Some(ArchiveFormat::Rar);
     }
     let codec = if head.starts_with(&[0x1f, 0x8b]) {
         Codec::Gzip
@@ -385,6 +398,14 @@ impl ArchiveFs {
         let opened = match format {
             ArchiveFormat::Zip => zip::list(&shared)?,
             ArchiveFormat::SevenZ => sevenz::list(&shared)?,
+            #[cfg(feature = "rar")]
+            ArchiveFormat::Rar => rar::list(&shared)?,
+            #[cfg(not(feature = "rar"))]
+            ArchiveFormat::Rar => {
+                return Err(Error::unsupported(
+                    "RAR support was not built (feature `rar`)",
+                ));
+            }
             ArchiveFormat::Tar => tar::list(&shared, None)?,
             ArchiveFormat::TarGz
             | ArchiveFormat::TarBz2

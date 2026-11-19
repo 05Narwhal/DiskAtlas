@@ -4,6 +4,7 @@ members = [
     "crates/app",
     "crates/helper",
     "crates/lib",
+    "crates/libarchive-sys",
 ]
 # vendor/ holds patched copies of dependencies; they are not ours to lint.
 exclude = ["vendor"]
@@ -22,6 +23,7 @@ homepage = "https://github.com/05Narwhal/DiskAtlas"
 # GPL-3.0-or-later compatible license, and a use in the same change.
 [workspace.dependencies]
 disk-atlas-lib = { path = "crates/lib" }
+disk-atlas-libarchive-sys = { path = "crates/libarchive-sys" }
 
 # ext2/3/4 reader (lead session, 2026-11-16; MIT OR Apache-2.0, 1.0.0 released
 # 2026-09-14, no unsafe, reads through its own positional-read trait).
@@ -124,6 +126,10 @@ lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "x
 # Its header parser bounds every count by the header length and takes a memory limit for the header
 # buffer and each decoder dictionary; the audit is in the header of crates/lib/src/archive/sevenz.rs.
 sevenz-rust2 = { version = "0.25", default-features = false, features = ["aes256", "ppmd", "bzip2", "deflate", "compress"] }
+# Builds the vendored libarchive (RAR 4/5 reader, X2 S4 part 3) from `crates/libarchive-sys/build.rs`.
+# MIT OR Apache-2.0, 0.1.58 (rust-lang/cmake-rs, maintained), a build dependency only: nothing from it
+# is linked into the app. Needs CMake on the machine that builds with the `rar` feature of the lib.
+cmake = "0.1"
 # Code highlighting in the preview pane and Quick Look (X2, P1, spec 4.1). syntect 5.3 (MIT) with the
 # pure-Rust regex engine, parsing only (scopes are mapped to our own theme tokens, so no bundled
 # themes); two-face 0.5.2 (MIT OR Apache-2.0, 2026 release) supplies bat's extra syntaxes
