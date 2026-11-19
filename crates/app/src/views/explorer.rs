@@ -578,6 +578,11 @@ pub struct Explorer {
     focus: FocusHandle,
     /// The folder the scroll position belongs to.
     shown: Option<(SourceId, NodeId)>,
+    /// The folder the label pass ran over (S8 part c), and the pass while it runs.
+    label_pass: Option<(SourceId, NodeId)>,
+    label_task: Option<gpui::Task<()>>,
+    /// The Finder tag colours of the Mac disk folder shown, by node (read-only).
+    mac_labels: std::collections::HashMap<NodeId, u8>,
     /// What the user has typed to jump to a row.
     typed: TypeBuffer,
     /// Focus of "Allow once" and "Always allow", tab stops while they are shown.
@@ -671,7 +676,11 @@ impl Explorer {
                 if this.follow_folder(&listing, cx) {
                     this.menu.dismiss(window, cx);
                     this.renaming = None;
+                    this.label_pass = None;
+                    this.label_task = None;
+                    this.mac_labels.clear();
                 }
+                this.start_label_pass(&listing, cx);
                 this.apply_pending_select(&listing, window, cx);
                 cx.notify();
             }),
@@ -730,6 +739,9 @@ impl Explorer {
             glide_paint: None,
             last_step: None,
             shown_depth: 0,
+            label_pass: None,
+            label_task: None,
+            mac_labels: std::collections::HashMap::new(),
             slide: None,
             spring: None,
             last_edge_scroll: None,
@@ -760,6 +772,87 @@ impl Explorer {
             return true;
         }
         false
+    }
+
+    /// Starts the label pass over the folder shown once it is listed (spec 3.8, S8 part c): on
+    /// this computer a throttled read-back of the files' own labels, on a Mac disk the Finder
+    /// tags as row colours. Once per folder; leaving the folder drops the task.
+    fn start_label_pass(&mut self, listing: &Entity<Listing>, cx: &mut Context<Self>) {
+        use crate::state::label_pass;
+        let shown = listing.read(cx);
+        if shown.in_results() || *shown.state() != LoadState::Ready {
+            return;
+        }
+        let Some(location) = shown.location() else {
+            return;
+        };
+        let key = (location.source(), location.node());
+        if self.label_pass == Some(key) {
+            return;
+        }
+        self.label_pass = Some(key);
+        if let Some(folder) = shown.host_folder_path(cx) {
+            // Windows keeps no labels on folders; Unix ones may carry xattrs.
+            let names: Vec<String> = (0..shown.len())
+                .filter_map(|position| shown.row(position))
+                .filter(|row| cfg!(unix) || row.entry.kind != NodeKind::Directory)
+                .take(label_pass::MAX_HOST_ITEMS)
+                .map(|row| row.entry.name.to_owned())
+                .collect();
+            self.label_task = Some(cx.spawn(async move |this, cx| {
+                for chunk in names.chunks(label_pass::HOST_CHUNK) {
+                    let paths: Vec<std::path::PathBuf> =
+                        chunk.iter().map(|name| folder.join(name)).collect();
+                    let done = cx
+                        .background_executor()
+                        .spawn(async move { label_pass::host_chunk(&paths) })
+                        .await;
+                    if done.took > 0
+                        && this
+                            .update(cx, |_, cx| {
+                                crate::state::labels::touch(cx);
+                                cx.notify();
+                            })
+                            .is_err()
+                    {
+                        return;
+                    }
+                    if done.reads > 0 {
+                        cx.background_executor()
+                            .timer(label_pass::PER_FILE * done.reads)
+                            .await;
+                    }
+                }
+            }));
+        } else {
+            let fs = std::sync::Arc::clone(location.fs());
+            let nodes: Vec<NodeId> = (0..shown.len())
+                .filter_map(|position| shown.row(position))
+                .take(label_pass::MAX_MAC_ITEMS)
+                .map(|row| row.entry.node)
+                .collect();
+            self.label_task = Some(cx.spawn(async move |this, cx| {
+                for chunk in nodes.chunks(label_pass::MAC_CHUNK) {
+                    let (fs, chunk) = (std::sync::Arc::clone(&fs), chunk.to_vec());
+                    let found = cx
+                        .background_executor()
+                        .spawn(async move { label_pass::mac_chunk(fs.as_ref(), &chunk) })
+                        .await;
+                    if found.is_empty() {
+                        continue;
+                    }
+                    let alive = this.update(cx, |this, cx| {
+                        if this.label_pass == Some(key) {
+                            this.mac_labels.extend(found);
+                            cx.notify();
+                        }
+                    });
+                    if alive.is_err() {
+                        return;
+                    }
+                }
+            }));
+        }
     }
 
     /// True while the folder is drawn as tiles.
@@ -1889,9 +1982,10 @@ impl Explorer {
                         .size_swap(swap)
                         .system(listing.system_of(&row))
                         .dimmed(picker_dims(&row))
-                        .label(label_folder.as_ref().map_or(0, |folder| {
-                            crate::state::labels::get(&folder.join(row.entry.name))
-                        }))
+                        .label(match label_folder.as_ref() {
+                            Some(folder) => crate::state::labels::get(&folder.join(row.entry.name)),
+                            None => self.mac_labels.get(&row.entry.node).copied().unwrap_or(0),
+                        })
                         .thumbnail(picture)
                         .fresh(fresh)
                         .hover(hover)
@@ -3286,9 +3380,14 @@ impl Explorer {
                                         .flatten(),
                                 )
                                 .decorate_with(decorate)
-                                .label(label_folder.as_ref().map_or(0, |folder| {
-                                    crate::state::labels::get(&folder.join(row.entry.name))
-                                }))
+                                .label(match label_folder.as_ref() {
+                                    Some(folder) => {
+                                        crate::state::labels::get(&folder.join(row.entry.name))
+                                    }
+                                    None => {
+                                        self.mac_labels.get(&row.entry.node).copied().unwrap_or(0)
+                                    }
+                                })
                                 .thumbnail(picture)
                                 .fresh(fresh)
                                 .system(listing.system_of(&row))

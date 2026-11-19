@@ -142,8 +142,50 @@ fn volumes() -> Vec<(&'static str, Vec<u8>)> {
         .xattr(90, "user.a", XattrValue::Inline(b"abc".to_vec()))
         .xattr(90, "big", XattrValue::Fork(content(9 * 4096 + 123)));
 
+    // Finder tags and a comment, as the Finder writes them (S8 part c).
+    let tag_value = |items: &[&str]| XattrValue::Inline(crate::mac::bplist::encode_strings(items));
+    let mut tags = VolumeBuilder::new("Tags");
+    tags.file(ROOT, "red.txt", 16, FileSpec::regular(3))
+        .xattr(
+            16,
+            crate::mac::xattr::USER_TAGS,
+            tag_value(&["Red
+6"]),
+        )
+        .file(ROOT, "work and blue.txt", 17, FileSpec::regular(3))
+        .xattr(
+            17,
+            crate::mac::xattr::USER_TAGS,
+            tag_value(&[
+                "Work", "Blue
+4",
+            ]),
+        )
+        .file(ROOT, "named green.txt", 18, FileSpec::regular(3))
+        .xattr(18, crate::mac::xattr::USER_TAGS, tag_value(&["Green"]))
+        .file(ROOT, "garbage.txt", 19, FileSpec::regular(3))
+        .xattr(
+            19,
+            crate::mac::xattr::USER_TAGS,
+            XattrValue::Inline(vec![0xFF; 40]),
+        )
+        .file(ROOT, "plain.txt", 20, FileSpec::regular(3))
+        .folder(ROOT, "Orange folder", 21)
+        .xattr(
+            21,
+            crate::mac::xattr::USER_TAGS,
+            tag_value(&["Orange
+7"]),
+        )
+        .xattr(
+            16,
+            crate::mac::xattr::FINDER_COMMENT,
+            XattrValue::Inline(crate::mac::bplist::encode_string("from the Finder")),
+        );
+
     let wrapped = wrap(&plain.build());
     let mut all = vec![
+        ("tags", tags.build()),
         ("compressed", compressed.build()),
         ("plain", plain.build()),
         ("hfsx_fold", hfsx_fold.build()),

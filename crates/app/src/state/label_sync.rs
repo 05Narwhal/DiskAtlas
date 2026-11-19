@@ -96,6 +96,17 @@ pub fn refresh(path: &Path) -> Synced {
     out
 }
 
+/// The background pass's read (part c): takes the file's values when the conflict rule says
+/// the file wins, and never writes. True when the store changed; the caller saves it.
+/// Blocking.
+pub fn take_if_newer(path: &Path, mtime: Option<u64>) -> bool {
+    let file = file_meta::read(path);
+    match labels::resolve(labels::entry(path).as_ref(), file.as_ref(), mtime) {
+        Resolution::TakeFile => labels::take_file(path, &file.unwrap_or_default(), mtime),
+        Resolution::KeepOurs { .. } | Resolution::Same => false,
+    }
+}
+
 /// Writes our entry for `path` to the file, keeping the file's tags that are not labels. On a
 /// write the entry is stamped with the file's new mtime; the caller then saves the store.
 /// Blocking.
