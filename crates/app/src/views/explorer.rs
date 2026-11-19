@@ -1564,11 +1564,40 @@ impl Explorer {
         if paths.is_empty() || !crate::state::labels::set(&paths, colour) {
             return;
         }
-        cx.background_executor()
-            .spawn(async { crate::state::labels::save() })
-            .detach();
         crate::state::labels::touch(cx);
         cx.notify();
+        // The store is saved and each file written through off the UI thread; a refusing kind of
+        // file (Unsupported) is silent, a real failure is one toast.
+        cx.spawn(async move |this, cx| {
+            let failures = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::state::labels::save();
+                    let mut failures: Vec<String> = Vec::new();
+                    for path in &paths {
+                        if let Err(error) = crate::state::label_sync::write_through(path) {
+                            let name = path
+                                .file_name()
+                                .map(|name| name.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            failures.push(format!("Could not save the label to {name}: {error}"));
+                        }
+                    }
+                    crate::state::labels::save();
+                    failures
+                })
+                .await;
+            let Some(first) = failures.first().cloned() else {
+                return;
+            };
+            let text = match failures.len() {
+                1 => first,
+                more => format!("{first} and {} more", more - 1),
+            };
+            this.update(cx, |this, cx| this.show_toast_with(text, None, None, cx))
+                .ok();
+        })
+        .detach();
     }
 
     /// Rotate the picture under the cursor a quarter turn, off the UI thread.

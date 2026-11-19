@@ -578,6 +578,21 @@ impl QuickLook {
         // A fork is chosen for one file.
         self.stream = Stream::Data;
         self.resource_fork = false;
+        // A file on this computer: settle its labels with the file's own copy.
+        if self.open
+            && let Some(path) = wanted.as_ref().and_then(|w| w.host_path.clone())
+        {
+            cx.spawn(async move |_, cx| {
+                let synced = cx
+                    .background_executor()
+                    .spawn(async move { crate::state::label_sync::refresh(&path) })
+                    .await;
+                if synced.took_file {
+                    cx.update(crate::state::labels::touch).ok();
+                }
+            })
+            .detach();
+        }
         // The listing's observer runs after the update that moved the
         // selection has finished, so no window is mid-update and
         // `drop_image` reaches them all.
