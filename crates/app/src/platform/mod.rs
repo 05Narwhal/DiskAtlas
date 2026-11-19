@@ -20,6 +20,9 @@ pub mod console;
 pub mod device_helper;
 #[allow(dead_code)] // Agent entry points: some are used on some systems only.
 pub mod global_shortcut;
+#[allow(dead_code)]
+// Backend only (x2 S6 part a): the sidebar and mount wiring come in a later part.
+pub mod gvfs;
 pub mod hide;
 #[allow(dead_code)] // The undo record and its planning are pure and built everywhere.
 pub mod integration;
@@ -34,3 +37,7 @@ pub mod registry;
 pub mod shell;
 pub mod single_instance;
 pub mod volume;
+#[cfg(windows)]
+#[allow(dead_code)]
+// Backend only (x2 S6 part a): the sidebar and mount wiring come in a later part.
+pub mod wpd;
