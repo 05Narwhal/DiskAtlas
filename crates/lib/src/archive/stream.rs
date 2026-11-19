@@ -254,6 +254,18 @@ impl<R: Read> Guard<R> {
             reported: 0,
         }
     }
+
+    /// Continues a count: `out` is the output so far (a folder read entry by entry).
+    pub(crate) fn resume(mut self, out: u64) -> Self {
+        self.out = out;
+        self.reported = out;
+        self
+    }
+
+    /// Bytes produced so far, including those passed to [`Guard::resume`].
+    pub(crate) fn produced(&self) -> u64 {
+        self.out
+    }
 }
 
 impl<R: Read> Read for Guard<R> {

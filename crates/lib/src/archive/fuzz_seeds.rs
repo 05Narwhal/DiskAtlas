@@ -60,6 +60,87 @@ pub(super) fn zip64_sample() -> Vec<u8> {
     w.finish().unwrap().into_inner()
 }
 
+/// A 7z written with `sevenz-rust2`. Names ending in `/` are folders. `solid`
+/// packs all files into one folder (block). `password` is `(password,
+/// encrypt_header)`; the data is then AES-encrypted.
+pub(super) fn sevenz_of(
+    files: &[(&str, &[u8])],
+    solid: bool,
+    password: Option<(&str, bool)>,
+) -> Vec<u8> {
+    use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter, Password, SourceReader};
+
+    let mut w = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
+    if let Some((pw, encrypt_header)) = password {
+        w.set_content_methods(vec![
+            AesEncoderOptions::new(Password::new(pw)).into(),
+            Lzma2Options::from_level(1).into(),
+        ]);
+        w.set_encrypt_header(encrypt_header);
+    } else {
+        w.set_content_methods(vec![Lzma2Options::from_level(1).into()]);
+    }
+    if solid {
+        let entries: Vec<ArchiveEntry> = files
+            .iter()
+            .map(|(name, _)| ArchiveEntry::new_file(name))
+            .collect();
+        let readers: Vec<SourceReader<&[u8]>> = files
+            .iter()
+            .map(|(_, data)| SourceReader::from(*data))
+            .collect();
+        w.push_archive_entries(entries, readers).unwrap();
+    } else {
+        for (name, data) in files {
+            if let Some(dir) = name.strip_suffix('/') {
+                w.push_archive_entry(ArchiveEntry::new_directory(dir), None::<&[u8]>)
+                    .unwrap();
+            } else {
+                w.push_archive_entry(ArchiveEntry::new_file(name), Some(*data))
+                    .unwrap();
+            }
+        }
+    }
+    w.finish().unwrap().into_inner()
+}
+
+/// A small non-solid 7z: a folder, two files and an empty file.
+pub(super) fn sevenz_sample() -> Vec<u8> {
+    sevenz_of(
+        &[
+            ("dir/", b""),
+            ("dir/a.txt", b"hello 7z"),
+            ("b.bin", &[7u8; 700]),
+            ("empty", b""),
+        ],
+        false,
+        None,
+    )
+}
+
+/// A 7z with three files in one folder.
+pub(super) fn sevenz_solid_sample() -> Vec<u8> {
+    sevenz_of(
+        &[
+            ("one.txt", b"first file"),
+            ("two.txt", &b"second file "[..].repeat(50)),
+            ("three.txt", b"third file"),
+        ],
+        true,
+        None,
+    )
+}
+
+/// A 7z whose data and header are AES-encrypted with the password `secret`.
+pub(super) fn sevenz_encrypted_sample() -> Vec<u8> {
+    sevenz_of(
+        &[("secret.txt", b"classified")],
+        false,
+        Some(("secret", true)),
+    )
+}
+
 /// One tar entry with a name written straight into the header, so names a
 /// well-behaved writer refuses (`..`, drive letters) can be tested.
 pub(super) fn raw_entry(builder: &mut tar::Builder<Vec<u8>>, name: &[u8], data: &[u8]) {
@@ -126,8 +207,8 @@ pub(super) fn open_bytes(bytes: Vec<u8>, name: &str) -> crate::error::Result<Arc
     )
 }
 
-/// Writes the seeds into `$DISK_ATLAS_FUZZ_SEEDS/archive_zip` and
-/// `archive_tar`. Run with
+/// Writes the seeds into `$DISK_ATLAS_FUZZ_SEEDS/archive_zip`, `archive_tar`
+/// and `archive_7z` (the encrypted seed's password is `secret`). Run with
 /// `cargo test -p disk-atlas-lib --lib write_fuzz_seeds -- --ignored`.
 #[test]
 #[ignore = "writes files; run by the fuzz CI job"]
@@ -138,11 +219,19 @@ fn write_fuzz_seeds() {
     let root = Path::new(&root);
     let zip_dir = root.join("archive_zip");
     let tar_dir = root.join("archive_tar");
-    for dir in [&zip_dir, &tar_dir] {
+    let sevenz_dir = root.join("archive_7z");
+    for dir in [&zip_dir, &tar_dir, &sevenz_dir] {
         fs::create_dir_all(dir).expect("create seed directory");
     }
     fs::write(zip_dir.join("archive-basic.zip"), zip_sample()).unwrap();
     fs::write(zip_dir.join("archive-zip64.zip"), zip64_sample()).unwrap();
+    fs::write(sevenz_dir.join("archive-basic.7z"), sevenz_sample()).unwrap();
+    fs::write(sevenz_dir.join("archive-solid.7z"), sevenz_solid_sample()).unwrap();
+    fs::write(
+        sevenz_dir.join("archive-encrypted.7z"),
+        sevenz_encrypted_sample(),
+    )
+    .unwrap();
     fs::write(tar_dir.join("archive-plain.tar"), tar_sample()).unwrap();
     fs::write(tar_dir.join("archive-plain.tar.gz"), targz_sample()).unwrap();
     fs::write(
