@@ -38,10 +38,10 @@
 //! cut off at the declared size plus a margin.
 #![allow(unsafe_code)]
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
-use std::io::{self, Write};
-use std::path::PathBuf;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -59,24 +59,32 @@ use disk_atlas_lib::fs::{
 use disk_atlas_lib::io::block::BlockSource;
 use disk_atlas_lib::io::file::FileSource;
 use windows::Win32::Devices::PortableDevices::{
-    IPortableDevice, IPortableDeviceContent, IPortableDeviceKeyCollection, IPortableDeviceManager,
-    IPortableDeviceProperties, IPortableDeviceResources, IPortableDeviceValues, PortableDeviceFTM,
-    PortableDeviceKeyCollection, PortableDeviceManager, PortableDeviceValues,
-    WPD_CLIENT_DESIRED_ACCESS, WPD_CLIENT_MAJOR_VERSION, WPD_CLIENT_MINOR_VERSION, WPD_CLIENT_NAME,
-    WPD_CLIENT_REVISION, WPD_CLIENT_SECURITY_QUALITY_OF_SERVICE, WPD_CONTENT_TYPE_FOLDER,
-    WPD_CONTENT_TYPE_FUNCTIONAL_OBJECT, WPD_DEVICE_OBJECT_ID, WPD_DEVICE_TYPE,
-    WPD_DEVICE_TYPE_CAMERA, WPD_DEVICE_TYPE_PHONE, WPD_FUNCTIONAL_CATEGORY_STORAGE,
-    WPD_FUNCTIONAL_OBJECT_CATEGORY, WPD_OBJECT_CONTENT_TYPE, WPD_OBJECT_DATE_MODIFIED,
-    WPD_OBJECT_NAME, WPD_OBJECT_ORIGINAL_FILE_NAME, WPD_OBJECT_SIZE, WPD_RESOURCE_DEFAULT,
-    WPD_STORAGE_CAPACITY, WPD_STORAGE_DESCRIPTION, WPD_STORAGE_FREE_SPACE_IN_BYTES,
+    IPortableDevice, IPortableDeviceContent, IPortableDeviceDataStream,
+    IPortableDeviceKeyCollection, IPortableDeviceManager, IPortableDevicePropVariantCollection,
+    IPortableDeviceProperties, IPortableDeviceResources, IPortableDeviceValues,
+    PORTABLE_DEVICE_DELETE_NO_RECURSION, PORTABLE_DEVICE_DELETE_WITH_RECURSION, PortableDeviceFTM,
+    PortableDeviceKeyCollection, PortableDeviceManager, PortableDevicePropVariantCollection,
+    PortableDeviceValues, WPD_CLIENT_DESIRED_ACCESS, WPD_CLIENT_MAJOR_VERSION,
+    WPD_CLIENT_MINOR_VERSION, WPD_CLIENT_NAME, WPD_CLIENT_REVISION,
+    WPD_CLIENT_SECURITY_QUALITY_OF_SERVICE, WPD_CONTENT_TYPE_FOLDER,
+    WPD_CONTENT_TYPE_FUNCTIONAL_OBJECT, WPD_CONTENT_TYPE_GENERIC_FILE, WPD_DEVICE_OBJECT_ID,
+    WPD_DEVICE_TYPE, WPD_DEVICE_TYPE_CAMERA, WPD_DEVICE_TYPE_PHONE,
+    WPD_FUNCTIONAL_CATEGORY_STORAGE, WPD_FUNCTIONAL_OBJECT_CATEGORY, WPD_OBJECT_CONTENT_TYPE,
+    WPD_OBJECT_DATE_MODIFIED, WPD_OBJECT_FORMAT, WPD_OBJECT_FORMAT_UNSPECIFIED, WPD_OBJECT_NAME,
+    WPD_OBJECT_ORIGINAL_FILE_NAME, WPD_OBJECT_PARENT_ID, WPD_OBJECT_SIZE, WPD_RESOURCE_DEFAULT,
+    WPD_STORAGE_ACCESS_CAPABILITY, WPD_STORAGE_ACCESS_CAPABILITY_READ_ONLY_WITH_OBJECT_DELETION,
+    WPD_STORAGE_ACCESS_CAPABILITY_READ_ONLY_WITHOUT_OBJECT_DELETION,
+    WPD_STORAGE_ACCESS_CAPABILITY_READWRITE, WPD_STORAGE_CAPACITY, WPD_STORAGE_DESCRIPTION,
+    WPD_STORAGE_FREE_SPACE_IN_BYTES,
 };
-use windows::Win32::Foundation::PROPERTYKEY;
+use windows::Win32::Foundation::{E_INVALIDARG, PROPERTYKEY};
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-    CoUninitialize, IStream, STGM_READ,
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemAlloc,
+    CoTaskMemFree, CoUninitialize, IStream, STGC_DEFAULT, STGM_READ,
 };
-use windows::Win32::System::Variant::VT_DATE;
-use windows::core::{HSTRING, PWSTR};
+use windows::Win32::System::Variant::{VT_DATE, VT_ERROR, VT_LPWSTR};
+use windows::core::{GUID, HRESULT, HSTRING, Interface, PWSTR};
 
 /// Longest wait for a device to answer (or, in a transfer, to deliver the next chunk).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -109,6 +117,20 @@ const MAX_STORAGES: usize = 64;
 
 /// A transfer may run past the declared size by this much before it is cut off.
 const SIZE_MARGIN: u64 = 1 << 20;
+
+/// `WPD_CLIENT_DESIRED_ACCESS` values (GENERIC_READ, GENERIC_READ | GENERIC_WRITE). The write one
+/// is only used by a connection opened for a write the user asked for.
+const ACCESS_READ: u32 = 0x8000_0000;
+const ACCESS_READ_WRITE: u32 = 0xC000_0000;
+
+/// Longest name sent to a device, in UTF-16 units.
+const MAX_DEVICE_NAME_UNITS: usize = 255;
+
+/// Deepest folder tree walked on the host (upload) or the device (delete without recursion).
+const MAX_TREE_DEPTH: usize = 256;
+
+/// Tries for a free "name (n)".
+const MAX_NAME_TRIES: u32 = 1000;
 
 /// File name prefix of the spooled copies in the cache folder.
 pub(crate) const SPOOL_PREFIX: &str = "atlas-wpd-";
@@ -151,6 +173,51 @@ pub struct WpdStorage {
     pub capacity: Option<u64>,
     /// Free bytes, if the device says.
     pub free: Option<u64>,
+    /// What the device allows: writing, deleting.
+    pub access: StorageAccess,
+}
+
+/// `WPD_STORAGE_ACCESS_CAPABILITY` of a storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageAccess {
+    /// Files can be added, changed and deleted.
+    ReadWrite,
+    /// Read only, nothing can be deleted.
+    ReadOnly,
+    /// Read only, but existing objects can be deleted.
+    ReadOnlyWithDeletion,
+    /// The device did not say.
+    Unknown,
+}
+
+impl StorageAccess {
+    /// Maps the raw capability value; `None` (the property is absent) and any value outside the
+    /// three defined ones are `Unknown`.
+    fn from_raw(raw: Option<u32>) -> Self {
+        match raw.and_then(|v| i32::try_from(v).ok()) {
+            Some(v) if v == WPD_STORAGE_ACCESS_CAPABILITY_READWRITE.0 => Self::ReadWrite,
+            Some(v) if v == WPD_STORAGE_ACCESS_CAPABILITY_READ_ONLY_WITHOUT_OBJECT_DELETION.0 => {
+                Self::ReadOnly
+            }
+            Some(v) if v == WPD_STORAGE_ACCESS_CAPABILITY_READ_ONLY_WITH_OBJECT_DELETION.0 => {
+                Self::ReadOnlyWithDeletion
+            }
+            _ => Self::Unknown,
+        }
+    }
+
+    /// Unknown counts as writable: many phones leave the property out and still take files.
+    pub fn writable(self) -> bool {
+        matches!(self, Self::ReadWrite | Self::Unknown)
+    }
+
+    /// Unknown counts as deletable, for the same reason.
+    pub fn can_delete(self) -> bool {
+        matches!(
+            self,
+            Self::ReadWrite | Self::ReadOnlyWithDeletion | Self::Unknown
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -164,6 +231,7 @@ enum Fail {
     NotFound,
     TimedOut,
     TooLarge,
+    Cancelled,
     Other,
 }
 
@@ -195,11 +263,16 @@ impl WpdError {
     }
 
     fn into_error(self, device: &str) -> Error {
+        self.into_error_op(device, "reading")
+    }
+
+    fn into_error_op(self, device: &str, op: &'static str) -> Error {
         let context = IoContext::Path {
-            op: "reading",
+            op,
             path: PathBuf::from(device),
         };
         match self.fail {
+            Fail::Cancelled => Error::Cancelled,
             Fail::Denied => Error::AccessDenied { context },
             Fail::TooLarge => Corruption::new(
                 "portable device",
@@ -268,6 +341,194 @@ fn fold(name: &str) -> String {
     name.chars().flat_map(char::to_lowercase).collect()
 }
 
+/// Why `name` cannot be sent to a device as a file or folder name, or `Ok` when it can. Devices
+/// are stricter than the host: no path characters, no wildcards, no control characters.
+fn check_device_name(name: &str) -> std::result::Result<(), &'static str> {
+    if name.trim().is_empty() {
+        return Err("the name is empty");
+    }
+    if name == "." || name == ".." {
+        return Err("the name is reserved");
+    }
+    if name.chars().any(|c| {
+        c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+    }) {
+        return Err("the name has a character a device does not take");
+    }
+    if name.encode_utf16().count() > MAX_DEVICE_NAME_UNITS {
+        return Err("the name is too long");
+    }
+    Ok(())
+}
+
+/// `name`, or the first free "name (2)", "name (3)" and so on (the number goes before the last
+/// dot of a file name, as `ops::unique_name` does). `taken` holds folded names. `None` after
+/// [`MAX_NAME_TRIES`] tries. Every candidate passes [`check_device_name`].
+fn free_name(taken: &HashSet<String>, name: &str) -> Option<String> {
+    if !taken.contains(&fold(name)) {
+        return Some(name.to_owned());
+    }
+    let (base, extension) = name.split_at(crate::ops::stem_len(name));
+    (2..=MAX_NAME_TRIES)
+        .map(|n| format!("{base} ({n}){extension}"))
+        .find(|candidate| !taken.contains(&fold(candidate)) && check_device_name(candidate).is_ok())
+}
+
+/// One thing to copy: a file or a folder, and the planned folder it goes in (`None`: the target).
+#[derive(Debug)]
+struct PlanItem {
+    parent: Option<usize>,
+    name: String,
+    path: PathBuf,
+    is_dir: bool,
+    size: u64,
+}
+
+/// What a copy will do, worked out (and bounded) before anything is written. A folder comes
+/// before what is in it.
+#[derive(Debug, Default)]
+struct Plan {
+    items: Vec<PlanItem>,
+    bytes: u64,
+    files: u64,
+    folders: u64,
+    skipped_links: u64,
+    skipped_names: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PlanLimits {
+    max_children: usize,
+    max_total: usize,
+    max_depth: usize,
+}
+
+/// True for a symlink or any other reparse point (junctions, OneDrive placeholders).
+fn is_link(md: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    md.file_type().is_symlink() || md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+fn host_error(op: &'static str, path: &Path, e: io::Error) -> Error {
+    Error::io(
+        IoContext::Path {
+            op,
+            path: path.to_path_buf(),
+        },
+        e,
+    )
+}
+
+impl Plan {
+    fn add(&mut self, item: PlanItem, limits: PlanLimits) -> Result<usize> {
+        if self.items.len() >= limits.max_total {
+            return Err(limit_error("entries in one copy", limits.max_total as u64));
+        }
+        if item.is_dir {
+            self.folders += 1;
+        } else {
+            self.files += 1;
+            self.bytes = self
+                .bytes
+                .checked_add(item.size)
+                .ok_or_else(|| limit_error("bytes in one copy", u64::MAX))?;
+        }
+        self.items.push(item);
+        Ok(self.items.len() - 1)
+    }
+}
+
+/// Walks `sources` on the host. Symlinks and reparse points are skipped and counted; so are
+/// names a device would not take. The walk is bounded by `limits`, an error when one is passed.
+fn plan_sources(sources: &[PathBuf], limits: PlanLimits) -> Result<Plan> {
+    let mut plan = Plan::default();
+    // (folder on the host, its index in the plan, its depth): each folder is walked once.
+    let mut stack: Vec<(PathBuf, usize, usize)> = Vec::new();
+    for source in sources {
+        let md = std::fs::symlink_metadata(source).map_err(|e| host_error("reading", source, e))?;
+        if is_link(&md) || !(md.is_dir() || md.is_file()) {
+            plan.skipped_links += 1;
+            continue;
+        }
+        let Some(name) = source.file_name().and_then(|n| n.to_str()) else {
+            plan.skipped_names += 1;
+            continue;
+        };
+        if check_device_name(name).is_err() {
+            plan.skipped_names += 1;
+            continue;
+        }
+        let index = plan.add(
+            PlanItem {
+                parent: None,
+                name: name.to_owned(),
+                path: source.clone(),
+                is_dir: md.is_dir(),
+                size: if md.is_dir() { 0 } else { md.len() },
+            },
+            limits,
+        )?;
+        if md.is_dir() {
+            stack.push((source.clone(), index, 0));
+        }
+    }
+    // Bounded: every folder is pushed once, and the plan stops at `max_total` entries.
+    while let Some((dir, index, depth)) = stack.pop() {
+        if depth > limits.max_depth {
+            return Err(limit_error("folder depth", limits.max_depth as u64));
+        }
+        let mut children: Vec<(String, PathBuf, std::fs::Metadata)> = Vec::new();
+        let mut seen = 0usize;
+        for entry in std::fs::read_dir(&dir).map_err(|e| host_error("listing", &dir, e))? {
+            seen += 1;
+            if seen > limits.max_children {
+                return Err(limit_error(
+                    "entries in one folder",
+                    limits.max_children as u64,
+                ));
+            }
+            let entry = entry.map_err(|e| host_error("listing", &dir, e))?;
+            let md = entry
+                .metadata()
+                .map_err(|e| host_error("reading", &entry.path(), e))?;
+            match entry.file_name().into_string() {
+                Ok(name) => children.push((name, entry.path(), md)),
+                Err(_) => plan.skipped_names += 1,
+            }
+        }
+        children.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut taken: HashSet<String> = HashSet::new();
+        let mut subfolders = Vec::new();
+        for (name, path, md) in children {
+            if is_link(&md) || !(md.is_dir() || md.is_file()) {
+                plan.skipped_links += 1;
+                continue;
+            }
+            if check_device_name(&name).is_err() || !taken.insert(fold(&name)) {
+                plan.skipped_names += 1;
+                continue;
+            }
+            let is_dir = md.is_dir();
+            let child = plan.add(
+                PlanItem {
+                    parent: Some(index),
+                    name,
+                    path: path.clone(),
+                    is_dir,
+                    size: if is_dir { 0 } else { md.len() },
+                },
+                limits,
+            )?;
+            if is_dir {
+                subfolders.push((path, child, depth + 1));
+            }
+        }
+        stack.extend(subfolders.into_iter().rev());
+    }
+    Ok(plan)
+}
+
 /// What the listing told about one object.
 #[derive(Debug, Clone)]
 struct NodeRec {
@@ -316,7 +577,17 @@ impl Interner {
 
     fn get(&self, node: NodeId) -> Option<&NodeRec> {
         let index = usize::try_from(node.0.checked_sub(1)?).ok()?;
-        self.recs.get(index)
+        let rec = self.recs.get(index)?;
+        // A removed object is no longer in `by_object`: its node answers `NotFound`.
+        (self.by_object.get(&rec.object_id) == Some(&index)).then_some(rec)
+    }
+
+    /// Forgets `node` (its object was deleted from the device). The slot stays used.
+    fn remove(&mut self, node: NodeId) {
+        if let Some(rec) = self.get(node) {
+            let id = rec.object_id.clone();
+            self.by_object.remove(&id);
+        }
     }
 }
 
@@ -345,6 +616,26 @@ impl FolderCache {
                 self.maps.remove(&old);
             }
         }
+    }
+
+    /// Drops the listing of `dir`.
+    fn remove(&mut self, dir: NodeId) {
+        if self.maps.remove(&dir).is_some() {
+            self.order.retain(|d| *d != dir);
+        }
+    }
+
+    /// Drops the listing of every folder that holds one of `nodes`, and of the nodes themselves.
+    fn forget_nodes(&mut self, nodes: &[NodeId]) {
+        self.maps
+            .retain(|dir, map| !nodes.contains(dir) && !map.values().any(|n| nodes.contains(n)));
+        let maps = &self.maps;
+        self.order.retain(|d| maps.contains_key(d));
+    }
+
+    fn clear(&mut self) {
+        self.maps.clear();
+        self.order.clear();
     }
 }
 
@@ -456,7 +747,7 @@ fn key_collection(keys: &[PROPERTYKEY]) -> WResult<IPortableDeviceKeyCollection>
     }
 }
 
-fn open_device(device_id: &str) -> WResult<DeviceCtx> {
+fn open_device(device_id: &str, access: u32) -> WResult<DeviceCtx> {
     // SAFETY: COM calls on an initialized thread. The client info and the id string outlive the
     // `Open` call that reads them.
     unsafe {
@@ -489,9 +780,9 @@ fn open_device(device_id: &str) -> WResult<DeviceCtx> {
             info.SetUnsignedIntegerValue(&WPD_CLIENT_SECURITY_QUALITY_OF_SERVICE, 2),
             "client security",
         )?;
-        // GENERIC_READ: this backend never writes.
+        // GENERIC_READ for every connection but the lazily opened writer (`ACCESS_READ_WRITE`).
         com(
-            info.SetUnsignedIntegerValue(&WPD_CLIENT_DESIRED_ACCESS, 0x8000_0000),
+            info.SetUnsignedIntegerValue(&WPD_CLIENT_DESIRED_ACCESS, access),
             "client access",
         )?;
         com(device.Open(&hs(device_id), &info), "opening the device")?;
@@ -576,6 +867,7 @@ impl DeviceCtx {
             WPD_OBJECT_NAME,
             WPD_STORAGE_CAPACITY,
             WPD_STORAGE_FREE_SPACE_IN_BYTES,
+            WPD_STORAGE_ACCESS_CAPABILITY,
         ])
         .ok()?;
         // SAFETY: COM calls on this thread; strings are read and freed by `take_pwstr`.
@@ -607,6 +899,11 @@ impl DeviceCtx {
                 free: values
                     .GetUnsignedLargeIntegerValue(&WPD_STORAGE_FREE_SPACE_IN_BYTES)
                     .ok(),
+                access: StorageAccess::from_raw(
+                    values
+                        .GetUnsignedIntegerValue(&WPD_STORAGE_ACCESS_CAPABILITY)
+                        .ok(),
+                ),
             })
         }
     }
@@ -763,7 +1060,7 @@ fn list_on_this_thread(reuse: &[WpdDevice]) -> WResult<Vec<WpdDevice>> {
             if let Some(known) = reuse.iter().find(|d| d.id == id) {
                 return known.clone();
             }
-            let (kind, storages) = match open_device(&id) {
+            let (kind, storages) = match open_device(&id, ACCESS_READ) {
                 Ok(ctx) => (ctx.device_kind(), ctx.storages()),
                 Err(_) => (WpdKind::Other, Vec::new()),
             };
@@ -801,6 +1098,18 @@ enum Cmd {
         limit: u64,
         expected: Option<u64>,
     },
+    /// Makes a folder (opens the writable connection on first use).
+    CreateFolder { parent: String, name: String },
+    /// Streams a host file into a new object.
+    Upload {
+        parent: String,
+        name: String,
+        path: PathBuf,
+        size: u64,
+        cancel: Arc<AtomicBool>,
+    },
+    /// Deletes objects (and what is in them).
+    Delete { object_ids: Vec<String> },
 }
 
 struct Msg {
@@ -809,8 +1118,12 @@ struct Msg {
 }
 
 enum Reply {
-    /// A transfer is alive: resets the caller's timeout.
-    Progress,
+    /// A transfer is alive and has moved this many bytes: resets the caller's timeout.
+    Progress(u64),
+    /// A folder or file was created; what the device says about it.
+    Created(RawObj),
+    /// The objects are deleted.
+    Deleted,
     Handle(u64),
     Objects {
         items: Vec<RawObj>,
@@ -840,7 +1153,7 @@ fn worker_main(
             return;
         }
     };
-    let ctx = match open_device(&device_id) {
+    let ctx = match open_device(&device_id, ACCESS_READ) {
         Ok(ctx) => ctx,
         Err(e) => {
             let _ = ready.send(Err(e));
@@ -864,6 +1177,8 @@ fn worker_main(
         windows::Win32::Devices::PortableDevices::IEnumPortableDeviceObjectIDs,
     > = HashMap::new();
     let mut next_handle = 1u64;
+    // The connection that may write: opened by the first write command, kept until the end.
+    let mut writer: Option<DeviceCtx> = None;
     // Ends when every sender is gone (the last `WpdFs` handle was dropped).
     while let Ok(msg) = requests.recv() {
         let reply = msg.reply;
@@ -968,10 +1283,61 @@ fn worker_main(
                     Err(e) => send(Reply::Failed(e)),
                 };
             }
+            Cmd::CreateFolder { parent, name } => {
+                let made = writer_ctx(&mut writer, &device_id)
+                    .and_then(|w| create_folder_object(w, &parent, &name));
+                match made {
+                    Ok(id) => {
+                        // Read back through the read connection for the real name and date.
+                        let obj = ctx.read_object(&id).unwrap_or(RawObj {
+                            object_id: id,
+                            name: Some(name),
+                            is_folder: true,
+                            size: None,
+                            modified: None,
+                        });
+                        send(Reply::Created(obj))
+                    }
+                    Err(e) => send(Reply::Failed(e)),
+                };
+            }
+            Cmd::Upload {
+                parent,
+                name,
+                path,
+                size,
+                cancel,
+            } => {
+                let made = writer_ctx(&mut writer, &device_id)
+                    .and_then(|w| upload_object(w, &parent, &name, &path, size, &cancel, &send));
+                match made {
+                    Ok(id) => {
+                        let obj = ctx.read_object(&id).unwrap_or(RawObj {
+                            object_id: id,
+                            name: Some(name),
+                            is_folder: false,
+                            size: Some(size),
+                            modified: None,
+                        });
+                        send(Reply::Created(obj))
+                    }
+                    Err(e) => send(Reply::Failed(e)),
+                };
+            }
+            Cmd::Delete { object_ids } => {
+                match writer_ctx(&mut writer, &device_id)
+                    .and_then(|w| delete_objects(w, &object_ids, &send))
+                {
+                    Ok(()) => send(Reply::Deleted),
+                    Err(e) => send(Reply::Failed(e)),
+                };
+            }
         }
     }
-    // Enumerators first, then the device (`DeviceCtx::drop` closes it), then COM (`_com`).
+    // Enumerators first, then the writer and the read connection (`DeviceCtx::drop` closes
+    // each), then COM (`_com`).
     listings.clear();
+    drop(writer);
     drop(ctx);
 }
 
@@ -1026,7 +1392,7 @@ fn fetch(
         file.write_all(&buf[..read])
             .map_err(|e| WpdError::new(Fail::Other, format!("writing the copy: {e}")))?;
         // A closed reply channel means the caller gave up: stop reading.
-        if !send(Reply::Progress) {
+        if !send(Reply::Progress(total)) {
             return Err(WpdError::new(Fail::Other, "the caller stopped waiting"));
         }
     }
@@ -1041,6 +1407,420 @@ fn fetch(
     file.flush()
         .map_err(|e| WpdError::new(Fail::Other, format!("writing the copy: {e}")))?;
     Ok(total)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Writing (worker thread only; every path here follows a user-confirmed write)
+// ---------------------------------------------------------------------------------------------
+
+/// The writable connection: opened by the first write command and kept. A failed open leaves
+/// the slot empty, so the next write tries again.
+fn writer_ctx<'a>(slot: &'a mut Option<DeviceCtx>, device_id: &str) -> WResult<&'a DeviceCtx> {
+    if slot.is_none() {
+        let opened = open_device(device_id, ACCESS_READ_WRITE).map_err(|e| {
+            WpdError::new(
+                e.fail,
+                format!("the device would not open for writing ({})", e.detail),
+            )
+        })?;
+        *slot = Some(opened);
+    }
+    slot.as_ref()
+        .ok_or_else(|| WpdError::new(Fail::Other, "the device is not open for writing"))
+}
+
+/// The values every new object starts with.
+fn creation_values(
+    parent: &str,
+    name: &str,
+    content_type: &GUID,
+) -> WResult<IPortableDeviceValues> {
+    // SAFETY: COM calls on an initialized thread. Each string is an `HSTRING` that lives for
+    // the call that reads it (the values object copies it); the key and the GUID are live
+    // references.
+    unsafe {
+        let values: IPortableDeviceValues = com(
+            CoCreateInstance(&PortableDeviceValues, None, CLSCTX_INPROC_SERVER),
+            "creating the object values",
+        )?;
+        com(
+            values.SetStringValue(&WPD_OBJECT_PARENT_ID, &hs(parent)),
+            "object parent",
+        )?;
+        com(
+            values.SetStringValue(&WPD_OBJECT_NAME, &hs(name)),
+            "object name",
+        )?;
+        com(
+            values.SetStringValue(&WPD_OBJECT_ORIGINAL_FILE_NAME, &hs(name)),
+            "object file name",
+        )?;
+        com(
+            values.SetGuidValue(&WPD_OBJECT_CONTENT_TYPE, content_type),
+            "object type",
+        )?;
+        Ok(values)
+    }
+}
+
+fn create_folder_object(ctx: &DeviceCtx, parent: &str, name: &str) -> WResult<String> {
+    let values = creation_values(parent, name, &WPD_CONTENT_TYPE_FOLDER)?;
+    let mut id = PWSTR::null();
+    // SAFETY: COM call on this thread; `values` is live and `id` is a live out-parameter that
+    // the device fills with a CoTaskMemAlloc string, which `take_pwstr` frees.
+    let made = unsafe { ctx.content.CreateObjectWithPropertiesOnly(&values, &mut id) };
+    com(made, "creating the folder")?;
+    take_pwstr(id, MAX_STRING_UNITS)
+        .ok_or_else(|| WpdError::new(Fail::Other, "the device did not name the new folder"))
+}
+
+/// Reads up to `buf.len()` bytes, looping over short reads; fewer only at the end of the file.
+fn fill(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
+    let mut got = 0;
+    // Each pass moves at least one byte or ends the loop.
+    while got < buf.len() {
+        let n = file.read(&mut buf[got..])?;
+        if n == 0 {
+            break;
+        }
+        got += n;
+    }
+    Ok(got)
+}
+
+/// Writes all of `bytes` to `stream`. A write that takes nothing is an error (never a spin).
+fn write_all_stream(stream: &IStream, bytes: &[u8]) -> WResult<()> {
+    let mut at = 0usize;
+    // Each pass writes at least one byte or returns.
+    while at < bytes.len() {
+        let rest = &bytes[at..];
+        // At most 1 MiB per chunk, so the length fits a `u32`.
+        let want = u32::try_from(rest.len()).unwrap_or(u32::MAX);
+        let mut written = 0u32;
+        // SAFETY: `rest` is valid for `want <= rest.len()` bytes; `written` is a live
+        // out-parameter; the stream reads at most `want` bytes.
+        let hr = unsafe { stream.Write(rest.as_ptr().cast(), want, Some(&mut written)) };
+        if hr.is_err() {
+            return Err(WpdError::from_com(
+                &windows::core::Error::from(hr),
+                "writing to the device",
+            ));
+        }
+        if written == 0 || written > want {
+            return Err(WpdError::new(Fail::Other, "the device stopped taking data"));
+        }
+        at += written as usize;
+    }
+    Ok(())
+}
+
+/// Streams `path` into a new object under `parent`. The bytes written never pass `size`; a file
+/// that is shorter or longer than `size` is an error. Any error or a cancel reverts the object.
+fn upload_object(
+    ctx: &DeviceCtx,
+    parent: &str,
+    name: &str,
+    path: &Path,
+    size: u64,
+    cancel: &AtomicBool,
+    send: &dyn Fn(Reply) -> bool,
+) -> WResult<String> {
+    let mut file = File::open(path)
+        .map_err(|e| WpdError::new(Fail::Other, format!("opening {}: {e}", path.display())))?;
+    // A generic file type is what the Windows samples use for any file; media types are not
+    // needed unless a device refuses it.
+    let values = creation_values(parent, name, &WPD_CONTENT_TYPE_GENERIC_FILE)?;
+    // SAFETY: COM calls on this thread; `values` is live and the key and GUID are live
+    // references.
+    unsafe {
+        com(
+            values.SetUnsignedLargeIntegerValue(&WPD_OBJECT_SIZE, size),
+            "object size",
+        )?;
+        com(
+            values.SetGuidValue(&WPD_OBJECT_FORMAT, &WPD_OBJECT_FORMAT_UNSPECIFIED),
+            "object format",
+        )?;
+    }
+    let mut stream: Option<IStream> = None;
+    let mut optimal = 0u32;
+    let mut cookie = PWSTR::null();
+    // SAFETY: COM call on this thread; every out-parameter is a live local. The cookie is a
+    // CoTaskMemAlloc string the device may fill; it is freed right below.
+    let created = unsafe {
+        ctx.content.CreateObjectWithPropertiesAndData(
+            &values,
+            &mut stream,
+            &mut optimal,
+            &mut cookie,
+        )
+    };
+    let _ = take_pwstr(cookie, MAX_STRING_UNITS);
+    com(created, "creating the file")?;
+    let stream = stream.ok_or_else(|| WpdError::new(Fail::Other, "the device gave no stream"))?;
+    let data_stream: IPortableDeviceDataStream = com(stream.cast(), "reading the new file's id")?;
+    let mut buf = vec![0u8; (optimal as usize).clamp(64 * 1024, 1 << 20)];
+    let copied = (|| -> WResult<()> {
+        let mut sent = 0u64;
+        // Each pass moves at least one byte or ends the loop; `sent` never passes `size`.
+        while sent < size {
+            if cancel.load(Ordering::Acquire) {
+                return Err(WpdError::new(Fail::Cancelled, "cancelled"));
+            }
+            let want = usize::try_from(size - sent).map_or(buf.len(), |left| left.min(buf.len()));
+            let got = fill(&mut file, &mut buf[..want]).map_err(|e| {
+                WpdError::new(Fail::Other, format!("reading {}: {e}", path.display()))
+            })?;
+            if got == 0 {
+                return Err(WpdError::new(
+                    Fail::Other,
+                    format!("{} got shorter while it was copied", path.display()),
+                ));
+            }
+            write_all_stream(&stream, &buf[..got])?;
+            sent += got as u64;
+            if !send(Reply::Progress(sent)) {
+                return Err(WpdError::new(Fail::Other, "the caller stopped waiting"));
+            }
+        }
+        // The file must end where `size` said it would.
+        let mut probe = [0u8; 1];
+        let extra = fill(&mut file, &mut probe)
+            .map_err(|e| WpdError::new(Fail::Other, format!("reading {}: {e}", path.display())))?;
+        if extra != 0 {
+            return Err(WpdError::new(
+                Fail::Other,
+                format!("{} got longer while it was copied", path.display()),
+            ));
+        }
+        Ok(())
+    })();
+    if let Err(e) = copied {
+        // SAFETY: COM call on this thread on a live stream.
+        let _ = unsafe { stream.Revert() };
+        return Err(e);
+    }
+    // SAFETY: COM call on this thread on a live stream.
+    if let Err(e) = com(unsafe { stream.Commit(STGC_DEFAULT) }, "finishing the file") {
+        // SAFETY: as above.
+        let _ = unsafe { stream.Revert() };
+        return Err(e);
+    }
+    // SAFETY: COM call on this thread; the id is a CoTaskMemAlloc string that `take_pwstr`
+    // frees.
+    let id = com(
+        unsafe { data_stream.GetObjectID() },
+        "reading the new file's id",
+    )?;
+    take_pwstr(id, MAX_STRING_UNITS)
+        .ok_or_else(|| WpdError::new(Fail::Other, "the device did not name the new file"))
+}
+
+/// A PROPVARIANT holding `text` as VT_LPWSTR, which is what a WPD object id collection takes.
+fn lpwstr_variant(text: &str) -> WResult<PROPVARIANT> {
+    let units: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = units
+        .len()
+        .checked_mul(2)
+        .ok_or_else(|| WpdError::new(Fail::Other, "object id too long"))?;
+    // SAFETY: `CoTaskMemAlloc` returns `bytes` writable bytes or null (checked). The copy is
+    // `units.len()` u16 values into that block, which is exactly `bytes` long and does not
+    // overlap `units`. The block is then owned by the PROPVARIANT, whose `Drop` calls
+    // `PropVariantClear`, and that frees a VT_LPWSTR with `CoTaskMemFree`: freed exactly once.
+    unsafe {
+        let block = CoTaskMemAlloc(bytes).cast::<u16>();
+        if block.is_null() {
+            return Err(WpdError::new(Fail::Other, "out of memory"));
+        }
+        std::ptr::copy_nonoverlapping(units.as_ptr(), block, units.len());
+        let mut variant = PROPVARIANT::default();
+        let inner = &mut *variant.Anonymous.Anonymous;
+        inner.vt = VT_LPWSTR;
+        inner.Anonymous.pwszVal = PWSTR(block);
+        Ok(variant)
+    }
+}
+
+/// Why a delete call failed: the HRESULT (to spot "recursion not supported") and the error.
+struct DeleteFail {
+    code: i32,
+    error: WpdError,
+}
+
+impl DeleteFail {
+    fn from_code(code: i32) -> Self {
+        let e = windows::core::Error::from(HRESULT(code));
+        Self {
+            code,
+            error: WpdError::from_com(&e, "deleting"),
+        }
+    }
+
+    fn other(error: WpdError) -> Self {
+        Self { code: 0, error }
+    }
+
+    /// E_INVALIDARG or HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED): the device cannot delete a
+    /// folder with what is in it.
+    fn recursion_refused(&self) -> bool {
+        self.code == E_INVALIDARG.0 || self.code == 0x8007_0032_u32 as i32
+    }
+}
+
+/// One `Delete` call on `ids`. S_FALSE means some items failed: the per-item results say which.
+fn delete_call(
+    ctx: &DeviceCtx,
+    ids: &[String],
+    options: u32,
+) -> std::result::Result<(), DeleteFail> {
+    // SAFETY: COM call on this thread on an initialized apartment.
+    let collection: IPortableDevicePropVariantCollection = unsafe {
+        com(
+            CoCreateInstance(
+                &PortableDevicePropVariantCollection,
+                None,
+                CLSCTX_INPROC_SERVER,
+            ),
+            "creating the delete list",
+        )
+        .map_err(DeleteFail::other)?
+    };
+    for id in ids {
+        let variant = lpwstr_variant(id).map_err(DeleteFail::other)?;
+        // SAFETY: `variant` is a live PROPVARIANT for the duration of the call; the collection
+        // copies it, and `variant` is cleared when it drops.
+        let added = unsafe { collection.Add(&variant) };
+        com(added, "adding to the delete list").map_err(DeleteFail::other)?;
+    }
+    let mut results: Option<IPortableDevicePropVariantCollection> = None;
+    // SAFETY: COM call on this thread; `collection` and `results` are live.
+    let called = unsafe { ctx.content.Delete(options, &collection, &mut results) };
+    if let Err(e) = called {
+        return Err(DeleteFail {
+            code: e.code().0,
+            error: WpdError::from_com(&e, "deleting"),
+        });
+    }
+    let Some(results) = results else {
+        return Ok(());
+    };
+    let mut count = 0u32;
+    // SAFETY: COM call on this thread; `count` is a live out-parameter.
+    if unsafe { results.GetCount(&raw mut count) }.is_err() {
+        return Ok(());
+    }
+    // Bounded by the number of items asked for.
+    for index in 0..count.min(u32::try_from(ids.len()).unwrap_or(u32::MAX)) {
+        let mut item = PROPVARIANT::default();
+        // SAFETY: COM call on this thread; `item` is a live PROPVARIANT the call fills in and
+        // that clears itself on drop. The `scode` field is read only when `vt` says VT_ERROR.
+        let code = unsafe {
+            if results.GetAt(index, &raw mut item).is_err() {
+                continue;
+            }
+            if item.vt() == VT_ERROR {
+                item.Anonymous.Anonymous.Anonymous.scode
+            } else {
+                0
+            }
+        };
+        if code < 0 {
+            return Err(DeleteFail::from_code(code));
+        }
+    }
+    Ok(())
+}
+
+/// The ids of the children of folder `id`, at most `MAX_CHILDREN`.
+fn children_of(ctx: &DeviceCtx, id: &str) -> WResult<Vec<String>> {
+    let mut out = Vec::new();
+    // SAFETY: COM calls on this thread. `slots` holds CHUNK slots and is the buffer passed; the
+    // enumerator fills the first `fetched` with strings that `take_pwstr` frees.
+    unsafe {
+        let enumerator = com(
+            ctx.content
+                .EnumObjects(0, &hs(id), None::<&IPortableDeviceValues>),
+            "listing a folder to delete",
+        )?;
+        // Each pass fetches at least one object or ends; at most MAX_CHILDREN are kept.
+        loop {
+            let mut slots = [PWSTR::null(); CHUNK];
+            let mut fetched = 0u32;
+            let hr = enumerator.Next(&mut slots, &mut fetched);
+            if hr.is_err() {
+                return Err(WpdError::from_com(
+                    &windows::core::Error::from(hr),
+                    "listing a folder to delete",
+                ));
+            }
+            let fetched = (fetched as usize).min(CHUNK);
+            for slot in &slots[..fetched] {
+                if let Some(child) = take_pwstr(*slot, MAX_STRING_UNITS)
+                    && out.len() < MAX_CHILDREN
+                {
+                    out.push(child);
+                }
+            }
+            if fetched == 0 || hr == windows::Win32::Foundation::S_FALSE {
+                break;
+            }
+            if out.len() >= MAX_CHILDREN {
+                return Err(WpdError::new(
+                    Fail::TooLarge,
+                    "a folder to delete has too many entries",
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Deletes `id` and what is in it one object at a time, children first.
+fn delete_tree(
+    ctx: &DeviceCtx,
+    id: &str,
+    depth: usize,
+    budget: &mut usize,
+    send: &dyn Fn(Reply) -> bool,
+) -> WResult<()> {
+    if depth > MAX_TREE_DEPTH || *budget == 0 {
+        return Err(WpdError::new(
+            Fail::TooLarge,
+            "the folder to delete is too large",
+        ));
+    }
+    *budget -= 1;
+    if ctx.read_object(id).is_ok_and(|o| o.is_folder) {
+        for child in children_of(ctx, id)? {
+            delete_tree(ctx, &child, depth + 1, budget, send)?;
+        }
+    }
+    delete_call(
+        ctx,
+        std::slice::from_ref(&id.to_owned()),
+        PORTABLE_DEVICE_DELETE_NO_RECURSION.0 as u32,
+    )
+    .map_err(|f| f.error)?;
+    // Keeps the caller's timeout alive on a long tree.
+    if !send(Reply::Progress(0)) {
+        return Err(WpdError::new(Fail::Other, "the caller stopped waiting"));
+    }
+    Ok(())
+}
+
+/// Deletes `ids` with recursion; a device that refuses recursion gets a depth-first delete.
+fn delete_objects(ctx: &DeviceCtx, ids: &[String], send: &dyn Fn(Reply) -> bool) -> WResult<()> {
+    match delete_call(ctx, ids, PORTABLE_DEVICE_DELETE_WITH_RECURSION.0 as u32) {
+        Ok(()) => Ok(()),
+        Err(f) if f.recursion_refused() => {
+            let mut budget = MAX_NODES;
+            for id in ids {
+                delete_tree(ctx, id, 0, &mut budget, send)?;
+            }
+            Ok(())
+        }
+        Err(f) => Err(f.error),
+    }
 }
 
 /// The caller's side of the channel to one device's worker.
@@ -1058,6 +1838,17 @@ impl Link {
 
     /// Sends `cmd` and waits for its answer. Progress messages restart the wait.
     fn request(&self, cmd: Cmd) -> Result<Reply> {
+        self.request_op(cmd, "reading", &mut |_| {})
+    }
+
+    /// `request` for a write: errors say `op`, and `on_progress` hears every byte count a
+    /// transfer reports.
+    fn request_op(
+        &self,
+        cmd: Cmd,
+        op: &'static str,
+        on_progress: &mut dyn FnMut(u64),
+    ) -> Result<Reply> {
         if self.dead.load(Ordering::Acquire) {
             return Err(self.dead_error());
         }
@@ -1072,18 +1863,18 @@ impl Link {
         }
         loop {
             match reply_rx.recv_timeout(REQUEST_TIMEOUT) {
-                Ok(Reply::Progress) => {}
+                Ok(Reply::Progress(bytes)) => on_progress(bytes),
                 Ok(Reply::Failed(e)) => {
                     if e.fail == Fail::NotConnected {
                         self.dead.store(true, Ordering::Release);
                     }
-                    return Err(e.into_error(&self.label));
+                    return Err(e.into_error_op(&self.label, op));
                 }
                 Ok(other) => return Ok(other),
                 Err(RecvTimeoutError::Timeout) => {
                     self.dead.store(true, Ordering::Release);
                     return Err(WpdError::new(Fail::TimedOut, "the device did not answer")
-                        .into_error(&self.label));
+                        .into_error_op(&self.label, op));
                 }
                 Err(RecvTimeoutError::Disconnected) => {
                     self.dead.store(true, Ordering::Release);
@@ -1146,6 +1937,8 @@ struct Inner {
     label: String,
     capacity: Option<u64>,
     free: Option<u64>,
+    /// What the storage allows (writes and deletes are refused before the device is asked).
+    access: StorageAccess,
     nodes: Mutex<Interner>,
     folders: Mutex<FolderCache>,
     cache: Arc<ExtractionCache>,
@@ -1222,9 +2015,11 @@ pub fn open_storage(
         size: None,
         modified: opened.root.as_ref().and_then(|r| r.modified),
     };
-    let (capacity, free) = opened
+    let (capacity, free, access) = opened
         .storage
-        .map_or((None, None), |s| (s.capacity, s.free));
+        .map_or((None, None, StorageAccess::Unknown), |s| {
+            (s.capacity, s.free, s.access)
+        });
     Ok(Arc::new(WpdFs {
         inner: Arc::new(Inner {
             link: Link {
@@ -1235,6 +2030,7 @@ pub fn open_storage(
             label,
             capacity,
             free,
+            access,
             nodes: Mutex::new(Interner::new(root, MAX_NODES)),
             folders: Mutex::new(FolderCache::default()),
             cache,
@@ -1274,6 +2070,314 @@ impl WpdFs {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         folders.get(dir).ok_or(Error::NotFound { node: dir.0 })
+    }
+}
+
+/// How a copy to a device is going, for the progress callback of [`WpdFs::copy_in`].
+#[allow(dead_code)] // The copy-to-device action is the next part.
+pub struct CopyInProgress<'a> {
+    /// Bytes of file data sent so far.
+    pub bytes_done: u64,
+    /// Bytes of file data in the whole copy.
+    pub total_bytes: u64,
+    /// Files finished.
+    pub files_done: u64,
+    /// The name being copied (as it is on the device).
+    pub current: &'a str,
+}
+
+/// What [`WpdFs::copy_in`] did.
+#[derive(Debug, Default)]
+#[allow(dead_code)] // The copy-to-device action is the next part.
+pub struct CopyInReport {
+    /// The top-level names as created on the device.
+    pub names: Vec<String>,
+    /// Files copied.
+    pub files: u64,
+    /// Folders created.
+    pub folders: u64,
+    /// Bytes of file data copied.
+    pub bytes: u64,
+    /// Symlinks, reparse points and special files left out.
+    pub skipped_links: u64,
+    /// Items left out because a device cannot take their name.
+    pub skipped_names: u64,
+}
+
+#[allow(dead_code)] // The copy, New folder and Delete actions are the next part.
+impl WpdFs {
+    /// True when the storage takes new files and folders. A device that does not say counts as
+    /// writable (many phones omit the property and still accept files).
+    pub fn writable(&self) -> bool {
+        self.inner.access.writable()
+    }
+
+    /// True when objects can be deleted (same rule for a device that does not say).
+    pub fn can_delete(&self) -> bool {
+        self.inner.access.can_delete()
+    }
+
+    fn check_writable(&self) -> Result<()> {
+        if self.writable() {
+            Ok(())
+        } else {
+            Err(Error::unsupported(format!(
+                "{} is read-only",
+                self.inner.label
+            )))
+        }
+    }
+
+    fn name_error(&self, name: &str, why: &str) -> Error {
+        Error::unsupported(format!(
+            "\"{name}\" cannot be used on {}: {why}",
+            self.inner.label
+        ))
+    }
+
+    /// Remembers a created object as a node.
+    fn intern_created(&self, obj: &RawObj, fallback: &str) -> Option<NodeId> {
+        let mut taken = NameSet::new();
+        let name = display_name(obj.name.as_deref().or(Some(fallback)), &mut taken);
+        self.inner.nodes().intern(NodeRec {
+            object_id: obj.object_id.clone(),
+            name,
+            kind: if obj.is_folder {
+                NodeKind::Directory
+            } else {
+                NodeKind::File
+            },
+            size: obj.size,
+            modified: obj.modified,
+        })
+    }
+
+    fn forget_listing(&self, dir: NodeId) {
+        self.inner
+            .folders
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(dir);
+    }
+
+    /// Makes the folder `name` in `dir`. Blocking: never from the UI thread. Refuses a name the
+    /// device cannot take and a name already in use.
+    pub fn create_folder(&self, dir: NodeId, name: &str) -> Result<NodeId> {
+        self.check_writable()?;
+        let parent = self.inner.folder_rec(dir)?;
+        check_device_name(name).map_err(|why| self.name_error(name, why))?;
+        if self.listing(dir)?.contains_key(&fold(name)) {
+            return Err(Error::io(
+                IoContext::Path {
+                    op: "creating",
+                    path: PathBuf::from(&self.inner.label).join(name),
+                },
+                io::Error::new(io::ErrorKind::AlreadyExists, "the name is already in use"),
+            ));
+        }
+        let reply = self.inner.link.request_op(
+            Cmd::CreateFolder {
+                parent: parent.object_id,
+                name: name.to_owned(),
+            },
+            "creating",
+            &mut |_| {},
+        );
+        self.forget_listing(dir);
+        let Reply::Created(obj) = reply? else {
+            return Err(self.inner.link.dead_error());
+        };
+        self.intern_created(&obj, name)
+            .ok_or_else(|| limit_error("objects on one device", MAX_NODES as u64))
+    }
+
+    /// Copies host files and folders into `dir`. Blocking: never from the UI thread.
+    ///
+    /// The host tree is walked and bounded first, so nothing is written for a tree that is too
+    /// large. A top-level name already in `dir` gets a free "name (2)"; nothing is overwritten
+    /// (there is no undo on a device). `progress` hears bytes after every chunk; returning false
+    /// cancels: the file being sent is reverted, items already copied stay, and the result is
+    /// `Error::Cancelled`.
+    pub fn copy_in(
+        &self,
+        dir: NodeId,
+        sources: &[PathBuf],
+        progress: &dyn Fn(CopyInProgress<'_>) -> bool,
+    ) -> Result<CopyInReport> {
+        self.check_writable()?;
+        let target = self.inner.folder_rec(dir)?;
+        let plan = plan_sources(
+            sources,
+            PlanLimits {
+                max_children: MAX_CHILDREN,
+                max_total: MAX_NODES,
+                max_depth: MAX_TREE_DEPTH,
+            },
+        )?;
+        let listing = self.listing(dir)?;
+        let mut taken: HashSet<String> = listing.keys().cloned().collect();
+        let mut names = Vec::with_capacity(plan.items.len());
+        for item in &plan.items {
+            if item.parent.is_some() {
+                names.push(item.name.clone());
+                continue;
+            }
+            let name = free_name(&taken, &item.name)
+                .ok_or_else(|| limit_error("tries for a free name", u64::from(MAX_NAME_TRIES)))?;
+            taken.insert(fold(&name));
+            names.push(name);
+        }
+        let result = self.run_copy(&target.object_id, &plan, &names, progress);
+        // Whatever was written, the folder must be listed again.
+        self.forget_listing(dir);
+        result
+    }
+
+    fn run_copy(
+        &self,
+        target: &str,
+        plan: &Plan,
+        names: &[String],
+        progress: &dyn Fn(CopyInProgress<'_>) -> bool,
+    ) -> Result<CopyInReport> {
+        let link = &self.inner.link;
+        let mut report = CopyInReport {
+            skipped_links: plan.skipped_links,
+            skipped_names: plan.skipped_names,
+            ..CopyInReport::default()
+        };
+        // The device's object id of every planned folder (empty for a file).
+        let mut object_ids: Vec<String> = Vec::with_capacity(plan.items.len());
+        let mut done = 0u64;
+        for (item, name) in plan.items.iter().zip(names) {
+            let report_progress = |bytes_done: u64, files_done: u64| {
+                progress(CopyInProgress {
+                    bytes_done,
+                    total_bytes: plan.bytes,
+                    files_done,
+                    current: name,
+                })
+            };
+            if !report_progress(done, report.files) {
+                return Err(Error::Cancelled);
+            }
+            let parent = match item.parent {
+                None => target.to_owned(),
+                Some(p) => object_ids
+                    .get(p)
+                    .cloned()
+                    .ok_or_else(|| link.dead_error())?,
+            };
+            let created = if item.is_dir {
+                let reply = link.request_op(
+                    Cmd::CreateFolder {
+                        parent,
+                        name: name.clone(),
+                    },
+                    "writing",
+                    &mut |_| {},
+                )?;
+                let Reply::Created(obj) = reply else {
+                    return Err(link.dead_error());
+                };
+                object_ids.push(obj.object_id.clone());
+                report.folders += 1;
+                obj
+            } else {
+                let cancel = Arc::new(AtomicBool::new(false));
+                let stopped = std::cell::Cell::new(false);
+                let base = done;
+                let files_done = report.files;
+                let reply = link.request_op(
+                    Cmd::Upload {
+                        parent,
+                        name: name.clone(),
+                        path: item.path.clone(),
+                        size: item.size,
+                        cancel: Arc::clone(&cancel),
+                    },
+                    "writing",
+                    &mut |sent| {
+                        if !report_progress(base.saturating_add(sent), files_done) {
+                            stopped.set(true);
+                            cancel.store(true, Ordering::Release);
+                        }
+                    },
+                )?;
+                if stopped.get() {
+                    return Err(Error::Cancelled);
+                }
+                let Reply::Created(obj) = reply else {
+                    return Err(link.dead_error());
+                };
+                object_ids.push(String::new());
+                done = done.saturating_add(item.size);
+                report.files += 1;
+                obj
+            };
+            if item.parent.is_none() {
+                // A full table only means the folder is found by listing instead.
+                let _ = self.intern_created(&created, name);
+                report.names.push(name.clone());
+            }
+        }
+        report.bytes = done;
+        Ok(report)
+    }
+
+    /// Deletes `nodes` and what is in them. There is no undo on a device: the app asks first.
+    /// Blocking: never from the UI thread. Refuses the storage root.
+    pub fn delete(&self, nodes: &[NodeId]) -> Result<()> {
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        if !self.can_delete() {
+            return Err(Error::unsupported(format!(
+                "{} does not allow deleting",
+                self.inner.label
+            )));
+        }
+        let mut seen = HashSet::new();
+        let mut unique = Vec::with_capacity(nodes.len());
+        let mut object_ids = Vec::with_capacity(nodes.len());
+        for &node in nodes {
+            if node == self.root() {
+                return Err(Error::unsupported("the storage itself cannot be deleted"));
+            }
+            let rec = self.inner.rec(node)?;
+            if seen.insert(node.0) {
+                unique.push(node);
+                object_ids.push(rec.object_id);
+            }
+        }
+        let reply = self
+            .inner
+            .link
+            .request_op(Cmd::Delete { object_ids }, "deleting", &mut |_| {});
+        let mut folders = self
+            .inner
+            .folders
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match reply {
+            Ok(Reply::Deleted) => {
+                let mut table = self.inner.nodes();
+                for &node in &unique {
+                    table.remove(node);
+                }
+                folders.forget_nodes(&unique);
+                Ok(())
+            }
+            Ok(_) => {
+                folders.clear();
+                Err(self.inner.link.dead_error())
+            }
+            Err(e) => {
+                // Some of the objects may be gone: every listing is read again.
+                folders.clear();
+                Err(e)
+            }
+        }
     }
 }
 
@@ -1619,6 +2723,151 @@ mod tests {
         assert!(cache.get(NodeId(1)).is_none());
         let last = cache.get(NodeId(MAX_CACHED_FOLDERS as u64 + 10)).unwrap();
         assert!(last.contains_key("a.txt"));
+    }
+
+    #[test]
+    fn device_names_are_checked() {
+        assert!(check_device_name("IMG_0001.jpg").is_ok());
+        assert!(check_device_name("Ferien 2026 (2)").is_ok());
+        for bad in [
+            "",
+            "   ",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "a:b",
+            "a*",
+            "a?",
+            "a\"b",
+            "<a>",
+            "a|b",
+            "tab\there",
+            "nul\0",
+            "bell\x07",
+        ] {
+            assert!(check_device_name(bad).is_err(), "{bad:?} must be refused");
+        }
+        assert!(check_device_name(&"x".repeat(255)).is_ok());
+        assert!(check_device_name(&"x".repeat(256)).is_err());
+        // 128 astral characters are 256 UTF-16 units.
+        assert!(check_device_name(&"\u{1F600}".repeat(128)).is_err());
+        assert!(check_device_name(&"\u{1F600}".repeat(127)).is_ok());
+    }
+
+    #[test]
+    fn free_names_count_up_before_the_extension() {
+        let mut taken: HashSet<String> = HashSet::new();
+        assert_eq!(free_name(&taken, "a.txt").as_deref(), Some("a.txt"));
+        taken.insert(fold("a.txt"));
+        assert_eq!(free_name(&taken, "A.TXT").as_deref(), Some("A (2).TXT"));
+        taken.insert(fold("a (2).txt"));
+        assert_eq!(free_name(&taken, "a.txt").as_deref(), Some("a (3).txt"));
+        taken.insert(fold("folder"));
+        assert_eq!(free_name(&taken, "folder").as_deref(), Some("folder (2)"));
+        // A leading dot is not an extension.
+        taken.insert(fold(".git"));
+        assert_eq!(free_name(&taken, ".git").as_deref(), Some(".git (2)"));
+        // Every try taken: no name.
+        for n in 2..=MAX_NAME_TRIES {
+            taken.insert(fold(&format!("full ({n})")));
+        }
+        taken.insert(fold("full"));
+        assert_eq!(free_name(&taken, "full"), None);
+    }
+
+    #[test]
+    fn storage_access_mapping() {
+        assert_eq!(StorageAccess::from_raw(Some(0)), StorageAccess::ReadWrite);
+        assert_eq!(StorageAccess::from_raw(Some(1)), StorageAccess::ReadOnly);
+        assert_eq!(
+            StorageAccess::from_raw(Some(2)),
+            StorageAccess::ReadOnlyWithDeletion
+        );
+        assert_eq!(StorageAccess::from_raw(None), StorageAccess::Unknown);
+        assert_eq!(StorageAccess::from_raw(Some(77)), StorageAccess::Unknown);
+        assert_eq!(
+            StorageAccess::from_raw(Some(u32::MAX)),
+            StorageAccess::Unknown
+        );
+        assert!(StorageAccess::ReadWrite.writable() && StorageAccess::ReadWrite.can_delete());
+        assert!(StorageAccess::Unknown.writable() && StorageAccess::Unknown.can_delete());
+        assert!(!StorageAccess::ReadOnly.writable() && !StorageAccess::ReadOnly.can_delete());
+        assert!(
+            !StorageAccess::ReadOnlyWithDeletion.writable()
+                && StorageAccess::ReadOnlyWithDeletion.can_delete()
+        );
+    }
+
+    #[test]
+    fn host_walk_is_planned_and_bounded() {
+        let root = std::env::temp_dir().join(format!("atlas-wpd-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let tree = root.join("top");
+        std::fs::create_dir_all(tree.join("b").join("deep")).unwrap();
+        std::fs::write(tree.join("b.txt"), b"12345").unwrap();
+        std::fs::write(tree.join("a.txt"), b"123").unwrap();
+        std::fs::write(tree.join("b").join("c.bin"), b"1234567").unwrap();
+        // A link, when this process may make one without elevation.
+        let linked =
+            std::os::windows::fs::symlink_file(tree.join("a.txt"), tree.join("link.txt")).is_ok();
+        let loose = root.join("loose.txt");
+        std::fs::write(&loose, b"ab").unwrap();
+        let limits = PlanLimits {
+            max_children: 100,
+            max_total: 100,
+            max_depth: 8,
+        };
+        let plan = plan_sources(&[tree.clone(), loose.clone()], limits).unwrap();
+        let names: Vec<&str> = plan.items.iter().map(|i| i.name.as_str()).collect();
+        // Folders come before their contents; siblings are sorted.
+        assert_eq!(names[0], "top");
+        let pos = |n: &str| names.iter().position(|x| *x == n).unwrap();
+        assert!(pos("top") < pos("a.txt") && pos("a.txt") < pos("b") && pos("b") < pos("c.bin"));
+        assert!(pos("b") < pos("deep"));
+        assert_eq!(plan.files, 4);
+        assert_eq!(plan.folders, 3);
+        assert_eq!(plan.bytes, 3 + 5 + 7 + 2);
+        assert_eq!(plan.skipped_links, u64::from(linked));
+        assert!(plan.items[pos("c.bin")].parent == Some(pos("b")));
+        // Caps are errors, checked before anything is written.
+        let few = PlanLimits {
+            max_total: 3,
+            ..limits
+        };
+        assert!(plan_sources(std::slice::from_ref(&tree), few).is_err());
+        let narrow = PlanLimits {
+            max_children: 2,
+            ..limits
+        };
+        assert!(plan_sources(std::slice::from_ref(&tree), narrow).is_err());
+        let shallow = PlanLimits {
+            max_depth: 0,
+            ..limits
+        };
+        assert!(plan_sources(std::slice::from_ref(&tree), shallow).is_err());
+        // A missing source is an error, not a skip.
+        assert!(plan_sources(&[root.join("missing")], limits).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn removed_nodes_are_not_found_and_caches_forget_them() {
+        let mut nodes = Interner::new(rec("root"), 10);
+        let a = nodes.intern(rec("a")).unwrap();
+        nodes.remove(a);
+        assert!(nodes.get(a).is_none());
+        let again = nodes.intern(rec("a")).unwrap();
+        assert_ne!(a, again);
+        assert!(nodes.get(again).is_some());
+        let mut cache = FolderCache::default();
+        cache.put(NodeId(1), &[("x".to_owned(), NodeId(7))]);
+        cache.put(NodeId(2), &[("y".to_owned(), NodeId(8))]);
+        cache.forget_nodes(&[NodeId(7)]);
+        assert!(cache.get(NodeId(1)).is_none() && cache.get(NodeId(2)).is_some());
+        assert_eq!(cache.order.len(), 1);
+        cache.remove(NodeId(2));
+        assert!(cache.get(NodeId(2)).is_none() && cache.order.is_empty());
     }
 
     #[test]
