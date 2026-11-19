@@ -128,10 +128,24 @@ pub fn touch(cx: &mut gpui::App) {
     cx.set_global(LabelRevision(next));
 }
 
-/// The colour a typed name means (case-insensitive; the default names).
+/// The colour a typed name or a file's tag means (case-insensitive): the user's name for a
+/// colour first, then the default names. A renamed label must read back from the tags it wrote.
 pub fn colour_named(name: &str) -> Option<u8> {
-    (1..=7).find(|&c| default_name(c).is_some_and(|n| n.eq_ignore_ascii_case(name.trim())))
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    (1..=7)
+        .find(|&c| {
+            names()[usize::from(c)]
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        })
+        .or_else(|| (1..=7).find(|&c| default_name(c).is_some_and(|n| n.eq_ignore_ascii_case(name))))
 }
+
+/// Whether this platform's files carry a rating (Finder has none, so on macOS it is app-only).
+pub const FILES_CARRY_RATING: bool = !cfg!(target_os = "macos");
 
 /// What the app keeps for one path.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -271,7 +285,8 @@ impl Labels {
             "-" => None,
             text => clean_rating(Some(text.parse::<u8>().ok()?)),
         };
-        let changed_at = parts.next()?.parse::<u64>().ok()?;
+        // A time ahead of the clock (skew, or a forged file) would make ours win forever.
+        let changed_at = parts.next()?.parse::<u64>().ok()?.min(now_secs());
         let comment = parts.next()?;
         let path = parts.next()?;
         if path.is_empty() || path.len() > MAX_PATH || comment.len() > MAX_COMMENT * 2 {
@@ -380,6 +395,39 @@ impl Labels {
             e.comment.clone_from(&comment);
             changed
         })
+    }
+
+    /// After [`resolve`] said [`Resolution::TakeFile`]: the file's colour, rating and comment
+    /// replace ours (a rating stays ours where files carry none), stamped with the file's mtime.
+    pub fn take_file(&mut self, path: &Path, file: &ExternalMeta, file_mtime: Option<u64>) -> bool {
+        let Some(k) = Self::storable(path) else {
+            return false;
+        };
+        let mut entry = self.map.get(&k).cloned().unwrap_or_default();
+        let before = entry.clone();
+        entry.colour = colour_from_tags(&file.tags).unwrap_or(0);
+        if FILES_CARRY_RATING {
+            entry.rating = clean_rating(file.rating);
+        }
+        entry.comment = file.comment.as_deref().and_then(clean_comment);
+        entry.changed_at = file_mtime.unwrap_or(0).min(now_secs()).max(entry.changed_at);
+        if entry == before {
+            return false;
+        }
+        if entry.is_empty() {
+            self.map.remove(&k);
+        } else if self.map.len() < MAX_ENTRIES || self.map.contains_key(&k) {
+            self.map.insert(k, entry);
+        }
+        true
+    }
+
+    /// After a write-through: moves `changed_at` up to the file's new mtime, so the file's own
+    /// write does not later count as a newer change on the file.
+    pub fn stamp(&mut self, path: &Path, file_mtime: u64) {
+        if let Some(entry) = self.map.get_mut(&key(path)) {
+            entry.changed_at = entry.changed_at.max(file_mtime.min(now_secs()));
+        }
     }
 
     /// An item (and everything under it) moved or was renamed.
@@ -514,6 +562,16 @@ pub fn set_comment(path: &Path, comment: Option<String>) -> bool {
     store().set_comment(path, comment)
 }
 
+/// See [`Labels::take_file`]. True when anything changed (then [`save`] it).
+pub fn take_file(path: &Path, file: &ExternalMeta, file_mtime: Option<u64>) -> bool {
+    store().take_file(path, file, file_mtime)
+}
+
+/// See [`Labels::stamp`].
+pub fn stamp(path: &Path, file_mtime: u64) {
+    store().stamp(path, file_mtime);
+}
+
 /// Hook for rename and move. True when anything changed.
 pub fn moved(from: &Path, to: &Path) -> bool {
     store().moved(from, to)
@@ -577,8 +635,14 @@ pub fn tags_for(colour: u8, existing: &[ExternalTag]) -> Vec<ExternalTag> {
 }
 
 /// The conflict rule (spec 3.8): the file wins when its mtime is newer than our `changed_at`,
-/// else ours wins. Values compared are colour, rating (0 is unset) and comment; tags that are
-/// not label names do not count. With nothing of ours, a file that carries any value wins.
+/// else ours wins. Values compared are colour, rating (0 is unset; not compared where files
+/// carry none, [`FILES_CARRY_RATING`]) and comment; tags that are not label names do not count.
+/// With nothing of ours, a file that carries any value wins.
+///
+/// A file that carries none of the three never wins (lead's call, S8 part b): a kind that
+/// cannot store them (Windows reads a `.txt` as empty) and an editor's save-by-replace (which
+/// drops xattrs) both look like that, and neither is the user clearing them. Clearing all three
+/// in Finder or Dolphin therefore does not clear ours; clearing some of them does.
 /// `KeepOurs { write: false }` is never returned today: values that agree give `Same`.
 pub fn resolve(
     ours: Option<&Entry>,
@@ -595,10 +659,16 @@ pub fn resolve(
     let (o_colour, o_rating, o_comment, o_at) = ours.map_or((0, None, None, 0), |e| {
         (e.colour, e.rating, e.comment.clone(), e.changed_at)
     });
+    let (f_rating, o_rating) = if FILES_CARRY_RATING {
+        (f_rating, o_rating)
+    } else {
+        (None, None)
+    };
     if (f_colour, f_rating, &f_comment) == (o_colour, o_rating, &o_comment) {
         return Resolution::Same;
     }
-    if ours.is_none() || file_mtime.is_some_and(|m| m > o_at) {
+    let file_blank = f_colour == 0 && f_rating.is_none() && f_comment.is_none();
+    if ours.is_none() || (!file_blank && file_mtime.is_some_and(|m| m > o_at)) {
         return Resolution::TakeFile;
     }
     Resolution::KeepOurs { write: true }
@@ -781,6 +851,41 @@ mod tests {
             resolve(None, Some(&ExternalMeta::default()), Some(9)),
             Resolution::Same
         );
+        // A blank file (cannot store, or saved by replace) never wins, however new.
+        assert_eq!(
+            resolve(Some(&ours), Some(&ExternalMeta::default()), Some(9999)),
+            Resolution::KeepOurs { write: true }
+        );
+        assert_eq!(
+            resolve(Some(&ours), None, Some(9999)),
+            Resolution::KeepOurs { write: true }
+        );
+    }
+
+    #[test]
+    fn take_file_and_stamp() {
+        let mut labels = Labels::default();
+        let path = p("/x/a.jpg");
+        labels.set(&[path.clone()], 6);
+        let file = ExternalMeta {
+            tags: vec![tag("Blue", None)],
+            rating: Some(4),
+            comment: Some("theirs".into()),
+        };
+        assert!(labels.take_file(&path, &file, Some(1234)));
+        let entry = labels.entry(&path).unwrap();
+        assert_eq!(entry.colour, 4);
+        assert_eq!(entry.comment.as_deref(), Some("theirs"));
+        assert_eq!(entry.rating, FILES_CARRY_RATING.then_some(4));
+        assert!(entry.changed_at >= 1234);
+        assert!(!labels.take_file(&path, &file, Some(1234)));
+        // A time far ahead of the clock is cut to now.
+        labels.stamp(&path, u64::MAX);
+        assert!(labels.entry(&path).unwrap().changed_at <= now_secs());
+        // A future time in the file is cut on load too.
+        let text = format!("{MAGIC}\n6\t-\t{}\t\t/x/b\n", u64::MAX);
+        let loaded = Labels::parse(&text);
+        assert!(loaded.entry(&p("/x/b")).unwrap().changed_at <= now_secs());
     }
 
     #[test]
