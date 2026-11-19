@@ -52,6 +52,13 @@ windows-service.workspace = true
 raw-window-handle.workspace = true
 wry.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+# Tags, rating and comment as extended attributes (`platform/file_meta.rs`, x2 S8). xattr 1.x,
+# unlike the 0.2.3 copy gpui pulls in (vendored and patched at the workspace root), is
+# maintained (1.7.0, 2026). MIT OR Apache-2.0. Could not be built on the Windows machine that
+# wrote it; the API (`get`, `set`, `remove` on a path and a name) is the same as 0.2.
+xattr = "1"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # The FileChooser portal service (`portal.rs`).
 zbus.workspace = true
