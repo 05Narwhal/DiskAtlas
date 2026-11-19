@@ -171,7 +171,7 @@ None yet.
 - RAR: each entry read opens a fresh libarchive handle and skips to it, so a solid RAR5 has the same O(n²) cost as solid 7z; RAR4 solid shows `Unsupported` (say so plainly in the UI). Encrypted RAR has no password sheet: it is `Unsupported`, not `PasswordRequired`.
 - Opening entries one by one in a solid 7z folder decodes from the folder start each time (O(n²) over the folder). Fine for opening a few files; Extract of a whole solid archive should walk each folder once (a later engine API), or accept it for S5's first cut.
 
-## S5 ◆: archives in the app (§3.5). In progress (session 1, 2026-11-19)
+## S5 ◆: archives in the app (§3.5). Done (3 sessions, 2026-11-19)
 
 Split into parts: **a** open as folder, breadcrumb, Quick Look, password (done); **b** Extract here / to "<name>/" / to…, Compress to <name>.zip and the Compress… sheet replacing `ops/zip_up.rs`, progress through `state/transfers.rs`, toast with "Show"; **c** drag out of an archive, drop onto an archive row → "Add to a new archive…", then the ◆ checkpoint (light + dark shots, full checks, rebase, ff `dev`).
 
@@ -207,9 +207,29 @@ Split into parts: **a** open as folder, breadcrumb, Quick Look, password (done);
 - "Show" after a folder change rides `pending_select`, which can miss if the old listing notifies while Ready: check live.
 - Typed reserved device names (CON, NUL) in the Compress name are not refused by `compress::file_name`; check whether the writer's unique-name path catches them.
 
+### Done (part c, session 3, 2026-11-19, lead inline; ◆ checkpoint)
+
+- **Live checks of part b** (dark, small test folder in the scratchpad): Extract here on a one-folder zip copies the folder as is ("src (2)" beside an existing "src"), on a loose zip wraps into "loose/"; toast and footer "Show"; Compress… sheet (chips, password row hides for tar forms, Enter submits); progress in the footer, Cancel mid-7z leaves no `.partial`. **Two bugs found and fixed** (`2557f54`): the toast's "Show" cleared the selection it had just made (the press fell through the pill to the list's empty area: the pill now `occlude()`s); a mouse click on a format or level chip took the keyboard, so typing and Enter did nothing (focus goes back to the name). Typed device names ("CON", "nul.tar.gz", "COM1") become "_CON.zip" (`compress::file_name`, test).
+- **Drag out** (`cf3bedf`): rows of an archive, disk or image drag a `dnd::DragEntries` (a `transfers::Selection`); host folder rows, the host folder background, crumbs and sidebar rows (`accept_drops`, through `DropRequests::push_entries`) take it and queue a copy-out job. Inside an archive the host crumbs are the in-window targets. Live: `src` from a zip onto the "scratchpad" crumb: "Copied 4 items to scratchpad."
+- **Drop onto an archive row** → the Compress sheet titled "Add to a new archive" (`compress_sheet::ADD_TITLE`), named after the archive (`compress::archive_stem`, ".tar.gz" as one ending, test), writing beside it; the writer's free-name rule gives "loose (2).zip". The archive itself is never touched (hash checked live). Files from other programs (`ExternalPaths`) too.
+- **Zip times were an hour off** (UTC+1 here): MS-DOS times are the creator's clock; `ArchiveFs::info().local_times` is now true for zip (test). Tar, 7z and RAR (libarchive converts) stay UTC.
+- `tools/screenshot/shot.ps1 drag -X -Y -ToX -ToY` (README row). `shot.ps1 type` sends Unicode input, which the app's text fields do not take; `key` per letter works.
+- Checkpoint: fmt, clippy `-D warnings` (workspace), `cargo test --workspace`; shots `shots/s5c-add-dark.png`, `s5c-add-light.png`, `s5c-toast-dark.png`, `s5c-toast-light.png`.
+
+### Left / deviations (S5)
+
+- Drag out reaches only this window: GPUI 0.2.2 has no outgoing OS drag (to Explorer or another Disk Atlas window). Copy and "Copy to this computer" remain the way out.
+- **Extraction ignores `local_times`** for every format (classic HFS and FAT too, older than S5): extracted zip files get mtimes shifted by the UTC offset. Needs a local-to-UTC conversion in `extract::file_times`.
+- PowerShell's `Compress-Archive` writes no folder entries, so folders in such zips show no date (engine behaviour, fine).
+- The temp `.<name>.<pid>-<n>.partial` shows in the folder while a compress runs (dot files are not hidden on Windows). Could set the hidden attribute.
+- From part b, still open: Extract items use `Icon::CopyTo`; "Opening <name>…" shows in every window's footer; extract opens show nothing until their job starts. From part a: no search, storage bar or space map inside an archive; typed archive paths; archives inside archives.
+
 ### Hand-check for Julian (S5 part a)
 
 - Double-click a zip in Downloads: it opens as a folder, the breadcrumb shows the archive glyph, Back and Up leave it. A password 7z asks once and opens.
+- Right-click a zip: Extract here, then "Show" in the toast selects the result. Compress… a folder as 7z with a password, then open it (asks once).
+- Inside a zip, drag a file onto the Desktop row in the sidebar: it is copied there. Drag a file from Explorer onto a zip row: "Add to a new archive" opens; the old zip is unchanged.
+- File times inside a zip match what Explorer's zip view shows.
 
 ### Hand-check for Julian (S4, once S5 shows archives)
 
