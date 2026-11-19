@@ -1861,10 +1861,19 @@ mod tests {
                 Settings::set(cx, "folder_sizes", SettingValue::Choice(mode));
             });
             let sources = cx.new(Sources::new);
+            let store =
+                cx.new(|cx| crate::state::index_store::IndexStore::new(sources.clone(), cx));
             let navigation = cx.new(|_| Navigation::new());
             let listing = cx.new(|cx| Listing::new(navigation.clone(), sources.clone(), cx));
-            let search =
-                cx.new(|cx| Search::new(sources.clone(), navigation.clone(), listing.clone(), cx));
+            let search = cx.new(|cx| {
+                Search::new(
+                    store.clone(),
+                    sources.clone(),
+                    navigation.clone(),
+                    listing.clone(),
+                    cx,
+                )
+            });
             let sizes =
                 cx.new(|cx| Sizes::new(sources.clone(), search.clone(), listing.clone(), cx));
             let source = cx.update(|cx| {

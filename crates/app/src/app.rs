@@ -46,6 +46,7 @@ use crate::keymap::{context, file_list, pick, quick_look};
 use crate::state::settings::{SettingValue, Settings};
 use crate::state::{
     goto,
+    index_store::IndexStore,
     listing::{Listing, Motion},
     navigation::{Location, Navigation},
     properties::{Ask, PropertiesEnv, PropertiesWindows, ask_for_selection},
@@ -74,6 +75,8 @@ use crate::views::space_map::SpaceMapView;
 #[derive(Clone)]
 struct Shared {
     sources: Entity<Sources>,
+    /// The search indexes: two windows searching one place share one index.
+    index_store: Entity<IndexStore>,
     transfers: Entity<Transfers>,
 }
 
@@ -84,8 +87,10 @@ impl Shared {
         if let Some(shared) = cx.try_global::<Self>() {
             return shared.clone();
         }
+        let sources = cx.new(Sources::new);
         let shared = Self {
-            sources: cx.new(Sources::new),
+            index_store: cx.new(|cx| IndexStore::new(sources.clone(), cx)),
+            sources,
             transfers: cx.new(|_| Transfers::new()),
         };
         cx.set_global(shared.clone());
@@ -140,13 +145,24 @@ pub struct Workspace {
 impl Workspace {
     /// Creates the state entities and the views.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let Shared { sources, transfers } = Shared::get_or_create(cx);
+        let Shared {
+            sources,
+            index_store,
+            transfers,
+        } = Shared::get_or_create(cx);
         let navigation = cx.new(|_| Navigation::new());
         let listing = cx.new(|cx| Listing::new(navigation.clone(), sources.clone(), cx));
         // Search and Sizes are per window for now: they hold this window's query and listing (P7
         // splits the index store out).
-        let search =
-            cx.new(|cx| Search::new(sources.clone(), navigation.clone(), listing.clone(), cx));
+        let search = cx.new(|cx| {
+            Search::new(
+                index_store.clone(),
+                sources.clone(),
+                navigation.clone(),
+                listing.clone(),
+                cx,
+            )
+        });
         let sizes = cx.new(|cx| Sizes::new(sources.clone(), search.clone(), listing.clone(), cx));
         // The Properties windows read these; every menu and key that opens one finds them here.
         PropertiesWindows::install(

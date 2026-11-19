@@ -1005,7 +1005,7 @@ impl StorageBar {
                         )
                     } else if is_current
                         && matches!(
-                            search.index_state(id),
+                            search.index_state(id, cx),
                             Some(IndexState::Building { .. } | IndexState::Ready(_))
                         )
                     {
@@ -1046,7 +1046,7 @@ impl StorageBar {
                         fill,
                     });
                 }
-                let status = match search.index_state(current) {
+                let status = match search.index_state(current, cx) {
                     _ if sizes.classes(current).is_some() => {
                         if sizes.is_lower_bound(current) {
                             Status::LowerBound(
