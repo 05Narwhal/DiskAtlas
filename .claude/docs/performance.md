@@ -158,7 +158,8 @@ No leak found: memory comes back when an index is dropped, and the picture cache
 
 | Cache | Cap | Where |
 |---|---|---|
-| Search indexes | **To add in P7**: 768 MB of `Index::heap_bytes` across ready indexes, least recently searched out first (not the current place's) | `state/search.rs` |
+| Search indexes | 768 MB of `Index::heap_bytes` across ready indexes (P7, `INDEX_BUDGET`), least recently searched out first, never the current place's; an evicted index is `Absent` and is loaded or rebuilt on its next search. Home alone is 361 MB, so a second large drive evicts the first. A single index over the budget stays (it is the current one) | `state/search.rs` |
+| Search dictionaries | At most 64k values per field (`MAX_VALUES`), values clipped to 96 bytes, 7 fields: well under 10 MB per place. Saved as `<id>.dict` beside `<id>.idx`, deleted with it | `lib/search/dict.rs` |
 | Picture metadata (`MetaCache`) | 500,000 records, about 100 MB (was 2M, up to about 400 MB) | `lib/search/meta.rs` `MAX_RECORDS` |
 | Thumbnails in memory | 512 entries and 48 MB, textures dropped on evict | `state/thumbnails.rs` |
 | Thumbnail files on disk | 256 MB | `state/thumb_cache.rs` |

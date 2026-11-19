@@ -240,3 +240,10 @@ path = "fuzz_targets/model.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "search_dicts_load"
+path = "fuzz_targets/search_dicts_load.rs"
+test = false
+doc = false
+bench = false
