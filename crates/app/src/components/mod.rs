@@ -19,6 +19,7 @@ pub mod archive_password;
 pub mod bar_items;
 pub mod breadcrumb;
 pub mod command_bar;
+pub mod compress_sheet;
 pub mod copy_ui;
 pub mod customize;
 pub mod details;

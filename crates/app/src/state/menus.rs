@@ -103,6 +103,8 @@ pub struct RowFacts {
     pub picture: bool,
     /// The Finder label colour, 0 for none.
     pub label: u8,
+    /// An archive file on the host: the name of the folder "Extract to" makes.
+    pub archive: Option<String>,
 }
 
 /// What a disk heading or a failed whole-disk row offers.
@@ -142,6 +144,8 @@ pub enum MenuTarget {
         source: SourceFacts,
         rows: Vec<RowFacts>,
         in_search: bool,
+        /// The archive name the one-click Compress makes, without its ending.
+        compress_name: String,
     },
     /// Empty space in the list.
     Folder {
@@ -208,7 +212,8 @@ pub fn build(target: &MenuTarget, state: &MenuState) -> Vec<MenuItem> {
             source,
             rows,
             in_search,
-        } => rows_menu(source, rows, *in_search, state),
+            compress_name,
+        } => rows_menu(source, rows, *in_search, compress_name, state),
         MenuTarget::Folder { source, in_search } => folder_menu(source, *in_search, state),
         MenuTarget::ColumnHeader {
             in_search,
@@ -303,6 +308,7 @@ fn rows_menu(
     source: &SourceFacts,
     rows: &[RowFacts],
     in_search: bool,
+    compress_name: &str,
     state: &MenuState,
 ) -> Vec<Vec<MenuItem>> {
     if rows.is_empty() {
@@ -424,7 +430,32 @@ fn rows_menu(
     // Disk Atlas's own labels, ZIP and rotation: host files only (spec 3.10, 3.3).
     if on_host && !in_search && state.built.host_operations {
         place.push(label_submenu(rows));
-        place.push(MenuItem::action("Compress to ZIP", context::Compress).icon(Icon::Compress));
+        // Archives first: the extract items, with the folder the second one makes.
+        let archives: Vec<&str> = rows
+            .iter()
+            .filter_map(|row| row.archive.as_deref())
+            .collect();
+        if archives.len() == rows.len() {
+            place.push(MenuItem::action("Extract here", context::ExtractHere).icon(Icon::CopyTo));
+            let to_folder = match archives.as_slice() {
+                [only] => format!("Extract to \u{201c}{only}/\u{201d}"),
+                _ => "Extract each to its own folder".to_owned(),
+            };
+            place.push(MenuItem::action(to_folder, context::ExtractToFolder).icon(Icon::CopyTo));
+            place.push(
+                MenuItem::action("Extract to\u{2026}", context::ExtractTo).icon(Icon::CopyTo),
+            );
+        }
+        place.push(
+            MenuItem::action(
+                format!("Compress to \u{201c}{compress_name}.zip\u{201d}"),
+                context::Compress,
+            )
+            .icon(Icon::Compress),
+        );
+        place.push(
+            MenuItem::action("Compress\u{2026}", context::CompressDialog).icon(Icon::Compress),
+        );
         if single && first.is_some_and(|row| row.picture) {
             place.push(MenuItem::action("Rotate left", context::RotateLeft).icon(Icon::RotateLeft));
             place.push(
@@ -756,6 +787,7 @@ mod tests {
             original: false,
             picture: false,
             label: 0,
+            archive: None,
         }
     }
 
@@ -807,6 +839,7 @@ mod tests {
             source,
             rows,
             in_search,
+            compress_name: "Name".to_owned(),
         }
     }
 
@@ -915,7 +948,8 @@ mod tests {
                 "  Gray",
                 "  -",
                 "  Clear label",
-                "Compress to ZIP",
+                "Compress to “Name.zip”",
+                "Compress…",
                 "-",
                 "More >",
                 "  Copy name",
@@ -996,7 +1030,8 @@ mod tests {
                 "  Gray",
                 "  -",
                 "  Clear label",
-                "Compress to ZIP",
+                "Compress to “Name.zip”",
+                "Compress…",
                 "-",
                 "More >",
                 "  Copy names",

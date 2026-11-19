@@ -78,6 +78,9 @@ pub const PDF_INPUT: &str = "PdfInput";
 /// Key context of a focusable button.
 pub const BUTTON: &str = "Button";
 
+/// Key context of the Compress sheet (`components/compress_sheet.rs`).
+pub const COMPRESS_SHEET: &str = "CompressSheet";
+
 /// Key context of the strip that asks about resource forks above the footer.
 pub const COPY_STRIP: &str = "CopyStrip";
 
@@ -204,8 +207,16 @@ pub mod context {
             RotateLeft,
             /// Turn the selected picture a quarter turn to the right.
             RotateRight,
-            /// Put the selected files in a new ZIP archive beside them.
+            /// Put the selected files in a new ZIP archive beside them (one click).
             Compress,
+            /// Open the Compress sheet: format, level, name and password.
+            CompressDialog,
+            /// Extract the selected archives into the folder shown.
+            ExtractHere,
+            /// Extract each selected archive into a new folder named for it.
+            ExtractToFolder,
+            /// Extract the selected archives into a folder chosen in the system prompt.
+            ExtractTo,
             /// Label the selection red.
             LabelRed,
             /// Label the selection orange.
@@ -784,6 +795,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary--", quick_look::PdfZoomOut, panel),
         KeyBinding::new("secondary-0", quick_look::PdfFitWidth, panel),
     ]);
+    cx.bind_keys([KeyBinding::new("escape", pdf::Close, Some(COMPRESS_SHEET))]);
     let pdf_input = Some(PDF_INPUT);
     cx.bind_keys([
         KeyBinding::new("enter", pdf::Confirm, pdf_input),

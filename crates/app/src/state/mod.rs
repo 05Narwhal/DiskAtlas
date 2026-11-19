@@ -21,6 +21,7 @@ pub mod byte_view;
 pub mod bytes;
 pub mod checksum;
 pub mod columns;
+pub mod compress;
 pub mod device_access;
 pub mod dnd;
 pub mod facts;

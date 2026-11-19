@@ -22,18 +22,19 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::{
     Bounds, Context, Corner, Div, Entity, FocusHandle, FontWeight, IntoElement, MouseButton,
     Pixels, Render, SharedString, Stateful, Subscription, Window, anchored, canvas, deferred, div,
-    point, prelude::*,
+    point, prelude::*, px,
 };
 
 use crate::components::sidebar::tooltip;
 use crate::keymap::{BUTTON, COPY_DETAILS, COPY_STRIP, controls, transfers as actions};
 use crate::state::transfers::Transfers;
 use crate::theme::{
-    Colors, Theme, metrics,
+    Colors, Theme, metrics, motion,
     scale::{elevation, radius, space, text},
 };
 
@@ -84,6 +85,8 @@ pub struct ForkStrip {
     shown: bool,
     /// Where the keyboard was before the strip took it.
     previous: Option<FocusHandle>,
+    /// The strip coming in, from the moment it appeared.
+    entrance: Option<motion::Entrance>,
     _subscription: Subscription,
 }
 
@@ -94,6 +97,12 @@ impl ForkStrip {
             let showing = transfers.read(cx).pending().is_some();
             if showing && !this.shown {
                 this.previous = window.focused(cx);
+                this.entrance = Some(motion::Entrance::new(
+                    motion::FOLDER_SLIDE,
+                    motion::STANDARD,
+                    Instant::now(),
+                    motion::reduced(cx),
+                ));
                 window.focus(&this.copy);
             } else if !showing
                 && this.shown
@@ -112,6 +121,7 @@ impl ForkStrip {
             cancel: cx.focus_handle().tab_stop(true),
             shown: false,
             previous: None,
+            entrance: None,
             _subscription: subscription,
         }
     }
@@ -143,7 +153,7 @@ impl ForkStrip {
 }
 
 impl Render for ForkStrip {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(keep) = self
             .transfers
             .read(cx)
@@ -180,8 +190,18 @@ impl Render for ForkStrip {
             .on_action(cx.listener(|this, _: &controls::Press, _, cx| this.cancel(cx)))
             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)));
 
+        let frame = self
+            .entrance
+            .and_then(|entrance| entrance.at(Instant::now()));
+        if frame.is_some() {
+            window.request_animation_frame();
+        }
+        let (offset, opacity) = frame.unwrap_or((0.0, 1.0));
         div()
             .id("copy-strip")
+            .relative()
+            .top(px(offset))
+            .opacity(opacity)
             .key_context(COPY_STRIP)
             .on_action(cx.listener(|this, _: &actions::CancelAsk, _, cx| this.cancel(cx)))
             .flex_none()

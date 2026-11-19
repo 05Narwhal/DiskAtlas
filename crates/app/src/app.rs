@@ -239,6 +239,7 @@ impl Workspace {
                 cx.new(|_| crate::state::thumbnails::Thumbnails::new()),
                 search.clone(),
                 filter_row.clone(),
+                transfers.clone(),
                 window,
                 cx,
             )

@@ -423,6 +423,10 @@ pub mod metrics {
     pub const DETAILS_COPY_HEIGHT: Pixels = px(32.);
     /// Height of a button of the Data | Resource switch in the header's meta line.
     pub const QUICK_LOOK_FORK_HEIGHT: Pixels = px(20.);
+    /// Width of the Compress sheet.
+    pub const COMPRESS_SHEET_WIDTH: Pixels = px(400.);
+    /// Width of the labels (Name, Format, ...) in the Compress sheet.
+    pub const COMPRESS_LABEL_WIDTH: Pixels = px(72.);
     /// Margin between the content well and the panel's edges.
     pub const QUICK_LOOK_WELL_MARGIN: Pixels = px(16.);
     /// Height of a row of the bytes view's grid.

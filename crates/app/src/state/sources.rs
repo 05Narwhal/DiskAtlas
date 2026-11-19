@@ -24,14 +24,15 @@
 //! that decide what a disk contains ([`lay_out`], [`prepare`]) are plain and GPUI-free so they can
 //! be tested with in-memory disks.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use crate::state::archives::{eviction_choice, open_failure_text};
+use crate::state::archives::{ExtractMode, archive_stem, eviction_choice, open_failure_text};
 use crate::state::device_access::DeviceAccess;
 use crate::state::navigation::{Location, Navigation};
+use crate::state::transfers::{Spec, Transfers, Work};
 use disk_atlas_lib::archive::{ArchiveFs, ArchiveOptions, ExtractionCache};
 use disk_atlas_lib::error::{Error, Result as EngineResult};
 use disk_atlas_lib::fs::native::{self, NativeFs};
@@ -49,7 +50,10 @@ use disk_atlas_lib::ipc::{Device, HelperSession};
 use disk_atlas_lib::mac::sidecar_fs::SidecarFs;
 use disk_atlas_lib::mac::trash::{TrashFolder, find_trash};
 use disk_atlas_lib::partition::{self, Guid, Partition, PartitionType, Scheme, TypeHint};
-use gpui::{Context, Entity, EventEmitter, SharedString, Subscription, Task, WeakEntity};
+use gpui::{
+    AnyWindowHandle, App, Context, Entity, EventEmitter, SharedString, Subscription, Task,
+    WeakEntity,
+};
 use std::sync::{Mutex, OnceLock};
 
 /// Names a source for as long as the app runs.
@@ -464,11 +468,34 @@ pub enum SourcesEvent {
     },
 }
 
-/// An archive that needs a password before it opens: the sheet asks, then the open is retried.
+/// What to do with an archive once it is open.
+#[derive(Clone)]
+enum ArchiveThen {
+    /// Show it as a folder: `navigation` goes to its top, with `outer` before it.
+    Show {
+        outer: Location,
+        navigation: WeakEntity<Navigation>,
+    },
+    /// Extract it (a transfers job).
+    Extract(ExtractRequest),
+}
+
+/// "Extract here", "Extract to a folder named for the archive" or "Extract to..." for one
+/// archive file.
+#[derive(Clone)]
+pub struct ExtractRequest {
+    pub mode: ExtractMode,
+    /// The folder the extract writes into.
+    pub dest: PathBuf,
+    pub transfers: Entity<Transfers>,
+    /// The window that asked, for the toast at the end.
+    pub origin: Option<AnyWindowHandle>,
+}
+
+/// An archive that needs a password before it opens: the strip asks, then the open is retried.
 struct PasswordAsk {
     path: PathBuf,
-    outer: Location,
-    navigation: WeakEntity<Navigation>,
+    then: ArchiveThen,
     /// A password was tried and refused.
     wrong: bool,
 }
@@ -499,6 +526,27 @@ fn open_archive_file(
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     ArchiveFs::open(source, &name, opts)
+}
+
+/// Queues the extract of the open archive file `path` (its filesystem is `fs`).
+fn start_extract(path: &Path, fs: Arc<dyn FileSystem>, request: &ExtractRequest, cx: &mut App) {
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let spec = Spec {
+        work: Work::Extract {
+            fs,
+            mode: request.mode,
+            stem: archive_stem(&name),
+        },
+        dest: request.dest.clone(),
+        total_bytes: None,
+        resource_forks: false,
+        origin: request.origin,
+    };
+    request
+        .transfers
+        .update(cx, |transfers, cx| transfers.enqueue_spec(spec, cx));
 }
 
 impl EventEmitter<SourcesEvent> for Sources {}
@@ -1088,8 +1136,12 @@ pub struct Sources {
     archive_request: u64,
     /// The one extraction cache of the app, made when the first archive opens.
     archive_cache: Arc<OnceLock<Option<Arc<ExtractionCache>>>>,
-    /// The archive waiting for a password.
-    password_ask: Option<PasswordAsk>,
+    /// The archives waiting for a password, the one the strip asks about first. An open for the
+    /// window replaces the one before it; extracts queue behind each other.
+    password_asks: VecDeque<PasswordAsk>,
+    /// The archive being opened for a window, until it arrives, asks or fails (the footer says
+    /// "Opening ...").
+    opening: Option<SharedString>,
     /// The navigation of every window, to tell which archives a window shows.
     navigations: Vec<WeakEntity<Navigation>>,
     _tasks: Vec<Task<()>>,
@@ -1280,7 +1332,8 @@ impl Sources {
             archive_clock: 0,
             archive_request: 0,
             archive_cache: Arc::new(OnceLock::new()),
-            password_ask: None,
+            password_asks: VecDeque::new(),
+            opening: None,
             navigations: Vec::new(),
             _tasks: vec![home_task, roots_task, disks_task, volumes_task, poll_task],
             _access: cx.observe_global::<DeviceAccess>(|this, cx| this.rescan_with_helper(cx)),
@@ -1949,12 +2002,25 @@ impl Sources {
         navigation: WeakEntity<Navigation>,
         cx: &mut Context<Self>,
     ) {
-        self.begin_archive(path, outer, navigation, None, cx);
+        self.begin_archive(path, ArchiveThen::Show { outer, navigation }, None, cx);
+    }
+
+    /// Opens the archive file at `path` in the background (an archive already open is reused,
+    /// and one opened only for this is not added as a source) and queues the extract of its top
+    /// level as a transfers job. A password-protected one asks first, like `open_archive`; a
+    /// failure is a footer notice.
+    pub fn extract_archive(
+        &mut self,
+        path: PathBuf,
+        request: ExtractRequest,
+        cx: &mut Context<Self>,
+    ) {
+        self.begin_archive(path, ArchiveThen::Extract(request), None, cx);
     }
 
     /// The archive waiting for a password: its file name, and whether a password was refused.
     pub fn password_ask(&self) -> Option<(SharedString, bool)> {
-        self.password_ask.as_ref().map(|ask| {
+        self.password_asks.front().map(|ask| {
             let name = ask.path.file_name().map_or_else(
                 || ask.path.display().to_string(),
                 |name| name.to_string_lossy().into_owned(),
@@ -1963,19 +2029,24 @@ impl Sources {
         })
     }
 
-    /// Tries the password the sheet collected.
+    /// The name of the archive being opened for a window, while it opens.
+    pub fn opening(&self) -> Option<&SharedString> {
+        self.opening.as_ref()
+    }
+
+    /// Tries the password the strip collected.
     pub fn submit_archive_password(&mut self, password: String, cx: &mut Context<Self>) {
-        let Some(ask) = self.password_ask.take() else {
+        let Some(ask) = self.password_asks.pop_front() else {
             return;
         };
         cx.notify();
-        self.begin_archive(ask.path, ask.outer, ask.navigation, Some(password), cx);
+        self.begin_archive(ask.path, ask.then, Some(password), cx);
     }
 
     /// Drops the question without opening the archive.
     pub fn cancel_archive_password(&mut self, cx: &mut Context<Self>) {
         self.archive_request = self.archive_request.wrapping_add(1);
-        if self.password_ask.take().is_some() {
+        if self.password_asks.pop_front().is_some() {
             cx.notify();
         }
     }
@@ -1983,20 +2054,35 @@ impl Sources {
     fn begin_archive(
         &mut self,
         path: PathBuf,
-        outer: Location,
-        navigation: WeakEntity<Navigation>,
+        then: ArchiveThen,
         password: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.archive_request = self.archive_request.wrapping_add(1);
-        let request = self.archive_request;
-        self.password_ask = None;
+        let for_window = matches!(then, ArchiveThen::Show { .. });
+        // Only the latest open for a window counts: a newer one drops the older answer and
+        // question. Extracts are not stale for that reason; each runs.
+        let request = if for_window {
+            self.archive_request = self.archive_request.wrapping_add(1);
+            self.password_asks
+                .retain(|ask| !matches!(ask.then, ArchiveThen::Show { .. }));
+            self.archive_request
+        } else {
+            self.archive_request
+        };
         if password.is_none()
             && let Some(id) = self.find_archive(&path)
         {
             self.touch_archive(id);
-            self.show_archive(id, outer, &navigation, cx);
+            self.arrived(id, &path, then, cx);
             return;
+        }
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        if for_window {
+            self.opening = Some(SharedString::from(name));
+            cx.notify();
         }
         let gigabytes = cx
             .try_global::<crate::state::settings::Settings>()
@@ -2017,10 +2103,10 @@ impl Sources {
                 .spawn(async move { open_archive_file(&file, dir, cache_bytes, &cache, secret) })
                 .await;
             this.update(cx, |this, cx| {
-                if this.archive_request != request {
+                if for_window && this.archive_request != request {
                     return;
                 }
-                this.finish_archive(path, outer, navigation, tried, opened, cx);
+                this.finish_archive(path, then, tried, opened, cx);
             })
             .ok();
         })
@@ -2030,30 +2116,41 @@ impl Sources {
     fn finish_archive(
         &mut self,
         path: PathBuf,
-        outer: Location,
-        navigation: WeakEntity<Navigation>,
+        then: ArchiveThen,
         tried: bool,
         opened: EngineResult<Arc<ArchiveFs>>,
         cx: &mut Context<Self>,
     ) {
+        if matches!(then, ArchiveThen::Show { .. }) {
+            self.opening = None;
+            cx.notify();
+        }
         let name = path.file_name().map_or_else(
             || path.display().to_string(),
             |name| name.to_string_lossy().into_owned(),
         );
         match opened {
-            Ok(fs) => {
-                let id = match self.find_archive(&path) {
-                    Some(existing) => existing,
-                    None => self.add_archive(path, &name, fs, cx),
-                };
-                self.touch_archive(id);
-                self.show_archive(id, outer, &navigation, cx);
-            }
+            Ok(fs) => match then {
+                ArchiveThen::Show { .. } => {
+                    let id = match self.find_archive(&path) {
+                        Some(existing) => existing,
+                        None => self.add_archive(path.clone(), &name, fs, cx),
+                    };
+                    self.touch_archive(id);
+                    self.arrived(id, &path, then, cx);
+                }
+                ArchiveThen::Extract(request) => {
+                    let fs: Arc<dyn FileSystem> = match self.find_archive(&path) {
+                        Some(id) => self.source(id).map_or(fs, |source| source.fs.clone()),
+                        None => fs,
+                    };
+                    start_extract(&path, fs, &request, cx);
+                }
+            },
             Err(Error::PasswordRequired | Error::WrongPassword) => {
-                self.password_ask = Some(PasswordAsk {
+                self.password_asks.push_back(PasswordAsk {
                     path,
-                    outer,
-                    navigation,
+                    then,
                     wrong: tried,
                 });
                 cx.notify();
@@ -2062,6 +2159,22 @@ impl Sources {
                 text: open_failure_text(&name, &error),
                 failed: true,
             }),
+        }
+    }
+
+    /// The archive `id` is open: show it, or start the extract.
+    fn arrived(&mut self, id: SourceId, path: &Path, then: ArchiveThen, cx: &mut Context<Self>) {
+        match then {
+            ArchiveThen::Show { outer, navigation } => {
+                self.opening = None;
+                cx.notify();
+                self.show_archive(id, outer, &navigation, cx);
+            }
+            ArchiveThen::Extract(request) => {
+                if let Some(fs) = self.source(id).map(|source| source.fs.clone()) {
+                    start_extract(path, fs, &request, cx);
+                }
+            }
         }
     }
 

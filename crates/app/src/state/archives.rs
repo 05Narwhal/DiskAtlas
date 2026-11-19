@@ -52,6 +52,56 @@ pub fn eviction_choice(open: &[(SourceId, u64)], in_use: &[SourceId]) -> Option<
         .map(|(id, _)| *id)
 }
 
+/// Endings taken off an archive's name to make the folder an extract creates. The compound ones
+/// come first, so `a.tar.gz` gives `a`, not `a.tar`.
+const STEM_ENDINGS: [&str; 15] = [
+    ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tgz", ".tbz2", ".txz", ".zip", ".7z", ".rar",
+    ".tar", ".gz", ".bz2", ".xz", ".zst",
+];
+
+/// The name of the folder an extract makes for the archive file `name`: the name without its
+/// archive ending (all of `.tar.gz`, not just `.gz`). A name that is only an ending gives
+/// "Archive".
+pub fn archive_stem(name: &str) -> String {
+    // ASCII lower-casing keeps every byte offset, so the cut is valid in `name` too.
+    let lower = name.to_ascii_lowercase();
+    let stem = STEM_ENDINGS
+        .iter()
+        .find(|ending| lower.ends_with(**ending))
+        .map_or(name, |ending| &name[..name.len() - ending.len()]);
+    if stem.trim().is_empty() {
+        "Archive".to_owned()
+    } else {
+        stem.to_owned()
+    }
+}
+
+/// How "Extract here" and "Extract to\u{2026}" treat the top level: `Smart` copies a single
+/// top-level folder as it is; `Folder` always makes a folder named for the archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtractMode {
+    Smart,
+    Folder,
+}
+
+/// What an extract does with the archive's top level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtractPlan {
+    /// Copy the top-level entries straight into the destination.
+    Direct,
+    /// Make a new folder (a unique name from the archive's stem) and copy them into it.
+    Wrapped,
+}
+
+/// The decision, from whether each top-level entry is a folder. A single folder is not wrapped
+/// again by `Smart`; everything else, an empty archive included, is.
+pub fn extract_plan(mode: ExtractMode, root_is_folder: &[bool]) -> ExtractPlan {
+    match (mode, root_is_folder) {
+        (ExtractMode::Smart, [true]) => ExtractPlan::Direct,
+        _ => ExtractPlan::Wrapped,
+    }
+}
+
 /// The sentence for the footer when `name` could not be opened.
 pub fn open_failure_text(name: &str, error: &Error) -> String {
     match error {
@@ -103,6 +153,28 @@ mod tests {
         for name in ["zip", "notes.txt", "a.zip.txt", "archive", "", "a.docx"] {
             assert!(!is_archive_name(name), "{name}");
         }
+    }
+
+    #[test]
+    fn archive_stems_lose_the_whole_ending() {
+        assert_eq!(archive_stem("photos.zip"), "photos");
+        assert_eq!(archive_stem("src.TAR.GZ"), "src");
+        assert_eq!(archive_stem("a.b.tar.zst"), "a.b");
+        assert_eq!(archive_stem("x.tgz"), "x");
+        assert_eq!(archive_stem("notes.txt.gz"), "notes.txt");
+        assert_eq!(archive_stem("plain"), "plain");
+        assert_eq!(archive_stem(".zip"), "Archive");
+    }
+
+    #[test]
+    fn smart_extract_wraps_everything_but_a_single_folder() {
+        use ExtractMode::{Folder, Smart};
+        assert_eq!(extract_plan(Smart, &[true]), ExtractPlan::Direct);
+        assert_eq!(extract_plan(Smart, &[false]), ExtractPlan::Wrapped);
+        assert_eq!(extract_plan(Smart, &[true, false]), ExtractPlan::Wrapped);
+        assert_eq!(extract_plan(Smart, &[true, true]), ExtractPlan::Wrapped);
+        assert_eq!(extract_plan(Smart, &[]), ExtractPlan::Wrapped);
+        assert_eq!(extract_plan(Folder, &[true]), ExtractPlan::Wrapped);
     }
 
     #[test]
