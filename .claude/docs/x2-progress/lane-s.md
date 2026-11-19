@@ -151,7 +151,7 @@ None yet.
 - **`unsafe` reviewed line by line, accepted**: callback state `Box::into_raw`, freed after `archive_read_free`; callbacks behind `catch_unwind`, null state checked; `*out` points into the state's buffer, live until the next callback; strings copied at once; FFI types checked against the vendored headers (`la_ssize_t` = isize, `__LA_MODE_T` u16 on Windows, `time_t` i64 on MSVC).
 - **Memory audit** (table in `rar.rs`'s module doc, file:line): RAR4 PPMd ≤ 256 MiB, window ≤ 4 MiB; RAR5 window refused above 64 MiB (RAR7 big dictionaries error), ≤ 128 MiB with filter buffer; headers ≤ 2 MiB. Bounded inside libarchive only (no pre-check possible); ~260 MiB per open handle worst case.
 - Tests (6, fixtures decoded from libarchive's BSD test files, origin in `fixtures/rar/README.txt`): RAR4 list/read with symlink and empty folder, RAR5 stored and compressed, RAR5 solid out of order, encrypted entry and encrypted headers, every prefix plus ~97 flipped bytes per fixture without panic, declared-size cap. Fuzz target `archive_rar` + 4 seeds (type-checks, not run). Release build linked (CRT matches).
-- Checkpoint: fmt, clippy `-D warnings`, `cargo test --workspace` (lib 1194, app 982) pass. Engine only: no screenshots.
+- Checkpoint: fmt, clippy `-D warnings`, `cargo test --workspace` (lib 1206, app 1017 after rebase on P5–P8) pass; `dev` fast-forwarded. Engine only: no screenshots.
 
 ### Left / deviations (S4)
 
