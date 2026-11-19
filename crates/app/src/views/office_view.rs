@@ -100,7 +100,7 @@ impl OfficeView {
                     .flex_none()
                     .px(space::S8)
                     .py(space::S4)
-                    .rounded(radius::ROW)
+                    .rounded(radius::row())
                     .text_size(text::SMALL.size)
                     .text_color(if selected { colors.ink } else { colors.ink3 })
                     .when(selected, |tab| tab.bg(colors.field))

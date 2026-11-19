@@ -30,8 +30,8 @@ use disk_atlas_lib::fs::{FileSystem, NodeId, VolumeIdentity};
 use disk_atlas_lib::search::dict::Dictionaries;
 use disk_atlas_lib::search::kind::KindSet;
 use disk_atlas_lib::search::{
-    FileMeta, Hits, Index, MetaCache, MetaProgress, MetaQuery, MetaSource, Query, build, persist,
-    refine, terms,
+    BuildProgress, FileMeta, Hits, Index, MetaCache, MetaProgress, MetaQuery, MetaSource, Query,
+    build, persist, refine, refresh, terms,
 };
 use gpui::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 
@@ -676,6 +676,7 @@ impl Search {
         let id = source.id;
         let volume = matches!(source.kind, SourceKind::Volume { .. });
         let fs = source.fs;
+        let host_root = self.sources.read(cx).host_root(id).map(Path::to_path_buf);
         let cancel = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(AtomicU64::new(0));
         self.next_serial += 1;
@@ -687,7 +688,15 @@ impl Search {
             cx.spawn(async move |this, cx| {
                 let result = cx
                     .background_executor()
-                    .spawn(async move { run_job(fs.as_ref(), volume, &cancel, &progress) })
+                    .spawn(async move {
+                        run_job(
+                            fs.as_ref(),
+                            volume,
+                            host_root.as_deref(),
+                            &cancel,
+                            &progress,
+                        )
+                    })
                     .await;
                 this.update(cx, |this, cx| this.finish_build(id, serial, result, cx))
                     .ok();
@@ -1516,33 +1525,108 @@ fn save_dicts(path: &Path, dicts: &Dictionaries) {
     }
 }
 
-/// Gets the index of a filesystem: from the cache when a volume has a current saved one,
-/// otherwise by scanning it (then saving a volume's). `Ok(None)`: cancelled. Runs on the
-/// background executor.
+/// The identity under which a host folder's index is saved: an id made from its canonical path
+/// (case-folded on Windows, where paths are not case-sensitive), and no change marker, because
+/// the saved index is checked against the disk by [`refresh`] instead.
+fn host_identity(root: &Path) -> VolumeIdentity {
+    let path = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut text = path.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        text = text.to_lowercase();
+    }
+    // FNV-1a twice, from two bases, so 16 bytes come out. Stable across runs and releases,
+    // which `DefaultHasher` does not promise.
+    let hash = |basis: u64| {
+        text.bytes().fold(basis, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    };
+    let mut id = [0_u8; 16];
+    id[..8].copy_from_slice(&hash(0xcbf2_9ce4_8422_2325).to_le_bytes());
+    id[8..].copy_from_slice(&hash(0x8422_2325_cbf2_9ce4).to_le_bytes());
+    VolumeIdentity {
+        id,
+        change: [0; 16],
+    }
+}
+
+/// Loads the saved index at `path` of the volume `id` in whatever state it was saved.
+fn load_saved_by_id(path: &Path, id: [u8; 16]) -> Option<Index> {
+    let file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    match persist::load_by_id(&mut BufReader::new(file), len, id) {
+        Ok(index) => index,
+        Err(error) => {
+            tracing::debug!(%error, path = %path.display(), "a saved host index was not usable");
+            None
+        }
+    }
+}
+
+/// Gets the index of a filesystem. A volume with a current saved index loads it; a host folder
+/// with a saved one loads it and brings it up to date by folder times ([`refresh`]); anything
+/// else is scanned. The result is saved (a volume with an identity, any host folder). `Ok(None)`:
+/// cancelled. Runs on the background executor.
 fn run_job(
     fs: &dyn FileSystem,
     volume: bool,
+    host_root: Option<&Path>,
     cancel: &AtomicBool,
     progress: &AtomicU64,
 ) -> Result<Option<(Index, Dictionaries)>, Error> {
-    let identity = fs.identity().filter(|_| volume);
+    let identity = if volume {
+        fs.identity()
+    } else {
+        host_root.map(host_identity)
+    };
     let target = identity
         .zip(cache_dir(Os::current(), |name| std::env::var_os(name)))
         .map(|(identity, dir)| (identity, cache_file_name(&identity.id), dir));
+    let mut on_step = |step: BuildProgress| progress.store(step.entries, Ordering::Relaxed);
 
-    if let Some((identity, name, dir)) = &target
-        && let Some(index) = load_saved(&dir.join(name), *identity)
-    {
-        let dicts =
-            load_dicts(&dir.join(dict_file_name(name))).unwrap_or_else(|| Dictionaries::of(&index));
-        return Ok(Some((index, dicts)));
+    let mut index = None;
+    if let Some((identity, name, dir)) = &target {
+        let path = dir.join(name);
+        match host_root.filter(|_| !volume) {
+            None => {
+                if let Some(saved) = load_saved(&path, *identity) {
+                    let dicts = load_dicts(&dir.join(dict_file_name(name)))
+                        .unwrap_or_else(|| Dictionaries::of(&saved));
+                    return Ok(Some((saved, dicts)));
+                }
+            }
+            Some(root) => {
+                if let Some(saved) = load_saved_by_id(&path, identity.id) {
+                    let started = std::time::Instant::now();
+                    let Some((fresh, listed)) =
+                        refresh(root, &fs.info().name, &saved, cancel, &mut on_step)?
+                    else {
+                        return Ok(None);
+                    };
+                    tracing::debug!(
+                        listed,
+                        entries = fresh.len(),
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        "a saved host index was refreshed"
+                    );
+                    index = Some(fresh);
+                }
+            }
+        }
     }
 
-    let built = build(fs, cancel, &mut |step| {
-        progress.store(step.entries, Ordering::Relaxed);
-    })?;
-    let Some(index) = built else {
-        return Ok(None);
+    let index = match index {
+        Some(index) => index,
+        None => {
+            let Some(built) = build(fs, cancel, &mut on_step)? else {
+                return Ok(None);
+            };
+            built
+        }
+    };
+    let index = match &target {
+        Some((identity, ..)) if !volume => index.with_identity(*identity),
+        _ => index,
     };
 
     let dicts = Dictionaries::of(&index);

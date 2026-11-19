@@ -1321,6 +1321,21 @@ impl Render for QuickLookPanel {
             Tab::Bytes => self.bytes.clone().into_any_element(),
             Tab::Details => self.details_tab(&colors, cx),
         };
+        // A preview or tab arriving fades in (X1 §9); the key changes with the file and the tab.
+        let body = if self.reduced_motion || tab == Tab::Bytes {
+            body
+        } else {
+            let key = self.quick_look.read(cx).generation() * 4 + tab as u64;
+            div()
+                .size_full()
+                .child(body)
+                .with_animation(
+                    ("quick-look-body", key as usize),
+                    motion::QUICK.animation(),
+                    |body, delta| body.opacity(delta),
+                )
+                .into_any_element()
+        };
         let panel = div()
             .key_context(QUICK_LOOK)
             .track_focus(&self.focus)

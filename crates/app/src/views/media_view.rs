@@ -42,7 +42,7 @@ use crate::media::{
 use crate::preview::media::{MediaKind, MediaPreview, clock_text};
 use crate::theme::{
     Colors, Theme, fonts, metrics, motion,
-    scale::{radius, space, text},
+    scale::{elevation, radius, space, text},
 };
 
 /// Seconds the arrow keys move.
@@ -403,6 +403,8 @@ impl MediaView {
         colors: &Colors,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let theme = Theme::get(cx);
+        let (edge, appearance) = (theme.edge(), theme.appearance);
         let total = player.duration().unwrap_or(0.0);
         let at = self
             .scrub
@@ -428,7 +430,7 @@ impl MediaView {
                 .rounded(radius::mark())
                 .bg(colors.raised)
                 .border_1()
-                .border_color(colors.line)
+                .border_color(edge)
                 .text_size(text::SMALL.size)
                 .text_color(colors.ink)
                 .font(fonts::ui_font())
@@ -487,8 +489,9 @@ impl MediaView {
             .px(space::S12)
             .rounded(radius::field())
             .border_1()
-            .border_color(colors.line)
-            .bg(colors.sheet)
+            .border_color(edge)
+            .bg(colors.raised)
+            .shadow(elevation::popover(appearance, colors))
             .opacity(self.shown)
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 this.over_controls = *hovered;

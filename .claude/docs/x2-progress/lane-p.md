@@ -171,3 +171,23 @@ Built:
 ## Hand-check for Julian (P7 part 1)
 - Search a folder with photos and a few extensions, then type `canon`, `jp`, `20`, `red` in the field: values that exist are listed first with counts ("· 1,204"); a kind or colour label nobody uses is missing; nonsense text offers nothing.
 - After searching Home, `C:\` and `X:\` in one session (the index budget): Task Manager stays under about 1.5 GB; going back to the first place re-indexes it with the "Indexing…" status. (S1's CPM / Seelen check is for this.)
+
+## P8 done (2026-11-19)
+- Rebased on `dev` (L7). L7 had turned `scale::radius::{ROW,FIELD,MARK}` into functions; five lane-P sites (`components/markdown.rs`, `views/office_view.rs`, `views/pdf_view.rs`) no longer compiled and now call `radius::row()/field()/mark()`.
+- Glass look (L7's `Theme::edge()`, `shape`, `raised` veil): search suggestion list uses `shape.radius_large`, the highlight rim and the popover shadow; the video control bar floats on `raised` with rim and shadow (was opaque `sheet`); the scrub hover time uses the rim. Audit found no colour literals, no literal durations and no `radius::CONST` left in the P surfaces (Quick Look, pane, PDF, CSV, Office, 3D, player).
+- Motion: Quick Look body (Preview and Details tabs) cross-fades in when the file or tab changes (`motion::QUICK`, keyed by generation and tab; none under reduced motion). Already present and left as is: suggestions fade, controls fade, PDF page fade, Quick Look open fade, chips.
+- Also fixed `clippy::type_complexity` in `lib/src/search/build.rs` (`ScanFn` alias; newer clippy than P7 part 1 was checked with).
+- Checkpoint gates: fmt, clippy `-D warnings` (workspace), `cargo test --workspace` pass. Dark screenshot of the suggestion list (`shots/p8-search-dark.png`) checked: rim and radius show. **Light screenshots not taken** (would need the OS or Settings theme flipped; the surfaces use the same tokens L7 checked in light).
+- **dev fast-forward NOT done**: lane S has not reviewed P5's `preview_handler.rs` `unsafe` (ask in `lane-s.md`), and P7 part 2 is still open. Rebase on `dev` is current.
+
+## P8 left
+- The body fade is keyed by load generation: a preview that arrives later within the same generation replaces its placeholder without a fade.
+- Blur is not captured by the shot tool; Julian checks glass live.
+
+## Hand-check for Julian (P8)
+- Type `re` in the search field: the list has a light rim, rounded like menus, and fades in. Open a video in Quick Look: the control bar is translucent with a rim; hover the scrub bar: the time tip has the rim.
+- Arrow between files in Quick Look: content fades in rather than snapping.
+- Night and Day both.
+
+## What remains in lane P
+P7 part 2 (host index persistence + incremental refresh, shared index store, "Name contains" row, measurements), then the lane's dev fast-forward after lane S accepts P5's `unsafe`.

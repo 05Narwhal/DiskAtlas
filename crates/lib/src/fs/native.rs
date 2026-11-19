@@ -33,7 +33,7 @@ use crate::io::file::FileSource;
 use crate::io::space::volume_space;
 
 /// The id of the top folder. `NodeId(0)` is never handed out.
-const ROOT: NodeId = NodeId(1);
+pub(crate) const ROOT: NodeId = NodeId(1);
 
 /// The first id [`FileSystem::scan`] on a [`NativeFs`] hands out; each
 /// scan counts up from here. Scan ids are never interned: they are valid
@@ -192,6 +192,11 @@ impl NativeFs {
         })
     }
 
+    /// The host folder this filesystem is rooted at.
+    pub fn root_path(&self) -> &Path {
+        &self.inner.root_path
+    }
+
     /// The host path of a node this filesystem has handed out. `None` for an
     /// unknown id.
     pub fn path(&self, node: NodeId) -> Option<PathBuf> {
@@ -277,7 +282,7 @@ fn is_unsafe_name(name: &str) -> bool {
     name.contains(separators)
 }
 
-fn timestamp(time: io::Result<std::time::SystemTime>) -> Option<Timestamp> {
+pub(crate) fn timestamp(time: io::Result<std::time::SystemTime>) -> Option<Timestamp> {
     time.ok().map(Timestamp::from_system_time)
 }
 
@@ -528,15 +533,15 @@ fn scan_tree(
 }
 
 /// What one listing call learns about an entry before it has an id.
-struct Gathered {
-    name: OsString,
-    kind: NodeKind,
-    size: Option<u64>,
-    modified: Option<Timestamp>,
-    flags: EntryFlags,
+pub(crate) struct Gathered {
+    pub(crate) name: OsString,
+    pub(crate) kind: NodeKind,
+    pub(crate) size: Option<u64>,
+    pub(crate) modified: Option<Timestamp>,
+    pub(crate) flags: EntryFlags,
 }
 
-fn gather(entry: &StdDirEntry) -> Gathered {
+pub(crate) fn gather(entry: &StdDirEntry) -> Gathered {
     let name = entry.file_name();
     // Does not follow links; free on Windows, one stat elsewhere.
     let meta = entry.metadata().ok();
