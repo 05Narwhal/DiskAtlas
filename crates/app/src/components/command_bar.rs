@@ -697,7 +697,7 @@ fn base_button(id: impl Into<gpui::ElementId>, wide: bool, colors: &Colors) -> S
         .h(size::BAR_BUTTON)
         .min_w(size::BAR_BUTTON)
         .when(wide, |button| button.px(space::S8))
-        .rounded(radius::ROW)
+        .rounded(radius::row())
         .text_size(text::BODY.size)
         .text_color(colors.ink)
 }

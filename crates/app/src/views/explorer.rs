@@ -2992,7 +2992,7 @@ impl Explorer {
                         .justify_center()
                         .h(size::CONTROL)
                         .px(space::S16)
-                        .rounded(radius::FIELD)
+                        .rounded(radius::field())
                         .border_1()
                         .border_color(colors.line)
                         .text_color(colors.ink)
@@ -3119,7 +3119,7 @@ impl Explorer {
                         .justify_center()
                         .h(size::CONTROL)
                         .px(space::S16)
-                        .rounded(radius::FIELD)
+                        .rounded(radius::field())
                         .border_1()
                         .border_color(colors.line)
                         .text_color(colors.ink)
@@ -3298,7 +3298,7 @@ impl Render for Explorer {
                 .left(metrics::ROW_INSET)
                 .right(metrics::ROW_INSET)
                 .h(Density::default().row_height())
-                .rounded(radius::ROW)
+                .rounded(radius::row())
                 .bg(colors.mark)
         });
         let listing = self.listing.read(cx);

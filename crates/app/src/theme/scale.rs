@@ -34,20 +34,48 @@ pub mod space {
     pub const S48: Pixels = px(48.);
 }
 
-/// Corner radii.
+/// Corner radii, from the active theme's `shape` (`set_shape`). Marks use `radius_small`, rows
+/// `radius`, fields `radius` + 2, wells `radius_large`, the sheet `radius_large` + 2; the
+/// built-ins give 4, 6, 8, 10 and 12.
 pub mod radius {
     use gpui::{Pixels, px};
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+    static SMALL: AtomicU32 = AtomicU32::new(4f32.to_bits());
+    static MEDIUM: AtomicU32 = AtomicU32::new(6f32.to_bits());
+    static LARGE: AtomicU32 = AtomicU32::new(10f32.to_bits());
+
+    /// Makes the theme's three radii the base of every corner.
+    pub fn set_shape(small: Pixels, medium: Pixels, large: Pixels) {
+        SMALL.store(f32::from(small).to_bits(), Relaxed);
+        MEDIUM.store(f32::from(medium).to_bits(), Relaxed);
+        LARGE.store(f32::from(large).to_bits(), Relaxed);
+    }
+
+    fn get(slot: &AtomicU32, extra: f32) -> Pixels {
+        px(f32::from_bits(slot.load(Relaxed)) + extra)
+    }
 
     /// Small marks.
-    pub const MARK: Pixels = px(4.);
+    pub fn mark() -> Pixels {
+        get(&SMALL, 0.)
+    }
     /// Rows and controls.
-    pub const ROW: Pixels = px(6.);
+    pub fn row() -> Pixels {
+        get(&MEDIUM, 0.)
+    }
     /// Fields and buttons.
-    pub const FIELD: Pixels = px(8.);
+    pub fn field() -> Pixels {
+        get(&MEDIUM, 2.)
+    }
     /// Wells and popovers.
-    pub const WELL: Pixels = px(10.);
+    pub fn well() -> Pixels {
+        get(&LARGE, 0.)
+    }
     /// The sheet's corner and the Quick Look content area.
-    pub const SHEET: Pixels = px(12.);
+    pub fn sheet() -> Pixels {
+        get(&LARGE, 2.)
+    }
 }
 
 /// Fixed sizes.

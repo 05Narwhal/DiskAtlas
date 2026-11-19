@@ -629,7 +629,7 @@ impl Sidebar {
             .items_center()
             .justify_center()
             .size(px(20.))
-            .rounded(radius::ROW)
+            .rounded(radius::row())
             .border_1()
             .border_color(gpui::transparent_black())
             .cursor_pointer()
@@ -1022,7 +1022,7 @@ impl Sidebar {
                 .items_center()
                 .justify_center()
                 .p(space::S4)
-                .rounded(radius::ROW)
+                .rounded(radius::row())
                 .cursor_pointer()
                 .opacity(if shown { 1.0 } else { 0.0 })
                 .group_hover(group, |style| style.opacity(1.0))
@@ -1101,7 +1101,7 @@ impl Sidebar {
             .pl(left)
             .pr(space::S8)
             .gap(space::S8)
-            .rounded(radius::ROW)
+            .rounded(radius::row())
             .cursor_pointer()
             // Preboot, Recovery and VM are rarely what anyone wants: dimmed.
             .text_color(if is_quiet_role(source.role) {
@@ -1200,7 +1200,7 @@ impl Sidebar {
             .pl(metrics::ROW_PADDING)
             .pr(space::S8)
             .gap(space::S8)
-            .rounded(radius::ROW)
+            .rounded(radius::row())
             .cursor_pointer()
             .text_color(colors.ink)
             .hover(move |style| style.bg(hover))
@@ -1278,7 +1278,7 @@ impl Sidebar {
             .pl(metrics::ROW_PADDING)
             .pr(space::S8)
             .gap(space::S8)
-            .rounded(radius::ROW)
+            .rounded(radius::row())
             .cursor_pointer()
             .text_color(colors.ink)
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1366,7 +1366,7 @@ impl Sidebar {
             .pl(metrics::ROW_PADDING + space::S8 + space::S8)
             .pr(space::S8)
             .gap(space::S8)
-            .rounded(radius::ROW)
+            .rounded(radius::row())
             .cursor_pointer()
             .text_color(colors.ink2)
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1544,7 +1544,7 @@ impl Sidebar {
             .pl(metrics::ROW_PADDING + space::S8 + space::S16)
             .pr(space::S8)
             .gap(space::S8)
-            .rounded(radius::ROW)
+            .rounded(radius::row())
             .cursor_pointer()
             .text_size(text::SMALL.size)
             .text_color(colors.ink3)
@@ -1595,7 +1595,7 @@ impl Sidebar {
             .py(space::S4)
             .pl(metrics::ROW_PADDING + space::S8 + space::S16 + space::S16)
             .pr(space::S8)
-            .rounded(radius::ROW)
+            .rounded(radius::row())
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.sources
@@ -1747,7 +1747,7 @@ impl Sidebar {
             .gap(space::S4)
             .py(space::S4)
             .px(metrics::ROW_PADDING)
-            .rounded(radius::ROW)
+            .rounded(radius::row())
             .cursor_pointer()
             .text_color(colors.ink2)
             .hover(move |style| style.bg(hover))
@@ -1849,7 +1849,7 @@ impl Sidebar {
             .pl(metrics::ROW_PADDING + space::S8)
             .pr(space::S8)
             .gap(space::S8)
-            .rounded(radius::ROW)
+            .rounded(radius::row())
             .cursor_pointer()
             .text_size(text::SMALL.size)
             .text_color(colors.ink3)
@@ -1893,7 +1893,7 @@ impl Sidebar {
             .py(space::S4)
             .pl(metrics::ROW_PADDING + space::S8 + space::S16)
             .pr(space::S8)
-            .rounded(radius::ROW)
+            .rounded(radius::row())
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 let to = Location::root(&target);
@@ -1971,7 +1971,7 @@ fn usage_bar(segments: &[Segment], colors: &Colors) -> Div {
         .relative()
         .w_full()
         .h(metrics::DISK_BAR_HEIGHT)
-        .rounded(radius::MARK)
+        .rounded(radius::mark())
         .overflow_hidden()
         .bg(track)
         .children(segments.iter().map(|segment| {

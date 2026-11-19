@@ -991,7 +991,7 @@ impl Menu {
             .gap(space::S8)
             .h(metrics::MENU_ITEM_HEIGHT)
             .px(space::S8)
-            .rounded(radius::ROW)
+            .rounded(radius::row())
             .whitespace_nowrap()
             .child(mark)
             .child(div().flex_1().min_w_0().truncate().child(label.clone()));
@@ -1091,7 +1091,7 @@ impl Menu {
                     .items_center()
                     .justify_center()
                     .h(metrics::MENU_ITEM_HEIGHT)
-                    .rounded(radius::ROW)
+                    .rounded(radius::row())
                     .border_1()
                     .border_color(gpui::transparent_black())
                     .child(

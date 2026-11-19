@@ -209,6 +209,11 @@ fn install(data: Arc<ThemeData>, transparency: bool, cx: &mut App) {
     theme.warnings.extend(font_notes);
     crate::assets::set_overrides(&data.icons.overrides);
     scale::set_row_bases(data.density.row_height, data.density.sidebar_row);
+    scale::radius::set_shape(
+        data.shape.radius_small,
+        data.shape.radius,
+        data.shape.radius_large,
+    );
     let target = shown_colors(&data, transparency);
     let fade = from.filter(|from| *from != target);
     if let Some(from) = fade {

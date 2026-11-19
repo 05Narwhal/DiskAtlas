@@ -1024,7 +1024,7 @@ impl Render for Workspace {
                             .min_w_0()
                             .bg(colors.sheet)
                             .shadow(elevation::sheet(appearance, &colors))
-                            .rounded_tl(radius::SHEET)
+                            .rounded_tl(radius::sheet())
                             .overflow_hidden()
                             .flex()
                             .flex_col()

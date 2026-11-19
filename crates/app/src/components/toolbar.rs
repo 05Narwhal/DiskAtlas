@@ -526,7 +526,7 @@ impl FilterRow {
             .gap(space::S8)
             .h(size::CONTROL_SEGMENT)
             .px(metrics::FILTER_CONTROL_PADDING)
-            .rounded(radius::ROW)
+            .rounded(radius::row())
             .border_1()
             .border_color(edge)
             .bg(fill)

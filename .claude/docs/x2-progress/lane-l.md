@@ -214,3 +214,19 @@ fmt, clippy `-D warnings` and `cargo test --workspace` (1162 lib, 977 app) pass 
 
 ### Hand-check for Julian
 - Right-click a file in Night and Day: the menu has a light rim and shows the desktop through it. Tooltips and toasts likewise.
+
+## L7, session 3 (2026-11-19, Sonnet): radii, light screens, motion audit. L7 complete.
+
+### Done
+- `shape.*` radii are live everywhere: `scale::radius` is now functions (`mark()`, `row()`, `field()`, `well()`, `sheet()`) fed by `radius::set_shape` at theme install (small, radius, radius+2, large, large+2; built-ins give today's 4/6/8/10/12). All 94 call sites moved.
+- Light screenshots checked: main, Recycle Bin, picker, space map, Quick Look, View menu (`shots/l7-*-light.png`). Fixed what they showed: the Recycle Bin rows ignored their column widths (header and values misaligned; rows now `w_full`, cells truncate inside their padding, widths 30/30/24/16).
+- Motion audit against X1 section 9: no literal animation durations outside `theme::motion` (only timers and timeouts); every L surface animates through `motion`/`Disclosure` as recorded in L2 to L6.
+- fmt, clippy `-D warnings`, `cargo test --workspace` pass.
+
+### Not done
+- Blur is not captured by the screenshot tool; Julian checks live (Win 10 resize lag too).
+- Gaps carried from L6: drag was never exercised by tool; poof fade on remove; keyboard reorder.
+- Recycle Bin long paths clip without an ellipsis glyph (GPUI shows none inside this cell); a tooltip would be the next step.
+
+### Hand-check for Julian
+- Light mode: Recycle Bin columns line up; menus have a rim. Try a theme with different `[shape]` radii: rows, fields and the sheet follow it live.

@@ -1456,7 +1456,7 @@ impl Render for StorageBar {
             .items_center()
             .justify_center()
             .size(size::BAR_BUTTON)
-            .rounded(radius::ROW)
+            .rounded(radius::row())
             .cursor_pointer()
             .hover(|style| style.bg(colors.hover))
             .tooltip(move |_, cx| {
@@ -1682,7 +1682,7 @@ impl StorageBar {
                 .id(label)
                 .px(space::S8)
                 .py(space::S2)
-                .rounded(radius::ROW)
+                .rounded(radius::row())
                 .text_size(text::SMALL.size)
                 .cursor_pointer()
                 .when(active, |d| d.bg(colors.hover).text_color(colors.ink))
@@ -2062,7 +2062,7 @@ impl StorageBar {
             let swatch = div()
                 .flex_none()
                 .size(metrics::STORAGE_CHIP_SWATCH)
-                .rounded(radius::MARK)
+                .rounded(radius::mark())
                 .bg(piece_color(piece, colors));
             let glyph = match piece {
                 Piece::Kind(class) => Some(Glyph::from_class(class)),
@@ -2074,7 +2074,7 @@ impl StorageBar {
                 .flex_row()
                 .items_center()
                 .gap(space::S4)
-                .rounded(radius::MARK)
+                .rounded(radius::mark())
                 .when(dim, |d| d.opacity(metrics::STORAGE_DIM_OPACITY))
                 .when(focused, |d| d.border_1().border_color(colors.ink))
                 .child(swatch)

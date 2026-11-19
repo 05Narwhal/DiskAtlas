@@ -36,7 +36,7 @@ pub fn rename_text(edit: &RenameEdit, colors: &Colors) -> Div {
         .max_w_full()
         .overflow_hidden()
         .px(metrics::HAIRLINE * 4.0)
-        .rounded(radius::MARK)
+        .rounded(radius::mark())
         .bg(colors.field)
         .border(metrics::HAIRLINE)
         .border_color(colors.ink3)
