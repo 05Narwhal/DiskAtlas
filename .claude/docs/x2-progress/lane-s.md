@@ -116,9 +116,35 @@ None yet.
 - Eject the ADATA (USB) from the sidebar with Explorer showing a folder on it: the message names `explorer.exe`; close it and Eject succeeds and the row slides out.
 - An SD card or USB stick: plug in, the row appears within 2 s; Eject.
 - A DVD drive if any: empty shows "No disc", Close tray works, a data disc opens.
+
 ## Asks for lane S (from P5, 2026-11-18): review `unsafe` before `dev` gets lane P's P5
 **Review `crates/app/src/platform/preview_handler.rs` line by line** (`opus-engineer` built it; every `unsafe` block carries a `// SAFETY:` comment). Branch `lane-p-preview`, worktree `.worktrees/lane-p`. P5's `dev` fast-forward is **pending** on this review; record "accepted" or the fixes here, and commit fixes on `lane-p-preview` (lane P is parked after P5 until its next session; if it is not, write the fixes as an ask back).
 - What it does: preview handler (`IPreviewHandler`) of a host file, created **out of process only** (`CLSCTX_LOCAL_SERVER`), on its own STA thread with a message loop, parented (`SetWindow`) to an owned popup made by `html_pane::imp::create_popup` (GPUI hides child windows). `IInitializeWithFile` then `IInitializeWithStream` then `IInitializeWithItem`.
 - Things to look at hardest: (1) the abandon logic: a handler that hangs inside a COM call cannot see Quit; `Shared` (`in_call`, `counted`, `exited`) and the process-wide `STUCK` counter (spawn refused at 3); (2) every COM call is bracketed by `shared.enter()` and followed by `is_abandoned()`; (3) drop order in `Session::drop` (Unload, release the handler, destroy the popup, then `CoUninitialize`); (4) `AssocQueryStringW` buffer handling in `handler_clsid`; (5) a poisoned lock is read through.
 - Checked live on this machine (Office click-to-run installed; Word and Excel handlers are `LocalServer32` = WINWORD.EXE / EXCEL.EXE): the handler shows in Quick Look for .docx and .xlsx, follows moves and resizes, hides with the tab, 0 popups after Esc, rapid Up/Down keeps one popup and no crash. Not tested: a handler that really hangs (the 5 s path is by construction), in-process-only handlers (fail cleanly: "Failed" and the built-in view shows), keyboard focus inside the handler (not wired: no `TranslateAccelerator`).
 - Also `unsafe` from earlier: P3's job object uses `win32job`, no `unsafe` of ours.
+- **Done: accepted with two fixes** (`ba18c96` on `dev`: post-abandon calls count as stuck, no timer re-arm with id 0); details in `lane-p.md`.
+
+## S4: archive engine (§3.4). In progress (session 1 of ~3, 2026-11-19)
+
+### Done (session 1, `756a5c1`, opus-engineer, lead reviewed the caps one by one: accepted)
+
+- `crates/lib/src/archive/`: `ArchiveFs::open(Arc<dyn BlockSource>, name_hint, ArchiveOptions) -> Result<Arc<ArchiveFs>>` implements `FileSystem` (read-only, `scan` walks the in-memory tree). `detect(head, name_hint) -> Option<ArchiveFormat>` (`#[non_exhaustive]`: Zip, Tar, TarGz/Bz2/Xz/Zst, Gz, Bz2, Xz, Zst). Files: `mod.rs`, `index.rs` (tree, names), `stream.rs` (`SourceReader`, codecs, `Guard`), `cache.rs`, `zip.rs`, `tar.rs`, `single.rs`, `tests.rs`, `fuzz_seeds.rs`.
+- Zip: zip64, deflate, deflate64, bzip2, lzma, xz, zstd, AES and ZipCrypto (`ArchiveOptions::password` callback; `Error::PasswordRequired` new, wrong password reuses `Error::WrongPassword`, whose text still says "volume"). Stored zip entries and plain-tar entries are ranges of the source; compressed entries ≤ 4 MiB decompress to memory, larger ones (and every compressed-tar or single-file entry) go through `ExtractionCache`.
+- Caps (`Limits`, each documented): 1M entries, 256 path components, 1024-byte names (both errors for the whole archive), bomb stop at > 1 GiB output and > 1000:1 (zip input = declared compressed size, which the zip crate bounds; tar/single input = bytes consumed), a zip entry may not pass its declared size, declared total ≤ max(1 GiB, 1000 × archive length), xz dictionary ≤ 256 MiB (`lzma-rust2` mem limit), zstd window at the crate's default limit (128 MiB). Names: per component through `sanitize` with `HostRules::Windows` everywhere, `Uniquer` for duplicates, lookup case-insensitive; `..`/`.`/empty dropped; symlinks listed with target, never followed; GNU sparse, devices, fifos are `NodeKind::Other` and do not open.
+- `ExtractionCache::new(dir, cap)` (default `DEFAULT_CACHE_BYTES` 2 GiB): clears its own `atlas-archive-*` files at creation, temp + rename, LRU, never evicts an open file, an entry larger than the cap is an error. Progress callback `Fn(done, Option<total>) -> bool` every 256 KiB; `false` gives the new `Error::Cancelled`.
+- New deps (workspace, commented): `tar` 0.4 (MIT/Apache), `flate2` 1.1 with `zlib-rs` (MIT/Apache), `zstd` 0.14 (MIT, C via `cc`, the same one zip's zstd uses), `lzma-rust2` 0.25 (Apache-2.0, already in the lock through zip). `zip` features extended.
+- Fuzz targets `archive_zip`, `archive_tar` (tar target also covers `.tar.gz`); seeds via the ignored `write_fuzz_seeds`. `fuzz/` type-checks on stable. Not run (Windows).
+- Checks: `cargo test -p disk-atlas-lib archive` 15 pass, clippy `-D warnings` clean.
+
+### Left for S4 session 2 and 3
+
+- **Session 2**: 7z through `sevenz-rust2` (LZMA, LZMA2, PPMd, BCJ, AES; solid blocks go through `ExtractionCache`), `ArchiveFormat::SevenZ`, fuzz target `archive_7z` with seeds. Then the writer: `archive::create(format, level, password, sources, dest)` for zip, 7z, tar.gz, tar.zst: streaming, progress, cancel, temp name + rename, never overwrites (unique name). Same caps and tests style.
+- **Session 3**: RAR 4/5 read-only through libarchive (Y5). No crate is known to build it statically on MSVC (`libarchive2` lists MSVC untested and wants vcpkg; `compress-tools` wants vcpkg; `libarchive_src` vendors the source, Linux only shown). CMake is installed here and libarchive's RAR/RAR5 readers need no compression libraries, so: try `libarchive_src` on MSVC, else vendor libarchive and build it from `build.rs` with the `cmake` crate (minimal options, no OpenSSL), hand-written FFI for the dozen calls (the `unsafe` is reviewed by the lead). If neither builds: **stop and ask Julian** (the rest ships without RAR).
+- Then S4's checkpoint: fmt, clippy, `cargo test --workspace`, rebase, fast-forward `dev`.
+
+### Notes for S5
+
+- Without `ArchiveOptions::cache` the engine makes a private cache in the system temp folder per pid (never cleared after a crash). The app must always pass one in its cache folder with `archive.cache_gb`.
+- `ArchiveFs` is not registered in `fs/probe`; S5 opens archives explicitly by `detect`.
+- Panics inside the `zip` and `tar` crates are not caught; fuzzing on Linux should cover them.
