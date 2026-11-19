@@ -492,6 +492,7 @@ fn shared_cache(
         dir.and_then(|dir| {
             #[cfg(windows)]
             sweep_spool(&dir, crate::platform::wpd::SPOOL_PREFIX);
+            sweep_spool(&dir, crate::platform::ios::SPOOL_PREFIX);
             ExtractionCache::new(dir, cache_bytes).ok()
         })
         .map(Arc::new)
@@ -2834,10 +2835,16 @@ mod tests {
     fn spool_sweep_removes_only_matching_files() {
         let dir = std::env::temp_dir().join(format!("atlas-sweep-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for name in ["atlas-wpd-1-0.bin", "atlas-wpd-2-1.bin", "keep.bin"] {
+        for name in [
+            "atlas-wpd-1-0.bin",
+            "atlas-wpd-2-1.bin",
+            "atlas-ios-3-2.bin",
+            "keep.bin",
+        ] {
             std::fs::write(dir.join(name), b"x").unwrap();
         }
         sweep_spool(&dir, "atlas-wpd-");
+        sweep_spool(&dir, crate::platform::ios::SPOOL_PREFIX);
         let mut left: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()
             .flatten()
