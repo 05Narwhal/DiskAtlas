@@ -231,9 +231,16 @@ impl Shared {
         }
     }
 
-    /// Marks a blocking call; the mark clears when the guard drops.
-    fn enter(&self) -> CallGuard<'_> {
-        self.lock().in_call = true;
+    /// Marks a blocking call; the mark clears when the guard drops. A call made after the UI
+    /// let go (`Unload` on the way out) counts as stuck at once, until the worker exits, so a
+    /// handler that hangs in it still holds back new workers.
+    fn enter(&self, stuck: &AtomicUsize) -> CallGuard<'_> {
+        let mut flags = self.lock();
+        flags.in_call = true;
+        if self.is_abandoned() && !flags.exited && !flags.counted {
+            flags.counted = true;
+            stuck.fetch_add(1, Ordering::AcqRel);
+        }
         CallGuard(self)
     }
 }
@@ -422,7 +429,7 @@ struct Session<'a> {
 impl Drop for Session<'_> {
     fn drop(&mut self) {
         if let Some(handler) = self.handler.take() {
-            let _guard = self.shared.enter();
+            let _guard = self.shared.enter(&STUCK);
             let _ = unload(&handler);
             drop(handler);
         }
@@ -546,7 +553,7 @@ fn work(job: &Job) -> Result<(), String> {
         return Ok(());
     }
     let handler: IPreviewHandler = {
-        let _guard = shared.enter();
+        let _guard = shared.enter(&STUCK);
         // SAFETY: `clsid` is a valid local; no aggregation. Out of process only: a crash in a
         // third-party handler must not take this process down.
         #[allow(unsafe_code)]
@@ -559,7 +566,7 @@ fn work(job: &Job) -> Result<(), String> {
         return Ok(());
     }
     {
-        let _guard = shared.enter();
+        let _guard = shared.enter(&STUCK);
         initialise(&handler, &job.path)?;
     }
     if shared.is_abandoned() {
@@ -579,7 +586,7 @@ fn work(job: &Job) -> Result<(), String> {
         (width.max(1), height.max(1))
     });
     {
-        let _guard = shared.enter();
+        let _guard = shared.enter(&STUCK);
         set_window(&handler, popup, size).map_err(|error| describe("show the preview", &error))?;
         if shared.is_abandoned() {
             return Ok(());
@@ -683,7 +690,7 @@ impl Follower {
                 );
             }
             if self.size != (width, height) {
-                let _guard = shared.enter();
+                let _guard = shared.enter(&STUCK);
                 let _ = set_rect(handler, (width, height));
                 self.size = (width, height);
             }
@@ -709,10 +716,14 @@ fn drain(inbox: &Receiver<Command>, follower: &mut Follower, timer: usize) -> bo
             Ok(Command::Visible(visible)) => {
                 follower.visible = visible;
                 let every = if visible { FOLLOW_MS } else { IDLE_MS };
-                // SAFETY: re-arms the same thread timer with the other period.
-                #[allow(unsafe_code)]
-                unsafe {
-                    SetTimer(std::ptr::null_mut(), timer, every, None);
+                // With no window, an id that matches no timer makes a new one, so a failed
+                // first `SetTimer` (id 0) must not be re-armed or timers would pile up.
+                if timer != 0 {
+                    // SAFETY: re-arms the same thread timer with the other period.
+                    #[allow(unsafe_code)]
+                    unsafe {
+                        SetTimer(std::ptr::null_mut(), timer, every, None);
+                    }
                 }
             }
             Ok(Command::Quit) | Err(TryRecvError::Disconnected) => return false,
@@ -783,7 +794,7 @@ mod tests {
         assert_eq!(stuck.load(Ordering::SeqCst), 0);
         // Abandoned inside a call: counted once, released when the worker exits.
         let blocked = Shared::new();
-        let guard = blocked.enter();
+        let guard = blocked.enter(&stuck);
         blocked.abandon(&stuck);
         blocked.abandon(&stuck);
         assert_eq!(stuck.load(Ordering::SeqCst), 1);
@@ -795,6 +806,14 @@ mod tests {
         let late = Shared::new();
         late.exit(&stuck);
         late.abandon(&stuck);
+        assert_eq!(stuck.load(Ordering::SeqCst), 0);
+        // A call made after the abandon (Unload on the way out) counts at once.
+        let unloading = Shared::new();
+        unloading.abandon(&stuck);
+        let guard = unloading.enter(&stuck);
+        assert_eq!(stuck.load(Ordering::SeqCst), 1);
+        drop(guard);
+        unloading.exit(&stuck);
         assert_eq!(stuck.load(Ordering::SeqCst), 0);
     }
 }

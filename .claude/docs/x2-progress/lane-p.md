@@ -135,6 +135,19 @@ Built (commit "P5 (part 2)"):
 - Not built: keyboard focus into the handler (`TranslateAccelerator`; clicking the handler gives it focus, so Esc/arrows then go to Word until you click the panel header); the handler's popup covers GPUI popovers and tooltips over the body (same as the HTML page); the pane's peek does not use handlers (Quick Look only); a handler that really hangs was not reproduced (the 5 s path is by construction); in-process-only handlers are refused (built-in view); odp is not read; legacy doc/xls/ppt show the handler if there is one, else "No preview for this format" (no shell thumbnail yet).
 - Light-theme handler: Word stays black if the user's Office theme is black. Excel and others follow the colours given.
 
+## P5 `unsafe` review of `platform/preview_handler.rs` (2026-11-19, lead session, line by line): **accepted with two fixes**
+Accepted as written:
+- `handler_clsid`: `AssocQueryStringW` with NUL-terminated inputs (checked / `w!`), 64-unit buffer (a CLSID is 39), `length` only lowered, any non-zero HRESULT (incl. `S_FALSE`) refused, `used` clamped to the buffer.
+- `run`: queue made by `PeekMessageW` before the thread id is published (`wake(0)` no-ops, commands wait in the channel); `CoInitializeEx` STA paired with `CoUninitialize` only on success; `work` cannot leave an interface alive past `CoUninitialize` (catch_unwind returns after its locals drop).
+- Thread affinity: `IPreviewHandler`, the popup and the timer are created, used, unloaded and destroyed on the worker only; the UI side holds only `Send` data. Drop order on every `?` path after `create_popup`: handler clone, then `Session` (Unload under the call guard, Release, `DestroyWindow`).
+- COM: `CLSCTX_LOCAL_SERVER` only, no aggregation; `IInitializeWithFile/Stream/Item` paths keep the NUL-terminated path alive across each call; stream opened `STGM_READ | SHARE_DENY_WRITE`; `SetWindow`/`SetRect` take locals the call only reads.
+- Win32: `IsWindow`/`IsWindowVisible`/`IsIconic`/`SetWindowPos`/`ShowWindow` on handles that may be stale only fail; the loop exits when the owner or popup dies; `GetMessageW` `-1` ends the loop (`> 0`).
+Fixed (this commit):
+- **Stuck count missed calls made after the abandon**: `Host::drop` while the worker sat in its message loop was not counted, so a handler that then hung in `Unload` (Session drop) never held back new workers. `Shared::enter(stuck)` now counts a call that starts after the abandon, released by `exit`. Test added.
+- **Timer re-arm with id 0**: with no window, `SetTimer` with an id that matches no timer makes a new one, so a failed first `SetTimer` would add a timer on every `Visible`. Re-arm only when `timer != 0`.
+Known, not changed (by design, same as `html_pane`): the owned popup and the out-of-process handler's child window attach input queues across threads/processes, so a handler that stops pumping can slow input to the GPUI window (Explorer has the same exposure); `Host::start` does one `is_file` stat and one registry lookup on the caller's thread (cheap for host files; handler pane is host files only); `CoUninitialize` and the proxy's last `Release` are not under the call guard.
+Checks: fmt, `cargo clippy -p disk-atlas --all-targets --all-features -D warnings`, `cargo test -p disk-atlas preview_handler` (3 pass). Lane S's ask is withdrawn; `dev` fast-forwarded from `lane-p-preview` after this commit.
+
 ## Hand-check for Julian (P5)
 - With Office installed: Quick Look a .docx, .xlsx, .pptx on a normal disk: Word/Excel/PowerPoint's own preview appears in the body within a second or two (built-in view shows first); resize and move the Quick Look window; switch tabs and files; close. No stray WINWORD/EXCEL beyond the one Office keeps for previews.
 - Inside a mounted disk image the built-in view shows (no handler). `DISK_ATLAS_NO_PREVIEW_HANDLER=1` shows it for host files.
