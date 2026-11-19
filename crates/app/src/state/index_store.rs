@@ -1,0 +1,596 @@
+// Disk Atlas - A cross-platform filesystem explorer.
+//
+// Copyright (C) 2026 Julian A. Loy.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//
+// See the LICENSE file for the full license text.
+
+//! The search indexes of the process (X2 P7): one store for every window. Two windows searching
+//! one place share one index, one dictionary set, one build queue and one memory budget; each
+//! window's [`Search`](super::search::Search) keeps only its text, filters and running query.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use disk_atlas_lib::error::Error;
+use disk_atlas_lib::search::dict::Dictionaries;
+use disk_atlas_lib::search::{Index, MetaCache};
+use gpui::{Context, Entity, EntityId, EventEmitter, SharedString, Subscription, Task};
+
+use super::search::{
+    INDEX_BUDGET, META_FILE, PROGRESS_INTERVAL, cache_sibling, failure_text, index_on_open,
+    indexable, indexed_on_open, load_meta, run_job, set_meta_dicts,
+};
+use super::settings::Settings;
+use super::sources::{Source, SourceId, SourceKind, Sources, SourcesEvent};
+
+/// Where a source's index stands.
+pub enum IndexState {
+    /// Not built yet; the source is queued.
+    Absent,
+    /// A build is running; this many entries have been scanned.
+    Building { entries: u64 },
+    /// Ready to search.
+    Ready(Arc<Index>),
+    /// The index could not be built. The text says why, for the user.
+    Failed(SharedString),
+}
+
+/// The metadata cache of files, loaded on first use and shared with the running queries.
+pub type SharedMeta = Arc<Mutex<Option<MetaCache>>>;
+
+/// The camera and lens values of the picture metadata read so far.
+pub type SharedMetaDicts = Arc<Mutex<Option<Arc<Dictionaries>>>>;
+
+/// What changed in the [`IndexStore`].
+pub enum IndexEvent {
+    /// A state, a count or a dictionary changed: fields and footers redraw.
+    Changed,
+    /// An index was built or loaded: the folder sizes of the volume can be worked out from it.
+    Ready {
+        /// The source the index belongs to.
+        source: SourceId,
+        /// The index, finished.
+        index: Arc<Index>,
+    },
+    /// A build for `source` ended (ready, failed or gone): a window searching it runs its query.
+    Finished(SourceId),
+    /// A ready index was dropped (for the budget, or to be built again): a window that keeps its
+    /// hits for narrowing lets them go.
+    Dropped(Arc<Index>),
+}
+
+impl EventEmitter<IndexEvent> for IndexStore {}
+
+/// What a window tells the store: where it is and what it waits for.
+#[derive(Default)]
+struct Window {
+    /// The source its navigation shows.
+    current: Option<SourceId>,
+    /// Its folder listing is loading: builds wait for it, unless somebody is searching.
+    loading: bool,
+    /// A search is on.
+    searching: bool,
+}
+
+/// The indexes, their dictionaries, the build queue and the budget.
+pub struct IndexStore {
+    sources: Entity<Sources>,
+    indexes: HashMap<SourceId, IndexState>,
+    /// The values each ready index holds, for suggestions.
+    dicts: HashMap<SourceId, Arc<Dictionaries>>,
+    /// Camera and lens values of the picture metadata read so far (all places).
+    meta_dicts: SharedMetaDicts,
+    /// The metadata cache of files (Created and picture tags), loaded on first use.
+    meta_cache: SharedMeta,
+    /// When each index was last searched (a counter), for the budget.
+    used: HashMap<SourceId, u64>,
+    clock: u64,
+    queue: BuildQueue,
+    /// The source whose build is running. At most one at a time.
+    running: Option<SourceId>,
+    build_tasks: HashMap<SourceId, BuildJob>,
+    next_serial: u64,
+    /// The windows, by the id of their `Search`.
+    windows: HashMap<EntityId, Window>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// A build in flight: its tasks and the flag that stops it.
+struct BuildJob {
+    serial: u64,
+    cancel: Arc<AtomicBool>,
+    _build: Task<()>,
+    _progress: Task<()>,
+}
+
+impl Drop for BuildJob {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl IndexStore {
+    /// Creates the store and queues the indexes of the sources already listed.
+    pub fn new(sources: Entity<Sources>, cx: &mut Context<Self>) -> Self {
+        let subscriptions = vec![
+            cx.subscribe(
+                &sources,
+                |this, _sources, event: &SourcesEvent, cx| match event {
+                    SourcesEvent::Changed => this.sync_sources(cx),
+                    SourcesEvent::Selected(_)
+                    | SourcesEvent::Replaced { .. }
+                    | SourcesEvent::Removed(_)
+                    | SourcesEvent::Notice { .. } => {}
+                },
+            ),
+            // "Read disks when opened" turned on queues the volumes that are listed.
+            cx.observe_global::<Settings>(|this, cx| this.sync_sources(cx)),
+        ];
+        let mut store = Self {
+            sources,
+            indexes: HashMap::new(),
+            dicts: HashMap::new(),
+            meta_dicts: Arc::default(),
+            meta_cache: Arc::default(),
+            used: HashMap::new(),
+            clock: 0,
+            queue: BuildQueue::default(),
+            running: None,
+            build_tasks: HashMap::new(),
+            next_serial: 0,
+            windows: HashMap::new(),
+            _subscriptions: subscriptions,
+        };
+        store.sync_sources(cx);
+        store.load_meta_dicts(cx);
+        store
+    }
+
+    /// Where the index of `source` stands. `None` for a source that is not indexed (and for a
+    /// host source nobody searched yet).
+    pub fn state(&self, source: SourceId) -> Option<&IndexState> {
+        self.indexes.get(&source)
+    }
+
+    /// The finished index of `source`, shared; `None` until it is ready.
+    pub fn ready(&self, source: SourceId) -> Option<Arc<Index>> {
+        match self.indexes.get(&source) {
+            Some(IndexState::Ready(index)) => Some(Arc::clone(index)),
+            _ => None,
+        }
+    }
+
+    /// The values `source`'s index holds, and the picture values: what the field suggests.
+    pub fn dictionaries(&self, source: Option<SourceId>) -> Vec<Arc<Dictionaries>> {
+        let mut out = Vec::new();
+        if let Some(d) = source.and_then(|source| self.dicts.get(&source)) {
+            out.push(Arc::clone(d));
+        }
+        if let Some(d) = self.meta_dicts.lock().ok().and_then(|g| g.clone()) {
+            out.push(d);
+        }
+        out
+    }
+
+    /// The metadata cache and the picture dictionaries a query reads and extends.
+    pub fn meta(&self) -> (SharedMeta, SharedMetaDicts) {
+        (Arc::clone(&self.meta_cache), Arc::clone(&self.meta_dicts))
+    }
+
+    /// Notes that `source`'s index was just searched, for the budget.
+    pub fn touch(&mut self, source: SourceId) {
+        self.clock += 1;
+        self.used.insert(source, self.clock);
+    }
+
+    /// A window reports where it is. Its source goes first in the queue, and a build held back
+    /// for the first listing starts when every window is done loading.
+    pub fn report(
+        &mut self,
+        window: EntityId,
+        current: Option<SourceId>,
+        loading: bool,
+        searching: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let slot = self.windows.entry(window).or_default();
+        let moved = slot.current != current;
+        *slot = Window {
+            current,
+            loading,
+            searching,
+        };
+        if moved && let Some(source) = current {
+            self.queue.prioritize(source);
+        }
+        self.start_next(cx);
+    }
+
+    /// A window is gone.
+    pub fn forget_window(&mut self, window: EntityId) {
+        self.windows.remove(&window);
+    }
+
+    fn currents(&self) -> impl Iterator<Item = SourceId> + '_ {
+        self.windows.values().filter_map(|window| window.current)
+    }
+
+    /// Reads the saved picture metadata once, in the background, for the camera and lens values
+    /// the field suggests.
+    fn load_meta_dicts(&mut self, cx: &mut Context<Self>) {
+        let (cache, dicts) = (Arc::clone(&self.meta_cache), Arc::clone(&self.meta_dicts));
+        cx.background_executor()
+            .spawn(async move {
+                let Some(file) = cache_sibling("meta").map(|dir| dir.join(META_FILE)) else {
+                    return;
+                };
+                let Some(loaded) = load_meta(&file) else {
+                    return;
+                };
+                let Ok(mut guard) = cache.lock() else {
+                    return;
+                };
+                let cache = guard.get_or_insert(loaded);
+                set_meta_dicts(&dicts, cache);
+            })
+            .detach();
+    }
+
+    /// Drops the least recently searched ready indexes, never `keep`, until the rest fit
+    /// [`INDEX_BUDGET`].
+    fn enforce_budget(&mut self, keep: &HashSet<SourceId>, cx: &mut Context<Self>) {
+        loop {
+            let held: Vec<(SourceId, usize)> = self
+                .indexes
+                .iter()
+                .filter_map(|(id, state)| match state {
+                    IndexState::Ready(index) => Some((*id, index.heap_bytes())),
+                    _ => None,
+                })
+                .collect();
+            if held.iter().map(|(_, bytes)| bytes).sum::<usize>() <= INDEX_BUDGET {
+                return;
+            }
+            let victim = held
+                .iter()
+                .filter(|(id, _)| !keep.contains(id))
+                .min_by_key(|(id, _)| self.used.get(id).copied().unwrap_or(0))
+                .map(|(id, _)| *id);
+            let Some(victim) = victim else {
+                return;
+            };
+            tracing::info!(
+                ?victim,
+                "search index dropped to stay within its memory budget"
+            );
+            if let Some(IndexState::Ready(dropped)) = self.indexes.get(&victim) {
+                cx.emit(IndexEvent::Dropped(Arc::clone(dropped)));
+            }
+            self.indexes.insert(victim, IndexState::Absent);
+            self.dicts.remove(&victim);
+            self.used.remove(&victim);
+        }
+    }
+
+    /// Follows the list of sources: queues new volumes, forgets the ones that are gone.
+    fn sync_sources(&mut self, cx: &mut Context<Self>) {
+        let on_open = index_on_open(cx);
+        let listed: Vec<(SourceId, bool)> = self
+            .sources
+            .read(cx)
+            .items()
+            .iter()
+            .map(|source| (source.id, indexed_on_open(source, on_open)))
+            .collect();
+        let present: HashSet<SourceId> = listed.iter().map(|(id, _)| *id).collect();
+
+        let gone: Vec<SourceId> = self
+            .indexes
+            .keys()
+            .chain(self.build_tasks.keys())
+            .filter(|id| !present.contains(id))
+            .copied()
+            .collect();
+        for id in gone {
+            if let Some(IndexState::Ready(dropped)) = self.indexes.remove(&id) {
+                cx.emit(IndexEvent::Dropped(dropped));
+            }
+            self.dicts.remove(&id);
+            self.used.remove(&id);
+            self.queue.remove(id);
+            // Dropping the job sets its cancel flag.
+            self.build_tasks.remove(&id);
+            if self.running == Some(id) {
+                self.running = None;
+            }
+        }
+
+        for (id, eager) in listed {
+            if eager && !self.indexes.contains_key(&id) {
+                self.indexes.insert(id, IndexState::Absent);
+                self.queue.push(id);
+            }
+        }
+        let currents: Vec<SourceId> = self.currents().collect();
+        for current in currents {
+            self.queue.prioritize(current);
+        }
+        cx.emit(IndexEvent::Changed);
+        self.start_next(cx);
+    }
+
+    /// Makes sure `source` has, or is about to get, an index, and moves it up the queue.
+    pub fn want(&mut self, source: SourceId, cx: &mut Context<Self>) {
+        if !self.indexes.contains_key(&source) {
+            let can_index = self.sources.read(cx).source(source).is_some_and(indexable);
+            if !can_index {
+                return;
+            }
+            self.indexes.insert(source, IndexState::Absent);
+            self.queue.push(source);
+        }
+        if matches!(self.indexes.get(&source), Some(IndexState::Absent)) {
+            // Dropped for the memory budget: built or loaded again.
+            self.queue.push(source);
+        }
+        self.queue.prioritize(source);
+        cx.emit(IndexEvent::Changed);
+        self.start_next(cx);
+    }
+
+    /// Builds the index of `source` again: its volume changed under the old one. The old index
+    /// and its saved copy (which no longer matches the volume's identity) are not used.
+    pub fn rebuild(&mut self, source: SourceId, cx: &mut Context<Self>) {
+        if self.running == Some(source) {
+            return;
+        }
+        let Some(IndexState::Ready(old)) = self.indexes.get(&source) else {
+            return;
+        };
+        cx.emit(IndexEvent::Dropped(Arc::clone(old)));
+        self.indexes.insert(source, IndexState::Absent);
+        self.queue.push(source);
+        self.queue.prioritize(source);
+        cx.emit(IndexEvent::Changed);
+        self.start_next(cx);
+    }
+
+    /// Starts the first queued build if none is running. Until the folders shown have been
+    /// listed, only a build the user asked for by searching starts.
+    fn start_next(&mut self, cx: &mut Context<Self>) {
+        if self.running.is_some() {
+            return;
+        }
+        let searching = self.windows.values().any(|window| window.searching);
+        let loading = self.windows.values().any(|window| window.loading);
+        if !searching && loading {
+            return;
+        }
+        while let Some(id) = self.queue.pop() {
+            let source = self.sources.read(cx).source(id).cloned();
+            match source {
+                Some(source) => {
+                    self.start_build(source, cx);
+                    return;
+                }
+                None => {
+                    self.indexes.remove(&id);
+                }
+            }
+        }
+    }
+
+    /// Starts building (or loading) the index of `source` on the background executor.
+    fn start_build(&mut self, source: Source, cx: &mut Context<Self>) {
+        let id = source.id;
+        let volume = matches!(source.kind, SourceKind::Volume { .. });
+        let fs = source.fs;
+        let host_root = self.sources.read(cx).host_root(id).map(Path::to_path_buf);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(AtomicU64::new(0));
+        self.next_serial += 1;
+        let serial = self.next_serial;
+
+        let build_task = {
+            let cancel = Arc::clone(&cancel);
+            let progress = Arc::clone(&progress);
+            cx.spawn(async move |this, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        run_job(
+                            fs.as_ref(),
+                            volume,
+                            host_root.as_deref(),
+                            &cancel,
+                            &progress,
+                        )
+                    })
+                    .await;
+                this.update(cx, |this, cx| this.finish_build(id, serial, result, cx))
+                    .ok();
+            })
+        };
+        let progress_task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(PROGRESS_INTERVAL).await;
+                let alive = this.update(cx, |this, cx| {
+                    this.apply_progress(id, serial, progress.load(Ordering::Relaxed), cx)
+                });
+                if !matches!(alive, Ok(true)) {
+                    break;
+                }
+            }
+        });
+
+        self.indexes.insert(id, IndexState::Building { entries: 0 });
+        self.running = Some(id);
+        self.build_tasks.insert(
+            id,
+            BuildJob {
+                serial,
+                cancel,
+                _build: build_task,
+                _progress: progress_task,
+            },
+        );
+        cx.emit(IndexEvent::Changed);
+    }
+
+    /// Copies a running build's count into its state. False once that build is over.
+    fn apply_progress(
+        &mut self,
+        id: SourceId,
+        serial: u64,
+        entries: u64,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.build_tasks.get(&id).map(|job| job.serial) != Some(serial) {
+            return false;
+        }
+        if let Some(IndexState::Building { entries: shown }) = self.indexes.get_mut(&id)
+            && *shown != entries
+        {
+            *shown = entries;
+            cx.emit(IndexEvent::Changed);
+        }
+        true
+    }
+
+    /// A build ended: store its outcome, start the next one, and let the windows know.
+    fn finish_build(
+        &mut self,
+        id: SourceId,
+        serial: u64,
+        result: Result<Option<(Index, Dictionaries)>, Error>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.build_tasks.get(&id).map(|job| job.serial) != Some(serial) {
+            return;
+        }
+        self.build_tasks.remove(&id);
+        if self.running == Some(id) {
+            self.running = None;
+        }
+        match result {
+            Ok(Some((index, dicts))) => {
+                let index = Arc::new(index);
+                let dicts = match self.meta_cache.lock().ok().as_deref() {
+                    Some(Some(cache)) => dicts.with_meta(cache),
+                    _ => dicts,
+                };
+                self.touch(id);
+                self.dicts.insert(id, Arc::new(dicts));
+                self.indexes
+                    .insert(id, IndexState::Ready(Arc::clone(&index)));
+                // Every window's place stays; with none, the one just built.
+                let mut keep: HashSet<SourceId> = self.currents().collect();
+                keep.insert(id);
+                self.enforce_budget(&keep, cx);
+                cx.emit(IndexEvent::Ready { source: id, index });
+            }
+            Ok(None) => {
+                self.indexes.remove(&id);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "building a search index failed");
+                self.indexes
+                    .insert(id, IndexState::Failed(failure_text(&error)));
+            }
+        }
+        cx.emit(IndexEvent::Changed);
+        self.start_next(cx);
+        cx.emit(IndexEvent::Finished(id));
+    }
+}
+
+/// Sources waiting for their index, first in line first. A source appears once.
+#[derive(Default)]
+struct BuildQueue {
+    waiting: VecDeque<SourceId>,
+}
+
+impl BuildQueue {
+    /// Adds `id` at the back unless it is queued already.
+    fn push(&mut self, id: SourceId) {
+        if !self.waiting.contains(&id) {
+            self.waiting.push_back(id);
+        }
+    }
+
+    /// Moves `id` to the front if it is queued.
+    fn prioritize(&mut self, id: SourceId) {
+        if let Some(at) = self.waiting.iter().position(|&queued| queued == id) {
+            self.waiting.remove(at);
+            self.waiting.push_front(id);
+        }
+    }
+
+    /// Takes the first.
+    fn pop(&mut self) -> Option<SourceId> {
+        self.waiting.pop_front()
+    }
+
+    /// Takes `id` out.
+    fn remove(&mut self, id: SourceId) {
+        self.waiting.retain(|&queued| queued != id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(n: u32) -> SourceId {
+        SourceId::for_test(n)
+    }
+
+    #[test]
+    fn queue_has_no_duplicates() {
+        let mut queue = BuildQueue::default();
+        queue.push(id(1));
+        queue.push(id(2));
+        queue.push(id(1));
+        assert_eq!(queue.pop(), Some(id(1)));
+        assert_eq!(queue.pop(), Some(id(2)));
+        assert_eq!(queue.pop(), None);
+    }
+
+    #[test]
+    fn queue_prioritize_moves_to_the_front_only_when_queued() {
+        let mut queue = BuildQueue::default();
+        for n in 1..=3 {
+            queue.push(id(n));
+        }
+        queue.prioritize(id(3));
+        queue.prioritize(id(9));
+        assert_eq!(queue.pop(), Some(id(3)));
+        assert_eq!(queue.pop(), Some(id(1)));
+        assert_eq!(queue.pop(), Some(id(2)));
+        // 9 was never queued and still is not.
+        assert_eq!(queue.pop(), None);
+    }
+
+    #[test]
+    fn queue_remove_takes_one_out() {
+        let mut queue = BuildQueue::default();
+        for n in 1..=3 {
+            queue.push(id(n));
+        }
+        queue.remove(id(2));
+        assert_eq!(queue.pop(), Some(id(1)));
+        assert_eq!(queue.pop(), Some(id(3)));
+        assert_eq!(queue.pop(), None);
+    }
+}

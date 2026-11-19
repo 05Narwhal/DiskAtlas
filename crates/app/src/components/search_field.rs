@@ -442,6 +442,9 @@ pub struct SearchField {
     /// The tags offered for what is typed, and the byte offset in the text they replace.
     suggestions: Vec<Chip>,
     suggest_from: usize,
+    /// The first row is "Name contains …" (not a tag): the text as typed already filters by
+    /// name, so taking it only closes the list.
+    name_row: bool,
     /// The highlighted suggestion, once the user moved to one.
     selected: Option<usize>,
     /// Set by Escape: the list stays shut until the text changes.
@@ -450,6 +453,13 @@ pub struct SearchField {
     leaving: Vec<(usize, u64, String)>,
     leave_id: u64,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Whether the list leads with "Name contains …" for `typed`: any text that is not a `key:value`
+/// tag in the making.
+fn offers_name(typed: &str) -> bool {
+    let typed = typed.trim();
+    !typed.is_empty() && !typed.contains(':')
 }
 
 impl SearchField {
@@ -480,6 +490,7 @@ impl SearchField {
             menu: MenuSlot::default(),
             suggestions: Vec::new(),
             suggest_from: 0,
+            name_row: false,
             selected: None,
             dismissed: false,
             leaving: Vec::new(),
@@ -627,15 +638,34 @@ impl SearchField {
             self.suggestions = suggest_with(&text[from..], now, &dicts);
             self.suggest_from = from;
         }
+        // A word being typed as a `key:value` tag is not a name.
+        self.name_row = offers_name(self.buffer.text.get(self.suggest_from..).unwrap_or(""));
+    }
+
+    /// The rows of the list: the name row, when there is one, and the tags.
+    fn rows(&self) -> usize {
+        usize::from(self.name_row) + self.suggestions.len()
     }
 
     /// Whether the list is open.
     fn suggesting(&self, focused: bool) -> bool {
-        focused && !self.dismissed && !self.suggestions.is_empty()
+        focused && !self.dismissed && self.rows() > 0
     }
 
-    /// Turns suggestion `at` into a chip and removes what it was suggested for from the text.
+    /// Takes row `at`: the name row keeps the text and closes the list; a tag becomes a chip and
+    /// is removed, with what it was suggested for, from the text.
     fn accept(&mut self, at: usize, cx: &mut Context<Self>) {
+        let at = if self.name_row {
+            let Some(tag) = at.checked_sub(1) else {
+                self.dismissed = true;
+                self.selected = None;
+                cx.notify();
+                return;
+            };
+            tag
+        } else {
+            at
+        };
         let Some(chip) = self.suggestions.get(at).cloned() else {
             return;
         };
@@ -664,7 +694,7 @@ impl SearchField {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let last = self.suggestions.len().saturating_sub(1);
+        let last = self.rows().saturating_sub(1);
         self.selected = Some(self.selected.map_or(0, |at| (at + 1).min(last)));
         cx.notify();
     }
@@ -685,7 +715,9 @@ impl SearchField {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.accept(self.selected.unwrap_or(0), cx);
+        // Tab takes the best tag, not the name row.
+        let first = usize::from(self.name_row && !self.suggestions.is_empty());
+        self.accept(self.selected.unwrap_or(first), cx);
     }
 
     fn confirm_suggestion(
@@ -695,6 +727,11 @@ impl SearchField {
         cx: &mut Context<Self>,
     ) {
         match self.selected {
+            // Enter on "Name contains …" takes the text as it is and goes to the results.
+            Some(0) if self.name_row => {
+                self.accept(0, cx);
+                cx.emit(SearchFieldEvent::ToList);
+            }
             Some(at) => self.accept(at, cx),
             None => cx.emit(SearchFieldEvent::ToList),
         }
@@ -1317,26 +1354,38 @@ impl Render for SearchField {
             .unwrap_or("")
             .to_owned();
         let list = suggesting.then(|| {
-            let rows: Vec<AnyElement> = self
-                .suggestions
-                .iter()
-                .enumerate()
-                .map(|(at, chip)| {
-                    let mut runs = Vec::new();
-                    let mut offset = 0;
-                    for (part, bold) in highlight(&chip.label, &query) {
-                        let end = offset + part.len();
-                        if bold {
-                            runs.push((
-                                offset..end,
-                                HighlightStyle {
-                                    font_weight: Some(FontWeight::BOLD),
-                                    ..HighlightStyle::default()
-                                },
-                            ));
-                        }
-                        offset = end;
+            let bold = |range: std::ops::Range<usize>| {
+                (
+                    range,
+                    HighlightStyle {
+                        font_weight: Some(FontWeight::BOLD),
+                        ..HighlightStyle::default()
+                    },
+                )
+            };
+            let typed = query.trim();
+            let name = self.name_row.then(|| {
+                let label = format!("Name contains \"{typed}\"");
+                let runs = vec![bold("Name contains \"".len()..label.len() - 1)];
+                (label, runs, None)
+            });
+            let tags = self.suggestions.iter().map(|chip| {
+                let mut runs = Vec::new();
+                let mut offset = 0;
+                for (part, is_bold) in highlight(&chip.label, &query) {
+                    let end = offset + part.len();
+                    if is_bold {
+                        runs.push(bold(offset..end));
                     }
+                    offset = end;
+                }
+                (chip.label.clone(), runs, chip.count)
+            });
+            let rows: Vec<AnyElement> = name
+                .into_iter()
+                .chain(tags)
+                .enumerate()
+                .map(|(at, (label, runs, count))| {
                     div()
                         .id(("tag-suggestion", at))
                         .px(space::S8)
@@ -1357,8 +1406,8 @@ impl Render for SearchField {
                         .flex()
                         .items_center()
                         .gap(space::S8)
-                        .child(StyledText::new(chip.label.clone()).with_highlights(runs))
-                        .children(chip.count.map(|count| {
+                        .child(StyledText::new(label).with_highlights(runs))
+                        .children(count.map(|count| {
                             div()
                                 .text_color(colors.ink3)
                                 .child(format!("· {}", grouped(u64::from(count))))
@@ -1491,6 +1540,16 @@ impl Render for SearchField {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_name_row_is_offered_for_plain_text_only() {
+        use super::offers_name;
+        assert!(offers_name("holiday"));
+        assert!(offers_name("  holiday photos "));
+        assert!(!offers_name(""));
+        assert!(!offers_name("   "));
+        assert!(!offers_name("kind:pic"));
+    }
+
     use super::*;
 
     fn buffer(text: &str, selected: Range<usize>) -> LineBuffer {

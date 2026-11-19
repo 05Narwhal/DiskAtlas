@@ -208,3 +208,20 @@ Built (the engine and app code went into commit 80f560d, which the P8 session ma
 ## Hand-check for Julian (P7 part 2a)
 - Search Home (or any big folder) twice with the app closed between: the second start says "Indexing..." only briefly; results appear within a few seconds; a file you added to a folder since then is found, one you deleted is gone.
 
+
+## P7 part 2b done (2026-11-19); P7 is DONE (checkpoint run; dev fast-forward pending lane S's review of P5)
+Built:
+- **Shared index store** `state/index_store.rs` `IndexStore` (an entity in `app::Shared`, made once, beside `sources`): `indexes`, `dicts`, `meta_cache`/`meta_dicts`, the budget (`used`/`clock`), the build queue, `running`, `build_tasks`, `next_serial`. It follows `Sources` and the Settings global itself. Each window's `Search` keeps text, filters, generation, last, query tasks and tells the store where it is (`report(window, current source, listing loading, searching)`; each window's current place goes first in the queue, a build waits for the first listing unless somebody is searching; `on_release` forgets the window). The store emits `IndexEvent::{Changed, Ready, Finished, Dropped(index)}`; `Search` re-emits `Changed` and `IndexReady` (so `Sizes` is unchanged), runs its query on `Finished` for its source, and drops `last` on `Dropped`. The budget keeps every window's current place. `Search::{index_state, index}` now take `cx`; `Search::new` takes the store. `IndexState` and `BuildQueue` (with its 3 tests) moved to the store file; `search::IndexState` is re-exported.
+- **"Name contains "…"" row** in the search field (`components/search_field.rs`): the first row when the typed text (the last word if the whole text offers nothing) is not a `key:value` tag in the making; text matching no value offers only it. Taking it (click, Enter) keeps the text and closes the list (Enter also goes to the results); Tab and the first row by default take the best tag, not the name row. 1 test (`offers_name`).
+- Folder-name dictionary: still built and saved, **not offered** (no `Spec` scopes a query by a folder name).
+- Checkpoint gates: fmt, clippy `-D warnings` (workspace, all targets), `cargo test --workspace` (1017 app + 1177 lib pass, 0 failed). Screenshots dark and light with `re` (name row and "Label: Red") and `rezqx` (name row and catalogue guesses while the index still builds): `shots/p7b-{dark,light}-{re,none}.png`; light ran with an isolated `APPDATA` (settings `theme = light`).
+- Not tested: two real windows sharing one place (no unit test: needs the gpui entities for sources, listing and filesystems); the shot tool drives one window. Not measured: 1M entries (475k numbers are in `performance.md`).
+- **dev fast-forward NOT done**: lane S has not recorded the review of `preview_handler.rs` (P5's `unsafe`; ask in `lane-s.md`). Rebased on `dev`; run `git -C <main checkout> merge --ff-only lane-p-preview` once S accepts.
+
+## Hand-check for Julian (P7 part 2b)
+- Ctrl+F, type `holiday`: the list starts with `Name contains "holiday"`, then any real values (camera, extension, year) with counts. Type `qzx`: the name row, plus only the guesses the index cannot yet rule out; once indexing finishes, only the name row.
+- Open a second window (Ctrl+N) on the same disk and search in both: "Indexing…" appears once, memory does not double (Task Manager).
+- Enter on the name row moves to the results; Tab takes the first tag.
+
+## What remains in lane P
+Nothing but the dev fast-forward after lane S accepts P5's `unsafe`.

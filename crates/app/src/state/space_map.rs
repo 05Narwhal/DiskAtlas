@@ -223,11 +223,11 @@ impl SpaceMap {
             }
             SourceKind::Volume { .. } => {
                 let table = self.sizes.read(cx).table(source_id);
-                let index = self.search.read(cx).index(source_id);
+                let index = self.search.read(cx).index(source_id, cx);
                 match (index, table) {
                     (Some(index), Some(table)) => Input::Index(index, table),
                     _ => {
-                        let state = match self.search.read(cx).index_state(source_id) {
+                        let state = match self.search.read(cx).index_state(source_id, cx) {
                             Some(IndexState::Failed(why)) => MapState::Unavailable(why.clone()),
                             Some(
                                 IndexState::Absent
@@ -421,7 +421,7 @@ impl SpaceMap {
             .read(cx)
             .host_root(location.source())
             .map(PathBuf::from);
-        let index = self.search.read(cx).index(location.source());
+        let index = self.search.read(cx).index(location.source(), cx);
         let base: Vec<Crumb> = location.crumbs().to_vec();
         let work = cx.background_executor().spawn({
             let fs = Arc::clone(location.fs());

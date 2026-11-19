@@ -25,6 +25,7 @@ pub mod dnd;
 pub mod facts;
 pub mod goto;
 pub mod icon_grid;
+pub mod index_store;
 pub mod keybinds;
 pub mod labels;
 pub mod listing;

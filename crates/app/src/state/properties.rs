@@ -653,7 +653,7 @@ pub fn ask_for_selection(
     match &reach {
         Reach::Node(node) => {
             let node = *node;
-            let index = search.index(source)?;
+            let index = search.index(source, cx)?;
             let path = index.crumbs(index.find_node(node)?);
             let from =
                 parent_crumbs(&path, &root_name).and_then(|crumbs| location.with_crumbs(crumbs))?;
@@ -1396,7 +1396,7 @@ impl Properties {
             sizes.classes(source).map(|(classes, _)| classes),
             sizes.is_lower_bound(source),
         );
-        let index = self.env.search.read(cx).index(source);
+        let index = self.env.search.read(cx).index(source, cx);
         self.waiting_for_table = !host && table.is_none();
         let partition = match src.kind {
             SourceKind::Volume { disk, start, len } => Some(PartitionFacts {
@@ -1609,7 +1609,7 @@ impl Properties {
         };
         let sizes = self.env.sizes.read(cx);
         let table = sizes.table(source);
-        let index = self.env.search.read(cx).index(source);
+        let index = self.env.search.read(cx).index(source, cx);
         let sized = table.is_some() && index.is_some();
         self.waiting_for_table = browsable && !host && !sized;
         let metadata = Arc::new(metadata);
