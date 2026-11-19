@@ -29,6 +29,7 @@
 use std::ops::RangeInclusive;
 
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone, Utc};
+use disk_atlas_lib::search::dict::{Dictionaries, Field};
 use disk_atlas_lib::search::fold::fold;
 use disk_atlas_lib::search::kind::KindClass;
 
@@ -99,6 +100,8 @@ impl Spec {
 pub struct Chip {
     pub label: String,
     pub spec: Spec,
+    /// In a suggestion: how many entries of the place carry the value, when known.
+    pub count: Option<u32>,
 }
 
 impl Chip {
@@ -117,6 +120,7 @@ fn chip(prefix: &str, text: &str, spec: Spec) -> Chip {
     Chip {
         label: format!("{prefix}: {text}"),
         spec,
+        count: None,
     }
 }
 
@@ -615,7 +619,46 @@ fn is_key(word: &str) -> bool {
 /// What the field offers for `input`: a typed form read in full first, then the catalogue entries
 /// whose words begin with what was typed, then free text as an extension, a year, a camera or a
 /// lens.
+#[cfg(test)]
 pub fn suggest(input: &str, now: DateTime<Local>) -> Vec<Chip> {
+    suggest_with(input, now, &[])
+}
+
+/// The chip for a dictionary value, carrying how many entries have it.
+fn value_chip(field: Field, text: &str, count: u32, now: DateTime<Local>) -> Option<Chip> {
+    let mut chip = match field {
+        Field::Extension => typed("ext", text, now),
+        Field::Year => typed("modified", text, now),
+        Field::Camera => typed("camera", text, now),
+        Field::Lens => typed("lens", text, now),
+        // Kinds and labels are in the catalogue (the dictionary gives their counts); a folder
+        // name is no tag.
+        Field::Kind | Field::Label | Field::Folder => None,
+    }?;
+    chip.count = Some(count);
+    Some(chip)
+}
+
+/// How many entries carry the value a catalogue chip stands for, if the dictionaries say.
+fn catalogue_count(spec: &Spec, dicts: &[&Dictionaries]) -> Option<u32> {
+    let (field, text) = match spec {
+        Spec::Kind(class) => (Field::Kind, class.label().to_owned()),
+        Spec::Label(colour) => (Field::Label, colour.to_string()),
+        _ => return None,
+    };
+    dicts.iter().find_map(|d| {
+        d.get(field)
+            .values()
+            .find(|m| m.text == text)
+            .map(|m| m.count)
+    })
+}
+
+/// [`suggest`] with the values the place really holds (X2 §4.7): the dictionary values that
+/// match the typed text at a word start, commonest first, come before the catalogue; colour
+/// labels and kinds nobody uses are not offered, and text that matches nothing offers no
+/// guessed extension, year or (once pictures were read) camera.
+pub fn suggest_with(input: &str, now: DateTime<Local>, dicts: &[&Dictionaries]) -> Vec<Chip> {
     let input = input.trim();
     let mut out: Vec<Chip> = Vec::new();
     if input.is_empty() {
@@ -639,9 +682,48 @@ pub fn suggest(input: &str, now: DateTime<Local>) -> Vec<Chip> {
         push(c, &mut out);
     }
     let words = folded_words(input);
+    let has = |f: Field| dicts.iter().any(|d| !d.get(f).is_empty());
+    let known = Field::ALL.iter().any(|&f| has(f));
+    let meta_known = has(Field::Camera) || has(Field::Lens);
+    if known && !words.is_empty() {
+        // `camera:can` looks in cameras only; anything else in every field.
+        let only = match key.map(fold).as_deref() {
+            Some("camera") => Some(Field::Camera),
+            Some("lens") => Some(Field::Lens),
+            Some("ext" | "extension") => Some(Field::Extension),
+            Some("modified" | "date") => Some(Field::Year),
+            _ => None,
+        };
+        let needle = if only.is_some() {
+            value.trim_matches('"')
+        } else {
+            input
+        };
+        let mut found: Vec<Chip> = Vec::new();
+        for field in Field::ALL {
+            if only.is_some_and(|f| f != field) {
+                continue;
+            }
+            for d in dicts {
+                for m in d.get(field).suggest(needle, MAX_SUGGESTIONS) {
+                    found.extend(value_chip(field, m.text, m.count, now));
+                }
+            }
+        }
+        found.sort_by_key(|c| std::cmp::Reverse(c.count));
+        for c in found {
+            push(c, &mut out);
+        }
+    }
     if !words.is_empty() {
-        for c in catalogue(now) {
+        for mut c in catalogue(now) {
             if matches_words(&c.label, &words) {
+                if known {
+                    c.count = catalogue_count(&c.spec, dicts);
+                    if c.count.is_none() && matches!(c.spec, Spec::Label(_) | Spec::Kind(_)) {
+                        continue;
+                    }
+                }
                 push(c, &mut out);
             }
         }
@@ -650,6 +732,16 @@ pub fn suggest(input: &str, now: DateTime<Local>) -> Vec<Chip> {
         if let Some(rest) = input.strip_prefix('.') {
             if let Some(c) = typed("ext", rest, now) {
                 push(c, &mut out);
+            }
+        } else if known {
+            // The dictionaries had their say; nothing guessed on top, except a camera or lens
+            // before any picture has been read.
+            if !meta_known && input.len() >= 3 && out.is_empty() {
+                push(
+                    chip("Camera", input, Spec::Camera(input.to_owned())),
+                    &mut out,
+                );
+                push(chip("Lens", input, Spec::Lens(input.to_owned())), &mut out);
             }
         } else if input.len() == 4 && input.bytes().all(|b| b.is_ascii_digit()) {
             for key in ["modified", "created", "taken"] {
@@ -722,6 +814,45 @@ pub fn highlight(label: &str, input: &str) -> Vec<(String, bool)> {
 
 #[cfg(test)]
 mod tests {
+    use disk_atlas_lib::search::dict::{Dictionaries, Field};
+
+    #[test]
+    fn real_values_come_first_ranked_by_count_with_their_counts() {
+        let d = Dictionaries::from_values(&[
+            (Field::Camera, "Canon EOS R6", 1204),
+            (Field::Camera, "Canon EOS 5D", 300),
+            (Field::Extension, "cr3", 900),
+            (Field::Extension, "jpg", 50),
+            (Field::Kind, "Picture", 950),
+        ]);
+        let now = Local::now();
+        let got = suggest_with("canon", now, &[&d]);
+        let labels: Vec<_> = got.iter().map(|c| (c.label.as_str(), c.count)).collect();
+        assert_eq!(
+            labels[..2],
+            [
+                ("Camera: Canon EOS R6", Some(1204)),
+                ("Camera: Canon EOS 5D", Some(300))
+            ]
+        );
+        // `camera:` looks in cameras only.
+        let got = suggest_with("camera:5d", now, &[&d]);
+        assert_eq!(got.first().map(|c| c.label.as_str()), Some("Camera: 5d"));
+        assert!(got.iter().any(|c| c.label == "Camera: Canon EOS 5D"));
+        // A kind in the catalogue shows its count; a kind nobody has is not offered.
+        let got = suggest_with("pic", now, &[&d]);
+        assert_eq!(got.first().and_then(|c| c.count), Some(950));
+        assert!(
+            !suggest_with("video", now, &[&d])
+                .iter()
+                .any(|c| matches!(c.spec, Spec::Kind(_)))
+        );
+        // Text that matches nothing, once cameras are known, guesses nothing.
+        assert!(suggest_with("zzzz", now, &[&d]).is_empty());
+        // Without dictionaries it is the old behaviour.
+        assert!(!suggest_with("zzzz", now, &[]).is_empty());
+    }
+
     use super::*;
 
     fn now() -> DateTime<Local> {

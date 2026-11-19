@@ -21,12 +21,14 @@
 //! query engine scans the case-folded copy of the names on every keystroke.
 
 pub use build::{BuildProgress, build};
+pub use dict::{Dict, Dictionaries, Field};
 pub use index::{Index, IndexFlags};
 pub use meta::{FileMeta, MetaCache, MetaKey, MetaProgress, MetaQuery, MetaSource, refine};
 pub use order::{HitOrder, order_hits};
 pub use query::{HEAD, Hits, Query, match_ranges, terms};
 
 pub mod build;
+pub mod dict;
 pub mod fold;
 pub mod index;
 pub mod kind;

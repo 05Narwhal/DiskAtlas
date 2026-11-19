@@ -49,11 +49,12 @@ use crate::state::menus::{BUILT, MenuState, MenuTarget, build};
 use crate::state::navigation::Navigation;
 use crate::state::order::SortSpec;
 use crate::state::search::{IndexState, Search, SearchEvent};
-use crate::state::search_tags::{Chip, highlight, suggest, take_typed};
+use crate::state::search_tags::{Chip, highlight, suggest_with, take_typed};
 use crate::theme::{
     Theme, metrics, motion,
     scale::{elevation, radius, size, space, text},
 };
+use disk_atlas_lib::search::dict::Dictionaries;
 
 /// Most bytes the field holds. A query this long is already far beyond anything searched for,
 /// and the bound keeps a huge paste from stalling the line shaping.
@@ -551,7 +552,7 @@ impl SearchField {
             self.read_typed_forms(cx);
             self.dismissed = false;
             self.selected = None;
-            self.refresh_suggestions();
+            self.refresh_suggestions(cx);
             cx.emit(SearchFieldEvent::Edited(self.buffer.text.clone()));
         }
         cx.notify();
@@ -612,16 +613,18 @@ impl SearchField {
     }
 
     /// The suggestions for the text: for all of it, else for its last word.
-    fn refresh_suggestions(&mut self) {
+    fn refresh_suggestions(&mut self, cx: &App) {
         let text = self.buffer.text.clone();
         let now = Local::now();
+        let held = self.search.read(cx).dictionaries(cx);
+        let dicts: Vec<&Dictionaries> = held.iter().map(|d| d.as_ref()).collect();
         self.suggest_from = 0;
-        self.suggestions = suggest(&text, now);
+        self.suggestions = suggest_with(&text, now, &dicts);
         if self.suggestions.is_empty()
             && let Some(space) = text.trim_end().rfind(char::is_whitespace)
         {
             let from = space + 1;
-            self.suggestions = suggest(&text[from..], now);
+            self.suggestions = suggest_with(&text[from..], now, &dicts);
             self.suggest_from = from;
         }
     }
@@ -650,7 +653,7 @@ impl SearchField {
         self.buffer.set_text(&text);
         self.add_chips(vec![chip], cx);
         self.selected = None;
-        self.refresh_suggestions();
+        self.refresh_suggestions(cx);
         cx.emit(SearchFieldEvent::Edited(self.buffer.text.clone()));
         cx.notify();
     }
@@ -1351,7 +1354,15 @@ impl Render for SearchField {
                                 this.accept(at, cx);
                             }),
                         )
+                        .flex()
+                        .items_center()
+                        .gap(space::S8)
                         .child(StyledText::new(chip.label.clone()).with_highlights(runs))
+                        .children(chip.count.map(|count| {
+                            div()
+                                .text_color(colors.ink3)
+                                .child(format!("· {}", grouped(u64::from(count))))
+                        }))
                         .into_any_element()
                 })
                 .collect();

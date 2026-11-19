@@ -27,6 +27,7 @@ use std::time::{Duration, SystemTime};
 
 use disk_atlas_lib::error::Error;
 use disk_atlas_lib::fs::{FileSystem, NodeId, VolumeIdentity};
+use disk_atlas_lib::search::dict::Dictionaries;
 use disk_atlas_lib::search::kind::KindSet;
 use disk_atlas_lib::search::{
     FileMeta, Hits, Index, MetaCache, MetaProgress, MetaQuery, MetaSource, Query, build, persist,
@@ -49,6 +50,11 @@ const MAX_SAVED: usize = 32;
 
 /// Most bytes all saved indexes may take together.
 const MAX_SAVED_BYTES: u64 = 2 << 30;
+
+/// Memory the finished indexes of all places may hold together (`Index::heap_bytes`, X2 S1). Past
+/// it the index searched longest ago, not the current place's, is dropped and built (or loaded)
+/// again on its next search.
+const INDEX_BUDGET: usize = 768 << 20;
 
 /// Where a source's index stands.
 pub enum IndexState {
@@ -195,6 +201,13 @@ pub struct Search {
     navigation: Entity<Navigation>,
     listing: Entity<Listing>,
     indexes: HashMap<SourceId, IndexState>,
+    /// The values each ready index holds, for suggestions.
+    dicts: HashMap<SourceId, Arc<Dictionaries>>,
+    /// Camera and lens values of the picture metadata read so far (all places).
+    meta_dicts: Arc<Mutex<Option<Arc<Dictionaries>>>>,
+    /// When each index was last searched (a counter), for the budget.
+    used: HashMap<SourceId, u64>,
+    clock: u64,
     queue: BuildQueue,
     /// The source whose build is running. At most one at a time.
     running: Option<SourceId>,
@@ -292,6 +305,10 @@ impl Search {
             navigation,
             listing,
             indexes: HashMap::new(),
+            dicts: HashMap::new(),
+            meta_dicts: Arc::default(),
+            used: HashMap::new(),
+            clock: 0,
             queue: BuildQueue::default(),
             running: None,
             build_tasks: HashMap::new(),
@@ -312,7 +329,85 @@ impl Search {
             _subscriptions: subscriptions,
         };
         search.sync_sources(cx);
+        search.load_meta_dicts(cx);
         search
+    }
+
+    /// Reads the saved picture metadata once, in the background, for the camera and lens values
+    /// the field suggests.
+    fn load_meta_dicts(&mut self, cx: &mut Context<Self>) {
+        let (cache, dicts) = (Arc::clone(&self.meta_cache), Arc::clone(&self.meta_dicts));
+        cx.background_executor()
+            .spawn(async move {
+                let Some(file) = cache_sibling("meta").map(|dir| dir.join(META_FILE)) else {
+                    return;
+                };
+                let Some(loaded) = load_meta(&file) else {
+                    return;
+                };
+                let Ok(mut guard) = cache.lock() else {
+                    return;
+                };
+                let cache = guard.get_or_insert(loaded);
+                set_meta_dicts(&dicts, cache);
+            })
+            .detach();
+    }
+
+    /// What the field can suggest for the current place: its index's values and the picture
+    /// values.
+    pub fn dictionaries(&self, cx: &App) -> Vec<Arc<Dictionaries>> {
+        let mut out = Vec::new();
+        if let Some(source) = self.current_source(cx)
+            && let Some(d) = self.dicts.get(&source)
+        {
+            out.push(Arc::clone(d));
+        }
+        if let Some(d) = self.meta_dicts.lock().ok().and_then(|g| g.clone()) {
+            out.push(d);
+        }
+        out
+    }
+
+    /// Drops the least recently searched ready indexes, never `keep`, until the rest fit
+    /// [`INDEX_BUDGET`].
+    fn enforce_budget(&mut self, keep: SourceId) {
+        loop {
+            let held: Vec<(SourceId, usize)> = self
+                .indexes
+                .iter()
+                .filter_map(|(id, state)| match state {
+                    IndexState::Ready(index) => Some((*id, index.heap_bytes())),
+                    _ => None,
+                })
+                .collect();
+            if held.iter().map(|(_, bytes)| bytes).sum::<usize>() <= INDEX_BUDGET {
+                return;
+            }
+            let victim = held
+                .iter()
+                .filter(|(id, _)| *id != keep)
+                .min_by_key(|(id, _)| self.used.get(id).copied().unwrap_or(0))
+                .map(|(id, _)| *id);
+            let Some(victim) = victim else {
+                return;
+            };
+            tracing::info!(
+                ?victim,
+                "search index dropped to stay within its memory budget"
+            );
+            if let Some(IndexState::Ready(dropped)) = self.indexes.get(&victim)
+                && self
+                    .last
+                    .as_ref()
+                    .is_some_and(|last| Arc::ptr_eq(&last.index, dropped))
+            {
+                self.last = None;
+            }
+            self.indexes.insert(victim, IndexState::Absent);
+            self.dicts.remove(&victim);
+            self.used.remove(&victim);
+        }
     }
 
     /// Starts a search (Ctrl+F): remembers the folder shown, makes sure the current source gets
@@ -490,6 +585,8 @@ impl Search {
             .collect();
         for id in gone {
             self.indexes.remove(&id);
+            self.dicts.remove(&id);
+            self.used.remove(&id);
             self.queue.remove(id);
             // Dropping the job sets its cancel flag.
             self.build_tasks.remove(&id);
@@ -518,6 +615,10 @@ impl Search {
                 return;
             }
             self.indexes.insert(source, IndexState::Absent);
+            self.queue.push(source);
+        }
+        if matches!(self.indexes.get(&source), Some(IndexState::Absent)) {
+            // Dropped for the memory budget: built or loaded again.
             self.queue.push(source);
         }
         self.queue.prioritize(source);
@@ -643,7 +744,7 @@ impl Search {
         &mut self,
         id: SourceId,
         serial: u64,
-        result: Result<Option<Index>, Error>,
+        result: Result<Option<(Index, Dictionaries)>, Error>,
         cx: &mut Context<Self>,
     ) {
         if self.build_tasks.get(&id).map(|job| job.serial) != Some(serial) {
@@ -654,10 +755,19 @@ impl Search {
             self.running = None;
         }
         match result {
-            Ok(Some(index)) => {
+            Ok(Some((index, dicts))) => {
                 let index = Arc::new(index);
+                let dicts = match self.meta_cache.lock().ok().as_deref() {
+                    Some(Some(cache)) => dicts.with_meta(cache),
+                    _ => dicts,
+                };
+                self.clock += 1;
+                self.used.insert(id, self.clock);
+                self.dicts.insert(id, Arc::new(dicts));
                 self.indexes
                     .insert(id, IndexState::Ready(Arc::clone(&index)));
+                let keep = self.current_source(cx).unwrap_or(id);
+                self.enforce_budget(keep);
                 cx.emit(SearchEvent::IndexReady { source: id, index });
             }
             Ok(None) => {
@@ -700,6 +810,8 @@ impl Search {
             return;
         };
         let index = Arc::clone(index);
+        self.clock += 1;
+        self.used.insert(source, self.clock);
 
         self.cancel.store(true, Ordering::Relaxed);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -745,6 +857,7 @@ impl Search {
         self.notice = ((!meta.is_empty() || label.is_some()) && host_root.is_none())
             .then(|| "Not available inside disks".into());
         let cache = Arc::clone(&self.meta_cache);
+        let meta_dicts = Arc::clone(&self.meta_dicts);
         self.progress_task = (!meta.is_empty()).then(|| {
             cx.spawn(async move |this, cx| {
                 loop {
@@ -784,7 +897,7 @@ impl Search {
                             &raw,
                             &meta,
                             host_root,
-                            &cache,
+                            (&cache, &meta_dicts),
                             &cancel,
                             &progress,
                         )?)
@@ -930,7 +1043,7 @@ fn refine_hits(
     raw: &Hits,
     meta: &MetaQuery,
     root: Option<PathBuf>,
-    cache: &Mutex<Option<MetaCache>>,
+    (cache, meta_dicts): (&Mutex<Option<MetaCache>>, &Mutex<Option<Arc<Dictionaries>>>),
     cancel: &AtomicBool,
     progress: &MetaProgress,
 ) -> Option<Hits> {
@@ -958,6 +1071,9 @@ fn refine_hits(
         cancel,
         progress,
     );
+    if cache.len() != before {
+        set_meta_dicts(meta_dicts, cache);
+    }
     if cache.len() != before
         && let Some((path, dir)) = &file
         && let Err(error) = save_meta(dir, path, cache)
@@ -967,6 +1083,14 @@ fn refine_hits(
     let mut keep = kept?;
     keep.sort_unstable();
     Some(raw.retain(&keep))
+}
+
+/// Makes the camera and lens values of `cache` the suggestions' picture dictionaries.
+fn set_meta_dicts(slot: &Mutex<Option<Arc<Dictionaries>>>, cache: &MetaCache) {
+    let dicts = Arc::new(Dictionaries::default().with_meta(cache));
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some(dicts);
+    }
 }
 
 /// The hits that carry the colour label `colour` (host indexes only; a disk has no labels).
@@ -1345,7 +1469,50 @@ fn prune(dir: &Path, keep: &Path) {
     for path in prune_plan(files, keep) {
         if let Err(error) = fs::remove_file(&path) {
             tracing::warn!(%error, path = %path.display(), "an old saved index could not be deleted");
+        } else {
+            // Its dictionaries go with it.
+            let _ = fs::remove_file(path.with_extension("dict"));
         }
+    }
+}
+
+/// The dictionaries saved beside the index `<id>.idx`: `<id>.dict`.
+fn dict_file_name(index_name: &str) -> String {
+    format!(
+        "{}.dict",
+        index_name.strip_suffix(".idx").unwrap_or(index_name)
+    )
+}
+
+/// Loads saved dictionaries; `None` for a missing, foreign or damaged file (they are rebuilt).
+fn load_dicts(path: &Path) -> Option<Dictionaries> {
+    let file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    match Dictionaries::load(&mut BufReader::new(file), len) {
+        Ok(dicts) => dicts,
+        Err(error) => {
+            tracing::debug!(%error, path = %path.display(), "saved dictionaries were not usable");
+            None
+        }
+    }
+}
+
+/// Saves dictionaries through a temporary file and a rename. A failure is logged: they are
+/// rebuilt from the index next time.
+fn save_dicts(path: &Path, dicts: &Dictionaries) {
+    let temp = path.with_extension("dict.tmp");
+    let written = (|| {
+        let mut out = BufWriter::new(File::create(&temp)?);
+        dicts
+            .save(&mut out)
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        out.flush()?;
+        drop(out);
+        fs::rename(&temp, path)
+    })();
+    if let Err(error) = written {
+        tracing::warn!(%error, "the search dictionaries could not be saved");
+        let _ = fs::remove_file(&temp);
     }
 }
 
@@ -1357,7 +1524,7 @@ fn run_job(
     volume: bool,
     cancel: &AtomicBool,
     progress: &AtomicU64,
-) -> Result<Option<Index>, Error> {
+) -> Result<Option<(Index, Dictionaries)>, Error> {
     let identity = fs.identity().filter(|_| volume);
     let target = identity
         .zip(cache_dir(Os::current(), |name| std::env::var_os(name)))
@@ -1366,7 +1533,9 @@ fn run_job(
     if let Some((identity, name, dir)) = &target
         && let Some(index) = load_saved(&dir.join(name), *identity)
     {
-        return Ok(Some(index));
+        let dicts =
+            load_dicts(&dir.join(dict_file_name(name))).unwrap_or_else(|| Dictionaries::of(&index));
+        return Ok(Some((index, dicts)));
     }
 
     let built = build(fs, cancel, &mut |step| {
@@ -1376,13 +1545,17 @@ fn run_job(
         return Ok(None);
     };
 
+    let dicts = Dictionaries::of(&index);
     if let Some((_, name, dir)) = target {
         match save_to_cache(&dir, &name, &index) {
-            Ok(saved) => prune(&dir, &saved),
+            Ok(saved) => {
+                save_dicts(&dir.join(dict_file_name(&name)), &dicts);
+                prune(&dir, &saved);
+            }
             Err(error) => tracing::warn!(%error, "the search index could not be saved"),
         }
     }
-    Ok(Some(index))
+    Ok(Some((index, dicts)))
 }
 
 #[cfg(test)]

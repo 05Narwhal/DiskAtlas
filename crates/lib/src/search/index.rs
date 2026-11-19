@@ -444,6 +444,14 @@ impl Index {
         })
     }
 
+    /// Modified time of entry `i` in Unix nanoseconds; `None` when unknown or out of range.
+    pub fn modified_nanos(&self, i: u32) -> Option<i64> {
+        self.modified
+            .get(i as usize)
+            .copied()
+            .filter(|&t| t != NO_TIME)
+    }
+
     /// The flags of entry `i`.
     pub fn flags(&self, i: u32) -> Option<IndexFlags> {
         self.flags.get(i as usize).map(|&f| IndexFlags(f))
@@ -1077,5 +1085,20 @@ mod tests {
         fold_into(&names, &mut expected);
         assert_eq!(&*fold_names(&names, &offsets), expected.as_slice());
         assert_eq!(&*fold_names(&names, &[]), expected.as_slice());
+    }
+
+    #[test]
+    fn dictionaries_count_what_the_index_holds() {
+        use crate::search::dict::{Dictionaries, Field};
+        let d = Dictionaries::of(&sample());
+        let ext: Vec<_> = d.get(Field::Extension).values().map(|m| m.text).collect();
+        // Equal counts are ordered by folded text.
+        assert_eq!(ext, ["png", "rs", "txt"]);
+        let folders: Vec<_> = d.get(Field::Folder).values().map(|m| m.text).collect();
+        assert_eq!(folders, ["docs", "empty", "sub"]);
+        // The root (the volume's name) is not a folder name; no times, no years.
+        assert!(d.get(Field::Year).is_empty());
+        assert!(d.get(Field::Camera).is_empty());
+        assert_eq!(d.get(Field::Folder).suggest("su", 8).len(), 1);
     }
 }

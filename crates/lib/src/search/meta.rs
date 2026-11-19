@@ -208,6 +208,13 @@ impl MetaCache {
         true
     }
 
+    /// Calls `f` with every record's metadata, in no particular order.
+    pub fn for_each(&self, mut f: impl FnMut(&FileMeta)) {
+        for stored in self.map.values() {
+            f(&stored.meta);
+        }
+    }
+
     /// Writes the cache, records ascending by path hash.
     pub fn save(&self, out: &mut dyn Write) -> Result<()> {
         let mut hashes: Vec<u64> = self.map.keys().copied().collect();
