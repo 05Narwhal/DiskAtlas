@@ -15,6 +15,7 @@
 
 //! Interface components.
 
+pub mod archive_password;
 pub mod bar_items;
 pub mod breadcrumb;
 pub mod command_bar;

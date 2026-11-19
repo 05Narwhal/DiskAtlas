@@ -151,6 +151,7 @@ impl Workspace {
             transfers,
         } = Shared::get_or_create(cx);
         let navigation = cx.new(|_| Navigation::new());
+        sources.update(cx, |sources, _| sources.track_navigation(&navigation));
         let listing = cx.new(|cx| Listing::new(navigation.clone(), sources.clone(), cx));
         // Search and Sizes are per window for now: they hold this window's query and listing (P7
         // splits the index store out).
@@ -756,7 +757,10 @@ impl Workspace {
             .read(cx)
             .items()
             .iter()
-            .find(|source| source.availability.is_browsable())
+            .find(|source| {
+                source.availability.is_browsable()
+                    && !matches!(source.kind, SourceKind::Archive { .. })
+            })
             .map(Location::root);
         if let Some(first) = first {
             self.navigation

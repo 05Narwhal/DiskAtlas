@@ -1537,14 +1537,51 @@ impl Listing {
         let Some(row) = self.row(position) else {
             return;
         };
+        // A file that is not a folder: an archive on the host opens as one; any other is left to
+        // Quick Look.
+        if !row.entry.is_browsable() {
+            if self.is_archive_row(position) {
+                self.open_archive_row(position, cx);
+            }
+            return;
+        }
         // A package is one item: Enter and double-click leave it to Quick Look.
-        if !row.entry.is_browsable() || packages_on(cx) && is_package_entry(&row.entry) {
+        if packages_on(cx) && is_package_entry(&row.entry) {
             return;
         }
         let node = row.entry.node;
         let name = SharedString::from(row.entry.name.to_owned());
         self.navigation
             .update(cx, |navigation, cx| navigation.open_child(node, name, cx));
+    }
+
+    /// True when the row at `position` is a file of the host whose name says it is an archive
+    /// (the engine decides for real when it is opened). Never in the file picker or in results.
+    pub fn is_archive_row(&self, position: usize) -> bool {
+        self.host
+            && self.results.is_none()
+            && crate::picker::active().is_none()
+            && self.row(position).is_some_and(|row| {
+                !row.entry.is_browsable() && super::archives::is_archive_name(row.entry.name)
+            })
+    }
+
+    /// Opens the archive file at `position` as a folder, in the background. The sources report a
+    /// password question or a failure themselves.
+    fn open_archive_row(&mut self, position: usize, cx: &mut Context<Self>) {
+        let (Some(path), Some(here)) = (self.host_path_of(position, cx), self.location.clone())
+        else {
+            return;
+        };
+        let navigation = self.navigation.downgrade();
+        self.sources.update(cx, |sources, cx| {
+            sources.open_archive(path, here, navigation, cx);
+        });
+    }
+
+    /// The sources, for the footer's password question.
+    pub fn sources(&self) -> &Entity<Sources> {
+        &self.sources
     }
 
     /// True when the row at `position` is a package shown as one item (the `packages_as_folders`

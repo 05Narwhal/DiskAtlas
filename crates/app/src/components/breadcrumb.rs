@@ -26,7 +26,7 @@ use gpui::{
 
 use crate::assets::icon;
 use crate::state::dnd::accept_drops;
-use crate::theme::{Theme, metrics, scale::space};
+use crate::theme::{Glyph, Theme, metrics, scale::space};
 
 /// What a click on a segment does: gets the segment's depth.
 type SelectHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -45,6 +45,8 @@ pub struct Breadcrumb {
     on_context_menu: Option<ContextHandler>,
     on_empty_click: Option<EmptyHandler>,
     drop_targets: Vec<Option<std::path::PathBuf>>,
+    /// The segment that is an archive: it shows the archive glyph before its name.
+    archive_at: Option<usize>,
 }
 
 impl Breadcrumb {
@@ -60,7 +62,14 @@ impl Breadcrumb {
             on_context_menu: None,
             on_empty_click: None,
             drop_targets: Vec::new(),
+            archive_at: None,
         }
+    }
+
+    /// Marks the segment at `depth` as an archive, drawn with the archive glyph.
+    pub fn archive_at(mut self, depth: Option<usize>) -> Self {
+        self.archive_at = depth;
+        self
     }
 
     /// The host folder each segment stands for (by depth); a segment with one takes drops.
@@ -119,6 +128,24 @@ impl RenderOnce for Breadcrumb {
                     cx.stop_propagation();
                     handler(depth, event.position, window, cx);
                 }
+            };
+            let name: AnyElement = if self.archive_at == Some(depth) {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(space::S4)
+                    .child(
+                        svg()
+                            .path(Glyph::Archive.path())
+                            .size(metrics::ICON_CAPTION)
+                            .flex_none()
+                            .text_color(colors.ink3),
+                    )
+                    .child(name)
+                    .into_any_element()
+            } else {
+                name.into_any_element()
             };
             let segment: AnyElement = if Some(depth) == last {
                 let current = div()

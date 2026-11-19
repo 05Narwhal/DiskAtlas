@@ -124,6 +124,12 @@ impl PathField {
             .iter()
             .map(|crumb| crumb.name.as_ref())
             .collect();
+        if let Some(outer) = location.outer() {
+            let Some(host) = self.sources.read(cx).host_path_of(outer) else {
+                return names.join("/");
+            };
+            return crate::state::archives::archive_path_text(&host, &names);
+        }
         match self.sources.read(cx).host_root(location.source()) {
             Some(root) => {
                 let mut path = root.to_path_buf();

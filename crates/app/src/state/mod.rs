@@ -15,6 +15,7 @@
 
 //! Application state held in GPUI entities.
 
+pub mod archives;
 pub mod byte_tools;
 pub mod byte_view;
 pub mod bytes;

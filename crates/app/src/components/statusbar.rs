@@ -28,6 +28,7 @@ use gpui::{
 };
 
 use crate::assets::icon;
+use crate::components::archive_password::PasswordStrip;
 use crate::components::copy_ui::{self, DetailsPanel, ForkStrip, outline_button};
 use crate::components::menu::{MenuItem, MenuSlot};
 use crate::components::sidebar::tooltip;
@@ -58,6 +59,8 @@ pub struct StatusBar {
     transfers: Entity<Transfers>,
     /// The fork question above the footer.
     strip: Entity<ForkStrip>,
+    /// The password question of an encrypted archive above the footer.
+    password: Entity<PasswordStrip>,
     /// The panel behind "Details".
     panel: Entity<DetailsPanel>,
     /// The "hidden" button.
@@ -93,6 +96,8 @@ impl StatusBar {
         ];
         let details_at = Rc::new(Cell::new(Bounds::default()));
         let strip = cx.new(|cx| ForkStrip::new(transfers.clone(), window, cx));
+        let sources = listing.read(cx).sources().clone();
+        let password = cx.new(|cx| PasswordStrip::new(sources, window, cx));
         let panel =
             cx.new(|cx| DetailsPanel::new(transfers.clone(), Rc::clone(&details_at), window, cx));
         Self {
@@ -100,6 +105,7 @@ impl StatusBar {
             search,
             transfers,
             strip,
+            password,
             panel,
             focus: cx.focus_handle().tab_stop(true),
             cancel_focus: cx.focus_handle().tab_stop(true),
@@ -444,6 +450,7 @@ impl Render for StatusBar {
                 .flex()
                 .flex_col()
                 .child(self.strip.clone())
+                .child(self.password.clone())
                 .child(self.panel.clone())
                 .child(row)
         };

@@ -907,6 +907,7 @@ fn source_glyph(source: &Source) -> Glyph {
         SourceGroup::ThisComputer => Glyph::Folder,
         SourceGroup::DiskImages => Glyph::DiskImage,
         SourceGroup::Disks => Glyph::Other,
+        SourceGroup::Archives => Glyph::Archive,
     }
 }
 
@@ -1605,7 +1606,7 @@ impl Properties {
         let fs = Arc::clone(&src.fs);
         let volume_len = match src.kind {
             SourceKind::Volume { len, .. } => Some(len),
-            SourceKind::Host | SourceKind::WholeDisk { .. } => None,
+            SourceKind::Host | SourceKind::Archive { .. } | SourceKind::WholeDisk { .. } => None,
         };
         let sizes = self.env.sizes.read(cx);
         let table = sizes.table(source);

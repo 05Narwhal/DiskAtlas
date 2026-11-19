@@ -940,9 +940,10 @@ impl Explorer {
         let on_file = {
             let listing = self.listing.read(cx);
             listing.cursor().is_some_and(|position| {
-                listing
+                (listing
                     .row(position)
                     .is_some_and(|row| !row.entry.is_browsable())
+                    && !listing.is_archive_row(position))
                     || listing.is_package_row(position, cx)
             })
         };
