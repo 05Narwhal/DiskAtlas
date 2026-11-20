@@ -97,6 +97,20 @@ impl Grid {
     }
 }
 
+/// A sheet from rows the engine already formatted (Excel 97): the same grid as xlsx, with the
+/// same caps and the same handling of empty rows.
+pub fn from_rows(name: &str, rows: &[Vec<String>], truncated: bool) -> Sheet {
+    let mut grid = Grid::new();
+    let mut full = false;
+    for row in rows {
+        if !grid.row(row) {
+            full = true;
+            break;
+        }
+    }
+    grid.finish(name.to_owned(), truncated || full)
+}
+
 /// How a number cell is written.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Format {
