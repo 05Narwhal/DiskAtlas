@@ -163,3 +163,20 @@ No new `unsafe` asks. F5 asked for a review of its key handling (`crypt/luks.rs`
 Most Windows programs give the system a copy of their picture that any tool can photograph. Disk Atlas, like Windows Terminal and VS Code, draws straight to the graphics card through DirectComposition and gives no such copy. Windows' own previews (Alt-Tab, the taskbar) ask the compositor for the picture and see it fine. Tools that take an old-style screenshot of a window (`PrintWindow` without the "full content" flag, or `BitBlt`) get black, for us and for those two apps alike. The second difference was ours to fix: our windows had **no icon**, neither in the exe nor on the window, so docks and switchers that ask the window for its icon drew a generic square. The window now hands out its icon, and the exe gets one when lane P's icon lands on `dev`. A program run from a build folder is also not in the Start menu, so tools that only list installed apps (PowerToys Workspaces) skip it. The installer fixes that.
 
 **Julian's items addressed**: 10 and 12 (cause found: no icon, and screenshot-style capture of a DirectComposition window; icon fixed, the rest explained), 5 not started.
+
+### Session 2 (2026-11-20): F5 review, Julian's answers, one iPhone, ◆ checkpoint; S2 closed
+
+**F5 key handling** (`crypt/luks.rs`, `kdf.rs`, `source.rs`, `xts.rs`, `bitlocker.rs`, and the app's `submit_volume_password`): **accepted**, no `unsafe`. Checked: `aes` 0.9 built with `zeroize` (key schedules wiped on drop), passwords, derived keys, key material, the AF merge and the VMK/FVEK all `Zeroizing`; digests compared in constant time; PBKDF2 per-slot and total caps; Argon2 per-slot caps and fallible, wiped work memory; BitLocker stretches capped by `MAX_STRETCHES` with a per-kind cache cleared between kinds; no key type derives `Debug`; errors never carry key bytes. **Asks back to lane F (minor, not blockers):**
+1. Argon2 has no total budget across keyslots: a hostile LUKS2 header with 32 slots at the per-slot caps (2 GiB, time 100) makes one wrong password cost many minutes of CPU. Add a total like `pbkdf2_left` (for example memory × time summed over slots).
+2. `state/sources.rs::submit_volume_password`: the password `String` is dropped without wiping; wrap it in `Zeroizing<String>` before moving it into the background closure. (The archive and PDF password fields have the same gap; one line each.)
+3. Known already: the ESSIV salt's `Sha256::digest` temp is not wiped.
+
+**Julian's answers**: PowerToys (item 12) "works now, mark as fixed"; Seelen previews (item 10) "also fixed". Both closed; no Seelen-side work.
+
+**Item 5, one iPhone** (`5403e12`, built inline: a 30-line change did not justify a brief). Most of Z6 was already there (UDID match, the single-Apple-device fallback, the WPD hint when the Apple service is missing, the AFC row named by the device). Cause of the two rows: the merge only counted iPhones in the **Ready** state, so a locked or untrusted iPhone showed its AFC "unlock / trust" row **and** the WPD row; and a WPD row hidden as a twin never came back when its AFC row went (unplugged from usbmuxd, service stopped), because `wpd_known` still held it. Fix: every AFC row counts as the phone, whatever its state; `forget_wpd_twins` drops hidden twins from `wpd_known` when their iPhone goes, so the next WPD poll shows them with the hint. Not tested on a phone (none here): **Julian's end check**: plug the iPhone locked, then unlock and trust; one row throughout.
+
+**◆ Checkpoint**: fmt, clippy `-D warnings`, `cargo test --workspace` pass, before and after the rebase (one conflict in the spec's "Changes during build", both lines kept). Light and dark screenshots skipped: S2 changed no rendered screen (the icon lives on the window handle; the iPhone row needs a phone). **`dev` fast-forwarded to `eee5c1d`** (carries S1's `570c457` cpal fix and S2's window icon).
+
+**Left**: nothing in S2. Next unit S3.
+
+**Julian's items addressed**: 5 (one iPhone: fixed, needs his phone to check), 10 and 12 (closed by Julian).
