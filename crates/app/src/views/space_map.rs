@@ -35,9 +35,10 @@ use disk_atlas_lib::sizes::{
     LABEL_MIN_H, LABEL_MIN_W, LayoutOptions, MapNode, MapTarget, Rect, Tile, layout,
 };
 use gpui::{
-    AnyElement, App, Bounds, Context, Corners, Entity, FocusHandle, Focusable, FontWeight, Hsla,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, SharedString,
-    Subscription, TextRun, Window, canvas, div, fill, point, prelude::*, px, size,
+    AnyElement, App, Bounds, Context, Corners, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
+    Render, SharedString, Subscription, TextRun, Window, canvas, div, fill, point, prelude::*, px,
+    size,
 };
 
 use crate::format;
@@ -104,6 +105,14 @@ pub struct SpaceMapView {
     zoom: Option<Zoom>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// A right press on a region: the item of the current folder it belongs to, and where.
+pub struct ContextRequest {
+    pub name: SharedString,
+    pub at: Point<Pixels>,
+}
+
+impl EventEmitter<ContextRequest> for SpaceMapView {}
 
 impl Focusable for SpaceMapView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -290,6 +299,32 @@ impl SpaceMapView {
             return;
         };
         self.go_into(path, false, cx);
+    }
+
+    /// A right press: asks for the item menu of the folder's item the region belongs to. Free
+    /// space and the "files in" group have no item of their own and open nothing.
+    fn context(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus);
+        let Some(path) = self.path_under(event.position) else {
+            return;
+        };
+        let Some(loaded) = self.map.read(cx).loaded().cloned() else {
+            return;
+        };
+        let Some(node) = loaded.root.children.get(path.0 as usize) else {
+            return;
+        };
+        if matches!(
+            node.item.target,
+            MapTarget::Free | MapTarget::Merged | MapTarget::HostFiles(_)
+        ) {
+            return;
+        }
+        cx.stop_propagation();
+        cx.emit(ContextRequest {
+            name: node.item.name.clone().into(),
+            at: event.position,
+        });
     }
 
     /// Goes into the region at `path`; the old picture zooms into it when motion is allowed.
@@ -493,6 +528,12 @@ impl Render for SpaceMapView {
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     this.click(event, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.context(event, window, cx);
                 }),
             )
             .child(body)

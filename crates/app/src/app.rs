@@ -330,6 +330,23 @@ impl Workspace {
             ),
         );
 
+        // A right press on a space map region opens the explorer's item menu for that item.
+        subscriptions.push(cx.subscribe_in(
+            &map_view,
+            window,
+            |this, _, request: &crate::views::space_map::ContextRequest, window, cx| {
+                this.explorer.update(cx, |explorer, cx| {
+                    explorer.menu_for_name(&request.name, request.at, window, cx);
+                });
+            },
+        ));
+        // The explorer owns the menus; in the map mode its changes must reach this view's draw.
+        subscriptions.push(cx.observe(&explorer, |this, _, cx| {
+            if this.view_state.read(cx).mode() == ViewMode::SpaceMap {
+                cx.notify();
+            }
+        }));
+
         subscriptions.push(cx.subscribe_in(
             &search_field,
             window,
@@ -961,6 +978,10 @@ impl Render for Workspace {
             self.explorer
                 .update(cx, |explorer, cx| explorer.bar_slot(window, cx))
         });
+        // The menus the bar and a right press open belong to the explorer, which is not drawn.
+        let map_menu = map_mode
+            .then(|| self.explorer.read(cx).menu_layer())
+            .flatten();
         let main_area: AnyElement = {
             let view = self.view_state.read(cx);
             if view.recycle() {
@@ -974,6 +995,7 @@ impl Render for Workspace {
                     .flex_col()
                     .children(map_bar)
                     .child(div().flex_1().min_h_0().child(self.map_view.clone()))
+                    .children(map_menu)
                     .into_any_element()
             } else {
                 self.explorer.clone().into_any_element()
