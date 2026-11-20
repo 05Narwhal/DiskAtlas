@@ -52,6 +52,9 @@ windows-service.workspace = true
 raw-window-handle.workspace = true
 wry.workspace = true
 
+[target.'cfg(windows)'.build-dependencies]
+embed-resource.workspace = true
+
 [target.'cfg(unix)'.dependencies]
 # Tags, rating and comment as extended attributes (`platform/file_meta.rs`, x2 S8). xattr 1.x,
 # unlike the 0.2.3 copy gpui pulls in (vendored and patched at the workspace root), is

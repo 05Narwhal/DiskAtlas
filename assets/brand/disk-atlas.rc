@@ -1,0 +1,3 @@
+// Resource 1 is the icon GPUI looks up for the window class, so the taskbar, Alt-Tab and the
+// title bar all use it. Written by tools/brand/make_brand.py.
+1 ICON "disk-atlas.ico"

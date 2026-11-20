@@ -39,3 +39,21 @@ Known gaps (engineer's report): `doc.rs` takes the last empty cell of a row as t
 
 Asks for other lanes: none. No `unsafe`.
 Julian's items addressed: 24 (all Office documents).
+
+## P3: logo, icon, banner (2026-11-20, Sonnet)
+
+Done (spec 4.3, Z11, item 4):
+- **Mark**: a platter at an angle (18 degrees, squashed ellipse) with five wobbling contour rings, a hub, a visible edge and one magenta pin with its shadow. Theme colours: Night `pin #F25CA2`, Day `pin #B0166C`. A simplified variant (two rings, rounder, bigger pin, thicker strokes) is used for 32 px and below.
+- **Everything is generated** by `tools/brand/make_brand.py` (Python + Pillow + ImageMagick/librsvg; run it again after a design change). Outputs in `assets/brand/`: `mark-{night,day}.svg`, `mark-small-{night,day}.svg`, `wordmark-{night,day}.svg` (text, Atkinson Hyperlegible Next; not outlined, `fonttools` could not be installed), `disk-atlas.ico` (16, 20, 24, 32, 48, 64, 256; built from the Night mark, whose light rim reads on light and dark taskbars), `disk-atlas.rc`, `installer-banner-{night,day}.png` (960x240 on the theme sheet colour, mark + wordmark + one line of copy, faint contour lines at the right), `preview-{night,day}.png` (16, 32, 256 px on the theme desk colour, for Julian).
+- **Exe and window icon**: `crates/app/build.rs` compiles `assets/brand/disk-atlas.rc` on Windows with `embed-resource` (new build-dependency, MIT, 3.0.12, already in the lock file via another tree; recorded in `Cargo.toml`). The icon is resource 1, the ID GPUI 0.2.2 loads for the window class (`LoadImageW(module, 1, ...)`).
+- Verified: `ExtractAssociatedIcon` on the built exe returns the new icon, and the running window's class icon (`GetClassLongPtr GCLP_HICON`) is the new icon at 32 px. Screenshots: `shots/p3-exe-icon.png`, `shots/p3-window-icon.png`, `shots/p3-taskbar.png` (untracked).
+- Checks: `cargo check`, `cargo fmt --all`, clippy on `disk-atlas` clean. Not a checkpoint: no workspace tests.
+
+Notes and asks:
+- **Ask for lane S (S2, HWND work):** the window answers `WM_GETICON` with 0 (GPUI sets only the class icon). Seelen's dock and possibly Alt-Tab ask `WM_GETICON` first and showed a generic blue square for the running window, so S2 should send `WM_SETICON` (big and small) after window creation, from the embedded icon (`LoadImageW(module, 1, IMAGE_ICON, ...)` at `GetSystemMetrics(SM_CXICON/SM_CXSMICON)`). `unsafe`; I left it to lane S rather than add platform code here. The title bar draws no icon (own caption), so nothing else changes in-app.
+- **For P4**: use `assets/brand/installer-banner-*.png` (pick by theme) and `disk-atlas.ico`; the installer exe needs its own `.rc` (same file works). Linux/macOS icon packaging (PNG sets, `.icns`) is not made; the SVGs are the source.
+- The mark is not shown anywhere inside the app (About, Settings) because the spec asks only for assets. Say so if Julian wants it there.
+- To start a second instance next to another lane's build, set `USERNAME` to something else for the process (the single-instance pipe name uses it).
+
+Julian's items addressed: 4 (logo, icon, banner). He should look at `assets/brand/preview-night.png` and `preview-day.png`.
+Next: P4 (after S4 and P3; S4 is not on `dev` yet: build without the service checkbox and leave an ask). `dev` fast-forward pending: P1 and P2 are still unverified by screenshot.

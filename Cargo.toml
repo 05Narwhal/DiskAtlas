@@ -220,6 +220,11 @@ tokio = { version = "1", default-features = false, features = ["rt", "net", "tim
 # Plist values idevice returns (MIT OR Apache-2.0; already in the lock through idevice's tree).
 plist = "1.10"
 
+# Build script only (crates/app/build.rs): compiles assets/brand/disk-atlas.rc so the exe carries
+# its icon (resource 1, which GPUI loads for the window class). MIT; already in the lock file
+# through another build tree; release 3.0.12.
+embed-resource = "3.0"
+
 # Shell COM for `platform/shell.rs` (decision X6): Quick access, known folders, shell icons and
 # thumbnails. Same minor as GPUI's copy, already in the lock file. MIT OR Apache-2.0.
 # W7 adds the share sheet (WinRT DataTransfer + Storage), OLE drag-out and the wallpaper.
