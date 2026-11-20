@@ -58,6 +58,7 @@ pub mod io;
 pub mod ipc;
 pub mod mac;
 pub mod model;
+pub mod office;
 pub mod partition;
 pub mod search;
 pub mod sizes;

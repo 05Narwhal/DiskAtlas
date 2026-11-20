@@ -345,3 +345,10 @@ path = "fuzz_targets/bitlocker_mount.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "office_legacy"
+path = "fuzz_targets/office_legacy.rs"
+test = false
+doc = false
+bench = false

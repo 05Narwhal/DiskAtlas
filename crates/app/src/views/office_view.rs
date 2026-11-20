@@ -152,29 +152,42 @@ impl OfficeView {
                     .into_any_element()
             }
             Body::Sheets(_) => self.sheets(cx),
-            Body::Legacy => div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(space::S4)
-                .text_color(colors.ink3)
-                .child(
-                    div()
-                        .text_size(text::BODY.size)
-                        .text_color(colors.ink2)
-                        .child("No preview for this format."),
-                )
-                .child(
-                    div()
-                        .text_size(text::SMALL.size)
-                        .child(SharedString::from(format!(
-                            "This is a {}. Open it in its own app.",
+            Body::Legacy | Body::Protected => {
+                let (headline, detail) = if matches!(self.preview.body, Body::Protected) {
+                    (
+                        "This file is password protected.",
+                        format!(
+                            "This is a {}. Open it in its own app to enter the password.",
                             self.preview.kind
-                        ))),
-                )
-                .into_any_element(),
+                        ),
+                    )
+                } else {
+                    (
+                        "No preview for this file.",
+                        format!("This is a {}. Open it in its own app.", self.preview.kind),
+                    )
+                };
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(space::S4)
+                    .text_color(colors.ink3)
+                    .child(
+                        div()
+                            .text_size(text::BODY.size)
+                            .text_color(colors.ink2)
+                            .child(headline),
+                    )
+                    .child(
+                        div()
+                            .text_size(text::SMALL.size)
+                            .child(SharedString::from(detail)),
+                    )
+                    .into_any_element()
+            }
         }
     }
 }

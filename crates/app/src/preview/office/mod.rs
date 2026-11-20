@@ -19,8 +19,10 @@
 //!
 //! Word (docx) and OpenDocument text (odt) become a [`markdown::Doc`], so the Quick Look
 //! document column draws them; PowerPoint (pptx) becomes the same with one card per slide; Excel
-//! (xlsx) and OpenDocument spreadsheets (ods) become one P4 grid per sheet. Legacy doc, xls and
-//! ppt have no built-in reader: they open on a notice, or on the system's handler.
+//! (xlsx) and OpenDocument spreadsheets (ods) become one P4 grid per sheet. Legacy doc, xls,
+//! ppt and RTF are read by the engine (`disk_atlas_lib::office`, X3 P2) and drawn the same way;
+//! iWork packages show the preview picture stored inside them (`legacy.rs`). A legacy file the
+//! engine cannot read opens on a notice, or on the system's handler.
 //!
 //! The package is hostile: `package.rs` caps entries, part sizes, the total read, the inflate
 //! ratio and the XML depth; this file caps blocks, pictures and what the pictures cost.
@@ -41,6 +43,7 @@ use super::markdown::{Block, Doc, Flags, Inline, Item, MAX_BLOCKS, Run};
 use super::{Content, ImagePreview, PreviewProvider, Sniff, Subject, TablePreview, read_prefix};
 use package::{MAX_PICTURE, Package};
 
+mod legacy;
 pub mod package;
 pub mod props;
 mod sheet;
@@ -75,8 +78,10 @@ pub enum Body {
     },
     /// One grid per sheet.
     Sheets(Arc<[Sheet]>),
-    /// A format with no built-in reader (doc, xls, ppt).
+    /// A format the built-in readers could not read (damaged, or too large).
     Legacy,
+    /// A file that asks for a password.
+    Protected,
 }
 
 /// An Office file ready to show.
@@ -95,7 +100,9 @@ impl OfficePreview {
         match (&self.body, &other.body) {
             (Body::Document { doc: a, .. }, Body::Document { doc: b, .. }) => Arc::ptr_eq(a, b),
             (Body::Sheets(a), Body::Sheets(b)) => Arc::ptr_eq(a, b),
-            (Body::Legacy, Body::Legacy) => self.host_path == other.host_path,
+            (Body::Legacy, Body::Legacy) | (Body::Protected, Body::Protected) => {
+                self.host_path == other.host_path
+            }
             _ => false,
         }
     }
@@ -114,7 +121,7 @@ impl OfficePreview {
                 text_cost(&doc.blocks) + images.iter().map(ImagePreview::cost).sum::<u64>()
             }
             Body::Sheets(sheets) => sheets.iter().map(|sheet| sheet.table.cost()).sum(),
-            Body::Legacy => 0,
+            Body::Legacy | Body::Protected => 0,
         }
     }
 }
@@ -152,7 +159,11 @@ enum Format {
     Pptx,
     Odt,
     Ods,
-    Legacy,
+    Doc97,
+    Xls97,
+    Ppt97,
+    Rtf,
+    IWork,
 }
 
 fn format_of(name: &str, head: &[u8]) -> Option<(Format, &'static str)> {
@@ -165,9 +176,13 @@ fn format_of(name: &str, head: &[u8]) -> Option<(Format, &'static str)> {
         "pptx" | "pptm" | "ppsx" | "potx" if zip => Some((Format::Pptx, "PowerPoint presentation")),
         "odt" | "ott" if zip => Some((Format::Odt, "OpenDocument text")),
         "ods" | "ots" if zip => Some((Format::Ods, "OpenDocument spreadsheet")),
-        "doc" | "dot" if ole => Some((Format::Legacy, "Word 97-2003 document")),
-        "xls" | "xlt" if ole => Some((Format::Legacy, "Excel 97-2003 workbook")),
-        "ppt" | "pps" | "pot" if ole => Some((Format::Legacy, "PowerPoint 97-2003 presentation")),
+        "doc" | "dot" if ole => Some((Format::Doc97, "Word 97-2003 document")),
+        "xls" | "xlt" if ole => Some((Format::Xls97, "Excel 97-2003 workbook")),
+        "ppt" | "pps" | "pot" if ole => Some((Format::Ppt97, "PowerPoint 97-2003 presentation")),
+        "rtf" if head.starts_with(b"{\\rtf") => Some((Format::Rtf, "Rich Text document")),
+        "pages" if zip => Some((Format::IWork, "Pages document")),
+        "numbers" if zip => Some((Format::IWork, "Numbers spreadsheet")),
+        "key" if zip => Some((Format::IWork, "Keynote presentation")),
         _ => None,
     }
 }
@@ -195,22 +210,35 @@ impl PreviewProvider for OfficeProvider {
             return Ok(None);
         };
         let host_path = subject.host_path.clone();
-        if format == Format::Legacy {
-            return Ok(Some(Content::Office(OfficePreview {
-                body: Body::Legacy,
+        let old = matches!(
+            format,
+            Format::Doc97 | Format::Xls97 | Format::Ppt97 | Format::Rtf
+        );
+        let office = |body| {
+            Ok(Some(Content::Office(OfficePreview {
+                body,
                 kind,
-                host_path,
-            })));
-        }
+                host_path: host_path.clone(),
+            })))
+        };
         if sniff.len > MAX_FILE as u64 {
+            if old {
+                return office(Body::Legacy);
+            }
             bail!("This file is too large to preview here.");
         }
         let Some(bytes) = read_prefix(source, MAX_FILE, cancel)? else {
             return Ok(None);
         };
-        // Third-party parsers are fed hostile bytes: a panic is an error, not a crash.
-        let body = catch_unwind(AssertUnwindSafe(|| parse(format, bytes)))
-            .map_err(|_| anyhow!("This Office document could not be read."))??;
+        // The parsers are fed hostile bytes: a panic is an error, not a crash.
+        let parsed = catch_unwind(AssertUnwindSafe(|| parse(format, bytes, kind)))
+            .map_err(|_| anyhow!("This Office document could not be read."));
+        let body = match parsed {
+            Ok(Ok(body)) => body,
+            // An old binary file the engine cannot read still has the system's handler.
+            Ok(Err(_)) | Err(_) if old => Body::Legacy,
+            Ok(Err(error)) | Err(error) => return Err(error),
+        };
         Ok(Some(Content::Office(OfficePreview {
             body,
             kind,
@@ -219,7 +247,22 @@ impl PreviewProvider for OfficeProvider {
     }
 }
 
-fn parse(format: Format, bytes: Vec<u8>) -> anyhow::Result<Body> {
+fn parse(format: Format, bytes: Vec<u8>, kind: &str) -> anyhow::Result<Body> {
+    let read = match format {
+        Format::Doc97 => Some(legacy::doc(&bytes)?),
+        Format::Xls97 => Some(legacy::xls(&bytes)?),
+        Format::Ppt97 => Some(legacy::ppt(&bytes)?),
+        Format::Rtf => Some(legacy::rtf(&bytes)?),
+        _ => None,
+    };
+    match read {
+        Some(legacy::Read::Body(body)) => return Ok(body),
+        Some(legacy::Read::Protected) => return Ok(Body::Protected),
+        None => {}
+    }
+    if format == Format::IWork {
+        return legacy::iwork(bytes, kind);
+    }
     let mut package = Package::open(bytes)?;
     let mut sink = Sink::default();
     match format {
@@ -228,7 +271,9 @@ fn parse(format: Format, bytes: Vec<u8>) -> anyhow::Result<Body> {
         Format::Pptx => slides::pptx(&mut package, &mut sink)?,
         Format::Xlsx => return Ok(Body::Sheets(sheet::xlsx(&mut package)?.into())),
         Format::Ods => return Ok(Body::Sheets(sheet::ods(&mut package)?.into())),
-        Format::Legacy => return Ok(Body::Legacy),
+        Format::Doc97 | Format::Xls97 | Format::Ppt97 | Format::Rtf | Format::IWork => {
+            return Ok(Body::Legacy);
+        }
     }
     let (doc, images) = sink.finish();
     Ok(Body::Document {
@@ -487,22 +532,22 @@ mod tests {
         assert!(format_of("a.DOCX", b"PK\x03\x04").is_some());
         assert!(format_of("a.docx", b"not a zip").is_none());
         assert!(
-            format_of("a.xls", &[0xD0, 0xCF, 0x11, 0xE0]).is_some_and(|f| f.0 == Format::Legacy)
+            format_of("a.xls", &[0xD0, 0xCF, 0x11, 0xE0]).is_some_and(|f| f.0 == Format::Xls97)
         );
         assert!(format_of("a.txt", b"PK\x03\x04").is_none());
     }
 
     #[test]
     fn junk_and_bombs_are_errors_not_panics() {
-        assert!(parse(Format::Docx, b"PK\x03\x04 junk junk junk".to_vec()).is_err());
-        assert!(parse(Format::Xlsx, Vec::new()).is_err());
+        assert!(parse(Format::Docx, b"PK\x03\x04 junk junk junk".to_vec(), "").is_err());
+        assert!(parse(Format::Xlsx, Vec::new(), "").is_err());
         // A package with no main part.
         let empty = package(&[("hello.txt", b"hi")]);
-        assert!(parse(Format::Docx, empty.clone()).is_err());
-        assert!(parse(Format::Pptx, empty).is_ok_and(|b| matches!(b, Body::Document { .. })));
+        assert!(parse(Format::Docx, empty.clone(), "").is_err());
+        assert!(parse(Format::Pptx, empty, "").is_ok_and(|b| matches!(b, Body::Document { .. })));
         // XML nested past the cap is refused.
         let deep = format!("<w:document>{}", "<w:p>".repeat(300));
         let bomb = package(&[("word/document.xml", deep.as_bytes())]);
-        assert!(parse(Format::Docx, bomb).is_err());
+        assert!(parse(Format::Docx, bomb, "").is_err());
     }
 }
