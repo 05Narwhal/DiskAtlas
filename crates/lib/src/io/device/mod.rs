@@ -35,6 +35,9 @@ mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
+mod volumes;
+pub use volumes::{BitLockerState, VolumeEntry, unlock_bitlocker, volume_for_extent, volumes};
+
 /// A physical disk the system reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
