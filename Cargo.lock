@@ -1913,6 +1913,7 @@ dependencies = [
  "cpal",
  "csv",
  "disk-atlas-lib",
+ "embed-resource",
  "gpui",
  "idevice",
  "image",
