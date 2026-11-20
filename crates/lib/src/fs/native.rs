@@ -705,54 +705,91 @@ fn scan_tree(
             }
         }
         drop(tx);
+
+        let mut ids = Ids::new();
         if spawned == 0 {
-            return Err(Error::io(
-                IoContext::Path {
-                    op: "starting a scan of",
-                    path: root.to_path_buf(),
-                },
-                io::Error::other("no scan thread could be started"),
-            ));
+            // No thread could be started: list on this thread, one folder at
+            // a time, in the same order a single worker would.
+            let _background = background.then(Background::enter);
+            loop {
+                let Some((token, path)) = shared.lock().queue.pop_front() else {
+                    break;
+                };
+                let (batch, found) = list_folder(&shared, token, &path);
+                if ids.take(&batch, visit)?.is_break() {
+                    break;
+                }
+                shared.lock().queue.extend(found);
+            }
+            return Ok(ids.summary);
         }
 
-        let mut summary = ScanSummary::default();
-        let mut ids: HashMap<u64, NodeId> = HashMap::new();
-        ids.insert(0, ROOT);
-        let mut next_id = FIRST_SCAN_ID.0;
         // Ends when every worker has finished (all senders dropped).
         while let Ok(batch) = rx.recv() {
-            let Some(parent) = ids.remove(&batch.folder) else {
-                continue;
-            };
-            summary.skipped = summary.skipped.saturating_add(batch.skipped);
-            for item in &batch.items {
-                let node = NodeId(next_id);
-                next_id = next_id.checked_add(1).ok_or_else(too_many_entries)?;
-                summary.entries = summary.entries.saturating_add(1);
-                let flow = visit(ScanEntry {
-                    node,
-                    parent,
-                    name: &item.name,
-                    kind: item.kind,
-                    size: item.size,
-                    resource_size: None,
-                    modified: item.modified,
-                    flags: item.flags,
-                    finder_type: None,
-                });
-                if flow.is_break() {
-                    return Ok(summary);
-                }
-                if let Some(token) = item.folder {
-                    ids.insert(token, node);
-                }
-            }
-            if batch.overflow {
-                return Err(too_many_folders());
+            if ids.take(&batch, visit)?.is_break() {
+                break;
             }
         }
-        Ok(summary)
+        Ok(ids.summary)
     })
+}
+
+/// Hands out scan ids on the calling thread as batches arrive.
+struct Ids {
+    /// Folder token to the scan id of that folder, until its batch arrives.
+    folders: HashMap<u64, NodeId>,
+    next: u64,
+    summary: ScanSummary,
+}
+
+impl Ids {
+    fn new() -> Self {
+        Self {
+            folders: HashMap::from([(0, ROOT)]),
+            next: FIRST_SCAN_ID.0,
+            summary: ScanSummary::default(),
+        }
+    }
+
+    /// Visits one folder's batch. `Break` when the visitor asked to stop.
+    fn take(
+        &mut self,
+        batch: &Batch,
+        visit: &mut dyn FnMut(ScanEntry<'_>) -> ControlFlow<()>,
+    ) -> Result<ControlFlow<()>> {
+        // A parent's batch is always sent before its subfolders are queued,
+        // so a missing token cannot happen; skip rather than guess a parent.
+        let Some(parent) = self.folders.remove(&batch.folder) else {
+            return Ok(ControlFlow::Continue(()));
+        };
+        self.summary.skipped = self.summary.skipped.saturating_add(batch.skipped);
+        for item in &batch.items {
+            let node = NodeId(self.next);
+            self.next = self.next.checked_add(1).ok_or_else(too_many_entries)?;
+            self.summary.entries = self.summary.entries.saturating_add(1);
+            let flow = visit(ScanEntry {
+                node,
+                parent,
+                name: &item.name,
+                kind: item.kind,
+                size: item.size,
+                resource_size: None,
+                modified: item.modified,
+                flags: item.flags,
+                finder_type: None,
+            });
+            if flow.is_break() {
+                return Ok(ControlFlow::Break(()));
+            }
+            if let Some(token) = item.folder {
+                self.folders.insert(token, node);
+            }
+        }
+        if batch.overflow {
+            return Err(too_many_folders());
+        }
+        Ok(ControlFlow::Continue(()))
+    }
 }
 
 /// What one listing call learns about an entry before it has an id.
