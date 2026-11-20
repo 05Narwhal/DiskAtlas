@@ -29,3 +29,14 @@ Seeds for the new fuzz targets were not written (the targets still run from empt
 dev fast-forward pending: the branch also holds F1's `unsafe` (volumes.rs), which waits for lane S's review. F2 itself adds no `unsafe`. No asks for lane S from F2.
 
 Julian's items: 31 (more formats), the virtual-disk part. Check: open a .vhd/.vhdx/.vmdk/.vdi in the app, partitions list, a folder opens.
+
+## F3 (2026-11-20) — done, branch x3-f-formats
+Done (opus-engineer, lead-reviewed; no `unsafe`): read-only XFS reader in `crates/lib/src/fs/xfs/` (`mod.rs`, `inode.rs`, `dir.rs`, `sb.rs`, `crc.rs`, `bytes.rs`), `Content::Xfs` in `probe.rs` (magic "XFSB"), `atlas_check` knows it, fuzz target `xfs_mount` (not run: Windows) with seeds in `fuzz_seeds.rs`.
+- v4 and v5, CRC checks on inodes, bmbt, directory and symlink blocks; short, block, leaf and node directories; extent and btree forks; unwritten and holes read as zeros; >4 GiB sparse; bigtime, NREXT64 decoded; local and remote symlinks.
+- Fixtures: four real mkfs.xfs images (v4/v5, main/tiny) packed with zstd in `xfs/fixtures/` (rebuild: `make_fixtures.sh` under WSL). 9 xfs tests pass, 25 probe tests pass, clippy -D warnings clean on `disk-atlas-lib`.
+- Lead review against rule 2: all loops capped (dir blocks, bmbt blocks with visited set, extents, symlink hops/components), no unwrap/indexing on disk values.
+Unsupported: realtime files, xattrs, log replay, hash-index lookup (lookups scan), link count not in `Metadata` (only `Xfs::link_count`). A bad superblock CRC only sets a flag.
+Not done here: workspace-wide fmt/clippy/test (F3 is not a checkpoint). v4 `unwritten.bin` fixture is a hole, not unwritten extents (built with `mkfs -p`).
+Risk for Julian's hardware: a real XFS disk or image (e.g. from a Linux install) — open it, list a folder, read a file.
+Julian's items: 31 (more formats), the XFS part. Fast-forward to dev still pending (F1 `unsafe` awaits lane S).
+Next in lane: F4 Btrfs.

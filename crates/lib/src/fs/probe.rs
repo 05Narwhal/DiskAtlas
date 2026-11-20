@@ -53,6 +53,8 @@ pub enum Content {
     Fat,
     /// An ext2, ext3 or ext4 volume.
     Ext,
+    /// An XFS volume.
+    Xfs,
     /// A UDF volume.
     Udf,
     /// An ISO 9660 volume.
@@ -77,6 +79,7 @@ impl Content {
             Self::ExFat => "exFAT",
             Self::Fat => "FAT",
             Self::Ext => "ext",
+            Self::Xfs => "XFS",
             Self::Udf => "UDF",
             Self::Iso9660 => "ISO 9660",
             Self::Empty => "Empty",
@@ -142,6 +145,10 @@ pub static PROBES: &[Probe] = &[
     Probe {
         name: "ext",
         check: check_ext,
+    },
+    Probe {
+        name: "xfs",
+        check: check_xfs,
     },
     Probe {
         name: "udf",
@@ -309,6 +316,9 @@ pub fn mount(source: Arc<dyn BlockSource>, content: Content) -> Result<Option<Mo
         Content::Ext => Ok(Some(Mount::Volume(Arc::new(crate::fs::ext::mount(
             source,
         )?)))),
+        Content::Xfs => Ok(Some(Mount::Volume(Arc::new(crate::fs::xfs::mount(
+            source,
+        )?)))),
         Content::Apfs => Ok(Some(Mount::Container(apfs::mount(source)?))),
         Content::Mfs | Content::CoreStorage | Content::Ntfs | Content::Empty | Content::Unknown => {
             Ok(None)
@@ -405,6 +415,11 @@ fn check_ext(head: &[u8], _len: u64) -> Option<Content> {
     (le16(head, 1024 + 56)? == 0xEF53).then_some(Content::Ext)
 }
 
+/// XFS: the superblock at byte 0 starts with "XFSB".
+fn check_xfs(head: &[u8], _len: u64) -> Option<Content> {
+    has(head, 0, b"XFSB").then_some(Content::Xfs)
+}
+
 /// UDF: a Volume Recognition Sequence of 2048-byte descriptors from byte
 /// 32768, with `NSR02` or `NSR03` as the identifier (byte 1) of one of them.
 fn check_udf(head: &[u8], _len: u64) -> Option<Content> {
@@ -476,6 +491,7 @@ mod tests {
             (Content::ExFat, "exfat", fixture(&[(3, b"EXFAT   ")])),
             (Content::Fat, "fat", fat_fixture()),
             (Content::Ext, "ext", fixture(&[(1080, &[0x53, 0xEF])])),
+            (Content::Xfs, "xfs", fixture(&[(0, b"XFSB")])),
             (Content::Udf, "udf", fixture(&[(32769, b"NSR02")])),
             (Content::Iso9660, "iso9660", fixture(&[(32769, b"CD001")])),
         ]
@@ -606,6 +622,7 @@ mod tests {
             (Content::ExFat, "exFAT"),
             (Content::Fat, "FAT"),
             (Content::Ext, "ext"),
+            (Content::Xfs, "XFS"),
             (Content::Udf, "UDF"),
             (Content::Iso9660, "ISO 9660"),
             (Content::Empty, "Empty"),
