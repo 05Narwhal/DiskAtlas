@@ -837,6 +837,7 @@ fn run(args: &Args) -> Result<bool, String> {
                     | Content::Iso9660
                     | Content::Udf
                     | Content::Ext
+                    | Content::Xfs
             )
         })
         .collect();
