@@ -230,6 +230,8 @@ windows = { version = "0.61", features = [
     "Win32_Devices_PortableDevices",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    # IImageList, for the per-extension shell icons (x3 L2).
+    "Win32_UI_Controls",
     # WIC image decode for `shell::decode_image` (x2 S2).
     "Win32_Graphics_Imaging",
     "Win32_System_Com",

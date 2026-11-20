@@ -79,6 +79,18 @@ pub fn icon(resource: &str, edge: u32) -> Option<image::RgbaImage> {
     }
 }
 
+/// The icon Windows shows for files ending in `extension` (no dot), at about `edge` pixels. No
+/// file is touched: the shell answers from its file-type registry.
+pub fn extension_icon(extension: &str, edge: u32) -> Option<image::RgbaImage> {
+    #[cfg(windows)]
+    return win::extension_icon(extension, edge.clamp(1, 256));
+    #[cfg(not(windows))]
+    {
+        let _ = (extension, edge);
+        None
+    }
+}
+
 /// The shell's thumbnail for a host file, at most `edge` pixels on its long side.
 pub fn thumbnail(path: &Path, edge: u32) -> Option<image::RgbaImage> {
     #[cfg(windows)]
@@ -432,6 +444,7 @@ mod win {
         IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant,
         WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
     };
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, CoCreateInstance, IDataObject,
     };
@@ -444,6 +457,7 @@ mod win {
         OleUninitialize,
     };
     use windows::Win32::System::SystemServices::{SFGAO_FILESYSTEM, SFGAO_FOLDER};
+    use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::{
         BHID_DataObject, DesktopWallpaper, IDataTransferManagerInterop, IDesktopWallpaper,
@@ -456,6 +470,10 @@ mod win {
         KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHDefExtractIconW, SHGetKnownFolderPath,
         SIGDN, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY, SIIGBF, SIIGBF_BIGGERSIZEOK,
         SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY,
+    };
+    use windows::Win32::UI::Shell::{
+        SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHGetImageList,
+        SHIL_EXTRALARGE, SHIL_JUMBO, SHIL_LARGE, SHIL_SMALL,
     };
     use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -771,6 +789,56 @@ mod win {
                 .ok()?;
             image::RgbaImage::from_raw(cw, ch, pixels)
         }
+    }
+
+    pub(super) fn extension_icon(extension: &str, edge: u32) -> Option<image::RgbaImage> {
+        // A bounded, plain extension: the name is only a key into the registry.
+        if extension.is_empty()
+            || extension.len() > 16
+            || !extension
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            return None;
+        }
+        ensure_com();
+        let mut name: Vec<u16> = format!("x.{extension}").encode_utf16().collect();
+        name.push(0);
+        let mut info = SHFILEINFOW::default();
+        // SAFETY: `name` is NUL-terminated and outlives the call; `info` is a live local whose size
+        // is passed. With USEFILEATTRIBUTES the shell does not touch the file system.
+        let ok = unsafe {
+            SHGetFileInfoW(
+                PCWSTR(name.as_ptr()),
+                FILE_ATTRIBUTE_NORMAL,
+                Some(&mut info),
+                std::mem::size_of::<SHFILEINFOW>() as u32,
+                SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        let list_kind = match edge {
+            0..=16 => SHIL_SMALL,
+            17..=32 => SHIL_LARGE,
+            33..=48 => SHIL_EXTRALARGE,
+            _ => SHIL_JUMBO,
+        };
+        // SAFETY: plain call; the interface is released by the `windows` crate on drop.
+        let list: IImageList = unsafe { SHGetImageList(list_kind as i32) }.ok()?;
+        // SAFETY: `info.iIcon` came from the shell for this list; the icon is ours and `Icon`
+        // destroys it.
+        let icon = Icon(unsafe { list.GetIcon(info.iIcon, ILD_TRANSPARENT.0 as u32) }.ok()?);
+        if icon.0.is_invalid() {
+            return None;
+        }
+        let mut icon_info = ICONINFO::default();
+        // SAFETY: `icon.0` is a live icon and `icon_info` a live local the call fills.
+        unsafe { GetIconInfo(icon.0, &mut icon_info) }.ok()?;
+        let color = Bitmap(icon_info.hbmColor);
+        let _mask = Bitmap(icon_info.hbmMask);
+        Some(fit(hbitmap_to_rgba(color.0)?, edge))
     }
 
     pub(super) fn thumbnail(path: &Path, edge: u32) -> Option<image::RgbaImage> {
