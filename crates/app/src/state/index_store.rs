@@ -25,11 +25,14 @@ use std::sync::{Arc, Mutex};
 use disk_atlas_lib::error::Error;
 use disk_atlas_lib::search::dict::Dictionaries;
 use disk_atlas_lib::search::{Index, KindTotals, MetaCache};
+use disk_atlas_lib::sizes::watch::Watcher;
+use disk_atlas_lib::sys::Background;
 use gpui::{Context, Entity, EntityId, EventEmitter, SharedString, Subscription, Task};
 
+use super::index_watch::{self, Live, POLL, Plan, RefreshJob};
 use super::search::{
     INDEX_BUDGET, META_FILE, PROGRESS_INTERVAL, cache_sibling, failure_text, find_by_names,
-    index_on_open, indexable, indexed_on_open, load_meta, run_job, set_meta_dicts,
+    index_on_open, indexable, indexed_on_open, load_meta, run_job, save_live_index, set_meta_dicts,
 };
 use super::settings::Settings;
 use super::sources::{Source, SourceId, SourceKind, Sources, SourcesEvent};
@@ -101,6 +104,9 @@ pub struct IndexStore {
     running: Option<SourceId>,
     build_tasks: HashMap<SourceId, BuildJob>,
     next_serial: u64,
+    /// The live watching of each ready local-drive index (X3 S3).
+    live: HashMap<SourceId, Live>,
+    next_live: u64,
     /// The windows, by the id of their `Search`.
     windows: HashMap<EntityId, Window>,
     _subscriptions: Vec<Subscription>,
@@ -149,6 +155,8 @@ impl IndexStore {
             running: None,
             build_tasks: HashMap::new(),
             next_serial: 0,
+            live: HashMap::new(),
+            next_live: 0,
             windows: HashMap::new(),
             _subscriptions: subscriptions,
         };
@@ -302,6 +310,7 @@ impl IndexStore {
             if let Some(IndexState::Ready(dropped)) = self.indexes.get(&victim) {
                 cx.emit(IndexEvent::Dropped(Arc::clone(dropped)));
             }
+            self.stop_live(victim, cx);
             self.indexes.insert(victim, IndexState::Absent);
             self.dicts.remove(&victim);
             self.used.remove(&victim);
@@ -333,6 +342,7 @@ impl IndexStore {
             if let Some(IndexState::Ready(dropped)) = self.indexes.remove(&id) {
                 cx.emit(IndexEvent::Dropped(dropped));
             }
+            self.stop_live(id, cx);
             self.dicts.remove(&id);
             self.used.remove(&id);
             self.queue.remove(id);
@@ -386,6 +396,7 @@ impl IndexStore {
             return;
         };
         cx.emit(IndexEvent::Dropped(Arc::clone(old)));
+        self.stop_live(source, cx);
         self.indexes.insert(source, IndexState::Absent);
         self.queue.push(source);
         self.queue.prioritize(source);
@@ -495,6 +506,207 @@ impl IndexStore {
         true
     }
 
+    /// Stops the live watching of `source`: its refresh is cancelled and its watcher is dropped
+    /// on the background executor (dropping one can block).
+    fn stop_live(&mut self, source: SourceId, cx: &mut Context<Self>) {
+        if let Some(mut live) = self.live.remove(&source)
+            && let Some(watcher) = live.watcher.take()
+        {
+            cx.background_executor()
+                .spawn(async move { drop(watcher) })
+                .detach();
+        }
+    }
+
+    /// Starts watching the drive of `source`, whose index just became ready, if it is a local
+    /// drive. The watcher starts on the background executor; the foreground then looks at what
+    /// it collected every [`POLL`].
+    fn start_live(&mut self, source: SourceId, cx: &mut Context<Self>) {
+        self.stop_live(source, cx);
+        let sources = self.sources.read(cx);
+        if !sources.is_local_drive(source) {
+            return;
+        }
+        let (Some(root), Some(name)) = (
+            sources.host_root(source).map(Path::to_path_buf),
+            sources.source(source).map(|s| s.fs.info().name.to_string()),
+        ) else {
+            return;
+        };
+        self.next_live += 1;
+        let token = self.next_live;
+        let mut live = Live::new(token, name, root.clone());
+        let collected = Arc::clone(&live.collected);
+        live._poll = Some(cx.spawn(async move |this, cx| {
+            let started = cx
+                .background_executor()
+                .spawn(async move { index_watch::start_watcher(&root, collected) })
+                .await;
+            let watching = this
+                .update(cx, |this, cx| this.live_started(source, token, started, cx))
+                .unwrap_or(false);
+            if !watching {
+                return;
+            }
+            loop {
+                cx.background_executor().timer(POLL).await;
+                let alive = this.update(cx, |this, cx| this.live_tick(source, token, cx));
+                if !matches!(alive, Ok(true)) {
+                    break;
+                }
+            }
+        }));
+        self.live.insert(source, live);
+    }
+
+    /// The watcher of `source` started, or could not. True while its poll should go on.
+    fn live_started(
+        &mut self,
+        source: SourceId,
+        token: u64,
+        started: Result<Watcher, Error>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let current = self
+            .live
+            .get(&source)
+            .is_some_and(|live| live.token == token);
+        match started {
+            Ok(watcher) if current => {
+                if let Some(live) = self.live.get_mut(&source) {
+                    live.watcher = Some(watcher);
+                }
+                true
+            }
+            Ok(watcher) => {
+                cx.background_executor()
+                    .spawn(async move { drop(watcher) })
+                    .detach();
+                false
+            }
+            Err(error) => {
+                if current {
+                    tracing::warn!(%error, "changes on this drive are not followed for search");
+                    self.live.remove(&source);
+                }
+                false
+            }
+        }
+    }
+
+    /// One look at what the watcher of `source` collected: starts a refresh when one is due and
+    /// saves the cache when it is old enough. False once this watching is over.
+    fn live_tick(&mut self, source: SourceId, token: u64, cx: &mut Context<Self>) -> bool {
+        let now = std::time::Instant::now();
+        let Some(live) = self
+            .live
+            .get_mut(&source)
+            .filter(|live| live.token == token)
+        else {
+            return false;
+        };
+        if let Some(plan) = live.plan(now) {
+            self.start_live_refresh(source, plan, now, cx);
+            return true;
+        }
+        if live.job.is_none() && index_watch::save_due(live.unsaved, live.last_save, now) {
+            live.unsaved = false;
+            live.last_save = now;
+            if let (Some(IndexState::Ready(index)), Some(dicts)) =
+                (self.indexes.get(&source), self.dicts.get(&source))
+            {
+                let (index, dicts) = (Arc::clone(index), Arc::clone(dicts));
+                cx.background_executor()
+                    .spawn(async move {
+                        let _background = Background::enter();
+                        save_live_index(&index, &dicts);
+                    })
+                    .detach();
+            }
+        }
+        true
+    }
+
+    /// Refreshes the ready index of `source` on the background executor, as `plan` says.
+    fn start_live_refresh(
+        &mut self,
+        source: SourceId,
+        plan: Plan,
+        now: std::time::Instant,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(IndexState::Ready(old)) = self.indexes.get(&source) else {
+            return;
+        };
+        let old = Arc::clone(old);
+        let meta = Arc::clone(&self.meta_cache);
+        let Some(live) = self.live.get_mut(&source) else {
+            return;
+        };
+        let token = live.token;
+        let (root, name) = (live.root.clone(), live.name.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&cancel);
+        let task = cx.spawn(async move |this, cx| {
+            let result =
+                cx.background_executor()
+                    .spawn(async move {
+                        index_watch::run_refresh(&root, &name, &old, &plan, &flag, &meta)
+                    })
+                    .await;
+            this.update(cx, |this, cx| {
+                this.finish_live_refresh(source, token, result, cx);
+            })
+            .ok();
+        });
+        live.last_start = Some(now);
+        live.job = Some(RefreshJob {
+            cancel,
+            _task: task,
+        });
+    }
+
+    /// A live refresh ended: the new index takes the old one's place, so the next search sees
+    /// it. No build state is shown. A window searching this source runs its query again
+    /// ([`IndexEvent::Finished`]).
+    fn finish_live_refresh(
+        &mut self,
+        source: SourceId,
+        token: u64,
+        result: Result<Option<(Index, Dictionaries)>, Error>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(live) = self
+            .live
+            .get_mut(&source)
+            .filter(|live| live.token == token)
+        else {
+            return;
+        };
+        live.job = None;
+        let (index, dicts) = match result {
+            Ok(Some(done)) => done,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(%error, "refreshing a search index failed");
+                return;
+            }
+        };
+        live.unsaved = true;
+        let Some(IndexState::Ready(old)) = self.indexes.get(&source) else {
+            return;
+        };
+        cx.emit(IndexEvent::Dropped(Arc::clone(old)));
+        self.dicts.insert(source, Arc::new(dicts));
+        self.indexes
+            .insert(source, IndexState::Ready(Arc::new(index)));
+        let mut keep: HashSet<SourceId> = self.currents().collect();
+        keep.insert(source);
+        self.enforce_budget(&keep, cx);
+        cx.emit(IndexEvent::Changed);
+        cx.emit(IndexEvent::Finished(source));
+    }
+
     /// A build ended: store its outcome, start the next one, and let the windows know.
     fn finish_build(
         &mut self,
@@ -525,6 +737,9 @@ impl IndexStore {
                 let mut keep: HashSet<SourceId> = self.currents().collect();
                 keep.insert(id);
                 self.enforce_budget(&keep, cx);
+                if matches!(self.indexes.get(&id), Some(IndexState::Ready(_))) {
+                    self.start_live(id, cx);
+                }
                 cx.emit(IndexEvent::Ready { source: id, index });
             }
             Ok(None) => {
