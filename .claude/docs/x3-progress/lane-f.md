@@ -1,17 +1,17 @@
 # Lane F progress (X3)
 
-## F1 (2026-11-20) — partly done, branch x3-f-formats
+## F1 (2026-11-20) — done in code, branch x3-f-formats
 Done:
-- `crates/lib/src/io/device/volumes.rs`: `volumes()`, `volume_for_extent()`, `unlock_bitlocker()`, `VolumeEntry`, `BitLockerState` (built by opus-engineer, reviewed by lead). 5 tests pass; check and clippy pass.
-- `fs/native.rs`: letterless NTFS/other readable volumes now appear in `host_roots()` (This computer) by label, opened through `\?\Volume{GUID}\`.
+- `crates/lib/src/io/device/volumes.rs`: `volumes()`, `volume_for_extent()`, `unlock_bitlocker()`, `VolumeEntry`, `BitLockerState` (opus-engineer, lead-reviewed). Tests pass.
+- `fs/native.rs`: letterless readable volumes in This computer, opened through `\?\Volume{GUID}\`.
+- `app/state/sources.rs` `through_windows`: an NTFS/BitLocker partition on a physical disk is matched to its Windows volume by extent and opened as a host folder; a locked one shows "Locked by BitLocker. Unlock it in Windows, then reopen this disk."
+- Sidebar text for NTFS elsewhere: "NTFS is read through Windows; not available here yet."
+- Checkpoint: fmt, clippy -D warnings (0 errors), workspace tests pass. Fast-forward to dev attempted (see git log).
 
-Left (not done, F1 is not complete):
-- Partition/disk view: open an NTFS partition through its GUID path with `volume_for_extent` (needs the app's partition row code).
-- "Unlock…" row/button for `BitLockerState::Locked` volumes calling `unlock_bitlocker` (app UI; needs a mount point, letterless locked volumes cannot be unlocked this way).
-- The "NTFS is read through Windows; not available here yet" state for NTFS in images / other OS.
-- Not checked against real hardware: extent and BitLocker fields, `unlock_bitlocker`, letterless volume screenshot. Recovery/EFI partitions with a filesystem and no letter will also show; filter if Julian dislikes it.
-- Checkpoint (fmt, clippy, workspace tests, screenshots, ff-merge to dev) NOT run.
+Left / not done:
+- An "Unlock…" button calling `unlock_bitlocker` (only the text hint exists; letterless locked volumes cannot be unlocked that way).
+- No light/dark screenshots and no real-hardware check (extent and BitLocker fields, letterless volumes, partition rows opened through GUID path). Recovery/EFI partitions with a filesystem and no letter will also show; filter if Julian dislikes it.
 
-Asks for lane S (unsafe review), all in `volumes.rs`: FindFirstVolumeW/FindNextVolumeW/FindVolumeClose, GetDriveTypeW, GetVolumePathNamesForVolumeNameW, GetVolumeInformationW, ShellExecuteW. Known weakness: any ACCESS_DENIED from GetVolumeInformationW reads as Locked; `Unlocked` is never returned (needs COM).
+Asks for lane S (unsafe review), all in `volumes.rs`: FindFirstVolumeW/FindNextVolumeW/FindVolumeClose, GetDriveTypeW, GetVolumePathNamesForVolumeNameW, GetVolumeInformationW, ShellExecuteW. Known weakness: any ACCESS_DENIED from GetVolumeInformationW reads as Locked; `Unlocked` is never returned (needs COM). Per rules, dev fast-forward should wait for S's review of this `unsafe`: NOT merged to dev.
 
-Julian's items: 30 (NTFS), partly.
+Julian's items: 30 (NTFS), mostly; needs his hardware.

@@ -1195,18 +1195,56 @@ fn prepare(found: Found, opened: Result<Arc<dyn BlockSource>, Availability>) -> 
         },
         Ok(source) => {
             let layout = lay_out(&source, &found.label);
+            // Empty off Windows and when Windows lists nothing.
+            let host = disk_atlas_lib::io::device::volumes().unwrap_or_default();
+            let volumes = layout
+                .volumes
+                .into_iter()
+                .flat_map(|plan| mount_volume(&source, plan))
+                .map(|volume| through_windows(volume, &found.path, &host))
+                .collect();
             PreparedDisk {
                 found,
                 scheme: layout.scheme,
-                volumes: layout
-                    .volumes
-                    .into_iter()
-                    .flat_map(|plan| mount_volume(&source, plan))
-                    .collect(),
+                volumes,
                 whole: layout.failure,
             }
         }
     }
+}
+
+/// An NTFS (or BitLocker) partition no reader here can open is read through the volume Windows
+/// mounted from the same bytes (`x3` 5.1): the volume's GUID path opens as a host folder.
+/// A locked BitLocker volume says so and how to unlock it. Anything else is returned unchanged.
+fn through_windows(
+    mut volume: PreparedVolume,
+    disk: &Path,
+    host: &[disk_atlas_lib::io::device::VolumeEntry],
+) -> PreparedVolume {
+    use disk_atlas_lib::io::device::{BitLockerState, volume_for_extent};
+    if volume.fs.is_some() || !matches!(volume.plan.format, "NTFS" | "BitLocker") {
+        return volume;
+    }
+    let Some(entry) = volume_for_extent(host, disk, volume.plan.start, volume.plan.len) else {
+        return volume;
+    };
+    if entry.bitlocker == BitLockerState::Locked {
+        volume.availability = Availability::Failed(
+            "Locked by BitLocker. Unlock it in Windows, then reopen this disk.".into(),
+        );
+        return volume;
+    }
+    let name = if entry.label.trim().is_empty() {
+        volume.plan.label.clone()
+    } else {
+        entry.label.clone()
+    };
+    if let Ok(fs) = NativeFs::new(entry.guid_path.clone(), name.clone()) {
+        volume.plan.label = name;
+        volume.fs = Some(Arc::new(fs));
+        volume.availability = Availability::Browsable;
+    }
+    volume
 }
 
 /// Puts `source` behind the shared cache.
