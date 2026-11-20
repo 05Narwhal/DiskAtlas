@@ -191,6 +191,8 @@ Windows 11, NTFS on NVMe, 24 logical cores, release build. Tests: `crates/lib/sr
 
 CPU is `Process.TotalProcessorTime` read through PowerShell before and after (no `unsafe`); wall time is `Instant`. The `refresh_dirty` cost is the whole-index rebuild (`build_scan` over 5.95M entries) that follows listing one folder, and it is parallel, so CPU exceeds wall. The load budget applies to a 1M-entry index; at 6M entries the load is 390 ms.
 
+Because of the `refresh_dirty` miss, a live index waits longer between refreshes as it grows: 10 s per million entries, from 10 s to 120 s (`state/index_watch.rs::refresh_every`). On `X:\` (6M) that is 60 s, so a drive that changes all the time costs about 5 % of one core instead of 27 %. A refresh that rebuilds only the changed part is the real fix, left for later.
+
 Commands (from the worktree, one at a time):
 
 ```

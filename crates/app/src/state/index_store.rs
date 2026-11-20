@@ -536,6 +536,9 @@ impl IndexStore {
         self.next_live += 1;
         let token = self.next_live;
         let mut live = Live::new(token, name, root.clone());
+        if let Some(IndexState::Ready(index)) = self.indexes.get(&source) {
+            live.every = index_watch::refresh_every(index.len());
+        }
         let collected = Arc::clone(&live.collected);
         live._poll = Some(cx.spawn(async move |this, cx| {
             let started = cx
@@ -699,6 +702,7 @@ impl IndexStore {
             }
         };
         live.unsaved = true;
+        live.every = index_watch::refresh_every(index.len());
         let Some(IndexState::Ready(old)) = self.indexes.get(&source) else {
             return;
         };
