@@ -26,3 +26,7 @@ Asks:
 Julian's items addressed (spec numbering): 6, 7, 9, 11, 15, 20, 21, 29.
 
 Next: L2.
+
+## L4 (2026-11-20): not started, blocked on S3
+
+S3 (`kind_totals`) is not on `dev`: `git grep kind_totals dev` finds nothing, and lane S has only committed S1 (branch `x3-s-system`, no S3 work in its tree). Julian asked to wait for S3 rather than ship used/free only, so nothing was built. L2 and L3 are on `x3-l-chrome` (ebafc4a), not yet fast-forwarded to `dev`.
