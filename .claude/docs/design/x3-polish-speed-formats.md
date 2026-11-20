@@ -108,3 +108,4 @@ Ask Julian at the start of F5 for a LUKS and a BitLocker test image (or make the
 (One line per change later work must know.)
 - F4: `PROBE_BYTES` is now 64 KiB + 4096 because the Btrfs magic sits at byte 65600; every filesystem probe reads 4 KiB more.
 - S1 (2026-11-20): the quit log line is `timed out waiting on app_will_quit`, not "app_windows"; its cause (folder-size saves at quit) was fixed in X2 by `825b85b` and none has been logged since. `tools/window-probe/probe.ps1` checks every window of a process answers `WM_NULL`.
+- S3 (2026-11-20): under `cfg(test)` `IndexStore::sync_sources` never launch-indexes host drives (tests list the real drive letters; each GPUI test scanned C:\ and X:\ and wrote the user's cache, and twenty at once overflowed a stack). A test that needs a host index adds its own tree with `Sources::add_host_for_test`.
