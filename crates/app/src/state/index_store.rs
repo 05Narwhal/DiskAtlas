@@ -689,6 +689,12 @@ impl IndexStore {
             Ok(None) => return,
             Err(error) => {
                 tracing::warn!(%error, "refreshing a search index failed");
+                // The folders this refresh took are not in the index yet: the next one
+                // compares every folder by time instead.
+                live.collected
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .merge(disk_atlas_lib::sizes::watch::WatchBatch::Rescan);
                 return;
             }
         };
