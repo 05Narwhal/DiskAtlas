@@ -96,6 +96,11 @@ fn name_of(path: &std::path::Path) -> String {
 
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn restore(originals: &[PathBuf]) -> Result<(), String> {
+    crate::platform::com_thread::run(|| restore_inner(originals))
+}
+
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+fn restore_inner(originals: &[PathBuf]) -> Result<(), String> {
     let items = trash::os_limited::list().map_err(|error| error.to_string())?;
     // The newest bin entry per original path: what was just deleted.
     let mut chosen = Vec::new();

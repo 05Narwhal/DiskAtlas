@@ -52,7 +52,7 @@ pub enum DragOutcome {
 /// Explorer's pinned folders (Quick access), in Explorer's order.
 pub fn quick_access() -> Vec<ShellPlace> {
     #[cfg(windows)]
-    return win::quick_access();
+    return super::com_thread::run(win::quick_access);
     #[cfg(not(windows))]
     Vec::new()
 }
@@ -60,7 +60,7 @@ pub fn quick_access() -> Vec<ShellPlace> {
 /// A known folder by `shell:` name (`"shell:Downloads"`) or `KNOWNFOLDERID` string.
 pub fn known_folder(id: &str) -> Option<PathBuf> {
     #[cfg(windows)]
-    return win::known_folder(id);
+    return super::com_thread::run(|| win::known_folder(id));
     #[cfg(not(windows))]
     {
         let _ = id;
@@ -71,7 +71,7 @@ pub fn known_folder(id: &str) -> Option<PathBuf> {
 /// An icon at `edge` pixels from a resource (`"C:\x.dll,-12"`) or a file path.
 pub fn icon(resource: &str, edge: u32) -> Option<image::RgbaImage> {
     #[cfg(windows)]
-    return win::icon(resource, edge.clamp(1, 256));
+    return super::com_thread::run(|| win::icon(resource, edge.clamp(1, 256)));
     #[cfg(not(windows))]
     {
         let _ = (resource, edge);
@@ -82,7 +82,7 @@ pub fn icon(resource: &str, edge: u32) -> Option<image::RgbaImage> {
 /// The shell's thumbnail for a host file, at most `edge` pixels on its long side.
 pub fn thumbnail(path: &Path, edge: u32) -> Option<image::RgbaImage> {
     #[cfg(windows)]
-    return win::thumbnail(path, edge.clamp(1, 1024));
+    return super::com_thread::run(|| win::thumbnail(path, edge.clamp(1, 1024)));
     #[cfg(not(windows))]
     {
         let _ = (path, edge);
@@ -132,7 +132,7 @@ fn decode_dims(w: u32, h: u32, max_edge: u32) -> Option<(u32, u32)> {
 /// input at most. `None` on any failure.
 pub fn decode_image(source: ImageSource<'_>, max_edge: u32) -> Option<image::RgbaImage> {
     #[cfg(windows)]
-    return win::decode_image(source, max_edge.clamp(1, 16384));
+    return super::com_thread::run(|| win::decode_image(source, max_edge.clamp(1, 16384)));
     #[cfg(not(windows))]
     {
         let _ = (source, max_edge);
@@ -233,7 +233,7 @@ pub fn set_wallpaper(path: &Path) -> std::io::Result<()> {
         ));
     }
     #[cfg(windows)]
-    return win::set_wallpaper(path);
+    return super::com_thread::run(|| win::set_wallpaper(path));
     #[cfg(target_os = "linux")]
     return linux_set_wallpaper(path);
     #[cfg(not(any(windows, target_os = "linux")))]
