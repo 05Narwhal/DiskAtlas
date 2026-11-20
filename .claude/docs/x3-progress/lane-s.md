@@ -180,3 +180,29 @@ Most Windows programs give the system a copy of their picture that any tool can 
 **Left**: nothing in S2. Next unit S3.
 
 **Julian's items addressed**: 5 (one iPhone: fixed, needs his phone to check), 10 and 12 (closed by Julian).
+
+## S3: search engine (spec §3.3, items 27, 18 data)
+
+### Session 1 (2026-11-20): what exists, the plan in slices, slice 1 to opus-engineer
+
+No new asks from lanes L, P or F.
+
+**Already built (X2 and earlier), not to redo**: compact index (`search/index.rs`: name arena, `u32` parents, kind and size per entry, 38 B + names), the cache per volume with a format version (`search/persist.rs`, `state/search.rs` `run_job`: `%LOCALAPPDATA%\DiskAtlas\index\<id>.idx` + `.dict`, pruned), catch-up of a saved host index by folder mtime (`search/refresh.rs`), the build queue and memory budget (`state/index_store.rs`, `INDEX_BUDGET` 768 MiB).
+
+**Cause of item 27** ("it had to index all files just to search Downloads"): host roots (`SourceKind::Host`, C:\, X:\ …) are indexed **only on demand** (`indexed_eagerly` takes volumes only), and `Search::run_query` returns with nothing until the whole root's index is ready (`state/search.rs` ~l.502). `NativeFs::scan` is one thread (BFS in `fs/native.rs::scan_tree`). No watcher, no low priority, no `kind_totals`.
+
+**Slices**
+1. Engine (this session, opus-engineer): `NativeFs::scan` parallel on all cores with per-folder batches (keeps the index deterministic: children of one folder arrive together in listing order), workers in background mode; `disk_atlas_lib::sys` low-priority thread guard (`THREAD_MODE_BACKGROUND_BEGIN`/`END`, the only `unsafe`); `Index::kind_totals`. Lead reviews the `unsafe` and the concurrency.
+2. App: host roots indexed from launch (same "Read disks when opened" setting), `run_job` in background mode; scoped search while the root's index is not ready: a foreground `NativeFs` rooted at the search folder, built and searched as its own small index, replaced by the full index's hits when it arrives; `IndexStore::kind_totals(source)` for L4.
+3. Watcher (`notify`, already a dependency): dirty folders debounced, re-listed by a `refresh` that takes the dirty set; a ready index is swapped, its cache saved at most every few minutes.
+4. Numbers (rule 5): memory at 1M and 5M (`search/bench.rs`), traced timings for "search Downloads on a cold launch" and "full index of X: from cache"; `performance.md`. ◆ checkpoint.
+
+**Done**: slice 1, `3288e06` (opus-engineer). `lib/src/sys.rs` `Background` guard (`!Send`, END only after a successful BEGIN, no-op off Windows); `NativeFs::scan` parallel (`thread::scope`, Mutex/Condvar folder queue, `sync_channel(workers*4)` of per-folder batches, `visit` and ids on the caller, a folder's subfolders queued only after its batch is sent, `HaltOnDrop`/`HaltOnPanic` stop flags), `NativeFs::with_foreground_scan` (per-handle field, not in the shared `inner`); `Index::kind_totals(within) -> KindTotals` (files with a size, by `KindClass`). Reported: lib native tests 25 pass, clippy lib clean, app checks. **Review**: the two `unsafe` lines (`sys.rs:63`, `:75`) **accepted** by the lead. The concurrency of `scan_tree` is **not yet reviewed** (context budget).
+
+**Surprising**: node ids of a host scan now differ run to run (siblings' batches arrive in any order); the index is otherwise identical. Host search and `refresh` find folders by name, so nothing should depend on ids; check in the review. Gaps: a spawn failure returns an IO error instead of falling back to one thread; one huge folder is one batch in memory.
+
+**Left for session 2 (still S3)**
+1. Lead review of `scan_tree` in `fs/native.rs` line by line: deadlock on `Break`/error/panic (receiver dropped before join, condvar notified), the folder limit atomics, no unchecked arithmetic; make spawn failure fall back to the single-thread path. Check anything keyed on host node ids (`state/sizes.rs`, `refresh.rs`, saved indexes).
+2. Slice 2 (app), then 3 and 4 as above. ◆ at the end of slice 4.
+
+**Julian's items addressed**: 27 (cause found: host roots indexed only on demand, search waits for the whole root, single-thread scan; the engine part of the fix built), 18 data (`kind_totals` in the engine).
