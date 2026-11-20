@@ -370,7 +370,8 @@ impl TitleBar {
             .flex_row()
             .flex_none()
             .h(size::TOP_BAR)
-            .items_start()
+            // The caption buttons share the controls' centre line (X3 item 7).
+            .items_center()
             .child(settings);
         if cfg!(target_os = "macos") {
             return cluster.mr(space::S4);

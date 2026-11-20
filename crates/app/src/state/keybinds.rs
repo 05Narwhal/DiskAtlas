@@ -378,7 +378,7 @@ pub fn chord_of(keystroke: &Keystroke) -> Option<String> {
     if key.is_empty()
         || matches!(
             key,
-            "shift" | "control" | "alt" | "platform" | "function" | "escape" | "tab"
+            "shift" | "control" | "alt" | "platform" | "function" | "escape"
         )
     {
         return None;
@@ -388,7 +388,26 @@ pub fn chord_of(keystroke: &Keystroke) -> Option<String> {
         return None;
     }
     let command_key = m.control || m.platform || m.alt;
-    let allowed_bare = is_function_key(key) || matches!(key, "delete" | "menu");
+    // Keys that need no modifier: function keys and the named keys. Space is the default of
+    // Quick Look; GPUI gives it no `key_char` on Windows, so it is read by name (X3 item 11).
+    let allowed_bare = is_function_key(key)
+        || matches!(
+            key,
+            "delete"
+                | "menu"
+                | "space"
+                | "enter"
+                | "backspace"
+                | "insert"
+                | "home"
+                | "end"
+                | "pageup"
+                | "pagedown"
+                | "left"
+                | "right"
+                | "up"
+                | "down"
+        );
     if !command_key && !allowed_bare && !(m.shift && matches!(key, "delete" | "enter")) {
         return None;
     }
@@ -596,6 +615,9 @@ mod tests {
         assert_eq!(chord_of(&k("a")), None);
         assert_eq!(chord_of(&k("shift-a")), None);
         assert_eq!(chord_of(&k("tab")), None);
+        assert_eq!(chord_of(&k("ctrl-tab")).as_deref(), Some("secondary-tab"));
+        assert_eq!(chord_of(&k("space")).as_deref(), Some("space"));
+        assert_eq!(chord_of(&k("pagedown")).as_deref(), Some("pagedown"));
         assert_eq!(chord_of(&k("alt-escape")), None);
     }
 

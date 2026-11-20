@@ -40,13 +40,16 @@ const TEMP_NAME: &str = "settings.tmp";
 /// Keys that may repeat, one line per value.
 const REPEATED_KEYS: [&str; 2] = ["pinned", "recent_image"];
 /// Prefixes of the key families; each key of a family is one hidden text entry.
-const FAMILY_PREFIXES: [&str; 7] = [
+const FAMILY_PREFIXES: [&str; 8] = [
     // Widths of the list columns: `columns.<kind>.<column>` (X2 L4).
     "columns.",
     "extension.",
     "hfs_encoding.",
     "key.",
     "label_name.",
+    // Where new windows open: `start.custom` (the chosen folder), `start.last` (the last folder
+    // shown) (X3 Z13).
+    "start.",
     "system.",
     // The theme chosen for a slot: `theme.day`, `theme.night` (X2 L1).
     "theme.",
@@ -194,13 +197,15 @@ pub static SETTINGS: &[SettingDef] = &[
     choice(
         "start_at",
         Section::General,
-        "Open at",
-        "Where Disk Atlas opens",
+        "New windows open at",
+        "Where a new window opens; Ctrl+N and a second launch follow it too",
         &[
-            ("last_place", "Last place"),
+            ("home", "Home"),
             ("this_computer", "This computer"),
+            ("last_place", "Last location"),
+            ("custom", "Custom folder"),
         ],
-        "last_place",
+        "home",
     ),
     choice(
         "size_units",

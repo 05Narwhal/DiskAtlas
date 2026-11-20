@@ -61,6 +61,11 @@ pub struct PathField {
     generation: u64,
     /// Ends editing when the focus moves elsewhere (a click on another control, Tab).
     blur: Option<gpui::Subscription>,
+    /// Width the field was last laid out at, and the one it animates from; the epoch restarts
+    /// the width animation when the text needs a different width.
+    width_from: f32,
+    width_to: f32,
+    width_epoch: usize,
 }
 
 impl PathField {
@@ -78,6 +83,9 @@ impl PathField {
             shakes: 0,
             generation: 0,
             blur: None,
+            width_from: 0.0,
+            width_to: 0.0,
+            width_epoch: 0,
         }
     }
 
@@ -295,11 +303,50 @@ impl Focusable for PathField {
 }
 
 impl Render for PathField {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors: Colors = Theme::get(cx).colors;
         let Some(edit) = &self.edit else {
             return div().into_any_element();
         };
+        // X3 item 20: the field is as wide as its text (never narrower than a usable minimum);
+        // the bar's row shrinks it when there is no more room, and the end is kept in view.
+        let wanted = {
+            let style = window.text_style();
+            let font_size = text::BODY.size;
+            let text = edit.text().to_owned();
+            let run = gpui::TextRun {
+                len: text.len(),
+                font: style.font(),
+                color: colors.ink,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let measured = f32::from(
+                window
+                    .text_system()
+                    .shape_line(SharedString::from(text), font_size, &[run], None)
+                    .width,
+            );
+            // Room for the caret, the field's border and padding, and the container's padding.
+            let chrome =
+                2.0 * f32::from(space::S8) + 2.0 * f32::from(metrics::HAIRLINE) * 5.0 + 4.0;
+            (measured + chrome).clamp(f32::from(metrics::PATH_FIELD_MIN_WIDTH), 4000.0)
+        };
+        if (wanted - self.width_to).abs() > 0.5 {
+            self.width_from = if self.width_to == 0.0 {
+                wanted
+            } else {
+                self.width_to
+            };
+            self.width_to = wanted;
+            self.width_epoch += 1;
+        }
+        // Text wider than the least width: if the bar shrinks the box, the start is clipped so the
+        // caret at the end stays in view. Shorter text starts at the left of its box.
+        let fills = wanted > f32::from(metrics::PATH_FIELD_MIN_WIDTH) + 0.5;
+        let (width_from, width_to, width_epoch) =
+            (self.width_from, self.width_to, self.width_epoch);
         let reduced = motion::reduced(cx);
         let timing = motion::timing_for(QUICK, reduced);
         let shakes = self.shakes;
@@ -318,7 +365,13 @@ impl Render for PathField {
             .w_full()
             .h(size::CONTROL)
             .text_size(text::BODY.size)
-            .child(rename_text(edit, &colors).w_full());
+            .when(fills, |field| field.justify_end())
+            .child(
+                rename_text(edit, &colors)
+                    .w_full()
+                    .h_full()
+                    .when(fills, |text| text.justify_end()),
+            );
         let field = if shakes > 0 && !reduced && !timing.duration.is_zero() {
             field
                 .with_animation(
@@ -335,9 +388,8 @@ impl Render for PathField {
             field.into_any_element()
         };
         div()
-            .flex_1()
+            .flex_shrink()
             .min_w_0()
-            .max_w(metrics::PATH_FIELD_MAX_WIDTH)
             .px(space::S8)
             .flex()
             .flex_col()
@@ -351,6 +403,11 @@ impl Render for PathField {
                     .text_color(colors.ink3)
                     .child(reason)
             }))
+            .with_animation(
+                ("path-width", width_epoch),
+                timing.animation(),
+                move |container, t| container.w(gpui::px(width_from + (width_to - width_from) * t)),
+            )
             .into_any_element()
     }
 }

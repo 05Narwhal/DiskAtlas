@@ -95,8 +95,10 @@ impl Breadcrumb {
 }
 
 impl RenderOnce for Breadcrumb {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = Theme::get(cx).colors;
+        let press =
+            window.use_keyed_state("crumb-press", cx, |_, _| None::<gpui::Point<gpui::Pixels>>);
         let last = self.names.len().checked_sub(1);
 
         // The row is as wide as its segments (it never shrinks) but grows to fill the space when
@@ -190,7 +192,27 @@ impl RenderOnce for Breadcrumb {
         div()
             .id("crumb-bar")
             .when_some(on_empty, |bar, handler| {
+                // The empty part is a client area so a click edits the path; a press that moves
+                // past the drag threshold hands the window to the system (X3 items 6, 21).
+                let press = press.clone();
+                let start = press.clone();
                 bar.occlude()
+                    .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                        start.update(cx, |origin, _| *origin = Some(event.position));
+                    })
+                    .on_mouse_move(move |event, window, cx| {
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            return;
+                        }
+                        let Some(origin) = *press.read(cx) else {
+                            return;
+                        };
+                        let moved = event.position - origin;
+                        if moved.x.abs().max(moved.y.abs()) > metrics::DRAG_THRESHOLD {
+                            press.update(cx, |origin, _| *origin = None);
+                            crate::platform::window_drag::begin(window);
+                        }
+                    })
                     .on_click(move |_, window, cx| handler(window, cx))
             })
             .flex_1()

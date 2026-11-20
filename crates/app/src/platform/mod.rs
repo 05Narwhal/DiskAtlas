@@ -40,5 +40,6 @@ pub mod shell;
 pub mod single_instance;
 pub mod upload;
 pub mod volume;
+pub mod window_drag;
 #[cfg(windows)]
 pub mod wpd;
