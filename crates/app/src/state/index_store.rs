@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use disk_atlas_lib::error::Error;
+use disk_atlas_lib::fs::NodeId;
 use disk_atlas_lib::search::dict::Dictionaries;
 use disk_atlas_lib::search::{Index, KindTotals, MetaCache};
 use disk_atlas_lib::sizes::watch::Watcher;
@@ -107,6 +108,14 @@ pub struct IndexStore {
     /// The live watching of each ready local-drive index (X3 S3).
     live: HashMap<SourceId, Live>,
     next_live: u64,
+    /// Each host source that lies inside a local drive source, with that drive (S3): it is
+    /// searched in the drive's index and never builds one of its own.
+    covers: HashMap<SourceId, SourceId>,
+    /// The re-rooted views of the drives' ready indexes, by covered source, with the drive each
+    /// was cut from. Views share the drive's arrays, so they never count for the budget.
+    views: HashMap<SourceId, (SourceId, Arc<Index>)>,
+    /// The tasks that cut the views of each drive's index.
+    view_tasks: HashMap<SourceId, Task<()>>,
     /// The windows, by the id of their `Search`.
     windows: HashMap<EntityId, Window>,
     _subscriptions: Vec<Subscription>,
@@ -157,6 +166,9 @@ impl IndexStore {
             next_serial: 0,
             live: HashMap::new(),
             next_live: 0,
+            covers: HashMap::new(),
+            views: HashMap::new(),
+            view_tasks: HashMap::new(),
             windows: HashMap::new(),
             _subscriptions: subscriptions,
         };
@@ -167,15 +179,31 @@ impl IndexStore {
 
     /// Where the index of `source` stands. `None` for a source that is not indexed (and for a
     /// host source nobody searched yet).
+    ///
+    /// A source inside a local drive has no state of its own: it shows its drive's.
     pub fn state(&self, source: SourceId) -> Option<&IndexState> {
-        self.indexes.get(&source)
+        self.indexes.get(&source).or_else(|| {
+            self.covers
+                .get(&source)
+                .and_then(|drive| self.indexes.get(drive))
+        })
     }
 
     /// The finished index of `source`, shared; `None` until it is ready.
+    ///
+    /// For a source inside a local drive, the view of the drive's ready index rooted at it
+    /// (S3), once the drive's index is ready and the view is cut.
     pub fn ready(&self, source: SourceId) -> Option<Arc<Index>> {
         match self.indexes.get(&source) {
             Some(IndexState::Ready(index)) => Some(Arc::clone(index)),
-            _ => None,
+            Some(_) => None,
+            None => {
+                let (drive, view) = self.views.get(&source)?;
+                match self.indexes.get(drive) {
+                    Some(IndexState::Ready(index)) if view.shares(index) => Some(Arc::clone(view)),
+                    _ => None,
+                }
+            }
         }
     }
 
@@ -187,7 +215,7 @@ impl IndexStore {
     pub fn kind_totals(&self, source: SourceId, within: Option<&Path>) -> Option<KindTotals> {
         let index = self.ready(source)?;
         let at = match within {
-            None => 0,
+            None => index.view_root(),
             Some(path) => {
                 let names: Vec<String> = path
                     .components()
@@ -204,10 +232,36 @@ impl IndexStore {
         Some(index.kind_totals(at))
     }
 
+    /// Makes `index` the ready index of `drive` and cuts the views of the sources inside it.
+    #[cfg(test)]
+    pub(super) fn set_ready_for_test(
+        &mut self,
+        drive: SourceId,
+        index: Index,
+        cx: &mut Context<Self>,
+    ) {
+        self.indexes
+            .insert(drive, IndexState::Ready(Arc::new(index)));
+        self.refresh_views(drive, cx);
+    }
+
+    /// True when `source` has an index, a build or a place in the queue of its own.
+    #[cfg(test)]
+    pub(super) fn owns_index_for_test(&self, source: SourceId) -> bool {
+        self.indexes.contains_key(&source)
+            || self.build_tasks.contains_key(&source)
+            || self.queue.waiting.contains(&source)
+    }
+
     /// The values `source`'s index holds, and the picture values: what the field suggests.
     pub fn dictionaries(&self, source: Option<SourceId>) -> Vec<Arc<Dictionaries>> {
         let mut out = Vec::new();
-        if let Some(d) = source.and_then(|source| self.dicts.get(&source)) {
+        let own = source.and_then(|source| {
+            self.dicts
+                .get(&source)
+                .or_else(|| self.dicts.get(self.covers.get(&source)?))
+        });
+        if let Some(d) = own {
             out.push(Arc::clone(d));
         }
         if let Some(d) = self.meta_dicts.lock().ok().and_then(|g| g.clone()) {
@@ -225,6 +279,9 @@ impl IndexStore {
     pub fn touch(&mut self, source: SourceId) {
         self.clock += 1;
         self.used.insert(source, self.clock);
+        if let Some(drive) = self.covers.get(&source) {
+            self.used.insert(*drive, self.clock);
+        }
     }
 
     /// A window reports where it is. Its source goes first in the queue, and a build held back
@@ -245,7 +302,8 @@ impl IndexStore {
             searching,
         };
         if moved && let Some(source) = current {
-            self.queue.prioritize(source);
+            self.queue
+                .prioritize(self.covers.get(&source).copied().unwrap_or(source));
         }
         self.start_next(cx);
     }
@@ -255,8 +313,13 @@ impl IndexStore {
         self.windows.remove(&window);
     }
 
+    /// The sources the windows are at; a source inside a drive counts as the drive, whose index
+    /// answers it.
     fn currents(&self) -> impl Iterator<Item = SourceId> + '_ {
-        self.windows.values().filter_map(|window| window.current)
+        self.windows
+            .values()
+            .filter_map(|window| window.current)
+            .map(|source| self.covers.get(&source).copied().unwrap_or(source))
     }
 
     /// Reads the saved picture metadata once, in the background, for the camera and lens values
@@ -310,6 +373,7 @@ impl IndexStore {
             if let Some(IndexState::Ready(dropped)) = self.indexes.get(&victim) {
                 cx.emit(IndexEvent::Dropped(Arc::clone(dropped)));
             }
+            self.drop_views(victim, cx);
             self.stop_live(victim, cx);
             self.indexes.insert(victim, IndexState::Absent);
             self.dicts.remove(&victim);
@@ -321,6 +385,11 @@ impl IndexStore {
     fn sync_sources(&mut self, cx: &mut Context<Self>) {
         let on_open = index_on_open(cx);
         let sources = self.sources.read(cx);
+        let covers: HashMap<SourceId, SourceId> = sources
+            .items()
+            .iter()
+            .filter_map(|source| Some((source.id, sources.covering_drive(source.id)?.0)))
+            .collect();
         let listed: Vec<(SourceId, bool)> = sources
             .items()
             .iter()
@@ -340,7 +409,21 @@ impl IndexStore {
             .filter(|id| !present.contains(id))
             .copied()
             .collect();
+        self.covers = covers;
+        // A source that left, or is no longer inside that drive, loses its view.
+        let stale: Vec<SourceId> = self
+            .views
+            .iter()
+            .filter(|(id, (drive, _))| self.covers.get(*id) != Some(drive))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in stale {
+            if let Some((_, view)) = self.views.remove(&id) {
+                cx.emit(IndexEvent::Dropped(view));
+            }
+        }
         for id in gone {
+            self.drop_views(id, cx);
             if let Some(IndexState::Ready(dropped)) = self.indexes.remove(&id) {
                 cx.emit(IndexEvent::Dropped(dropped));
             }
@@ -356,7 +439,7 @@ impl IndexStore {
         }
 
         for (id, eager) in listed {
-            if eager && !self.indexes.contains_key(&id) {
+            if eager && !self.covers.contains_key(&id) && !self.indexes.contains_key(&id) {
                 self.indexes.insert(id, IndexState::Absent);
                 self.queue.push(id);
             }
@@ -365,12 +448,128 @@ impl IndexStore {
         for current in currents {
             self.queue.prioritize(current);
         }
+        // A source that came inside a drive whose index is ready gets its view.
+        let missing: HashSet<SourceId> = self
+            .covers
+            .iter()
+            .filter(|(id, _)| !self.views.contains_key(*id))
+            .map(|(_, drive)| *drive)
+            .filter(|drive| matches!(self.indexes.get(drive), Some(IndexState::Ready(_))))
+            .collect();
+        for drive in missing {
+            self.refresh_views(drive, cx);
+        }
         cx.emit(IndexEvent::Changed);
         self.start_next(cx);
     }
 
+    /// Cuts, on the background executor (finding a folder by name is linear), the view of the
+    /// ready index of `drive` for each host source inside it, then lets the windows searching
+    /// those sources run their query again.
+    fn refresh_views(&mut self, drive: SourceId, cx: &mut Context<Self>) {
+        let Some(IndexState::Ready(index)) = self.indexes.get(&drive) else {
+            return;
+        };
+        let index = Arc::clone(index);
+        let targets: Vec<(SourceId, Vec<String>, NodeId, String)> = {
+            let sources = self.sources.read(cx);
+            sources
+                .items()
+                .iter()
+                .filter_map(|source| {
+                    let (at, names) = sources.covering_drive(source.id)?;
+                    // The root a `Location` of the source starts with.
+                    (at == drive)
+                        .then(|| (source.id, names, source.fs.root(), source.label.to_string()))
+                })
+                .collect()
+        };
+        if targets.is_empty() {
+            self.view_tasks.remove(&drive);
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            let base = Arc::clone(&index);
+            let views = cx
+                .background_executor()
+                .spawn(async move {
+                    targets
+                        .into_iter()
+                        .map(|(id, names, node, name)| {
+                            let view = find_by_names(&base, &names)
+                                .and_then(|at| base.view_below(at, node, &name));
+                            (id, view)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            this.update(cx, |this, cx| this.views_cut(drive, &index, views, cx))
+                .ok();
+        });
+        // Replacing the old task stops it.
+        self.view_tasks.insert(drive, task);
+    }
+
+    /// The views of `drive`'s index `index` are cut: keep them, unless that index was replaced
+    /// meanwhile.
+    fn views_cut(
+        &mut self,
+        drive: SourceId,
+        index: &Arc<Index>,
+        views: Vec<(SourceId, Option<Index>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let current = matches!(self.indexes.get(&drive), Some(IndexState::Ready(now)) if Arc::ptr_eq(now, index));
+        if !current {
+            return;
+        }
+        for (id, view) in views {
+            if self.covers.get(&id) != Some(&drive) {
+                continue;
+            }
+            match view {
+                Some(view) => {
+                    self.views.insert(id, (drive, Arc::new(view)));
+                }
+                None => {
+                    if let Some((_, old)) = self.views.remove(&id) {
+                        cx.emit(IndexEvent::Dropped(old));
+                    }
+                }
+            }
+            cx.emit(IndexEvent::Finished(id));
+        }
+    }
+
+    /// Forgets the views cut from `drive`'s index: it is dropped, replaced or gone.
+    fn drop_views(&mut self, drive: SourceId, cx: &mut Context<Self>) {
+        self.view_tasks.remove(&drive);
+        let cut: Vec<SourceId> = self
+            .views
+            .iter()
+            .filter(|(_, (from, _))| *from == drive)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in cut {
+            if let Some((_, view)) = self.views.remove(&id) {
+                cx.emit(IndexEvent::Dropped(view));
+            }
+        }
+    }
+
     /// Makes sure `source` has, or is about to get, an index, and moves it up the queue.
     pub fn want(&mut self, source: SourceId, cx: &mut Context<Self>) {
+        // A source inside a local drive is answered from the drive's index (S3): that one is
+        // wanted, and none is queued for the source.
+        if let Some((drive, _)) = self.sources.read(cx).covering_drive(source) {
+            self.covers.insert(source, drive);
+            if !matches!(self.indexes.get(&drive), Some(IndexState::Ready(_))) {
+                self.want(drive, cx);
+            } else if !self.views.contains_key(&source) {
+                self.refresh_views(drive, cx);
+            }
+            return;
+        }
         if !self.indexes.contains_key(&source) {
             let can_index = self.sources.read(cx).source(source).is_some_and(indexable);
             if !can_index {
@@ -398,6 +597,7 @@ impl IndexStore {
             return;
         };
         cx.emit(IndexEvent::Dropped(Arc::clone(old)));
+        self.drop_views(source, cx);
         self.stop_live(source, cx);
         self.indexes.insert(source, IndexState::Absent);
         self.queue.push(source);
@@ -527,7 +727,8 @@ impl IndexStore {
     fn start_live(&mut self, source: SourceId, cx: &mut Context<Self>) {
         self.stop_live(source, cx);
         let sources = self.sources.read(cx);
-        if !sources.is_local_host(source) {
+        // A source inside a drive is followed by the drive's watcher.
+        if !sources.is_local_host(source) || self.covers.contains_key(&source) {
             return;
         }
         let (Some(root), Some(name)) = (
@@ -710,12 +911,16 @@ impl IndexStore {
             return;
         };
         cx.emit(IndexEvent::Dropped(Arc::clone(old)));
+        self.drop_views(source, cx);
         self.dicts.insert(source, Arc::new(dicts));
         self.indexes
             .insert(source, IndexState::Ready(Arc::new(index)));
         let mut keep: HashSet<SourceId> = self.currents().collect();
         keep.insert(source);
         self.enforce_budget(&keep, cx);
+        if matches!(self.indexes.get(&source), Some(IndexState::Ready(_))) {
+            self.refresh_views(source, cx);
+        }
         cx.emit(IndexEvent::Changed);
         cx.emit(IndexEvent::Finished(source));
     }
@@ -752,6 +957,7 @@ impl IndexStore {
                 self.enforce_budget(&keep, cx);
                 if matches!(self.indexes.get(&id), Some(IndexState::Ready(_))) {
                     self.start_live(id, cx);
+                    self.refresh_views(id, cx);
                 }
                 cx.emit(IndexEvent::Ready { source: id, index });
             }

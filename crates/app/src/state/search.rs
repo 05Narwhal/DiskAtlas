@@ -248,7 +248,7 @@ impl Search {
                     if this
                         .last
                         .as_ref()
-                        .is_some_and(|last| Arc::ptr_eq(&last.index, dropped))
+                        .is_some_and(|last| last.index.shares(dropped))
                     {
                         this.last = None;
                     }
@@ -611,7 +611,12 @@ impl Search {
                 .background_executor()
                 .spawn(async move {
                     // A scope that is not in the index gives no hits.
-                    let scope = origin.map(|scope| scope.entry(&search_index));
+                    let scope = match origin {
+                        Some(scope) => Some(scope.entry(&search_index)),
+                        // A view of a drive's index holds the rest of the drive too: keep to
+                        // its folder.
+                        None => (search_index.view_root() != 0).then(|| search_index.view_root()),
+                    };
                     let query = make_query(&text, &filters, scope);
                     let previous = last.as_ref().map(|(query, hits)| (query, hits.as_ref()));
                     let raw = search_index.search(&query, previous, &cancel)?;
@@ -1013,7 +1018,7 @@ pub(super) fn find_by_names<S: AsRef<str>>(index: &Index, names: &[S]) -> Option
     if index.is_empty() {
         return None;
     }
-    let mut at = 0;
+    let mut at = index.view_root();
     for name in names {
         let below = index.subtree(at);
         at = (below.start.saturating_add(1)..below.end)
@@ -2164,6 +2169,144 @@ mod tests {
             let entry = hits.entry(0).unwrap();
             let names: Vec<String> = index.crumbs(entry).into_iter().map(|c| c.1).collect();
             assert_eq!(names[1..], ["a", "b", "needle.txt"]);
+        });
+    }
+
+    /// A drive source rooted at `tree` and, inside it, the source `tree/a` (as Home lies in
+    /// `C:\`), with the window at `tree/a` plus `below`. The drive's index is not built.
+    fn covered_env(
+        cx: &mut gpui::TestAppContext,
+        tree: &Tree,
+        below: &[&str],
+        this_folder: bool,
+    ) -> (
+        Entity<Search>,
+        Entity<Listing>,
+        Entity<IndexStore>,
+        SourceId,
+        SourceId,
+    ) {
+        use super::super::navigation::Navigation;
+        use gpui::AppContext as _;
+        cx.executor().allow_parking();
+        cx.update(|cx| cx.set_global(Settings::defaults()));
+        let sources = cx.new(super::super::sources::Sources::new);
+        let store = cx.new(|cx| IndexStore::new(sources.clone(), cx));
+        let navigation = cx.new(|_| Navigation::new());
+        let listing = cx.new(|cx| Listing::new(navigation.clone(), sources.clone(), cx));
+        let search = cx.new(|cx| {
+            Search::new(
+                store.clone(),
+                sources.clone(),
+                navigation.clone(),
+                listing.clone(),
+                cx,
+            )
+        });
+        let (drive, covered) = cx.update(|cx| {
+            let ids = sources.update(cx, |sources, cx| {
+                let drive = sources.add_host_drive_for_test(tree.0.clone(), cx);
+                let covered = sources.add_host_for_test(tree.0.join("a"), cx);
+                (drive.expect("a drive"), covered.expect("a covered source"))
+            });
+            let item = sources.read(cx).source(ids.1).cloned().unwrap();
+            let mut here = Location::root(&item);
+            for name in below {
+                let fs = Arc::clone(here.fs());
+                let node = fs.lookup(here.node(), name).unwrap().unwrap();
+                here = here.child(node, name.to_string());
+            }
+            navigation.update(cx, |navigation, cx| navigation.navigate(here.clone(), cx));
+            ids
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let here = navigation.read(cx).current().cloned().unwrap();
+            search.update(cx, |search, _| {
+                search.active = true;
+                search.origin = Some(here);
+                search.filters.this_folder = this_folder;
+            });
+        });
+        cx.run_until_parked();
+        (search, listing, store, drive, covered)
+    }
+
+    /// Gives `drive` its index, built from `tree`, and waits until `covered` has its view.
+    fn drive_becomes_ready(
+        cx: &mut gpui::TestAppContext,
+        tree: &Tree,
+        store: &Entity<IndexStore>,
+        drive: SourceId,
+        covered: SourceId,
+    ) {
+        let nodes = NativeFs::new(tree.0.clone(), "T").unwrap();
+        let index = build(&nodes, &AtomicBool::new(false), &mut |_| {})
+            .unwrap()
+            .unwrap();
+        cx.update(|cx| {
+            store.update(cx, |store, cx| store.set_ready_for_test(drive, index, cx));
+        });
+        let started = std::time::Instant::now();
+        while cx.update(|cx| store.read(cx).ready(covered).is_none()) {
+            cx.run_until_parked();
+            assert!(started.elapsed() < Duration::from_secs(10), "no view");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_source_inside_a_drive_is_searched_in_the_drive_s_index(cx: &mut gpui::TestAppContext) {
+        let tree = Tree::new("covered");
+        let (search, listing, store, drive, covered) = covered_env(cx, &tree, &[], false);
+        cx.update(|cx| assert!(store.read(cx).ready(covered).is_none()));
+        drive_becomes_ready(cx, &tree, &store, drive, covered);
+        search_needle(cx, &search, &listing);
+        cx.update(|cx| {
+            let store = store.read(cx);
+            // No index, build or queue place for the covered source; it shows its drive's state.
+            assert!(!store.owns_index_for_test(covered));
+            assert!(matches!(store.state(covered), Some(IndexState::Ready(_))));
+            let search = search.read(cx);
+            let last = search.last.as_ref().expect("a query ran");
+            assert!(last.index.view_root() != 0);
+            assert!(store.ready(drive).unwrap().shares(&last.index));
+            // `a/b/needle.txt` only: `z/needle2.txt` is in the drive but outside the source.
+            assert_eq!(last.hits.len(), 1);
+            let crumbs = last.index.crumbs(last.hits.entry(0).unwrap());
+            let root = store.ready(covered).unwrap().crumbs(last.index.view_root());
+            assert_eq!(root.len(), 1);
+            assert_eq!(crumbs[0], root[0]);
+            let names: Vec<&str> = crumbs.iter().map(|c| c.1.as_str()).collect();
+            assert_eq!(names[1..], ["b", "needle.txt"]);
+        });
+    }
+
+    #[gpui::test]
+    fn a_folder_search_in_a_covered_source_walks_until_the_drive_is_ready(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let tree = Tree::new("covered-walk");
+        let (search, listing, store, drive, covered) = covered_env(cx, &tree, &["b"], true);
+        search_needle(cx, &search, &listing);
+        cx.update(|cx| {
+            assert!(store.read(cx).ready(covered).is_none());
+            let search = search.read(cx);
+            assert!(matches!(
+                search.scoped.as_ref().map(|s| &s.state),
+                Some(ScopedState::Ready(_))
+            ));
+            assert_eq!(search.last.as_ref().expect("a query ran").hits.len(), 1);
+        });
+        drive_becomes_ready(cx, &tree, &store, drive, covered);
+        cx.update(|cx| {
+            let search = search.read(cx);
+            // The query ran again on the drive's index and the walk's index is let go.
+            let last = search.last.as_ref().expect("a query ran");
+            assert!(last.index.view_root() != 0);
+            assert_eq!(last.hits.len(), 1);
+            assert!(search.scoped.is_none());
         });
     }
 

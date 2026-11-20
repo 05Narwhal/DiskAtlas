@@ -31,6 +31,7 @@
 
 use std::fmt;
 use std::ops::Range;
+use std::sync::Arc;
 
 use rayon::prelude::*;
 
@@ -267,10 +268,8 @@ pub(crate) struct IndexParts {
     pub(crate) summary: ScanSummary,
 }
 
-/// The names and facts of every entry of one volume, in depth-first
-/// pre-order. Built by [`crate::search::build::build`]; `Send + Sync`, shared
-/// behind an `Arc`.
-pub struct Index {
+/// The arrays of an [`Index`], shared by the index and every view of it.
+struct IndexData {
     /// Every name, each followed by one 0 byte. A `str`, so a name is a
     /// slice with no validation; separators are valid UTF-8.
     names: Box<str>,
@@ -289,8 +288,29 @@ pub struct Index {
     rsize: Box<[u32]>,
     /// [`IndexFlags`] words.
     flags: Box<[u16]>,
+}
+
+/// The names and facts of every entry of one volume, in depth-first
+/// pre-order. Built by [`crate::search::build::build`]; `Send + Sync`, shared
+/// behind an `Arc`.
+///
+/// A view ([`Index::view_below`]) shares the arrays and presents one folder as its
+/// root for paths.
+pub struct Index {
+    data: Arc<IndexData>,
+    /// `Some` on a view from [`Index::view_below`].
+    base: Option<Base>,
     identity: Option<VolumeIdentity>,
     summary: ScanSummary,
+}
+
+/// What a view's top is: entry `at` of the shared arrays, presented under
+/// the given node and name.
+#[derive(Clone)]
+struct Base {
+    at: u32,
+    node: NodeId,
+    name: String,
 }
 
 /// File bytes and counts per kind class: what [`Index::kind_totals`] returns.
@@ -348,15 +368,18 @@ impl Index {
     pub(crate) fn from_parts(parts: IndexParts) -> Self {
         let folded = fold_names(&parts.names, &parts.offsets);
         let index = Self {
-            names: parts.names,
-            folded,
-            offsets: parts.offsets,
-            parent: parts.parent,
-            node: parts.node,
-            size: parts.size,
-            modified: parts.modified,
-            rsize: parts.rsize,
-            flags: parts.flags,
+            data: Arc::new(IndexData {
+                names: parts.names,
+                folded,
+                offsets: parts.offsets,
+                parent: parts.parent,
+                node: parts.node,
+                size: parts.size,
+                modified: parts.modified,
+                rsize: parts.rsize,
+                flags: parts.flags,
+            }),
+            base: None,
             identity: parts.identity,
             summary: parts.summary,
         };
@@ -367,7 +390,7 @@ impl Index {
     /// Checks every invariant [`Self::from_parts`] assumes, in one linear
     /// pass. `Err` names the first one that fails.
     pub(crate) fn verify(&self) -> std::result::Result<(), &'static str> {
-        let n = self.parent.len();
+        let n = self.data.parent.len();
         if n == 0 {
             return Err("no root entry");
         }
@@ -375,31 +398,31 @@ impl Index {
             return Err("too many entries");
         }
         let same = |len: usize| len == n;
-        if !(same(self.node.len())
-            && same(self.size.len())
-            && same(self.modified.len())
-            && same(self.rsize.len())
-            && same(self.flags.len()))
+        if !(same(self.data.node.len())
+            && same(self.data.size.len())
+            && same(self.data.modified.len())
+            && same(self.data.rsize.len())
+            && same(self.data.flags.len()))
         {
             return Err("array lengths differ");
         }
-        if self.offsets.len() != n.saturating_add(1) {
+        if self.data.offsets.len() != n.saturating_add(1) {
             return Err("offsets length is not entries + 1");
         }
-        let names = self.names.as_bytes();
+        let names = self.data.names.as_bytes();
         if u32::try_from(names.len()).is_err() {
             return Err("names longer than MAX_NAME_BYTES");
         }
-        if self.folded.len() != names.len() {
+        if self.data.folded.len() != names.len() {
             return Err("folded length differs from names");
         }
-        if self.offsets.first() != Some(&0) {
+        if self.data.offsets.first() != Some(&0) {
             return Err("offsets[0] is not 0");
         }
-        if self.offsets.last().map(|&o| o as usize) != Some(names.len()) {
+        if self.data.offsets.last().map(|&o| o as usize) != Some(names.len()) {
             return Err("last offset is not names length");
         }
-        for pair in self.offsets.windows(2) {
+        for pair in self.data.offsets.windows(2) {
             let &[start, end] = pair else {
                 return Err("offsets");
             };
@@ -414,13 +437,13 @@ impl Index {
         if memchr::memchr_iter(0, names).count() != n {
             return Err("a name holds a 0 byte");
         }
-        if self.parent.first() != Some(&0) {
+        if self.data.parent.first() != Some(&0) {
             return Err("parent[0] is not 0");
         }
         if !self.is_folder(0) {
             return Err("root is not a folder");
         }
-        for (i, &p) in self.parent.iter().enumerate().skip(1) {
+        for (i, &p) in self.data.parent.iter().enumerate().skip(1) {
             if p as usize >= i {
                 return Err("parent not before its child");
             }
@@ -441,7 +464,7 @@ impl Index {
 
     /// Number of entries, the root included.
     pub fn len(&self) -> u32 {
-        u32::try_from(self.parent.len()).unwrap_or(u32::MAX)
+        u32::try_from(self.data.parent.len()).unwrap_or(u32::MAX)
     }
 
     /// True when the index has no entry at all. A built index always has
@@ -449,14 +472,14 @@ impl Index {
     ///
     /// [`build`]: crate::search::build::build
     pub fn is_empty(&self) -> bool {
-        self.parent.is_empty()
+        self.data.parent.is_empty()
     }
 
     /// Byte range of name `i` in `names` and `folded`, without the separator.
     fn name_range(&self, i: u32) -> Option<Range<usize>> {
         let k = i as usize;
-        let start = *self.offsets.get(k)? as usize;
-        let end = (*self.offsets.get(k.checked_add(1)?)? as usize).checked_sub(1)?;
+        let start = *self.data.offsets.get(k)? as usize;
+        let end = (*self.data.offsets.get(k.checked_add(1)?)? as usize).checked_sub(1)?;
         (start <= end).then_some(start..end)
     }
 
@@ -464,19 +487,19 @@ impl Index {
     /// the original name reads as [`NUL_REPLACEMENT`]. Empty when out of range.
     pub fn name(&self, i: u32) -> &str {
         self.name_range(i)
-            .and_then(|r| self.names.get(r))
+            .and_then(|r| self.data.names.get(r))
             .unwrap_or("")
     }
 
     /// Entry `i` as the same borrowed view a folder listing gives.
     pub fn entry(&self, i: u32) -> Option<DirEntry<'_>> {
         let k = i as usize;
-        let flags = IndexFlags(*self.flags.get(k)?);
-        let node = *self.node.get(k)?;
-        let size = *self.size.get(k)?;
-        let rsize = *self.rsize.get(k)?;
-        let modified = *self.modified.get(k)?;
-        let name = self.names.get(self.name_range(i)?)?;
+        let flags = IndexFlags(*self.data.flags.get(k)?);
+        let node = *self.data.node.get(k)?;
+        let size = *self.data.size.get(k)?;
+        let rsize = *self.data.rsize.get(k)?;
+        let modified = *self.data.modified.get(k)?;
+        let name = self.data.names.get(self.name_range(i)?)?;
         Some(DirEntry {
             node: NodeId(node),
             name,
@@ -490,7 +513,8 @@ impl Index {
 
     /// Modified time of entry `i` in Unix nanoseconds; `None` when unknown or out of range.
     pub fn modified_nanos(&self, i: u32) -> Option<i64> {
-        self.modified
+        self.data
+            .modified
             .get(i as usize)
             .copied()
             .filter(|&t| t != NO_TIME)
@@ -498,12 +522,12 @@ impl Index {
 
     /// The flags of entry `i`.
     pub fn flags(&self, i: u32) -> Option<IndexFlags> {
-        self.flags.get(i as usize).map(|&f| IndexFlags(f))
+        self.data.flags.get(i as usize).map(|&f| IndexFlags(f))
     }
 
     /// Entry number of `i`'s parent folder. The root is its own parent.
     pub fn parent(&self, i: u32) -> Option<u32> {
-        self.parent.get(i as usize).copied()
+        self.data.parent.get(i as usize).copied()
     }
 
     /// True when entry `i` is a folder (not a link to one).
@@ -539,7 +563,7 @@ impl Index {
         }
         // Pre-order: the first later entry whose parent is before `i` is the
         // first entry outside the subtree.
-        let rest = self.parent.get(next as usize..).unwrap_or(&[]);
+        let rest = self.data.parent.get(next as usize..).unwrap_or(&[]);
         let end = match rest.iter().position(|&p| p < i) {
             Some(n) => u32::try_from(n).map_or(len, |n| next.saturating_add(n)),
             None => len,
@@ -555,8 +579,11 @@ impl Index {
     pub fn kind_totals(&self, within: u32) -> KindTotals {
         let mut totals = KindTotals::default();
         let range = self.subtree(within);
-        let flags = self.flags.get(range.start as usize..range.end as usize);
-        let sizes = self.size.get(range.start as usize..range.end as usize);
+        let flags = self
+            .data
+            .flags
+            .get(range.start as usize..range.end as usize);
+        let sizes = self.data.size.get(range.start as usize..range.end as usize);
         if let (Some(flags), Some(sizes)) = (flags, sizes) {
             for (&f, &size) in flags.iter().zip(sizes) {
                 let f = IndexFlags(f);
@@ -572,10 +599,11 @@ impl Index {
     /// False when the chain is longer than [`MAX_DEPTH`] or leaves the index;
     /// what was pushed then is the nearest part.
     fn chain(&self, i: u32, out: &mut Vec<u32>) -> bool {
+        let stop = self.view_root();
         let mut e = i;
         for _ in 0..MAX_DEPTH {
             out.push(e);
-            if e == 0 {
+            if e == stop {
                 return true;
             }
             match self.parent(e) {
@@ -593,7 +621,7 @@ impl Index {
     /// Empty when `i` is out of range or nested deeper than [`MAX_DEPTH`]
     /// (such an entry cannot be navigated to as a path).
     pub fn crumbs(&self, i: u32) -> Vec<(NodeId, String)> {
-        if i >= self.len() {
+        if i >= self.len() || !self.under_base(i) {
             return Vec::new();
         }
         let mut chain = Vec::new();
@@ -604,7 +632,10 @@ impl Index {
             .iter()
             .rev()
             .map(|&e| {
-                let node = self.node.get(e as usize).copied().unwrap_or(0);
+                if let Some(base) = self.base.as_ref().filter(|b| b.at == e) {
+                    return (base.node, base.name.clone());
+                }
+                let node = self.data.node.get(e as usize).copied().unwrap_or(0);
                 (NodeId(node), self.name(e).to_owned())
             })
             .collect()
@@ -616,7 +647,7 @@ impl Index {
     /// entry out of range. A chain deeper than [`MAX_DEPTH`] starts with `…`
     /// and keeps the nearest folders.
     pub fn folder_path(&self, i: u32, separator: &str, out: &mut String) {
-        if i == 0 {
+        if i == self.view_root() || !self.under_base(i) {
             return;
         }
         let Some(parent) = self.parent(i) else {
@@ -634,14 +665,58 @@ impl Index {
                 out.push_str(separator);
             }
             first = false;
-            out.push_str(self.name(e));
+            match self.base.as_ref().filter(|b| b.at == e) {
+                Some(base) => out.push_str(&base.name),
+                None => out.push_str(self.name(e)),
+            }
         }
+    }
+
+    /// True when `i` is the view's top or below it; always true on an index.
+    fn under_base(&self, i: u32) -> bool {
+        let Some(base) = &self.base else {
+            return true;
+        };
+        i == base.at || self.subtree(base.at).contains(&i)
+    }
+
+    /// A cheap view of the folder `at` as a root: it shares this index's
+    /// arrays and presents `at` as `(root_node, root_name)` in
+    /// [`Self::crumbs`] and [`Self::folder_path`]. `None` unless `at` is in
+    /// range and a folder. Everything else still sees the whole index;
+    /// callers scope queries to [`Self::view_root`]. The view has no
+    /// identity (it must not be saved).
+    pub fn view_below(&self, at: u32, root_node: NodeId, root_name: &str) -> Option<Index> {
+        if !self.is_folder(at) {
+            return None;
+        }
+        Some(Index {
+            data: Arc::clone(&self.data),
+            base: Some(Base {
+                at,
+                node: root_node,
+                name: root_name.to_owned(),
+            }),
+            identity: None,
+            summary: self.summary,
+        })
+    }
+
+    /// The entry a view is rooted at; 0 on an index that is not a view.
+    pub fn view_root(&self) -> u32 {
+        self.base.as_ref().map_or(0, |b| b.at)
+    }
+
+    /// True when both share the same arrays (a view and its index, or two
+    /// views of one index).
+    pub fn shares(&self, other: &Index) -> bool {
+        Arc::ptr_eq(&self.data, &other.data)
     }
 
     /// The first entry whose node is `node`. Linear; meant for a scope
     /// change, not for every keystroke.
     pub fn find_node(&self, node: NodeId) -> Option<u32> {
-        let at = self.node.iter().position(|&n| n == node.0)?;
+        let at = self.data.node.iter().position(|&n| n == node.0)?;
         u32::try_from(at).ok()
     }
 
@@ -658,18 +733,24 @@ impl Index {
     }
 
     /// Bytes held by the arrays, `folded` included.
+    ///
+    /// 0 on a view: it shares the arrays of the index it was cut from, which
+    /// counts them.
     pub fn heap_bytes(&self) -> usize {
         use std::mem::size_of_val;
+        if self.base.is_some() {
+            return 0;
+        }
         [
-            self.names.len(),
-            self.folded.len(),
-            size_of_val(&*self.offsets),
-            size_of_val(&*self.parent),
-            size_of_val(&*self.node),
-            size_of_val(&*self.size),
-            size_of_val(&*self.modified),
-            size_of_val(&*self.rsize),
-            size_of_val(&*self.flags),
+            self.data.names.len(),
+            self.data.folded.len(),
+            size_of_val(&*self.data.offsets),
+            size_of_val(&*self.data.parent),
+            size_of_val(&*self.data.node),
+            size_of_val(&*self.data.size),
+            size_of_val(&*self.data.modified),
+            size_of_val(&*self.data.rsize),
+            size_of_val(&*self.data.flags),
         ]
         .iter()
         .fold(0usize, |sum, &b| sum.saturating_add(b))
@@ -681,55 +762,56 @@ impl Index {
 impl Index {
     /// Every name, each followed by one 0 byte.
     pub(crate) fn names_bytes(&self) -> &[u8] {
-        self.names.as_bytes()
+        self.data.names.as_bytes()
     }
 
     /// `names` case-folded; same length and offsets.
     pub(crate) fn folded_bytes(&self) -> &[u8] {
-        &self.folded
+        &self.data.folded
     }
 
     /// Start of each name, plus `names.len()` at the end.
     pub(crate) fn offsets(&self) -> &[u32] {
-        &self.offsets
+        &self.data.offsets
     }
 
     /// Parent entry numbers.
     pub(crate) fn parents(&self) -> &[u32] {
-        &self.parent
+        &self.data.parent
     }
 
     /// Node ids.
     pub(crate) fn nodes(&self) -> &[u64] {
-        &self.node
+        &self.data.node
     }
 
     /// Data sizes; [`NO_SIZE`] for none.
     pub(crate) fn sizes(&self) -> &[u64] {
-        &self.size
+        &self.data.size
     }
 
     /// Modification times in Unix nanoseconds; [`NO_TIME`] for none.
     pub(crate) fn modified_times(&self) -> &[i64] {
-        &self.modified
+        &self.data.modified
     }
 
     /// Resource fork sizes; [`NO_RSIZE`] for none.
     pub(crate) fn rsizes(&self) -> &[u32] {
-        &self.rsize
+        &self.data.rsize
     }
 
     /// [`IndexFlags`] words.
     pub(crate) fn flag_words(&self) -> &[u16] {
-        &self.flags
+        &self.data.flags
     }
 }
 
 impl fmt::Debug for Index {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Index")
-            .field("entries", &self.parent.len())
-            .field("name_bytes", &self.names.len())
+            .field("entries", &self.data.parent.len())
+            .field("view_root", &self.base.as_ref().map(|b| b.at))
+            .field("name_bytes", &self.data.names.len())
             .field("identity", &self.identity)
             .field("summary", &self.summary)
             .finish_non_exhaustive()
@@ -837,6 +919,10 @@ mod tests {
     }
 
     use NodeKind::{Directory as D, File as F};
+
+    fn d(i: &mut Index) -> &mut IndexData {
+        Arc::get_mut(&mut i.data).expect("test index is unshared")
+    }
 
     fn sample() -> Index {
         // 0 vol
@@ -961,6 +1047,51 @@ mod tests {
     }
 
     #[test]
+    fn a_view_rebases_crumbs_and_folder_path() {
+        let index = sample();
+        // View of docs/ (entry 1) as "home" with node 7.
+        let view = index.view_below(1, NodeId(7), "home").expect("a folder");
+        assert_eq!(view.view_root(), 1);
+        assert_eq!(index.view_root(), 0);
+        assert_eq!(view.heap_bytes(), 0);
+        assert_eq!(
+            view.crumbs(4),
+            vec![
+                (NodeId(7), "home".to_owned()),
+                (NodeId(103), "sub".to_owned()),
+                (NodeId(104), "b.rs".to_owned()),
+            ]
+        );
+        assert_eq!(view.crumbs(1), vec![(NodeId(7), "home".to_owned())]);
+        let mut path = String::new();
+        view.folder_path(4, "/", &mut path);
+        assert_eq!(path, "home/sub");
+        path.clear();
+        view.folder_path(2, "/", &mut path);
+        assert_eq!(path, "home");
+        path.clear();
+        view.folder_path(1, "/", &mut path);
+        assert_eq!(path, "");
+        // Outside the view.
+        assert!(view.crumbs(5).is_empty());
+        assert!(view.crumbs(0).is_empty());
+        view.folder_path(5, "/", &mut path);
+        assert_eq!(path, "");
+        // Not a folder, out of range.
+        assert!(index.view_below(2, NodeId(7), "x").is_none());
+        assert!(index.view_below(99, NodeId(7), "x").is_none());
+    }
+
+    #[test]
+    fn shares_is_true_only_for_the_same_arrays() {
+        let index = sample();
+        let view = index.view_below(1, NodeId(7), "home").expect("a folder");
+        assert!(view.shares(&index));
+        assert!(index.shares(&view));
+        assert!(!sample().shares(&index));
+    }
+
+    #[test]
     fn out_of_range_is_empty() {
         let index = sample();
         for i in [7, 8, u32::MAX - 1, u32::MAX] {
@@ -1002,15 +1133,18 @@ mod tests {
     fn broken_parts_never_panic() {
         // Arrays that break every invariant: accessors still answer.
         let index = Index {
-            names: "ab\0c".into(),
-            folded: Box::new(*b"ab\0c"),
-            offsets: Box::new([5, 1, 9]),
-            parent: Box::new([3, 3, 1, 0]),
-            node: Box::new([1]),
-            size: Box::new([]),
-            modified: Box::new([]),
-            rsize: Box::new([]),
-            flags: Box::new([1, 1, 1, 1]),
+            data: Arc::new(IndexData {
+                names: "ab c".into(),
+                folded: Box::new(*b"ab c"),
+                offsets: Box::new([5, 1, 9]),
+                parent: Box::new([3, 3, 1, 0]),
+                node: Box::new([1]),
+                size: Box::new([]),
+                modified: Box::new([]),
+                rsize: Box::new([]),
+                flags: Box::new([1, 1, 1, 1]),
+            }),
+            base: None,
             identity: None,
             summary: ScanSummary::default(),
         };
@@ -1032,25 +1166,26 @@ mod tests {
         let good = || sample();
         assert_eq!(good().verify(), Ok(()));
         let mut i = good();
-        i.parent[4] = 4;
+        d(&mut i).parent[4] = 4;
         assert!(i.verify().is_err());
         let mut i = good();
-        i.parent[4] = 2; // a file
+        d(&mut i).parent[4] = 2; // a file
         assert_eq!(i.verify(), Err("parent is not a folder"));
         let mut i = good();
-        i.parent[0] = 1;
+        d(&mut i).parent[0] = 1;
         assert!(i.verify().is_err());
         let mut i = good();
-        i.flags[0] = IndexFlags::KIND_FILE;
+        d(&mut i).flags[0] = IndexFlags::KIND_FILE;
         assert_eq!(i.verify(), Err("root is not a folder"));
         let mut i = good();
-        i.offsets[2] = i.offsets[1];
+        let o = d(&mut i).offsets[1];
+        d(&mut i).offsets[2] = o;
         assert!(i.verify().is_err());
         let mut i = good();
-        i.names = "vol\0docs\0a\0txt\0sub\0b.rs\0pic.png\0empty".into();
+        d(&mut i).names = "vol\0docs\0a\0txt\0sub\0b.rs\0pic.png\0empty".into();
         assert!(i.verify().is_err());
         let mut i = good();
-        i.rsize = Box::new([]);
+        d(&mut i).rsize = Box::new([]);
         assert_eq!(i.verify(), Err("array lengths differ"));
     }
 
