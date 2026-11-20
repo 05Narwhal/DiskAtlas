@@ -53,6 +53,11 @@ impl PreviewProvider for TextProvider {
         if bom(&sniff.head).is_some() {
             return true;
         }
+        // A log is text even when colour escapes push its control bytes past the sniff's limit
+        // (spec 4.1, item 13). A NUL still says binary.
+        if is_log_name(&subject.name) && !sniff.head.contains(&0) {
+            return true;
+        }
         looks_like_text(&sniff.head)
     }
 
@@ -110,6 +115,15 @@ fn bom(bytes: &[u8]) -> Option<Bom> {
     } else {
         None
     }
+}
+
+/// `.log`, or a rotated log such as `.log.1`.
+fn is_log_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".log")
+        || lower
+            .rsplit_once(".log.")
+            .is_some_and(|(_, tail)| !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// No NUL and fewer than 5% of the bytes below 0x20 other than tab, LF, FF
@@ -425,6 +439,23 @@ mod tests {
         many.extend_from_slice(&[1, 2, 3, 4, 5]);
         assert!(!accepts(&many));
         assert!(!accepts(&[0x1B; 20]));
+    }
+
+    #[test]
+    fn log_files_are_text_unless_they_hold_a_nul() {
+        // 30% controls (colour escapes) fails the sniff but a .log is still text.
+        let noisy = [b"\x1b[0m ok\n".as_slice(); 8].concat();
+        let sniff = sniff_of(&noisy);
+        let mut named = subject(None, None);
+        assert!(!TextProvider.accepts(&named, &sniff));
+        named.name = "Build.LOG".into();
+        assert!(TextProvider.accepts(&named, &sniff));
+        named.name = "app.log.2".into();
+        assert!(TextProvider.accepts(&named, &sniff));
+        named.name = "app.log.bak".into();
+        assert!(!TextProvider.accepts(&named, &sniff));
+        named.name = "a.log".into();
+        assert!(!TextProvider.accepts(&named, &sniff_of(b"a\0b")));
     }
 
     #[test]

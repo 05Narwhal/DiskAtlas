@@ -36,6 +36,10 @@ pub const MEDIA_CONTROLS_IDLE: Duration = Duration::from_secs(2);
 /// How long the player's controls take to fade out or back in. Instant when reduced motion is on.
 pub const MEDIA_CONTROLS_FADE: Duration = Duration::from_millis(200);
 
+/// How long the centre play or pause glyph takes to scale in and fade out after a click.
+/// With reduced motion it fades only, over the same time.
+pub const MEDIA_FLASH: Duration = Duration::from_millis(450);
+
 /// How long the pointer rests on a menu's submenu row before the submenu opens.
 pub const SUBMENU_REST: Duration = Duration::from_millis(150);
 

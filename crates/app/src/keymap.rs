@@ -794,6 +794,11 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-+", quick_look::PdfZoomIn, panel),
         KeyBinding::new("secondary--", quick_look::PdfZoomOut, panel),
         KeyBinding::new("secondary-0", quick_look::PdfFitWidth, panel),
+        // Plain keys too: the panel's text fields bind their own contexts, so typing is safe.
+        KeyBinding::new("=", quick_look::PdfZoomIn, panel),
+        KeyBinding::new("+", quick_look::PdfZoomIn, panel),
+        KeyBinding::new("-", quick_look::PdfZoomOut, panel),
+        KeyBinding::new("0", quick_look::PdfFitWidth, panel),
     ]);
     cx.bind_keys([KeyBinding::new("escape", pdf::Close, Some(COMPRESS_SHEET))]);
     let pdf_input = Some(PDF_INPUT);
