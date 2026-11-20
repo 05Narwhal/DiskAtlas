@@ -105,3 +105,26 @@ No new asks from lanes L, P or F (L2 and F1 were accepted in session 3; P has no
 4. If nothing hangs in the repro: record what was ruled out and close S1 for Julian's end check (he watches for the freeze in normal use).
 
 **Julian's items addressed**: 8 (freeze: confirmed as the usual one; GPU reset ruled out; three hypotheses with a test for each).
+
+### Session 5 (2026-11-20): guided repro with Julian; one hang source found and fixed; S1 closed
+
+No new asks from lanes L, P or F. Lane P left a note for **S2**: send `WM_SETICON` (big and small) after window creation, so Seelen's dock and Alt-Tab stop showing a generic icon (`lane-p.md`).
+
+**Setup**: a release build of this branch, with `pdfium.dll`, `ffmpeg.exe` and `ffprobe.exe` copied from `.worktrees/x3-p/dist/stage/` into `target/release/` (our build has none; **the 13:03 capture was lane P's staged build**, which ships them). Probes `-Watch 1200 -Every 2 -TimeoutMs 1000` on CPM (117540), Seelen (109776) and Disk Atlas. Logs: `target/probe/s5-{cpm,seelen,da,da2,da3}.log`.
+
+**Steps (local time), result**
+1. 3D models only (9 opens, 13:53): nothing hung. **Hypothesis 1 (Vulkan) not reproduced.**
+2. PDF, Office, archive, text, PDF again (13:59–14:01): nothing hung.
+3. 74 image previews in 21 s (14:03:34–55): nothing hung. **Hypothesis 2 (window churn) not reproduced.**
+4. Video with sound (14:05): **our thread 23344 had an `OLEChannelWnd` that answered nothing (`NO ANSWER`, `IsHungAppWindow`) for 63 s, 14:05:21–14:06:24, exactly the playback.** Cause: `media/player.rs` `media-audio` builds the cpal stream, and cpal 0.18.2 calls `CoInitializeEx(COINIT_APARTMENTTHREADED)` on the calling thread (`cpal/src/host/com.rs:18`). The thread then sits in `park_timeout` for the whole playback, so its STA never pumps. CPM and Seelen did not hang (nothing messaged that window this time), and Seelen's `WorkerW` thread 95488 is hung throughout, as in session 1 (its own).
+5. After the fix, the same video for 30 s (14:30:45–14:31:26): no `OLEChannelWnd`, no failure on any window of ours. Julian: sound and picture normal.
+
+**Fix**: `570c457`. `platform::com_thread::Mta` (a non-`Send` guard: `CoInitializeEx(MULTITHREADED)`, `CoUninitialize` on drop only after S_OK/S_FALSE; two `unsafe` lines reviewed by the lead, SAFETY comments). `media-audio` enters it first, so cpal's STA call gets `RPC_E_CHANGED_MODE`, which cpal accepts. Test `after_mta_a_library_cannot_make_the_thread_single_threaded`. The rule is in `architecture.md` › Threading. Also fixed: session 2's manual test tripped `clippy::print_stderr` (allow with a reason). App clippy `-D warnings` and fmt are clean; the com_thread tests pass.
+
+**Honest status of item 8**: the 13:03 freeze had **no video in it** (3D, PDF, images, text), so this fix removes a real hang source but is **not shown to be that freeze**. Every Quick Look kind was replayed under the probe, and none hung CPM or Seelen. Ruled out across sessions 1–5: GPU reset, the 3D viewer, Quick Look window churn, PDF, Office, archive, text, the clipboard, global-shortcut hook, preview-handler and webview threads, and the quit path. S1 is closed for Julian's end check: he watches for the freeze in normal use, **on a build that has `570c457`** (lane P's `dist/stage` does not until dev has it). If it comes back, run `probe.ps1 -Watch 3600 -Every 5 -TimeoutMs 1000` on Disk Atlas, CPM and Seelen, and note the time and what was open.
+
+**Surprising, for lane P**: the 74 MB video logged `frames shown fps=5.0` and `7.4` (13:30:48, 13:31:26 UTC), where the 7 KB clip logged 30 fps. Julian saw nothing wrong, so it may be the counter's warm-up; worth a look in P's media work.
+
+**Not done**: nothing reaches `dev` from this session. S1 is not a checkpoint; S2 ◆ fast-forwards it.
+
+**Julian's items addressed**: 8 (one hang source found by repro and fixed; the rest ruled out; he checks for the freeze in normal use at the end).
