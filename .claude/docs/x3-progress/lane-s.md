@@ -74,3 +74,34 @@ So the spec's hypothesis (one of our windows stops pumping) is **not** what this
 4. Then record cause and rule in `architecture.md` threading.
 
 **Julian's items addressed**: 8 (freeze: first capture; cause narrowed to Quick Look work, not a hung window of ours).
+
+### Session 4 (2026-11-20): evidence around the 13:03 capture; repro deferred by Julian
+
+No new asks from lanes L, P or F (L2 and F1 were accepted in session 3; P has no `unsafe`).
+
+**Julian**: yes, the 13:03 hang was "the usual freeze". **Seelen also crashed and relaunched** afterwards. He could not do a guided repro this session ("not now").
+
+**Disk Atlas log** (`%LOCALAPPDATA%\DiskAtlas\logs\disk-atlas.log`, times UTC, local = UTC+1; every build of every lane writes this one file):
+- 12:02:53 Quick Look **3D model** (`provider="model"`, 1.28 MB) → 12:02:54 `3D viewer: GPU ready adapter=NVIDIA GeForce RTX 3080 Ti` (wgpu, **Vulkan** backend).
+- 12:03:23 **PDF** (pdfium, 34 KB): the same second the probe saw the new `OLEChannelWnd` thread 67540.
+- 12:03:30–12:03:41 about 20 images and one text file in Quick Look, then the PDF again at 12:03:42.
+- CPM hangs from 12:03:59 (17 s later); the log is silent from 12:03:42 to 12:06:22.
+
+**Ruled out**: GPU driver reset (no `nvlddmkm`/Display 4101 in System at 13:01–13:07); no WER crash or hang events (1000/1001/1002) for Seelen, CPM, Disk Atlas or WebView2 all day.
+
+**Seelen logs** (`%LOCALAPPDATA%\com.seelen.seelen-ui\logs\`): `SLU Service.log` shows Seelen UI sending `SetShortcuts` to its service **11 times at 13:03:18**, which is Quick Look time (it re-registers its hotkeys when something changes). The crash: `Seelen UI.log` starts at 13:19:02 with `SluIpc ... server may have crashed`, and the service logs `Seelen UI is not running (failure #1)` at 13:19:03 and reconnects at 13:19:04. The pre-crash `Seelen UI.log` was overwritten, so the crash cause is not recorded. The crash is 15 minutes after the hang; a link is not shown.
+
+**`temp_d3d_window_*` windows** (the two new Quick Look threads in session 3): not created by gpui 0.2.2, wgpu-hal 30 or pdfium (no match in their sources). Likely the NVIDIA driver or the D3D/DXGI runtime, for example NVIDIA's "Vulkan present through DXGI swapchain" for the 3D viewer's Vulkan surface. Unverified.
+
+**Leading hypotheses for session 5, in order:**
+1. **The 3D viewer's Vulkan device and surface** (NVIDIA driver threads and temp D3D windows in our process, while two WebView2 apps hang at composition time). Test: open only a 3D model in Quick Look, close it, and probe CPM and Seelen for 2 minutes. If that hangs them, force wgpu to DX12 (`Backends::DX12` in `viewport/mod.rs`) and test again.
+2. **Window churn from Quick Look** (a top-level window created and destroyed for every preview, about 20 in 10 s). Seelen and CPM react to every window event (Seelen's 11 `SetShortcuts`); Seelen's window manager sends messages to foreign windows (for example `WM_GETICON`) and can block on a window that is being destroyed. Test: page through 20 images in Quick Look with nothing else open. A fix would reuse one Quick Look window instead of making a new one per file.
+3. pdfium and the `OLEChannelWnd` thread (least likely: pdfium uses no COM; the channel thread may belong to `com_thread` icon work).
+
+**Left for session 5 (still S1; needs Julian at the machine, about 5 minutes):**
+1. Guided repro with the release build: start `probe.ps1 -Watch 300 -Every 2 -TimeoutMs 1000` on CPM and Seelen (background, logs to `target/probe/`), then Julian opens one kind at a time when told: 3D model, PDF, about 20 images in a row, text, video, Office. Note the minute each one opens.
+2. Fix at the cause that hangs them (hypothesis 1: DX12 backend; hypothesis 2: reuse one Quick Look window), then repeat that step to show it gone.
+3. Record cause and rule in `architecture.md` › Threading.
+4. If nothing hangs in the repro: record what was ruled out and close S1 for Julian's end check (he watches for the freeze in normal use).
+
+**Julian's items addressed**: 8 (freeze: confirmed as the usual one; GPU reset ruled out; three hypotheses with a test for each).
