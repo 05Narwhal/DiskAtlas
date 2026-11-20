@@ -1321,6 +1321,31 @@ impl Explorer {
         }
     }
 
+    /// The item menu for the folder's item called `name`, opened from the space map: the item
+    /// is selected first, then the menu is the one a list row gets.
+    pub fn menu_for_name(
+        &mut self,
+        name: &str,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let found = self
+            .listing
+            .update(cx, |listing, cx| listing.select_name(name, cx));
+        if !found {
+            return;
+        }
+        if let Some(target) = self.rows_target(cx) {
+            self.show_menu(&target, at, window, cx);
+        }
+    }
+
+    /// The open menu, for a view that stands in for the list (the space map).
+    pub fn menu_layer(&self) -> Option<AnyElement> {
+        self.menu.entity().map(IntoElement::into_any_element)
+    }
+
     /// A right press on empty space: the selection clears and the folder's menu opens.
     fn right_press_empty(
         &mut self,

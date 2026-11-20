@@ -829,7 +829,7 @@ mod win {
         let list: IImageList = unsafe { SHGetImageList(list_kind as i32) }.ok()?;
         // SAFETY: `info.iIcon` came from the shell for this list; the icon is ours and `Icon`
         // destroys it.
-        let icon = Icon(unsafe { list.GetIcon(info.iIcon, ILD_TRANSPARENT.0 as u32) }.ok()?);
+        let icon = Icon(unsafe { list.GetIcon(info.iIcon, ILD_TRANSPARENT.0) }.ok()?);
         if icon.0.is_invalid() {
             return None;
         }

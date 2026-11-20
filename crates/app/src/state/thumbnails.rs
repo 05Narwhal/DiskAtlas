@@ -450,9 +450,10 @@ const EMBEDDED_PREFIX: usize = 256 * 1024;
 const MAX_SVG: usize = 4 * 1024 * 1024;
 
 /// Icons already fetched per file type and edge (`None`: the shell has none).
-static TYPE_ICONS: std::sync::Mutex<
-    Option<std::collections::HashMap<(String, u32), Option<image::RgbaImage>>>,
-> = std::sync::Mutex::new(None);
+static TYPE_ICONS: std::sync::Mutex<Option<TypeIcons>> = std::sync::Mutex::new(None);
+
+/// Icons by (extension, edge); `None` when the shell has none for the type.
+type TypeIcons = std::collections::HashMap<(String, u32), Option<image::RgbaImage>>;
 
 /// Windows' icon for the file: its own for a program or shortcut on this computer, else its
 /// type's, remembered per extension.

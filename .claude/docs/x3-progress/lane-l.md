@@ -30,3 +30,21 @@ Next: L2.
 ## L4 (2026-11-20): not started, blocked on S3
 
 S3 (`kind_totals`) is not on `dev`: `git grep kind_totals dev` finds nothing, and lane S has only committed S1 (branch `x3-s-system`, no S3 work in its tree). Julian asked to wait for S3 rather than ship used/free only, so nothing was built. L2 and L3 are on `x3-l-chrome` (ebafc4a), not yet fast-forwarded to `dev`.
+## L2 (2026-11-20): done, gates pass (fmt, clippy -D warnings, workspace tests); dev fast-forward pending
+
+Done (spec 2.2):
+- Program icons (1): new `Origin::ShellIcon` in `state/thumbnails.rs`: every plain file on Windows asks for Windows' icon, per extension (`shell::extension_icon`: `SHGetFileInfoW` with `USEFILEATTRIBUTES|SYSICONINDEX`, then `SHGetImageList` small/large/extra-large/jumbo, memoised in `TYPE_ICONS`, at most 512 entries) and per file for `.exe .lnk .ico .url .msc .scr .cpl` (`shell::icon` on the path, falls back to the type icon). Files inside Mac disks get the host icon for their extension (no path needed). Picture, video, Office and 3D thumbnails are untouched; fallback is still the glyph. Added windows feature `Win32_UI_Controls`. Checked on screen: notepad.exe, .bat, .dll, .docx, .json, .md, .mp3, .pdf, .rs, .txt, .zip all show their icons in the list.
+- Folder look (2): read the code, not changed. `folder_contents` (off by default) gates the only fan path (`thumbnail_of`'s `fan` flag, part of the thumbnail key, icon view only); the shell thumbnail path never takes folders (`shell_eligible` excludes them). If #2 still shows stacked folders with the setting off, it is Windows' own folder icon or a custom `Icon\r`; I could not tell without the screenshot. Not screenshot-verified.
+- Ellipsis and columns (3): cause: GPUI 0.2.2 `truncate()` on a no-wrap text cell is measured once and never re-cut when the cell width differs (`elements/text.rs` returns the cached size when `wrap_width` is None), so Modified, Size and Kind cells hard-clipped. Now `file_row.rs::ellipsize` cuts the text to the column width by measuring (binary search) and adds `…` for Modified, Size and Kind; the cells also shrink (`flex_shrink`, `min_w_0`) instead of pushing past the row when the pane is narrow. Verified on screen: "Applic…", "Batch …". Resource-fork column and the Name/Folder columns not changed (Name already fits, Folder has its own path fitter). The dividers (`resizable` in the header) are the same for Host, Disk and Results lists; archives use Disk. I did not drag one in each view.
+- Space map (14): the menus were opened by the explorer but drawn by its render, which is not in the tree in map mode. `Explorer::menu_layer` is now drawn under the map in `app.rs`, and the app observes the explorer in map mode so the menu repaints. Right press on a region: `SpaceMapView` emits `ContextRequest` (name of the folder's item the region belongs to), `Explorer::menu_for_name` selects it and opens the row menu. Free space, "smaller items" and "Files in" regions open nothing; a region deeper than one level gives the menu of its top-level folder. Verified on screen: View menu over the map; right-click on UMDF opens the item menu and the details pane shows it.
+
+Left / notes:
+- Light theme not screenshotted (the real settings file is Julian's); only dark.
+- 150 % scaling not checked.
+
+Asks:
+- **Lane S: review `unsafe` in `crates/app/src/platform/shell.rs::win::extension_icon`** (`SHGetFileInfoW`, `SHGetImageList`, `IImageList::GetIcon`, `GetIconInfo`; guards `Icon` and `Bitmap` own the handles). Written inline by the lead, not opus-engineer (same as L1's). The branch `x3-l-chrome` is NOT fast-forwarded into `dev` until S has accepted it (lanes rule: unsafe waits for S). dev fast-forward pending.
+
+Julian's items addressed (spec numbering): 1, 2 (code check only), 3, 14.
+
+Next: L3.
