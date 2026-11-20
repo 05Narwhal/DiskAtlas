@@ -72,4 +72,29 @@ mod tests {
         let message = payload.downcast_ref::<&str>().copied().unwrap_or("");
         assert_eq!(message, "com boom");
     }
+
+    /// Manual check with `tools/window-probe/probe.ps1`: a thread lists the Recycle Bin, recycles
+    /// one temp file it wrote, and then idles like a pool thread for 60 s. Set `DA_PROBE_DIRECT=1` to call `trash`
+    /// on the idle thread itself (the stuck `OleMainThreadWndClass` window appears); without it
+    /// the call goes through `run` and no window of ours is left.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "manual: run with the window probe"]
+    fn idle_thread_after_trash_list() {
+        let direct = std::env::var_os("DA_PROBE_DIRECT").is_some();
+        eprintln!("pid {} direct {direct}", std::process::id());
+        let doomed = std::env::temp_dir().join(format!("da-com-probe-{}.txt", std::process::id()));
+        std::fs::write(&doomed, b"probe").expect("temp file");
+        std::thread::spawn(move || {
+            let work = || {
+                let listed = trash::os_limited::list().map(|items| items.len());
+                (listed, trash::delete(&doomed))
+            };
+            let done = if direct { work() } else { run(work) };
+            eprintln!("listed and deleted {done:?}; idling");
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        })
+        .join()
+        .expect("probe thread");
+    }
 }
