@@ -206,3 +206,28 @@ No new asks from lanes L, P or F.
 2. Slice 2 (app), then 3 and 4 as above. ◆ at the end of slice 4.
 
 **Julian's items addressed**: 27 (cause found: host roots indexed only on demand, search waits for the whole root, single-thread scan; the engine part of the fix built), 18 data (`kind_totals` in the engine).
+
+### Session 2 (2026-11-20): `scan_tree` reviewed, spawn fallback; slice 2 brief ready; stopped at the Opus context budget
+
+The session opened in the main checkout (`dev`). Lane S works in `.worktrees/x3-s`; **start the next session there**. No new `unsafe` asks (P4 has none; its ask is for S4).
+
+**Review of `scan_tree` (`fs/native.rs`): accepted.**
+- Every exit path is covered: `_halt` is declared after `rx`, so it drops first (stop flag set under the lock, `notify_all`), then `rx` drops (blocked `send`s fail), and only then does the scope join. That holds for the normal end, `Break`, `?` errors and a visitor panic.
+- A worker panic: `HaltOnPanic` stops the others, the loop ends when the last sender drops, and `thread::scope` re-panics after the join, so partial results are never returned as `Ok`.
+- No lost wakeup: `pending` and the queue change under the lock and `notify_all` follows. The `wait` loop re-checks stop, the queue and `pending == 0`.
+- Parent before child: a folder's subfolders are queued only after its batch's `send` has returned, and the channel is FIFO. The `ids.remove` miss can't happen and is skipped.
+- Arithmetic: checked id counter, saturating `pending`/summary. `folders` and `next_token` are bounded by `MAX_SCAN_FOLDERS`.
+- Ids that differ from run to run are fine: `sizes.rs` keys on listing ids and paths, `refresh.rs` hands out its own, and host search finds folders by name.
+
+**Done**: `d9ff8da`. If no scan thread starts, the folders are listed on the calling thread (same `list_folder`, same id handling, background mode when asked) instead of returning an IO error. The id handling moved into `Ids::take`, shared by both paths. Lib check is clean and the native tests pass (25).
+
+**Left for session 3 (still S3)**: slice 2 to `opus-engineer` with the brief below; the lead reviews the diff. Then slices 3 and 4 as in session 1's list; ◆ at the end of slice 4.
+
+**Slice 2 brief (ready to send)**. Spec §3.3 and Z1 (`design/x3-polish-speed-formats.md` l.25, l.74). Owns `crates/app/src/state/{search,index_store}.rs` and a new `state/scoped_search.rs` if needed. Does not touch the engine except to call it.
+1. Host roots indexed from launch: `indexed_eagerly` (`search.rs` ~l.898) also takes `SourceKind::Host` roots that are drives (not Home, which is inside C:\), still gated by "Read disks when opened" (`indexed_on_open`). Each host build runs `NativeFs::scan` in background mode (the default; foreground only through `with_foreground_scan`). Keep the existing queue and `INDEX_BUDGET` in `index_store.rs`.
+2. Scoped search never waits: in `run_query` (`search.rs` ~l.502), when `ready(source)` is `None` and the source is a host root, run a foreground `NativeFs::new(<search folder>).with_foreground_scan()` scan of only the current folder (`self.origin`), build a small `Index` from it (the same builder `run_job` uses), and search that with the same query code. Results reach the list through the same path and the same generation check. When the full index becomes ready, `run_query` runs again (it already does: "It runs when the index arrives") and replaces the hits. Paths from the scoped index are joined to the search folder, not the root.
+3. `IndexStore::kind_totals(source, within: Option<path>) -> Option<KindTotals>` from the ready index (`Index::kind_totals`), for lane L's L4 storage bar.
+4. Tests (two or three): a scoped search returns hits before the root index exists, and a stale scoped result (an older generation) is dropped. Checks: `cargo check -p disk-atlas`, the focused tests, clippy on the app crate. A dark screenshot of a search in Downloads right after launch (`tools/screenshot/shot.ps1 -ProcId <pid> -Print`).
+5. GPUI from source (rule 6). Stop after 2 failed attempts and report. Commit when done (no trailer).
+
+**Julian's items addressed**: 27 (engine scan reviewed and hardened; the app part is next).
