@@ -1012,11 +1012,6 @@ fn indexed_eagerly(source: &Source, host_drive: bool) -> bool {
         && source.availability.is_browsable()
 }
 
-/// True when `root` is a whole drive (`C:\`, `/`), not a folder inside one.
-pub(super) fn is_drive_root(root: &Path) -> bool {
-    root.parent().is_none()
-}
-
 /// True for a source that is indexed when it is listed: `on_open` is the setting "Read disks
 /// when opened".
 pub(super) fn indexed_on_open(source: &Source, on_open: bool, host_drive: bool) -> bool {

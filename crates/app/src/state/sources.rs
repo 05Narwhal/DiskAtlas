@@ -1404,6 +1404,15 @@ struct Probed {
     path: PathBuf,
     label: String,
     fs: Arc<dyn FileSystem>,
+    /// A network or optical drive: not indexed at launch.
+    remote: bool,
+}
+
+/// Opens a host root the engine listed, keeping whether it is a local volume.
+fn probe_root(root: &native::HostRoot) -> Option<Probed> {
+    let mut probed = probe(root.path.clone(), root.label.clone())?;
+    probed.remote = root.kind == native::HostRootKind::Remote;
+    Some(probed)
 }
 
 /// Opens one host root, or logs why it was skipped.
@@ -1413,6 +1422,7 @@ fn probe(path: PathBuf, label: String) -> Option<Probed> {
             path,
             label,
             fs: Arc::new(fs),
+            remote: false,
         }),
         Err(error) => {
             tracing::warn!(path = %path.display(), %error, "skipping a host root that cannot be opened");
@@ -1572,6 +1582,8 @@ pub struct Sources {
     /// The paths of `paths` that are drive roots (not Home or a pinned folder): the ones the
     /// poll removes when the drive goes.
     drive_roots: Vec<PathBuf>,
+    /// The paths of `drive_roots` that are network or optical drives: never indexed at launch.
+    remote_roots: Vec<PathBuf>,
     /// Drive roots the system lists but that could not be opened; not probed again until the
     /// drive has gone and come back.
     failed_roots: Vec<PathBuf>,
@@ -1669,14 +1681,20 @@ impl Sources {
                 .background_executor()
                 .spawn(async {
                     native::host_roots()
-                        .into_iter()
-                        .filter_map(|root| probe(root.path, root.label))
+                        .iter()
+                        .filter_map(probe_root)
                         .collect::<Vec<_>>()
                 })
                 .await;
             this.update(cx, |this, cx| {
                 this.drive_roots
                     .extend(roots.iter().map(|root| root.path.clone()));
+                this.remote_roots.extend(
+                    roots
+                        .iter()
+                        .filter(|root| root.remote)
+                        .map(|root| root.path.clone()),
+                );
                 this.add_roots(roots, cx);
             })
             .ok();
@@ -1745,7 +1763,7 @@ impl Sources {
                             let fresh = roots
                                 .iter()
                                 .filter(|root| !known_paths.contains(&root.path))
-                                .filter_map(|root| probe(root.path.clone(), root.label.clone()))
+                                .filter_map(probe_root)
                                 .collect::<Vec<_>>();
                             let paths = roots.into_iter().map(|root| root.path).collect::<Vec<_>>();
                             (listed, paths, fresh)
@@ -1869,6 +1887,7 @@ impl Sources {
             disks: Vec::new(),
             paths: Vec::new(),
             drive_roots: Vec::new(),
+            remote_roots: Vec::new(),
             failed_roots: Vec::new(),
             scanning: true,
             polling: false,
@@ -2323,6 +2342,14 @@ impl Sources {
             .map(|(_, root)| root.as_path())
     }
 
+    /// True when the host source `id` is a whole local drive (`C:\`, `/`), the kind indexed at
+    /// launch (X3 Z1): not Home or a folder inside a drive, not a network or optical drive.
+    pub fn is_local_drive(&self, id: SourceId) -> bool {
+        self.host_root(id).is_some_and(|root| {
+            root.parent().is_none() && !self.remote_roots.iter().any(|have| have == root)
+        })
+    }
+
     /// The label of the physical disk (its model) under the host root `id`, when the host mounts
     /// that root from a disk Disk Atlas listed.
     pub fn host_disk_label(&self, id: SourceId) -> Option<SharedString> {
@@ -2644,6 +2671,12 @@ impl Sources {
         }
         self.drive_roots
             .extend(fresh.iter().map(|root| root.path.clone()));
+        self.remote_roots.extend(
+            fresh
+                .iter()
+                .filter(|root| root.remote)
+                .map(|root| root.path.clone()),
+        );
         self.add_roots(fresh, cx);
         self.failed_roots = roots
             .into_iter()
@@ -2823,6 +2856,7 @@ impl Sources {
         let (id, _) = self.host_roots.remove(at);
         self.paths.retain(|have| have != path);
         self.drive_roots.retain(|have| have != path);
+        self.remote_roots.retain(|have| have != path);
         self.items.retain(|source| source.id != id);
         self.trash.retain(|(have, _)| *have != id);
         self.snapshots.retain(|have, _| *have != id);
