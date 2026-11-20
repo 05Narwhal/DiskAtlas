@@ -29,7 +29,7 @@ use gpui::{Context, Entity, EntityId, EventEmitter, SharedString, Subscription, 
 
 use super::search::{
     INDEX_BUDGET, META_FILE, PROGRESS_INTERVAL, cache_sibling, failure_text, find_by_names,
-    index_on_open, indexable, indexed_on_open, is_drive_root, load_meta, run_job, set_meta_dicts,
+    index_on_open, indexable, indexed_on_open, load_meta, run_job, set_meta_dicts,
 };
 use super::settings::Settings;
 use super::sources::{Source, SourceId, SourceKind, Sources, SourcesEvent};
@@ -316,7 +316,7 @@ impl IndexStore {
             .items()
             .iter()
             .map(|source| {
-                let drive = sources.host_root(source.id).is_some_and(is_drive_root);
+                let drive = sources.is_local_drive(source.id);
                 (source.id, indexed_on_open(source, on_open, drive))
             })
             .collect();

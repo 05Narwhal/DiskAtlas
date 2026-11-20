@@ -911,6 +911,10 @@ pub enum HostRootKind {
     Home,
     /// A drive or mounted volume.
     Volume,
+    /// A drive letter that is not a local volume: a mapped network share or an optical drive.
+    /// Listed and browsable like a volume, but never read in full unasked (X3 Z1: the search
+    /// index builds at launch for local volumes only).
+    Remote,
 }
 
 /// The user's home folder first (labelled "Home"), then the volumes.
@@ -932,27 +936,42 @@ pub fn host_roots() -> Vec<HostRoot> {
 
 #[cfg(windows)]
 fn push_volumes(roots: &mut Vec<HostRoot>) {
+    // Local volumes only (network and optical drives are not in this list). When it cannot be
+    // read, every letter counts as local, as before the list existed.
+    let volumes = crate::io::device::volumes().ok();
     for letter in 'A'..='Z' {
         let path = PathBuf::from(format!("{letter}:\\"));
         if std::fs::metadata(&path).is_ok() {
+            let local = volumes.as_ref().is_none_or(|volumes| {
+                volumes.iter().any(|volume| {
+                    volume
+                        .mounts
+                        .iter()
+                        .any(|mount| mount.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
+                })
+            });
             roots.push(HostRoot {
                 path,
                 label: format!("{letter}:"),
-                kind: HostRootKind::Volume,
+                kind: if local {
+                    HostRootKind::Volume
+                } else {
+                    HostRootKind::Remote
+                },
             });
         }
     }
-    push_letterless_volumes(roots);
+    push_letterless_volumes(roots, volumes.unwrap_or_default());
 }
 
 /// Volumes Windows has mounted without a drive letter (Z9), opened through their
 /// `\?\Volume{GUID}\` path and named by label. A locked BitLocker volume is not
 /// readable, so it is left out here (the app offers "Unlock..." for it).
 #[cfg(windows)]
-fn push_letterless_volumes(roots: &mut Vec<HostRoot>) {
-    let Ok(volumes) = crate::io::device::volumes() else {
-        return;
-    };
+fn push_letterless_volumes(
+    roots: &mut Vec<HostRoot>,
+    volumes: Vec<crate::io::device::VolumeEntry>,
+) {
     for volume in volumes {
         if !volume.mounts.is_empty() || volume.fs_name.is_empty() {
             continue;
@@ -1399,6 +1418,18 @@ mod tests {
         {
             assert_eq!(first.label, "Home");
         }
+    }
+
+    /// The system drive is a local volume, so it is indexed at launch; only network and optical
+    /// letters are `Remote`.
+    #[cfg(windows)]
+    #[test]
+    fn the_system_drive_is_a_local_volume() {
+        let drive = std::env::var("SystemDrive").unwrap_or_else(|_| String::from("C:"));
+        let path = PathBuf::from(format!("{drive}\\"));
+        let roots = host_roots();
+        let root = roots.iter().find(|root| root.path == path);
+        assert_eq!(root.map(|root| root.kind), Some(HostRootKind::Volume));
     }
 
     #[derive(Debug, Clone, PartialEq)]
