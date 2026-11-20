@@ -291,8 +291,15 @@ impl Workspace {
                             .is_some_and(|here| old.contains(&here.source()));
                         let to = new.and_then(|id| sources.read(cx).source(id).map(Location::root));
                         if let (true, Some(to)) = (showing, to) {
-                            this.navigation
-                                .update(cx, |navigation, cx| navigation.navigate(to, cx));
+                            // The same source under a new filesystem (an unlocked volume) keeps
+                            // its place; another one is gone to.
+                            this.navigation.update(cx, |navigation, cx| {
+                                if old.contains(&to.source()) {
+                                    navigation.replace_root(&to, cx);
+                                } else {
+                                    navigation.navigate(to, cx);
+                                }
+                            });
                         }
                     }
                     // Unplugged: each window's listing shows "Disconnected" by itself.
@@ -316,6 +323,8 @@ impl Workspace {
                             this.navigation
                                 .update(cx, |navigation, cx| navigation.navigate(to, cx));
                         }
+                        // An encrypted image asks for its password as it opens.
+                        sources.update(cx, |sources, cx| sources.ask_unlock(*id, cx));
                     }
                 },
             ),

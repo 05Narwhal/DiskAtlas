@@ -15,19 +15,21 @@
 
 //! The question above the footer for an encrypted archive (`x2-look-reach-preview.md` 3.5):
 //! "<name> is password protected. [password] [Cancel] [Open]". A refused password asks again with
-//! "Wrong password. Try again." It is the same strip the copy question uses: it takes the
-//! keyboard when it appears and gives it back when it goes. The text box is the PDF viewer's
+//! "Wrong password. Try again." The same strip asks for an encrypted volume (`x3` 5.5): "<name>
+//! is encrypted. [password] [Cancel] [Unlock]", with the volume's hint when it has one, and
+//! "Unlocking <name>..." while the key is derived. It is the same strip the copy question uses:
+//! it takes the keyboard when it appears and gives it back when it goes. The text box is the PDF viewer's
 //! kind (the `PdfInput` key context), and the characters show as dots.
 
 use gpui::{
-    Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Render, SharedString, Subscription,
-    Window, div, prelude::*, px,
+    Animation, AnimationExt, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Render,
+    SharedString, Subscription, Window, div, prelude::*, px,
 };
 use std::time::Instant;
 
 use crate::components::copy_ui::outline_button;
 use crate::keymap::{PDF_INPUT, controls, pdf as actions};
-use crate::state::sources::Sources;
+use crate::state::sources::{PasswordQuestion, Sources};
 use crate::theme::{
     Theme, metrics, motion,
     scale::{radius, space, text},
@@ -45,6 +47,8 @@ pub struct PasswordStrip {
     password: String,
     /// The strip was showing at the last change, to move the focus once on each side.
     shown: bool,
+    /// A password was being tried at the last change.
+    trying: bool,
     previous: Option<FocusHandle>,
     /// The strip coming in, from the moment it appeared.
     entrance: Option<motion::Entrance>,
@@ -55,8 +59,17 @@ impl PasswordStrip {
     /// The strip of `sources`.
     pub fn new(sources: Entity<Sources>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscription = cx.observe_in(&sources, window, |this, sources, window, cx| {
-            let showing = sources.read(cx).password_ask().is_some();
-            if showing && !this.shown {
+            let ask = sources.read(cx).password_ask();
+            let showing = ask.is_some();
+            let trying = ask.as_ref().is_some_and(|ask| ask.trying);
+            if trying {
+                // The password went to the key derivation; nothing is typed until it answers.
+                this.password.clear();
+            } else if this.trying && showing {
+                // It answered: the field is back, empty, and takes the keyboard again.
+                this.password.clear();
+                window.focus(&this.input);
+            } else if showing && !this.shown {
                 this.previous = window.focused(cx);
                 this.entrance = Some(motion::Entrance::new(
                     motion::FOLDER_SLIDE,
@@ -76,6 +89,7 @@ impl PasswordStrip {
             {
                 window.focus(&previous);
             }
+            this.trying = trying;
             this.shown = showing;
             cx.notify();
         });
@@ -86,6 +100,7 @@ impl PasswordStrip {
             open: cx.focus_handle().tab_stop(true),
             password: String::new(),
             shown: false,
+            trying: false,
             previous: None,
             entrance: None,
             _subscription: subscription,
@@ -144,16 +159,30 @@ impl PasswordStrip {
 
 impl Render for PasswordStrip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some((name, wrong)) = self.sources.read(cx).password_ask() else {
+        let Some(question) = self.sources.read(cx).password_ask() else {
             return div().into_any_element();
         };
+        let PasswordQuestion {
+            name,
+            wrong,
+            volume,
+            hint,
+            trying,
+        } = question;
         let colors = Theme::get(cx).colors;
         let ink = colors.ink;
-        let message = if wrong {
+        let message = if trying {
+            SharedString::from(format!("Unlocking {name}\u{2026}"))
+        } else if wrong {
             SharedString::from("Wrong password. Try again.")
+        } else if volume {
+            SharedString::from(format!("{name} is encrypted."))
         } else {
             SharedString::from(format!("{name} is password protected."))
         };
+        let hint = hint
+            .filter(|_| volume && !trying)
+            .map(|hint| SharedString::from(format!("Hint: {hint}")));
         let dots = SharedString::from("\u{2022}".repeat(self.password.chars().count()));
         let focused = self.input.is_focused(window);
         let field = div()
@@ -194,9 +223,14 @@ impl Render for PasswordStrip {
         let cancel = outline_button("archive-password-cancel", "Cancel", &self.cancel, &colors)
             .on_action(cx.listener(|this, _: &controls::Press, _, cx| this.dismiss(cx)))
             .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx)));
-        let open = outline_button("archive-password-open", "Open", &self.open, &colors)
-            .on_action(cx.listener(|this, _: &controls::Press, _, cx| this.submit(cx)))
-            .on_click(cx.listener(|this, _, _, cx| this.submit(cx)));
+        let open = outline_button(
+            "archive-password-open",
+            if volume { "Unlock" } else { "Open" },
+            &self.open,
+            &colors,
+        )
+        .on_action(cx.listener(|this, _: &controls::Press, _, cx| this.submit(cx)))
+        .on_click(cx.listener(|this, _, _, cx| this.submit(cx)));
 
         let frame = self
             .entrance
@@ -225,11 +259,36 @@ impl Render for PasswordStrip {
             .text_size(text::SMALL.size)
             .text_color(if wrong { colors.ink } else { colors.ink2 })
             .whitespace_nowrap()
-            .child(div().min_w_0().truncate().child(message))
-            .child(field)
+            .child(if trying {
+                // The key derivation takes a moment by design: the words breathe until it ends.
+                let words = div().min_w_0().truncate().child(message);
+                if motion::reduced(cx) {
+                    words.into_any_element()
+                } else {
+                    words
+                        .with_animation(
+                            "unlock-breath",
+                            Animation::new(motion::SWEEP_PASS).repeat(),
+                            |words, t| {
+                                words.opacity(0.6 + 0.4 * (t * std::f32::consts::TAU).cos().abs())
+                            },
+                        )
+                        .into_any_element()
+                }
+            } else {
+                div().min_w_0().truncate().child(message).into_any_element()
+            })
+            .children(hint.map(|hint| {
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(colors.ink3)
+                    .child(hint)
+            }))
+            .when(!trying, |strip| strip.child(field))
             .child(div().flex_1())
             .child(cancel)
-            .child(open)
+            .when(!trying, |strip| strip.child(open))
             .into_any_element()
     }
 }
