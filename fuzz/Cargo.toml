@@ -324,3 +324,10 @@ path = "fuzz_targets/luks_mount.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "bitlocker_mount"
+path = "fuzz_targets/bitlocker_mount.rs"
+test = false
+doc = false
+bench = false

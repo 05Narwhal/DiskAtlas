@@ -96,6 +96,17 @@ impl SectorCipher {
         }
     }
 
+    /// AES-CBC whose IV is the IV number (BitLocker passes the sector's byte
+    /// offset) encrypted with the data key itself: dm-crypt's `aes-cbc-eboiv`.
+    /// `key` is 16 or 32 bytes.
+    pub fn cbc_eboiv(key: &[u8]) -> Result<Self> {
+        let unsupported = || Error::unsupported("AES-CBC key size");
+        Ok(Self(Mode::CbcEssiv {
+            key: AesKey::new(key).ok_or_else(unsupported)?,
+            iv: AesKey::new(key).ok_or_else(unsupported)?,
+        }))
+    }
+
     /// Decrypts `data` in place as the sector with IV number `number`. `data`
     /// is a whole number of 16-byte blocks.
     pub fn decrypt_sector(&self, number: u64, data: &mut [u8]) {

@@ -21,15 +21,25 @@
 //! AES-XTS mode, written here over the `aes` block cipher; [`kdf`] holds the
 //! key derivation (PBKDF2, Argon2) and the anti-forensic merge.
 //!
+//! [`bitlocker`] does the same for BitLocker (FVE metadata, password and
+//! recovery-password protectors, AES-XTS and AES-CBC volumes), with the AES-CCM
+//! that wraps its keys in the private `ccm` module.
+//!
 //! Secrets (the password, derived keys, the keyslot material, the volume key)
 //! live in [`zeroize::Zeroizing`] buffers and are wiped when dropped. Nothing
 //! here formats or logs one, and no key-holding type derives `Debug`.
 
+pub mod bitlocker;
+mod ccm;
 pub mod kdf;
 pub mod luks;
 pub mod source;
 pub mod xts;
 
+#[cfg(test)]
+mod bitlocker_image;
+#[cfg(test)]
+mod bitlocker_tests;
 #[cfg(test)]
 mod fuzz_seeds;
 #[cfg(test)]
