@@ -309,6 +309,9 @@ pub struct Index {
 #[derive(Clone)]
 struct Base {
     at: u32,
+    /// The end of `at`'s subtree, found once when the view is cut: the
+    /// subtree walk is linear, and crumbs are asked for while rows paint.
+    end: u32,
     node: NodeId,
     name: String,
 }
@@ -677,7 +680,7 @@ impl Index {
         let Some(base) = &self.base else {
             return true;
         };
-        i == base.at || self.subtree(base.at).contains(&i)
+        (base.at..base.end).contains(&i)
     }
 
     /// A cheap view of the folder `at` as a root: it shares this index's
@@ -685,15 +688,18 @@ impl Index {
     /// [`Self::crumbs`] and [`Self::folder_path`]. `None` unless `at` is in
     /// range and a folder. Everything else still sees the whole index;
     /// callers scope queries to [`Self::view_root`]. The view has no
-    /// identity (it must not be saved).
+    /// identity (it must not be saved). Linear in the folder's subtree (it
+    /// finds where the subtree ends), so call it off the UI thread.
     pub fn view_below(&self, at: u32, root_node: NodeId, root_name: &str) -> Option<Index> {
         if !self.is_folder(at) {
             return None;
         }
+        let end = self.subtree(at).end;
         Some(Index {
             data: Arc::clone(&self.data),
             base: Some(Base {
                 at,
+                end,
                 node: root_node,
                 name: root_name.to_owned(),
             }),
