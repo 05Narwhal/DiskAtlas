@@ -47,6 +47,7 @@ pub mod quick_look;
 pub mod recycle;
 pub mod rename;
 pub mod saved_sizes;
+pub mod scoped_search;
 pub mod search;
 pub mod search_tags;
 pub mod selection;
