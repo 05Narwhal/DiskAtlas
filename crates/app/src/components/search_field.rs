@@ -349,6 +349,9 @@ enum Status {
     Indexing { entries: u64 },
     /// Results are shown.
     Results { count: usize, elapsed: Duration },
+    /// The hits of the folder the search started in stand in for the volume's, whose index is
+    /// still being built.
+    Partial { count: usize, folder: String },
     /// The index could not be built.
     Unavailable,
     /// File details (Created, picture tags) are being read: files done, files to do.
@@ -386,6 +389,9 @@ fn status_text(status: Status) -> String {
                 format!("{} results", grouped(count as u64))
             };
             format!("{results} · {}", elapsed_text(elapsed))
+        }
+        Status::Partial { count, folder } => {
+            format!("{} in {folder} · indexing…", grouped(count as u64))
         }
         Status::Unavailable => "Unavailable".to_string(),
         Status::Reading { done, total } => {
@@ -758,6 +764,14 @@ impl SearchField {
             }
             if let Some(notice) = search.notice() {
                 return Some(Status::Notice(notice.to_string()));
+            }
+            if let Some(folder) = search.partial()
+                && let Some(hits) = self.listing.read(cx).hits()
+            {
+                return Some(Status::Partial {
+                    count: hits.len(),
+                    folder: folder.to_string(),
+                });
             }
         }
         if active && let Some(IndexState::Building { entries }) = search.current_index_state(cx) {
@@ -1798,6 +1812,13 @@ mod tests {
         assert_eq!(results(1_204, 3_000), "1,204 results · 3 ms");
         assert_eq!(results(1, 3_000), "1 result · 3 ms");
         assert_eq!(results(0, 100), "0 results · <1 ms");
+        assert_eq!(
+            status_text(Status::Partial {
+                count: 1_204,
+                folder: "Downloads".into()
+            }),
+            "1,204 in Downloads · indexing…"
+        );
         assert_eq!(
             status_text(Status::Indexing { entries: 312_000 }),
             "Indexing… 312,000 items"
