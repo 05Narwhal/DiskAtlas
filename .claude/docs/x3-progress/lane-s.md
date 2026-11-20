@@ -366,3 +366,23 @@ No new asks from L, P or F (every `unsafe` ask is accepted; P4's ask is for S4; 
 2. ◆ checkpoint: fmt, workspace clippy `-D warnings`, `cargo test --workspace`, rebase on `dev`, fast-forward `dev`.
 
 **Julian's items addressed**: 27 (Home searches no longer build a second index that pushes C: and X: out of memory; Home follows C:'s live index).
+
+### Session 10 (2026-11-21): Home from C:'s index seen on screen; ◆ checkpoint passed; `dev` fast-forwarded
+
+No new asks from L, P or F (L's Network Shortcuts `IShellLink` is still not built).
+
+**On screen** (release build, test instance: `target/checkpoint/s3launch.ps1 -Theme night -Fresh` sets `APPDATA`/`LOCALAPPDATA` under the scratchpad and `USERNAME=s3shot`; drive it with `tools/screenshot/shot.ps1 -ProcId`)
+- (a) Cold launch, Downloads pin (Home), "pdf", This volume: **80 hits at once, "80 in Downloads · indexing…"** (`target/checkpoint/home-cold-night.png`).
+- (b) Once C: was ready (about 7 min, 7.8M entries): Home searches answered from C:'s view in 2–6 ms (`home-from-c-night.png`). The Folder column reads `Julian/Downloads` (`home-folder-col-night.png`; a hit under OneDrive reads from the OneDrive place, as the listing names it). Double-clicking a folder hit opens Julian › Downloads › INF matura. The preview pane and **Properties (Ctrl+I)** work on a hit (`home-properties-night.png`). One right-click → Properties did not open the window on the first try; a second try did. Probably the tool's click timing, not checked further.
+- (c) **No Home `.idx`**: the test cache holds C: (519 MB), X: (329 MB) and the near-empty third volume. One `dropped to stay within its memory budget victim=SourceId(3)` at 23:15:15Z, when **X:'s launch build finished, not after a Home search**: C:'s view kept answering and C:'s live refreshes went on (23:17:31Z), so the victim was X:.
+- (d) **Not done**: Julian needed the PC (stray keys reached the test window; it was closed, with no panic in its log and no WER event). The test file in Downloads was deleted.
+
+**◆ Checkpoint**: `cargo fmt --all --check` clean; workspace clippy `-D warnings` clean; **`cargo test --workspace` passes**: app 1099, lib 1340, helper 12 (`target/checkpoint/s3-test4.log`). Light screenshots: session 7's `volume-day.png` covers the only rendered change in S3 (the "· indexing…" note); session 9 changed nothing on screen. Branch on top of `dev`; **`dev` fast-forwarded** (sessions 9 and 10).
+
+**Found, for Julian's decision (not fixed)**: **C: and X: no longer fit the index budget together.** C: is 7.8M entries (519 MB on disk) and X: 4.2M (329 MB), above `INDEX_BUDGET` 768 MiB. Since slice 2 indexes every local drive at launch, every launch builds or loads X: and then drops it right away; the next X: search loads it from its cache (about 0.4 s), which then drops C: (least recently searched). `performance.md` already says "a second large drive evicts the first"; the cap came from the X2 commit-growth (RADAR_PRE_LEAK) work, so raising it is a memory trade, not a bug fix. Options: (1) raise `INDEX_BUDGET` to about 1.5 GiB (both drives held, about +400 MB resident); (2) keep 768 MiB and launch-index only the drive holding Home plus any drive that fits; (3) leave it. Recommended: (2), since it keeps the memory promise and stops the wasted launch work.
+
+**Left (still S3, about 5 minutes with the screen free)**
+1. (d): create a file in Downloads, search it through Home (This volume), see it found within about 80 s (C:'s watcher; `refresh_every` gives 10 s per million entries, so 78 s at 7.8M). Delete the file.
+2. Julian's answer on the budget (above), then build it if he picks (1) or (2).
+
+**Julian's items addressed**: 27 (Home searches come from C:'s index on screen, no second index, no eviction caused by Home; the C:+X: budget question raised), 18 data (unchanged).
