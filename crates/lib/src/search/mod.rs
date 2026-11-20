@@ -22,7 +22,7 @@
 
 pub use build::{BuildProgress, build};
 pub use dict::{Dict, Dictionaries, Field};
-pub use index::{Index, IndexFlags};
+pub use index::{Index, IndexFlags, KindTotals};
 pub use meta::{FileMeta, MetaCache, MetaKey, MetaProgress, MetaQuery, MetaSource, refine};
 pub use order::{HitOrder, order_hits};
 pub use query::{HEAD, Hits, Query, match_ranges, terms};

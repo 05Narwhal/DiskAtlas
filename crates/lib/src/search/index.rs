@@ -293,6 +293,42 @@ pub struct Index {
     summary: ScanSummary,
 }
 
+/// File bytes and counts per kind class: what [`Index::kind_totals`] returns.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KindTotals {
+    bytes: [u64; KindClass::ALL.len()],
+    files: [u64; KindClass::ALL.len()],
+}
+
+impl KindTotals {
+    fn add(&mut self, class: KindClass, size: u64) {
+        let i = class as usize;
+        if let (Some(b), Some(f)) = (self.bytes.get_mut(i), self.files.get_mut(i)) {
+            *b = b.saturating_add(size);
+            *f = f.saturating_add(1);
+        }
+    }
+
+    /// `(bytes, files)` of one class.
+    pub fn get(&self, class: KindClass) -> (u64, u64) {
+        let i = class as usize;
+        (
+            self.bytes.get(i).copied().unwrap_or(0),
+            self.files.get(i).copied().unwrap_or(0),
+        )
+    }
+
+    /// Bytes over every class, saturating.
+    pub fn total_bytes(&self) -> u64 {
+        self.bytes.iter().fold(0, |a, &b| a.saturating_add(b))
+    }
+
+    /// Files over every class, saturating.
+    pub fn total_files(&self) -> u64 {
+        self.files.iter().fold(0, |a, &b| a.saturating_add(b))
+    }
+}
+
 impl Index {
     /// Builds an index from its arrays and computes `folded` (in parallel).
     ///
@@ -509,6 +545,27 @@ impl Index {
             None => len,
         };
         i..end
+    }
+
+    /// The bytes and the number of files of each kind class inside entry
+    /// `within` (the root for the whole volume). Counts files only: folders,
+    /// links and entries with no size are left out. Out of range gives zeros.
+    ///
+    /// Linear in the size of the subtree, so call it off the UI thread.
+    pub fn kind_totals(&self, within: u32) -> KindTotals {
+        let mut totals = KindTotals::default();
+        let range = self.subtree(within);
+        let flags = self.flags.get(range.start as usize..range.end as usize);
+        let sizes = self.size.get(range.start as usize..range.end as usize);
+        if let (Some(flags), Some(sizes)) = (flags, sizes) {
+            for (&f, &size) in flags.iter().zip(sizes) {
+                let f = IndexFlags(f);
+                if f.kind() == NodeKind::File && size != NO_SIZE {
+                    totals.add(f.kind_class(), size);
+                }
+            }
+        }
+        totals
     }
 
     /// Pushes `i`, then its ancestors nearest first, ending with the root.
@@ -833,6 +890,32 @@ mod tests {
             b"vol\0docs\0a.txt\0sub\0b.rs\0pic.png\0empty\0"
         );
         assert!(index.heap_bytes() >= 7 * 38);
+    }
+
+    #[test]
+    fn kind_totals_sums_files_by_class_inside_a_subtree() {
+        use crate::search::query::fixtures::{dir, file, index, link, root};
+        let idx = index(&[
+            root("vol"),
+            dir("docs", 0),
+            file("a.png", 1).size(100),
+            file("b.png", 1).size(50),
+            file("c.txt", 1).size(7),
+            link("l.png", 1).size(999),
+            file("nosize.png", 1).no_size(),
+            dir("other", 0),
+            file("d.png", 7).size(1000),
+        ]);
+        let docs = idx.kind_totals(1);
+        assert_eq!(docs.get(KindClass::Image), (150, 2));
+        assert_eq!(docs.get(KindClass::Document), (7, 1));
+        assert_eq!(docs.get(KindClass::Folder), (0, 0));
+        assert_eq!(docs.total_files(), 3);
+        let all = idx.kind_totals(0);
+        assert_eq!(all.get(KindClass::Image), (1150, 3));
+        assert_eq!(idx.kind_totals(2).get(KindClass::Image), (100, 1));
+        assert_eq!(idx.kind_totals(99), KindTotals::default());
+        assert_eq!(idx.kind_totals(u32::MAX), KindTotals::default());
     }
 
     #[test]
