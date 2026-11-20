@@ -325,7 +325,9 @@ impl IndexStore {
             .items()
             .iter()
             .map(|source| {
-                let drive = sources.is_local_drive(source.id);
+                // Tests list the machine's real drive letters too; indexing them at launch made
+                // every GPUI test scan C:\ and write the user's index cache.
+                let drive = !cfg!(test) && sources.is_local_drive(source.id);
                 (source.id, indexed_on_open(source, on_open, drive))
             })
             .collect();
