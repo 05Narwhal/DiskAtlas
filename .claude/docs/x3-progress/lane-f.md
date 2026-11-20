@@ -55,3 +55,20 @@ Julian's items: 31 (more formats), the Btrfs part.
 
 dev fast-forward pending: the branch still holds F1's `unsafe` (`volumes.rs`), which waits for lane S's review. F4 itself adds no `unsafe`.
 Next in lane: F5 (LUKS and BitLocker unlock). Per the lanes file, ask Julian for a LUKS and a BitLocker test image first (or build them in WSL/a VM if he has none and says so).
+
+## F5 part 1 (2026-11-20): LUKS engine done, branch x3-f-formats. F5 is NOT finished.
+Julian's answer on test images: LUKS fixtures built by us in WSL; BitLocker images from Julian. Script for him: `tools/make-bitlocker-test-vhd.ps1` (run elevated; makes `bl-xts.vhd` XtsAes128 and `bl-cbc.vhd` Aes128, password `atlas-test`, recovery passwords in text files). **Waiting for Julian to run it and give the folder** (default `X:\da_bitlocker`).
+
+Done (opus-engineer, lead-reviewed against rule 2; no `unsafe`): `crates/lib/src/crypt/` (`xts.rs`, `kdf.rs`, `luks.rs`, `source.rs`, `tests.rs`, fixtures). LUKS1 and LUKS2 (header fallback to secondaries, JSON area, pbkdf2/argon2i/argon2id keyslots, AF merge, digest check), ciphers aes-xts-plain64/plain, aes-cbc-plain64/plain/essiv:sha256, hashes sha1/256/512. `Content::Luks` in probe; `mount` returns a `Container` with one `Locked` volume (header problems show as `Failed` at mount). `LuksLocked::unlock_source(password)` gives the decrypted `BlockSource`; `LockedVolume::unlock` probes and mounts the inside. Four real cryptsetup 2.7.5 fixtures (xts sha256, cbc-essiv sha1, luks2 pbkdf2, luks2 argon2id with 4096-byte sectors) unlock and read hello.txt. 31 crypt tests, 27 probe tests, lib clippy clean, `cargo check -p disk-atlas` clean. Fuzz target `luks_mount` with seeds (not run: Windows). `atlas_check` unlocks LUKS when `ATLAS_LUKS_PASSWORD` is set.
+Deps added: argon2 0.6.0 (+blake2 0.11, password-hash 0.6, phc 0.6); aes 0.9.4, pbkdf2 0.13, hmac 0.13, sha1 0.11, sha2 0.11 (`sha2-next` in lib; already in lock), zeroize. XTS and CBC written in-house.
+Caps: PBKDF2 20M iterations per slot (160M total), Argon2 2 GiB / time 100 / 64 lanes (an over-cost slot is skipped, then "key derivation too expensive"). Argon2 total across slots is not capped (minor).
+Reviewed: AF merge matches cryptsetup; passwords/keys `Zeroizing`; no Debug on key types; constant-time digest compare. Minor: ESSIV stack temp not wiped. The IV steps by sector_size/512 (real image showed it).
+Fixtures are 747 KB (over the 200 KB target; AF key material is random).
+Ask for lane S (key handling review, no `unsafe`): `crypt/luks.rs`, `crypt/kdf.rs`, `crypt/source.rs`.
+
+Left for F5 part 2 (next session, Sonnet / high):
+1. **App unlock UI.** `container_volumes` in `crates/app/src/state/sources.rs` (~line 1000) still turns `VolumeState::Locked` into "Disk Atlas cannot unlock it yet" (this also covers APFS FileVault). Needs: an `Availability::Locked` state that keeps the `Arc<dyn LockedVolume>`, a sidebar "Unlock…" row, and a password ask reusing the archive `PasswordStrip` (`components/archive_password.rs`, `password_asks` in Sources) generalised to volumes; unlock on a background executor, then replace the volume with the mounted one; wrong password asks again; hint shown. Animated, dark and light screenshots.
+2. **BitLocker reader** (`crypt/bitlocker.rs`): FVE metadata (three copies), VMK from password (SHA-256 x2 then 0x100000-round chain hash, AES-CCM unwrap) and from the 48-digit recovery password, FVEK, AES-CBC and AES-XTS 128/256 (with and without the Win7 elephant diffuser: Unsupported is fine for the diffuser), sector decryption through `Decrypted`-style source, hidden-sector redirect for the first sectors; probe `-FVE-FS-` at offset 3; tests against Julian's two VHDs (our VHD reader opens them) plus hostile tests and a fuzz target. Needs `ccm` or in-house AES-CCM (check licence/freshness).
+3. Julian's check-list: LUKS image from a Linux install; BitLocker VHDs.
+Julian's items: 31 (more formats), the LUKS/BitLocker part.
+dev fast-forward pending: branch still holds F1 `unsafe` awaiting lane S.

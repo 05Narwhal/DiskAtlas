@@ -317,3 +317,10 @@ path = "fuzz_targets/vmdk.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "luks_mount"
+path = "fuzz_targets/luks_mount.rs"
+test = false
+doc = false
+bench = false

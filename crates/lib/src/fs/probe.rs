@@ -58,6 +58,9 @@ pub enum Content {
     Xfs,
     /// A Btrfs volume.
     Btrfs,
+    /// A LUKS1 or LUKS2 encrypted volume. Mounts as a container holding one
+    /// locked volume.
+    Luks,
     /// A UDF volume.
     Udf,
     /// An ISO 9660 volume.
@@ -84,6 +87,7 @@ impl Content {
             Self::Ext => "ext",
             Self::Xfs => "XFS",
             Self::Btrfs => "Btrfs",
+            Self::Luks => "LUKS",
             Self::Udf => "UDF",
             Self::Iso9660 => "ISO 9660",
             Self::Empty => "Empty",
@@ -157,6 +161,10 @@ pub static PROBES: &[Probe] = &[
     Probe {
         name: "btrfs",
         check: check_btrfs,
+    },
+    Probe {
+        name: "luks",
+        check: check_luks,
     },
     Probe {
         name: "udf",
@@ -331,6 +339,7 @@ pub fn mount(source: Arc<dyn BlockSource>, content: Content) -> Result<Option<Mo
             source,
         )?)))),
         Content::Apfs => Ok(Some(Mount::Container(apfs::mount(source)?))),
+        Content::Luks => Ok(Some(Mount::Container(crate::crypt::luks::mount(source)?))),
         Content::Mfs | Content::CoreStorage | Content::Ntfs | Content::Empty | Content::Unknown => {
             Ok(None)
         }
@@ -436,6 +445,11 @@ fn check_btrfs(head: &[u8], _len: u64) -> Option<Content> {
     has(head, 0x10040, b"_BHRfS_M").then_some(Content::Btrfs)
 }
 
+/// LUKS: `LUKS\xba\xbe` and a version of 1 or 2 (big-endian) at byte 0.
+fn check_luks(head: &[u8], _len: u64) -> Option<Content> {
+    crate::crypt::luks::is_luks(head).then_some(Content::Luks)
+}
+
 /// UDF: a Volume Recognition Sequence of 2048-byte descriptors from byte
 /// 32768, with `NSR02` or `NSR03` as the identifier (byte 1) of one of them.
 fn check_udf(head: &[u8], _len: u64) -> Option<Content> {
@@ -509,6 +523,11 @@ mod tests {
             (Content::Ext, "ext", fixture(&[(1080, &[0x53, 0xEF])])),
             (Content::Xfs, "xfs", fixture(&[(0, b"XFSB")])),
             (Content::Btrfs, "btrfs", fixture(&[(0x10040, b"_BHRfS_M")])),
+            (
+                Content::Luks,
+                "luks",
+                fixture(&[(0, b"LUKS\xba\xbe"), (6, &[0, 2])]),
+            ),
             (Content::Udf, "udf", fixture(&[(32769, b"NSR02")])),
             (Content::Iso9660, "iso9660", fixture(&[(32769, b"CD001")])),
         ]
@@ -563,6 +582,16 @@ mod tests {
         let mut buf = fat_fixture();
         put(&mut buf, 54, b"   ");
         assert_eq!(check_fat(&buf, 0), None);
+        // LUKS: version 3 and a secondary-header signature are not volumes.
+        assert_eq!(
+            check_luks(&fixture(&[(0, b"LUKS\xba\xbe"), (6, &[0, 3])]), 0),
+            None
+        );
+        assert_eq!(
+            check_luks(&fixture(&[(0, b"SKUL\xba\xbe"), (6, &[0, 2])]), 0),
+            None
+        );
+        assert_eq!(check_luks(&fixture(&[(0, b"LUKS\xba\xbe")]), 0), None);
         // UDF: the descriptor is only BEA01.
         assert_eq!(check_udf(&fixture(&[(32769, b"BEA01")]), 0), None);
     }
@@ -641,6 +670,7 @@ mod tests {
             (Content::Ext, "ext"),
             (Content::Xfs, "XFS"),
             (Content::Btrfs, "Btrfs"),
+            (Content::Luks, "LUKS"),
             (Content::Udf, "UDF"),
             (Content::Iso9660, "ISO 9660"),
             (Content::Empty, "Empty"),

@@ -823,6 +823,33 @@ fn run(args: &Args) -> Result<bool, String> {
         Err(e) => println!("partition map: unreadable: {e}"),
     }
 
+    // A LUKS volume opens when ATLAS_LUKS_PASSWORD holds its password; what is inside is checked
+    // like any other volume.
+    if let Ok(password) = std::env::var("ATLAS_LUKS_PASSWORD") {
+        let mut unlocked = Vec::new();
+        for volume in volumes.iter().filter(|v| v.content == Content::Luks) {
+            let opened = disk_atlas_lib::crypt::luks::open(Arc::clone(&volume.source))
+                .and_then(|luks| luks.unlock_source(&password));
+            match opened {
+                Ok(plain) => {
+                    let content = probe::probe(plain.as_ref()).unwrap_or(Content::Unknown);
+                    println!(
+                        "{}: LUKS unlocked, holds {}",
+                        volume.label,
+                        content.format_name()
+                    );
+                    unlocked.push(Volume {
+                        label: format!("{} (unlocked)", volume.label),
+                        source: plain,
+                        content,
+                    });
+                }
+                Err(e) => println!("{}: LUKS not unlocked: {e}", volume.label),
+            }
+        }
+        volumes.extend(unlocked);
+    }
+
     let readable: Vec<&Volume> = volumes
         .iter()
         .filter(|v| {
