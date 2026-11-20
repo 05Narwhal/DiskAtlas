@@ -217,6 +217,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "btrfs_mount"
+path = "fuzz_targets/btrfs_mount.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "apfs_btree_node"
 path = "fuzz_targets/apfs_btree_node.rs"
 test = false

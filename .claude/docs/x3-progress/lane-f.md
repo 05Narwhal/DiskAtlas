@@ -40,3 +40,18 @@ Not done here: workspace-wide fmt/clippy/test (F3 is not a checkpoint). v4 `unwr
 Risk for Julian's hardware: a real XFS disk or image (e.g. from a Linux install) — open it, list a folder, read a file.
 Julian's items: 31 (more formats), the XFS part. Fast-forward to dev still pending (F1 `unsafe` awaits lane S).
 Next in lane: F4 Btrfs.
+
+## F4 (2026-11-20) — done, checkpoint passed, branch x3-f-formats
+Done (opus-engineer, lead-reviewed against rule 2; no `unsafe`): read-only single-device Btrfs reader in `crates/lib/src/fs/btrfs/` (`mod`, `sb`, `chunk`, `tree`, `inode`, `extent`, `lzo`, `bytes`, `crc`), `Content::Btrfs` in `probe.rs` (magic at 0x10040), `atlas_check` knows it, fuzz target `btrfs_mount` (not run: Windows) with seeds.
+- crc32c verified on superblock and every tree block; other checksum types (xxhash64, sha256, blake2b) mount unverified (`Btrfs::checksums_verified()`). Superblock falls back to the 64 MiB and 256 GiB copies.
+- Inline, regular, prealloc and hole extents; zlib, zstd and in-house bounded LZO1X. Subvolumes show as folders; the default subvolume is honoured. Symlinks, hard links, 250-entry folder, 5 GiB sparse file.
+- Fixtures: real images from btrfs-progs 7.3 on WSL (kali-linux, `apt install btrfs-progs`, `modprobe btrfs`): `main.pack.zst` 29 KB (crc32c, 16 KiB nodes, zstd/zlib/lzo/plain), `tiny.pack.zst` 4 KB (xxhash64, 4 KiB nodes, no-holes). Rebuild: `fixtures/make_fixtures.sh`.
+- Tests: 17 btrfs tests (real-image, hand-built hostile volumes, 640 random-damage cases), probe tests 26.
+- Checkpoint: fmt, clippy --workspace --all-targets --all-features -D warnings clean, `cargo test --workspace` 2364 passed. No UI changed, so no screenshots.
+Unsupported: multi-device, RAID0/5/6/10 (clear error), encryption, send streams, qgroups, xattrs, free-space tree (no allocation map), log replay, zoned, extent tree v2, data checksum verification.
+`PROBE_BYTES` went from 64 KiB to 64 KiB + 4096 (the Btrfs magic is at byte 65600); every probe reads 4 KiB more.
+Risk for Julian's hardware: a real Btrfs disk or image (Linux install, Fedora/openSUSE default) — open it, list a folder, read a compressed file. Multi-device or RAID volumes will say Unsupported.
+Julian's items: 31 (more formats), the Btrfs part.
+
+dev fast-forward pending: the branch still holds F1's `unsafe` (`volumes.rs`), which waits for lane S's review. F4 itself adds no `unsafe`.
+Next in lane: F5 (LUKS and BitLocker unlock). Per the lanes file, ask Julian for a LUKS and a BitLocker test image first (or build them in WSL/a VM if he has none and says so).

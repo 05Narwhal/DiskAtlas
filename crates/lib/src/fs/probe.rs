@@ -23,8 +23,9 @@ use crate::fs::{FileSystem, apfs, hfs, hfsplus};
 use crate::io::block::BlockSource;
 
 /// How many bytes from the start of a source the probes see. ISO 9660's
-/// descriptor at byte 32769 and the UDF recognition sequence are inside it.
-pub const PROBE_BYTES: usize = 64 * 1024;
+/// descriptor at byte 32769, the UDF recognition sequence and the Btrfs
+/// superblock (4 KiB at 64 KiB) are inside it.
+pub const PROBE_BYTES: usize = 64 * 1024 + 4096;
 
 /// What a disk or partition contains.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -55,6 +56,8 @@ pub enum Content {
     Ext,
     /// An XFS volume.
     Xfs,
+    /// A Btrfs volume.
+    Btrfs,
     /// A UDF volume.
     Udf,
     /// An ISO 9660 volume.
@@ -80,6 +83,7 @@ impl Content {
             Self::Fat => "FAT",
             Self::Ext => "ext",
             Self::Xfs => "XFS",
+            Self::Btrfs => "Btrfs",
             Self::Udf => "UDF",
             Self::Iso9660 => "ISO 9660",
             Self::Empty => "Empty",
@@ -149,6 +153,10 @@ pub static PROBES: &[Probe] = &[
     Probe {
         name: "xfs",
         check: check_xfs,
+    },
+    Probe {
+        name: "btrfs",
+        check: check_btrfs,
     },
     Probe {
         name: "udf",
@@ -319,6 +327,9 @@ pub fn mount(source: Arc<dyn BlockSource>, content: Content) -> Result<Option<Mo
         Content::Xfs => Ok(Some(Mount::Volume(Arc::new(crate::fs::xfs::mount(
             source,
         )?)))),
+        Content::Btrfs => Ok(Some(Mount::Volume(Arc::new(crate::fs::btrfs::mount(
+            source,
+        )?)))),
         Content::Apfs => Ok(Some(Mount::Container(apfs::mount(source)?))),
         Content::Mfs | Content::CoreStorage | Content::Ntfs | Content::Empty | Content::Unknown => {
             Ok(None)
@@ -420,6 +431,11 @@ fn check_xfs(head: &[u8], _len: u64) -> Option<Content> {
     has(head, 0, b"XFSB").then_some(Content::Xfs)
 }
 
+/// Btrfs: the superblock at byte 65536 holds "_BHRfS_M" at its offset 0x40.
+fn check_btrfs(head: &[u8], _len: u64) -> Option<Content> {
+    has(head, 0x10040, b"_BHRfS_M").then_some(Content::Btrfs)
+}
+
 /// UDF: a Volume Recognition Sequence of 2048-byte descriptors from byte
 /// 32768, with `NSR02` or `NSR03` as the identifier (byte 1) of one of them.
 fn check_udf(head: &[u8], _len: u64) -> Option<Content> {
@@ -492,6 +508,7 @@ mod tests {
             (Content::Fat, "fat", fat_fixture()),
             (Content::Ext, "ext", fixture(&[(1080, &[0x53, 0xEF])])),
             (Content::Xfs, "xfs", fixture(&[(0, b"XFSB")])),
+            (Content::Btrfs, "btrfs", fixture(&[(0x10040, b"_BHRfS_M")])),
             (Content::Udf, "udf", fixture(&[(32769, b"NSR02")])),
             (Content::Iso9660, "iso9660", fixture(&[(32769, b"CD001")])),
         ]
@@ -623,6 +640,7 @@ mod tests {
             (Content::Fat, "FAT"),
             (Content::Ext, "ext"),
             (Content::Xfs, "XFS"),
+            (Content::Btrfs, "Btrfs"),
             (Content::Udf, "UDF"),
             (Content::Iso9660, "ISO 9660"),
             (Content::Empty, "Empty"),
