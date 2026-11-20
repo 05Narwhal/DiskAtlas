@@ -69,3 +69,19 @@ Asks: none (no `unsafe` in this part).
 Julian's items addressed (spec numbering): 16 (drag half only).
 
 Next: L3 part 2 (Z12 extras), then L4. Light theme and 150 % not checked.
+
+## L3 part 2 (2026-11-20): hidden extra sidebar items (Z12) done, gates pass (fmt, clippy -D warnings, workspace tests)
+
+Done (spec 2.3, second half):
+- New `state/extras.rs`: history records (visit counts + last visit for folders, last opened for files; capped lists in settings keys `history.folders`, `history.files`), `.library-ms` parsing (first `<url>`, hostile text, capped), `discover()` (Music, Videos, Saved Games, Libraries, deduped by path against known folders) and `wsl_distros()` (`\wsl.localhost\` listing). Both run on the background executor from `Sidebar::look_for_extras`.
+- New `Section::Extras` ("More places") in `state/sidebar_layout.rs`: rows are opt-in through `sidebar.extras` (absent = hidden, so a fresh install shows nothing). While customizing every extra shows dim with an eye; the history groups (Frequent folders, Recent files) indent their rows under the toggle. Section drags and reset reuse L3 part 1.
+- History is recorded when a folder is entered (`note_folder`) and when a file is opened through Quick Look or Open with (`note_file`).
+- Checked on screen in an isolated settings folder, dark and light, normal and customize mode: Music, Saved Games, Documents library, Frequent folders and Recent files rows appear and toggle. Not checked at 150 %.
+- Not built: Network Shortcuts (needs `IShellLink`, COM + `unsafe`). Left to opus-engineer plus an ask for lane S, or skip.
+- Label smart folders still run today's search (S3 not on `dev`).
+
+Asks: none (no `unsafe`).
+
+Julian's items addressed (spec numbering): 16 (complete), Z12.
+
+Next: L4 (after S3).

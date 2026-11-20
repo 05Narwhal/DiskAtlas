@@ -32,17 +32,19 @@ pub enum Section {
     Pinned,
     Cloud,
     Labels,
+    Extras,
 }
 
 impl Section {
     /// The order of a sidebar nobody customized.
-    pub const ALL: [Section; 6] = [
+    pub const ALL: [Section; 7] = [
         Section::Disks,
         Section::DiskImages,
         Section::ThisComputer,
         Section::Pinned,
         Section::Cloud,
         Section::Labels,
+        Section::Extras,
     ];
 
     pub fn key(self) -> &'static str {
@@ -53,6 +55,7 @@ impl Section {
             Self::Pinned => "pinned",
             Self::Cloud => "cloud",
             Self::Labels => "labels",
+            Self::Extras => "more",
         }
     }
 
@@ -64,6 +67,7 @@ impl Section {
             Self::Pinned => "Pinned",
             Self::Cloud => "Cloud and apps",
             Self::Labels => "Labels",
+            Self::Extras => "More places",
         }
     }
 

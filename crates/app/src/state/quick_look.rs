@@ -499,6 +499,10 @@ impl QuickLook {
             return;
         }
         self.open = true;
+        // A file looked at is a recent file (the sidebar's "More places").
+        if let Some(path) = self.listing.read(cx).host_path_of_cursor(cx) {
+            super::extras::note_file(cx, &path);
+        }
         // Nothing is shown yet, so there is no target to compare with.
         self.target = None;
         self.follow(cx);

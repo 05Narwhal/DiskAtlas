@@ -52,6 +52,7 @@ use crate::keymap::{SIDEBAR, context, menu as menu_keys};
 use crate::platform::shell;
 use crate::state::device_access::DeviceAccess;
 use crate::state::dnd::{DragPaths, DragPin, accept_drops};
+use crate::state::extras::{self, Extra};
 use crate::state::goto;
 use crate::state::menus::{BUILT, DiskFacts, MenuState, MenuTarget, VolumeFacts, build};
 use crate::state::navigation::{Location, Navigation};
@@ -284,6 +285,12 @@ pub struct Sidebar {
     cloud: Vec<(CloudPlace, Option<Arc<RenderImage>>)>,
     /// Which look for cloud places is the latest; an older result is dropped.
     cloud_generation: u64,
+    /// The places the customizer can add to "More places": known folders and Libraries, then
+    /// WSL distros (found later, since listing them can wake WSL).
+    extras_found: Vec<Extra>,
+    wsl_found: Vec<Extra>,
+    /// The host folder last counted in the history, so one visit counts once.
+    last_visited: Option<PathBuf>,
     /// The tab stops of the permission notice's Allow once and Always allow.
     allow_focus: [FocusHandle; 2],
     /// The sidebar is in edit mode (X2 L6).
@@ -318,6 +325,7 @@ impl Sidebar {
             cx.observe_in(&navigation, window, |this, _, window, cx| {
                 // A menu belongs to the place it was opened in.
                 this.menu.dismiss(window, cx);
+                this.count_visit(cx);
                 cx.notify();
             }),
         ];
@@ -326,6 +334,9 @@ impl Sidebar {
         let mut this = Self {
             cloud: Vec::new(),
             cloud_generation: 0,
+            extras_found: Vec::new(),
+            wsl_found: Vec::new(),
+            last_visited: None,
             focus: cx.focus_handle(),
             menu: MenuSlot::default(),
             hit: None,
@@ -351,7 +362,50 @@ impl Sidebar {
             _subscriptions: subscriptions,
         };
         this.look_for_cloud(cx);
+        this.look_for_extras(cx);
         this
+    }
+
+    /// Counts the host folder now shown as a visit, once per arrival (the history behind
+    /// "Frequent folders").
+    fn count_visit(&mut self, cx: &mut Context<Self>) {
+        let path = self
+            .navigation
+            .read(cx)
+            .current()
+            .and_then(|location| self.sources.read(cx).host_path_of(location));
+        if path != self.last_visited {
+            if let Some(path) = &path {
+                extras::note_folder(cx, path);
+            }
+            self.last_visited = path;
+        }
+    }
+
+    /// Finds the places the customizer offers, off the UI thread: known folders and Libraries
+    /// first, WSL distros after (listing them can start WSL, so the first paint never waits).
+    fn look_for_extras(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async { extras::discover() })
+                .await;
+            this.update(cx, |this, cx| {
+                this.extras_found = found;
+                cx.notify();
+            })
+            .ok();
+            let wsl = cx
+                .background_executor()
+                .spawn(async { extras::wsl_distros() })
+                .await;
+            this.update(cx, |this, cx| {
+                this.wsl_found = wsl;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Looks for cloud and app places off the UI thread, then reads their icons.
@@ -594,6 +648,18 @@ impl Sidebar {
 
     /// Hides or shows one entry of the hidden list and saves the list.
     fn set_entry_hidden(&mut self, key: String, hide: bool, cx: &mut Context<Self>) {
+        // An extra is opt-in: the list holds what is shown, so hiding removes it.
+        if let Some(id) = key.strip_prefix("x:") {
+            let mut shown = layout::parse_hidden(Settings::get(cx).text_of(extras::EXTRAS_KEY));
+            if layout::set_hidden(&mut shown, id.to_owned(), !hide) {
+                Settings::set(
+                    cx,
+                    extras::EXTRAS_KEY,
+                    SettingValue::Text(layout::serialize_hidden(&shown)),
+                );
+            }
+            return;
+        }
         let mut hidden = layout::parse_hidden(Settings::get(cx).text_of(HIDDEN_KEY));
         if layout::set_hidden(&mut hidden, key, hide) {
             Settings::set(
@@ -624,6 +690,7 @@ impl Sidebar {
     fn restore_layout(&mut self, cx: &mut Context<Self>) {
         Settings::reset(cx, SECTIONS_KEY);
         Settings::reset(cx, HIDDEN_KEY);
+        Settings::reset(cx, extras::EXTRAS_KEY);
     }
 
     /// A drag of an item of `kind` starts: the layout before it is kept and the gap opens.
@@ -1319,6 +1386,179 @@ impl Sidebar {
                     .child(SharedString::from(count.to_string())),
             )
             .into_any_element()
+    }
+
+    /// The row that stands for a group of extras (Frequent folders, Recent files) while the
+    /// sidebar is being customized: it has no place of its own to open.
+    fn group_label(
+        &self,
+        name: &str,
+        glyph: crate::theme::Icon,
+        colors: &Colors,
+    ) -> impl IntoElement + use<> {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_none()
+            .h(Density::default().sidebar_row_height())
+            .pl(metrics::ROW_PADDING)
+            .pr(space::S8)
+            .gap(space::S8)
+            .text_color(colors.ink)
+            .child(
+                gpui::svg()
+                    .path(glyph.path())
+                    .flex_none()
+                    .size(metrics::MENU_CHECK_WIDTH)
+                    .text_color(colors.ink2),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(SharedString::from(name.to_owned())),
+            )
+    }
+
+    /// The rows of "More places": every place the user added, and while customizing every
+    /// place that could be added, dim, each with an eye. Empty when nothing is shown.
+    fn extras_rows(
+        &self,
+        here: Option<&std::path::Path>,
+        lay: &Layout,
+        colors: &Colors,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let settings = Settings::get(cx);
+        let shown = layout::parse_hidden(settings.text_of(extras::EXTRAS_KEY));
+        let pinned: Vec<String> = settings.list_of("pinned").to_vec();
+        // Music and Videos are default pins; a place already pinned is not offered twice.
+        let candidates: Vec<&Extra> = self
+            .extras_found
+            .iter()
+            .chain(&self.wsl_found)
+            .filter(|extra| {
+                let path = extra.path.display().to_string();
+                !pinned.iter().any(|pin| pins::same(pin, &path))
+            })
+            .collect();
+        let hidden = candidates
+            .iter()
+            .map(|extra| extra.id.as_str())
+            .chain([extras::FREQUENT, extras::RECENT])
+            .filter(|id| !shown.contains(*id))
+            .map(|id| layout::row_key('x', id))
+            .collect();
+        let extra_lay = Layout {
+            order: Vec::new(),
+            hidden,
+            show_hidden: lay.show_hidden,
+            editing: lay.editing,
+        };
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (index, extra) in candidates.iter().enumerate() {
+            let current = here.is_some_and(|here| {
+                pins::same(
+                    &here.display().to_string(),
+                    &extra.path.display().to_string(),
+                )
+            });
+            let row = self
+                .place_row(
+                    ("sidebar-extra", index),
+                    Hit::Heading,
+                    &extra.name,
+                    extra.path.clone(),
+                    extra.icon,
+                    None,
+                    current,
+                    false,
+                    colors,
+                    cx,
+                )
+                .into_any_element();
+            rows.extend(self.hideable(
+                layout::row_key('x', &extra.id),
+                row,
+                &extra_lay,
+                colors,
+                cx,
+            ));
+        }
+        for (id, title, glyph, list_key, base) in [
+            (
+                extras::FREQUENT,
+                "Frequent folders",
+                crate::theme::Icon::FolderPin,
+                extras::FOLDERS_KEY,
+                1000,
+            ),
+            (
+                extras::RECENT,
+                "Recent files",
+                crate::theme::Icon::Documents,
+                extras::FILES_KEY,
+                2000,
+            ),
+        ] {
+            if lay.editing {
+                let toggle = self.group_label(title, glyph, colors).into_any_element();
+                rows.extend(self.hideable(
+                    layout::row_key('x', id),
+                    toggle,
+                    &extra_lay,
+                    colors,
+                    cx,
+                ));
+            }
+            if !shown.contains(id) {
+                continue;
+            }
+            let list = settings.list_of(list_key);
+            let paths = if id == extras::FREQUENT {
+                extras::frequent(list, extras::GROUP_ROWS)
+            } else {
+                extras::recent(list, extras::GROUP_ROWS)
+            };
+            for (n, path) in paths.into_iter().enumerate() {
+                let path = PathBuf::from(path);
+                let name = path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                );
+                // A recent file opens the folder that holds it.
+                let target = if id == extras::RECENT {
+                    path.parent()
+                        .map(std::path::Path::to_path_buf)
+                        .unwrap_or_default()
+                } else {
+                    path.clone()
+                };
+                // While customizing, the rows sit under their toggle, indented.
+                let row = self.place_row(
+                    ("sidebar-extra-history", base + n),
+                    Hit::Heading,
+                    &name,
+                    target,
+                    glyph,
+                    None,
+                    false,
+                    false,
+                    colors,
+                    cx,
+                );
+                rows.push(
+                    div()
+                        .flex_none()
+                        .when(lay.editing, |row| row.pl(space::S8))
+                        .child(row)
+                        .into_any_element(),
+                );
+            }
+        }
+        rows
     }
 
     /// A pinned folder or a cloud place: an icon, the name, and a click that opens the folder.
@@ -2535,6 +2775,22 @@ impl Render for Sidebar {
             sections.push((
                 Section::Labels,
                 Self::section_with("Labels", rows, &colors, |header| {
+                    header.on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            this.open_menu_for(Hit::Heading, event.position, window, cx);
+                        }),
+                    )
+                })
+                .into_any_element(),
+            ));
+        }
+
+        let extra_rows = self.extras_rows(here.as_deref(), &lay, &colors, cx);
+        if !extra_rows.is_empty() {
+            sections.push((
+                Section::Extras,
+                Self::section_with("More places", extra_rows, &colors, |header| {
                     header.on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {

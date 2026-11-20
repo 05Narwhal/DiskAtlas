@@ -24,6 +24,7 @@ pub mod columns;
 pub mod compress;
 pub mod device_access;
 pub mod dnd;
+pub mod extras;
 pub mod facts;
 pub mod goto;
 pub mod icon_grid;
