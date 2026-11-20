@@ -30,3 +30,21 @@ None yet (2026-11-20: no `x3-progress` file in lanes L, P or F).
 4. Record cause and rule in `architecture.md` threading once found; the rule so far: no background thread keeps an STA apartment or a window after its job; work that needs one runs on a short-lived thread or a thread that pumps.
 
 **Julian's items addressed**: 8 (freeze: investigation, quit timeout verified fixed), 19 (`X:\da_shot`: identified; he deletes it by hand).
+
+### Session 2 (2026-11-20): the plain fix, stopped at the Opus context budget
+
+No asks from lanes L, P or F (no `unsafe` waiting).
+
+**Done**
+
+- `6477ce3`: `platform::com_thread::run(f)` (scoped `com-worker` thread on Windows, direct call elsewhere; a panic comes back through `run`; falls back to a direct call if the spawn fails). It wraps every `trash` call (`ops::trash`, `settle_target` Replace, `state/recycle.rs` load, restore, purge, empty, `ops/undo.rs` restore) and the background shell entry points (`thumbnail`, `icon`, `decode_image`, `known_folder`, `quick_access`, `set_wallpaper`). Built by sonnet-builder, reviewed by the lead. Two tests. Clippy is clean.
+- The rule is in `architecture.md` › Threading (item 4 of session 1's list: done; the cause line stays open until the freeze is reproduced).
+- A manual check, `com_thread::tests::idle_thread_after_trash_list` (`#[ignore]`): `cargo test -p disk-atlas idle_thread -- --ignored --nocapture`, with `DA_PROBE_DIRECT=1` for the unfixed path, then `probe.ps1 -ProcId <pid>`. It lists the bin, recycles one temp file of its own and idles 60 s.
+
+**Surprising**: the check does **not** reproduce session 1's stuck window, with or without `run`. After `list` alone there is no window at all. After `list` + `delete` there is one `OleMainThreadWndClass`, on a thread that is not the idle one, and it answers in 0 ms in both modes (the shell runs its own pumping thread). Session 1's `NO ANSWER` repro must have differed (its program is gone with the old scratchpad). So the fix is good practice but is **not proven** to be the freeze. The freeze cause stays open.
+
+**Left for session 3**
+
+1. In-app probe runs on the release build (built: `target/release/disk-atlas.exe`): Recycle, the Recycle Bin view, restore, empty, copy and move (`transfers.rs`), device plug (WPD and iPhone), then an hour idle with Seelen (`-Watch 3600 -Every 5 -TimeoutMs 1000` on both processes). Look for `NO ANSWER` on any window of ours.
+2. Julian's answer about CPM (asked in the session 2 hand-off). If CPM is a clipboard manager, test copy (Ctrl+C on files, which uses an internal clipboard) and drag-out (`drag_out`, OLE `DoDragDrop` on the UI thread) against it.
+3. If nothing in 1 hangs: record in `architecture.md` that the cause was not reproduced and what was ruled out. Close S1 for Julian's end check: he watches for the freeze in normal use.
