@@ -117,6 +117,7 @@ fn placement(system: Option<SystemKind>, availability: &Availability) -> Placeme
         Availability::Browsable
         | Availability::NeedsElevation
         | Availability::NoDisc
+        | Availability::Locked
         | Availability::DeviceLocked
         | Availability::DeviceWaiting { .. }
         | Availability::Disconnected => Placement::Listed,
@@ -1128,6 +1129,9 @@ impl Sidebar {
                 let to = Location::root(&target);
                 this.navigation
                     .update(cx, |navigation, cx| navigation.navigate(to, cx));
+                // An encrypted volume asks for its password at once.
+                this.sources
+                    .update(cx, |sources, cx| sources.ask_unlock(id, cx));
             }))
             .on_mouse_down(
                 MouseButton::Right,
@@ -1467,7 +1471,11 @@ impl Sidebar {
                         self.row(
                             *next_index,
                             source,
-                            source.format.clone(),
+                            if source.availability == Availability::Locked {
+                                Some(SharedString::from("Unlock\u{2026}"))
+                            } else {
+                                source.format.clone()
+                            },
                             true,
                             current == Some(source.id),
                             colors,

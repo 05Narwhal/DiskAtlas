@@ -228,6 +228,23 @@ impl History {
         self.current().is_some_and(|here| here.parent().is_some())
     }
 
+    /// Swaps the top of the source `to` names, wherever the history holds it, for `to`: the
+    /// source got a new filesystem (an encrypted volume was unlocked) and its old root reads
+    /// nothing. The arrival is `Some` when the folder shown now was one of them.
+    pub fn replace_root(&mut self, to: &Location) -> Option<Arrival> {
+        let mut shown = false;
+        for (index, entry) in self.entries.iter_mut().enumerate() {
+            if entry.source == to.source && entry.crumbs.len() == 1 {
+                *entry = to.clone();
+                shown |= index == self.index;
+            }
+        }
+        shown.then(|| Arrival {
+            location: to.clone(),
+            focus: None,
+        })
+    }
+
     /// Goes to `to`, dropping any forward entries. `None` (and no change) when `to` is the folder
     /// already shown.
     pub fn navigate(&mut self, to: Location) -> Option<Arrival> {
@@ -347,6 +364,13 @@ impl Navigation {
     /// True when Forward would do something.
     pub fn can_go_forward(&self) -> bool {
         self.history.can_go_forward()
+    }
+
+    /// Puts the new root of a source in the place of its old one, shown or in the history, and
+    /// reloads when it was shown (an encrypted volume was unlocked).
+    pub fn replace_root(&mut self, to: &Location, cx: &mut Context<Self>) {
+        let arrival = self.history.replace_root(to);
+        Self::arrived(arrival, cx);
     }
 
     /// Goes to `to`.

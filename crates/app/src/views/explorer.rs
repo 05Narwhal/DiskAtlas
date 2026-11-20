@@ -3573,6 +3573,41 @@ impl Explorer {
                 Some(format!("Insert a disc in {label}.").into()),
                 &colors,
             )),
+            Availability::Locked => state
+                .child(state_message(
+                    format!("{label} is encrypted").into(),
+                    Some("Enter its password to read the files on it. Nothing is written to it.".into()),
+                    &colors,
+                ))
+                .child(
+                    div()
+                        .id("unlock-volume")
+                        .key_context(BUTTON)
+                        .track_focus(&self.clear_focus)
+                        .on_action(cx.listener(|this, _: &controls::Press, _, cx| {
+                            this.ask_unlock(cx);
+                        }))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .h(size::CONTROL)
+                        .px(space::S16)
+                        .rounded(radius::field())
+                        .border_1()
+                        .border_color(colors.line)
+                        .text_color(colors.ink)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(colors.hover))
+                        .active(move |style| style.bg(colors.field))
+                        .focus(move |style| {
+                            crate::theme::keyboard_only(style, |style| {
+                                style.border_color(colors.ink)
+                            })
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.ask_unlock(cx)))
+                        .child("Unlock\u{2026}"),
+                ),
             Availability::DeviceLocked => state.child(state_message(
                 format!("Unlock {label}").into(),
                 Some(
@@ -3650,6 +3685,20 @@ impl Explorer {
                         .max_w(PERMISSION_WIDTH),
                     )
             }
+        }
+    }
+
+    /// "Unlock...": the password question for the encrypted volume this window shows.
+    fn ask_unlock(&self, cx: &mut Context<Self>) {
+        let (listing, sources) = {
+            let listing = self.listing.read(cx);
+            (
+                listing.location().map(|location| location.source()),
+                listing.sources().clone(),
+            )
+        };
+        if let Some(id) = listing {
+            sources.update(cx, |sources, cx| sources.ask_unlock(id, cx));
         }
     }
 

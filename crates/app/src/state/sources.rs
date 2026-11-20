@@ -39,7 +39,7 @@ use disk_atlas_lib::archive::{ArchiveFs, ArchiveOptions, ExtractionCache};
 use disk_atlas_lib::error::{Error, Result as EngineResult};
 use disk_atlas_lib::fs::native::{self, NativeFs};
 use disk_atlas_lib::fs::probe::{
-    ContainerVolume, Content, Mount, VolumeRole, VolumeState, mount as mount_content,
+    ContainerVolume, Content, LockedVolume, Mount, VolumeRole, VolumeState, mount as mount_content,
     probe as probe_content,
 };
 use disk_atlas_lib::fs::{DirStream, FileSystem, Metadata, NodeId, SnapshotInfo, VolumeInfo};
@@ -251,6 +251,9 @@ pub enum Availability {
     /// The disk or drive this place lay on was unplugged. Never stored on a source: the listing
     /// shows it for a place whose source is gone.
     Disconnected,
+    /// An encrypted volume (LUKS, BitLocker, FileVault) that a password opens. `Sources` keeps
+    /// what unlocks it; the sidebar row says "Unlock…".
+    Locked,
     /// A phone that shows no storage until it is unlocked and set to transfer files.
     DeviceLocked,
     /// An iPhone or iPad that waits for the user (unlock, or "Trust this computer"). The texts
@@ -801,6 +804,32 @@ struct PasswordAsk {
     wrong: bool,
 }
 
+/// An encrypted volume the strip asks the password of.
+struct VolumeAsk {
+    id: SourceId,
+    name: SharedString,
+    hint: Option<SharedString>,
+    /// A password was tried and refused.
+    wrong: bool,
+    /// A password is being tried (key derivation is slow by design).
+    trying: bool,
+}
+
+/// What the strip shows: an archive or an encrypted volume waiting for a password.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasswordQuestion {
+    /// The archive's file name or the volume's name.
+    pub name: SharedString,
+    /// A password was tried and refused.
+    pub wrong: bool,
+    /// The question is for an encrypted volume, not an archive.
+    pub volume: bool,
+    /// The hint stored on the volume.
+    pub hint: Option<SharedString>,
+    /// A password is being tried.
+    pub trying: bool,
+}
+
 /// The size of the extraction cache from the settings, in bytes.
 fn cache_budget(cx: &App) -> u64 {
     let gigabytes = cx
@@ -920,6 +949,8 @@ struct PreparedVolume {
     trash: Vec<TrashFolder>,
     /// What the volume is for, when it is one of a container's.
     role: Option<VolumeRole>,
+    /// Set when `availability` is [`Availability::Locked`]: what unlocks the volume.
+    locked: Option<Arc<dyn LockedVolume>>,
 }
 
 /// The words for a volume that failed to mount.
@@ -950,6 +981,7 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
                 availability: Availability::Browsable,
                 trash,
                 role: None,
+                locked: None,
             }
         }
         Ok(Some(Mount::Container(volumes))) => return container_volumes(&plan, volumes),
@@ -962,6 +994,7 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
             fs: None,
             trash: Vec::new(),
             role: None,
+            locked: None,
         },
         Err(error) => PreparedVolume {
             availability: mount_failure(&error),
@@ -969,6 +1002,7 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
             fs: None,
             trash: Vec::new(),
             role: None,
+            locked: None,
         },
     };
     vec![one]
@@ -985,6 +1019,7 @@ fn container_volumes(plan: &VolumePlan, volumes: Vec<ContainerVolume>) -> Vec<Pr
             availability: Availability::Failed("This container holds no volumes.".into()),
             trash: Vec::new(),
             role: None,
+            locked: None,
         }];
     }
     let mut prepared: Vec<PreparedVolume> = volumes
@@ -995,15 +1030,14 @@ fn container_volumes(plan: &VolumePlan, volumes: Vec<ContainerVolume>) -> Vec<Pr
             if !name.is_empty() {
                 plan.label = name.to_owned();
             }
+            let mut locked = None;
             let (fs, availability) = match volume.state {
                 VolumeState::Ready(fs) => (Some(fs), Availability::Browsable),
-                // The unlock screen is M7 task 14; until then a locked volume says what it is.
-                VolumeState::Locked(_) => (
-                    None,
-                    Availability::Failed(
-                        "This volume is encrypted. Disk Atlas cannot unlock it yet.".into(),
-                    ),
-                ),
+                // A password opens it: the sidebar row says "Unlock…" (`Sources::ask_unlock`).
+                VolumeState::Locked(unlocker) => {
+                    locked = Some(unlocker);
+                    (None, Availability::Locked)
+                }
                 VolumeState::Failed(error) => (None, mount_failure(&error)),
                 // `VolumeState` is non-exhaustive.
                 _ => (
@@ -1021,6 +1055,7 @@ fn container_volumes(plan: &VolumePlan, volumes: Vec<ContainerVolume>) -> Vec<Pr
                 availability,
                 trash,
                 role: volume.role,
+                locked,
             }
         })
         .collect();
@@ -1589,6 +1624,12 @@ pub struct Sources {
     /// The archives waiting for a password, the one the strip asks about first. An open for the
     /// window replaces the one before it; extracts queue behind each other.
     password_asks: VecDeque<PasswordAsk>,
+    /// What unlocks each encrypted volume that is listed locked.
+    locked: Vec<(SourceId, Arc<dyn LockedVolume>)>,
+    /// The encrypted volume the strip asks the password of. It comes before the archives.
+    volume_ask: Option<VolumeAsk>,
+    /// Counts unlock attempts; only the latest applies its result.
+    unlock_request: u64,
     /// The archive being opened for a window, until it arrives, asks or fails (the footer says
     /// "Opening ...").
     opening: Option<SharedString>,
@@ -1851,6 +1892,9 @@ impl Sources {
             archive_request: 0,
             archive_cache,
             password_asks: VecDeque::new(),
+            locked: Vec::new(),
+            volume_ask: None,
+            unlock_request: 0,
             opening: None,
             navigations: Vec::new(),
             _tasks: {
@@ -2868,15 +2912,165 @@ impl Sources {
         self.begin_archive(path, ArchiveThen::Extract(request), None, cx);
     }
 
-    /// The archive waiting for a password: its file name, and whether a password was refused.
-    pub fn password_ask(&self) -> Option<(SharedString, bool)> {
+    /// What the strip asks: an encrypted volume's password first, else the archive waiting for one.
+    pub fn password_ask(&self) -> Option<PasswordQuestion> {
+        if let Some(ask) = &self.volume_ask {
+            return Some(PasswordQuestion {
+                name: ask.name.clone(),
+                wrong: ask.wrong,
+                volume: true,
+                hint: ask.hint.clone(),
+                trying: ask.trying,
+            });
+        }
         self.password_asks.front().map(|ask| {
             let name = ask.path.file_name().map_or_else(
                 || ask.path.display().to_string(),
                 |name| name.to_string_lossy().into_owned(),
             );
-            (SharedString::from(name), ask.wrong)
+            PasswordQuestion {
+                name: SharedString::from(name),
+                wrong: ask.wrong,
+                volume: false,
+                hint: None,
+                trying: false,
+            }
         })
+    }
+
+    /// True when `id` is an encrypted volume waiting for its password.
+    pub fn is_locked(&self, id: SourceId) -> bool {
+        self.locked.iter().any(|(have, _)| *have == id)
+            && self
+                .source(id)
+                .is_some_and(|source| source.availability == Availability::Locked)
+    }
+
+    /// Asks the password of the locked volume `id` (the sidebar's "Unlock…"). Nothing happens for
+    /// a volume that is not locked.
+    pub fn ask_unlock(&mut self, id: SourceId, cx: &mut Context<Self>) {
+        if !self.is_locked(id) {
+            return;
+        }
+        let Some(source) = self.source(id) else {
+            return;
+        };
+        let name = source.label.clone();
+        let hint = self
+            .locked
+            .iter()
+            .find(|(have, _)| *have == id)
+            .and_then(|(_, locked)| locked.hint())
+            .filter(|hint| !hint.trim().is_empty())
+            .map(SharedString::from);
+        self.unlock_request = self.unlock_request.wrapping_add(1);
+        self.volume_ask = Some(VolumeAsk {
+            id,
+            name,
+            hint,
+            wrong: false,
+            trying: false,
+        });
+        cx.notify();
+    }
+
+    /// Tries the password the strip collected on the volume it asked about. The key derivation
+    /// runs on the background executor; a refused password asks again, a volume that opens
+    /// replaces its locked row.
+    fn submit_volume_password(&mut self, password: String, cx: &mut Context<Self>) {
+        let Some(ask) = self.volume_ask.as_mut() else {
+            return;
+        };
+        if ask.trying {
+            return;
+        }
+        let id = ask.id;
+        let Some(locked) = self
+            .locked
+            .iter()
+            .find(|(have, _)| *have == id)
+            .map(|(_, locked)| Arc::clone(locked))
+        else {
+            self.volume_ask = None;
+            cx.notify();
+            return;
+        };
+        ask.trying = true;
+        self.unlock_request = self.unlock_request.wrapping_add(1);
+        let request = self.unlock_request;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let opened = cx
+                .background_executor()
+                .spawn(async move { locked.unlock(&password) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.unlock_request == request {
+                    this.finish_unlock(id, opened, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_unlock(
+        &mut self,
+        id: SourceId,
+        opened: EngineResult<Arc<dyn FileSystem>>,
+        cx: &mut Context<Self>,
+    ) {
+        match opened {
+            Ok(fs) => {
+                self.volume_ask = None;
+                self.locked.retain(|(have, _)| *have != id);
+                let merge_sidecars = cx
+                    .try_global::<crate::state::settings::Settings>()
+                    .is_none_or(|settings| settings.bool_of("merge_sidecars"));
+                let trash = find_trash(fs.as_ref());
+                let name = fs.info().name;
+                if let Some(source) = self.items.iter_mut().find(|source| source.id == id) {
+                    source.fs = if merge_sidecars {
+                        SidecarFs::wrap(fs)
+                    } else {
+                        fs
+                    };
+                    source.availability = Availability::Browsable;
+                    if !name.trim().is_empty() {
+                        source.label = SharedString::from(name.trim().to_owned());
+                    }
+                }
+                if !trash.is_empty() {
+                    self.trash.push((id, trash));
+                }
+                cx.emit(SourcesEvent::Changed);
+                // The root of the unlocked volume is not the locked row's: a window showing the
+                // row goes to the new root.
+                cx.emit(SourcesEvent::Replaced {
+                    old: vec![id],
+                    new: Some(id),
+                });
+                cx.notify();
+            }
+            Err(Error::WrongPassword) => {
+                if let Some(ask) = self.volume_ask.as_mut() {
+                    ask.wrong = true;
+                    ask.trying = false;
+                }
+                cx.notify();
+            }
+            Err(error) => {
+                let name = self
+                    .volume_ask
+                    .take()
+                    .map_or_else(SharedString::default, |ask| ask.name);
+                cx.emit(SourcesEvent::Notice {
+                    text: format!("{name} could not be unlocked ({error})."),
+                    failed: true,
+                });
+                cx.notify();
+            }
+        }
     }
 
     /// The name of the archive being opened for a window, while it opens.
@@ -2886,6 +3080,10 @@ impl Sources {
 
     /// Tries the password the strip collected.
     pub fn submit_archive_password(&mut self, password: String, cx: &mut Context<Self>) {
+        if self.volume_ask.is_some() {
+            self.submit_volume_password(password, cx);
+            return;
+        }
         let Some(ask) = self.password_asks.pop_front() else {
             return;
         };
@@ -2895,6 +3093,12 @@ impl Sources {
 
     /// Drops the question without opening the archive.
     pub fn cancel_archive_password(&mut self, cx: &mut Context<Self>) {
+        if self.volume_ask.take().is_some() {
+            // A password still being tried is dropped when it comes back.
+            self.unlock_request = self.unlock_request.wrapping_add(1);
+            cx.notify();
+            return;
+        }
         self.archive_request = self.archive_request.wrapping_add(1);
         if self.password_asks.pop_front().is_some() {
             cx.notify();
@@ -3131,10 +3335,14 @@ impl Sources {
             availability,
             trash,
             role,
+            locked,
         } in volumes
         {
             let id = self.next_source_id();
             volume_ids.push(id);
+            if let Some(unlocker) = locked {
+                self.locked.push((id, unlocker));
+            }
             if !trash.is_empty() {
                 self.trash.push((id, trash));
             }
@@ -4099,6 +4307,7 @@ mod tests {
                             availability: Availability::Browsable,
                             trash: Vec::new(),
                             role: Some(VolumeRole::Data),
+                            locked: None,
                         }],
                         whole: None,
                     },
