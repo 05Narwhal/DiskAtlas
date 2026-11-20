@@ -215,6 +215,9 @@ pub struct Search {
     scoped: Option<ScopedSearch>,
     /// Counts the walks of `scoped`, so a finished one is told from one of a scope since dropped.
     scoped_serial: u64,
+    /// The folder whose hits stand in for a "This volume" search while the volume's index is
+    /// not ready (the field says so).
+    partial: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -298,6 +301,7 @@ impl Search {
             notice: None,
             scoped: None,
             scoped_serial: 0,
+            partial: None,
             _subscriptions: subscriptions,
         };
         search.report(cx);
@@ -378,6 +382,12 @@ impl Search {
     /// A line for the field about why the results are what they are, when there is one.
     pub fn notice(&self) -> Option<&SharedString> {
         self.notice.as_ref()
+    }
+
+    /// The folder a "This volume" search shows the hits of for now, while the volume's index
+    /// is built: the hits are that folder's, not yet the whole volume's.
+    pub fn partial(&self) -> Option<&SharedString> {
+        self.partial.as_ref()
     }
 
     /// The text typed in the search field.
@@ -467,6 +477,7 @@ impl Search {
         self.last = None;
         self.origin = None;
         self.scoped = None;
+        self.partial = None;
     }
 
     /// The user moved: a search under way is over, and the source shown now gets its turn.
@@ -500,6 +511,7 @@ impl Search {
             self.query_task = None;
             self.meta_progress = None;
             self.notice = None;
+            self.partial = None;
             self.listing
                 .update(cx, |listing, cx| listing.leave_results(cx));
             return;
@@ -507,13 +519,13 @@ impl Search {
         let Some(source) = self.current_source(cx) else {
             return;
         };
-        let index = if let Some(index) = self.store.read(cx).ready(source) {
+        let (index, from_folder) = if let Some(index) = self.store.read(cx).ready(source) {
             // The full index covers the folder: the small one is not needed any more.
             self.scoped = None;
             self.store.update(cx, |store, _| store.touch(source));
-            index
+            (index, false)
         } else if let Some(index) = self.scoped_index(source, cx) {
-            index
+            (index, true)
         } else {
             // It runs when the index (or the walk of the folder) arrives.
             return;
@@ -533,7 +545,9 @@ impl Search {
             .read(cx)
             .source(source)
             .is_some_and(|source| matches!(source.kind, SourceKind::Host));
-        let origin = if filters.this_folder {
+        // The folder's own index also holds the folders above it: a "This volume" search of it
+        // keeps to the folder, so those are not shown as hits.
+        let origin = if filters.this_folder || from_folder {
             self.origin
                 .as_ref()
                 .filter(|origin| origin.source() == source)
@@ -541,6 +555,14 @@ impl Search {
         } else {
             None
         };
+        self.partial = (from_folder && !filters.this_folder)
+            .then(|| {
+                self.origin
+                    .as_ref()
+                    .and_then(|origin| origin.crumbs().last())
+                    .map(|crumb| crumb.name.clone())
+            })
+            .flatten();
         let last = self
             .last
             .as_ref()
@@ -624,10 +646,11 @@ impl Search {
         }));
     }
 
-    /// The small index of the folder a "This folder" search started in, for when the index of its
-    /// source is not ready (X3 Z1): the folder is walked on its own, once, and each keystroke
-    /// searches that index. `None` when this search is not one of those (the caller waits for
-    /// the full index), or while the walk runs: the query runs again when it ends.
+    /// The small index of the folder a search started in, for when the index of its source is
+    /// not ready (X3 Z1): the folder is walked on its own, once, and each keystroke searches that
+    /// index. A "This volume" search shows those hits until the volume's index arrives and
+    /// replaces them. `None` when this search is not one of those (the caller waits for the full
+    /// index), or while the walk runs: the query runs again when it ends.
     fn scoped_index(&mut self, source: SourceId, cx: &mut Context<Self>) -> Option<Arc<Index>> {
         let Some((folder, root_name, names)) = self.scoped_target(source, cx) else {
             self.scoped = None;
@@ -663,11 +686,8 @@ impl Search {
     }
 
     /// The folder (on this computer), the root's name and the folder names down from the root,
-    /// when this is a "This folder" search of a host folder below its source's root.
+    /// when this is a search started in a host folder below its source's root.
     fn scoped_target(&self, source: SourceId, cx: &App) -> Option<(PathBuf, String, Vec<String>)> {
-        if !self.filters.this_folder {
-            return None;
-        }
         let origin = self
             .origin
             .as_ref()
@@ -2034,10 +2054,11 @@ mod tests {
     }
 
     /// A search over a host source rooted at `tree`, with the window at `top/a` and the search
-    /// active ("This folder") but the source's index never asked for.
+    /// active ("This folder" or "This volume") but the source's index never asked for.
     fn scoped_env(
         cx: &mut gpui::TestAppContext,
         tree: &Tree,
+        this_folder: bool,
     ) -> (
         Entity<Search>,
         Entity<Listing>,
@@ -2082,17 +2103,19 @@ mod tests {
                 // `activate` would ask for the root's index; this test is about the time before.
                 search.active = true;
                 search.origin = Some(here);
-                search.filters.this_folder = true;
+                search.filters.this_folder = this_folder;
             });
         });
         cx.run_until_parked();
         (search, listing, store, source)
     }
 
-    #[gpui::test]
-    fn a_folder_search_finds_hits_before_the_root_index_exists(cx: &mut gpui::TestAppContext) {
-        let tree = Tree::new("scoped");
-        let (search, listing, store, source) = scoped_env(cx, &tree);
+    /// Types `needle` and waits until the listing shows results.
+    fn search_needle(
+        cx: &mut gpui::TestAppContext,
+        search: &Entity<Search>,
+        listing: &Entity<Listing>,
+    ) {
         cx.update(|cx| search.update(cx, |search, cx| search.set_text("needle".into(), cx)));
         let started = std::time::Instant::now();
         loop {
@@ -2103,6 +2126,31 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(10), "no results");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[gpui::test]
+    fn a_volume_search_shows_the_folder_s_hits_before_the_index_exists(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let tree = Tree::new("volume");
+        let (search, listing, store, source) = scoped_env(cx, &tree, false);
+        search_needle(cx, &search, &listing);
+        cx.update(|cx| {
+            assert!(store.read(cx).ready(source).is_none());
+            let search = search.read(cx);
+            // `a/b/needle.txt` only: the folders above `a` in its index are not hits, and
+            // `z/needle2.txt` waits for the volume's index. The field says so.
+            assert_eq!(search.last.as_ref().expect("a query ran").hits.len(), 1);
+            assert_eq!(search.partial().map(|name| name.as_ref()), Some("a"));
+        });
+    }
+
+    #[gpui::test]
+    fn a_folder_search_finds_hits_before_the_root_index_exists(cx: &mut gpui::TestAppContext) {
+        let tree = Tree::new("scoped");
+        let (search, listing, store, source) = scoped_env(cx, &tree, true);
+        search_needle(cx, &search, &listing);
+        cx.update(|cx| assert!(search.read(cx).partial().is_none()));
         cx.update(|cx| {
             assert!(store.read(cx).ready(source).is_none());
             let search = search.read(cx);
@@ -2122,7 +2170,7 @@ mod tests {
     #[gpui::test]
     fn a_result_of_an_older_generation_is_dropped(cx: &mut gpui::TestAppContext) {
         let tree = Tree::new("stale");
-        let (search, listing, _store, _source) = scoped_env(cx, &tree);
+        let (search, listing, _store, _source) = scoped_env(cx, &tree, true);
         let nodes = NativeFs::new(tree.0.clone(), "T").unwrap();
         let index = Arc::new(
             build(&nodes, &AtomicBool::new(false), &mut |_| {})
