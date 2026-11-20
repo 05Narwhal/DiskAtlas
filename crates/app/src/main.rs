@@ -145,6 +145,7 @@ pub(crate) fn open_main_window(
         ..Default::default()
     };
     let main = match cx.open_window(options, |window, cx| {
+        platform::window_icon::apply(window);
         cx.new(|cx| Workspace::new(window, cx))
     }) {
         Ok(main) => main,

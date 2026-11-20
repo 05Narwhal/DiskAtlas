@@ -128,3 +128,38 @@ No new asks from lanes L, P or F. Lane P left a note for **S2**: send `WM_SETICO
 **Not done**: nothing reaches `dev` from this session. S1 is not a checkpoint; S2 ◆ fast-forwards it.
 
 **Julian's items addressed**: 8 (one hang source found by repro and fixed; the rest ruled out; he checks for the freeze in normal use at the end).
+
+## S2: windows that behave, one iPhone (spec §3.2, items 5, 10, 12)
+
+### Session 1 (2026-11-20): investigation with the real HWND, the window icon; stopped at the Opus context budget
+
+No new `unsafe` asks. F5 asked for a review of its key handling (`crypt/luks.rs`, `kdf.rs`, `source.rs`, no `unsafe`): **not done this session, first thing next session.**
+
+**Tools** (read-only, `powershell.exe -File <abs path>`):
+- `tools/window-probe/inspect.ps1 -ProcId <pid>`: per visible top-level window: class, style, extended style, owner, `WM_GETICON` big/small, class icons, `DWMWA_CLOAKED`, AppUserModelID, and how much of a `PrintWindow` capture is not black, both with `PW_RENDERFULLCONTENT` and with flags 0. PNGs go to `target/probe/` (or `-OutDir`).
+- `tools/window-probe/thumb.ps1 -Hwnd 0x… -Out <png>`: registers a DWM live thumbnail (what Alt-Tab and the taskbar draw) of the window into a small form and saves what it shows.
+- A second instance next to another lane's: set `USERNAME` to anything else before launch (`single_instance` keys on it). Settings are shared, so do not change them from a test instance.
+
+**Findings** (release build, Julian's settings: theme system, Transparency on, so glass and window blur are on)
+- Style `0x14cf0000` (same as Notepad: caption, system menu, thick frame, min/max). Extended `0x00240100`: `WS_EX_APPWINDOW | WS_EX_WINDOWEDGE | WS_EX_NOREDIRECTIONBITMAP`. Not cloaked, no owner, no AUMID (normal for an unpackaged app).
+- **No icon at all**: `WM_GETICON` big and small 0 and the class icon 0. GPUI loads icon resource 1 for its class, and this branch's exe has none (lane P's `.rc` is on `x3-p-preview`, not on `dev`).
+- `PrintWindow(PW_RENDERFULLCONTENT)`: full picture. `PrintWindow(0)` and `BitBlt`: **all black**. Windows Terminal and VS Code give exactly the same (they also draw through DirectComposition with no redirection bitmap).
+- DWM thumbnail: full picture, also minimized and 20 s after minimizing. **The Alt-Tab and taskbar path works on this build.**
+- `GPUI_DISABLE_DIRECT_COMPOSITION=1` (GPUI's own switch, no patch) does **not** help: the flip-model HWND swap chain also leaves `PrintWindow(0)` black (3 %). Not used.
+- Seelen 2.8.10's exe imports `PrintWindow` and `BitBlt`, no `DwmRegisterThumbnail` and no Windows.Graphics.Capture. Its previews are screenshots, so they depend on its flags, not on us; with flags 0 every DirectComposition app is black.
+- PowerToys here runs Always On Top and Workspaces (FancyZones and Run are off). Nothing about our window in its logs. Workspaces lists only apps it finds in the Start menu (shell AppsFolder), matched by exe path: a build run from `target/` has no Start menu entry, so it is not listed. The installer's Start menu shortcut (P4) should fix that. Unverified until the installed build is tried.
+
+**Done**
+- `platform/window_icon.rs`: after every window opens (main in `main.rs`, auxiliary in `views/aux_window.rs`), `PostMessageW(WM_SETICON)` big and small from icon resource 1 at `SM_CXICON`/`SM_CXSMICON`, `LR_SHARED` (system-owned, no leak). A no-op when the exe has no icon resource. Posted rather than sent so GPUI's window procedure is not re-entered while the window is being built. Five `unsafe` calls with SAFETY comments, written and reviewed by the lead. **Checked**: with lane P's `build.rs`, `.rc` and `.ico` borrowed for one local release build (reverted, not committed), `inspect.ps1` shows `WM_GETICON` big and small set (both 0 before). `cargo check -p disk-atlas` and fmt are clean; clippy not run yet (checkpoint).
+
+**Left for session 2 (still S2)**
+1. F5's key-handling review (above).
+2. Ask Julian (in this hand-off): which PowerToys feature did not find the window, and do Seelen's previews of Windows Terminal or VS Code show content? If they are black too, item 10 is Seelen's capture, not ours. If only ours is black, compare our window with Terminal's under `inspect.ps1` while Seelen draws a preview.
+3. Item 5, one iPhone (Z6): merge the WPD and `idevice` entries by UDID (the WPD device id carries the USB serial), name by the device, browse through AFC, WPD fallback with a one-line note when Apple Mobile Device Support is missing. `opus-engineer` from Z6; the lead reviews.
+4. The ◆ checkpoint: fmt, clippy, `cargo test --workspace`, light and dark screenshots, rebase, fast-forward `dev` (it carries S1's `570c457`).
+
+### Why Disk Atlas windows are different (for Julian, plain words)
+
+Most Windows programs give the system a copy of their picture that any tool can photograph. Disk Atlas, like Windows Terminal and VS Code, draws straight to the graphics card through DirectComposition and gives no such copy. Windows' own previews (Alt-Tab, the taskbar) ask the compositor for the picture and see it fine. Tools that take an old-style screenshot of a window (`PrintWindow` without the "full content" flag, or `BitBlt`) get black, for us and for those two apps alike. The second difference was ours to fix: our windows had **no icon**, neither in the exe nor on the window, so docks and switchers that ask the window for its icon drew a generic square. The window now hands out its icon, and the exe gets one when lane P's icon lands on `dev`. A program run from a build folder is also not in the Start menu, so tools that only list installed apps (PowerToys Workspaces) skip it. The installer fixes that.
+
+**Julian's items addressed**: 10 and 12 (cause found: no icon, and screenshot-style capture of a DirectComposition window; icon fixed, the rest explained), 5 not started.

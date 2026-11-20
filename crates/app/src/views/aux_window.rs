@@ -464,6 +464,7 @@ pub fn open<V: Render + Focusable>(
         ..Default::default()
     };
     let handle = cx.open_window(window_options, move |window, cx| {
+        crate::platform::window_icon::apply(window);
         let body = build(window, cx);
         window.focus(&body.focus_handle(cx));
         cx.new(|cx| {
