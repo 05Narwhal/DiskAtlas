@@ -61,6 +61,9 @@ pub enum Content {
     /// A LUKS1 or LUKS2 encrypted volume. Mounts as a container holding one
     /// locked volume.
     Luks,
+    /// A BitLocker encrypted volume (Windows 7 and later). Mounts as a
+    /// container holding one locked volume.
+    BitLocker,
     /// A UDF volume.
     Udf,
     /// An ISO 9660 volume.
@@ -88,6 +91,7 @@ impl Content {
             Self::Xfs => "XFS",
             Self::Btrfs => "Btrfs",
             Self::Luks => "LUKS",
+            Self::BitLocker => "BitLocker",
             Self::Udf => "UDF",
             Self::Iso9660 => "ISO 9660",
             Self::Empty => "Empty",
@@ -137,6 +141,11 @@ pub static PROBES: &[Probe] = &[
     Probe {
         name: "core-storage",
         check: check_core_storage,
+    },
+    // Before NTFS and FAT: a BitLocker To Go volume can carry a FAT label.
+    Probe {
+        name: "bitlocker",
+        check: check_bitlocker,
     },
     Probe {
         name: "ntfs",
@@ -340,6 +349,9 @@ pub fn mount(source: Arc<dyn BlockSource>, content: Content) -> Result<Option<Mo
         )?)))),
         Content::Apfs => Ok(Some(Mount::Container(apfs::mount(source)?))),
         Content::Luks => Ok(Some(Mount::Container(crate::crypt::luks::mount(source)?))),
+        Content::BitLocker => Ok(Some(Mount::Container(crate::crypt::bitlocker::mount(
+            source,
+        )?))),
         Content::Mfs | Content::CoreStorage | Content::Ntfs | Content::Empty | Content::Unknown => {
             Ok(None)
         }
@@ -450,6 +462,12 @@ fn check_luks(head: &[u8], _len: u64) -> Option<Content> {
     crate::crypt::luks::is_luks(head).then_some(Content::Luks)
 }
 
+/// BitLocker: `-FVE-FS-` at byte 3 of the boot sector, or a To Go `MSWIN4.1`
+/// boot sector that carries the FVE metadata GUID.
+fn check_bitlocker(head: &[u8], _len: u64) -> Option<Content> {
+    crate::crypt::bitlocker::is_bitlocker(head).then_some(Content::BitLocker)
+}
+
 /// UDF: a Volume Recognition Sequence of 2048-byte descriptors from byte
 /// 32768, with `NSR02` or `NSR03` as the identifier (byte 1) of one of them.
 fn check_udf(head: &[u8], _len: u64) -> Option<Content> {
@@ -516,6 +534,11 @@ mod tests {
                 Content::CoreStorage,
                 "core-storage",
                 fixture(&[(8, &[1, 0, 0x10, 0]), (88, b"CS")]),
+            ),
+            (
+                Content::BitLocker,
+                "bitlocker",
+                fixture(&[(3, b"-FVE-FS-")]),
             ),
             (Content::Ntfs, "ntfs", fixture(&[(3, b"NTFS    ")])),
             (Content::ExFat, "exfat", fixture(&[(3, b"EXFAT   ")])),
@@ -592,6 +615,20 @@ mod tests {
             None
         );
         assert_eq!(check_luks(&fixture(&[(0, b"LUKS\xba\xbe")]), 0), None);
+        // BitLocker: `MSWIN4.1` alone is a plain FAT boot sector; with the FVE
+        // GUID (at 160 or at 424) it is BitLocker To Go, which wins over a FAT label.
+        let guid = [
+            0x3b, 0xd6, 0x67, 0x49, 0x29, 0x2e, 0xd8, 0x4a, 0x83, 0x99, 0xf6, 0xa3, 0x39, 0xe3,
+            0xd0, 0x01,
+        ];
+        assert_eq!(check_bitlocker(&fixture(&[(3, b"MSWIN4.1")]), 0), None);
+        assert_eq!(check_bitlocker(&fixture(&[(3, b"-FVE-FS")]), 0), None);
+        for at in [160, 424] {
+            let mut buf = fixture(&[(3, b"MSWIN4.1"), (11, &[0x00, 0x02]), (82, b"FAT32   ")]);
+            put(&mut buf, 510, &[0x55, 0xAA]);
+            put(&mut buf, at, &guid);
+            assert_eq!(probe_bytes(&buf, 0), Content::BitLocker);
+        }
         // UDF: the descriptor is only BEA01.
         assert_eq!(check_udf(&fixture(&[(32769, b"BEA01")]), 0), None);
     }
@@ -671,6 +708,7 @@ mod tests {
             (Content::Xfs, "XFS"),
             (Content::Btrfs, "Btrfs"),
             (Content::Luks, "LUKS"),
+            (Content::BitLocker, "BitLocker"),
             (Content::Udf, "UDF"),
             (Content::Iso9660, "ISO 9660"),
             (Content::Empty, "Empty"),

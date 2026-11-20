@@ -1264,6 +1264,10 @@ fn through_windows(
         return volume;
     };
     if entry.bitlocker == BitLockerState::Locked {
+        // Disk Atlas can unlock it itself (password or recovery password): keep that row.
+        if volume.locked.is_some() {
+            return volume;
+        }
         volume.availability = Availability::Failed(
             "Locked by BitLocker. Unlock it in Windows, then reopen this disk.".into(),
         );
@@ -1278,6 +1282,8 @@ fn through_windows(
         volume.plan.label = name;
         volume.fs = Some(Arc::new(fs));
         volume.availability = Availability::Browsable;
+        // Windows has it unlocked already: no password to ask.
+        volume.locked = None;
     }
     volume
 }

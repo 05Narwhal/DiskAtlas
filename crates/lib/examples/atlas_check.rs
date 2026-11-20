@@ -850,6 +850,33 @@ fn run(args: &Args) -> Result<bool, String> {
         volumes.extend(unlocked);
     }
 
+    // A BitLocker volume opens the same way with ATLAS_BITLOCKER_SECRET: its password or its
+    // 48-digit recovery password.
+    if let Ok(secret) = std::env::var("ATLAS_BITLOCKER_SECRET") {
+        let mut unlocked = Vec::new();
+        for volume in volumes.iter().filter(|v| v.content == Content::BitLocker) {
+            let opened = disk_atlas_lib::crypt::bitlocker::open(Arc::clone(&volume.source))
+                .and_then(|volume| volume.unlock_source(&secret));
+            match opened {
+                Ok(plain) => {
+                    let content = probe::probe(plain.as_ref()).unwrap_or(Content::Unknown);
+                    println!(
+                        "{}: BitLocker unlocked, holds {}",
+                        volume.label,
+                        content.format_name()
+                    );
+                    unlocked.push(Volume {
+                        label: format!("{} (unlocked)", volume.label),
+                        source: plain,
+                        content,
+                    });
+                }
+                Err(e) => println!("{}: BitLocker not unlocked: {e}", volume.label),
+            }
+        }
+        volumes.extend(unlocked);
+    }
+
     let readable: Vec<&Volume> = volumes
         .iter()
         .filter(|v| {
