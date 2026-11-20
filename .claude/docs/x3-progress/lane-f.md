@@ -89,3 +89,7 @@ Note for lane S (key handling review, no `unsafe`): add `bitlocker.rs`, `ccm.rs`
 Julian's items: 31 (more formats), the LUKS/BitLocker part. His check: LUKS image from a Linux install (open it, "Unlock…", type the password, browse); the two BitLocker VHDs via atlas_check as above.
 dev fast-forward pending: branch still holds F1 `unsafe` (volumes.rs) awaiting lane S's review (the lanes file says every `unsafe` waits for S before the fast-forward). Not merged.
 Lane F is finished with F1 to F5 apart from those checks.
+
+## F leftovers (2026-11-20)
+- Lane S accepted F1's `unsafe` (lane-s.md, session 3). Rebased on dev (already up to date) and fast-forwarded `dev` to 2b4fad1. **Merged.** F5's key-handling review (luks.rs, kdf.rs, source.rs, bitlocker.rs, ccm.rs) is still open on lane S's side; no `unsafe`, so it did not block the merge.
+- BitLocker VHDs: not found (`X:\da_bitlocker` absent). `atlas_check` check still waiting for Julian to run `tools/make-bitlocker-test-vhd.ps1` elevated.
