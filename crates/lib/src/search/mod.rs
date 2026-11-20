@@ -41,3 +41,6 @@ pub mod refresh;
 
 #[cfg(test)]
 pub(crate) mod bench;
+
+#[cfg(test)]
+mod host_bench;

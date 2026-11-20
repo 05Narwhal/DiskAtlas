@@ -171,6 +171,35 @@ No leak found: memory comes back when an index is dropped, and the picture cache
 
 Budget for a long session: under 1.5 GB private with folder sizes on, every cache full and the index budget reached. GPU memory under 150 MB.
 
+### Search engine (X3 S3, 2026-11-20)
+
+Windows 11, NTFS on NVMe, 24 logical cores, release build. Tests: `crates/lib/src/search/bench.rs` (synthetic) and `host_bench.rs` (real trees, paths from env vars).
+
+| What | Measured | Budget | |
+|---|---|---|---|
+| Synthetic index memory, 1M and 5M entries (`heap_bytes` per entry) | 84.0 bytes per entry (about 84 MB at 1M, 420 MB at 5M) | about 80 bytes per entry | missed by 5 % (synthetic names average 22 bytes) |
+| Real index memory, `X:\` (5,951,013 entries) | 462,770,790 bytes (77.8 per entry) | about 80 bytes per entry | met |
+| Query, 1M synthetic: rare / common | 0.55 ms / 2.13 ms (one letter 9.25 ms) | under 16 ms | met |
+| Query, 5M synthetic: rare / common | 5.58 ms / 10.56 ms (one letter 36.52 ms) | under 50 ms | met |
+| Synthetic build, 1M / 5M | 0.18 s / 1.00 s | under 5 s per million | met |
+| Scoped walk, `C:\Users\Julian\Downloads` cold-launch style (foreground scan, build, one query `e`): 371 entries | 3.7 ms first run, 1.7 ms runs 2 and 3 (walk+build 3.0 / 1.7 ms) | first screen under 50 ms | met |
+| Full index of `X:\`, background-mode scan | 52.4 s, 5,951,013 entries, 6 skipped (8.8 s per million) | under 5 s per million is for HFS+ catalogs, not a host walk | not comparable |
+| Save `X:\` index | 236 ms, 344,454,724 bytes (57.9 bytes per entry on disk) | none | |
+| Load `X:\` index (`load_by_id`) | 390 ms (66 ms per million) | index usable in under 200 ms | missed at 6M entries; about 66 ms at 1M if linear |
+| `refresh` by folder time, nothing changed, `X:\` | 17.3 s wall, 4 folders listed | none | slow: one `stat` per folder |
+| One `refresh_dirty`, 1 dirty folder (`X:\Config.Msi`), `X:\` index | wall 1.65 to 1.92 s, process CPU 2.69 to 3.31 s (3 runs) | about 1 s CPU (lead's review) | missed by about 2.7x |
+
+CPU is `Process.TotalProcessorTime` read through PowerShell before and after (no `unsafe`); wall time is `Instant`. The `refresh_dirty` cost is the whole-index rebuild (`build_scan` over 5.95M entries) that follows listing one folder, and it is parallel, so CPU exceeds wall. The load budget applies to a 1M-entry index; at 6M entries the load is 390 ms.
+
+Commands (from the worktree, one at a time):
+
+```
+cargo test -p disk-atlas-lib --release --lib search_bench_1m -- --ignored --nocapture --test-threads=1
+cargo test -p disk-atlas-lib --release --lib search_bench_5m -- --ignored --nocapture --test-threads=1
+DA_BENCH_FOLDER='C:\Users\Julian\Downloads' cargo test -p disk-atlas-lib --release --lib host_bench_scoped -- --ignored --nocapture --test-threads=1
+DA_BENCH_DRIVE='X:\' cargo test -p disk-atlas-lib --release --lib host_bench_drive -- --ignored --nocapture --test-threads=1
+```
+
 ## Build settings to adopt in M0
 
 - Release: `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`. Keep unwinding so a parser bug in one volume cannot take the app down.
