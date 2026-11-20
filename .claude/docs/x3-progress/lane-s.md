@@ -346,3 +346,23 @@ Opened in the main checkout again (now on `dev`); worked in `.worktrees/x3-s`. N
 **Found, not fixed (S3 leftover, item 27)**: **Home's own index pushes the drives out of memory.** In the run above the log says `search index dropped to stay within its memory budget victim=SourceId(3)` at 18:34:46 and then `SourceId(4)` at 18:36:06 (UTC). Those are C: and X:, indexed at launch and evicted once Home's on-demand index (about 2.8M entries, most of them already in C:'s) was built. `INDEX_BUDGET` is 768 MiB, and X: (6M × 78 B ≈ 460 MB) + Home (≈ 220 MB) + C: does not fit. So after one Home search, the next search of C: or X: rebuilds or reloads from cache. The fix is session 3's note: **answer a Home search from C:'s index** (scope = Home's path below C:\, hits shown with Home crumbs, `kind_totals` likewise), so Home never builds an index of its own; until C:'s index is ready, the folder walk (already built). The Home watcher from this session then only matters on a host where Home's drive is not indexed. Owns `state/search.rs` (`ready`/`run_query` source mapping), `state/index_store.rs` (do not queue Home when its drive is a local drive), and `Scope::of` for the crumbs. Two tests: a Home search before C:'s index gets the folder walk; with C:'s index ready, Home's hits come from it and no Home index is queued.
 
 **Julian's items addressed**: 27 (a new file in Downloads is found while the app runs; the eviction found), 18 data (unchanged).
+
+### Session 9 (2026-11-20): Home searches answered from C:'s index
+
+No new asks from L, P or F (every `unsafe` ask is accepted; P4's ask is for S4; L's Network Shortcuts `IShellLink` is not built).
+
+**Done**
+- `e5a511d` (opus-engineer, brief from the lead): Home no longer builds an index.
+  - Engine: `Index` keeps its arrays in `Arc<IndexData>`. `Index::view_below(at, root_node, root_name)` is a view that shares them: `crumbs` and `folder_path` start at the source's root, `view_root()`, `shares()`, `heap_bytes()` 0. A view has no identity, so it is never saved.
+  - App: `Sources::covering_drive(id)` (the local drive whose root holds a host source's root, plus the names below it; pure `names_below`, case-insensitive on Windows). `IndexStore`: `want(Home)` wants C: instead, and `state`, `ready`, `touch`, `kind_totals`, `dictionaries` and `report` map through the drive. Views are cut on the background executor after a build, a load or a live swap, then `Finished(home)` re-runs the search. They are dropped with the drive's index and never count toward `INDEX_BUDGET`. `start_live` skips covered sources, since C:'s watcher covers Home. Search: `find_by_names` starts at `view_root()`; a query on a view is scoped to it; `Dropped` matches with `shares`. Folder sizes are unchanged: `index_ready` ignores host sources, and `Ready` is emitted for drives only.
+  - Tests: 2 lib, 1 sources, 2 GPUI search.
+- `328552b` (lead, review fix): `under_base` walked Home's whole subtree (`subtree()`, linear, about 3 ms) on every `crumbs`/`folder_path`, which the listing calls while rows paint. The view now keeps its subtree end, found once when it is cut.
+- **Review: accepted** with that fix. Checks: fmt; lib `search::index` 15, app `state::index_store` 4, `state::search` 32 pass; clippy `-D warnings` on both crates clean.
+
+**Known, not fixed (minor)**: between a live refresh's swap and the new view, Home has no `ready()` for a moment and falls back to the folder walk. If Home's folder is missing from C:'s index, `sync_sources` asks for the views again each time it fires.
+
+**Left for session 10 (still S3)**
+1. On screen, release build, with a test instance (`APPDATA`/`LOCALAPPDATA` in the scratchpad, another `USERNAME`; the old recipe scripts were in an earlier session's scratchpad and may be gone). (a) Cold launch, Downloads pin, "pdf", This volume: the folder's hits and "· indexing…" at once. (b) Once C: is ready: Home hits come from C:, the Folder column reads "Julian › Downloads", and opening a hit and Properties work. (c) The log has **no** `dropped to stay within its memory budget` after a Home search, and `local/DiskAtlas/index` has no Home `.idx`. (d) Create a file in Downloads and see it found through Home within about 10–20 s (C:'s watcher). Dark and light screenshots.
+2. ◆ checkpoint: fmt, workspace clippy `-D warnings`, `cargo test --workspace`, rebase on `dev`, fast-forward `dev`.
+
+**Julian's items addressed**: 27 (Home searches no longer build a second index that pushes C: and X: out of memory; Home follows C:'s live index).
