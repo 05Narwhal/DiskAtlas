@@ -168,13 +168,14 @@ impl FolderCache {
 
 /// The Modified column.
 pub fn modified_cell(width: Pixels) -> Div {
-    div().flex_none().w(width).truncate()
+    div().flex_shrink().min_w_0().w(width).truncate()
 }
 
 /// The Size column, right-aligned.
 pub fn size_cell(width: Pixels) -> Div {
     div()
-        .flex_none()
+        .flex_shrink()
+        .min_w_0()
         .w(width)
         .flex()
         .flex_row()
@@ -223,7 +224,8 @@ fn size_content(
 /// The Resource fork column, right-aligned.
 pub fn resource_cell(width: Pixels) -> Div {
     div()
-        .flex_none()
+        .flex_shrink()
+        .min_w_0()
         .w(width)
         .flex()
         .flex_row()
@@ -234,7 +236,7 @@ pub fn resource_cell(width: Pixels) -> Div {
 
 /// The Kind column.
 pub fn kind_cell(width: Pixels) -> Div {
-    div().flex_none().w(width).truncate()
+    div().flex_shrink().min_w_0().w(width).truncate()
 }
 
 /// What a drag of a column's left edge carries.
@@ -282,11 +284,50 @@ pub fn resizable(
         })
         .on_click(handle_click);
     div()
-        .flex_none()
+        .flex_shrink()
+        .min_w_0()
         .w(width)
         .relative()
         .child(cell.w_full())
         .child(handle)
+}
+
+/// `text` cut to fit `width` in the window's current text style, ending in an ellipsis when it
+/// was cut. GPUI's own truncation does not re-measure a cell once it has been laid out, so the
+/// fixed-width columns cut their own text (X3 item 3).
+fn ellipsize(window: &Window, text: SharedString, width: Pixels) -> SharedString {
+    if !overflows(window, &text, width) {
+        return text;
+    }
+    let style = window.text_style();
+    let font_size = style.font_size.to_pixels(window.rem_size());
+    let fits = |keep: usize| {
+        let candidate = format!("{}\u{2026}", &text[..keep]);
+        window
+            .text_system()
+            .layout_line(
+                &candidate,
+                font_size,
+                &[style.to_run(candidate.len())],
+                None,
+            )
+            .width
+            <= width
+    };
+    // Byte offsets after each character, plus 0: the prefixes to try, widest last.
+    let mut cuts = vec![0usize];
+    cuts.extend(text.char_indices().map(|(at, c)| at + c.len_utf8()));
+    // Largest prefix that fits: binary search over `cuts` (the width grows with the prefix).
+    let (mut lo, mut hi) = (0usize, cuts.len() - 1);
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if fits(cuts[mid]) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    SharedString::from(format!("{}\u{2026}", &text[..cuts[lo]]))
 }
 
 /// True when `text` drawn in the window's current text style is wider than `width`.
@@ -747,56 +788,65 @@ impl RenderOnce for FileRow {
                 let cell = modified_cell(widths.of(Col::Modified))
                     .id(("row-modified", position))
                     .text_color(other_color)
-                    .children(self.modified);
+                    .children(
+                        self.modified
+                            .map(|text| ellipsize(window, text, widths.of(Col::Modified))),
+                    );
                 match tip {
                     Some(text) => cell.tooltip(move |_, cx| tooltip(text.clone(), cx)),
                     None => cell,
                 }
             })
-            .child(if self.size_bound {
-                let tip = SharedString::new_static(LOWER_BOUND_TIP);
-                let quiet = if self.selected {
-                    other_color
+            .child({
+                let size_text = self
+                    .size
+                    .clone()
+                    .map(|text| ellipsize(window, text, widths.of(Col::Size)));
+                if self.size_bound {
+                    let tip = SharedString::new_static(LOWER_BOUND_TIP);
+                    let quiet = if self.selected {
+                        other_color
+                    } else {
+                        colors.ink3
+                    };
+                    size_cell(widths.of(Col::Size))
+                        .id((ElementId::from("size-bound"), size_id))
+                        .text_color(quiet)
+                        .tooltip(move |_, cx| tooltip(tip.clone(), cx))
+                        .child(size_content(
+                            size_text.clone(),
+                            self.size_swap.clone(),
+                            self.position,
+                            cx,
+                        ))
+                        .into_any_element()
+                } else if self.size_running {
+                    // A total still growing: quiet, with no tooltip.
+                    let quiet = if self.selected {
+                        other_color
+                    } else {
+                        colors.ink3
+                    };
+                    size_cell(widths.of(Col::Size))
+                        .text_color(quiet)
+                        .child(size_content(
+                            size_text.clone(),
+                            self.size_swap.clone(),
+                            self.position,
+                            cx,
+                        ))
+                        .into_any_element()
                 } else {
-                    colors.ink3
-                };
-                size_cell(widths.of(Col::Size))
-                    .id((ElementId::from("size-bound"), size_id))
-                    .text_color(quiet)
-                    .tooltip(move |_, cx| tooltip(tip.clone(), cx))
-                    .child(size_content(
-                        self.size.clone(),
-                        self.size_swap.clone(),
-                        self.position,
-                        cx,
-                    ))
-                    .into_any_element()
-            } else if self.size_running {
-                // A total still growing: quiet, with no tooltip.
-                let quiet = if self.selected {
-                    other_color
-                } else {
-                    colors.ink3
-                };
-                size_cell(widths.of(Col::Size))
-                    .text_color(quiet)
-                    .child(size_content(
-                        self.size.clone(),
-                        self.size_swap.clone(),
-                        self.position,
-                        cx,
-                    ))
-                    .into_any_element()
-            } else {
-                size_cell(widths.of(Col::Size))
-                    .text_color(other_color)
-                    .child(size_content(
-                        self.size.clone(),
-                        self.size_swap.clone(),
-                        self.position,
-                        cx,
-                    ))
-                    .into_any_element()
+                    size_cell(widths.of(Col::Size))
+                        .text_color(other_color)
+                        .child(size_content(
+                            size_text.clone(),
+                            self.size_swap.clone(),
+                            self.position,
+                            cx,
+                        ))
+                        .into_any_element()
+                }
             })
             .children(self.resource.map(|text| {
                 resource_cell(widths.of(Col::Resource))
@@ -809,7 +859,11 @@ impl RenderOnce for FileRow {
                 let cell = kind_cell(widths.of(Col::Kind))
                     .id(("row-kind", position))
                     .text_color(other_color)
-                    .child(kind);
+                    .child(ellipsize(
+                        window,
+                        SharedString::new_static(kind),
+                        widths.of(Col::Kind),
+                    ));
                 if tip {
                     cell.tooltip(move |_, cx| tooltip(SharedString::new_static(kind), cx))
                 } else {

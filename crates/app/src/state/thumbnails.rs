@@ -84,6 +84,26 @@ pub enum Origin {
     FolderIcon,
     /// A package's icon: `CFBundleIconFile` of `Contents/Info.plist`.
     PackageIcon,
+    /// The icon Windows shows for the file's type (X3 L2), or for the file itself (`.exe` and
+    /// the like).
+    ShellIcon,
+}
+
+/// True for a file Windows draws on its own icon, not its type's: programs and shortcuts.
+pub fn own_icon(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| {
+        matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "exe" | "lnk" | "ico" | "url" | "msc" | "scr" | "cpl"
+        )
+    })
+}
+
+/// True when a plain file (not a picture, not a folder) should show the shell's icon.
+pub fn shell_icon_eligible(name: &str, kind: NodeKind) -> bool {
+    cfg!(windows)
+        && kind == NodeKind::File
+        && name.rsplit_once('.').is_some_and(|(_, e)| !e.is_empty())
 }
 
 /// One file the views want a thumbnail of.
@@ -376,6 +396,9 @@ impl Thumbnails {
 
 /// Reads, decodes and shrinks one picture. Blocking; `None` for anything that cannot be shown.
 fn make(want: &Want) -> Option<(Arc<RenderImage>, u64)> {
+    if want.origin == Origin::ShellIcon {
+        return render_image(shell_icon(want)?);
+    }
     if want.origin != Origin::Picture {
         if let Some(icns) = custom_icns(want) {
             return render_image(icns_image(&icns, want.key.edge)?);
@@ -425,6 +448,38 @@ const FAN_CARDS: usize = 3;
 const EMBEDDED_PREFIX: usize = 256 * 1024;
 /// Most bytes of an SVG file that is drawn.
 const MAX_SVG: usize = 4 * 1024 * 1024;
+
+/// Icons already fetched per file type and edge (`None`: the shell has none).
+static TYPE_ICONS: std::sync::Mutex<
+    Option<std::collections::HashMap<(String, u32), Option<image::RgbaImage>>>,
+> = std::sync::Mutex::new(None);
+
+/// Windows' icon for the file: its own for a program or shortcut on this computer, else its
+/// type's, remembered per extension.
+fn shell_icon(want: &Want) -> Option<image::RgbaImage> {
+    let edge = want.key.edge;
+    if own_icon(&want.name)
+        && let Some(path) = want.path.as_deref()
+        && let Some(found) = crate::platform::shell::icon(path.to_str()?, edge)
+    {
+        return Some(found);
+    }
+    let extension = want.name.rsplit_once('.')?.1.to_ascii_lowercase();
+    let key = (extension, edge);
+    if let Ok(guard) = TYPE_ICONS.lock()
+        && let Some(hit) = guard.as_ref().and_then(|map| map.get(&key))
+    {
+        return hit.clone();
+    }
+    let made = crate::platform::shell::extension_icon(&key.0, edge);
+    if let Ok(mut guard) = TYPE_ICONS.lock() {
+        let map = guard.get_or_insert_with(Default::default);
+        if map.len() < 512 {
+            map.insert(key, made.clone());
+        }
+    }
+    made
+}
 
 /// The shell's thumbnail (video, PDF, Office, ...), for a Windows host file.
 fn shell(want: &Want) -> Option<image::RgbaImage> {
@@ -689,7 +744,7 @@ fn custom_icns(want: &Want) -> Option<Icns> {
     let never = AtomicBool::new(false);
     let node = want.key.node;
     match want.origin {
-        Origin::Picture => None,
+        Origin::Picture | Origin::ShellIcon => None,
         Origin::FolderIcon => {
             let icon = fs.lookup(node, "Icon\r").ok()??;
             let fork = fs.open(icon, Stream::Resource).ok()?;

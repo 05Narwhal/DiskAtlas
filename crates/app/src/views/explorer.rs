@@ -404,6 +404,8 @@ fn thumbnail_of(
         } else {
             Origin::FolderIcon
         }
+    } else if thumbnails::shell_icon_eligible(entry.name, entry.kind) {
+        Origin::ShellIcon
     } else {
         return (None, false);
     };
@@ -420,7 +422,7 @@ fn thumbnail_of(
     let found = thumbnails.image(&key);
     // The path is built only for what is not made yet: it is what the disk cache and the shell
     // need, and rows already cached are only marked as used.
-    let path = if found.is_none() && origin == Origin::Picture {
+    let path = if found.is_none() && (origin == Origin::Picture || origin == Origin::ShellIcon) {
         listing.host_path_of(position, cx)
     } else {
         None
