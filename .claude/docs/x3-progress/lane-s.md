@@ -332,3 +332,17 @@ Opened in the main checkout again; worked in `.worktrees/x3-s`. No new asks from
 2. **The watcher check on C:\ is not done**: C:\ was still indexing (410k items after about 3 min; it queued after X:\ and Home). Same recipe: wait for C:\'s `.idx` (the third in `local/DiskAtlas/index`), then create a file and search from C:\'s root. Delete the file afterwards.
 
 **Julian's items addressed**: 27 (a search in a folder no longer waits for the drive, whichever Where is chosen; Home's missing live updates found).
+
+### Session 8 (2026-11-20): Home's live index; ◆ checkpoint passed; `dev` fast-forwarded
+
+Opened in the main checkout again (now on `dev`); worked in `.worktrees/x3-s`. No new asks from L, P or F.
+
+**Done**
+- `35b455f` (lead, inline): `start_live` takes `Sources::is_local_host` (any host source whose root is on no remote drive root, so Home too) instead of `is_local_drive`. Launch indexing still takes whole local drives only. Pure helper `on_local_drive` with one test (Home local, a folder on a share not, a look-alike path local).
+- **Seen on screen** (release build, test instance with its own `APPDATA`/`LOCALAPPDATA`/`USERNAME`, recipe `<scratchpad>/s3watch.ps1`): Downloads pin (Home), "s3watchhome", Where: This volume → 0 results, "index up to date" (`target/checkpoint/watch-before-night.png`). The file was created at 19:37:07, and 45 s later the same search showed **1 result**, `Julian/Downloads`, 34 bytes (`watch-after-night.png`). File deleted afterwards. Light screenshots: session 7's `volume-day.png` covers the only rendered change in this unit (the "· indexing…" note); this session changed nothing on screen.
+- **◆ Checkpoint**: `cargo fmt --all --check` clean (after one fmt fix); workspace clippy `-D warnings` clean; **`cargo test --workspace` passes**: app 1096, lib 1338, helper 12 (`target/checkpoint/s3-test3.log`).
+- `dev` fast-forwarded to this branch (sessions 7 and 8: the "This volume" folder walk, Home's live index).
+
+**Found, not fixed (S3 leftover, item 27)**: **Home's own index pushes the drives out of memory.** In the run above the log says `search index dropped to stay within its memory budget victim=SourceId(3)` at 18:34:46 and then `SourceId(4)` at 18:36:06 (UTC). Those are C: and X:, indexed at launch and evicted once Home's on-demand index (about 2.8M entries, most of them already in C:'s) was built. `INDEX_BUDGET` is 768 MiB, and X: (6M × 78 B ≈ 460 MB) + Home (≈ 220 MB) + C: does not fit. So after one Home search, the next search of C: or X: rebuilds or reloads from cache. The fix is session 3's note: **answer a Home search from C:'s index** (scope = Home's path below C:\, hits shown with Home crumbs, `kind_totals` likewise), so Home never builds an index of its own; until C:'s index is ready, the folder walk (already built). The Home watcher from this session then only matters on a host where Home's drive is not indexed. Owns `state/search.rs` (`ready`/`run_query` source mapping), `state/index_store.rs` (do not queue Home when its drive is a local drive), and `Scope::of` for the crumbs. Two tests: a Home search before C:'s index gets the folder walk; with C:'s index ready, Home's hits come from it and no Home index is queued.
+
+**Julian's items addressed**: 27 (a new file in Downloads is found while the app runs; the eviction found), 18 data (unchanged).
