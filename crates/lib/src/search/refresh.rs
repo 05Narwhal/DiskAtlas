@@ -22,7 +22,7 @@
 //! [`Index`]. A file edited in place inside an unchanged folder keeps its saved size and time
 //! until its folder changes or the index is rebuilt: that is the price of not listing it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rayon::prelude::*;
 use std::fs;
@@ -102,6 +102,38 @@ pub fn refresh(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(BuildProgress),
 ) -> Result<Option<(Index, u64)>> {
+    rebuild_from(root, name, old, &Reuse::ByTime, cancel, progress)
+}
+
+/// Like [`refresh`], for a caller that knows which folders changed (the live watcher of the
+/// app, X3 S3): a saved folder is listed again only when its host path is in `dirty`, and every
+/// other saved folder keeps its saved children with no `stat` at all. A folder missing from
+/// the saved index is listed in full; a dirty path that is not in the index is ignored (its
+/// parent's listing brings it in). Paths are compared as [`Path`]s, with no case folding, as
+/// the watcher reports them.
+///
+/// # Errors
+///
+/// As [`refresh`].
+pub fn refresh_dirty(
+    root: &Path,
+    name: &str,
+    old: &Index,
+    dirty: &HashSet<PathBuf>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(BuildProgress),
+) -> Result<Option<(Index, u64)>> {
+    rebuild_from(root, name, old, &Reuse::Unless(dirty), cancel, progress)
+}
+
+fn rebuild_from(
+    root: &Path,
+    name: &str,
+    old: &Index,
+    reuse: &Reuse<'_>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(BuildProgress),
+) -> Result<Option<(Index, u64)>> {
     let links = Links::of(old);
     let mut listed = 0_u64;
     let built = build_scan(
@@ -109,13 +141,29 @@ pub fn refresh(
             root: ROOT,
             name,
             identity: None,
-            scan: &mut |visit| scan_reusing(root, old, &links, &mut listed, visit),
+            scan: &mut |visit| scan_reusing(root, old, &links, reuse, &mut listed, visit),
         },
         cancel,
         progress,
         INDEX_LIMITS,
     )?;
     Ok(built.map(|index| (index, listed)))
+}
+
+/// How a saved folder is judged: by its modified time, or by being named as changed.
+enum Reuse<'a> {
+    ByTime,
+    Unless(&'a HashSet<PathBuf>),
+}
+
+impl Reuse<'_> {
+    /// True when the saved children of entry `saved`, at host `path`, can be kept.
+    fn keeps(&self, old: &Index, links: &Links, saved: u32, path: &Path) -> bool {
+        match self {
+            Self::ByTime => unchanged(old, links, saved, path),
+            Self::Unless(dirty) => !dirty.contains(path) && joinable(old, links, saved),
+        }
+    }
 }
 
 /// A folder waiting to be walked: its id in this scan, its host path and its saved entry.
@@ -129,6 +177,7 @@ fn scan_reusing(
     root: &Path,
     old: &Index,
     links: &Links,
+    reuse: &Reuse<'_>,
     listed: &mut u64,
     visit: &mut dyn FnMut(ScanEntry<'_>) -> ControlFlow<()>,
 ) -> Result<ScanSummary> {
@@ -150,7 +199,7 @@ fn scan_reusing(
             .par_iter()
             .map(|p| {
                 p.saved
-                    .is_some_and(|saved| unchanged(old, links, saved, &p.path))
+                    .is_some_and(|saved| reuse.keeps(old, links, saved, &p.path))
             })
             .collect();
         for (
@@ -257,10 +306,14 @@ fn unchanged(old: &Index, links: &Links, saved: u32, path: &Path) -> bool {
         return false;
     };
     let now = timestamp(fs::metadata(path).and_then(|m| m.modified())).map(|t| t.unix_nanos());
-    now == Some(was)
-        && !links
-            .children(saved)
-            .any(|j| old.is_folder(j) && old.name(j).contains('\u{FFFD}'))
+    now == Some(was) && joinable(old, links, saved)
+}
+
+/// True when every child folder's name of entry `saved` can be joined back to a path.
+fn joinable(old: &Index, links: &Links, saved: u32) -> bool {
+    !links
+        .children(saved)
+        .any(|j| old.is_folder(j) && old.name(j).contains('\u{FFFD}'))
 }
 
 #[cfg(test)]
@@ -373,6 +426,36 @@ mod tests {
         fs::write(dir.0.join("a/b/extra.txt"), b"x").unwrap();
         let (new, _) = run(&dir.0, &old);
         assert_eq!(paths(&new), paths(&full(&dir.0)));
+    }
+
+    #[test]
+    fn refresh_dirty_lists_only_the_named_folders() {
+        let dir = TempDir::new("dirty");
+        tree(&dir.0);
+        let old = full(&dir.0);
+        tick();
+        fs::write(dir.0.join("c/four.txt"), b"5").unwrap();
+        fs::write(dir.0.join("a/five.txt"), b"5").unwrap();
+        fs::create_dir(dir.0.join("d")).unwrap();
+        // `a` changed too, but nobody said so: with no stat it keeps its saved children.
+        let dirty: HashSet<PathBuf> = [dir.0.clone(), dir.0.join("c")].into();
+        let cancel = AtomicBool::new(false);
+        let (new, listed) = refresh_dirty(&dir.0, "root", &old, &dirty, &cancel, &mut |_| {})
+            .unwrap()
+            .unwrap();
+        let names = paths(&new);
+        assert!(names.iter().any(|p| p == "c/four.txt"), "{names:?}");
+        assert!(names.iter().any(|p| p == "d"), "{names:?}");
+        assert!(!names.iter().any(|p| p == "a/five.txt"), "{names:?}");
+        assert!(names.iter().any(|p| p == "a/b/two.txt"), "{names:?}");
+        assert_eq!(listed, 3, "the root, c and the new d");
+        // An unknown dirty path is ignored.
+        let stray: HashSet<PathBuf> = [dir.0.join("nowhere")].into();
+        let (same, listed) = refresh_dirty(&dir.0, "root", &old, &stray, &cancel, &mut |_| {})
+            .unwrap()
+            .unwrap();
+        assert_eq!(paths(&same), paths(&old));
+        assert_eq!(listed, 0);
     }
 
     #[test]

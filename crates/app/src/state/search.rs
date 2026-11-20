@@ -1218,6 +1218,26 @@ fn save_to_cache(dir: &Path, name: &str, index: &Index) -> io::Result<PathBuf> {
     Ok(target)
 }
 
+/// Saves the index of a host drive that was refreshed while the app ran (X3 S3), under the
+/// identity it carries. Blocking; the caller is on the background executor. Does nothing for
+/// an index with no identity or when there is no cache folder.
+pub(super) fn save_live_index(index: &Index, dicts: &Dictionaries) {
+    let Some(identity) = index.identity() else {
+        return;
+    };
+    let Some(dir) = cache_dir(Os::current(), |name| std::env::var_os(name)) else {
+        return;
+    };
+    let name = cache_file_name(&identity.id);
+    match save_to_cache(&dir, &name, index) {
+        Ok(saved) => {
+            save_dicts(&dir.join(dict_file_name(&name)), dicts);
+            prune(&dir, &saved);
+        }
+        Err(error) => tracing::warn!(%error, "the search index could not be saved"),
+    }
+}
+
 /// Deletes the saved indexes in `dir` that [`prune_plan`] names. Failures are logged.
 fn prune(dir: &Path, keep: &Path) {
     let entries = match fs::read_dir(dir) {

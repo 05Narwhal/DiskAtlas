@@ -1,0 +1,302 @@
+// Disk Atlas - A cross-platform filesystem explorer.
+//
+// Copyright (C) 2026 Julian A. Loy.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//
+// See the LICENSE file for the full license text.
+
+//! Keeping a ready host-drive index current while the app runs (X3 S3, Z2 "without the
+//! service"): a platform watcher on the drive collects the folders that changed, and a
+//! background refresh lists only those folders again. The scheduling is plain functions so it
+//! can be tested; the [`IndexStore`](super::index_store::IndexStore) owns the [`Live`] state and
+//! does the swapping.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use disk_atlas_lib::error::Error;
+use disk_atlas_lib::search::dict::Dictionaries;
+use disk_atlas_lib::search::{Index, refresh, refresh_dirty};
+use disk_atlas_lib::sizes::watch::{MAX_BATCH_DIRS, WatchBatch, Watcher};
+use disk_atlas_lib::sys::Background;
+use gpui::Task;
+
+use super::index_store::SharedMeta;
+use super::search::cache_sibling;
+
+/// A refresh starts at most this often per source; changes arriving meanwhile are collected.
+pub const REFRESH_EVERY: Duration = Duration::from_secs(10);
+
+/// A live-refreshed index is saved to the cache at most this often per source.
+pub const SAVE_EVERY: Duration = Duration::from_secs(300);
+
+/// How often the foreground looks at what the watcher collected.
+pub const POLL: Duration = Duration::from_secs(2);
+
+/// What the watcher has reported since the last refresh started.
+#[derive(Debug, Default)]
+pub struct Collected {
+    dirty: HashSet<PathBuf>,
+    rescan: bool,
+}
+
+impl Collected {
+    /// Adds one batch. More folders than a batch may hold become a rescan.
+    pub fn merge(&mut self, batch: WatchBatch) {
+        if self.rescan {
+            return;
+        }
+        match batch {
+            WatchBatch::Rescan => self.rescan = true,
+            WatchBatch::Dirs(dirs) => {
+                self.dirty.extend(dirs);
+                if self.dirty.len() > MAX_BATCH_DIRS {
+                    self.rescan = true;
+                }
+            }
+        }
+        if self.rescan {
+            self.dirty.clear();
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        !self.rescan && self.dirty.is_empty()
+    }
+}
+
+/// What a refresh should do.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Plan {
+    /// List again only these folders.
+    Dirty(HashSet<PathBuf>),
+    /// Compare every saved folder's time.
+    Full,
+}
+
+/// Takes what was collected as a plan when a refresh may start now: something changed, none is
+/// running, and the last one started at least [`REFRESH_EVERY`] ago.
+pub fn next_plan(
+    collected: &mut Collected,
+    running: bool,
+    last_start: Option<Instant>,
+    now: Instant,
+) -> Option<Plan> {
+    if running || collected.is_empty() {
+        return None;
+    }
+    if last_start.is_some_and(|at| now.saturating_duration_since(at) < REFRESH_EVERY) {
+        return None;
+    }
+    let taken = std::mem::take(collected);
+    Some(if taken.rescan {
+        Plan::Full
+    } else {
+        Plan::Dirty(taken.dirty)
+    })
+}
+
+/// True when a refreshed index is waiting to be saved and the last save is old enough.
+pub fn save_due(unsaved: bool, last_save: Instant, now: Instant) -> bool {
+    unsaved && now.saturating_duration_since(last_save) >= SAVE_EVERY
+}
+
+/// True for a folder inside the app's own data folder (cache, saved indexes, logs): changes
+/// there are the app's own writes and must not start a refresh. Where the system compares
+/// paths without case, so does this.
+pub fn is_own_folder(folder: &Path, own: Option<&Path>) -> bool {
+    let Some(own) = own else {
+        return false;
+    };
+    if cfg!(windows) {
+        let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+        lower(folder).starts_with(lower(own))
+    } else {
+        folder.starts_with(own)
+    }
+}
+
+/// The app's data folder: the parent of the saved-index and thumbnail folders.
+fn own_folder() -> Option<PathBuf> {
+    cache_sibling("meta")?.parent().map(Path::to_path_buf)
+}
+
+/// A refresh in flight: dropping it sets the flag that stops the walk.
+pub struct RefreshJob {
+    pub cancel: Arc<AtomicBool>,
+    pub _task: Task<()>,
+}
+
+impl Drop for RefreshJob {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The live watching of one source's index.
+pub struct Live {
+    /// Tells a stale callback from the current one.
+    pub token: u64,
+    pub name: String,
+    pub root: PathBuf,
+    pub collected: Arc<Mutex<Collected>>,
+    /// `None` until the watcher has started.
+    pub watcher: Option<Watcher>,
+    pub job: Option<RefreshJob>,
+    pub last_start: Option<Instant>,
+    pub last_save: Instant,
+    /// The ready index changed since it was saved.
+    pub unsaved: bool,
+    pub _poll: Option<Task<()>>,
+}
+
+impl Live {
+    pub fn new(token: u64, name: String, root: PathBuf) -> Self {
+        Self {
+            token,
+            name,
+            root,
+            collected: Arc::default(),
+            watcher: None,
+            job: None,
+            last_start: None,
+            last_save: Instant::now(),
+            unsaved: false,
+            _poll: None,
+        }
+    }
+
+    /// Takes the plan for a refresh to start at `now`, if one is due.
+    pub fn plan(&mut self, now: Instant) -> Option<Plan> {
+        let mut collected = self
+            .collected
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        next_plan(&mut collected, self.job.is_some(), self.last_start, now)
+    }
+}
+
+/// Starts the watcher on `root`. Blocking: the background executor. Its sink only merges into
+/// `collected`; the foreground reads it on its poll.
+pub fn start_watcher(root: &Path, collected: Arc<Mutex<Collected>>) -> Result<Watcher, Error> {
+    let own = own_folder();
+    Watcher::new(
+        root,
+        Box::new(move |folder| !is_own_folder(folder, own.as_deref())),
+        Box::new(move |batch| {
+            collected
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .merge(batch);
+        }),
+    )
+}
+
+/// Brings `old` up to date as `plan` says, and works out its dictionaries. Blocking: the
+/// background executor. `Ok(None)` when cancelled.
+pub fn run_refresh(
+    root: &Path,
+    name: &str,
+    old: &Index,
+    plan: &Plan,
+    cancel: &AtomicBool,
+    meta: &SharedMeta,
+) -> Result<Option<(Index, Dictionaries)>, Error> {
+    let _background = Background::enter();
+    let mut ignore = |_| {};
+    let built = match plan {
+        Plan::Dirty(dirty) => refresh_dirty(root, name, old, dirty, cancel, &mut ignore)?,
+        Plan::Full => refresh(root, name, old, cancel, &mut ignore)?,
+    };
+    let Some((index, listed)) = built else {
+        return Ok(None);
+    };
+    tracing::debug!(
+        listed,
+        entries = index.len(),
+        "a live index refresh finished"
+    );
+    let index = match old.identity() {
+        Some(identity) => index.with_identity(identity),
+        None => index,
+    };
+    let dicts = Dictionaries::of(&index);
+    let dicts = match meta.lock().ok().as_deref() {
+        Some(Some(cache)) => dicts.with_meta(cache),
+        _ => dicts,
+    };
+    Ok(Some((index, dicts)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dirs(names: &[&str]) -> WatchBatch {
+        WatchBatch::Dirs(names.iter().map(PathBuf::from).collect())
+    }
+
+    #[test]
+    fn batches_merge_and_a_plan_waits_for_the_debounce() {
+        let mut c = Collected::default();
+        let t0 = Instant::now();
+        assert_eq!(next_plan(&mut c, false, None, t0), None, "nothing yet");
+        c.merge(dirs(&["a", "b"]));
+        c.merge(dirs(&["b", "c"]));
+        let soon = t0 + Duration::from_secs(3);
+        assert_eq!(next_plan(&mut c, false, Some(t0), soon), None);
+        let busy = t0 + Duration::from_secs(30);
+        assert_eq!(next_plan(&mut c, true, None, busy), None);
+        let Some(Plan::Dirty(set)) = next_plan(&mut c, false, Some(t0), t0 + REFRESH_EVERY) else {
+            panic!("a plan was due");
+        };
+        assert_eq!(set.len(), 3);
+        assert!(c.is_empty(), "taken");
+    }
+
+    #[test]
+    fn a_rescan_or_too_many_folders_is_a_full_refresh() {
+        let t0 = Instant::now();
+        let mut c = Collected::default();
+        c.merge(dirs(&["a"]));
+        c.merge(WatchBatch::Rescan);
+        c.merge(dirs(&["b"]));
+        assert_eq!(next_plan(&mut c, false, None, t0), Some(Plan::Full));
+
+        let many = (0..=MAX_BATCH_DIRS).map(|n| PathBuf::from(n.to_string()));
+        c.merge(WatchBatch::Dirs(many.collect()));
+        assert_eq!(next_plan(&mut c, false, None, t0), Some(Plan::Full));
+    }
+
+    #[test]
+    fn saves_wait_five_minutes_and_need_a_change() {
+        let t0 = Instant::now();
+        assert!(!save_due(true, t0, t0 + Duration::from_secs(60)));
+        assert!(!save_due(false, t0, t0 + SAVE_EVERY));
+        assert!(save_due(true, t0, t0 + SAVE_EVERY));
+    }
+
+    #[test]
+    fn the_app_data_folder_is_not_watched() {
+        let own = Path::new(if cfg!(windows) {
+            r"C:\Users\u\AppData\Local\DiskAtlas"
+        } else {
+            "/home/u/.cache/disk-atlas"
+        });
+        assert!(is_own_folder(&own.join("index"), Some(own)));
+        assert!(is_own_folder(own, Some(own)));
+        assert!(!is_own_folder(own.parent().unwrap(), Some(own)));
+        assert!(!is_own_folder(own, None));
+    }
+}
