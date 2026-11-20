@@ -1957,16 +1957,13 @@ impl Sources {
             cx.emit(SourcesEvent::Changed);
             cx.notify();
         }
-        let ready: Vec<&str> = self
-            .ios_known
-            .iter()
-            .filter(|ios| ios.state == IosState::Ready)
-            .map(|ios| ios.udid.as_str())
-            .collect();
+        // Every iPhone row counts, waiting ones too: a locked or untrusted iPhone is still one
+        // phone, and its row says what to do (X3 Z6).
+        let phones: Vec<&str> = self.ios_known.iter().map(|ios| ios.udid.as_str()).collect();
         let apple = now.iter().filter(|d| is_apple_wpd(&d.id)).count();
         let twins: Vec<bool> = opened
             .iter()
-            .map(|(device, _, _)| wpd_twin(&device.id, &ready, apple))
+            .map(|(device, _, _)| wpd_twin(&device.id, &phones, apple))
             .collect();
         for ((device, storages, replaces), twin) in opened.into_iter().zip(twins) {
             let id = device.id.clone();
@@ -1997,6 +1994,23 @@ impl Sources {
             }
         }
         self.wpd_known = now;
+    }
+
+    /// Forgets the WPD devices that were hidden as the same phone as the iPhones `udids`, which
+    /// are going away: the next WPD poll sees them as new and shows them (photos only, with the
+    /// hint), so a phone whose iPhone row goes is not lost while WPD still reaches it.
+    fn forget_wpd_twins(&mut self, udids: &[&str]) {
+        if udids.is_empty() {
+            return;
+        }
+        let apple = self
+            .wpd_known
+            .iter()
+            .filter(|d| is_apple_wpd(&d.id))
+            .count();
+        self.wpd_known.retain(|d| {
+            !wpd_twin(&d.id, udids, apple) || self.disks.iter().any(|k| k.path == Path::new(&d.id))
+        });
     }
 
     /// Starts a poll of the iPhones and iPads: `None` while the first scan or an earlier poll
@@ -2031,7 +2045,10 @@ impl Sources {
                 }
                 self.ios_service_missing = true;
                 // The service stopped: the devices it listed cannot be read any more.
-                let gone: Vec<SourceId> = std::mem::take(&mut self.ios_known)
+                let lost = std::mem::take(&mut self.ios_known);
+                let udids: Vec<&str> = lost.iter().map(|d| d.udid.as_str()).collect();
+                self.forget_wpd_twins(&udids);
+                let gone: Vec<SourceId> = lost
                     .iter()
                     .flat_map(|device| self.remove_disk(&ios_path(&device.udid)))
                     .collect();
@@ -2055,6 +2072,8 @@ impl Sources {
         if std::mem::take(&mut self.ios_service_missing) {
             cx.notify();
         }
+        let unplugged: Vec<&str> = removed.iter().map(String::as_str).collect();
+        self.forget_wpd_twins(&unplugged);
         let mut gone: Vec<SourceId> = Vec::new();
         for udid in &removed {
             gone.extend(self.remove_disk(&ios_path(udid)));
@@ -2090,11 +2109,7 @@ impl Sources {
         // The same phone also shows through WPD (its photos only): the fuller view replaces it.
         #[cfg(windows)]
         {
-            let ready: Vec<&str> = now
-                .iter()
-                .filter(|d| d.state == IosState::Ready)
-                .map(|d| d.udid.as_str())
-                .collect();
+            let ready: Vec<&str> = now.iter().map(|d| d.udid.as_str()).collect();
             // WPD disks only: an iPhone row's device id is its udid, never a PnP id.
             let wpd: Vec<(PathBuf, String)> = self
                 .disks
