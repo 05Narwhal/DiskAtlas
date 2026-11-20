@@ -1154,6 +1154,38 @@ fn on_local_drive(root: &Path, remote: &[PathBuf]) -> bool {
     !remote.iter().any(|remote| root.starts_with(remote))
 }
 
+/// The component names from `base` down to `path`, when `base` is a proper path prefix of
+/// `path` (components compared case-insensitively on Windows).
+fn names_below(base: &Path, path: &Path) -> Option<Vec<String>> {
+    use std::path::Component;
+    let same = |a: &std::ffi::OsStr, b: &std::ffi::OsStr| {
+        if cfg!(windows) {
+            a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+        } else {
+            a == b
+        }
+    };
+    let mut have = path.components();
+    for want in base.components() {
+        let got = have.next()?;
+        let equal = match (want, got) {
+            (Component::Prefix(a), Component::Prefix(b)) => same(a.as_os_str(), b.as_os_str()),
+            (Component::Normal(a), Component::Normal(b)) => same(a, b),
+            (a, b) => a == b,
+        };
+        if !equal {
+            return None;
+        }
+    }
+    let names: Vec<String> = have
+        .map(|c| match c {
+            Component::Normal(n) => Some(n.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    (!names.is_empty()).then_some(names)
+}
+
 fn trim_root(path: &Path) -> String {
     path.to_string_lossy()
         .trim_end_matches(['\\', '/'])
@@ -1589,6 +1621,9 @@ pub struct Sources {
     drive_roots: Vec<PathBuf>,
     /// The paths of `drive_roots` that are network or optical drives: never indexed at launch.
     remote_roots: Vec<PathBuf>,
+    /// Folders the tests treat as whole drives.
+    #[cfg(test)]
+    test_drives: Vec<PathBuf>,
     /// Drive roots the system lists but that could not be opened; not probed again until the
     /// drive has gone and come back.
     failed_roots: Vec<PathBuf>,
@@ -1893,6 +1928,8 @@ impl Sources {
             paths: Vec::new(),
             drive_roots: Vec::new(),
             remote_roots: Vec::new(),
+            #[cfg(test)]
+            test_drives: Vec::new(),
             failed_roots: Vec::new(),
             scanning: true,
             polling: false,
@@ -2311,6 +2348,17 @@ impl Sources {
             .flatten()
     }
 
+    /// [`Self::add_host_for_test`] for a folder that counts as a whole local drive.
+    #[cfg(test)]
+    pub fn add_host_drive_for_test(
+        &mut self,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Option<SourceId> {
+        self.test_drives.push(path.clone());
+        self.add_host_for_test(path, cx)
+    }
+
     /// Adds the host folder `path` as a source of its own (a pinned folder or cloud place that lies
     /// in no source yet) and returns it; the existing source when `path` is already one. `None`
     /// when the folder cannot be opened.
@@ -2351,8 +2399,30 @@ impl Sources {
     /// launch (X3 Z1): not Home or a folder inside a drive, not a network or optical drive.
     pub fn is_local_drive(&self, id: SourceId) -> bool {
         self.host_root(id).is_some_and(|root| {
+            #[cfg(test)]
+            if self.test_drives.iter().any(|have| have == root) {
+                return true;
+            }
             root.parent().is_none() && !self.remote_roots.iter().any(|have| have == root)
         })
+    }
+
+    /// For a host source that is not itself a whole drive: the local drive source whose index
+    /// covers it (its root is a path prefix of `id`'s root), and the folder names from the
+    /// drive's root down to `id`'s root (S3: Home is answered from `C:\`'s index).
+    pub fn covering_drive(&self, id: SourceId) -> Option<(SourceId, Vec<String>)> {
+        let root = self.host_root(id)?;
+        if self.is_local_drive(id) {
+            return None;
+        }
+        // The nearest drive wins (drives do not nest; tests make them from folders).
+        self.host_roots
+            .iter()
+            .filter(|(drive, _)| *drive != id && self.is_local_drive(*drive))
+            .filter_map(|(drive, drive_root)| {
+                names_below(drive_root, root).map(|names| (*drive, names))
+            })
+            .min_by_key(|(_, names)| names.len())
     }
 
     /// True when the host source `id` lives on a local drive: a whole local drive, or a folder
@@ -3920,6 +3990,30 @@ mod tests {
         );
         assert_eq!(layout.volumes[0].label, "Microsoft Reserved");
         assert_eq!(layout.volumes[1].label, "boot");
+    }
+
+    #[test]
+    fn names_below_finds_the_path_from_a_drive_to_a_folder() {
+        let names = |a: &str, b: &str| names_below(Path::new(a), Path::new(b));
+        if cfg!(windows) {
+            let julian = vec!["Users".to_owned(), "Julian".to_owned()];
+            assert_eq!(names(r"C:\", r"C:\Users\Julian"), Some(julian.clone()));
+            assert_eq!(
+                names(r"c:\", r"C:\users\Julian"),
+                Some(vec!["users".to_owned(), "Julian".to_owned()])
+            );
+            assert_eq!(names(r"X:\", r"C:\Users\Julian"), None);
+            assert_eq!(names(r"C:\Users\Jul", r"C:\Users\Julian"), None);
+            assert_eq!(names(r"C:\", r"C:\"), None);
+        } else {
+            assert_eq!(
+                names("/", "/home/julian"),
+                Some(vec!["home".to_owned(), "julian".to_owned()])
+            );
+            assert_eq!(names("/home/jul", "/home/julian"), None);
+            assert_eq!(names("/mnt/a", "/home/julian"), None);
+            assert_eq!(names("/", "/"), None);
+        }
     }
 
     #[test]
