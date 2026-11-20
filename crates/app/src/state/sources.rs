@@ -1149,6 +1149,11 @@ fn lay_out(source: &Arc<dyn BlockSource>, disk_label: &str) -> Layout {
 }
 
 /// A host root's path as text, without a trailing separator, for matching drive letters.
+/// True when `root` is on none of the `remote` drive roots (by path component).
+fn on_local_drive(root: &Path, remote: &[PathBuf]) -> bool {
+    !remote.iter().any(|remote| root.starts_with(remote))
+}
+
 fn trim_root(path: &Path) -> String {
     path.to_string_lossy()
         .trim_end_matches(['\\', '/'])
@@ -2350,6 +2355,14 @@ impl Sources {
         })
     }
 
+    /// True when the host source `id` lives on a local drive: a whole local drive, or a folder
+    /// on one such as Home. Its index can follow changes through a watcher (X3 Z1); a network
+    /// or optical drive, or anything on one, cannot.
+    pub fn is_local_host(&self, id: SourceId) -> bool {
+        self.host_root(id)
+            .is_some_and(|root| on_local_drive(root, &self.remote_roots))
+    }
+
     /// The label of the physical disk (its model) under the host root `id`, when the host mounts
     /// that root from a disk Disk Atlas listed.
     pub fn host_disk_label(&self, id: SourceId) -> Option<SharedString> {
@@ -3503,6 +3516,24 @@ impl Sources {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_on_a_local_drive_is_local_and_a_folder_on_a_share_is_not() {
+        let remote = [PathBuf::from(if cfg!(windows) {
+            r"Z:\"
+        } else {
+            "/mnt/share"
+        })];
+        let (home, on_share, lookalike) = if cfg!(windows) {
+            (r"C:\Users\someone", r"Z:\Users\someone", r"C:\Z")
+        } else {
+            ("/home/someone", "/mnt/share/someone", "/mnt/shared")
+        };
+        assert!(on_local_drive(Path::new(home), &remote));
+        assert!(!on_local_drive(Path::new(on_share), &remote));
+        assert!(!on_local_drive(&remote[0], &remote));
+        assert!(on_local_drive(Path::new(lookalike), &remote));
+    }
 
     fn ios(udid: &str, state: IosState) -> IosDevice {
         IosDevice {
