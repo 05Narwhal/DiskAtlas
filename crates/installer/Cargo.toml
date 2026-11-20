@@ -1,0 +1,34 @@
+[package]
+name = "disk-atlas-installer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Disk Atlas setup and uninstaller: one exe that carries its payload (X3 P4)."
+repository.workspace = true
+homepage.workspace = true
+build = "build.rs"
+
+# `disk-atlas-setup.exe`: the installer, and, copied beside the app as `uninstall.exe`, the uninstaller.
+[[bin]]
+name = "disk-atlas-setup"
+path = "src/main.rs"
+
+# Build tool, run by `tools/package-windows.ps1`: appends the payload to the setup exe.
+[[bin]]
+name = "disk-atlas-pack"
+path = "src/bin/pack.rs"
+
+[dependencies]
+anyhow.workspace = true
+gpui.workspace = true
+zip.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winreg.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource.workspace = true
+
+[lints]
+workspace = true

@@ -1965,6 +1965,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "disk-atlas-installer"
+version = "26.0.1-alpha"
+dependencies = [
+ "anyhow",
+ "embed-resource",
+ "gpui",
+ "winreg",
+ "zip",
+]
+
+[[package]]
 name = "disk-atlas-lib"
 version = "26.0.1-alpha"
 dependencies = [
