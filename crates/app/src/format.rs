@@ -157,6 +157,7 @@ static KINDS: &[(&str, &str)] = &[
     ("vhd", "Disk image"),
     ("vhdx", "Disk image"),
     ("vmdk", "Disk image"),
+    ("vdi", "Disk image"),
     // Audio
     ("aif", "AIFF audio"),
     ("aiff", "AIFF audio"),

@@ -16,8 +16,8 @@
 //! Disk image formats. Each one yields a `BlockSource`.
 //!
 //! [`open`] sniffs the format from the content, never the file name, and
-//! opens the image read-only. Raw, UDIF, sparse image, sparse bundle and
-//! DiskCopy 4.2 have readers.
+//! opens the image read-only. Raw, UDIF, sparse image, sparse bundle,
+//! DiskCopy 4.2, VHD, VHDX, VDI and VMDK have readers.
 
 use std::io;
 use std::path::Path;
@@ -33,6 +33,10 @@ pub mod raw;
 pub mod sparsebundle;
 pub mod sparseimage;
 pub mod udif;
+pub mod vdi;
+pub mod vhd;
+pub mod vhdx;
+pub mod vmdk;
 
 /// A disk image container format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -48,6 +52,14 @@ pub enum ImageFormat {
     SparseImage,
     /// A DiskCopy 4.2 floppy image.
     DiskCopy42,
+    /// A VirtualBox disk image (`.vdi`).
+    Vdi,
+    /// A Microsoft virtual hard disk (`.vhd`).
+    Vhd,
+    /// A Hyper-V virtual disk (`.vhdx`).
+    Vhdx,
+    /// A VMware virtual disk (`.vmdk`).
+    Vmdk,
 }
 
 impl ImageFormat {
@@ -59,6 +71,10 @@ impl ImageFormat {
             Self::SparseBundle => "Sparse bundle",
             Self::SparseImage => "Sparse image",
             Self::DiskCopy42 => "DiskCopy 4.2",
+            Self::Vdi => "VirtualBox disk (VDI)",
+            Self::Vhd => "Virtual Hard Disk (VHD)",
+            Self::Vhdx => "Hyper-V disk (VHDX)",
+            Self::Vmdk => "VMware disk (VMDK)",
         }
     }
 }
@@ -75,6 +91,12 @@ pub struct Image {
 const UDIF_TRAILER: usize = 512;
 /// Size of the DiskCopy 4.2 header.
 const DC42_HEADER: usize = 84;
+/// Size of the VHD footer.
+const VHD_FOOTER: usize = 512;
+/// Descriptor files at or over this size are not VMDK descriptors.
+const VMDK_DESCRIPTOR_LIMIT: u64 = 1 << 20;
+/// The VDI signature 0xBEDA107F as stored (little-endian).
+const VDI_SIGNATURE: [u8; 4] = 0xBEDA_107Fu32.to_le_bytes();
 
 /// Detects the format of the image at `path` from its content.
 ///
@@ -102,6 +124,10 @@ pub fn open(path: &Path) -> Result<Image> {
         ImageFormat::SparseImage => sparseimage::open(path)?,
         ImageFormat::SparseBundle => sparsebundle::open(path)?,
         ImageFormat::DiskCopy42 => dc42::open(path)?,
+        ImageFormat::Vdi => vdi::open(path)?,
+        ImageFormat::Vhd => vhd::open(path)?,
+        ImageFormat::Vhdx => vhdx::open(path)?,
+        ImageFormat::Vmdk => vmdk::open(path)?,
     };
     Ok(Image { format, source })
 }
@@ -173,7 +199,48 @@ fn sniff(source: &dyn BlockSource) -> Result<ImageFormat> {
     if is_dc42(&head, len) {
         return Ok(ImageFormat::DiskCopy42);
     }
+    // VDI: the text "<<< " starts the file and the signature 0xBEDA107F
+    // (little-endian) sits at byte 64.
+    if head.starts_with(b"<<< ") && head.get(64..68) == Some(&VDI_SIGNATURE[..]) {
+        return Ok(ImageFormat::Vdi);
+    }
+    // VHDX: the file type identifier "vhdxfile" starts the file.
+    if head.starts_with(b"vhdxfile") {
+        return Ok(ImageFormat::Vhdx);
+    }
+    // VMDK: a sparse extent ("KDMV"), the ESX sparse "COWD" (refused by the
+    // reader with a clear message), or a small text descriptor.
+    if head.starts_with(b"KDMV") || head.starts_with(b"COWD") || is_vmdk_descriptor(source, len)? {
+        return Ok(ImageFormat::Vmdk);
+    }
+    // VHD: the footer cookie "conectix" starts the last 512 bytes (every
+    // VHD) or the first 512 (the copy dynamic disks keep at the start).
+    if head.starts_with(b"conectix") {
+        return Ok(ImageFormat::Vhd);
+    }
+    if let Some(start) = len.checked_sub(VHD_FOOTER as u64)
+        && let Some(cookie) = read_range(source, start, 8)?
+        && cookie == b"conectix"
+    {
+        return Ok(ImageFormat::Vhd);
+    }
     Ok(ImageFormat::Raw)
+}
+
+/// True for a file under 1 MiB whose first 4 KiB, as text, start with the
+/// VMDK descriptor comment `# Disk DescriptorFile`.
+fn is_vmdk_descriptor(source: &dyn BlockSource, len: u64) -> Result<bool> {
+    const START: &[u8] = b"# Disk DescriptorFile";
+    if len >= VMDK_DESCRIPTOR_LIMIT || len < START.len() as u64 {
+        return Ok(false);
+    }
+    let want = usize::try_from(len.min(4096)).unwrap_or(4096);
+    let Some(head) = read_range(source, 0, want)? else {
+        return Ok(false);
+    };
+    let text = head.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(&head);
+    let text = text.trim_ascii_start();
+    Ok(text.starts_with(START))
 }
 
 fn encrypted() -> Error {
@@ -410,7 +477,60 @@ mod tests {
     }
 
     #[test]
+    fn vhd_and_vdi_are_sniffed() {
+        // A footer at the end, and a cookie at the start (dynamic disks).
+        let tail = Temp::file(&zeros_with(2048, &[(2048 - 512, b"conectix")]));
+        assert_eq!(detect(&tail.0).unwrap(), ImageFormat::Vhd);
+        let head = Temp::file(&zeros_with(2048, &[(0, b"conectix")]));
+        assert_eq!(detect(&head.0).unwrap(), ImageFormat::Vhd);
+        let off = Temp::file(&zeros_with(2048, &[(2048 - 511, b"conectix")]));
+        assert_eq!(detect(&off.0).unwrap(), ImageFormat::Raw);
+        // Both need a usable header to open.
+        assert!(open(&tail.0).is_err());
+        let vdi = Temp::file(&zeros_with(
+            1024,
+            &[(0, b"<<< Oracle"), (64, &0xBEDA_107Fu32.to_le_bytes())],
+        ));
+        assert_eq!(detect(&vdi.0).unwrap(), ImageFormat::Vdi);
+        assert!(open(&vdi.0).is_err());
+        // The signature without the text, and the text without the signature.
+        let no_text = Temp::file(&zeros_with(1024, &[(64, &0xBEDA_107Fu32.to_le_bytes())]));
+        assert_eq!(detect(&no_text.0).unwrap(), ImageFormat::Raw);
+        let no_sig = Temp::file(&zeros_with(1024, &[(0, b"<<< Oracle")]));
+        assert_eq!(detect(&no_sig.0).unwrap(), ImageFormat::Raw);
+    }
+
+    #[test]
+    fn vhdx_and_vmdk_are_sniffed() {
+        let vhdx = Temp::file(&zeros_with(1024, &[(0, b"vhdxfile")]));
+        assert_eq!(detect(&vhdx.0).unwrap(), ImageFormat::Vhdx);
+        assert!(open(&vhdx.0).is_err());
+        let kdmv = Temp::file(&zeros_with(1024, &[(0, b"KDMV")]));
+        assert_eq!(detect(&kdmv.0).unwrap(), ImageFormat::Vmdk);
+        assert!(open(&kdmv.0).is_err());
+        let text = b"# Disk DescriptorFile
+version=1
+createType=\"monolithicFlat\"
+
+RW 8 FLAT \"d-flat.vmdk\" 0
+";
+        let desc = Temp::file(text);
+        assert_eq!(detect(&desc.0).unwrap(), ImageFormat::Vmdk);
+        // Text that merely mentions it, and a descriptor over 1 MiB.
+        let near = Temp::file(b"hello # Disk DescriptorFile");
+        assert_eq!(detect(&near.0).unwrap(), ImageFormat::Raw);
+        let mut big = text.to_vec();
+        big.resize(1 << 20, b' ');
+        let big = Temp::file(&big);
+        assert_eq!(detect(&big.0).unwrap(), ImageFormat::Raw);
+    }
+
+    #[test]
     fn format_names() {
+        assert_eq!(ImageFormat::Vhd.name(), "Virtual Hard Disk (VHD)");
+        assert_eq!(ImageFormat::Vdi.name(), "VirtualBox disk (VDI)");
+        assert_eq!(ImageFormat::Vhdx.name(), "Hyper-V disk (VHDX)");
+        assert_eq!(ImageFormat::Vmdk.name(), "VMware disk (VMDK)");
         assert_eq!(ImageFormat::Raw.name(), "Raw disk image");
         assert_eq!(ImageFormat::Udif.name(), "Apple disk image (UDIF)");
         assert_eq!(ImageFormat::SparseBundle.name(), "Sparse bundle");
