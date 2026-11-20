@@ -520,13 +520,14 @@ impl IndexStore {
         }
     }
 
-    /// Starts watching the drive of `source`, whose index just became ready, if it is a local
-    /// drive. The watcher starts on the background executor; the foreground then looks at what
-    /// it collected every [`POLL`].
+    /// Starts watching the root of `source`, whose index just became ready, if it is on a local
+    /// drive: a whole drive, or Home, which is indexed on its own when it is searched. The
+    /// watcher starts on the background executor; the foreground then looks at what it
+    /// collected every [`POLL`].
     fn start_live(&mut self, source: SourceId, cx: &mut Context<Self>) {
         self.stop_live(source, cx);
         let sources = self.sources.read(cx);
-        if !sources.is_local_drive(source) {
+        if !sources.is_local_host(source) {
             return;
         }
         let (Some(root), Some(name)) = (
