@@ -249,7 +249,9 @@ pub fn count_conflicts(items: &[HostPath], dir: &HostPath) -> usize {
 
 /// Moves `paths` to the Recycle Bin (Trash on macOS and Linux).
 pub fn trash(paths: &[HostPath]) -> Result<(), String> {
-    trash::delete_all(paths.iter().map(HostPath::path)).map_err(|error| error.to_string())
+    crate::platform::com_thread::run(|| {
+        trash::delete_all(paths.iter().map(HostPath::path)).map_err(|error| error.to_string())
+    })
 }
 
 /// Deletes `paths` for good: files and links are unlinked, folders are removed with everything
@@ -398,7 +400,8 @@ fn settle_target(dir: &Path, name: &str, conflict: Conflict) -> io::Result<Optio
         Conflict::Skip => Ok(None),
         Conflict::KeepBoth => Ok(Some(dir.join(unique_name(dir, name)))),
         Conflict::Replace => {
-            trash::delete(&target).map_err(|error| io::Error::other(error.to_string()))?;
+            crate::platform::com_thread::run(|| trash::delete(&target))
+                .map_err(|error| io::Error::other(error.to_string()))?;
             Ok(Some(target))
         }
     }

@@ -77,8 +77,13 @@ mod system {
     use std::ffi::OsString;
 
     use super::{BinRow, BinSize, sort_newest};
+    use crate::platform::com_thread::run;
 
     pub fn load() -> Result<Vec<BinRow>, String> {
+        run(load_inner)
+    }
+
+    fn load_inner() -> Result<Vec<BinRow>, String> {
         let items = trash::os_limited::list().map_err(|error| error.to_string())?;
         let mut rows: Vec<BinRow> = items
             .into_iter()
@@ -116,16 +121,18 @@ mod system {
     }
 
     pub fn restore(ids: &[OsString]) -> Result<(), String> {
-        trash::os_limited::restore_all(items_of(ids)?).map_err(|error| error.to_string())
+        run(|| trash::os_limited::restore_all(items_of(ids)?).map_err(|error| error.to_string()))
     }
 
     pub fn purge(ids: &[OsString]) -> Result<(), String> {
-        trash::os_limited::purge_all(items_of(ids)?).map_err(|error| error.to_string())
+        run(|| trash::os_limited::purge_all(items_of(ids)?).map_err(|error| error.to_string()))
     }
 
     pub fn empty() -> Result<(), String> {
-        let all = trash::os_limited::list().map_err(|error| error.to_string())?;
-        trash::os_limited::purge_all(all).map_err(|error| error.to_string())
+        run(|| {
+            let all = trash::os_limited::list().map_err(|error| error.to_string())?;
+            trash::os_limited::purge_all(all).map_err(|error| error.to_string())
+        })
     }
 }
 
