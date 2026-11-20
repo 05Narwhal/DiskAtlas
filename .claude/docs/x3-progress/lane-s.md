@@ -280,3 +280,21 @@ Opened in the worktree. `dev` was already in the branch. No new asks from L, P o
 3. The ◆ checkpoint: fmt, clippy `-D warnings`, `cargo test --workspace` (watch for the hang above), light and dark screenshots, rebase, then fast-forward `dev`. Lane L's L4 waits for `kind_totals` on `dev`.
 
 **Julian's items addressed**: 27 (the index now follows changes while the app runs; no full re-index after a change).
+
+### Session 5 (2026-11-20): slice 4 numbers, refresh interval by size; ◆ checkpoint blocked by a stack overflow
+
+No new asks from L, P or F. The slice 1 opus-engineer agent (`a5bfc894…`) reported again; its work was reviewed in sessions 1 and 2. It has finished, so there was nothing to stop.
+
+**Done**
+- `016ff42` (opus-engineer, slice 4): `search/host_bench.rs` (ignored tests on real trees, paths from env vars) and the "Search engine (X3 S3)" Measured table in `performance.md`. Met: memory (77.8 B per entry on `X:\`, 84 synthetic), queries at 1M and 5M, the scoped walk of Downloads (3.7 ms cold), the synthetic build. Missed: the `X:\` load (390 ms for 6M entries; the 200 ms budget is for 1M), and **one `refresh_dirty` costs 2.7 to 3.3 s CPU** (it rebuilds the whole 5.95M index), against about 1 s.
+- `de74692` (lead): `index_watch::refresh_every(entries)` sets 10 s per million entries, from 10 s to 120 s (`REFRESH_EVERY_MAX`). `Live.every` is set in `start_live` and after each swap; `next_plan` takes it. On `X:\` that is 60 s, about 5 % of one core on a drive that changes all the time, instead of 27 %. One test. `performance.md` notes it, and that an incremental rebuild is the real fix (later).
+- Checkpoint so far: `cargo fmt --all --check` and workspace clippy `-D warnings` are clean (the only warning is `proc-macro-error2` future-incompat).
+
+**Blocker: `cargo test --workspace` fails.** The app test binary (`-p disk-atlas --bin disk-atlas`) dies with `thread '<unknown>' has overflowed its stack` (0xc00000fd); the lib suites never ran. Log: `target/checkpoint/s3-test.log`. The thread is unnamed, so it is not a `scan-N` worker. Alone, S3's modules pass: `state::index_store` 4, `state::index_watch` 5, `state::search` 29 (206 s; two GPUI tests take over 60 s). S2's checkpoint passed the whole suite, so the overflow probably comes from S3 or from load (about 20 GPUI tests over 60 s ran together: `state::sizes::tests::live::*`, `app::quick_look_window::*`).
+
+**Left for session 6 (still S3)**
+1. Find the overflow. Run the app tests by top-level module (`app::`, `state::sizes`, `views::`, `components::`, `platform::`, the other `state::` modules). Run the full app suite on `eee5c1d` (S2, before S3) in a scratch worktree, to see whether S3 caused it. Then try `RUST_MIN_STACK=8388608` to tell a deep stack from runaway recursion. Fix at the cause, then run `cargo test --workspace` again.
+2. Screenshots, without touching Julian's settings or cache: a test instance with `APPDATA` and `LOCALAPPDATA` set to `<scratchpad>/s3shot/{roaming,local}` (the settings file is `roaming/DiskAtlas/settings`, one line `theme = night`, then `theme = day` for light), and `USERNAME` set to something else (single instance). A cold-launch "This folder" search in `C:\Users\Julian\Downloads` (Ctrl+L, the path, Enter, Ctrl+F, type). Then the watcher: create a file in Downloads and see it found. C: has about 1M entries, so the refresh comes within about 10–20 s. Stop the instance by pid, never by name.
+3. Rebase on `dev`, then fast-forward `dev`. Lane L's L4 waits for `kind_totals` on `dev`.
+
+**Julian's items addressed**: 27 (numbers measured; the live refresh is paced so a busy big drive does not burn a core), 18 data (unchanged, `kind_totals` is ready).
