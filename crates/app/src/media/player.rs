@@ -622,6 +622,10 @@ fn open_audio(shared: &Arc<Shared>) -> Result<AudioOut, String> {
     std::thread::Builder::new()
         .name("media-audio".to_owned())
         .spawn(move || {
+            // cpal would make this thread single-threaded COM, and this thread parks instead of
+            // pumping messages: its apartment window then hangs any program that messages it
+            // (X3 S1, the freeze of other apps). In the multithreaded apartment there is none.
+            let _mta = crate::platform::com_thread::Mta::enter();
             let stream = match build_stream(&thread_shared) {
                 Ok((stream, rate, channels)) => {
                     let _ = sender.send(Ok((rate, channels)));

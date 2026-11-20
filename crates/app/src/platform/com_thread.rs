@@ -54,9 +54,77 @@ pub fn run<T: Send, F: FnOnce() -> T + Send>(f: F) -> T {
     f()
 }
 
+/// Puts the current thread in the multithreaded COM apartment for the guard's life.
+///
+/// For a long-lived thread that does not pump messages but calls a library that would otherwise
+/// make it single-threaded (cpal's WASAPI host does): such a library then sees
+/// `RPC_E_CHANGED_MODE`, which it accepts, and the thread gets no apartment window that other
+/// programs could block on. Create it first thing on the thread, before the library runs.
+pub struct Mta {
+    #[cfg(windows)]
+    initialised: bool,
+    /// COM state belongs to one thread: keeps the guard from being sent to another.
+    _not_send: std::marker::PhantomData<*const ()>,
+}
+
+impl Mta {
+    /// Enters the multithreaded apartment; a thread already in another mode is left as it is.
+    pub fn enter() -> Self {
+        #[cfg(windows)]
+        {
+            use windows::Win32::Foundation::{S_FALSE, S_OK};
+            use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+            // SAFETY: plain call with no pointers; the pairing `CoUninitialize` is in `Drop`, on
+            // the same thread (the guard is not `Send`), and runs only after S_OK or S_FALSE.
+            #[allow(unsafe_code)]
+            let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            if hr != S_OK && hr != S_FALSE {
+                tracing::warn!("could not enter the multithreaded COM apartment: {hr:?}");
+            }
+            Self {
+                initialised: hr == S_OK || hr == S_FALSE,
+                _not_send: std::marker::PhantomData,
+            }
+        }
+        #[cfg(not(windows))]
+        Self {
+            _not_send: std::marker::PhantomData,
+        }
+    }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+impl Drop for Mta {
+    fn drop(&mut self) {
+        if self.initialised {
+            // SAFETY: balances the successful `CoInitializeEx` in `enter`, on the same thread.
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::run;
+
+    /// What cpal does on the audio thread (a single-threaded `CoInitializeEx`) must be refused
+    /// once the thread is in the multithreaded apartment, so no apartment window is made.
+    #[cfg(windows)]
+    #[test]
+    #[allow(unsafe_code)]
+    fn after_mta_a_library_cannot_make_the_thread_single_threaded() {
+        use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+        std::thread::spawn(|| {
+            let _mta = super::Mta::enter();
+            // SAFETY: plain call with no pointers; it fails, so there is nothing to balance.
+            let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            assert_eq!(hr, RPC_E_CHANGED_MODE);
+        })
+        .join()
+        .expect("the test thread panicked");
+    }
 
     #[test]
     fn returns_the_value_and_allows_borrows() {
@@ -77,6 +145,7 @@ mod tests {
     /// one temp file it wrote, and then idles like a pool thread for 60 s. Set `DA_PROBE_DIRECT=1` to call `trash`
     /// on the idle thread itself (the stuck `OleMainThreadWndClass` window appears); without it
     /// the call goes through `run` and no window of ours is left.
+    #[allow(clippy::print_stderr)] // A manual check: it tells the person running it what to probe.
     #[cfg(windows)]
     #[test]
     #[ignore = "manual: run with the window probe"]
