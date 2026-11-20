@@ -24,12 +24,12 @@ use std::sync::{Arc, Mutex};
 
 use disk_atlas_lib::error::Error;
 use disk_atlas_lib::search::dict::Dictionaries;
-use disk_atlas_lib::search::{Index, MetaCache};
+use disk_atlas_lib::search::{Index, KindTotals, MetaCache};
 use gpui::{Context, Entity, EntityId, EventEmitter, SharedString, Subscription, Task};
 
 use super::search::{
-    INDEX_BUDGET, META_FILE, PROGRESS_INTERVAL, cache_sibling, failure_text, index_on_open,
-    indexable, indexed_on_open, load_meta, run_job, set_meta_dicts,
+    INDEX_BUDGET, META_FILE, PROGRESS_INTERVAL, cache_sibling, failure_text, find_by_names,
+    index_on_open, indexable, indexed_on_open, is_drive_root, load_meta, run_job, set_meta_dicts,
 };
 use super::settings::Settings;
 use super::sources::{Source, SourceId, SourceKind, Sources, SourcesEvent};
@@ -171,6 +171,31 @@ impl IndexStore {
         }
     }
 
+    /// The bytes and files per kind class in the ready index of `source`: `within` is a folder
+    /// as a path of names down from the index root (the root's own name left out), `None` for
+    /// the whole root. `None` when there is no ready index or no such folder in it. Linear in
+    /// the folder's subtree: call it off the UI thread.
+    #[allow(dead_code, reason = "the storage bar (lane L) is the caller")]
+    pub fn kind_totals(&self, source: SourceId, within: Option<&Path>) -> Option<KindTotals> {
+        let index = self.ready(source)?;
+        let at = match within {
+            None => 0,
+            Some(path) => {
+                let names: Vec<String> = path
+                    .components()
+                    .filter_map(|part| match part {
+                        std::path::Component::Normal(name) => {
+                            Some(name.to_string_lossy().into_owned())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                find_by_names(&index, &names)?
+            }
+        };
+        Some(index.kind_totals(at))
+    }
+
     /// The values `source`'s index holds, and the picture values: what the field suggests.
     pub fn dictionaries(&self, source: Option<SourceId>) -> Vec<Arc<Dictionaries>> {
         let mut out = Vec::new();
@@ -286,12 +311,14 @@ impl IndexStore {
     /// Follows the list of sources: queues new volumes, forgets the ones that are gone.
     fn sync_sources(&mut self, cx: &mut Context<Self>) {
         let on_open = index_on_open(cx);
-        let listed: Vec<(SourceId, bool)> = self
-            .sources
-            .read(cx)
+        let sources = self.sources.read(cx);
+        let listed: Vec<(SourceId, bool)> = sources
             .items()
             .iter()
-            .map(|source| (source.id, indexed_on_open(source, on_open)))
+            .map(|source| {
+                let drive = sources.host_root(source.id).is_some_and(is_drive_root);
+                (source.id, indexed_on_open(source, on_open, drive))
+            })
             .collect();
         let present: HashSet<SourceId> = listed.iter().map(|(id, _)| *id).collect();
 
@@ -592,5 +619,36 @@ mod tests {
         assert_eq!(queue.pop(), Some(id(1)));
         assert_eq!(queue.pop(), Some(id(3)));
         assert_eq!(queue.pop(), None);
+    }
+
+    #[gpui::test]
+    fn kind_totals_come_from_the_ready_index(cx: &mut gpui::TestAppContext) {
+        use disk_atlas_lib::fs::native::NativeFs;
+        use disk_atlas_lib::search::build;
+        use gpui::AppContext as _;
+        let dir = std::env::temp_dir().join(format!("disk-atlas-s3-totals-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::write(dir.join("a").join("x.txt"), b"12345").unwrap();
+        std::fs::write(dir.join("y.txt"), b"1").unwrap();
+        let fs = NativeFs::new(dir.clone(), "T").unwrap();
+        let index = build(&fs, &AtomicBool::new(false), &mut |_| {})
+            .unwrap()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        cx.update(|cx| cx.set_global(Settings::defaults()));
+        let sources = cx.new(Sources::new);
+        let store = cx.new(|cx| IndexStore::new(sources, cx));
+        cx.update(|cx| {
+            store.update(cx, |store, _| {
+                assert!(store.kind_totals(id(1), None).is_none());
+                store
+                    .indexes
+                    .insert(id(1), IndexState::Ready(Arc::new(index)));
+                let whole = store.kind_totals(id(1), None).unwrap();
+                let below = store.kind_totals(id(1), Some(Path::new("a"))).unwrap();
+                assert_ne!(whole, below);
+                assert!(store.kind_totals(id(1), Some(Path::new("nope"))).is_none());
+            });
+        });
     }
 }

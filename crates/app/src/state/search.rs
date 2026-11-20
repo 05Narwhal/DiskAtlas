@@ -38,6 +38,7 @@ pub use super::index_store::IndexState;
 use super::index_store::{IndexEvent, IndexStore};
 use super::listing::{Listing, ListingEvent, LoadState};
 use super::navigation::{Location, Navigation, NavigationEvent};
+use super::scoped_search::{ScopedSearch, ScopedState, build_scoped};
 use super::search_tags::{Chip, Spec};
 use super::settings::Settings;
 use super::sources::{Source, SourceId, SourceKind, Sources};
@@ -210,6 +211,10 @@ pub struct Search {
     progress_task: Option<Task<()>>,
     /// Why the results are what they are, for the field (tags that cannot apply here).
     notice: Option<SharedString>,
+    /// The small index of the folder searched, while its source's index is not ready.
+    scoped: Option<ScopedSearch>,
+    /// Counts the walks of `scoped`, so a finished one is told from one of a scope since dropped.
+    scoped_serial: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -291,6 +296,8 @@ impl Search {
             meta_progress: None,
             progress_task: None,
             notice: None,
+            scoped: None,
+            scoped_serial: 0,
             _subscriptions: subscriptions,
         };
         search.report(cx);
@@ -459,6 +466,7 @@ impl Search {
         self.active = false;
         self.last = None;
         self.origin = None;
+        self.scoped = None;
     }
 
     /// The user moved: a search under way is over, and the source shown now gets its turn.
@@ -499,11 +507,17 @@ impl Search {
         let Some(source) = self.current_source(cx) else {
             return;
         };
-        let Some(index) = self.store.read(cx).ready(source) else {
-            // It runs when the index arrives.
+        let index = if let Some(index) = self.store.read(cx).ready(source) {
+            // The full index covers the folder: the small one is not needed any more.
+            self.scoped = None;
+            self.store.update(cx, |store, _| store.touch(source));
+            index
+        } else if let Some(index) = self.scoped_index(source, cx) {
+            index
+        } else {
+            // It runs when the index (or the walk of the folder) arrives.
             return;
         };
-        self.store.update(cx, |store, _| store.touch(source));
 
         self.cancel.store(true, Ordering::Relaxed);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -608,6 +622,101 @@ impl Search {
             })
             .ok();
         }));
+    }
+
+    /// The small index of the folder a "This folder" search started in, for when the index of its
+    /// source is not ready (X3 Z1): the folder is walked on its own, once, and each keystroke
+    /// searches that index. `None` when this search is not one of those (the caller waits for
+    /// the full index), or while the walk runs: the query runs again when it ends.
+    fn scoped_index(&mut self, source: SourceId, cx: &mut Context<Self>) -> Option<Arc<Index>> {
+        let Some((folder, root_name, names)) = self.scoped_target(source, cx) else {
+            self.scoped = None;
+            return None;
+        };
+        if let Some(scoped) = self
+            .scoped
+            .as_ref()
+            .filter(|scoped| scoped.source == source && scoped.folder == folder)
+        {
+            if let ScopedState::Ready(index) = &scoped.state {
+                return Some(Arc::clone(index));
+            }
+            self.hold_results();
+            return None;
+        }
+        self.scoped_serial += 1;
+        let serial = self.scoped_serial;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut scoped = ScopedSearch::new(source, folder.clone(), serial, Arc::clone(&cancel));
+        scoped._task = Some(cx.spawn(async move |this, cx| {
+            let built = cx
+                .background_executor()
+                .spawn(async move { build_scoped(&folder, &root_name, &names, &cancel) })
+                .await;
+            this.update(cx, |this, cx| this.scoped_walked(serial, built, cx))
+                .ok();
+        }));
+        // Replacing the old one stops its walk.
+        self.scoped = Some(scoped);
+        self.hold_results();
+        None
+    }
+
+    /// The folder (on this computer), the root's name and the folder names down from the root,
+    /// when this is a "This folder" search of a host folder below its source's root.
+    fn scoped_target(&self, source: SourceId, cx: &App) -> Option<(PathBuf, String, Vec<String>)> {
+        if !self.filters.this_folder {
+            return None;
+        }
+        let origin = self
+            .origin
+            .as_ref()
+            .filter(|origin| origin.source() == source)?;
+        let sources = self.sources.read(cx);
+        let item = sources.source(source)?;
+        if !matches!(item.kind, SourceKind::Host) || origin.crumbs().len() < 2 {
+            return None;
+        }
+        let folder = sources.host_path_of(origin)?;
+        let Scope::Names(names) = Scope::of(origin, true) else {
+            return None;
+        };
+        Some((folder, item.label.to_string(), names))
+    }
+
+    /// Stops the query under way and drops its result: there is nothing to search yet.
+    fn hold_results(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel = Arc::default();
+        self.generation += 1;
+        self.query_task = None;
+    }
+
+    /// The walk of the folder of `serial` ended: the query runs again on its index.
+    fn scoped_walked(
+        &mut self,
+        serial: u64,
+        built: Result<Option<Index>, Error>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(scoped) = self
+            .scoped
+            .as_mut()
+            .filter(|scoped| scoped.serial == serial)
+        else {
+            return;
+        };
+        match built {
+            Ok(Some(index)) => {
+                scoped.state = ScopedState::Ready(Arc::new(index));
+                self.run_query(cx);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, "the folder could not be searched");
+                scoped.state = ScopedState::Failed;
+            }
+        }
     }
 
     /// Hands the hits of the query of `generation` to the listing; older ones are dropped. `hits`
@@ -880,7 +989,7 @@ impl Scope {
 /// the entry before. The index has no child-by-name lookup: each level scans the subtree of the
 /// folder found so far, which is at most the whole index, so the cost is bounded by depth times
 /// entries. An empty `names` is the root. The first match wins if names repeat.
-fn find_by_names<S: AsRef<str>>(index: &Index, names: &[S]) -> Option<u32> {
+pub(super) fn find_by_names<S: AsRef<str>>(index: &Index, names: &[S]) -> Option<u32> {
     if index.is_empty() {
         return None;
     }
@@ -893,18 +1002,25 @@ fn find_by_names<S: AsRef<str>>(index: &Index, names: &[S]) -> Option<u32> {
     Some(at)
 }
 
-/// True for a source that gets an index as soon as it is listed: a browsable volume. Never a
-/// snapshot: its index builds on first use, like a host folder's (design/m7-apfs.md §8).
-fn indexed_eagerly(source: &Source) -> bool {
-    matches!(source.kind, SourceKind::Volume { .. })
+/// True for a source that gets an index as soon as it is listed: a browsable volume, or a host
+/// drive (`host_drive`; Home and other folders inside a drive are covered by the drive's index).
+/// Never a snapshot: its index builds on first use, like a host folder's (design/m7-apfs.md §8).
+fn indexed_eagerly(source: &Source, host_drive: bool) -> bool {
+    (matches!(source.kind, SourceKind::Volume { .. })
+        || (matches!(source.kind, SourceKind::Host) && host_drive))
         && source.snapshot.is_none()
         && source.availability.is_browsable()
 }
 
+/// True when `root` is a whole drive (`C:\`, `/`), not a folder inside one.
+pub(super) fn is_drive_root(root: &Path) -> bool {
+    root.parent().is_none()
+}
+
 /// True for a source that is indexed when it is listed: `on_open` is the setting "Read disks
 /// when opened".
-pub(super) fn indexed_on_open(source: &Source, on_open: bool) -> bool {
-    on_open && indexed_eagerly(source)
+pub(super) fn indexed_on_open(source: &Source, on_open: bool, host_drive: bool) -> bool {
+    on_open && indexed_eagerly(source, host_drive)
 }
 
 /// The setting "Read disks when opened": whether a volume is indexed as soon as it is listed.
@@ -1370,9 +1486,9 @@ mod tests {
     #[test]
     fn a_volume_is_indexed_on_open_only_when_the_setting_is_on() {
         let source = volume_source(1);
-        assert!(indexed_on_open(&source, true));
+        assert!(indexed_on_open(&source, true, false));
         // With it off, nothing is queued: the volume is indexed when it is searched.
-        assert!(!indexed_on_open(&source, false));
+        assert!(!indexed_on_open(&source, false, false));
     }
 
     #[test]
@@ -1872,5 +1988,140 @@ mod tests {
             .count();
         assert_eq!(remaining, MAX_SAVED);
         assert!(keep.exists() && foreign.exists());
+    }
+
+    /// A tree `top/a/b/needle.txt`, `top/a/other.txt`, `top/z/needle2.txt` under the system temp
+    /// folder, removed on drop.
+    struct Tree(PathBuf);
+
+    impl Tree {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "disk-atlas-s3-{label}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos())
+            ));
+            fs::create_dir_all(dir.join("a").join("b")).unwrap();
+            fs::create_dir_all(dir.join("z")).unwrap();
+            fs::write(dir.join("a").join("b").join("needle.txt"), b"1").unwrap();
+            fs::write(dir.join("a").join("other.txt"), b"22").unwrap();
+            fs::write(dir.join("z").join("needle2.txt"), b"333").unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A search over a host source rooted at `tree`, with the window at `top/a` and the search
+    /// active ("This folder") but the source's index never asked for.
+    fn scoped_env(
+        cx: &mut gpui::TestAppContext,
+        tree: &Tree,
+    ) -> (
+        Entity<Search>,
+        Entity<Listing>,
+        Entity<IndexStore>,
+        SourceId,
+    ) {
+        use super::super::navigation::Navigation;
+        use gpui::AppContext as _;
+        cx.executor().allow_parking();
+        cx.update(|cx| cx.set_global(Settings::defaults()));
+        let sources = cx.new(super::super::sources::Sources::new);
+        let store = cx.new(|cx| IndexStore::new(sources.clone(), cx));
+        let navigation = cx.new(|_| Navigation::new());
+        let listing = cx.new(|cx| Listing::new(navigation.clone(), sources.clone(), cx));
+        let search = cx.new(|cx| {
+            Search::new(
+                store.clone(),
+                sources.clone(),
+                navigation.clone(),
+                listing.clone(),
+                cx,
+            )
+        });
+        let source = cx.update(|cx| {
+            let source = sources
+                .update(cx, |sources, cx| {
+                    sources.add_host_for_test(tree.0.clone(), cx)
+                })
+                .expect("the temporary folder is a host source");
+            let item = sources.read(cx).source(source).cloned().unwrap();
+            let top = Location::root(&item);
+            let fs = Arc::clone(top.fs());
+            let a = fs.lookup(fs.root(), "a").unwrap().unwrap();
+            let here = top.child(a, "a");
+            navigation.update(cx, |navigation, cx| navigation.navigate(here.clone(), cx));
+            source
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let here = navigation.read(cx).current().cloned().unwrap();
+            search.update(cx, |search, _| {
+                // `activate` would ask for the root's index; this test is about the time before.
+                search.active = true;
+                search.origin = Some(here);
+                search.filters.this_folder = true;
+            });
+        });
+        cx.run_until_parked();
+        (search, listing, store, source)
+    }
+
+    #[gpui::test]
+    fn a_folder_search_finds_hits_before_the_root_index_exists(cx: &mut gpui::TestAppContext) {
+        let tree = Tree::new("scoped");
+        let (search, listing, store, source) = scoped_env(cx, &tree);
+        cx.update(|cx| search.update(cx, |search, cx| search.set_text("needle".into(), cx)));
+        let started = std::time::Instant::now();
+        loop {
+            cx.run_until_parked();
+            if cx.update(|cx| listing.read(cx).in_results()) {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "no results");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        cx.update(|cx| {
+            assert!(store.read(cx).ready(source).is_none());
+            let search = search.read(cx);
+            let Some(ScopedState::Ready(index)) = search.scoped.as_ref().map(|s| &s.state) else {
+                panic!("the folder was not walked");
+            };
+            // Under `a` only: `a/b/needle.txt`, and its path starts at the root, so it resolves
+            // from the source's root. `z/needle2.txt` is outside the folder.
+            let hits = search.last.as_ref().expect("a query ran").hits.clone();
+            assert_eq!(hits.len(), 1);
+            let entry = hits.entry(0).unwrap();
+            let names: Vec<String> = index.crumbs(entry).into_iter().map(|c| c.1).collect();
+            assert_eq!(names[1..], ["a", "b", "needle.txt"]);
+        });
+    }
+
+    #[gpui::test]
+    fn a_result_of_an_older_generation_is_dropped(cx: &mut gpui::TestAppContext) {
+        let tree = Tree::new("stale");
+        let (search, listing, _store, _source) = scoped_env(cx, &tree);
+        let nodes = NativeFs::new(tree.0.clone(), "T").unwrap();
+        let index = Arc::new(
+            build(&nodes, &AtomicBool::new(false), &mut |_| {})
+                .unwrap()
+                .unwrap(),
+        );
+        cx.update(|cx| {
+            search.update(cx, |search, cx| {
+                let query = make_query("needle", &Filters::default(), None);
+                let hits = index.search(&query, None, &AtomicBool::new(false)).unwrap();
+                search.generation = 5;
+                search.apply_hits(4, Arc::clone(&index), query, hits, None, cx);
+            });
+            assert!(!listing.read(cx).in_results());
+        });
     }
 }
