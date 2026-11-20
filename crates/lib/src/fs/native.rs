@@ -21,7 +21,9 @@ use std::fs::{DirEntry as StdDirEntry, FileType, Metadata as StdMetadata, ReadDi
 use std::io;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 
 use crate::error::{CorruptKind, Corruption, Error, IoContext, Location, Result};
 use crate::fs::{
@@ -31,6 +33,7 @@ use crate::fs::{
 use crate::io::block::{BlockSource, MemSource};
 use crate::io::file::FileSource;
 use crate::io::space::volume_space;
+use crate::sys::Background;
 
 /// The id of the top folder. `NodeId(0)` is never handed out.
 pub(crate) const ROOT: NodeId = NodeId(1);
@@ -158,6 +161,9 @@ impl Inner {
 #[derive(Clone)]
 pub struct NativeFs {
     inner: Arc<Inner>,
+    /// Scan workers run in background mode ([`Background`]); on by default.
+    /// Per handle, not shared, so a clone can differ.
+    background_scan: bool,
 }
 
 impl NativeFs {
@@ -189,7 +195,17 @@ impl NativeFs {
                 root_path,
                 table: RwLock::new(Table::new()),
             }),
+            background_scan: true,
         })
+    }
+
+    /// Makes [`FileSystem::scan`] on this handle run its workers at normal
+    /// priority, for a walk the user is waiting on. The default is background
+    /// mode, for the whole-volume index build.
+    #[must_use]
+    pub fn with_foreground_scan(mut self) -> Self {
+        self.background_scan = false;
+        self
     }
 
     /// The host folder this filesystem is rooted at.
@@ -436,8 +452,11 @@ impl FileSystem for NativeFs {
         }
     }
 
-    /// Walks the host breadth-first with `std::fs::read_dir`, without the
-    /// intern table. Ids are scan-local (see [`FIRST_SCAN_ID`]); the root's
+    /// Walks the host with `std::fs::read_dir`, without the intern table, on
+    /// several worker threads (`visit` still runs only on the calling thread).
+    /// Each folder's listing arrives as one batch in listing order; a folder's
+    /// batch always comes after its parent's, but batches of different
+    /// folders arrive in no fixed order. Ids are scan-local (see [`FIRST_SCAN_ID`]); the root's
     /// children have `parent == root()`.
     ///
     /// Otherwise as [`default_scan`](crate::fs::default_scan): symbolic
@@ -448,7 +467,7 @@ impl FileSystem for NativeFs {
     /// Names are reported as listings report them (lossy UTF-8); folders are
     /// still entered through their real host names.
     fn scan(&self, visit: &mut dyn FnMut(ScanEntry<'_>) -> ControlFlow<()>) -> Result<ScanSummary> {
-        scan_tree(&self.inner.root_path, visit)
+        scan_tree(&self.inner.root_path, self.background_scan, visit)
     }
 }
 
@@ -476,60 +495,264 @@ fn too_many_entries() -> Error {
     .into()
 }
 
-/// [`NativeFs::scan`]: `root` is the host folder of [`ROOT`].
-fn scan_tree(
-    root: &Path,
-    visit: &mut dyn FnMut(ScanEntry<'_>) -> ControlFlow<()>,
-) -> Result<ScanSummary> {
-    let mut summary = ScanSummary::default();
-    // Folders still to list: their scan id and host path. Only folders wait
-    // here, and only until they are listed.
-    let mut queue: VecDeque<(NodeId, PathBuf)> = VecDeque::new();
-    queue.push_back((ROOT, root.to_path_buf()));
-    let mut folders: u64 = 1;
-    let mut next_id = FIRST_SCAN_ID.0;
+/// One folder's listing, as a worker sends it to the calling thread.
+struct Batch {
+    /// The folder's token (0 is the root); the caller maps it to a scan id.
+    folder: u64,
+    items: Vec<Item>,
+    /// 1 when the folder could not be listed or its listing failed.
+    skipped: u64,
+    /// The folder limit was hit: the last item is the folder that did not fit.
+    overflow: bool,
+}
 
-    while let Some((dir, path)) = queue.pop_front() {
-        let Ok(listing) = std::fs::read_dir(&path) else {
-            summary.skipped = summary.skipped.saturating_add(1);
-            continue;
-        };
-        for item in listing {
-            let Ok(entry) = item else {
-                summary.skipped = summary.skipped.saturating_add(1);
-                break;
-            };
-            let g = gather(&entry);
-            let node = NodeId(next_id);
-            next_id = next_id.checked_add(1).ok_or_else(too_many_entries)?;
-            summary.entries = summary.entries.saturating_add(1);
-            let flow = visit(ScanEntry {
-                node,
-                parent: dir,
-                name: &g.name.to_string_lossy(),
-                kind: g.kind,
-                size: g.size,
-                resource_size: None,
-                modified: g.modified,
-                flags: g.flags,
-                finder_type: None,
-            });
-            if flow.is_break() {
-                return Ok(summary);
-            }
-            // `kind` comes from the entry's own type, which does not follow
-            // links: a link or junction to a folder is `Symlink`, never
-            // `Directory`, so it is never entered.
-            if g.kind == NodeKind::Directory {
-                if folders >= MAX_SCAN_FOLDERS {
-                    return Err(too_many_folders());
-                }
-                folders = folders.saturating_add(1);
-                queue.push_back((node, entry.path()));
-            }
+struct Item {
+    name: String,
+    kind: NodeKind,
+    size: Option<u64>,
+    modified: Option<Timestamp>,
+    flags: EntryFlags,
+    /// The token of this folder's own batch, for a folder that was queued.
+    folder: Option<u64>,
+}
+
+/// The queue of folders waiting to be listed, and how many are queued or
+/// being listed (the scan is done when that reaches 0).
+struct Work {
+    queue: VecDeque<(u64, PathBuf)>,
+    pending: usize,
+}
+
+struct Shared {
+    work: Mutex<Work>,
+    wake: Condvar,
+    stop: AtomicBool,
+    /// Folders queued so far, the root included, against [`MAX_SCAN_FOLDERS`].
+    folders: AtomicU64,
+    next_token: AtomicU64,
+}
+
+impl Shared {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Work> {
+        self.work.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn halt(&self) {
+        self.stop.store(true, Ordering::Release);
+        // Take the lock so a waiter between its check and its wait sees it.
+        drop(self.lock());
+        self.wake.notify_all();
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+}
+
+/// Stops the workers when it drops: on the normal end, a `Break`, an error,
+/// and a panic of the visitor or of a worker alike.
+struct HaltOnDrop<'a>(&'a Shared);
+
+impl Drop for HaltOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.halt();
+    }
+}
+
+/// A worker that panics stops the others, so nobody waits for work that
+/// will never finish.
+struct HaltOnPanic<'a>(&'a Shared);
+
+impl Drop for HaltOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.halt();
         }
     }
-    Ok(summary)
+}
+
+/// How many entries a worker reads between looks at the stop flag.
+const STOP_CHECK_EVERY: usize = 256;
+
+/// Lists one folder into a batch. The folders found are returned to queue
+/// once the batch has been sent, so a folder's batch never overtakes its
+/// parent's.
+fn list_folder(shared: &Shared, token: u64, path: &Path) -> (Batch, Vec<(u64, PathBuf)>) {
+    let mut batch = Batch {
+        folder: token,
+        items: Vec::new(),
+        skipped: 0,
+        overflow: false,
+    };
+    let mut found = Vec::new();
+    let Ok(listing) = std::fs::read_dir(path) else {
+        batch.skipped = 1;
+        return (batch, found);
+    };
+    for (n, item) in listing.enumerate() {
+        if n % STOP_CHECK_EVERY == STOP_CHECK_EVERY - 1 && shared.stopped() {
+            break;
+        }
+        let Ok(entry) = item else {
+            batch.skipped = 1;
+            break;
+        };
+        let g = gather(&entry);
+        let mut folder = None;
+        let mut full = false;
+        // `kind` comes from the entry's own type, which does not follow
+        // links: a link or junction to a folder is `Symlink`, never
+        // `Directory`, so it is never entered.
+        if g.kind == NodeKind::Directory {
+            if shared.folders.fetch_add(1, Ordering::AcqRel) >= MAX_SCAN_FOLDERS {
+                full = true;
+            } else {
+                let t = shared.next_token.fetch_add(1, Ordering::AcqRel);
+                folder = Some(t);
+                found.push((t, entry.path()));
+            }
+        }
+        batch.items.push(Item {
+            name: g.name.to_string_lossy().into_owned(),
+            kind: g.kind,
+            size: g.size,
+            modified: g.modified,
+            flags: g.flags,
+            folder,
+        });
+        if full {
+            batch.overflow = true;
+            break;
+        }
+    }
+    (batch, found)
+}
+
+fn worker(shared: &Shared, tx: &SyncSender<Batch>, background: bool) {
+    let _background = background.then(Background::enter);
+    let _on_panic = HaltOnPanic(shared);
+    loop {
+        let (token, path) = {
+            let mut work = shared.lock();
+            loop {
+                if shared.stopped() {
+                    return;
+                }
+                if let Some(item) = work.queue.pop_front() {
+                    break item;
+                }
+                if work.pending == 0 {
+                    return;
+                }
+                work = shared
+                    .wake
+                    .wait(work)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+        };
+        let (batch, found) = list_folder(shared, token, &path);
+        // The receiver is gone once the scan has ended: stop then.
+        if tx.send(batch).is_err() {
+            return;
+        }
+        let mut work = shared.lock();
+        work.pending = work.pending.saturating_add(found.len()).saturating_sub(1);
+        work.queue.extend(found);
+        drop(work);
+        shared.wake.notify_all();
+    }
+}
+
+/// [`NativeFs::scan`]: `root` is the host folder of [`ROOT`].
+///
+/// Worker threads list folders; each folder's listing reaches this thread as
+/// one batch, in listing order, and ids are handed out here as a batch is
+/// visited. `visit` only ever runs on the calling thread.
+fn scan_tree(
+    root: &Path,
+    background: bool,
+    visit: &mut dyn FnMut(ScanEntry<'_>) -> ControlFlow<()>,
+) -> Result<ScanSummary> {
+    let workers = std::thread::available_parallelism()
+        .map_or(4, usize::from)
+        .clamp(2, 16);
+    let shared = Shared {
+        work: Mutex::new(Work {
+            queue: VecDeque::from([(0, root.to_path_buf())]),
+            pending: 1,
+        }),
+        wake: Condvar::new(),
+        stop: AtomicBool::new(false),
+        folders: AtomicU64::new(1),
+        next_token: AtomicU64::new(1),
+    };
+    let (tx, rx) = sync_channel::<Batch>(workers.saturating_mul(4));
+
+    std::thread::scope(|scope| {
+        // Declared before the guard, so on every exit the guard stops the
+        // workers and then the receiver drops, before the scope joins them.
+        let rx = rx;
+        let _halt = HaltOnDrop(&shared);
+        let mut spawned = 0_usize;
+        for n in 0..workers {
+            let tx = tx.clone();
+            let shared = &shared;
+            let started = std::thread::Builder::new()
+                .name(format!("scan-{n}"))
+                .spawn_scoped(scope, move || worker(shared, &tx, background));
+            if started.is_ok() {
+                spawned = spawned.saturating_add(1);
+            }
+        }
+        drop(tx);
+        if spawned == 0 {
+            return Err(Error::io(
+                IoContext::Path {
+                    op: "starting a scan of",
+                    path: root.to_path_buf(),
+                },
+                io::Error::other("no scan thread could be started"),
+            ));
+        }
+
+        let mut summary = ScanSummary::default();
+        let mut ids: HashMap<u64, NodeId> = HashMap::new();
+        ids.insert(0, ROOT);
+        let mut next_id = FIRST_SCAN_ID.0;
+        // Ends when every worker has finished (all senders dropped).
+        while let Ok(batch) = rx.recv() {
+            let Some(parent) = ids.remove(&batch.folder) else {
+                continue;
+            };
+            summary.skipped = summary.skipped.saturating_add(batch.skipped);
+            for item in &batch.items {
+                let node = NodeId(next_id);
+                next_id = next_id.checked_add(1).ok_or_else(too_many_entries)?;
+                summary.entries = summary.entries.saturating_add(1);
+                let flow = visit(ScanEntry {
+                    node,
+                    parent,
+                    name: &item.name,
+                    kind: item.kind,
+                    size: item.size,
+                    resource_size: None,
+                    modified: item.modified,
+                    flags: item.flags,
+                    finder_type: None,
+                });
+                if flow.is_break() {
+                    return Ok(summary);
+                }
+                if let Some(token) = item.folder {
+                    ids.insert(token, node);
+                }
+            }
+            if batch.overflow {
+                return Err(too_many_folders());
+            }
+        }
+        Ok(summary)
+    })
 }
 
 /// What one listing call learns about an entry before it has an id.
@@ -1303,6 +1526,89 @@ mod tests {
                 skipped: 0
             }
         );
+    }
+
+    /// 50 folders, some nested, a few files each.
+    fn wide_fixture() -> (TempDir, NativeFs) {
+        let dir = TempDir::new();
+        for i in 0..10 {
+            let top = dir.0.join(format!("d{i}"));
+            std::fs::create_dir(&top).unwrap();
+            for j in 0..4 {
+                let sub = top.join(format!("s{j}"));
+                std::fs::create_dir(&sub).unwrap();
+                for k in 0..3 {
+                    std::fs::write(sub.join(format!("f{k}.txt")), vec![0u8; k + j]).unwrap();
+                }
+            }
+            std::fs::write(top.join("top.bin"), b"zz").unwrap();
+        }
+        let fs = NativeFs::new(&dir.0, "Wide").unwrap();
+        (dir, fs)
+    }
+
+    #[test]
+    fn parallel_scan_is_the_same_run_to_run() {
+        use std::collections::BTreeMap;
+        let (_dir, fs) = wide_fixture();
+        let multiset = |fs: &NativeFs| {
+            let (seen, summary) = scan_all(fs, usize::MAX);
+            let by_node: HashMap<u64, String> =
+                seen.iter().map(|e| (e.node.0, e.name.clone())).collect();
+            let mut set: BTreeMap<(String, String), usize> = BTreeMap::new();
+            for e in &seen {
+                let parent = by_node.get(&e.parent.0).cloned().unwrap_or_default();
+                *set.entry((parent, e.name.clone())).or_default() += 1;
+                // A folder is reported before what is in it.
+                if let Some(p) = seen.iter().position(|x| x.node == e.parent) {
+                    let me = seen.iter().position(|x| x.node == e.node).unwrap();
+                    assert!(p < me);
+                }
+            }
+            (seen.len(), summary, set)
+        };
+        let (n1, s1, set1) = multiset(&fs);
+        let (n2, s2, set2) = multiset(&fs);
+        assert_eq!(n1, 10 + 40 + 120 + 10);
+        assert_eq!((n1, s1, &set1), (n2, s2, &set2));
+
+        let build = |fs: &NativeFs| {
+            let cancel = AtomicBool::new(false);
+            crate::search::build(fs, &cancel, &mut |_| {})
+                .unwrap()
+                .unwrap()
+        };
+        let (a, b) = (build(&fs), build(&fs));
+        assert_eq!(a.len(), b.len());
+        for i in 0..a.len() {
+            assert_eq!(a.name(i), b.name(i));
+            assert_eq!(a.parent(i), b.parent(i));
+            assert_eq!(a.entry(i).unwrap().size, b.entry(i).unwrap().size);
+        }
+    }
+
+    #[test]
+    fn parallel_scan_breaks_promptly_and_runs_the_visitor_on_the_caller() {
+        let (_dir, fs) = wide_fixture();
+        let caller = std::thread::current().id();
+        let mut visited = 0_usize;
+        let summary = fs
+            .scan(&mut |_| {
+                assert_eq!(std::thread::current().id(), caller);
+                visited += 1;
+                if visited == 7 {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .unwrap();
+        assert_eq!(visited, 7);
+        assert_eq!(summary.entries, 7);
+        // Foreground workers scan the same way.
+        let fg = fs.clone().with_foreground_scan();
+        let (seen, _) = scan_all(&fg, usize::MAX);
+        assert_eq!(seen.len(), 180);
     }
 
     #[test]
