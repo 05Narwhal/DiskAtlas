@@ -38,7 +38,13 @@ const FILE_NAME: &str = "settings";
 /// The temporary file a save writes first, in the same folder.
 const TEMP_NAME: &str = "settings.tmp";
 /// Keys that may repeat, one line per value.
-const REPEATED_KEYS: [&str; 2] = ["pinned", "recent_image"];
+const REPEATED_KEYS: [&str; 4] = [
+    "pinned",
+    "recent_image",
+    // The folders visited and the files opened, for the sidebar extras (X3 L3).
+    "history.folders",
+    "history.files",
+];
 /// Prefixes of the key families; each key of a family is one hidden text entry.
 const FAMILY_PREFIXES: [&str; 8] = [
     // Widths of the list columns: `columns.<kind>.<column>` (X2 L4).
@@ -532,6 +538,11 @@ pub static SETTINGS: &[SettingDef] = &[
     hidden("sidebar.sections", Section::Advanced),
     // What the user hid from the sidebar: section keys and row keys, separated by commas.
     hidden("sidebar.hidden", Section::Advanced),
+    // The extra sidebar items the user added ("More places"): ids separated by commas. Absent
+    // means none are shown.
+    hidden("sidebar.extras", Section::Advanced),
+    hidden("history.folders", Section::Advanced),
+    hidden("history.files", Section::Advanced),
     // "on" while the disk view's header is collapsed to one line.
     hidden("disk_view.header_collapsed", Section::Advanced),
     hidden("window.quick_look", Section::Advanced),

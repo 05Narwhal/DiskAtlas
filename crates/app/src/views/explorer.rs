@@ -1639,11 +1639,12 @@ impl Explorer {
 
     /// "Open with": the system chooser of apps for the file under the cursor.
     fn open_with(&mut self, _: &context::OpenWith, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(path) = self.listing.read(cx).host_path_of_cursor(cx)
-            && !crate::platform::shell::open_with(window, &path)
-        {
-            self.ops_notice = Some("The app chooser is not available here yet.".into());
-            cx.notify();
+        if let Some(path) = self.listing.read(cx).host_path_of_cursor(cx) {
+            crate::state::extras::note_file(cx, &path);
+            if !crate::platform::shell::open_with(window, &path) {
+                self.ops_notice = Some("The app chooser is not available here yet.".into());
+                cx.notify();
+            }
         }
     }
 
