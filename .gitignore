@@ -37,3 +37,6 @@ rustc-ice-*.txt
 
 # Parallel work lanes (git worktrees)
 /.worktrees
+
+# Windows installer output (tools/package-windows.ps1)
+/dist

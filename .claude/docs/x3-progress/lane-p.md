@@ -57,3 +57,33 @@ Notes and asks:
 
 Julian's items addressed: 4 (logo, icon, banner). He should look at `assets/brand/preview-night.png` and `preview-day.png`.
 Next: P4 (after S4 and P3; S4 is not on `dev` yet: build without the service checkbox and leave an ask). `dev` fast-forward pending: P1 and P2 are still unverified by screenshot.
+
+## P4: installer and uninstaller (2026-11-20, Sonnet) ◆
+
+Done (spec 4.4, Z7, items 25 and 26), **without the index-service checkbox** (S4 is not on `dev`):
+- **New crate `crates/installer`**: `disk-atlas-setup.exe` (GPUI window, own caption, the app's day/night colour tokens, fonts and motion values copied into `ui.rs`; every change animated; reduced motion honoured through `DISK_ATLAS_REDUCED_MOTION`) and `disk-atlas-pack`.
+- **Screens**: Welcome (banner, version, scope and folder in one line, Install / Options) -> Options (For everyone / Just for me cards, folder with Change..., Start menu and Desktop shortcut) -> Progress (one animated bar, current file; the window will not close while it runs) -> Done (Launch) or Failed (message, Try again). Uninstaller: Confirm ("Keep my settings and search cache", on by default) -> Progress -> Done. Window 560x380.
+- **Elevation**: the window never runs elevated. "For everyone" relaunches only a worker (`--worker`, PowerShell `Start-Process -Verb RunAs`, no `unsafe`) that reports through a progress file the window reads; "Just for me" runs in-process. A refused UAC prompt says so.
+- **Install**: extracts to `<name>.da-new` and renames (a running exe fails with "Disk Atlas is still running"), writes `uninstall.exe` (the setup exe cut before the payload), `install-manifest.txt`, the Apps & features entry (HKLM or HKCU: name, version, publisher, location, icon, UninstallString, QuietUninstallString, EstimatedSize, no Modify/Repair) and App Paths. Upgrades in place (stale files of the old manifest are removed). A failed install removes what it created. Shortcuts go to the real Start menu and Desktop folders read from the registry (redirected Desktops work).
+- **Uninstall**: runs from a temp copy that deletes itself afterwards; removes the manifest's files and shortcuts, both registry keys, runs `disk-atlas-helper.exe --uninstall` (the device service the app registers), optionally the settings (`%APPDATA%\DiskAtlas`) and cache (`%LOCALAPPDATA%\DiskAtlas`), empty folders, then the folder.
+- **Payload**: app, helper, `pdfium.dll` (bblanchon chromium/8165), `ffmpeg.exe` and `ffprobe.exe` (gyan.dev 9.1 essentials, GPL), licences. Both downloads are pinned by SHA-256 in `tools/package-windows.ps1` (the hash is what I measured; I could not compare it with a publisher's list). `-Debug` builds a quick test installer; the release one takes the app's fat LTO.
+- **Command line**: `--silent [--user] [--dir D] [--desktop] [--no-start-menu]`, `uninstall.exe --silent [--delete-data]`, `--theme day|night`, and `--user`/`--dir` preselect the window.
+- Tests (lean): payload round trip and zip-slip/damaged trailer, manifest round trip and refusal of paths that leave the folder, worker arguments and events, `.lnk` structure, env expansion (7). The `.lnk` is also checked for real: read back with `WScript.Shell` and launched (ignored test `write_sample_for_manual_check`).
+
+Verified on this machine (debug package, a temp folder, Just me): silent and GUI install, 13 files, registry entries, Start menu and desktop shortcuts, silent and GUI uninstall (all removed, temp copy gone), the worker protocol run by hand, screenshots day and night of Welcome, Options, Progress, Done, Confirm, Removed and Failed (`shots/p4-*.png`, untracked). Gates: fmt, clippy `-D warnings` for the workspace, `cargo test --workspace` pass.
+
+**Not verified (needs Julian or a clean user):**
+- The "For everyone" path: the UAC prompt, Program Files, the shared Start menu, HKLM, the worker's progress file. It cannot be driven from here.
+- The **release** build and its size (only `-Debug` was packed; the debug payload is 108 MB, the release one will differ).
+- 150 % DPI; the installer on a clean user; SmartScreen will warn (unsigned): "More info", "Run anyway".
+- Reduced motion; the Change... folder dialog; upgrading over an older install while the app runs.
+- Not shown anywhere: the Z3 service text (no service yet).
+
+Left / asks:
+- **Ask for S4 (or the lane that lands the service):** add the service binary to the payload (`tools/package-windows.ps1` stage step), the Z3 checkbox (For everyone only, off for Just me) with its privacy text on the Options screen (there is room), install through the service's own entry point in `job.rs::install` and remove it in `job.rs::uninstall`; the manifest already lists files, so only the service registration is new.
+- No `unsafe` in this unit (registry through `winreg`, elevation through PowerShell, shortcuts written by hand), so nothing for lane S to review. New dependency: `winreg` 0.56 (MIT, already in the lock file), recorded in `Cargo.toml`; `embed-resource` build dependency reused.
+- `dev` fast-forward pending: the branch still holds P1 and P2, which have no screenshot of the running app (see above); the installer itself is verified.
+- The installer's colour, type and motion values are copies of `crates/app/src/theme/`; if the theme changes, `ui.rs` needs the same edit.
+
+Julian's items addressed: 25 (every dependency in one installer, except the service), 26 (own installer and uninstaller). Check on a clean user: install For everyone, Apps & features entry, uninstall.
+Next: P4 was the last unit of lane P.

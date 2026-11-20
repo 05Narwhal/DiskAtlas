@@ -4,6 +4,7 @@ members = [
     "crates/app",
     "crates/helper",
     "crates/index-service",
+    "crates/installer",
     "crates/lib",
     "crates/libarchive-sys",
 ]
@@ -224,6 +225,11 @@ plist = "1.10"
 # its icon (resource 1, which GPUI loads for the window class). MIT; already in the lock file
 # through another build tree; release 3.0.12.
 embed-resource = "3.0"
+
+# Registry for the installer (X3 P4, `crates/installer`): the Apps & features entry, App Paths and the
+# shell folder locations. MIT, 0.56.0 (already in the lock file through another tree); a safe wrapper,
+# so the installer has no `unsafe` registry code.
+winreg = "0.56"
 
 # Shell COM for `platform/shell.rs` (decision X6): Quick access, known folders, shell icons and
 # thumbnails. Same minor as GPUI's copy, already in the lock file. MIT OR Apache-2.0.

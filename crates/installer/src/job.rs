@@ -1,0 +1,622 @@
+// Disk Atlas - A cross-platform filesystem explorer.
+//
+// Copyright (C) 2026 Julian A. Loy.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//
+// See the LICENSE file for the full license text.
+
+//! The two jobs, install and uninstall, and how they run.
+//!
+//! A job runs in the setup process itself, or, when it needs administrator rights ("For everyone")
+//! and the process has none, in a second copy of the exe started through the UAC prompt
+//! (`--worker`). The window never runs elevated. The worker reports through a progress file the
+//! window reads; both ways produce the same [`Event`]s.
+//!
+//! The install writes `install-manifest.txt` into the folder: the scope, every file and every
+//! shortcut it made. The uninstaller removes exactly those, never "the folder", so a wrong
+//! registry value cannot make it delete something else.
+
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+
+use crate::lnk::{self, Shortcut};
+use crate::payload::{self, Payload};
+use crate::win;
+
+/// The file in the install folder that lists what was installed.
+pub const MANIFEST: &str = "install-manifest.txt";
+/// The version of the program being installed (the workspace version).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Who the install is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// Every user: Program Files, the shared Start menu, administrator rights.
+    All,
+    /// The current user: no administrator rights.
+    User,
+}
+
+impl Scope {
+    fn word(self) -> &'static str {
+        match self {
+            Scope::All => "all",
+            Scope::User => "user",
+        }
+    }
+
+    fn parse(word: &str) -> Option<Scope> {
+        match word {
+            "all" => Some(Scope::All),
+            "user" => Some(Scope::User),
+            _ => None,
+        }
+    }
+}
+
+/// What the Options screen decides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallOptions {
+    pub scope: Scope,
+    pub dir: PathBuf,
+    pub start_menu: bool,
+    pub desktop: bool,
+}
+
+impl InstallOptions {
+    /// The defaults of the Welcome screen: for everyone, a Start menu entry, no desktop icon.
+    pub fn defaults() -> InstallOptions {
+        InstallOptions {
+            scope: Scope::All,
+            dir: win::default_dir(Scope::All),
+            start_menu: true,
+            desktop: false,
+        }
+    }
+}
+
+/// Something to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Job {
+    Install(InstallOptions),
+    Uninstall { dir: PathBuf, keep_data: bool },
+}
+
+/// What a running job says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    Progress { done: u64, total: u64, file: String },
+    Done { note: Option<String> },
+    Failed(String),
+}
+
+fn clean(text: &str) -> String {
+    text.replace(['\t', '\r', '\n'], " ")
+}
+
+impl Event {
+    fn to_line(&self) -> String {
+        match self {
+            Event::Progress { done, total, file } => format!("P\t{done}\t{total}\t{}", clean(file)),
+            Event::Done { note } => format!("D\t{}", clean(note.as_deref().unwrap_or(""))),
+            Event::Failed(message) => format!("F\t{}", clean(message)),
+        }
+    }
+
+    fn from_line(line: &str) -> Option<Event> {
+        let mut parts = line.splitn(4, '\t');
+        match parts.next()? {
+            "P" => Some(Event::Progress {
+                done: parts.next()?.parse().ok()?,
+                total: parts.next()?.parse().ok()?,
+                file: parts.next()?.to_owned(),
+            }),
+            "D" => {
+                let note = parts.next().unwrap_or("");
+                Some(Event::Done {
+                    note: (!note.is_empty()).then(|| note.to_owned()),
+                })
+            }
+            "F" => Some(Event::Failed(parts.next()?.to_owned())),
+            _ => None,
+        }
+    }
+}
+
+/// The command line of a worker process for `job`, reporting to `progress`.
+pub fn worker_args(job: &Job, progress: &Path) -> Vec<String> {
+    let flag = |on: bool| if on { "1" } else { "0" }.to_owned();
+    let mut args = vec!["--worker".to_owned()];
+    match job {
+        Job::Install(o) => args.extend([
+            "install".to_owned(),
+            "--scope".to_owned(),
+            o.scope.word().to_owned(),
+            "--dir".to_owned(),
+            o.dir.display().to_string(),
+            "--start-menu".to_owned(),
+            flag(o.start_menu),
+            "--desktop".to_owned(),
+            flag(o.desktop),
+        ]),
+        Job::Uninstall { dir, keep_data } => args.extend([
+            "uninstall".to_owned(),
+            "--dir".to_owned(),
+            dir.display().to_string(),
+            "--keep".to_owned(),
+            flag(*keep_data),
+        ]),
+    }
+    args.extend(["--progress".to_owned(), progress.display().to_string()]);
+    args
+}
+
+/// Reads what [`worker_args`] wrote (the arguments after `--worker`).
+pub fn parse_worker_args(args: &[String]) -> Option<(Job, PathBuf)> {
+    let kind = args.first()?;
+    let value = |name: &str| {
+        args.iter()
+            .position(|arg| arg == name)
+            .and_then(|at| args.get(at + 1))
+    };
+    let progress = PathBuf::from(value("--progress")?);
+    let dir = PathBuf::from(value("--dir")?);
+    let job = match kind.as_str() {
+        "install" => Job::Install(InstallOptions {
+            scope: Scope::parse(value("--scope")?)?,
+            dir,
+            start_menu: value("--start-menu")? == "1",
+            desktop: value("--desktop")? == "1",
+        }),
+        "uninstall" => Job::Uninstall {
+            dir,
+            keep_data: value("--keep")? == "1",
+        },
+        _ => return None,
+    };
+    Some((job, progress))
+}
+
+/// The manifest, read back.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Manifest {
+    scope: Option<Scope>,
+    files: Vec<PathBuf>,
+    shortcuts: Vec<PathBuf>,
+}
+
+impl Manifest {
+    fn render(&self) -> String {
+        let mut text = format!("disk-atlas-install 1\nversion={VERSION}\n");
+        if let Some(scope) = self.scope {
+            text.push_str(&format!("scope={}\n", scope.word()));
+        }
+        for file in &self.files {
+            text.push_str(&format!("file={}\n", file.display()));
+        }
+        for link in &self.shortcuts {
+            text.push_str(&format!("shortcut={}\n", link.display()));
+        }
+        text
+    }
+
+    fn parse(text: &str) -> Result<Manifest> {
+        let mut lines = text.lines();
+        if lines.next() != Some("disk-atlas-install 1") {
+            bail!("this folder was not installed by the Disk Atlas installer");
+        }
+        let mut manifest = Manifest::default();
+        for line in lines {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            match key {
+                "scope" => manifest.scope = Scope::parse(value),
+                "file" => {
+                    let path = PathBuf::from(value);
+                    // Only plain relative paths: nothing the uninstaller deletes may leave the folder.
+                    let plain = path.components().all(|c| matches!(c, Component::Normal(_)));
+                    if !plain || value.is_empty() {
+                        bail!("the install list holds a path outside the folder: {value}");
+                    }
+                    manifest.files.push(path);
+                }
+                "shortcut" => manifest.shortcuts.push(PathBuf::from(value)),
+                _ => {}
+            }
+        }
+        Ok(manifest)
+    }
+
+    fn read(dir: &Path) -> Result<Manifest> {
+        let text = fs::read_to_string(dir.join(MANIFEST))
+            .with_context(|| format!("{} has no install list", dir.display()))?;
+        Manifest::parse(&text)
+    }
+}
+
+/// The scope an uninstall of `dir` belongs to.
+pub fn installed_scope(dir: &Path) -> Option<Scope> {
+    Manifest::read(dir).ok().and_then(|m| m.scope)
+}
+
+/// Turns an error into a sentence a person can act on.
+fn friendly(error: &anyhow::Error) -> String {
+    let io_error = error.chain().find_map(|c| c.downcast_ref::<io::Error>());
+    match io_error {
+        Some(e) if matches!(e.raw_os_error(), Some(32 | 33)) => {
+            "Disk Atlas is still running. Close it and try again.".to_owned()
+        }
+        Some(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            "Windows did not allow writing there. Pick another folder, or choose \"For everyone\"."
+                .to_owned()
+        }
+        _ => format!("{error:#}"),
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
+/// Removes a file; a file that is not there counts as removed.
+fn remove_file(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+fn install(o: &InstallOptions, exe: &Path, emit: &mut dyn FnMut(Event)) -> Result<Option<String>> {
+    let mut payload = Payload::open(exe)?;
+    fs::create_dir_all(&o.dir).with_context(|| format!("creating {}", o.dir.display()))?;
+    let old = Manifest::read(&o.dir).unwrap_or_default();
+    let entries = payload.entries.clone();
+    let program_len = payload.layout.exe_len;
+    let total = payload.total.saturating_add(program_len);
+    let mut done: u64 = 0;
+    let mut created: Vec<PathBuf> = Vec::new();
+    let mut manifest = Manifest {
+        scope: Some(o.scope),
+        ..Manifest::default()
+    };
+    let mut notes: Vec<String> = Vec::new();
+
+    let result = (|| -> Result<()> {
+        for entry in &entries {
+            emit(Event::Progress {
+                done,
+                total,
+                file: file_name(&entry.path),
+            });
+            let target = o.dir.join(&entry.path);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let existed = target.exists();
+            let mut temp_name = target.as_os_str().to_owned();
+            temp_name.push(".da-new");
+            let temp = PathBuf::from(temp_name);
+            let written = File::create(&temp)
+                .map_err(anyhow::Error::from)
+                .and_then(|mut out| {
+                    payload.copy_entry(entry, &mut out)?;
+                    out.flush()?;
+                    Ok(())
+                })
+                .and_then(|()| fs::rename(&temp, &target).map_err(anyhow::Error::from));
+            if let Err(e) = written {
+                remove_file(&temp).ok();
+                return Err(e.context(format!("writing {}", entry.path.display())));
+            }
+            if !existed {
+                created.push(target);
+            }
+            manifest.files.push(entry.path.clone());
+            done = done.saturating_add(entry.size);
+        }
+        emit(Event::Progress {
+            done,
+            total,
+            file: "uninstall.exe".to_owned(),
+        });
+        let uninstaller = o.dir.join("uninstall.exe");
+        if !uninstaller.exists() {
+            created.push(uninstaller.clone());
+        }
+        payload::copy_program(exe, &uninstaller).context("writing uninstall.exe")?;
+        manifest.files.push(PathBuf::from("uninstall.exe"));
+
+        let target = o.dir.join("disk-atlas.exe");
+        let links = [
+            (o.start_menu, false, "Start menu"),
+            (o.desktop, true, "Desktop"),
+        ];
+        for (wanted, desktop, place) in links {
+            if !wanted {
+                continue;
+            }
+            let Some(folder) = win::shell_folder(o.scope, desktop) else {
+                notes.push(format!("The {place} shortcut could not be made."));
+                continue;
+            };
+            let link = folder.join("Disk Atlas.lnk");
+            let bytes = lnk::encode(&Shortcut {
+                target: &target,
+                working_dir: &o.dir,
+                description: "Disk Atlas",
+                icon: &target,
+            });
+            match fs::write(&link, bytes) {
+                Ok(()) => manifest.shortcuts.push(link),
+                Err(_) => notes.push(format!("The {place} shortcut could not be made.")),
+            }
+        }
+        // Files an older version had and this one does not.
+        let keep: HashSet<&PathBuf> = manifest.files.iter().collect();
+        for stale in old.files.iter().filter(|f| !keep.contains(f)) {
+            remove_file(&o.dir.join(stale)).ok();
+        }
+        fs::write(o.dir.join(MANIFEST), manifest.render()).context("writing the install list")?;
+        win::register(
+            o.scope,
+            &win::Registration {
+                version: VERSION,
+                dir: &o.dir,
+                size_kb: u32::try_from(total / 1024).unwrap_or(u32::MAX),
+            },
+        )?;
+        Ok(())
+    })();
+
+    if let Err(error) = result {
+        for path in created {
+            remove_file(&path).ok();
+        }
+        for link in &manifest.shortcuts {
+            remove_file(link).ok();
+        }
+        return Err(error);
+    }
+    Ok((!notes.is_empty()).then(|| notes.join(" ")))
+}
+
+fn data_dirs() -> Vec<PathBuf> {
+    ["APPDATA", "LOCALAPPDATA"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .filter(|value| !value.is_empty())
+        .map(|base| PathBuf::from(base).join("DiskAtlas"))
+        .collect()
+}
+
+fn uninstall(dir: &Path, keep_data: bool, emit: &mut dyn FnMut(Event)) -> Result<Option<String>> {
+    let manifest = Manifest::read(dir)?;
+    let scope = manifest.scope.unwrap_or(Scope::User);
+    let mut notes: Vec<String> = Vec::new();
+
+    let helper = dir.join("disk-atlas-helper.exe");
+    if helper.is_file() {
+        // The device helper service is registered by the app, elevated; the helper removes it.
+        let removed = std::process::Command::new(&helper)
+            .arg("--uninstall")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !removed {
+            notes.push(
+                "The disk helper service could not be removed; run the uninstaller as administrator to remove it."
+                    .to_owned(),
+            );
+        }
+    }
+
+    let total = manifest.files.len() as u64;
+    for (index, file) in manifest.files.iter().enumerate() {
+        emit(Event::Progress {
+            done: index as u64,
+            total,
+            file: file_name(file),
+        });
+        remove_file(&dir.join(file)).with_context(|| format!("removing {}", file.display()))?;
+    }
+    for link in &manifest.shortcuts {
+        remove_file(link).ok();
+    }
+    win::unregister(scope);
+    if !keep_data {
+        for data in data_dirs() {
+            fs::remove_dir_all(&data).ok();
+        }
+    }
+    // Empty folders, deepest first, then the list and the folder itself.
+    let mut folders: Vec<PathBuf> = manifest
+        .files
+        .iter()
+        .flat_map(|f| {
+            f.ancestors()
+                .skip(1)
+                .map(Path::to_path_buf)
+                .collect::<Vec<_>>()
+        })
+        .filter(|p| !p.as_os_str().is_empty())
+        .collect();
+    folders.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+    folders.dedup();
+    for folder in folders {
+        fs::remove_dir(dir.join(folder)).ok();
+    }
+    remove_file(&dir.join(MANIFEST)).ok();
+    fs::remove_dir(dir).ok();
+    Ok((!notes.is_empty()).then(|| notes.join(" ")))
+}
+
+/// Runs `job` here, in this process, reporting through `emit`.
+pub fn run(job: &Job, exe: &Path, emit: &mut dyn FnMut(Event)) {
+    let result = match job {
+        Job::Install(options) => install(options, exe, emit),
+        Job::Uninstall { dir, keep_data } => uninstall(dir, *keep_data, emit),
+    };
+    emit(match result {
+        Ok(note) => Event::Done { note },
+        Err(error) => Event::Failed(friendly(&error)),
+    });
+}
+
+/// The worker process: runs `job` and writes every event to `progress`.
+pub fn run_worker(job: &Job, exe: &Path, progress: &Path) -> bool {
+    let Ok(mut file) = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(progress)
+    else {
+        return false;
+    };
+    let mut ok = false;
+    run(job, exe, &mut |event| {
+        ok = matches!(event, Event::Done { .. });
+        writeln!(file, "{}", event.to_line()).ok();
+        file.flush().ok();
+    });
+    ok
+}
+
+fn needs_elevation(job: &Job) -> bool {
+    let scope = match job {
+        Job::Install(options) => Some(options.scope),
+        Job::Uninstall { dir, .. } => installed_scope(dir),
+    };
+    scope == Some(Scope::All) && !win::is_elevated()
+}
+
+/// Starts `job` on its own thread (through the UAC prompt when it needs rights) and returns the
+/// stream of its events. The last event is `Done` or `Failed`.
+pub fn start(job: Job, exe: PathBuf) -> Receiver<Event> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        if needs_elevation(&job) {
+            run_elevated(&job, &exe, &tx);
+        } else {
+            run(&job, &exe, &mut |event| {
+                tx.send(event).ok();
+            });
+        }
+    });
+    rx
+}
+
+fn run_elevated(job: &Job, exe: &Path, tx: &Sender<Event>) {
+    let progress =
+        std::env::temp_dir().join(format!("disk-atlas-setup-{}.log", std::process::id()));
+    fs::write(&progress, "").ok();
+    let args = worker_args(job, &progress);
+    let worker = {
+        let exe = exe.to_path_buf();
+        thread::spawn(move || win::run_elevated(&exe, &args))
+    };
+    let mut seen = 0usize;
+    let mut finished = false;
+    let mut drain = |finished: &mut bool| {
+        let text = fs::read_to_string(&progress).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        for line in lines.iter().skip(seen) {
+            if let Some(event) = Event::from_line(line) {
+                *finished |= !matches!(event, Event::Progress { .. });
+                tx.send(event).ok();
+            }
+        }
+        seen = lines.len();
+    };
+    while !worker.is_finished() {
+        drain(&mut finished);
+        thread::sleep(Duration::from_millis(80));
+    }
+    let status = worker
+        .join()
+        .map_err(|_| anyhow!("the elevated installer crashed"))
+        .and_then(|r| r);
+    drain(&mut finished);
+    if !finished {
+        let cancelled = status
+            .as_ref()
+            .is_ok_and(|s| s.code() == Some(win::ERROR_CANCELLED));
+        tx.send(Event::Failed(if cancelled {
+            "Administrator permission was not given, so nothing was installed.".to_owned()
+        } else {
+            "The installer stopped before it finished.".to_owned()
+        }))
+        .ok();
+    }
+    fs::remove_file(&progress).ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_round_trips_and_refuses_paths_that_leave_the_folder() {
+        let manifest = Manifest {
+            scope: Some(Scope::All),
+            files: vec![
+                PathBuf::from("disk-atlas.exe"),
+                PathBuf::from(r"licenses\ffmpeg.txt"),
+            ],
+            shortcuts: vec![PathBuf::from(r"C:\x\Disk Atlas.lnk")],
+        };
+        assert_eq!(Manifest::parse(&manifest.render()).unwrap(), manifest);
+        for bad in [
+            "file=..\\evil.dll",
+            "file=C:\\Windows\\x.dll",
+            "file=\\\\srv\\share\\x",
+            "file=",
+        ] {
+            let text = format!("disk-atlas-install 1\n{bad}\n");
+            assert!(Manifest::parse(&text).is_err(), "{bad}");
+        }
+        assert!(Manifest::parse("something else\nfile=a\n").is_err());
+    }
+
+    #[test]
+    fn worker_arguments_and_events_survive_the_trip() {
+        let job = Job::Install(InstallOptions {
+            scope: Scope::User,
+            dir: PathBuf::from(r"C:\Users\O'Brien\Apps\Disk Atlas"),
+            start_menu: true,
+            desktop: false,
+        });
+        let args = worker_args(&job, Path::new(r"C:\t\p.log"));
+        let (back, progress) = parse_worker_args(&args[1..]).unwrap();
+        assert_eq!(back, job);
+        assert_eq!(progress, Path::new(r"C:\t\p.log"));
+        let event = Event::Progress {
+            done: 5,
+            total: 9,
+            file: "a b.dll".to_owned(),
+        };
+        assert_eq!(Event::from_line(&event.to_line()), Some(event));
+        let failed = Event::Failed("two\nlines".to_owned());
+        assert_eq!(
+            Event::from_line(&failed.to_line()),
+            Some(Event::Failed("two lines".to_owned()))
+        );
+    }
+}
