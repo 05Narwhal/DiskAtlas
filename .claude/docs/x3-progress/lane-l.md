@@ -48,3 +48,24 @@ Asks:
 Julian's items addressed (spec numbering): 1, 2 (code check only), 3, 14.
 
 Next: L3.
+
+## L3 part 1 (2026-11-20): drag with live reflow done and checked on screen; hidden extras (Z12) NOT done
+
+Done (spec 2.3, first half):
+- New `components/reflow.rs`: a drag that closes the dragged item's own place and opens a gap of its height where it would land, the rows between slide with `Disclosure` (STANDARD in, exit out, reduced = fade). The slot is chosen from the rectangles measured **before** the drag (`measured`, a canvas per item), compared with the pointer's y at each item's midpoint, so the gap cannot chase the pointer. `slot_at`, `final_index` are pure; 3 tests (original-layout slot, end index, skipped items).
+- Sections: grip drag in edit mode (as before), now live; drop is handled once on the list (`on_drop::<DragSection>`), `reorder_to_slot` saves. The per-section drop outline is gone.
+- Pins: a pinned row drag (edit mode or not) is live inside the Pinned section; drop on the section calls `pins::edit(from, Some(final_index))`. The per-row outline and per-row drop are gone. Dropping outside the list cancels (nothing moves); `reflow` is cleared on the next frame when no drag is active.
+- Keyboard: pins still have Move up / Move down in the context menu; sections have no keyboard reorder (they never had).
+- Checked on screen (dark, isolated `APPDATA` in the scratchpad, not Julian's settings): Desktop pin dragged down over Documents: its place closed, gap opened before Documents, ghost followed, drop landed there. Pinned section dragged above This computer in edit mode: gap the height of the section, drop landed there. Shots `shots/l3-pin-mid.png`, `l3-pin-end.png`, `l3-sec-mid.png`, `l3-sec-end.png`.
+- "Across sections": sections move among the sections as blocks. A row moving from one section into another (e.g. a place into Pinned) is not built; drag of a folder onto the Pinned heading still pins it as before.
+
+Left for L3 part 2 (Z12, "hidden extra sidebar items"):
+- Not started. Plan: new `Section::Extras` ("More places") in `state/sidebar_layout.rs`, rows opt-in through a new `sidebar.extras` list (an eye shows/hides one; absent = hidden, so a new install shows nothing), all of them visible dim while customizing. Rows: Music, Videos, Saved Games (`pins::known_dirs`, `shell::known_folder`), Libraries (`%APPDATA%\Microsoft\Windows\Libraries\*.library-ms`, first `<url>`, hostile text, capped), WSL distros (`\wsl.localhost\` listing on the background executor), Frequent folders and Recent files (needs a new small history: visit counts and last opened, saved as settings keys, capped).
+- Already in the app and not repeated: Labels section (one smart folder per colour in use), Cloud and apps (OneDrive, iCloud), mapped drives (host roots under This computer). Network Shortcuts needs `IShellLink` (COM, `unsafe`): leave to opus-engineer plus an ask for S, or skip.
+- Label smart folders still run today's search (S3 not on `dev`).
+
+Asks: none (no `unsafe` in this part).
+
+Julian's items addressed (spec numbering): 16 (drag half only).
+
+Next: L3 part 2 (Z12 extras), then L4. Light theme and 150 % not checked.
