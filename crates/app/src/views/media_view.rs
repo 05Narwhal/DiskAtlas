@@ -89,6 +89,8 @@ pub struct MediaView {
     shown_frames: u32,
     prep: Duration,
     since_log: Instant,
+    /// The centre glyph after a play or pause: when it started and whether it shows play.
+    flash: Option<(Instant, bool)>,
 }
 
 impl MediaView {
@@ -143,6 +145,7 @@ impl MediaView {
             shown_frames: 0,
             prep: Duration::ZERO,
             since_log: now,
+            flash: None,
         }
     }
 
@@ -176,6 +179,8 @@ impl MediaView {
         } else {
             player.toggle();
         }
+        let playing = self.ended || player.is_playing();
+        self.flash = Some((Instant::now(), playing));
         self.last_activity = Instant::now();
         cx.notify();
     }
@@ -270,7 +275,19 @@ impl MediaView {
                 (self.shown - step).max(target)
             };
         }
-        let fading = (self.shown - target).abs() > f32::EPSILON;
+        let flashing = match self.flash {
+            Some((at, _)) if at.elapsed() < motion::MEDIA_FLASH => {
+                changed = true;
+                true
+            }
+            Some(_) => {
+                self.flash = None;
+                changed = true;
+                false
+            }
+            None => false,
+        };
+        let fading = flashing || (self.shown - target).abs() > f32::EPSILON;
         changed |= (self.shown - before).abs() > f32::EPSILON;
         // The bar and the clock move only when a pixel or a second does.
         let at = player.position();
@@ -564,6 +581,47 @@ impl MediaView {
             })
     }
 
+    /// The large play or pause glyph that scales in and fades out after a click. Not hit-tested.
+    fn flash_glyph(&self, colors: &Colors) -> Option<gpui::Div> {
+        let (at, playing) = self.flash?;
+        let t = (at.elapsed().as_secs_f32() / motion::MEDIA_FLASH.as_secs_f32()).min(1.0);
+        let opacity = 1.0 - t;
+        let scale = if self.reduced_motion {
+            1.0
+        } else {
+            motion::lerp(0.7, 1.15, t)
+        };
+        let diameter = metrics::MEDIA_FLASH_SIZE * scale;
+        Some(
+            div()
+                .absolute()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(opacity)
+                .child(
+                    div()
+                        .size(diameter)
+                        .rounded_full()
+                        .bg(colors.well)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            svg()
+                                .path(if playing {
+                                    icon::MEDIA_PLAY
+                                } else {
+                                    icon::MEDIA_PAUSE
+                                })
+                                .size(diameter * 0.5)
+                                .text_color(colors.ink),
+                        ),
+                ),
+        )
+    }
+
     /// Title, artist, album, codec lines under an audio file's cover.
     fn facts(&self, colors: &Colors) -> gpui::Div {
         let rows = self.media.facts().into_iter().map(|(label, value)| {
@@ -641,6 +699,7 @@ impl Render for MediaView {
             .flex_1()
             .min_h_0()
             .child(surface)
+            .when(video, |stage| stage.children(self.flash_glyph(&colors)))
             .when(video, |stage| {
                 stage.children(player.as_ref().map(|player| {
                     div()

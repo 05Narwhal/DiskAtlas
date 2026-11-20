@@ -69,6 +69,7 @@ use crate::views::model_view::{self, ModelView};
 use crate::views::office_view::OfficeView;
 use crate::views::pdf_view::PdfView;
 use crate::views::table_view::TableView;
+use crate::views::zoom_pan::ZoomPan;
 
 /// A horizontal key press scrolls the text by this fraction of its width.
 const HORIZONTAL_STEP_DIVISOR: f32 = 4.0;
@@ -185,6 +186,8 @@ pub struct QuickLookPanel {
     scrolled_for: u64,
     /// The Details tab's rows, with the generation they were built for.
     detail_rows: Option<(u64, Arc<[DetailRow]>)>,
+    /// Zoom and pan of the picture on screen.
+    zoom: ZoomPan,
     /// Read once: the fade is not played.
     reduced_motion: bool,
     /// Held by the panel's root, so the `QuickLook` key context is on the focus path while the
@@ -222,6 +225,7 @@ impl QuickLookPanel {
             widest: None,
             scrolled_for: 0,
             detail_rows: None,
+            zoom: ZoomPan::default(),
             reduced_motion,
             focus: cx.focus_handle(),
             _subscription: subscription,
@@ -722,7 +726,9 @@ impl QuickLookPanel {
             LoadState::Ready(Preview::Text(text)) => self
                 .text_tab(&text, generation, colors, cx)
                 .into_any_element(),
-            LoadState::Ready(Preview::Image(image)) => Self::image_tab(&image).into_any_element(),
+            LoadState::Ready(Preview::Image(image)) => {
+                self.image_tab(&image, colors, cx).into_any_element()
+            }
             LoadState::Ready(Preview::Model(model)) => self.model_tab(&model, colors, cx),
             LoadState::Ready(Preview::Media(media)) => self.media_tab(&media, colors, cx),
             LoadState::Ready(Preview::Table(table)) => self.table_tab(&table, cx),
@@ -837,7 +843,7 @@ impl QuickLookPanel {
                     .size_full()
                     .flex()
                     .flex_col()
-                    .child(div().flex_1().min_h_0().child(Self::image_tab(poster)))
+                    .child(div().flex_1().min_h_0().child(Self::still_image(poster)))
                     .child(
                         div()
                             .flex_none()
@@ -1185,9 +1191,131 @@ impl QuickLookPanel {
             )
     }
 
-    /// A picture inside the well's inner margin, fitted and never drawn past 2x its size. Its
-    /// size is in the header.
-    fn image_tab(image: &ImagePreview) -> Div {
+    /// A picture inside the well's inner margin, fitted and never drawn past 2x its size, with
+    /// zoom and pan (X3 P1): the wheel zooms around the pointer, a drag pans, a double click
+    /// toggles fit and 100 %, `0` fits, `+` and `-` step. Its size is in the header.
+    fn image_tab(&mut self, image: &ImagePreview, colors: &Colors, cx: &mut Context<Self>) -> Div {
+        self.zoom.follow(Arc::as_ptr(&image.image) as usize);
+        let picture = (image.width, image.height);
+        let limit = metrics::QUICK_LOOK_IMAGE_MAX_SCALE;
+        let element = if self.zoom.is_fitted() {
+            // An id lets GPUI step an animated picture's frames.
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    img(ImageSource::Render(Arc::clone(&image.image)))
+                        .id("quick-look-image")
+                        .object_fit(ObjectFit::Contain)
+                        .size_full()
+                        .max_w(px(image.width as f32 * limit))
+                        .max_h(px(image.height as f32 * limit)),
+                )
+        } else {
+            let (w, h) = self.zoom.display_size(picture);
+            let (pan_x, pan_y) = self.zoom.pan();
+            let (sw, sh) = self.zoom.stage();
+            div().size_full().child(
+                img(ImageSource::Render(Arc::clone(&image.image)))
+                    .id("quick-look-image")
+                    .absolute()
+                    .left(px((sw - w) / 2.0 + pan_x))
+                    .top(px((sh - h) / 2.0 + pan_y))
+                    .w(px(w))
+                    .h(px(h)),
+            )
+        };
+        let chip_opacity = self.zoom.chip_opacity(self.reduced_motion);
+        if chip_opacity > 0.0 {
+            // The chip fades by repainting, so keep the frames coming while it is up.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(16))
+                    .await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            })
+            .detach();
+        }
+        let stage_bounds = self.zoom.bounds.clone();
+        let dragging = self.zoom.dragging();
+        let zoomed = !self.zoom.is_fitted();
+        let chip = (chip_opacity > 0.0).then(|| {
+            div()
+                .absolute()
+                .bottom(space::S12)
+                .right(space::S12)
+                .px(space::S8)
+                .py(space::S4)
+                .rounded(radius::mark())
+                .bg(colors.well)
+                .text_color(colors.ink2)
+                .text_size(text::SMALL.size)
+                .opacity(chip_opacity)
+                .child(self.zoom.chip_text(picture))
+        });
+        div().size_full().p(metrics::QUICK_LOOK_IMAGE_INSET).child(
+            div()
+                .id("quick-look-stage")
+                .relative()
+                .size_full()
+                .overflow_hidden()
+                .when(zoomed, |stage| stage.cursor_grab())
+                .when(dragging, |stage| stage.cursor_grabbing())
+                .child(element)
+                .children(chip)
+                .child(
+                    gpui::canvas(
+                        move |bounds, _, _| stage_bounds.set(bounds),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+                .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, _, cx| {
+                    let dy = f32::from(event.delta.pixel_delta(px(20.0)).y);
+                    let at = this.zoom_focus(event.position);
+                    let picture = this.image_size(cx);
+                    this.zoom.zoom_at(1.0015_f32.powf(dy), at, picture);
+                    cx.notify();
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                        let picture = this.image_size(cx);
+                        if event.click_count >= 2 {
+                            let at = this.zoom_focus(event.position);
+                            this.zoom.toggle_actual(at, picture);
+                        } else {
+                            this.zoom.begin_drag((
+                                f32::from(event.position.x),
+                                f32::from(event.position.y),
+                            ));
+                        }
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                    let picture = this.image_size(cx);
+                    let pointer = (f32::from(event.position.x), f32::from(event.position.y));
+                    if this.zoom.drag_to(pointer, picture) {
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, _| this.zoom.end_drag()),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, _| this.zoom.end_drag()),
+                ),
+        )
+    }
+
+    /// A picture fitted in the well, with no zoom (the shell thumbnail over a notice).
+    fn still_image(image: &ImagePreview) -> Div {
         let limit = metrics::QUICK_LOOK_IMAGE_MAX_SCALE;
         div()
             .size_full()
@@ -1196,14 +1324,49 @@ impl QuickLookPanel {
             .justify_center()
             .p(metrics::QUICK_LOOK_IMAGE_INSET)
             .child(
-                // An id lets GPUI step an animated picture's frames.
                 img(ImageSource::Render(Arc::clone(&image.image)))
-                    .id("quick-look-image")
+                    .id("quick-look-still")
                     .object_fit(ObjectFit::Contain)
                     .size_full()
                     .max_w(px(image.width as f32 * limit))
                     .max_h(px(image.height as f32 * limit)),
             )
+    }
+
+    /// The size of the picture on screen, 0 by 0 when none is.
+    fn image_size(&self, cx: &Context<Self>) -> (u32, u32) {
+        match self.quick_look.read(cx).state() {
+            LoadState::Ready(Preview::Image(image)) => (image.width, image.height),
+            _ => (0, 0),
+        }
+    }
+
+    /// `position` as pixels from the picture stage's centre.
+    fn zoom_focus(&self, position: gpui::Point<Pixels>) -> (f32, f32) {
+        let b = self.zoom.bounds.get();
+        (
+            f32::from(position.x - b.origin.x) - f32::from(b.size.width) / 2.0,
+            f32::from(position.y - b.origin.y) - f32::from(b.size.height) / 2.0,
+        )
+    }
+
+    /// Runs `act` on the zoom when a picture is on screen; false when none is.
+    fn with_image_zoom(
+        &mut self,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut ZoomPan, (u32, u32)),
+    ) -> bool {
+        let quick_look = self.quick_look.read(cx);
+        if quick_look.tab() != Tab::Preview {
+            return false;
+        }
+        let LoadState::Ready(Preview::Image(image)) = quick_look.state() else {
+            return false;
+        };
+        let picture = (image.width, image.height);
+        act(&mut self.zoom, picture);
+        cx.notify();
+        true
     }
 
     /// The Details tab: a virtualized list of the rows `components::details` builds.
@@ -1391,13 +1554,19 @@ impl Render for QuickLookPanel {
                 this.with_pdf(cx, |view, cx| view.open_find(window, cx));
             }))
             .on_action(cx.listener(|this, _: &actions::PdfZoomIn, _, cx| {
-                this.with_pdf(cx, |view, cx| view.zoom_by(1.25, cx));
+                if !this.with_pdf(cx, |view, cx| view.zoom_by(1.25, cx)) {
+                    this.with_image_zoom(cx, |z, p| z.zoom_at(1.25, (0.0, 0.0), p));
+                }
             }))
             .on_action(cx.listener(|this, _: &actions::PdfZoomOut, _, cx| {
-                this.with_pdf(cx, |view, cx| view.zoom_by(0.8, cx));
+                if !this.with_pdf(cx, |view, cx| view.zoom_by(0.8, cx)) {
+                    this.with_image_zoom(cx, |z, p| z.zoom_at(0.8, (0.0, 0.0), p));
+                }
             }))
             .on_action(cx.listener(|this, _: &actions::PdfFitWidth, _, cx| {
-                this.with_pdf(cx, |view, cx| view.fit_width(cx));
+                if !this.with_pdf(cx, |view, cx| view.fit_width(cx)) {
+                    this.with_image_zoom(cx, |z, _| z.fit());
+                }
             }))
             .on_action(cx.listener(|this, _: &actions::ScrollLeft, _, cx| {
                 if !this.with_player(cx, |view, cx| view.seek_by(-SEEK_STEP, cx)) {

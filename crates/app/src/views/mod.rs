@@ -30,3 +30,4 @@ pub mod recycle_bin;
 pub mod settings;
 pub mod space_map;
 pub mod table_view;
+pub mod zoom_pan;
