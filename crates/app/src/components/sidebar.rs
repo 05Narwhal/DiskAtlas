@@ -2145,12 +2145,23 @@ impl Render for Sidebar {
             show_hidden: settings.text_of("sidebar.show_hidden") == Some("on"),
             editing: self.editing,
         };
+        let home = std::env::home_dir();
         let mut sections: Vec<(Section, AnyElement)> = Vec::new();
         let mut next_index = 0usize;
         for (group, indices) in group_indices(&groups) {
             let mut rows: Vec<AnyElement> = Vec::new();
             for entry in indices.into_iter().filter_map(|index| entries.get(index)) {
                 match entry {
+                    // Home is a pinned place; it is not a drive (X3 item 15).
+                    Entry::Host(source)
+                        if home.is_some()
+                            && sources
+                                .host_root(source.id)
+                                .map(std::path::Path::to_path_buf)
+                                == home =>
+                    {
+                        continue;
+                    }
                     Entry::Host(source) => {
                         next_index += 1;
                         let detail = sources

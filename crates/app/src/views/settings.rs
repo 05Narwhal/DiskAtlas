@@ -728,6 +728,8 @@ pub struct SettingsView {
     theme_focus: HashMap<String, FocusHandle>,
     /// The Open themes folder button.
     themes_folder_focus: FocusHandle,
+    /// The Choose folder button of the custom start folder.
+    start_folder_focus: FocusHandle,
     /// The theme just picked: which, which pick, and when (for the card outline fade).
     theme_picked: Option<(String, u64, Instant)>,
     /// Rows added by tests, to draw kinds the table has none of.
@@ -776,6 +778,7 @@ impl SettingsView {
             label_edit: None,
             theme_focus: HashMap::new(),
             themes_folder_focus: cx.focus_handle().tab_stop(true),
+            start_folder_focus: cx.focus_handle().tab_stop(true),
             theme_picked: None,
             #[cfg(test)]
             extra: Vec::new(),
@@ -971,7 +974,12 @@ impl SettingsView {
             "end" => edit.end(extend),
             "a" if !plain => edit.select_all(),
             _ => {
-                if plain && let Some(typed) = &keystroke.key_char {
+                // Windows gives Space no `key_char`, so it is read by name.
+                let typed = keystroke
+                    .key_char
+                    .clone()
+                    .or_else(|| (keystroke.key == "space").then(|| " ".to_owned()));
+                if plain && let Some(typed) = &typed {
                     let selection = edit.selection();
                     if edit.text().chars().count() < crate::state::labels::MAX_NAME
                         || selection.start != selection.end
@@ -1162,10 +1170,8 @@ impl SettingsView {
             .try_global::<Library>()
             .cloned()
             .unwrap_or_else(Library::builtins);
-        let mut block = div()
-            .flex()
-            .flex_col()
-            .child(Self::group_head("Themes", true, colors));
+        let mut block = div().flex().flex_col();
+        let mut slots = div().flex().flex_row().gap(space::S16).items_start();
         let mut index = 0;
         for (slot, heading, builtin) in [
             (
@@ -1194,15 +1200,21 @@ impl SettingsView {
                 cards = cards.child(self.render_theme_card(index, theme, selected, colors, cx));
                 index += 1;
             }
-            block = block
-                .child(
-                    div()
-                        .mb(space::S8)
-                        .text_size(text::SMALL.size)
-                        .text_color(colors.ink2)
-                        .child(heading),
-                )
-                .child(cards.mb(space::S16));
+            slots = slots.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .mb(space::S8)
+                            .text_size(text::SMALL.size)
+                            .text_color(colors.ink2)
+                            .child(heading),
+                    )
+                    .child(cards),
+            );
         }
         let active = Theme::get(cx);
         let mut notes: Vec<String> = active
@@ -1251,7 +1263,72 @@ impl SettingsView {
             })
             .detach();
         });
-        block.child(div().flex().flex_row().mt(space::S8).child(open))
+        // The heading and the folder button share one row; the two slots sit side by side
+        // (X3 item 9).
+        let head = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(Self::group_head("Themes", true, colors))
+            .child(open);
+        div()
+            .flex()
+            .flex_col()
+            .child(head)
+            .child(slots.mb(space::S16))
+            .child(block)
+    }
+
+    /// The folder new windows open at when "Custom folder" is chosen, and the button that picks it.
+    fn render_start_folder(&mut self, colors: Colors, cx: &mut Context<Self>) -> Div {
+        let label = Settings::get(cx)
+            .dynamic("start.custom")
+            .map_or_else(|| "No folder chosen: Home opens".to_owned(), str::to_owned);
+        let button = Self::text_button(
+            "settings-start-folder",
+            "Choose folder\u{2026}",
+            &self.start_folder_focus,
+            colors,
+            true,
+            false,
+        );
+        let button = Self::pressable(button, cx, |_, _, cx| {
+            let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: None,
+            });
+            cx.spawn(async move |_, cx| {
+                if let Ok(Ok(Some(paths))) = chosen.await
+                    && let Some(path) = paths
+                        .into_iter()
+                        .next()
+                        .and_then(|path| path.to_str().map(str::to_owned))
+                {
+                    cx.update(|cx| Settings::set_dynamic(cx, "start.custom", Some(path)))
+                        .ok();
+                }
+            })
+            .detach();
+        });
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(space::S12)
+            .py(space::S8)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(text::SMALL.size)
+                    .text_color(colors.ink2)
+                    .child(label),
+            )
+            .child(button)
     }
 
     /// The seven label names, each a button that turns into a text entry.
@@ -1733,7 +1810,10 @@ impl SettingsView {
             }
         } else if !modifiers.control
             && !modifiers.platform
-            && let Some(typed) = keystroke.key_char.as_deref()
+            && let Some(typed) = keystroke
+                .key_char
+                .as_deref()
+                .or_else(|| (keystroke.key == "space").then_some(" "))
             && !typed.chars().any(char::is_control)
         {
             let room = MAX_QUERY_BYTES.saturating_sub(self.query.len());
@@ -3162,7 +3242,13 @@ impl SettingsView {
             Section::General
                 if !integration_rows(&self.query).is_empty() || shortcut_matches(&self.query) =>
             {
+                if Settings::get(cx).choice_of("start_at") == "custom" {
+                    body = body.child(self.render_start_folder(colors, cx));
+                }
                 body = body.child(self.render_integration(colors, cx));
+            }
+            Section::General if Settings::get(cx).choice_of("start_at") == "custom" => {
+                body = body.child(self.render_start_folder(colors, cx));
             }
             Section::Disks if permission_matches(&self.query) => {
                 body = body.child(self.render_permission(colors, cx));

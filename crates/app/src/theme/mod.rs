@@ -483,21 +483,25 @@ pub mod metrics {
     /// the well's padding.
     pub const PEEK_TEXT_WELL_HEIGHT: Pixels = px(192.);
     /// Width of a theme card's mini preview in Settings.
-    pub const THEME_CARD_WIDTH: Pixels = px(132.);
+    pub const THEME_CARD_WIDTH: Pixels = px(112.);
     /// Height of a theme card's mini preview.
-    pub const THEME_CARD_PREVIEW_HEIGHT: Pixels = px(72.);
+    pub const THEME_CARD_PREVIEW_HEIGHT: Pixels = px(44.);
     /// Width of the sidebar strip in that preview.
-    pub const THEME_CARD_SIDEBAR: Pixels = px(32.);
+    pub const THEME_CARD_SIDEBAR: Pixels = px(24.);
     /// Thickness of a text line in that preview.
     pub const THEME_CARD_LINE: Pixels = px(4.);
     /// Thickness of the selected row in that preview.
-    pub const THEME_CARD_ROW: Pixels = px(10.);
+    pub const THEME_CARD_ROW: Pixels = px(8.);
     /// Thickness of separators and outlines.
     pub const HAIRLINE: Pixels = px(1.);
     /// Width of the search field in the top bar.
     pub const SEARCH_FIELD_WIDTH: Pixels = px(240.);
     /// The most the path field grows to; the free width beyond it stays empty.
     pub const PATH_FIELD_MAX_WIDTH: Pixels = px(480.);
+    /// How far a press moves before it drags the window instead of clicking.
+    pub const DRAG_THRESHOLD: Pixels = px(4.);
+    /// The least the path field is wide while it is edited.
+    pub const PATH_FIELD_MIN_WIDTH: Pixels = px(200.);
     /// Horizontal padding inside a filter control.
     pub const FILTER_CONTROL_PADDING: Pixels = px(10.);
     /// Smallest width of a menu.

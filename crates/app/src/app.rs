@@ -262,6 +262,18 @@ impl Workspace {
 
         let mut subscriptions = Vec::new();
 
+        // The last folder shown on the host is what "Last location" opens at (X3 Z13).
+        subscriptions.push(cx.observe(&navigation, |this, navigation, cx| {
+            let here = navigation.read(cx).current().cloned();
+            let path = here.and_then(|here| this.sources.read(cx).host_path_of(&here));
+            if let Some(path) = path.and_then(|path| path.to_str().map(str::to_owned))
+                && crate::state::settings::Settings::get(cx).dynamic("start.last")
+                    != Some(path.as_str())
+            {
+                crate::state::settings::Settings::set_dynamic(cx, "start.last", Some(path));
+            }
+        }));
+
         subscriptions.push(
             cx.subscribe(
                 &sources,
@@ -748,11 +760,44 @@ impl Workspace {
         self.toggle_details(window, cx);
     }
 
+    /// Where a new window opens (X3 Z13), given what the window that made it shows (`here`).
+    pub fn show_start(&mut self, here: Option<Location>, cx: &mut Context<Self>) {
+        use crate::state::settings::Settings;
+        let settings = Settings::get(cx);
+        let path = |key: &str| {
+            settings
+                .dynamic(key)
+                .map(std::path::PathBuf::from)
+                .filter(|path| path.is_dir())
+        };
+        let target = match settings.choice_of("start_at") {
+            "custom" => path("start.custom"),
+            "last_place" => {
+                if let Some(here) = here {
+                    self.show_location(here, cx);
+                    return;
+                }
+                path("start.last")
+            }
+            "this_computer" => None,
+            _ => None,
+        };
+        let home = settings.choice_of("start_at") != "this_computer";
+        match target.or_else(|| home.then(std::env::home_dir).flatten()) {
+            Some(folder) => self.open_host_folder(folder, cx),
+            None => self.show_first_source(cx),
+        }
+    }
+
     /// Shows the first source that can be browsed, unless a place is showing already.
+    /// With "This computer" as the start, the first drive and not Home.
     pub fn show_first_source(&mut self, cx: &mut Context<Self>) {
         if self.navigation.read(cx).current().is_some() {
             return;
         }
+        let drive_first =
+            crate::state::settings::Settings::get(cx).choice_of("start_at") == "this_computer";
+        let home = std::env::home_dir();
         let first = self
             .sources
             .read(cx)
@@ -761,6 +806,14 @@ impl Workspace {
             .find(|source| {
                 source.availability.is_browsable()
                     && !matches!(source.kind, SourceKind::Archive { .. })
+                    && !(drive_first
+                        && home.is_some()
+                        && self
+                            .sources
+                            .read(cx)
+                            .host_root(source.id)
+                            .map(std::path::Path::to_path_buf)
+                            == home)
             })
             .map(Location::root);
         if let Some(first) = first {

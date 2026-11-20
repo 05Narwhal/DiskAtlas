@@ -172,11 +172,8 @@ pub(crate) fn open_main_window(
         })
         .detach();
     } else {
-        main.update(cx, |workspace, _, cx| match here {
-            Some(here) => workspace.show_location(here, cx),
-            None => workspace.show_first_source(cx),
-        })
-        .ok();
+        main.update(cx, |workspace, _, cx| workspace.show_start(here, cx))
+            .ok();
     }
     Some(main)
 }
