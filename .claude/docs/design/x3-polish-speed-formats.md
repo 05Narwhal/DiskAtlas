@@ -106,3 +106,4 @@ Ask Julian at the start of F5 for a LUKS and a BitLocker test image (or make the
 ## Changes during build
 
 (One line per change later work must know.)
+- F4: `PROBE_BYTES` is now 64 KiB + 4096 because the Btrfs magic sits at byte 65600; every filesystem probe reads 4 KiB more.

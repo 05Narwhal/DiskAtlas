@@ -838,6 +838,7 @@ fn run(args: &Args) -> Result<bool, String> {
                     | Content::Udf
                     | Content::Ext
                     | Content::Xfs
+                    | Content::Btrfs
             )
         })
         .collect();
