@@ -36,7 +36,22 @@ use super::index_store::SharedMeta;
 use super::search::cache_sibling;
 
 /// A refresh starts at most this often per source; changes arriving meanwhile are collected.
+/// The shortest gap; larger indexes wait longer ([`refresh_every`]).
 pub const REFRESH_EVERY: Duration = Duration::from_secs(10);
+
+/// The longest gap between two refreshes of one source.
+pub const REFRESH_EVERY_MAX: Duration = Duration::from_secs(120);
+
+/// The gap between refreshes for an index of `entries`: 10 s per million entries, from
+/// [`REFRESH_EVERY`] to [`REFRESH_EVERY_MAX`]. Every refresh rebuilds the whole index, measured
+/// at about 2.7 s of CPU for 5.95M entries (performance.md, X3 S3), so a busy 6M drive costs
+/// about 5% of one core at 60 s instead of 27% at 10 s.
+pub fn refresh_every(entries: u32) -> Duration {
+    let per_million = u64::from(entries.div_ceil(1_000_000));
+    REFRESH_EVERY
+        .saturating_mul(u32::try_from(per_million).unwrap_or(u32::MAX))
+        .clamp(REFRESH_EVERY, REFRESH_EVERY_MAX)
+}
 
 /// A live-refreshed index is saved to the cache at most this often per source.
 pub const SAVE_EVERY: Duration = Duration::from_secs(300);
@@ -86,17 +101,18 @@ pub enum Plan {
 }
 
 /// Takes what was collected as a plan when a refresh may start now: something changed, none is
-/// running, and the last one started at least [`REFRESH_EVERY`] ago.
+/// running, and the last one started at least `every` ago.
 pub fn next_plan(
     collected: &mut Collected,
     running: bool,
     last_start: Option<Instant>,
+    every: Duration,
     now: Instant,
 ) -> Option<Plan> {
     if running || collected.is_empty() {
         return None;
     }
-    if last_start.is_some_and(|at| now.saturating_duration_since(at) < REFRESH_EVERY) {
+    if last_start.is_some_and(|at| now.saturating_duration_since(at) < every) {
         return None;
     }
     let taken = std::mem::take(collected);
@@ -155,6 +171,8 @@ pub struct Live {
     pub watcher: Option<Watcher>,
     pub job: Option<RefreshJob>,
     pub last_start: Option<Instant>,
+    /// The gap between refreshes, from the index's size ([`refresh_every`]).
+    pub every: Duration,
     pub last_save: Instant,
     /// The ready index changed since it was saved.
     pub unsaved: bool,
@@ -171,6 +189,7 @@ impl Live {
             watcher: None,
             job: None,
             last_start: None,
+            every: REFRESH_EVERY,
             last_save: Instant::now(),
             unsaved: false,
             _poll: None,
@@ -183,7 +202,13 @@ impl Live {
             .collected
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        next_plan(&mut collected, self.job.is_some(), self.last_start, now)
+        next_plan(
+            &mut collected,
+            self.job.is_some(),
+            self.last_start,
+            self.every,
+            now,
+        )
     }
 }
 
@@ -243,6 +268,8 @@ pub fn run_refresh(
 mod tests {
     use super::*;
 
+    const E: Duration = REFRESH_EVERY;
+
     fn dirs(names: &[&str]) -> WatchBatch {
         WatchBatch::Dirs(names.iter().map(PathBuf::from).collect())
     }
@@ -251,18 +278,33 @@ mod tests {
     fn batches_merge_and_a_plan_waits_for_the_debounce() {
         let mut c = Collected::default();
         let t0 = Instant::now();
-        assert_eq!(next_plan(&mut c, false, None, t0), None, "nothing yet");
+        assert_eq!(next_plan(&mut c, false, None, E, t0), None, "nothing yet");
         c.merge(dirs(&["a", "b"]));
         c.merge(dirs(&["b", "c"]));
         let soon = t0 + Duration::from_secs(3);
-        assert_eq!(next_plan(&mut c, false, Some(t0), soon), None);
+        assert_eq!(next_plan(&mut c, false, Some(t0), E, soon), None);
         let busy = t0 + Duration::from_secs(30);
-        assert_eq!(next_plan(&mut c, true, None, busy), None);
-        let Some(Plan::Dirty(set)) = next_plan(&mut c, false, Some(t0), t0 + REFRESH_EVERY) else {
+        assert_eq!(next_plan(&mut c, true, None, E, busy), None);
+        let Some(Plan::Dirty(set)) = next_plan(&mut c, false, Some(t0), E, t0 + E) else {
             panic!("a plan was due");
         };
         assert_eq!(set.len(), 3);
         assert!(c.is_empty(), "taken");
+    }
+
+    #[test]
+    fn bigger_indexes_refresh_less_often() {
+        assert_eq!(refresh_every(0), REFRESH_EVERY);
+        assert_eq!(refresh_every(400_000), REFRESH_EVERY);
+        assert_eq!(refresh_every(5_951_013), Duration::from_secs(60));
+        assert_eq!(refresh_every(u32::MAX), REFRESH_EVERY_MAX);
+        let mut c = Collected::default();
+        c.merge(dirs(&["a"]));
+        let t0 = Instant::now();
+        let every = refresh_every(6_000_000);
+        let early = t0 + REFRESH_EVERY;
+        assert_eq!(next_plan(&mut c, false, Some(t0), every, early), None);
+        assert!(next_plan(&mut c, false, Some(t0), every, t0 + every).is_some());
     }
 
     #[test]
@@ -272,11 +314,11 @@ mod tests {
         c.merge(dirs(&["a"]));
         c.merge(WatchBatch::Rescan);
         c.merge(dirs(&["b"]));
-        assert_eq!(next_plan(&mut c, false, None, t0), Some(Plan::Full));
+        assert_eq!(next_plan(&mut c, false, None, E, t0), Some(Plan::Full));
 
         let many = (0..=MAX_BATCH_DIRS).map(|n| PathBuf::from(n.to_string()));
         c.merge(WatchBatch::Dirs(many.collect()));
-        assert_eq!(next_plan(&mut c, false, None, t0), Some(Plan::Full));
+        assert_eq!(next_plan(&mut c, false, None, E, t0), Some(Plan::Full));
     }
 
     #[test]
