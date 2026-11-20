@@ -316,3 +316,14 @@ No new asks from L, P or F (every earlier one is accepted).
 **Not done**: the live watcher check on screen (create a file in Downloads, see it found within about 10–20 s on C:). Do it with the same test-instance recipe.
 
 **Julian's items addressed**: 27 (tests no longer index his drives or write his cache; a folder search is instant on a cold launch; the "This volume" gap found), 18 data (`kind_totals` now on `dev`).
+
+### Session 7 (2026-11-20): the "This volume" gap fixed
+
+Opened in the main checkout again; worked in `.worktrees/x3-s`. No new asks from L, P or F (their progress files: every `unsafe` ask is accepted; P4's ask is for S4).
+
+**Done**
+- `2770279` (lead, inline: about 40 lines). `scoped_target` no longer requires "This folder": a search started in a host folder below the root uses the folder walk whenever the source's index is not ready. On the folder's index the query is always scoped to the folder, so the synthetic ancestor entries (root down to the folder) are never hits. `Search::partial()` names the folder while its hits stand in for a "This volume" search, and the field shows **"80 in Downloads · indexing…"** (`Status::Partial`, ahead of "Indexing…"). `IndexEvent::Finished` re-runs the query on the full index, which clears `partial`. Tests: `a_volume_search_shows_the_folder_s_hits_before_the_index_exists` (one hit, `partial == "a"`), the folder test now also checks `partial` is unset, `status_strings` covers the new text. Focused tests pass (14); app clippy `-D warnings` clean; fmt clean.
+- Screenshot, release build, test instance (`APPDATA`/`LOCALAPPDATA` in the scratchpad, `USERNAME=s3shot`), cold launch: Downloads, "pdf", **Where: This volume → 80 results at once, field "80 in Downloads · indexing…"** (`target/checkpoint/volume-night.png`). Recipe script: `<scratchpad>/s3shot.ps1` (keys sent right after launch were lost; click the window first).
+- Spec "Changes during build": one line.
+
+**Note**: the Downloads pin opens the **Home** source (crumbs "Julian › Downloads"), not C:\. Home is indexed on demand, so with the fix it gets the folder walk too; session 3's note (answer Home from C:\'s index) still stands.
