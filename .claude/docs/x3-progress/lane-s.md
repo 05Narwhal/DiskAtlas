@@ -231,3 +231,28 @@ The session opened in the main checkout (`dev`). Lane S works in `.worktrees/x3-
 5. GPUI from source (rule 6). Stop after 2 failed attempts and report. Commit when done (no trailer).
 
 **Julian's items addressed**: 27 (engine scan reviewed and hardened; the app part is next).
+
+### Session 3 (2026-11-20): slice 2 built and reviewed; remote drives kept out of launch indexing
+
+This session also opened in the main checkout; work moved to `.worktrees/x3-s`. **Start the next session in the worktree.** No new `unsafe` asks from L, P or F.
+
+**Done**
+- `5ae46fb` (opus-engineer, slice 2 brief from session 2). Reviewed by the lead: **accepted**.
+  - Host drives are indexed from launch: `indexed_eagerly(source, host_drive)`, still gated by "Read disks when opened". Background scan mode, and a cached drive is loaded and caught up, not rescanned.
+  - A "This folder" search of a host folder below the root, while the drive index is not ready, walks only that folder. The walk runs on every core in foreground mode (`state/scoped_search.rs`). `ScopedFs` puts synthetic folder entries from the drive root down to the folder (ids counted down from `u64::MAX`) ahead of the walk's own entries. Hit paths and `Scope::of` therefore resolve from the drive root as with the full index.
+  - The scoped index is kept per (source, folder) and reused on every keystroke. It is dropped on reset, when the folder changes, or when the full index is ready; dropping it cancels the walk, and a serial check discards a stale walk's result. `IndexEvent::Finished` re-runs the query, which then uses the full index.
+  - `IndexStore::kind_totals(source, within: Option<&Path>)`: `within` holds names relative to the index root, so **the caller strips the source root first** (no `cx` in the signature). Lane L's L4 uses it.
+  - Tests: a folder search finds hits before the root index exists; a result from an older generation is dropped; `kind_totals` on a small index.
+- `45dab4b` (lead): the review found that `host_roots` lists every drive letter that answers, **including mapped network shares and optical drives**, so slice 2 would have read a whole NAS at launch. Added `HostRootKind::Remote` for any letter that is not among the local volumes in `io::device::volumes()` mounts; if that list cannot be read, every letter counts as local, as before. `Sources::is_local_drive(id)` (drive root and not remote) now decides launch indexing. Test `the_system_drive_is_a_local_volume`. App check, lib and app clippy `-D warnings` and fmt are clean.
+
+**Review notes, not fixed (judged acceptable)**
+- Scoped results arrive when the folder walk ends, not streamed during it. Z1 says "results stream in": fine for a typical folder, but a huge folder shows nothing until its walk ends. Revisit in slice 4 if the traced timing for "search Downloads on a cold launch" misses its budget.
+- The Home source (inside C:\) still builds its own index on demand when it is searched, duplicating part of C:\'s. A later fix would answer Home searches from C:\'s index.
+- The two GPUI search tests take over 60 s each, probably from `Sources::new` starting its device probes (as in `sizes.rs`). Not measured.
+
+**Left for session 4 (still S3)**
+1. A dark screenshot of the release build: a "This folder" search in Downloads right after launch with no cache. Delete or rename `%LOCALAPPDATA%\DiskAtlas\index` for C: first, and do not change Julian's settings.
+2. Slice 3: the watcher (`notify`). Debounce dirty folders, re-list them with a `refresh` that takes the dirty set, swap in the updated index, and save the cache at most every few minutes.
+3. Slice 4: the numbers (memory at 1M and 5M; traced timings for "search Downloads on a cold launch" and "full index of X: from cache") in `performance.md`. Then the ◆ checkpoint and the `dev` fast-forward; lane L's L4 is waiting for `kind_totals` on `dev`.
+
+**Julian's items addressed**: 27 (drives indexed from launch, local only; folder search no longer waits for the whole drive), 18 data (`kind_totals` available in the app).
