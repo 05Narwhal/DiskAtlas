@@ -187,7 +187,7 @@ fn parse_device_number_of(bytes: &[u8], wanted: &[u32]) -> io::Result<Option<u32
 }
 
 /// The path [`list`] gives disk `number`, such as `\\.\PhysicalDrive0`.
-fn physical_drive_path(number: u32) -> PathBuf {
+pub(super) fn physical_drive_path(number: u32) -> PathBuf {
     PathBuf::from(format!(r"\\.\PhysicalDrive{number}"))
 }
 
@@ -522,7 +522,7 @@ fn put_i32(buf: &mut [u8], at: usize, value: i32) -> io::Result<()> {
 /// Sends `code` to the device behind `file` with `input`, collecting the
 /// answer in `output`. Returns how many bytes of `output` the driver filled.
 #[allow(unsafe_code)]
-fn ioctl(file: &File, code: u32, input: &[u8], output: &mut [u8]) -> io::Result<usize> {
+pub(super) fn ioctl(file: &File, code: u32, input: &[u8], output: &mut [u8]) -> io::Result<usize> {
     let too_long = || io::Error::new(io::ErrorKind::InvalidInput, "ioctl buffer too long");
     let in_len = u32::try_from(input.len()).map_err(|_| too_long())?;
     let out_len = u32::try_from(output.len()).map_err(|_| too_long())?;

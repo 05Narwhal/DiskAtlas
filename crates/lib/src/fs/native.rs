@@ -682,6 +682,35 @@ fn push_volumes(roots: &mut Vec<HostRoot>) {
             });
         }
     }
+    push_letterless_volumes(roots);
+}
+
+/// Volumes Windows has mounted without a drive letter (Z9), opened through their
+/// `\?\Volume{GUID}\` path and named by label. A locked BitLocker volume is not
+/// readable, so it is left out here (the app offers "Unlock..." for it).
+#[cfg(windows)]
+fn push_letterless_volumes(roots: &mut Vec<HostRoot>) {
+    let Ok(volumes) = crate::io::device::volumes() else {
+        return;
+    };
+    for volume in volumes {
+        if !volume.mounts.is_empty() || volume.fs_name.is_empty() {
+            continue;
+        }
+        if std::fs::metadata(&volume.guid_path).is_err() {
+            continue;
+        }
+        let label = if volume.label.trim().is_empty() {
+            format!("Volume ({})", volume.fs_name)
+        } else {
+            volume.label.clone()
+        };
+        roots.push(HostRoot {
+            path: volume.guid_path,
+            label,
+            kind: HostRootKind::Volume,
+        });
+    }
 }
 
 /// The real sub-folders of `dir` (symbolic links excluded), by name.
