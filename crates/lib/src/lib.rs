@@ -49,6 +49,7 @@
 )]
 
 pub mod archive;
+pub mod crypt;
 pub mod error;
 pub mod extract;
 pub mod fs;
