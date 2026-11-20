@@ -298,3 +298,21 @@ No new asks from L, P or F. The slice 1 opus-engineer agent (`a5bfc894…`) repo
 3. Rebase on `dev`, then fast-forward `dev`. Lane L's L4 waits for `kind_totals` on `dev`.
 
 **Julian's items addressed**: 27 (numbers measured; the live refresh is paced so a busy big drive does not burn a core), 18 data (unchanged, `kind_totals` is ready).
+
+### Session 6 (2026-11-20): the stack overflow found and fixed; ◆ checkpoint passed; `dev` fast-forwarded
+
+No new asks from L, P or F (every earlier one is accepted).
+
+**Cause of the overflow**: since slice 2, host drives are indexed at launch, and `index_on_open` is on when there is no `Settings` global or with `Settings::defaults()`. Tests build the real `Sources`, which lists the machine's real drive letters, so **every GPUI test that built an `IndexStore` scanned C:\ and X:\ and wrote the user's real index cache** (`%LOCALAPPDATA%\DiskAtlas\index`). One Quick Look test alone, with `LOCALAPPDATA` in the scratchpad: 416 s, 850 MB of `.idx` for two drives, passes. About twenty of them at once overflowed a stack on a thread std did not name (`'<unknown>'`: GPUI's test dispatcher runs tasks on the test thread, so most likely a rayon worker stealing other tests' jobs while it waits; not traced further, since the load itself was the bug).
+
+**Done**
+- `b5cd93b`: under `cfg(test)`, `IndexStore::sync_sources` never launch-indexes host drives (one line in `index_store.rs`, a line in the spec's "Changes during build"). Production is unchanged.
+- **◆ Checkpoint**: `cargo fmt --all --check` clean; workspace clippy `-D warnings` clean (only the `proc-macro-error2` future-incompat note); **`cargo test --workspace` passes in 96 s**: app 1094 (6.3 s, was a crash), lib 1338, helper 12. Log: `target/checkpoint/s3-test2.log`.
+- Screenshots, release build, a test instance with `APPDATA`/`LOCALAPPDATA` in the scratchpad and another `USERNAME` (Julian's settings and cache untouched), cold launch with no cache: Downloads, "pdf", **Where: This folder → 80 results, 1 ms** while C:\ was still indexing. Dark and light: `target/checkpoint/folder-{night,day}.png`.
+- Branch already on top of `dev`; **`dev` fast-forwarded** (lane L's L4 can use `kind_totals`).
+
+**Found, not fixed (next session, still S3)**: a search started in a folder defaults to **Where: This volume**, and on a cold launch it shows **nothing** until the whole drive's index is ready (`target/checkpoint/where-night.png`). Only "This folder" gets the direct walk. Z1 says "a search inside a folder never waits for the index", so this is most likely what Julian still sees as item 27. Proposed fix: while the volume's index is not ready and the origin is below the root, `run_query` also uses the scoped walk for "This volume", shows its hits at once with a one-line note in the search field's count ("80 in Downloads · indexing C:…" or the like, theme values only), and replaces them with the volume's hits on `IndexEvent::Finished` (already re-runs the query). Two tests: a volume search before the index shows the folder's hits; the stale-generation drop still holds. Then a dark and light screenshot of the same cold-launch search, and the watcher check below.
+
+**Not done**: the live watcher check on screen (create a file in Downloads, see it found within about 10–20 s on C:). Do it with the same test-instance recipe.
+
+**Julian's items addressed**: 27 (tests no longer index his drives or write his cache; a folder search is instant on a cold launch; the "This volume" gap found), 18 data (`kind_totals` now on `dev`).
