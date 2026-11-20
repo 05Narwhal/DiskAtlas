@@ -44,6 +44,7 @@ use crate::components::customize;
 use crate::components::drag_ghost::DragGhost;
 use crate::components::menu::{CloseReason, MenuSlot};
 use crate::components::permission;
+use crate::components::reflow::{self, Reflow};
 use crate::elevation;
 use crate::format;
 use crate::keymap::workspace::Search;
@@ -289,6 +290,11 @@ pub struct Sidebar {
     editing: bool,
     /// Edit mode opening or closing, while it does.
     edit_motion: Option<Disclosure>,
+    /// Where the draggable rows and sections were as last laid out: top and height in the
+    /// window, by list and index.
+    measured: Rc<RefCell<reflow::Measured>>,
+    /// The drag in progress that moves the others out of the way (X3 L3).
+    reflow: Option<Reflow>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -339,6 +345,8 @@ impl Sidebar {
             snapshots_open: HashMap::new(),
             folds: HashMap::new(),
             fold_heights: Rc::new(RefCell::new(HashMap::new())),
+            measured: Rc::new(RefCell::new(reflow::Measured::new())),
+            reflow: None,
             frame_now: Instant::now(),
             _subscriptions: subscriptions,
         };
@@ -596,16 +604,13 @@ impl Sidebar {
         }
     }
 
-    /// Puts `from` before `to` and saves the order.
-    fn reorder_sections(&mut self, from: Section, to: Section, cx: &mut Context<Self>) {
+    /// Puts `from` before the section at `slot` of the saved order and saves it.
+    fn reorder_to_slot(&mut self, from: Section, slot: usize, cx: &mut Context<Self>) {
         let mut order = layout::parse_order(Settings::get(cx).text_of(SECTIONS_KEY));
-        let (Some(from), Some(to)) = (
-            order.iter().position(|s| *s == from),
-            order.iter().position(|s| *s == to),
-        ) else {
+        let Some(position) = order.iter().position(|s| *s == from) else {
             return;
         };
-        if layout::move_section(&mut order, from, to) {
+        if layout::move_section(&mut order, position, slot) {
             Settings::set(
                 cx,
                 SECTIONS_KEY,
@@ -619,6 +624,47 @@ impl Sidebar {
     fn restore_layout(&mut self, cx: &mut Context<Self>) {
         Settings::reset(cx, SECTIONS_KEY);
         Settings::reset(cx, HIDDEN_KEY);
+    }
+
+    /// A drag of an item of `kind` starts: the layout before it is kept and the gap opens.
+    fn begin_reflow(&mut self, kind: reflow::Kind, from: usize, cx: &mut Context<Self>) {
+        let items = self
+            .measured
+            .borrow()
+            .iter()
+            .filter(|((k, _), _)| *k == kind)
+            .map(|((_, index), (top, height))| reflow::Item {
+                index: *index,
+                top: *top,
+                height: *height,
+            })
+            .collect();
+        self.reflow = Reflow::begin(kind, from, items, Instant::now(), motion::reduced(cx));
+        cx.notify();
+    }
+
+    /// The pointer of a drag of `kind` is at `y`.
+    fn point_reflow(&mut self, kind: reflow::Kind, y: f32, cx: &mut Context<Self>) {
+        if let Some(reflow) = self.reflow.as_mut()
+            && reflow.kind == kind
+            && reflow.point(y, Instant::now())
+        {
+            cx.notify();
+        }
+    }
+
+    /// Reports where an element is, for [`Self::begin_reflow`].
+    fn measure(&self, kind: reflow::Kind, index: usize) -> gpui::Canvas<()> {
+        let measured = Rc::clone(&self.measured);
+        canvas(
+            move |bounds, _, _| {
+                measured.borrow_mut().insert(
+                    (kind, index),
+                    (bounds.origin.y.into(), bounds.size.height.into()),
+                );
+            },
+            |_, (), _, _| {},
+        )
     }
 
     /// The eye of an entry: its look says whether the entry is hidden; a press flips that.
@@ -773,11 +819,18 @@ impl Sidebar {
             .size(px(20.))
             .cursor(gpui::CursorStyle::OpenHand)
             .tooltip(|_, cx| tooltip("Drag to move this section".into(), cx))
-            .on_drag(DragSection(section), |drag, _, _, cx| {
-                cx.new(|_| customize::ItemGhost {
-                    icon: None,
-                    name: drag.0.title().into(),
-                })
+            .on_drag(DragSection(section), {
+                let sidebar = cx.entity();
+                let index = lay.order.iter().position(|s| *s == section).unwrap_or(0);
+                move |drag, _, _, cx| {
+                    sidebar.update(cx, |this, cx| {
+                        this.begin_reflow(reflow::Kind::Section, index, cx);
+                    });
+                    cx.new(|_| customize::ItemGhost {
+                        icon: None,
+                        name: drag.0.title().into(),
+                    })
+                }
             })
             .child(
                 svg()
@@ -785,11 +838,15 @@ impl Sidebar {
                     .size(metrics::ICON_SMALL)
                     .text_color(grip_ink),
             );
+        let index = lay.order.iter().position(|s| *s == section).unwrap_or(0);
         frame
-            .drag_over::<DragSection>(|style, _, _, cx| crate::state::dnd::drop_style(style, cx))
-            .on_drop(cx.listener(move |this, drag: &DragSection, _, cx| {
-                this.reorder_sections(drag.0, section, cx);
-            }))
+            .child(
+                self.measure(reflow::Kind::Section, index)
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
             .child(
                 div()
                     .absolute()
@@ -1346,16 +1403,16 @@ impl Sidebar {
         match hit {
             Hit::Pin(index) => {
                 let ghost_name = SharedString::from(name.to_owned());
+                let sidebar = cx.entity();
                 row.on_drag(DragPin(index), move |_, _, _, cx| {
+                    sidebar.update(cx, |this, cx| {
+                        this.begin_reflow(reflow::Kind::Pin, index, cx);
+                    });
                     cx.new(|_| DragGhost {
                         name: ghost_name.clone(),
                         glyph: Glyph::Folder,
                         count: 1,
                     })
-                })
-                .drag_over::<DragPin>(|style, _, _, cx| crate::state::dnd::drop_style(style, cx))
-                .on_drop(move |from: &DragPin, _, cx| {
-                    pins::edit(cx, from.0, Some(index));
                 })
             }
             _ => row,
@@ -2070,6 +2127,7 @@ const EDIT_HEADER: Pixels = px(44.);
 /// How this frame draws the user's layout: what is hidden, whether hidden things show dim, and
 /// whether the sidebar is in edit mode.
 struct Layout {
+    order: Vec<Section>,
     hidden: BTreeSet<String>,
     show_hidden: bool,
     editing: bool,
@@ -2092,6 +2150,17 @@ impl Render for Sidebar {
         let colors = Theme::get(cx).colors;
         let now = Instant::now();
         self.frame_now = now;
+        // A drag that ended anywhere (dropped outside, released) leaves nothing behind.
+        if self.reflow.is_some() && !cx.has_active_drag() {
+            self.reflow = None;
+        }
+        if self
+            .reflow
+            .as_ref()
+            .is_some_and(|reflow| reflow.animating(now))
+        {
+            window.request_animation_frame();
+        }
         self.folds
             .retain(|_, disclosure| disclosure.at(now).is_some());
         if !self.folds.is_empty() {
@@ -2149,6 +2218,7 @@ impl Render for Sidebar {
 
         let settings = Settings::get(cx);
         let lay = Layout {
+            order: layout::parse_order(settings.text_of(SECTIONS_KEY)),
             hidden: layout::parse_hidden(settings.text_of(HIDDEN_KEY)),
             show_hidden: settings.text_of("sidebar.show_hidden") == Some("on"),
             editing: self.editing,
@@ -2294,6 +2364,10 @@ impl Render for Sidebar {
         let pinned = Settings::get(cx).list_of("pinned").to_vec();
         if !pinned.is_empty() {
             let names = pins::display_names(&pinned);
+            let pin_drag = self
+                .reflow
+                .as_ref()
+                .filter(|reflow| reflow.kind == reflow::Kind::Pin);
             let rows: Vec<AnyElement> = pinned
                 .iter()
                 .enumerate()
@@ -2330,8 +2404,34 @@ impl Render for Sidebar {
                             cx,
                         )
                         .into_any_element();
-                    self.hideable(layout::row_key('p', path), row, &lay, &colors, cx)
+                    let row = self.hideable(layout::row_key('p', path), row, &lay, &colors, cx)?;
+                    let row = div()
+                        .relative()
+                        .flex_none()
+                        .child(row)
+                        .child(
+                            self.measure(reflow::Kind::Pin, index)
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full(),
+                        )
+                        .into_any_element();
+                    // A pin being dragged: its place closes and the gap opens where it lands.
+                    let Some(drag) = pin_drag else {
+                        return Some(vec![row]);
+                    };
+                    let mut parts: Vec<AnyElement> =
+                        drag.gap(index, &colors, now).into_iter().collect();
+                    parts.push(if drag.from == index {
+                        drag.source(row, now)
+                    } else {
+                        row
+                    });
+                    Some(parts)
                 })
+                .flatten()
+                .chain(pin_drag.and_then(|drag| drag.gap(reflow::END, &colors, now)))
                 .collect();
             if !rows.is_empty() {
                 sections.push((
@@ -2345,6 +2445,18 @@ impl Render for Sidebar {
                         )
                     })
                     .id("sidebar-pinned")
+                    .on_drag_move::<DragPin>(cx.listener(
+                        |this, event: &gpui::DragMoveEvent<DragPin>, _, cx| {
+                            this.point_reflow(reflow::Kind::Pin, event.event.position.y.into(), cx);
+                        },
+                    ))
+                    .on_drop(cx.listener(|this, drag: &DragPin, _, cx| {
+                        let Some(slot) = this.reflow.take().map(|reflow| reflow.slot) else {
+                            return;
+                        };
+                        let len = Settings::get(cx).list_of("pinned").len();
+                        pins::edit(cx, drag.0, Some(reflow::final_index(drag.0, slot, len)));
+                    }))
                     .drag_over::<DragPaths>(|style, _, _, cx| {
                         crate::state::dnd::drop_style(style, cx)
                     })
@@ -2437,7 +2549,12 @@ impl Render for Sidebar {
         // The sections in the user's order; one the user hid is left out, or dim while the
         // View menu shows hidden items or the sidebar is being customized.
         let mut by_section: HashMap<Section, AnyElement> = sections.into_iter().collect();
-        for section in layout::parse_order(Settings::get(cx).text_of(SECTIONS_KEY)) {
+        let order = lay.order.clone();
+        let section_drag = self
+            .reflow
+            .as_ref()
+            .filter(|reflow| reflow.kind == reflow::Kind::Section);
+        for (position, section) in order.iter().copied().enumerate() {
             let Some(element) = by_section.remove(&section) else {
                 continue;
             };
@@ -2445,7 +2562,42 @@ impl Render for Sidebar {
             if hidden && !lay.editing && !lay.show_hidden {
                 continue;
             }
-            list = list.child(self.section_frame(section, element, hidden, &colors, &lay, cx));
+            let frame = self.section_frame(section, element, hidden, &colors, &lay, cx);
+            let Some(drag) = section_drag else {
+                list = list.child(frame);
+                continue;
+            };
+            // One block per section keeps the list's spacing; the gap rides in front of it.
+            let frame = if drag.from == position {
+                drag.source(frame, now)
+            } else {
+                frame
+            };
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .children(drag.gap(position, &colors, now))
+                    .child(frame),
+            );
+        }
+        if let Some(gap) = section_drag.and_then(|drag| drag.gap(reflow::END, &colors, now)) {
+            list = list.child(gap);
+        }
+        if self.editing {
+            list = list
+                .on_drag_move::<DragSection>(cx.listener(
+                    |this, event: &gpui::DragMoveEvent<DragSection>, _, cx| {
+                        this.point_reflow(reflow::Kind::Section, event.event.position.y.into(), cx);
+                    },
+                ))
+                .on_drop(cx.listener(|this, drag: &DragSection, _, cx| {
+                    let slot = this.reflow.take().map(|reflow| reflow.slot);
+                    if let Some(slot) = slot {
+                        this.reorder_to_slot(drag.0, slot, cx);
+                    }
+                }));
         }
 
         let edit_reveal = self.edit_motion.and_then(|motion| motion.at(now));
