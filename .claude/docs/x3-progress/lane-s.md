@@ -256,3 +256,27 @@ This session also opened in the main checkout; work moved to `.worktrees/x3-s`. 
 3. Slice 4: the numbers (memory at 1M and 5M; traced timings for "search Downloads on a cold launch" and "full index of X: from cache") in `performance.md`. Then the ◆ checkpoint and the `dev` fast-forward; lane L's L4 is waiting for `kind_totals` on `dev`.
 
 **Julian's items addressed**: 27 (drives indexed from launch, local only; folder search no longer waits for the whole drive), 18 data (`kind_totals` available in the app).
+
+### Session 4 (2026-11-20): slice 3 (the watcher) built and reviewed; stopped at the Opus context budget
+
+Opened in the worktree. `dev` was already in the branch. No new asks from L, P or F (checked their branches' progress files).
+
+**Done**
+- `a81c07e` (opus-engineer). Reviewed by the lead: **accepted with one fix**.
+  - Engine: `search::refresh_dirty(root, name, old, dirty, cancel, progress)`. Only folders in `dirty` are listed again; every other saved folder keeps its children **with no stat**. It shares `scan_reusing` with `refresh` through a `Reuse` decision. Test: a file added to a folder outside the set is not seen.
+  - App: `state/index_watch.rs` plus `IndexStore` `start_live`/`stop_live`/`live_tick`/`start_live_refresh`/`finish_live_refresh`. When a local drive's index is ready, a `sizes::watch::Watcher` starts on its root. It ignores the app's own data folder, so cache and log writes do not trigger a refresh. A foreground poll runs every 2 s (`POLL`). A refresh starts at most every 10 s (`REFRESH_EVERY`), never two at once, and runs in background mode. It is `Dirty` normally, and `Full` (`refresh` by time) after a rescan or more than `MAX_BATCH_DIRS` folders. The swap emits `Dropped(old)`, `Changed` and `Finished`; searches re-run, with no progress UI and no `Ready`, so folder sizes are not recomputed. The cache is saved at most every 5 min (`SAVE_EVERY`), never at quit. `stop_live` runs on budget eviction, a gone source and a rebuild, and a token rejects stale results.
+- `345e3d8` (lead): a failed live refresh merges a `Rescan`, so the folders it had taken are compared by time on the next refresh instead of being lost.
+
+**Review notes, not fixed (judged acceptable, measure in slice 4)**
+- Each refresh rebuilds the whole index through `build_scan` (O(entries)) even when one folder changed. On a busy C:\ (temp files, browser caches) that happens every 10 s in background mode. **Slice 4 measures one `refresh_dirty` on the biggest local drive**; if it costs more than about 1 s of CPU, raise `REFRESH_EVERY` or ignore `%TEMP%` and browser cache folders in `wanted`.
+- During a refresh two copies of that index exist. `INDEX_BUDGET` sees only the old one until the swap.
+- Linux: `watch.rs` watches only the root there unless `Watcher::focus` is called; the live index is Windows/macOS only for now.
+- Windows `notify` 8.2 drops events on buffer overflow with no rescan flag; the launch catch-up by folder times is the backstop.
+- opus-engineer's broad filter `cargo test -p disk-atlas index_` hung and was killed. It probably matched the two slow GPUI search tests (over 60 s each, session 3). The narrow runs pass (lib `refresh` 6, app `index_watch` + `index_store` 8). **The checkpoint's `cargo test --workspace` decides.**
+
+**Left for session 5 (still S3)**
+1. The dark screenshot from session 3's list 1: a "This folder" search in Downloads right after launch, with C:'s cache moved aside. Also check the watcher live: create a file in Downloads and see it found within about 12 s.
+2. Slice 4: numbers in `performance.md`: memory at 1M and 5M (`search/bench.rs`); traced timings for "search Downloads on a cold launch", "full index of X: from cache", and one live `refresh_dirty` on the biggest drive.
+3. The ◆ checkpoint: fmt, clippy `-D warnings`, `cargo test --workspace` (watch for the hang above), light and dark screenshots, rebase, then fast-forward `dev`. Lane L's L4 waits for `kind_totals` on `dev`.
+
+**Julian's items addressed**: 27 (the index now follows changes while the app runs; no full re-index after a change).
