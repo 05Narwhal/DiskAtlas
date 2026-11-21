@@ -349,6 +349,7 @@ fn flipped_header_bytes_never_panic() {
         argon2_memory_kib: 2048,
         argon2_time: 8,
         argon2_cpus: 2,
+        argon2_total: 100_000,
     };
     // The header: 592 bytes of LUKS1, the binary header and the JSON of LUKS2.
     for (name, span) in [
@@ -758,6 +759,36 @@ fn argon2_memory_is_capped_by_the_limits() {
     .unwrap();
     let e = l.unlock_source(PASSWORD).err().unwrap();
     assert!(is_unsupported(&e, "too expensive"), "{e}");
+}
+
+#[test]
+fn argon2_work_is_capped_over_a_whole_unlock() {
+    // One run is within the per-slot caps, but the unlock's total is not.
+    let l = luks::open_with_limits(
+        image("luks2_argon2"),
+        Limits {
+            argon2_total: 1,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    let e = l.unlock_source(PASSWORD).err().unwrap();
+    assert!(is_unsupported(&e, "too expensive"), "{e}");
+}
+
+#[test]
+fn luks2_digest_longer_than_a_key_is_refused() {
+    // 1024 bytes of digest would make PBKDF2 do up to 52 times the iterations.
+    let e = json_edit_fails(
+        "luks2_pbkdf2",
+        &(Box::new(|v: &mut serde_json::Value| {
+            v["digests"]["0"]["digest"] = json!(base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                [7u8; 1024]
+            ))
+        }) as Edit),
+    );
+    assert!(matches!(e, Error::Corrupt(_)), "{e}");
 }
 
 #[test]
