@@ -39,10 +39,13 @@ const RETRY: Duration = Duration::from_secs(30);
 /// `DRIVE_FIXED` from `GetDriveTypeW`.
 const DRIVE_FIXED: u32 = 3;
 
-/// One line on stderr (the console form shows it; the service has no console).
+/// One line in the log file when the service opened one, else on stderr (the console form
+/// shows it).
 #[allow(clippy::print_stderr)]
 pub fn log(msg: &str) {
-    eprintln!("disk-atlas-index: {msg}");
+    if !crate::logfile::write_line(msg) {
+        eprintln!("disk-atlas-index: {msg}");
+    }
 }
 
 /// The drive letters of local fixed disks.

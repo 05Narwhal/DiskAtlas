@@ -78,6 +78,9 @@ fn start(stop: &Arc<AtomicBool>) -> Result<Engine, String> {
 }
 
 fn run_service() -> windows_service::Result<()> {
+    // A log that cannot be opened must not stop the service.
+    let _ = crate::logfile::init();
+    log("service starting");
     let stop = Arc::new(AtomicBool::new(false));
     let handler_stop = Arc::clone(&stop);
     let handle = service_control_handler::register(SERVICE_NAME, move |event| match event {
@@ -95,7 +98,8 @@ fn run_service() -> windows_service::Result<()> {
     ))?;
     let engine = match start(&stop) {
         Ok(e) => e,
-        Err(_) => {
+        Err(why) => {
+            log(&format!("could not start: {why}"));
             return handle.set_service_status(status(
                 ServiceState::Stopped,
                 ServiceExitCode::ServiceSpecific(EXIT_PIPE),

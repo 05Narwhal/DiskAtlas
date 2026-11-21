@@ -25,6 +25,8 @@ mod engine;
 #[cfg(windows)]
 mod install;
 #[cfg(windows)]
+mod logfile;
+#[cfg(windows)]
 mod pipe;
 #[cfg(windows)]
 mod service;
@@ -52,11 +54,15 @@ fn main() -> ExitCode {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        ["install"] => install::install(),
+        ["install"] => install::install(false),
+        ["install", "--allow-any-path"] => install::install(true),
         ["uninstall"] => install::uninstall(),
         ["run"] => service::run(),
         ["console"] => service::console(),
-        _ => Err("usage: disk-atlas-index install | uninstall | run | console".to_owned()),
+        _ => Err(
+            "usage: disk-atlas-index install [--allow-any-path] | uninstall | run | console"
+                .to_owned(),
+        ),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

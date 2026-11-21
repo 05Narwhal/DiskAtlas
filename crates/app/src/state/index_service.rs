@@ -25,6 +25,8 @@
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use disk_atlas_lib::error::Error;
 use disk_atlas_lib::ipc::ProtocolError;
@@ -34,6 +36,153 @@ use disk_atlas_lib::usn::wire::{
     read_stream, write_request,
 };
 use disk_atlas_lib::usn::{self, UsnTree};
+
+/// How long the service gets to answer `Hello` and `Volumes`.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long each read of a `Snapshot` or `Changes` stream may take.
+const CHUNK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A stream whose reads have a bound that the session can change.
+pub trait Bounded {
+    fn set_read_timeout(&mut self, timeout: Duration);
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+#[derive(Default)]
+struct DogState {
+    deadline: Option<Instant>,
+    fired: bool,
+    done: bool,
+}
+
+/// A timer thread that calls `cancel` once when an armed deadline passes. `cancel` runs under
+/// the state lock, so after `disarm` or `shutdown` returns it can no longer run.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+struct Dog {
+    state: Mutex<DogState>,
+    wake: Condvar,
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+impl Dog {
+    fn spawn(cancel: impl Fn() + Send + 'static) -> Option<Arc<Self>> {
+        let dog = Arc::new(Self {
+            state: Mutex::new(DogState::default()),
+            wake: Condvar::new(),
+        });
+        let worker = Arc::clone(&dog);
+        std::thread::Builder::new()
+            .name("index-service-watchdog".into())
+            .spawn(move || {
+                let mut st = worker.state.lock().unwrap_or_else(PoisonError::into_inner);
+                while !st.done {
+                    match st.deadline {
+                        None => {
+                            st = worker.wake.wait(st).unwrap_or_else(PoisonError::into_inner);
+                        }
+                        Some(at) => {
+                            let now = Instant::now();
+                            if now >= at {
+                                st.deadline = None;
+                                st.fired = true;
+                                cancel();
+                            } else {
+                                st = worker
+                                    .wake
+                                    .wait_timeout(st, at - now)
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .0;
+                            }
+                        }
+                    }
+                }
+            })
+            .ok()?;
+        Some(dog)
+    }
+
+    fn arm(&self, timeout: Duration) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.deadline = Instant::now().checked_add(timeout);
+        st.fired = false;
+        self.wake.notify_all();
+    }
+
+    /// Clears the deadline; true when it had fired.
+    fn disarm(&self) -> bool {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.deadline = None;
+        st.fired
+    }
+
+    fn shutdown(&self) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.done = true;
+        st.deadline = None;
+        self.wake.notify_all();
+    }
+}
+
+/// Bounds every read and write of `S` by a deadline; on expiry the watchdog's `cancel` aborts
+/// the blocked call and it returns `TimedOut`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub struct Timed<S> {
+    inner: S,
+    dog: Arc<Dog>,
+    timeout: Duration,
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+impl<S> Timed<S> {
+    fn new(inner: S, timeout: Duration, cancel: impl Fn() + Send + 'static) -> Option<Self> {
+        Some(Self {
+            inner,
+            dog: Dog::spawn(cancel)?,
+            timeout,
+        })
+    }
+
+    fn bounded<T>(&mut self, f: impl FnOnce(&mut S) -> std::io::Result<T>) -> std::io::Result<T> {
+        self.dog.arm(self.timeout);
+        let result = f(&mut self.inner);
+        let fired = self.dog.disarm();
+        match result {
+            Err(_) if fired => Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the index service did not answer in time",
+            )),
+            other => other,
+        }
+    }
+}
+
+impl<S> Drop for Timed<S> {
+    fn drop(&mut self) {
+        self.dog.shutdown();
+    }
+}
+
+impl<S: Read> Read for Timed<S> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.bounded(|s| s.read(buf))
+    }
+}
+
+impl<S: Write> Write for Timed<S> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.bounded(|s| s.write(buf))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.bounded(|s| s.flush())
+    }
+}
+
+impl<S> Bounded for Timed<S> {
+    fn set_read_timeout(&mut self, timeout: Duration) {
+        self.timeout = timeout;
+    }
+}
 
 /// The service's error code for "take a snapshot first" (`ERR_NEED_SNAPSHOT` in the service).
 const ERR_NEED_SNAPSHOT: u16 = 3;
@@ -96,9 +245,10 @@ pub struct Session<S> {
     next_id: u32,
 }
 
-impl<S: Read + Write + Send> Session<S> {
+impl<S: Read + Write + Send + Bounded> Session<S> {
     /// Sends `Hello`; `None` when the service answers with another version or not at all.
     pub fn start(mut stream: S) -> Option<Self> {
+        stream.set_read_timeout(REPLY_TIMEOUT);
         write_request(
             &mut stream,
             1,
@@ -123,9 +273,10 @@ impl<S: Read + Write + Send> Session<S> {
     }
 }
 
-impl<S: Read + Write + Send> Link for Session<S> {
+impl<S: Read + Write + Send + Bounded> Link for Session<S> {
     fn volumes(&mut self) -> Result<Vec<VolumeInfo>, Failure> {
         let id = self.take_id();
+        self.stream.set_read_timeout(REPLY_TIMEOUT);
         write_request(&mut self.stream, id, &Request::Volumes)?;
         self.stream
             .flush()
@@ -143,6 +294,7 @@ impl<S: Read + Write + Send> Link for Session<S> {
         on_record: &mut dyn FnMut(WireRecord) -> bool,
     ) -> Result<(u64, i64), Failure> {
         let id = self.take_id();
+        self.stream.set_read_timeout(CHUNK_TIMEOUT);
         write_request(&mut self.stream, id, &request)?;
         self.stream
             .flush()
@@ -411,11 +563,12 @@ mod win {
 
     use windows_service::service::{ServiceAccess, ServiceState};
     use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
-    use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
+    use windows_sys::Win32::Foundation::{ERROR_PIPE_BUSY, HANDLE};
     use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
+    use windows_sys::Win32::System::IO::CancelIoEx;
     use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
 
-    use super::{Link, Session};
+    use super::{Link, REPLY_TIMEOUT, Session, Timed};
 
     const PIPE_NAME: &str = r"\\.\pipe\DiskAtlasIndex";
     const SERVICE_NAME: &str = "DiskAtlasIndex";
@@ -485,7 +638,17 @@ mod win {
         if server_pid(&pipe).ok()? != expected {
             return None;
         }
-        Some(Box::new(Session::start(pipe)?))
+        // The handle's value, for the watchdog; `Timed` owns the `File` and stops the
+        // watchdog (under its lock) before the handle closes.
+        let raw = pipe.as_raw_handle() as usize;
+        let timed = Timed::new(pipe, REPLY_TIMEOUT, move || {
+            tracing::warn!("index service: a read timed out, cancelling it");
+            // SAFETY: `raw` is the pipe's handle, which stays open until the `Timed` is
+            // dropped, and `Timed::drop` stops the watchdog before that; a null overlapped
+            // pointer cancels every pending call on the handle.
+            unsafe { CancelIoEx(raw as HANDLE, std::ptr::null()) };
+        })?;
+        Some(Box::new(Session::start(timed)?))
     }
 }
 
@@ -646,5 +809,29 @@ mod tests {
         assert_eq!(drive_letter(Path::new(r"c:\")), Some('C'));
         assert_eq!(drive_letter(Path::new("/")), None);
         assert_eq!(drive_letter(Path::new(r"\\server\share")), None);
+    }
+
+    /// A reader that blocks until `cancel` is signalled, as a stalled pipe read does until
+    /// `CancelIoEx`.
+    struct Stalled(std::sync::mpsc::Receiver<()>);
+
+    impl Read for Stalled {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            let _ = self.0.recv();
+            Err(std::io::Error::other("aborted"))
+        }
+    }
+
+    #[test]
+    fn a_read_that_never_gets_data_times_out_instead_of_blocking() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut timed = Timed::new(Stalled(rx), Duration::from_millis(50), move || {
+            let _ = tx.send(());
+        })
+        .expect("watchdog thread");
+        let started = Instant::now();
+        let err = timed.read(&mut [0u8; 8]).expect_err("must time out");
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }
