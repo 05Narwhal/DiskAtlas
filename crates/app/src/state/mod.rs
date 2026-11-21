@@ -28,6 +28,7 @@ pub mod extras;
 pub mod facts;
 pub mod goto;
 pub mod icon_grid;
+pub mod index_service;
 pub mod index_store;
 pub mod index_watch;
 pub mod keybinds;

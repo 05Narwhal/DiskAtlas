@@ -420,6 +420,19 @@ pub static SETTINGS: &[SettingDef] = &[
         "Keep a disk's search index so it opens fast next time",
         true,
     ),
+    // X3 S4: the index service reads NTFS drives from their change journal.
+    SettingDef {
+        key: "use_index_service",
+        section: Section::Disks,
+        label: "Use the index service",
+        help: "Faster search on NTFS drives when the Disk Atlas index service is installed.",
+        kind: SettingKind::Bool { default: true },
+        platforms: Platforms {
+            windows: true,
+            macos: false,
+            linux: false,
+        },
+    },
     SettingDef {
         key: "cache_megabytes",
         section: Section::Disks,
@@ -1265,6 +1278,16 @@ mod tests {
         let (back, warnings) = Settings::parse(&s.render());
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(back.text_of("window.main.on_top"), Some("on"));
+    }
+
+    #[test]
+    fn the_index_service_setting_is_on_by_default_and_survives_a_round_trip() {
+        let mut s = Settings::defaults();
+        assert!(s.bool_of("use_index_service"));
+        assert!(s.apply("use_index_service", SettingValue::Bool(false)));
+        let (back, warnings) = Settings::parse(&s.render());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!back.bool_of("use_index_service"));
     }
 
     #[test]
