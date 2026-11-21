@@ -164,14 +164,14 @@ fn collect(t: &UsnTree, root: u128) -> (Vec<(u64, u64, String, bool)>, crate::fs
 #[test]
 fn tree_scan_skips_orphans_and_cycles_parent_first() {
     let t = tree_of(&[
-        (30, 20, "deep.txt", false),
-        (20, 10, "sub", true),
-        (10, 5, "top", true),
-        (40, 999, "orphan.txt", false), // parent unknown
-        (50, 51, "cycle-a", true),      // 50 <-> 51, never reaches the root
+        (130, 120, "deep.txt", false),
+        (120, 110, "sub", true),
+        (110, 5, "top", true),
+        (140, 999, "orphan.txt", false), // parent unknown
+        (50, 51, "cycle-a", true),       // 50 <-> 51, never reaches the root
         (51, 50, "cycle-b", true),
         (5, 51, "root-in-cycle", true), // the root's own record points into the cycle
-        (60, 30, "under-a-file", false), // a file cannot hold children
+        (60, 130, "under-a-file", false), // a file cannot hold children
     ]);
     let (v, s) = collect(&t, 5);
     let names: Vec<_> = v.iter().map(|e| e.2.as_str()).collect();
@@ -189,18 +189,18 @@ fn tree_scan_skips_orphans_and_cycles_parent_first() {
 #[test]
 fn tree_apply_and_break() {
     let mut t = UsnTree::new();
-    let mut buf = v2(10, 5, 0, ATTR_DIRECTORY, &units("a"));
-    buf.extend(v2(11, 10, 0, 0, &units("old")));
-    buf.extend(v2(12, 10, 0, 0, &units("gone")));
+    let mut buf = v2(110, 5, 0, ATTR_DIRECTORY, &units("a"));
+    buf.extend(v2(111, 110, 0, 0, &units("old")));
+    buf.extend(v2(112, 110, 0, 0, &units("gone")));
     for r in Records::new(&buf) {
         t.insert(&r.unwrap()).unwrap();
     }
     // Rename old half ignored, new half upserts; delete removes; move changes parent.
-    let mut j = v2(11, 10, 0x1000, 0, &units("old"));
-    j.extend(v2(11, 5, 0x2000, 0, &units("new")));
+    let mut j = v2(111, 110, 0x1000, 0, &units("old"));
+    j.extend(v2(111, 5, 0x2000, 0, &units("new")));
     j.extend(v2(
-        12,
-        10,
+        112,
+        110,
         REASON_FILE_DELETE | 0x8000_0000,
         0,
         &units("gone"),
@@ -209,8 +209,8 @@ fn tree_apply_and_break() {
         t.apply(&r.unwrap()).unwrap();
     }
     assert_eq!(t.len(), 2);
-    assert_eq!(t.get(11), Some((5, "new", false)));
-    assert!(t.get(12).is_none());
+    assert_eq!(t.get(111), Some((5, "new", false)));
+    assert!(t.get(112).is_none());
     // Break after the first entry.
     let mut seen = 0;
     t.scan(5, &mut |_| {
@@ -230,24 +230,12 @@ fn tree_apply_and_break() {
 #[test]
 fn tree_scan_builds_the_same_index_as_the_paths() {
     let t = tree_of(&[
-        (20, 10, "b.txt", false),
-        (10, 5, "docs", true),
-        (11, 5, "a.txt", false),
+        (120, 110, "b.txt", false),
+        (110, 5, "docs", true),
+        (111, 5, "a.txt", false),
     ]);
     let cancel = AtomicBool::new(false);
-    let index = crate::search::build::build_scan(
-        crate::search::build::ScanSource {
-            root: SCAN_ROOT,
-            name: "C:",
-            identity: None,
-            scan: &mut |visit| Ok(t.scan(5, visit)),
-        },
-        &cancel,
-        &mut |_| {},
-        crate::search::build::INDEX_LIMITS,
-    )
-    .unwrap()
-    .unwrap();
+    let index = super::build_index(&t, 5, "C:", &cancel).unwrap().unwrap();
     assert_eq!(index.len(), 4);
     let parents: HashMap<String, String> = (1..index.len())
         .map(|i| {
@@ -423,4 +411,38 @@ fn usn_enumerate_drive() {
         })
         .expect("read changes");
     println!("{n} changes, next usn {next}, {:?}", t2.elapsed());
+}
+
+#[test]
+fn tree_scan_leaves_out_ntfs_metafiles_and_keeps_hidden() {
+    // $MFT (0, sequence 1), $Extend (11) and its child $UsnJrnl, a reserved
+    // record (23), then a user folder and a hidden file in it.
+    let seq = |n: u64, r: u64| (n << 48) | r;
+    let mut buf = v2(seq(1, 0), 5, 0, 0, &units("$MFT"));
+    buf.extend(v2(seq(11, 11), 5, 0, ATTR_DIRECTORY, &units("$Extend")));
+    buf.extend(v2(seq(1, 40), seq(11, 11), 0, 0, &units("$UsnJrnl")));
+    buf.extend(v2(seq(1, 23), 5, 0, 0, &units("reserved")));
+    buf.extend(v2(seq(2, 24), 5, 0, ATTR_DIRECTORY, &units("Users")));
+    buf.extend(v2(seq(1, 25), seq(2, 24), 0, 0x2, &units("desktop.ini")));
+    let mut t = UsnTree::new();
+    for r in Records::new(&buf) {
+        t.insert(&r.unwrap()).unwrap();
+    }
+    let mut seen = Vec::new();
+    let s = t.scan(5, &mut |e: ScanEntry<'_>| {
+        seen.push((
+            e.name.to_owned(),
+            e.flags.contains(crate::fs::EntryFlags::HIDDEN),
+        ));
+        ControlFlow::Continue(())
+    });
+    assert_eq!(
+        seen,
+        [
+            ("Users".to_owned(), false),
+            ("desktop.ini".to_owned(), true)
+        ]
+    );
+    // $UsnJrnl falls out as an orphan; the metafiles themselves are not counted.
+    assert_eq!(s.skipped, 1);
 }

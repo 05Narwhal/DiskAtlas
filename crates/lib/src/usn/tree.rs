@@ -29,6 +29,16 @@ use crate::fs::{EntryFlags, NodeId, NodeKind, ScanEntry, ScanSummary};
 /// The node id [`UsnTree::scan`] reports as the parent of the root's children.
 pub const SCAN_ROOT: NodeId = NodeId(1);
 
+/// NTFS keeps its metafiles (`$MFT`, `$LogFile`, `$Extend` …) in the first
+/// records and reserves the rest up to 24; the root folder is record 5.
+const FIRST_USER_RECORD: u128 = 24;
+
+/// The MFT record number of a file reference (its low 48 bits).
+const RECORD_MASK: u128 = (1 << 48) - 1;
+
+/// `FILE_ATTRIBUTE_HIDDEN`.
+const ATTR_HIDDEN: u32 = 0x2;
+
 /// Dead arena bytes below which compaction is not worth its pass.
 const COMPACT_MIN: usize = 1 << 20;
 
@@ -39,6 +49,7 @@ struct Slot {
     start: u32,
     len: u16,
     dir: bool,
+    hidden: bool,
     live: bool,
 }
 
@@ -93,7 +104,8 @@ impl UsnTree {
     pub fn insert(&mut self, rec: &Record<'_>) -> Result<(), UsnError> {
         let mut name = std::mem::take(&mut self.scratch);
         rec.write_name(&mut name);
-        let r = self.upsert(rec.frn, rec.parent, &name, rec.is_dir());
+        let hidden = rec.attributes & ATTR_HIDDEN != 0;
+        let r = self.put(rec.frn, rec.parent, &name, rec.is_dir(), hidden);
         self.scratch = name;
         r
     }
@@ -120,6 +132,17 @@ impl UsnTree {
         name: &str,
         dir: bool,
     ) -> Result<(), UsnError> {
+        self.put(frn, parent, name, dir, false)
+    }
+
+    fn put(
+        &mut self,
+        frn: u128,
+        parent: u128,
+        name: &str,
+        dir: bool,
+        hidden: bool,
+    ) -> Result<(), UsnError> {
         let units = name
             .encode_utf16()
             .take(MAX_NAME_UNITS.saturating_add(1))
@@ -144,6 +167,7 @@ impl UsnTree {
             start,
             len,
             dir,
+            hidden,
             live: true,
         };
         match existing.and_then(|i| self.slots.get_mut(usize::try_from(i).ok()?)) {
@@ -220,6 +244,8 @@ impl UsnTree {
     /// holds, with scan-local ids from `FIRST_SCAN_ID` and the root's children
     /// listed under [`SCAN_ROOT`]. Files carry size 0 (USN records have none).
     ///
+    /// NTFS metafiles (records below 24 other than the root) are left out
+    /// and not counted; `$Extend`'s children then fall out as orphans.
     /// Entries the walk never reaches (orphans, cycles, children of a file)
     /// are counted in `skipped`. Each entry is visited at most once, so the
     /// walk is bounded by the tree's size. Stops at `ControlFlow::Break`.
@@ -231,7 +257,7 @@ impl UsnTree {
         let mut kids: Vec<(u128, u32)> = self
             .map
             .iter()
-            .filter(|&(&frn, _)| frn != root_frn)
+            .filter(|&(&frn, _)| frn != root_frn && frn & RECORD_MASK >= FIRST_USER_RECORD)
             .filter_map(|(_, &i)| Some((self.slots.get(i as usize)?.parent, i)))
             .collect();
         kids.sort_unstable();
@@ -267,7 +293,11 @@ impl UsnTree {
                     size: if s.dir { None } else { Some(0) },
                     resource_size: None,
                     modified: None,
-                    flags: EntryFlags::EMPTY,
+                    flags: if s.hidden {
+                        EntryFlags::HIDDEN
+                    } else {
+                        EntryFlags::EMPTY
+                    },
                     finder_type: None,
                 });
                 if flow.is_break() {
