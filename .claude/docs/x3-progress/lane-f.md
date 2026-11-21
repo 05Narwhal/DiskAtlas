@@ -104,3 +104,9 @@ Tests added (`tests.rs`): `argon2_work_is_capped_over_a_whole_unlock`, `luks2_di
 
 Not fixed, minor: `kdf.rs` `Hash::digest` leaves the `finalize()` output and SHA/HMAC state unwiped (`sha2-next` has no `zeroize` feature; already noted in F5 part 2); `source.rs:91` the `Sha256::digest(key)` temporary in ESSIV; `Limits` defaults still allow about 160M weighted PBKDF2 iterations, tens of seconds on a hostile header, by design. The UI's `&str` password copy is outside this review.
 Checks: `cargo test -p disk-atlas-lib crypt` 69 passed; clippy -D warnings clean; fmt run. Not committed.
+
+## F5 key-handling review: bitlocker.rs, ccm.rs (2026-11-21)
+Checked against rule 2. `bitlocker.rs` clean: every header, entry and key-structure length is range-checked, entry/property/stretch counts are bounded (MAX_ENTRIES, MAX_PROPERTIES, MAX_STRETCHES, MAX_WRAPPED), secrets and keys are `Zeroizing`, `BitLocker` holds no key, a wrong secret is one error. `ccm.rs`: message and tag lengths are capped, checked arithmetic, tag compared with `ct_eq`.
+Fixed: `ccm.rs` left stack residue that gives plaintext when combined with the on-disk ciphertext (keystream blocks, CBC-MAC running value, tag mask, expected tag, padded plaintext block); these are now `Zeroizing`. Root `Cargo.toml`: `sha2-next` has the `zeroize` feature, so hasher state is wiped on drop.
+Not fixed, minor: the `finalize()` output and the `*last` copy in `stretch()` are not wiped.
+Checks: `cargo test -p disk-atlas-lib crypt` 69 passed; clippy -D warnings clean; fmt run.

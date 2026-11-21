@@ -62,9 +62,10 @@ fn counter_block(p: &Params, nonce: &[u8], counter: u64) -> Option<[u8; 16]> {
 fn apply_keystream(key: &AesKey, p: &Params, nonce: &[u8], data: &mut [u8]) -> Option<()> {
     for (n, chunk) in data.chunks_mut(16).enumerate() {
         let counter = u64::try_from(n).ok()?.checked_add(1)?;
-        let mut stream = counter_block(p, nonce, counter)?;
-        key.encrypt(&mut stream);
-        for (b, s) in chunk.iter_mut().zip(&stream) {
+        // A keystream block with the ciphertext gives the plaintext: wipe it.
+        let mut stream = Zeroizing::new(counter_block(p, nonce, counter)?);
+        key.encrypt(&mut *stream);
+        for (b, s) in chunk.iter_mut().zip(stream.iter()) {
             *b ^= *s;
         }
     }
@@ -73,8 +74,15 @@ fn apply_keystream(key: &AesKey, p: &Params, nonce: &[u8], data: &mut [u8]) -> O
 
 /// The CBC-MAC of `B0`, the associated data and the message, before it is
 /// encrypted with `S0`.
-fn cbc_mac(key: &AesKey, p: &Params, nonce: &[u8], aad: &[u8], message: &[u8]) -> Option<[u8; 16]> {
-    let mut x = [0u8; 16];
+fn cbc_mac(
+    key: &AesKey,
+    p: &Params,
+    nonce: &[u8],
+    aad: &[u8],
+    message: &[u8],
+) -> Option<Zeroizing<[u8; 16]>> {
+    // The running value depends on the plaintext: wiped on drop.
+    let mut x = Zeroizing::new([0u8; 16]);
     // B0: flags, nonce, message length in `l` bytes.
     let adata = u8::from(!aad.is_empty());
     let flags = (adata << 6)
@@ -109,7 +117,7 @@ fn absorb(key: &AesKey, x: &mut [u8; 16], block: &[u8; 16]) {
 
 fn absorb_padded(key: &AesKey, x: &mut [u8; 16], data: &[u8]) {
     for chunk in data.chunks(16) {
-        let mut block = [0u8; 16];
+        let mut block = Zeroizing::new([0u8; 16]);
         for (dst, src) in block.iter_mut().zip(chunk) {
             *dst = *src;
         }
@@ -118,9 +126,9 @@ fn absorb_padded(key: &AesKey, x: &mut [u8; 16], data: &[u8]) {
 }
 
 /// `S0`, the keystream block that hides the tag.
-fn tag_mask(key: &AesKey, p: &Params, nonce: &[u8]) -> Option<[u8; 16]> {
-    let mut s0 = counter_block(p, nonce, 0)?;
-    key.encrypt(&mut s0);
+fn tag_mask(key: &AesKey, p: &Params, nonce: &[u8]) -> Option<Zeroizing<[u8; 16]>> {
+    let mut s0 = Zeroizing::new(counter_block(p, nonce, 0)?);
+    key.encrypt(&mut *s0);
     Some(s0)
 }
 
@@ -145,8 +153,8 @@ pub(crate) fn decrypt(
     apply_keystream(&aes, &p, nonce, &mut plain)?;
     let mac = cbc_mac(&aes, &p, nonce, aad, &plain)?;
     let mask = tag_mask(&aes, &p, nonce)?;
-    let mut expected = [0u8; 16];
-    for (e, (m, s)) in expected.iter_mut().zip(mac.iter().zip(&mask)) {
+    let mut expected = Zeroizing::new([0u8; 16]);
+    for (e, (m, s)) in expected.iter_mut().zip(mac.iter().zip(mask.iter())) {
         *e = *m ^ *s;
     }
     let expected = expected.get(..p.m)?;
@@ -168,7 +176,7 @@ pub(crate) fn encrypt(
     let mask = tag_mask(&aes, &p, nonce)?;
     let tag: Vec<u8> = mac
         .iter()
-        .zip(&mask)
+        .zip(mask.iter())
         .map(|(m, s)| m ^ s)
         .take(tag_len)
         .collect();
