@@ -175,7 +175,7 @@ aes = { version = "0.9", default-features = false, features = ["zeroize"] }
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 hmac = { version = "0.13", default-features = false, features = ["zeroize"] }
 sha1 = { version = "0.11", default-features = false }
-sha2-next = { package = "sha2", version = "0.11", default-features = false }
+sha2-next = { package = "sha2", version = "0.11", default-features = false, features = ["zeroize"] }
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
