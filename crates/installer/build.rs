@@ -22,6 +22,7 @@ fn main() {
     {
         println!("cargo:rerun-if-changed=../../assets/brand/disk-atlas.rc");
         println!("cargo:rerun-if-changed=../../assets/brand/disk-atlas.ico");
+        println!("cargo:rerun-if-changed=../../assets/brand/disk-atlas-light.ico");
         embed_resource::compile("../../assets/brand/disk-atlas.rc", embed_resource::NONE)
             .manifest_required()
             .expect("the icon resource did not compile");

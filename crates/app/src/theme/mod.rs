@@ -291,12 +291,17 @@ fn fade_in(from: Colors, data: Arc<ThemeData>, cx: &mut App) {
     .detach();
 }
 
-/// Applies the glass state to every open window, without a restart.
+/// Applies the glass state and the matching window icon to every open window, without a restart.
 fn refresh_backgrounds(cx: &mut App) {
-    let appearance = window_background(cx);
+    let background = window_background(cx);
+    let appearance = cx.try_global::<Theme>().map(|theme| theme.appearance);
     for handle in cx.windows() {
         let _ = handle.update(cx, |_, window, _| {
-            window.set_background_appearance(appearance)
+            window.set_background_appearance(background);
+            // The window icon follows the theme: the light logo in Day, the dark one in Night.
+            if let Some(appearance) = appearance {
+                crate::platform::window_icon::apply(window, appearance);
+            }
         });
     }
 }
