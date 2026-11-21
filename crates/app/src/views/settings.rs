@@ -50,6 +50,7 @@ use crate::keymap::{BUTTON, SETTINGS_SECTIONS, SETTINGS_SEGMENTS, SETTINGS_WINDO
 use crate::keymap::{controls, settings as keys};
 use crate::platform::global_shortcut;
 use crate::platform::integration::{self, Toggle};
+use crate::platform::resident;
 use crate::state::device_access::DeviceAccess;
 use crate::state::keybinds::{self, Saved};
 use crate::state::settings::{SETTINGS, Section, SettingDef, SettingKind, SettingValue, Settings};
@@ -223,6 +224,7 @@ enum Act {
     OpenLog,
     ResetAll,
     SyncPinned,
+    Quit,
 }
 
 /// An action of the Advanced section: its label, what it does, and its button.
@@ -234,7 +236,7 @@ struct ActionDef {
     button: &'static str,
 }
 
-const ACTIONS: [ActionDef; 5] = [
+const ACTIONS: [ActionDef; 6] = [
     ActionDef {
         act: Act::OpenSettingsFile,
         section: Section::Advanced,
@@ -270,7 +272,21 @@ const ACTIONS: [ActionDef; 5] = [
         help: "Add the folders your system's file manager pins and look for cloud places again. Nothing is removed",
         button: "Sync",
     },
+    ActionDef {
+        act: Act::Quit,
+        section: Section::General,
+        label: "Quit Disk Atlas\u{2026}",
+        help: "Close every window and stop Disk Atlas, including the part that keeps running in the background",
+        button: "Quit\u{2026}",
+    },
 ];
+
+/// What Quit asks before it quits.
+const QUIT_QUESTION: &str = if cfg!(windows) {
+    "Quit Disk Atlas? Indexing stops, and Win+E and the global shortcut do nothing until you start Disk Atlas again."
+} else {
+    "Quit Disk Atlas? Indexing stops until you start Disk Atlas again."
+};
 
 /// The lines of the About section.
 fn about_lines() -> [String; 4] {
@@ -468,7 +484,11 @@ pub fn count_in(section: Section, query: &str) -> usize {
         Section::Advanced | Section::Browsing => actions_for(section, query).len(),
         Section::About => usize::from(about_matches(query)),
         Section::Disks => usize::from(permission_matches(query)),
-        Section::General => integration_rows(query).len() + usize::from(shortcut_matches(query)),
+        Section::General => {
+            integration_rows(query).len()
+                + usize::from(shortcut_matches(query))
+                + actions_for(Section::General, query).len()
+        }
         _ => 0,
     }
 }
@@ -668,7 +688,7 @@ struct IntegrationState {
 /// Where the global shortcut change stands.
 #[derive(Default)]
 struct ShortcutState {
-    /// The agent is being set up or stopped in the background.
+    /// A change is waiting for the hotkey thread's answer.
     pending: bool,
     /// Why the last change failed.
     error: Option<SharedString>,
@@ -681,7 +701,7 @@ pub struct SettingsView {
     search_focus: FocusHandle,
     sections_focus: FocusHandle,
     section_reset_focus: FocusHandle,
-    action_focus: [FocusHandle; 5],
+    action_focus: [FocusHandle; 6],
     /// Remove permission and Always allow.
     permission_focus: [FocusHandle; 2],
     /// The switches of "System integration", in [`Toggle::ALL`] order.
@@ -704,6 +724,8 @@ pub struct SettingsView {
     menu_key: Option<&'static str>,
     /// "Reset every setting" has been asked once and waits for its answer.
     confirm_reset_all: bool,
+    /// "Quit Disk Atlas" has been asked once and waits for its answer.
+    confirm_quit: bool,
     /// The last change of each control, for its transition: when, which change, and the choice it
     /// left.
     moved: HashMap<&'static str, Moved>,
@@ -767,6 +789,7 @@ impl SettingsView {
             menu: MenuSlot::default(),
             menu_key: None,
             confirm_reset_all: false,
+            confirm_quit: false,
             moved: HashMap::new(),
             moves: 0,
             content_moved: None,
@@ -1569,44 +1592,43 @@ impl SettingsView {
         self.apply_shortcut(Some(chord), cx);
     }
 
-    /// Sets (`Some`) or clears the global shortcut: the sign-in entry and the agent are changed
-    /// in the background, and the chord is kept only when that worked.
+    /// Sets (`Some`) or clears the global shortcut. The setting is what the resident hotkey thread
+    /// arms (`lifecycle::sync`); a moment later the thread's answer is read, and a chord another
+    /// program holds is taken back with the reason shown under the row.
     fn apply_shortcut(&mut self, chord: Option<String>, cx: &mut Context<Self>) {
         if self.shortcut.pending {
             return;
         }
-        self.shortcut.pending = true;
         self.shortcut.error = None;
         self.note_key_move();
+        let armed = chord.is_some();
+        Settings::set_dynamic(cx, GLOBAL_SHORTCUT, chord);
+        if !armed || !cfg!(windows) {
+            cx.notify();
+            return;
+        }
+        self.shortcut.pending = true;
         cx.notify();
-        let work = chord.clone();
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
-            let result = cx
+            // The hotkey thread registers the chord after a posted message; give it a moment.
+            let error = cx
                 .background_executor()
-                .spawn(async move {
-                    match work {
-                        Some(chord) => {
-                            let exe = global_shortcut::exe_text()
-                                .ok_or_else(|| "no program path".to_owned())?;
-                            let command = global_shortcut::agent_command(&exe, &chord)
-                                .ok_or_else(|| "that shortcut cannot be used".to_owned())?;
-                            integration::set_agent(Some(&command))?;
-                            global_shortcut::spawn_agent(&chord).inspect_err(|_| {
-                                integration::set_agent(None).ok();
-                            })
-                        }
-                        None => {
-                            global_shortcut::stop_agent();
-                            integration::set_agent(None)
+                .spawn(async {
+                    for _ in 0..10 {
+                        std::thread::sleep(std::time::Duration::from_millis(30));
+                        if resident::shortcut_error().is_some() {
+                            break;
                         }
                     }
+                    resident::shortcut_error()
                 })
                 .await;
             this.update(cx, |this, cx| {
                 this.shortcut.pending = false;
-                match result {
-                    Ok(()) => Settings::set_dynamic(cx, GLOBAL_SHORTCUT, chord),
-                    Err(error) => this.shortcut.error = Some(error.into()),
+                if error.is_some() {
+                    Settings::set_dynamic(cx, GLOBAL_SHORTCUT, None);
+                    this.shortcut.error =
+                        Some("Another program already uses that shortcut. Try another.".into());
                 }
                 this.note_key_move();
                 cx.notify();
@@ -1774,12 +1796,17 @@ impl SettingsView {
                 cx.notify();
             }
             Act::SyncPinned => crate::state::pins::sync_now(cx),
+            Act::Quit => {
+                self.confirm_quit = true;
+                cx.notify();
+            }
         }
     }
 
     fn escape(&mut self, _: &keys::Escape, window: &mut Window, cx: &mut Context<Self>) {
-        if self.confirm_reset_all {
+        if self.confirm_reset_all || self.confirm_quit {
             self.confirm_reset_all = false;
+            self.confirm_quit = false;
             cx.notify();
         } else if !self.query.is_empty() {
             self.set_query(String::new(), cx);
@@ -2671,13 +2698,27 @@ impl SettingsView {
                 Act::OpenSettingsFile => have_file,
                 Act::OpenCacheFolder => have_cache,
                 Act::OpenLog => true,
-                Act::ResetAll | Act::SyncPinned => true,
+                Act::ResetAll | Act::SyncPinned | Act::Quit => true,
             };
-            let confirming = act == Act::ResetAll && self.confirm_reset_all;
+            let quitting = act == Act::Quit && self.confirm_quit;
+            let confirming = (act == Act::ResetAll && self.confirm_reset_all) || quitting;
             let side = if confirming {
+                let (cancel_id, confirm_id, confirm_label) = if quitting {
+                    (
+                        "settings-quit-cancel",
+                        "settings-quit-confirm",
+                        "Quit Disk Atlas",
+                    )
+                } else {
+                    (
+                        "settings-reset-all-cancel",
+                        "settings-reset-all-confirm",
+                        "Reset every setting",
+                    )
+                };
                 let cancel = Self::pressable(
                     Self::text_button(
-                        "settings-reset-all-cancel",
+                        cancel_id,
                         "Cancel",
                         &self.action_focus[slot],
                         colors,
@@ -2687,22 +2728,28 @@ impl SettingsView {
                     cx,
                     |this, _, cx| {
                         this.confirm_reset_all = false;
+                        this.confirm_quit = false;
                         cx.notify();
                     },
                 );
                 let really = Self::pressable(
                     Self::text_button(
-                        "settings-reset-all-confirm",
-                        "Reset every setting",
+                        confirm_id,
+                        confirm_label,
                         &self.section_reset_focus,
                         colors,
                         true,
                         true,
                     ),
                     cx,
-                    |this, _, cx| {
+                    move |this, _, cx| {
                         this.confirm_reset_all = false;
-                        reset_all(cx);
+                        this.confirm_quit = false;
+                        if quitting {
+                            cx.quit();
+                        } else {
+                            reset_all(cx);
+                        }
                         cx.notify();
                     },
                 );
@@ -2728,7 +2775,9 @@ impl SettingsView {
                 };
                 div().flex().flex_row().child(button)
             };
-            let help = if enabled {
+            let help = if quitting {
+                QUIT_QUESTION
+            } else if enabled {
                 def.help
             } else {
                 "Not available: the folder it lives in could not be found"
@@ -2929,7 +2978,7 @@ impl SettingsView {
                 div()
                     .text_size(text::SMALL.size)
                     .text_color(colors.ink2)
-                    .child("Bring Disk Atlas forward from any program. Starts a small background helper at sign-in."),
+                    .child("Bring Disk Atlas forward from any program. Works only while Disk Atlas runs."),
             );
             if let Some((who, why)) = &self.key_notice
                 && *who == GLOBAL_SHORTCUT
@@ -3239,16 +3288,16 @@ impl SettingsView {
                 body = body.child(self.render_actions(section, colors, cx));
             }
             Section::About => body = body.child(Self::render_about(colors)),
-            Section::General
-                if !integration_rows(&self.query).is_empty() || shortcut_matches(&self.query) =>
-            {
+            Section::General => {
                 if Settings::get(cx).choice_of("start_at") == "custom" {
                     body = body.child(self.render_start_folder(colors, cx));
                 }
-                body = body.child(self.render_integration(colors, cx));
-            }
-            Section::General if Settings::get(cx).choice_of("start_at") == "custom" => {
-                body = body.child(self.render_start_folder(colors, cx));
+                if !integration_rows(&self.query).is_empty() || shortcut_matches(&self.query) {
+                    body = body.child(self.render_integration(colors, cx));
+                }
+                if !actions_for(Section::General, &self.query).is_empty() {
+                    body = body.child(self.render_actions(Section::General, colors, cx));
+                }
             }
             Section::Disks if permission_matches(&self.query) => {
                 body = body.child(self.render_permission(colors, cx));

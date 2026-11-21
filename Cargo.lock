@@ -1909,6 +1909,7 @@ name = "disk-atlas"
 version = "26.0.1-alpha"
 dependencies = [
  "anyhow",
+ "async-channel 2.5.0",
  "chrono",
  "cpal",
  "csv",

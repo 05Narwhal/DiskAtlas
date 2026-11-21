@@ -150,6 +150,13 @@ pub enum SettingValue {
     Text(String),
 }
 
+/// A setting that exists on Windows only.
+const WINDOWS_ONLY: Platforms = Platforms {
+    windows: true,
+    macos: false,
+    linux: false,
+};
+
 const fn boolean(
     key: &'static str,
     section: Section,
@@ -232,6 +239,28 @@ pub static SETTINGS: &[SettingDef] = &[
         "Ask before moving things to the Recycle Bin",
         false,
     ),
+    // X4 S1: the resident process (Windows). The sign-in entry, the keeper window and the hotkeys
+    // follow these two (`lifecycle::sync`).
+    SettingDef {
+        platforms: WINDOWS_ONLY,
+        ..boolean(
+            "general.resident",
+            Section::General,
+            "Start with Windows and keep running in the background",
+            "Disk Atlas starts when you sign in and stays running after its last window closes. Win+E and the global shortcut work only while it runs",
+            true,
+        )
+    },
+    SettingDef {
+        platforms: WINDOWS_ONLY,
+        ..boolean(
+            "integration.win_e",
+            Section::General,
+            "Win+E opens Disk Atlas",
+            "The Windows key and E open a new Disk Atlas window instead of File Explorer. Works only while Disk Atlas runs",
+            false,
+        )
+    },
     // Appearance
     choice(
         "theme",

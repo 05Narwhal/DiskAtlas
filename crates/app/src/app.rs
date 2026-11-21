@@ -20,7 +20,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, Context, Entity, Focusable, Global, IntoElement, MouseButton, MouseDownEvent,
+    AnyElement, App, Context, Entity, Focusable, Global, IntoElement, MouseButton, MouseDownEvent,
     NavigationDirection, PathPromptOptions, PromptLevel, Render, Subscription, Window,
     WindowHandle, div, prelude::*,
 };
@@ -70,8 +70,9 @@ use crate::views::preview::QuickLookWindow;
 use crate::views::space_map::SpaceMapView;
 
 /// What every main window of the process shares: the open disks, devices and chunk cache, and the
-/// one copy queue. Made by the first workspace; later ones reuse it. The rest (navigation,
-/// listing, selection, views) is per window.
+/// one copy queue. Made at app start ([`init_shared`]) so a resident process with no window keeps
+/// its indexes; a workspace made without it (a test) makes it. The rest (navigation, listing,
+/// selection, views) is per window.
 #[derive(Clone)]
 struct Shared {
     sources: Entity<Sources>,
@@ -83,7 +84,7 @@ struct Shared {
 impl Global for Shared {}
 
 impl Shared {
-    fn get_or_create(cx: &mut Context<Workspace>) -> Self {
+    fn get_or_create(cx: &mut App) -> Self {
         if let Some(shared) = cx.try_global::<Self>() {
             return shared.clone();
         }
@@ -96,6 +97,11 @@ impl Shared {
         cx.set_global(shared.clone());
         shared
     }
+}
+
+/// Makes what every window shares, once, at app start, after the settings are loaded.
+pub fn init_shared(cx: &mut App) {
+    Shared::get_or_create(cx);
 }
 
 /// What the window is for.

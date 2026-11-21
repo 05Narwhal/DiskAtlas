@@ -36,6 +36,8 @@ pub mod preview_handler;
 pub mod reduced_motion;
 #[cfg(windows)]
 pub mod registry;
+#[allow(dead_code)] // The packing and the matcher are built everywhere; the thread is Windows only.
+pub mod resident;
 #[allow(dead_code)] // Stubs (x1 §6.6) filled in W3 and W7; lanes E and Q call them.
 pub mod shell;
 pub mod single_instance;

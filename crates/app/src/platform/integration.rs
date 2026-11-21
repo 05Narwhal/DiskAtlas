@@ -13,8 +13,10 @@
 //
 // See the LICENSE file for the full license text.
 
-//! System integration (`x1` decision X1): "Open folders with Disk Atlas" and "Win+E opens Disk
-//! Atlas", both undone exactly.
+//! System integration (`x1` decision X1): "Open folders with Disk Atlas", undone exactly. ("Win+E
+//! opens Disk Atlas" used to be a second switch that redirected Explorer's Win+E class in the
+//! registry; since X4 S1 it is a setting that arms a hook chord in the resident process, and this
+//! module only undoes the old redirect, see [`migrate_legacy`].)
 //!
 //! Windows: per-user registry keys under `HKEY_CURRENT_USER` only. Before a toggle writes, it
 //! records for every value whether it existed (and its type and data) and which keys above it
@@ -36,7 +38,8 @@ use std::path::PathBuf;
 pub enum Toggle {
     /// Folders opened by other apps open in Disk Atlas.
     Folders,
-    /// Win+E opens Disk Atlas (Windows).
+    /// The old registry redirect of Win+E (Windows). No longer written or shown; it stays so the
+    /// migration can undo it from its record.
     WinE,
     /// Other programs' Open and Save dialogs use Disk Atlas (Linux file-chooser portal).
     Portal,
@@ -67,7 +70,8 @@ impl Toggle {
     pub const fn available(self) -> bool {
         match self {
             Toggle::Folders => cfg!(windows) || cfg!(target_os = "linux"),
-            Toggle::WinE => cfg!(windows),
+            // Never offered again: Win+E is the resident process's hook (X4 S1).
+            Toggle::WinE => false,
             Toggle::Portal => cfg!(target_os = "linux"),
         }
     }
@@ -614,6 +618,190 @@ pub fn set_agent(command: Option<&str>) -> Result<(), String> {
     agent_os::set(command)
 }
 
+// ---------------------------------------------------------------------------------------------
+// The resident process's start at sign-in (W2): one Run value, `DiskAtlas`, that holds
+// `"<exe>" --background`. The value name is ours, so there is no undo record.
+
+/// The value name in the Run key.
+pub const RESIDENT_VALUE: &str = "DiskAtlas";
+/// What follows the quoted program path in the Run value.
+const BACKGROUND_ARGS: &str = " --background";
+
+/// The Run value's command for the program at `exe`: `"<exe>" --background`. `None` for a path
+/// that cannot be quoted.
+pub fn resident_command(exe: &str) -> Option<String> {
+    if exe.is_empty() || exe.contains(['"', '\0', '\n', '\r']) {
+        return None;
+    }
+    Some(format!("\"{exe}\"{BACKGROUND_ARGS}"))
+}
+
+/// The text of a registry string value (UTF-16, NUL-terminated); `None` for another type.
+fn sz_text(current: &(u32, Vec<u8>)) -> Option<String> {
+    let (REG_SZ, data) = current else {
+        return None;
+    };
+    let units: Vec<u16> = data
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .take_while(|unit| *unit != 0)
+        .collect();
+    Some(String::from_utf16_lossy(&units))
+}
+
+/// True when the Run value is ours: a string with ` --background` in it. The program path is not
+/// compared: the installed program and a development build have different ones, and neither may
+/// overwrite or delete the other's value.
+pub fn is_resident_value(current: &(u32, Vec<u8>)) -> bool {
+    sz_text(current).is_some_and(|text| text.contains(BACKGROUND_ARGS))
+}
+
+/// What turning "start with Windows" on needs: the value to write when there is none, and nothing
+/// when a value is there already (ours, or another program's that holds the name).
+pub fn plan_resident_on(exe: &str, current: Option<&(u32, Vec<u8>)>) -> Option<Write> {
+    if current.is_some() {
+        return None;
+    }
+    Some(Write {
+        key: RUN_KEY.to_owned(),
+        name: RESIDENT_VALUE.to_owned(),
+        kind: REG_SZ,
+        data: sz(&resident_command(exe)?),
+    })
+}
+
+/// What turning it off needs: delete the value, only when it is ours.
+pub fn plan_resident_off(current: Option<&(u32, Vec<u8>)>) -> Vec<Step> {
+    match current {
+        Some(current) if is_resident_value(current) => vec![Step::DeleteValue {
+            key: RUN_KEY.to_owned(),
+            name: RESIDENT_VALUE.to_owned(),
+        }],
+        _ => Vec::new(),
+    }
+}
+
+/// Makes the Run value match `on`. Blocking. Windows only; elsewhere it does nothing.
+pub fn set_resident_run(on: bool) -> Result<(), String> {
+    resident_os::set(on)
+}
+
+#[cfg(windows)]
+fn registry_describe(failed: crate::platform::registry::Failed) -> String {
+    format!("the registry refused (error {})", failed.0)
+}
+
+#[cfg(windows)]
+mod resident_os {
+    use super::{
+        RESIDENT_VALUE, RUN_KEY, Step, plan_resident_off, plan_resident_on, registry_describe,
+    };
+    use crate::platform::registry;
+
+    pub fn set(on: bool) -> Result<(), String> {
+        let current = registry::read_value(RUN_KEY, RESIDENT_VALUE).map_err(registry_describe)?;
+        if on {
+            let exe = std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.to_str().map(str::to_owned))
+                .ok_or_else(|| "no program path".to_owned())?;
+            match plan_resident_on(&exe, current.as_ref()) {
+                Some(write) => {
+                    registry::set_value(&write.key, &write.name, write.kind, &write.data)
+                        .map_err(registry_describe)
+                }
+                None => Ok(()),
+            }
+        } else {
+            for step in plan_resident_off(current.as_ref()) {
+                if let Step::DeleteValue { key, name } = step {
+                    registry::delete_value(&key, &name).map_err(registry_describe)?;
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod resident_os {
+    pub fn set(_: bool) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Migration from the X2 and X3 integrations (W4). Run once at resident start.
+
+/// What [`migrate_legacy`] found and undid.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Migrated {
+    /// Explorer's Win+E class pointed at Disk Atlas; it is restored now. The caller keeps the
+    /// user's choice by turning the `integration.win_e` setting on.
+    pub win_e: bool,
+    /// The old `DiskAtlasAgent` Run value was there; it is removed.
+    pub agent: bool,
+}
+
+/// True when the default value of the Win+E class is a quoted path to `disk-atlas.exe`: what
+/// [`writes`] puts there, from this program or from another copy of it.
+pub fn win_e_value_is_ours(current: Option<&(u32, Vec<u8>)>) -> bool {
+    let Some(text) = current.and_then(sz_text) else {
+        return false;
+    };
+    let lower = text.to_ascii_lowercase();
+    lower.len() > 2
+        && lower.starts_with('"')
+        && lower.ends_with("disk-atlas.exe\"")
+        && !lower[1..lower.len() - 1].contains('"')
+}
+
+/// Undoes the old registry redirect of Win+E and the old shortcut agent's Run value, exactly as
+/// their records say. Idempotent: with nothing of the old integrations in place it changes
+/// nothing and returns the default. Blocking. Windows only.
+pub fn migrate_legacy() -> Migrated {
+    migrate_os::run()
+}
+
+#[cfg(windows)]
+mod migrate_os {
+    use super::{
+        AGENT_RECORD, AGENT_VALUE, Migrated, RUN_KEY, Toggle, WIN_E_KEY, load_record,
+        load_record_named, win_e_value_is_ours,
+    };
+    use crate::platform::registry;
+
+    pub fn run() -> Migrated {
+        let mut migrated = Migrated::default();
+        let redirect = registry::read_value(WIN_E_KEY, "").ok().flatten();
+        if load_record(Toggle::WinE).is_some() || win_e_value_is_ours(redirect.as_ref()) {
+            match super::os::disable(Toggle::WinE) {
+                Ok(()) => migrated.win_e = true,
+                Err(error) => tracing::warn!(error, "could not undo the old Win+E redirect"),
+            }
+        }
+        let agent = registry::read_value(RUN_KEY, AGENT_VALUE).ok().flatten();
+        if agent.is_some() || load_record_named(AGENT_RECORD).is_some() {
+            match super::set_agent(None) {
+                Ok(()) => migrated.agent = true,
+                Err(error) => tracing::warn!(error, "could not remove the old agent Run value"),
+            }
+        }
+        migrated
+    }
+}
+
+#[cfg(not(windows))]
+mod migrate_os {
+    use super::Migrated;
+
+    pub fn run() -> Migrated {
+        Migrated::default()
+    }
+}
+
 #[cfg(windows)]
 mod agent_os {
     use super::{
@@ -1053,6 +1241,58 @@ mod tests {
             (writes[0].key.as_str(), writes[0].name.as_str()),
             (RUN_KEY, AGENT_VALUE)
         );
+    }
+
+    #[test]
+    fn resident_run_value_is_ours_by_its_argument_not_its_path() {
+        let ours = |text: &str| (REG_SZ, sz(text));
+        let installed = ours(r#""C:\Program Files\Disk Atlas\disk-atlas.exe" --background"#);
+        let dev = ours(r#""X:\build\debug\disk-atlas.exe" --background"#);
+        assert!(is_resident_value(&installed) && is_resident_value(&dev));
+        // Another program's value under the same name, or the wrong type, is not ours.
+        assert!(!is_resident_value(&ours(r#""C:\Other.exe" --silent"#)));
+        assert!(!is_resident_value(&ours(r#""C:\x\disk-atlas.exe""#)));
+        assert!(!is_resident_value(&(2, sz("x --background"))));
+        assert!(!is_resident_value(&(REG_SZ, vec![0xff])));
+        // Off deletes only ours; on writes only into an empty name.
+        let delete = vec![Step::DeleteValue {
+            key: RUN_KEY.into(),
+            name: RESIDENT_VALUE.into(),
+        }];
+        assert_eq!(plan_resident_off(Some(&dev)), delete);
+        assert!(plan_resident_off(Some(&ours("foreign"))).is_empty());
+        assert!(plan_resident_off(None).is_empty());
+        let exe = r"C:\Apps\Atlas.exe";
+        let write = plan_resident_on(exe, None).unwrap();
+        assert_eq!(write.data, sz(r#""C:\Apps\Atlas.exe" --background"#));
+        assert_eq!(
+            (write.key.as_str(), write.name.as_str()),
+            (RUN_KEY, "DiskAtlas")
+        );
+        assert!(plan_resident_on(exe, Some(&installed)).is_none());
+        assert!(plan_resident_on(exe, Some(&ours("foreign"))).is_none());
+        assert!(plan_resident_on(r#"C:\a"b.exe"#, None).is_none());
+    }
+
+    #[test]
+    fn the_old_win_e_redirect_is_recognised() {
+        let value = |text: &str| Some((REG_SZ, sz(text)));
+        assert!(win_e_value_is_ours(
+            value(r#""C:\Apps\Atlas\Disk-Atlas.exe""#).as_ref()
+        ));
+        for other in [
+            r#""C:\Windows\explorer.exe""#,
+            r"C:\Apps\disk-atlas.exe",
+            r#""C:\a" "b\disk-atlas.exe""#,
+            r#""""#,
+            "",
+        ] {
+            assert!(!win_e_value_is_ours(value(other).as_ref()), "{other}");
+        }
+        assert!(!win_e_value_is_ours(None));
+        assert!(!win_e_value_is_ours(
+            Some((2, sz(r#""C:\disk-atlas.exe""#))).as_ref()
+        ));
     }
 
     #[test]

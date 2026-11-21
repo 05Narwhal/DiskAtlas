@@ -14,7 +14,7 @@
 // See the LICENSE file for the full license text.
 
 // Every build is a GUI program on Windows, debug included: a start from Win+E, a folder
-// association or the sign-in agent must not flash a console (Y10). CLI modes attach to the
+// association or the sign-in entry must not flash a console (Y10). CLI modes attach to the
 // parent's console (`platform::console`). A build made with `DISK_ATLAS_CONSOLE=1` keeps the
 // console subsystem (build.rs sets the `disk_atlas_console` cfg).
 #![cfg_attr(not(disk_atlas_console), windows_subsystem = "windows")]
@@ -26,6 +26,7 @@ mod elevation;
 mod format;
 mod frame_trace;
 mod keymap;
+mod lifecycle;
 mod logging;
 mod media;
 mod ops;
@@ -40,8 +41,6 @@ mod views;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
-use std::time::Duration;
 
 use gpui::{
     App, AppContext, Application, Bounds, Pixels, TitlebarOptions, WindowBounds, WindowHandle,
@@ -49,7 +48,7 @@ use gpui::{
 };
 
 use crate::app::Workspace;
-use crate::platform::single_instance::{self, Claim, Request};
+use crate::platform::single_instance::{self, Claim, Request, RequestReceiver};
 
 /// Window title.
 const WINDOW_TITLE: &str = "Disk Atlas";
@@ -65,9 +64,6 @@ const TRAFFIC_LIGHT_Y: f32 = 15.0;
 
 /// How far a new main window sits right of and below the active one.
 const CASCADE_STEP: f32 = 24.0;
-
-/// How often the main window looks for a request from a second launch.
-const REQUEST_POLL: Duration = Duration::from_millis(250);
 
 /// The folder a request names: a folder as it is, a file's folder, nothing for a path that is
 /// not there. Blocking; runs on the background executor.
@@ -180,16 +176,27 @@ pub(crate) fn open_main_window(
 }
 
 /// Carries out one request: shows the folder in the active main window and brings it forward, or
-/// opens a new window.
+/// opens a new window. A resident process with no main window opens one for `Show` and `Open`.
 fn serve(cx: &mut App, request: Request) {
     match request {
+        Request::Wake => {}
+        Request::Quit => cx.quit(),
         Request::Show => {
-            if let Some(main) = active_workspace(cx) {
+            let main = active_workspace(cx).or_else(|| open_main_window(cx, None));
+            if let Some(main) = main {
                 main.update(cx, |_, window, _| window.activate_window())
                     .ok();
             }
         }
         Request::Open(path) => {
+            if active_workspace(cx).is_none() {
+                // The window resolves the path itself, off the UI thread.
+                if let Some(main) = open_main_window(cx, Some(path)) {
+                    main.update(cx, |_, window, _| window.activate_window())
+                        .ok();
+                }
+                return;
+            }
             cx.spawn(async move |cx| {
                 let folder = cx
                     .background_executor()
@@ -222,19 +229,16 @@ fn serve(cx: &mut App, request: Request) {
     }
 }
 
-/// Serves the request this launch was given, then every one a later launch sends.
-fn serve_requests(cx: &mut App, first: Request, incoming: Option<Receiver<Request>>) {
-    if first != Request::Show {
+/// Serves the request this launch was given, then every one that arrives on the channel (a later
+/// launch, the hotkey thread, the resident window's quit message), each as soon as it is sent.
+fn serve_requests(cx: &mut App, first: Request, incoming: RequestReceiver) {
+    if !matches!(first, Request::Show | Request::Wake) {
         serve(cx, first);
     }
-    let Some(incoming) = incoming else { return };
     cx.spawn(async move |cx| {
-        loop {
-            cx.background_executor().timer(REQUEST_POLL).await;
-            while let Ok(request) = incoming.try_recv() {
-                if cx.update(|cx| serve(cx, request)).is_err() {
-                    return;
-                }
+        while let Ok(request) = incoming.recv().await {
+            if cx.update(|cx| serve(cx, request)).is_err() {
+                return;
             }
         }
     })
@@ -249,14 +253,9 @@ fn main() {
     if platform::console::wants_console(&args) {
         platform::console::attach_parent();
     }
-    // The shortcut agent: no window, no GPUI. A missing or refused chord is exit code 2.
-    if platform::global_shortcut::is_agent_mode(&args) {
-        let code = match platform::global_shortcut::agent_chord(args.iter().cloned()) {
-            Some(chord) => platform::global_shortcut::run_agent(&chord),
-            None => 2,
-        };
-        std::process::exit(code);
-    }
+    // `--background` (and `--agent`, its old name from the X3 sign-in entry): claim the instance
+    // and open no window; the resident hotkeys and the indexes run from here.
+    let background = args.iter().any(single_instance::is_background_flag);
     // The file-chooser portal backend: no window, no GPUI, no handover to a running window.
     if args.iter().any(|arg| arg == "--portal") {
         std::process::exit(portal::run());
@@ -278,6 +277,7 @@ fn main() {
             .as_ref()
             .map(|start| std::path::absolute(start).unwrap_or_else(|_| start.clone()))
             .map_or(Request::Show, Request::Open),
+        None if background => Request::Wake,
         None => {
             let path = single_instance::path_arg(args)
                 .map(|arg| std::path::absolute(&arg).unwrap_or_else(|_| PathBuf::from(arg)));
@@ -292,15 +292,13 @@ fn main() {
     if let Some(pick) = pick {
         picker::install(pick);
     }
-    let incoming = if own_mode {
-        match single_instance::claim(&first) {
+    let (sender, incoming) = single_instance::channel();
+    let primary = own_mode
+        && match single_instance::claim(&first, &sender) {
             Claim::Forwarded => return,
-            Claim::Primary(incoming) => Some(incoming),
-            Claim::Unavailable => None,
-        }
-    } else {
-        None
-    };
+            Claim::Primary => true,
+            Claim::Unavailable => false,
+        };
     // This process opens the first window itself: `--new-window` is then just a path to show.
     let first = match first {
         Request::NewWindow { path } => path.map_or(Request::Show, Request::Open),
@@ -340,11 +338,17 @@ fn main() {
             tracing::error!(%error, "failed to initialise the theme");
         }
         keymap::init(cx);
+        // The disks, indexes and copy queue every window shares live as long as the process.
+        app::init_shared(cx);
 
         // Closing the last main window closes every auxiliary window; quit when the last window
-        // closes. macOS keeps running without a window: the Dock opens a new one.
+        // closes. macOS keeps running without a window: the Dock opens a new one. A resident
+        // process (Windows, the "keep running in the background" setting) keeps running too; its
+        // hidden keeper window is not a window of ours.
         cx.on_window_closed(|cx| {
-            if views::aux_window::window_closed(cx)
+            let last = views::aux_window::window_closed(cx) || lifecycle::only_keeper_left(cx);
+            if last
+                && !lifecycle::is_resident(cx)
                 && (!cfg!(target_os = "macos") || picker::active().is_some())
             {
                 // The picker closed by the system is a cancel, and says so by its exit code.
@@ -355,9 +359,26 @@ fn main() {
             }
         })
         .detach();
-        // A settings save still in flight is written before the process ends.
-        cx.on_app_quit(|_| async { state::settings::Settings::flush() })
-            .detach();
+        // A settings save still in flight is written before the process ends, and the hotkey
+        // thread takes its hook down.
+        cx.on_app_quit(|_| async {
+            platform::resident::shutdown();
+            state::settings::Settings::flush();
+        })
+        .detach();
+
+        // The hotkeys and the keeper window, before any window can close.
+        let resident = lifecycle::init(cx, primary.then(|| sender.clone()));
+        if background {
+            // No window: a launch at sign-in, or a start of the resident process. Without the
+            // setting there is nothing for it to stay for.
+            if resident {
+                serve_requests(cx, first, incoming);
+            } else {
+                cx.quit();
+            }
+            return;
+        }
 
         match open_main_window(cx, None) {
             Some(main) => {

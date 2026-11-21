@@ -211,6 +211,11 @@ windows-service = "0.8"
 # Unix socket elsewhere), blocking API only. 0BSD OR Apache-2.0, 2.4.8 released 2026-11-08.
 interprocess = "2.4"
 
+# Requests into the resident process (X4 S1): the pipe threads and the hotkey thread send, one
+# foreground task awaits, so a request is served at once and nothing polls. MIT OR Apache-2.0,
+# 2.5.0 released 2025-07; already in the lock file through gpui's tree.
+async-channel = "2.5"
+
 # iPhone and iPad over usbmuxd (lane S, S7; MIT, 0.1.68 is the version Lumen uses). AFC for the media
 # partition, house_arrest for app Documents, installation_proxy for the File Sharing app list,
 # lockdown pairing; ring as the TLS backend (no aws-lc build). Used only in `platform/ios.rs`.

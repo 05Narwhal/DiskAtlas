@@ -17,17 +17,19 @@
 //!
 //! The first process listens on a per-user local socket (a named pipe on Windows, a Unix socket
 //! elsewhere). A later launch connects, sends one UTF-8 line (the absolute path, nothing for
-//! "just show yourself", or `+` and an optional path for "open a new window") and exits. What arrives is untrusted: one line, at most
+//! "just show yourself", `+` and an optional path for "open a new window", or `~` for "nothing,
+//! only claim the instance") and exits. What arrives is untrusted: one line, at most
 //! [`MAX_MESSAGE`] bytes, valid UTF-8, read with a time limit.
 //!
-//! All socket work runs on plain threads; the GPUI side only drains a channel.
+//! All socket work runs on plain threads; the GPUI side awaits an async channel, so a request is
+//! served at once. The resident hotkey thread sends into the same channel.
 
 use std::ffi::OsString;
 use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -50,7 +52,29 @@ pub enum Request {
     /// Open a new main window, on this path (as `Open` reads it) or on the active window's
     /// folder. On the wire: `+`, then the path, if any.
     NewWindow { path: Option<PathBuf> },
+    /// Nothing: a launch that only claims the instance (`--background`). On the wire: `~`.
+    Wake,
+    /// End the process. In-process only (the resident window's quit message, Settings): it has no
+    /// wire form, [`parse_message`] never produces it and [`forward`] refuses it, so nothing on
+    /// the pipe can stop the app.
+    Quit,
 }
+
+/// The sending half of the request channel; unbounded, so a send never blocks a hook or a pipe
+/// thread.
+pub type RequestSender = async_channel::Sender<Request>;
+/// The receiving half, awaited by one foreground task.
+pub type RequestReceiver = async_channel::Receiver<Request>;
+
+/// A new request channel.
+pub fn channel() -> (RequestSender, RequestReceiver) {
+    async_channel::unbounded()
+}
+
+/// The flag that starts the resident process: claim the instance, open no window.
+pub const BACKGROUND_FLAG: &str = "--background";
+/// The old name of [`BACKGROUND_FLAG`], in Run values and shortcuts the shortcut agent wrote.
+pub const AGENT_FLAG: &str = "--agent";
 
 /// The flag that asks the running instance for a new main window.
 pub const NEW_WINDOW_FLAG: &str = "--new-window";
@@ -66,9 +90,15 @@ pub fn is_flag(arg: &OsString) -> bool {
     arg.to_string_lossy().starts_with("--")
 }
 
-/// True for a `--flag` that belongs to another mode (not `--new-window`, which is this mode).
+/// True for a `--flag` that belongs to another mode (not `--new-window` or `--background`, which
+/// are this mode; `--agent` is the old name of `--background`).
 pub fn is_other_mode_flag(arg: &OsString) -> bool {
-    is_flag(arg) && arg != NEW_WINDOW_FLAG
+    is_flag(arg) && arg != NEW_WINDOW_FLAG && !is_background_flag(arg)
+}
+
+/// True for `--background` and its old name `--agent`.
+pub fn is_background_flag(arg: &OsString) -> bool {
+    arg == BACKGROUND_FLAG || arg == AGENT_FLAG
 }
 
 /// Reads one line of at most [`MAX_MESSAGE`] bytes from `reader`, without its line ending.
@@ -96,6 +126,8 @@ pub fn parse_message(bytes: &[u8]) -> Option<Request> {
     let text = text.trim();
     Some(if text.is_empty() {
         Request::Show
+    } else if text == "~" {
+        Request::Wake
     } else if let Some(path) = text.strip_prefix('+') {
         let path = path.trim();
         Request::NewWindow {
@@ -150,14 +182,16 @@ fn socket_name() -> std::io::Result<SocketName> {
 pub enum Claim {
     /// Another instance took the request; this process should exit.
     Forwarded,
-    /// This process is the instance; requests from later launches arrive on the receiver.
-    Primary(Receiver<Request>),
+    /// This process is the instance; requests from later launches arrive on the channel given to
+    /// [`claim`].
+    Primary,
     /// No socket could be had; run without single instance.
     Unavailable,
 }
 
-/// Hands `request` to a running instance, or becomes the instance.
-pub fn claim(request: &Request) -> Claim {
+/// Hands `request` to a running instance, or becomes the instance; later launches' requests are
+/// sent into `sender`.
+pub fn claim(request: &Request, sender: &RequestSender) -> Claim {
     if forward(request).is_ok() {
         return Claim::Forwarded;
     }
@@ -178,12 +212,12 @@ pub fn claim(request: &Request) -> Claim {
             return Claim::Unavailable;
         }
     };
-    let (sender, receiver) = mpsc::channel();
+    let sender = sender.clone();
     match thread::Builder::new()
         .name("single-instance".into())
         .spawn(move || accept_loop(&listener, &sender))
     {
-        Ok(_) => Claim::Primary(receiver),
+        Ok(_) => Claim::Primary,
         Err(error) => {
             tracing::warn!(%error, "single instance: listener thread failed");
             Claim::Unavailable
@@ -193,6 +227,9 @@ pub fn claim(request: &Request) -> Claim {
 
 /// Sends `request` to the instance that listens, if one does.
 pub(crate) fn forward(request: &Request) -> std::io::Result<()> {
+    if *request == Request::Quit {
+        return Err(std::io::Error::other("quit cannot be sent"));
+    }
     let (name, _) = socket_name()?;
     let mut stream = Stream::connect(name)?;
     allow_foreground();
@@ -201,6 +238,8 @@ pub(crate) fn forward(request: &Request) -> std::io::Result<()> {
         Request::Open(path) => path.to_string_lossy().into_owned(),
         Request::NewWindow { path: Some(path) } => format!("+{}", path.to_string_lossy()),
         Request::NewWindow { path: None } => "+".to_owned(),
+        Request::Wake => "~".to_owned(),
+        Request::Quit => return Err(std::io::Error::other("quit cannot be sent")),
     };
     if line.len() >= MAX_MESSAGE || line.contains(['\n', '\r', '\0']) {
         return Err(std::io::Error::other("path cannot be sent"));
@@ -223,7 +262,7 @@ fn allow_foreground() {
 #[cfg(not(windows))]
 fn allow_foreground() {}
 
-fn accept_loop(listener: &interprocess::local_socket::Listener, sender: &Sender<Request>) {
+fn accept_loop(listener: &interprocess::local_socket::Listener, sender: &RequestSender) {
     let readers = Arc::new(AtomicUsize::new(0));
     for connection in listener.incoming() {
         let Ok(stream) = connection else { continue };
@@ -247,7 +286,7 @@ fn accept_loop(listener: &interprocess::local_socket::Listener, sender: &Sender<
         // client goes away. The message is dropped after the limit.
         if let Ok(Some(bytes)) = line_rx.recv_timeout(READ_TIMEOUT)
             && let Some(request) = parse_message(&bytes)
-            && sender.send(request).is_err()
+            && sender.try_send(request).is_err()
         {
             return;
         }
@@ -273,6 +312,27 @@ mod tests {
                 path: Some(PathBuf::from("/home/a"))
             })
         );
+        // `~` only claims the instance. A path that merely starts with it is a path, and nothing
+        // on the wire makes the running instance quit.
+        assert_eq!(parse_message(b"~"), Some(Request::Wake));
+        assert_eq!(
+            parse_message(
+                b" ~
+"
+            ),
+            Some(Request::Wake)
+        );
+        assert_eq!(
+            parse_message(b"~a"),
+            Some(Request::Open(PathBuf::from("~a")))
+        );
+        for text in ["quit", "Quit", "!quit", "~quit", "+quit"] {
+            assert_ne!(
+                parse_message(text.as_bytes()),
+                Some(Request::Quit),
+                "{text}"
+            );
+        }
         assert_eq!(parse_message(&[0xff, 0xfe, b'a']), None);
         assert_eq!(parse_message(b"a\0b"), None);
         let long = vec![b'a'; MAX_MESSAGE + 10];
@@ -291,9 +351,22 @@ mod tests {
         let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
         assert_eq!(path_arg(args(&[])), None);
         assert_eq!(path_arg(args(&["--agent"])), None);
+        assert_eq!(path_arg(args(&["--background"])), None);
         assert_eq!(
             path_arg(args(&["--pick", "D:\\x", "E:\\y"])),
             Some(OsString::from("D:\\x"))
         );
+    }
+
+    #[test]
+    fn background_flags_are_this_mode_and_quit_has_no_wire_form() {
+        let arg = |text: &str| OsString::from(text);
+        assert!(!is_other_mode_flag(&arg("--background")));
+        assert!(!is_other_mode_flag(&arg("--agent")));
+        assert!(!is_other_mode_flag(&arg("--new-window")));
+        assert!(is_other_mode_flag(&arg("--pick")));
+        assert!(is_other_mode_flag(&arg("--portal")));
+        // `forward` refuses before it connects to anything, so no running instance is touched.
+        assert!(forward(&Request::Quit).is_err());
     }
 }
