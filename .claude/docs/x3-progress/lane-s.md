@@ -516,3 +516,29 @@ No new asks from L, P or F (L's Network Shortcuts `IShellLink` still not built; 
 2. Slice 3, decisions 1 to 3 above: the lib walk and the Snapshot change (inline, small), then the app client and Settings › Search "Use the index service" (opus-engineer; the lead reviews the `unsafe` in the PID check).
 
 **Julian's items addressed**: 27 (the index service exists as a crate with install entry points for the installer, not yet run on Windows).
+
+### Session 5 (2026-11-21): slice 3a (Snapshot with reference numbers); stopped at the Opus context budget
+
+No new asks from L, P or F (L's Network Shortcuts `IShellLink` still not built; P4's ask stays for slice 4).
+
+**Done**: `52e933b` (lead, inline), session 4's decision 1.
+- `UsnTree::walk(root_frn, visit)` yields `TreeEntry { frn, parent, name, dir, hidden }` in the same order as `scan` and leaves out the same entries. The root's children name `root_frn` as their parent. `scan` and `walk` share one private walker (`walk_tagged`).
+- `UsnTree::apply_wire(&WireRecord)`: a deletion removes, anything else upserts with the hidden flag. This is the app mirror's entry point for both Snapshot and Changes records.
+- Wire: `WireRecord.hidden` (`FLAG_HIDDEN` = 4), and `WIRE_VERSION` goes to **2**. The service's Snapshot now sends `walk` (reference numbers) instead of scan-local ids, and its `Changes` batches carry `hidden` from the record attributes.
+- Tests: new lib test `a_mirror_from_walk_and_wire_changes_scans_like_the_source`; the service's snapshot test checks (frn, parent). `usn::` 9 and the service's 4 pass; clippy `-D warnings` on lib and service is clean; fmt is clean.
+
+**Left for session 6 (still S4)**
+1. Z4 on screen (from session 1): "canon" and "2025" while C: indexes → only "Name contains …". Dark and light. Release build, `target/checkpoint/s3launch.ps1 -Theme night -Fresh`.
+2. Slice 3b to `opus-engineer` with the brief below. The lead reviews the diff and every `unsafe` line of the PID check.
+3. Slice 4: P4's ask, the service log file, the admin-folder guard, `install` starts the service, timings, ◆.
+4. Still open: the USN timing. Julian runs `$env:DA_USN_DRIVE='C'; cargo test -p disk-atlas-lib usn_enumerate_drive -- --ignored --nocapture` in an **elevated** terminal in the worktree.
+
+**Slice 3b brief (ready to send)**. Spec §3.4 (Z2, Z3), this file's S4 "Service plan" and session 4's "Decisions for slice 3". Owns a new `crates/app/src/state/index_service.rs` (the client), `state/index_store.rs` (the hook), `state/settings.rs` and the Settings › Search page (one toggle). Does not change `disk_atlas_lib::usn` or `crates/index-service` (ask the lead if it must).
+1. Client (Windows only; elsewhere `connect` returns `None`): open `\.\pipe\DiskAtlasIndex` with a 300 ms bound (`WaitNamedPipeW`, then `CreateFileW` read/write). **Check the server first**: `GetNamedPipeServerProcessId` must equal the PID of service "DiskAtlasIndex" from `OpenSCManagerW`/`OpenServiceW(SERVICE_QUERY_STATUS)`/`QueryServiceStatusEx` (state RUNNING); on a mismatch or any failure, close and return `None`. Every `unsafe` gets a `// SAFETY:` comment and is listed with line numbers in the report. Then `Hello` (`WIRE_VERSION`; a different version → `None`), `Volumes`, and per drive `Snapshot` / `Changes` through `usn::wire` (`read_stream` with default `StreamLimits`). All on background threads, never the UI thread.
+2. `IndexStore`: for a local NTFS drive (`Sources::is_local_drive`) listed in the service's `Volumes`, and with the setting on, build the index from the service. Keep a `UsnTree` mirror per drive: `apply_wire` each Snapshot record, then `usn::build_index(&mirror, root_frn, name, &cancel)`, where `root_frn` is the parent the root's children carry (record number 5; take it from the first Snapshot record whose parent has record number 5, or ask the lead). The live path polls `Changes{journal_id, since_usn: last next_usn}` instead of the S3 watcher, paced by `index_watch::refresh_every`. `NEED_SNAPSHOT` or a changed journal id → Snapshot again. If anything fails, use the S3 path (scan, cache, watcher) silently, with one log line. Do not save a service-built index to the cache (it has no sizes). Home's view of C: (S3) must keep working.
+3. Sizes: files from the service have size 0. Keep `kind_totals` honest: until a decision is made with the timing, `kind_totals` returns `None` for a service-built index (the storage bar then shows used/free only).
+4. Setting `use_index_service` (default on), Settings › Search "Use the index service" with one line: "Faster search on NTFS drives when the Disk Atlas index service is installed." Theme values only, animated like the other toggles.
+5. Tests (two or three, no service needed): a mirror from a Snapshot plus a Changes batch gives the expected `Index` hits; the fallback is taken when `connect` returns `None`; the setting round-trips. Checks: `cargo check -p disk-atlas`, the focused tests, app clippy `-D warnings`. Running against the real service needs elevation for `install`: say so, do not try.
+6. GPUI from source (rule 6). Stop after 2 failed attempts and report. Commit when done (no trailer).
+
+**Julian's items addressed**: 27 (the service's snapshot can now feed a mirror that its journal changes keep current).
