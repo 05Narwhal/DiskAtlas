@@ -21,6 +21,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use disk_atlas_lib::error::Error;
 use disk_atlas_lib::fs::NodeId;
@@ -30,7 +31,8 @@ use disk_atlas_lib::sizes::watch::Watcher;
 use disk_atlas_lib::sys::Background;
 use gpui::{Context, Entity, EntityId, EventEmitter, SharedString, Subscription, Task};
 
-use super::index_watch::{self, Live, POLL, Plan, RefreshJob};
+use super::index_service::{self, Failure, Mirror, Refreshed};
+use super::index_watch::{self, Live, POLL, Plan, REFRESH_EVERY, RefreshJob};
 use super::search::{
     INDEX_BUDGET, META_FILE, PROGRESS_INTERVAL, cache_sibling, failure_text, find_by_names,
     index_on_open, indexable, indexed_on_open, load_meta, run_job, save_live_index, set_meta_dicts,
@@ -114,11 +116,32 @@ pub struct IndexStore {
     /// The re-rooted views of the drives' ready indexes, by covered source, with the drive each
     /// was cut from. Views share the drive's arrays, so they never count for the budget.
     views: HashMap<SourceId, (SourceId, Arc<Index>)>,
+    /// The drives whose ready index came from the index service (X3 S4): kept current from its
+    /// journal changes instead of the watcher, and without file sizes.
+    service: HashMap<SourceId, ServiceLive>,
+    /// Sources the service failed for: they use the scan, the cache and the watcher.
+    no_service: HashSet<SourceId>,
     /// The tasks that cut the views of each drive's index.
     view_tasks: HashMap<SourceId, Task<()>>,
     /// The windows, by the id of their `Search`.
     windows: HashMap<EntityId, Window>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The index service's changes for one drive's ready index (X3 S4).
+struct ServiceLive {
+    /// Tells a stale callback from the current one.
+    token: u64,
+    drive: char,
+    /// The root's name, for the index built from the mirror.
+    name: String,
+    /// The drive's tree; `None` while a refresh has it.
+    mirror: Option<Mirror>,
+    last_start: Option<Instant>,
+    /// The gap between asks, from the index's size.
+    every: Duration,
+    job: Option<RefreshJob>,
+    _poll: Task<()>,
 }
 
 /// A build in flight: its tasks and the flag that stops it.
@@ -168,6 +191,8 @@ impl IndexStore {
             next_live: 0,
             covers: HashMap::new(),
             views: HashMap::new(),
+            service: HashMap::new(),
+            no_service: HashSet::new(),
             view_tasks: HashMap::new(),
             windows: HashMap::new(),
             _subscriptions: subscriptions,
@@ -213,6 +238,11 @@ impl IndexStore {
     /// the folder's subtree: call it off the UI thread.
     #[allow(dead_code, reason = "the storage bar (lane L) is the caller")]
     pub fn kind_totals(&self, source: SourceId, within: Option<&Path>) -> Option<KindTotals> {
+        // An index from the index service has no file sizes: its totals would read as empty.
+        let drive = self.covers.get(&source).copied().unwrap_or(source);
+        if self.service.contains_key(&drive) {
+            return None;
+        }
         let index = self.ready(source)?;
         let at = match within {
             None => index.view_root(),
@@ -631,12 +661,31 @@ impl IndexStore {
         }
     }
 
+    /// The drive letter to ask the index service about for `source`: a whole local drive, with
+    /// the setting on, that the service has not failed for. Never in tests (they must not
+    /// reach a service installed on the machine that runs them).
+    fn service_drive(&self, source: SourceId, cx: &Context<Self>) -> Option<char> {
+        if cfg!(test) || self.no_service.contains(&source) {
+            return None;
+        }
+        let on = cx
+            .try_global::<Settings>()
+            .is_none_or(|settings| settings.bool_of("use_index_service"));
+        let sources = self.sources.read(cx);
+        if !on || !sources.is_local_drive(source) {
+            return None;
+        }
+        index_service::drive_letter(sources.host_root(source)?)
+    }
+
     /// Starts building (or loading) the index of `source` on the background executor.
     fn start_build(&mut self, source: Source, cx: &mut Context<Self>) {
         let id = source.id;
         let volume = matches!(source.kind, SourceKind::Volume { .. });
         let fs = source.fs;
         let host_root = self.sources.read(cx).host_root(id).map(Path::to_path_buf);
+        let service_drive = self.service_drive(id, cx);
+        let name = fs.info().name.to_string();
         let cancel = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(AtomicU64::new(0));
         self.next_serial += 1;
@@ -649,17 +698,29 @@ impl IndexStore {
                 let result = cx
                     .background_executor()
                     .spawn(async move {
-                        run_job(
-                            fs.as_ref(),
-                            volume,
-                            host_root.as_deref(),
+                        // The service first for a local NTFS drive; the scan when it cannot.
+                        index_service::job(
+                            service_drive,
+                            &index_service::connect,
+                            &name,
                             &cancel,
                             &progress,
+                            || {
+                                run_job(
+                                    fs.as_ref(),
+                                    volume,
+                                    host_root.as_deref(),
+                                    &cancel,
+                                    &progress,
+                                )
+                            },
                         )
                     })
                     .await;
-                this.update(cx, |this, cx| this.finish_build(id, serial, result, cx))
-                    .ok();
+                this.update(cx, |this, cx| {
+                    this.finish_build(id, serial, result.result, result.mirror, cx);
+                })
+                .ok();
             })
         };
         let progress_task = cx.spawn(async move |this, cx| {
@@ -711,6 +772,8 @@ impl IndexStore {
     /// Stops the live watching of `source`: its refresh is cancelled and its watcher is dropped
     /// on the background executor (dropping one can block).
     fn stop_live(&mut self, source: SourceId, cx: &mut Context<Self>) {
+        // Dropping the service's live state cancels its job and ends its poll.
+        self.service.remove(&source);
         if let Some(mut live) = self.live.remove(&source)
             && let Some(watcher) = live.watcher.take()
         {
@@ -907,6 +970,18 @@ impl IndexStore {
         };
         live.unsaved = true;
         live.every = index_watch::refresh_every(index.len());
+        self.install_refreshed(source, index, dicts, cx);
+    }
+
+    /// A refreshed index replaces the ready one of `source`; the windows searching it run
+    /// their query again.
+    fn install_refreshed(
+        &mut self,
+        source: SourceId,
+        index: Index,
+        dicts: Dictionaries,
+        cx: &mut Context<Self>,
+    ) {
         let Some(IndexState::Ready(old)) = self.indexes.get(&source) else {
             return;
         };
@@ -925,12 +1000,148 @@ impl IndexStore {
         cx.emit(IndexEvent::Finished(source));
     }
 
+    /// Follows the journal changes of the service for `source`, whose index was just built
+    /// from it (X3 S4). The foreground looks every [`POLL`]; an ask goes out no more often
+    /// than [`index_watch::refresh_every`] says, as the watcher's refresh does.
+    fn start_service_live(&mut self, source: SourceId, mirror: Mirror, cx: &mut Context<Self>) {
+        self.stop_live(source, cx);
+        let sources = self.sources.read(cx);
+        let (Some(drive), Some(name)) = (
+            sources
+                .host_root(source)
+                .and_then(index_service::drive_letter),
+            sources.source(source).map(|s| s.fs.info().name.to_string()),
+        ) else {
+            return;
+        };
+        self.next_live += 1;
+        let token = self.next_live;
+        let every = match self.indexes.get(&source) {
+            Some(IndexState::Ready(index)) => index_watch::refresh_every(index.len()),
+            _ => REFRESH_EVERY,
+        };
+        let poll = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL).await;
+                let alive = this.update(cx, |this, cx| this.service_tick(source, token, cx));
+                if !matches!(alive, Ok(true)) {
+                    break;
+                }
+            }
+        });
+        self.service.insert(
+            source,
+            ServiceLive {
+                token,
+                drive,
+                name,
+                mirror: Some(mirror),
+                last_start: Some(Instant::now()),
+                every,
+                job: None,
+                _poll: poll,
+            },
+        );
+    }
+
+    /// One look at the service for `source`: asks for its changes when the gap since the last
+    /// ask has passed. False once this watching is over.
+    fn service_tick(&mut self, source: SourceId, token: u64, cx: &mut Context<Self>) -> bool {
+        let now = Instant::now();
+        let Some(live) = self
+            .service
+            .get_mut(&source)
+            .filter(|live| live.token == token)
+        else {
+            return false;
+        };
+        if live.job.is_some()
+            || live
+                .last_start
+                .is_some_and(|at| now.duration_since(at) < live.every)
+        {
+            return true;
+        }
+        let Some(mirror) = live.mirror.take() else {
+            return true;
+        };
+        let (drive, name) = (live.drive, live.name.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&cancel);
+        let task = cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_executor()
+                .spawn(async move {
+                    let _background = Background::enter();
+                    index_service::refresh(
+                        mirror,
+                        drive,
+                        &name,
+                        &index_service::connect,
+                        &flag,
+                        &AtomicU64::new(0),
+                    )
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.finish_service_refresh(source, token, done, cx);
+            })
+            .ok();
+        });
+        live.last_start = Some(now);
+        live.job = Some(RefreshJob {
+            cancel,
+            _task: task,
+        });
+        true
+    }
+
+    /// A look at the service ended. A new index takes the old one's place. When the mirror can
+    /// no longer be trusted the drive is indexed by scanning from now on (this run), silently.
+    fn finish_service_refresh(
+        &mut self,
+        source: SourceId,
+        token: u64,
+        done: Refreshed,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(live) = self
+            .service
+            .get_mut(&source)
+            .filter(|live| live.token == token)
+        else {
+            return;
+        };
+        live.job = None;
+        let Some(mirror) = done.mirror else {
+            if let Err(error) = &done.result {
+                tracing::warn!(%error, "the index service failed; scanning the drive");
+            }
+            self.service.remove(&source);
+            self.no_service.insert(source);
+            self.rebuild(source, cx);
+            return;
+        };
+        live.mirror = Some(mirror);
+        match done.result {
+            Ok(Some((index, dicts))) => {
+                live.every = index_watch::refresh_every(index.len());
+                self.install_refreshed(source, index, dicts, cx);
+            }
+            Ok(None) => {}
+            // Cancelled, or not reachable for the moment: the mirror stays; ask again later.
+            Err(Failure::Cancelled) => {}
+            Err(error) => tracing::debug!(%error, "the index service did not answer"),
+        }
+    }
+
     /// A build ended: store its outcome, start the next one, and let the windows know.
     fn finish_build(
         &mut self,
         id: SourceId,
         serial: u64,
         result: Result<Option<(Index, Dictionaries)>, Error>,
+        mirror: Option<Mirror>,
         cx: &mut Context<Self>,
     ) {
         if self.build_tasks.get(&id).map(|job| job.serial) != Some(serial) {
@@ -956,7 +1167,11 @@ impl IndexStore {
                 keep.insert(id);
                 self.enforce_budget(&keep, cx);
                 if matches!(self.indexes.get(&id), Some(IndexState::Ready(_))) {
-                    self.start_live(id, cx);
+                    match mirror {
+                        // Built from the service: its journal changes keep it current.
+                        Some(mirror) => self.start_service_live(id, mirror, cx),
+                        None => self.start_live(id, cx),
+                    }
                     self.refresh_views(id, cx);
                 }
                 cx.emit(IndexEvent::Ready { source: id, index });
