@@ -47,6 +47,9 @@ pub enum Request {
     Show,
     /// Show this path (a folder, or a file whose folder is shown).
     Open(PathBuf),
+    /// Show the folder of this path with the path itself selected (`--select <file>`). On the
+    /// wire: `>`, then the path.
+    Select(PathBuf),
     /// Open a new main window, on this path (as `Open` reads it) or on the active window's
     /// folder. On the wire: `+`, then the path, if any.
     NewWindow { path: Option<PathBuf> },
@@ -54,6 +57,9 @@ pub enum Request {
 
 /// The flag that asks the running instance for a new main window.
 pub const NEW_WINDOW_FLAG: &str = "--new-window";
+
+/// The flag that shows a file in its folder with the file selected.
+pub const SELECT_FLAG: &str = "--select";
 
 /// The path among the command-line arguments (without the program name): the first one that is
 /// not a `--flag`. Flags belong to other units.
@@ -66,9 +72,10 @@ pub fn is_flag(arg: &OsString) -> bool {
     arg.to_string_lossy().starts_with("--")
 }
 
-/// True for a `--flag` that belongs to another mode (not `--new-window`, which is this mode).
+/// True for a `--flag` that belongs to another mode (not `--new-window` or `--select`, which are
+/// this mode).
 pub fn is_other_mode_flag(arg: &OsString) -> bool {
-    is_flag(arg) && arg != NEW_WINDOW_FLAG
+    is_flag(arg) && arg != NEW_WINDOW_FLAG && arg != SELECT_FLAG
 }
 
 /// Reads one line of at most [`MAX_MESSAGE`] bytes from `reader`, without its line ending.
@@ -96,6 +103,12 @@ pub fn parse_message(bytes: &[u8]) -> Option<Request> {
     let text = text.trim();
     Some(if text.is_empty() {
         Request::Show
+    } else if let Some(path) = text.strip_prefix('>') {
+        let path = path.trim();
+        if path.is_empty() {
+            return None;
+        }
+        Request::Select(PathBuf::from(path))
     } else if let Some(path) = text.strip_prefix('+') {
         let path = path.trim();
         Request::NewWindow {
@@ -199,6 +212,7 @@ pub(crate) fn forward(request: &Request) -> std::io::Result<()> {
     let line = match request {
         Request::Show => String::new(),
         Request::Open(path) => path.to_string_lossy().into_owned(),
+        Request::Select(path) => format!(">{}", path.to_string_lossy()),
         Request::NewWindow { path: Some(path) } => format!("+{}", path.to_string_lossy()),
         Request::NewWindow { path: None } => "+".to_owned(),
     };
@@ -266,6 +280,11 @@ mod tests {
             parse_message(b"C:\\Users\\a"),
             Some(Request::Open(PathBuf::from("C:\\Users\\a")))
         );
+        assert_eq!(
+            parse_message(b">C:/Users/a/b.jpg"),
+            Some(Request::Select(PathBuf::from("C:/Users/a/b.jpg")))
+        );
+        assert_eq!(parse_message(b">"), None);
         assert_eq!(parse_message(b"+"), Some(Request::NewWindow { path: None }));
         assert_eq!(
             parse_message(b"+/home/a"),
@@ -284,6 +303,17 @@ mod tests {
             Some(MAX_MESSAGE - 1)
         );
         assert_eq!(read_line(&b"one\ntwo\n"[..]), Some(b"one".to_vec()));
+    }
+
+    #[test]
+    fn select_is_this_mode_and_its_file_is_the_path() {
+        let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+        assert!(!is_other_mode_flag(&OsString::from(SELECT_FLAG)));
+        assert!(is_other_mode_flag(&OsString::from("--pick")));
+        assert_eq!(
+            path_arg(args(&["--select", "D:/x/a.jpg"])),
+            Some(OsString::from("D:/x/a.jpg"))
+        );
     }
 
     #[test]

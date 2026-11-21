@@ -72,6 +72,16 @@ const REQUEST_POLL: Duration = Duration::from_millis(250);
 /// The folder a request names: a folder as it is, a file's folder, nothing for a path that is
 /// not there. Blocking; runs on the background executor.
 fn resolve_folder(path: &Path) -> Option<PathBuf> {
+    let canonical = resolve_path(path)?;
+    if canonical.is_dir() {
+        Some(canonical)
+    } else {
+        canonical.parent().map(Path::to_path_buf)
+    }
+}
+
+/// `path` made canonical, with Windows' verbatim prefix removed; `None` when it does not exist.
+fn resolve_path(path: &Path) -> Option<PathBuf> {
     let canonical = match std::fs::canonicalize(path) {
         Ok(canonical) => canonical,
         Err(error) => {
@@ -85,11 +95,7 @@ fn resolve_folder(path: &Path) -> Option<PathBuf> {
         Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
         _ => canonical,
     };
-    if canonical.is_dir() {
-        Some(canonical)
-    } else {
-        canonical.parent().map(Path::to_path_buf)
-    }
+    Some(canonical)
 }
 
 /// The main window the user used last, while one is open.
@@ -211,6 +217,28 @@ fn serve(cx: &mut App, request: Request) {
             })
             .detach();
         }
+        Request::Select(path) => {
+            cx.spawn(async move |cx| {
+                let path = cx
+                    .background_executor()
+                    .spawn(async move { resolve_path(&path) })
+                    .await;
+                cx.update(|cx| {
+                    let Some(main) = active_workspace(cx) else {
+                        return;
+                    };
+                    main.update(cx, |workspace, window, cx| {
+                        if let Some(path) = path {
+                            workspace.show_host_path(&path, cx);
+                        }
+                        window.activate_window();
+                    })
+                    .ok();
+                })
+                .ok();
+            })
+            .detach();
+        }
         Request::NewWindow { path } => {
             if picker::active().is_none()
                 && let Some(main) = open_main_window(cx, path)
@@ -279,9 +307,12 @@ fn main() {
             .map(|start| std::path::absolute(start).unwrap_or_else(|_| start.clone()))
             .map_or(Request::Show, Request::Open),
         None => {
+            let select = args.iter().any(|arg| arg == single_instance::SELECT_FLAG);
             let path = single_instance::path_arg(args)
                 .map(|arg| std::path::absolute(&arg).unwrap_or_else(|_| PathBuf::from(arg)));
-            if new_window {
+            if select && !new_window {
+                path.map_or(Request::Show, Request::Select)
+            } else if new_window {
                 Request::NewWindow { path }
             } else {
                 path.map_or(Request::Show, Request::Open)

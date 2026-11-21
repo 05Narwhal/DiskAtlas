@@ -880,6 +880,13 @@ impl Workspace {
         goto::go_to_host(&self.sources, &self.navigation, path, cx);
     }
 
+    /// `--select`: shows `path` in its folder with the row selected, going there first when the
+    /// window shows another folder.
+    pub fn show_host_path(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        self.explorer
+            .update(cx, |explorer, cx| explorer.show_result(path, cx));
+    }
+
     /// Shows or hides the details pane. Its preview well loads only while it is visible.
     pub fn toggle_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.details_visible = !self.details_visible;
