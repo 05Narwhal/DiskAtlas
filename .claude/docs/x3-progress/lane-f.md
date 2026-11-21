@@ -93,3 +93,14 @@ Lane F is finished with F1 to F5 apart from those checks.
 ## F leftovers (2026-11-20)
 - Lane S accepted F1's `unsafe` (lane-s.md, session 3). Rebased on dev (already up to date) and fast-forwarded `dev` to 2b4fad1. **Merged.** F5's key-handling review (luks.rs, kdf.rs, source.rs, bitlocker.rs, ccm.rs) is still open on lane S's side; no `unsafe`, so it did not block the merge.
 - BitLocker VHDs: not found (`X:\da_bitlocker` absent). `atlas_check` check still waiting for Julian to run `tools/make-bitlocker-test-vhd.ps1` elevated.
+
+## F5 key-handling review: luks.rs, kdf.rs, source.rs (2026-11-21, lane S follow-up; bitlocker.rs and ccm.rs not covered)
+Checked against rule 2. Clean: every header length, offset and count is range-checked before use (V1 `luks.rs` read_v1; V2 `read_v2_at`, `parse_v2`, `parse_segment`); checked arithmetic throughout; loops bounded (8 V1 slots, 32 V2 members, 4000 stripes, 10 header offsets, 4 MiB JSON); no `unsafe`, no `unwrap`/`expect` outside tests; `Luks` holds no password or key; passwords, area keys, key material and the Argon2 work memory are `Zeroizing` or wiped; nothing is logged or stored. A wrong password is `Error::WrongPassword` through `ct_eq`; the only variation by slot is the header-determined "too expensive" error, not a password oracle.
+
+Real bugs, fixed (uncommitted):
+- `luks.rs` try_v2_slot: PBKDF2 cost counted `iterations` only, not output blocks, and the digest length was capped at 1024 bytes (`MAX_BLOB`). A hostile digest of 1024 bytes with sha1 made the digest check 52x the budgeted work (about 8 slots x 20M x 52 before the total budget stopped it). Fix: `Budget::take` now weights by `out_len / hash_len` for every PBKDF2 (V1 slot, V1 check, V2 area key, V2 digest), and `parse_v2` refuses a digest over `MAX_KEY_BYTES` (128).
+- `luks.rs` Argon2: no total across keyslots (was noted "minor" in F5 part 1). 32 slots x 2 GiB x 100 passes would run for an hour. Fix: `Limits::argon2_total` (default 16 passes over 2 GiB, in KiB x passes), spent per slot by `Budget::take_argon2`.
+Tests added (`tests.rs`): `argon2_work_is_capped_over_a_whole_unlock`, `luks2_digest_longer_than_a_key_is_refused`; the fuzz-style limits struct gained the new field.
+
+Not fixed, minor: `kdf.rs` `Hash::digest` leaves the `finalize()` output and SHA/HMAC state unwiped (`sha2-next` has no `zeroize` feature; already noted in F5 part 2); `source.rs:91` the `Sha256::digest(key)` temporary in ESSIV; `Limits` defaults still allow about 160M weighted PBKDF2 iterations, tens of seconds on a hostile header, by design. The UI's `&str` password copy is outside this review.
+Checks: `cargo test -p disk-atlas-lib crypt` 69 passed; clippy -D warnings clean; fmt run. Not committed.

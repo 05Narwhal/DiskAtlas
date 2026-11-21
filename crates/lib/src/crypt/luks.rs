@@ -94,6 +94,9 @@ pub struct Limits {
     pub argon2_time: u32,
     /// Most Argon2 lanes.
     pub argon2_cpus: u32,
+    /// Most Argon2 work over a whole unlock: memory in KiB times passes,
+    /// summed over the keyslots tried.
+    pub argon2_total: u64,
 }
 
 impl Default for Limits {
@@ -104,6 +107,8 @@ impl Default for Limits {
             argon2_memory_kib: 2 * 1024 * 1024,
             argon2_time: 100,
             argon2_cpus: 64,
+            // 16 passes over the largest allowed memory.
+            argon2_total: 16 * 2 * 1024 * 1024,
         }
     }
 }
@@ -111,14 +116,31 @@ impl Default for Limits {
 /// What the work caps count down during one unlock.
 struct Budget {
     pbkdf2_left: u64,
+    argon2_left: u64,
 }
 
 impl Budget {
-    /// Spends `iterations`; false when the unlock has no more to spend.
-    fn take(&mut self, iterations: u32) -> bool {
-        match self.pbkdf2_left.checked_sub(u64::from(iterations)) {
+    /// Spends `iterations` of a PBKDF2 that makes `out_len` bytes with `hash`
+    /// (every output block repeats all iterations); false when the unlock has
+    /// no more to spend.
+    fn take(&mut self, hash: Hash, out_len: usize, iterations: u32) -> bool {
+        let blocks = out_len.div_ceil(hash.output_len().max(1)).max(1) as u64;
+        let cost = u64::from(iterations).saturating_mul(blocks);
+        match self.pbkdf2_left.checked_sub(cost) {
             Some(left) => {
                 self.pbkdf2_left = left;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Spends one Argon2 run of `memory_kib` and `time` passes.
+    fn take_argon2(&mut self, memory_kib: u32, time: u32) -> bool {
+        let cost = u64::from(memory_kib).saturating_mul(u64::from(time.max(1)));
+        match self.argon2_left.checked_sub(cost) {
+            Some(left) => {
+                self.argon2_left = left;
                 true
             }
             None => false,
@@ -192,6 +214,7 @@ impl Luks {
         let password = Zeroizing::new(password.as_bytes().to_vec());
         let mut budget = Budget {
             pbkdf2_left: self.limits.pbkdf2_total,
+            argon2_left: self.limits.argon2_total,
         };
         let decrypted = match &self.header {
             Header::V1(h) => self.unlock_v1(h, &password, &mut budget)?,
@@ -230,10 +253,13 @@ impl Luks {
         budget: &mut Budget,
     ) -> Result<Option<Zeroizing<Vec<u8>>>> {
         let limit = self.limits.pbkdf2_iterations;
-        if slot.iterations == 0 || slot.iterations > limit || !budget.take(slot.iterations) {
+        if slot.iterations == 0
+            || slot.iterations > limit
+            || !budget.take(h.hash, h.key_bytes, slot.iterations)
+        {
             return Err(too_expensive());
         }
-        if h.mk_iterations > limit || !budget.take(h.mk_iterations) {
+        if h.mk_iterations > limit || !budget.take(h.hash, 20, h.mk_iterations) {
             return Err(too_expensive());
         }
         let mut derived = Zeroizing::new(vec![0u8; h.key_bytes]);
@@ -300,7 +326,7 @@ impl Luks {
                     .ok()
                     .filter(|&n| n != 0 && n <= limits.pbkdf2_iterations)
                     .ok_or_else(too_expensive)?;
-                if !budget.take(n) {
+                if !budget.take(*hash, slot.area_key_size, n) {
                     return Err(too_expensive());
                 }
                 kdf::pbkdf2(*hash, password, salt, n, &mut area_key);
@@ -326,10 +352,13 @@ impl Luks {
                 let (Some(time), Some(memory), Some(cpus)) = costs else {
                     return Err(too_expensive());
                 };
+                if !budget.take_argon2(memory, time) {
+                    return Err(too_expensive());
+                }
                 kdf::argon2(*id, password, salt, time, memory, cpus, &mut area_key)?;
             }
         }
-        if !budget.take(digest_iterations) {
+        if !budget.take(digest.hash, digest.digest.len(), digest_iterations) {
             return Err(too_expensive());
         }
         let material = read_key_material(
@@ -991,7 +1020,20 @@ fn parse_v2(json: &[u8], source_len: u64) -> Result<V2> {
             hash: Hash::parse(text(d, "hash")?)?,
             iterations: num(d, "iterations")?,
             salt: blob(d, "salt")?,
-            digest: blob(d, "digest")?,
+            digest: {
+                // The digest is as long as the volume key.
+                let bytes = blob(d, "digest")?;
+                if bytes.len() as u64 > MAX_KEY_BYTES {
+                    return Err(out_of_range(
+                        JSON_STRUCTURE,
+                        "digest",
+                        bytes.len() as u64,
+                        "limit",
+                        MAX_KEY_BYTES,
+                    ));
+                }
+                bytes
+            },
         });
         digest_slots.push(listed);
     }
