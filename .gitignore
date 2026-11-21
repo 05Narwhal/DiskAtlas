@@ -40,3 +40,4 @@ rustc-ice-*.txt
 
 # Windows installer output (tools/package-windows.ps1)
 /dist
+tools/test-images/out/

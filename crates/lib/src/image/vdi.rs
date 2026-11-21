@@ -27,7 +27,7 @@
 //! | 0 | 64 | text `<<< Oracle VM VirtualBox Disk Image >>>`, ignored |
 //! | 64 | 4 | signature `0xBEDA107F` |
 //! | 68 | 4 | version: minor in the low 16 bits, major in the high |
-//! | 72 | 4 | header size (400 for version 1.1) |
+//! | 72 | 4 | header size (400 for VirtualBox 1.1, 384 as qemu-img writes it; both put the fields below at the same offsets) |
 //! | 76 | 4 | image type: 1 dynamic, 2 fixed, 3 undo, 4 differencing |
 //! | 340 | 4 | offset of the block map |
 //! | 344 | 4 | offset of the first data block |
@@ -68,6 +68,8 @@ const WHAT: &str = "VDI header";
 const MAP: &str = "VDI block map";
 /// Bytes read for the header: the pre-header and the 1.1 header.
 const HEADER_LEN: usize = 72 + 400;
+/// Smallest header size accepted: the 1.1 header without the legacy geometry block (qemu-img).
+const MIN_HEADER_SIZE: u32 = 384;
 /// `0xBEDA107F`.
 const SIGNATURE: u32 = 0xBEDA_107F;
 /// Block map entry of a block never written.
@@ -175,7 +177,7 @@ impl VdiSource {
             )));
         }
         let header_size = le32(&header, 72)?;
-        if header_size < 400 {
+        if header_size < MIN_HEADER_SIZE {
             return Err(corrupt(
                 72,
                 CorruptKind::InvalidValue {
@@ -517,6 +519,15 @@ pub(crate) mod tests {
             *b = 0;
         }
         assert_eq!(read_all(&open_bytes(bytes).unwrap()), want);
+    }
+
+    #[test]
+    fn qemu_img_header_size_384_opens() {
+        let mut bytes = build(1, BS as u64, &[0], 1);
+        set32(&mut bytes, 72, 384);
+        assert!(open_bytes(bytes.clone()).is_ok());
+        set32(&mut bytes, 72, 383);
+        assert!(open_bytes(bytes).is_err());
     }
 
     #[test]
