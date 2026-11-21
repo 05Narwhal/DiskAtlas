@@ -403,3 +403,23 @@ No new asks from L, P or F.
 **Left in S3**: nothing. Known and accepted: the incremental live rebuild (each refresh rebuilds the whole index, paced by `refresh_every`) is later work. Next unit S4.
 
 **Julian's items addressed**: 27 (a new file in Downloads is found through Home in about 12 s; C: and X: no longer evict each other), 18 data (unchanged).
+
+## S4: index service (USN), pipe protocol, installer entry points; suggestions (spec §3.4, items 27, 28)
+
+### Session 1 (2026-11-21): Z4 cause found and fixed; the service planned
+
+No new asks from L, F (L's Network Shortcuts `IShellLink` still not built). **P4 left an ask for S4** (`lane-p.md` l.83): add the service binary to the payload (`tools/package-windows.ps1` stage step), the Z3 checkbox (For everyone only) with its privacy text on the Options screen, install through the service's entry point in `job.rs::install`, remove it in `job.rs::uninstall`. Do it in the last S4 slice, on lane P's files only if `lane-p.md` says P is parked, otherwise as an ask back.
+
+**Done**
+- Z4, item 28 *R*. **Cause of #11**: `search_tags::suggest_with` kept an "old behaviour" branch for when no dictionary exists, which is every search while the place is still indexing: free text became a guessed extension, `Taken: 2025`-style years, `Camera:`/`Lens:` chips and every catalogue kind; with dictionaries but no picture read it still guessed camera and lens. Now: without dictionaries only a typed form (`key:value`, `.ext`) next to "Name contains …"; kinds and labels need a count; picture presets (Taken, GPS, ISO, focal, dimensions) need picture metadata. Line in the spec's "Changes during build". Tests: `search_tags` 5 and `search_field` 23 pass (two tests rewritten to the new rule); app clippy `-D warnings` and fmt clean.
+- **Not yet seen on screen** (rule 7 needs it): next session, release build, test instance (`target/checkpoint/s3launch.ps1 -Theme night -Fresh`), type "canon" and "2025" in the search field while C: is still indexing → only "Name contains …". Dark and light.
+
+**Service plan (lead's decisions, Z2/Z3)**
+- **Its own crate `crates/index-service`** (`disk-atlas-index.exe`), not a helper mode: it runs as LocalSystem, so it stays small and separate from the helper, which runs as the user. Windows only (on other OSes the crate builds an empty `main` that says so).
+- **Engine, `disk_atlas_lib::usn`** (Windows, `unsafe` reviewed by the lead): open `\\.\X:` read-only for `FSCTL_QUERY_USN_JOURNAL`, `FSCTL_ENUM_USN_DATA` (records v2/v3, every length and offset checked against the buffer, bounded loops) and `FSCTL_READ_USN_JOURNAL` from a saved USN; rebuild when the journal id changes or the USN was purged. Output: a host `Index` (FRN → parent links resolved to the volume root, names, kind; sizes are not in USN records, so size 0 then filled by the app's watcher/refresh as now, or the service stats files lazily: decide in slice 1 from a timing).
+- **Protocol, `disk_atlas_lib::usn::wire`** (shared by app and service, all platforms, fuzz target `usn_wire`): a version byte, then length-prefixed frames, each capped (1 MiB frame, 64 MiB total per reply), requests `Hello{version}`, `Volumes`, `Snapshot{volume, since}`, `Changes{volume, since_usn}`; replies bounded; any bad frame closes the pipe.
+- **Pipe** `\\.\pipe\DiskAtlasIndex`, ACL: SYSTEM full, `INTERACTIVE` read/write, nobody else (Z3). Service: `windows-service` crate (check licence and freshness), entry points `disk-atlas-index.exe install|uninstall|run` for P4.
+- **App**: `IndexStore` asks the service first for an NTFS local drive (connect with a short timeout); if absent or refused, the S3 path, silently. Settings › Search "Use the index service" (Z3).
+- **Slices**: 1 engine `usn` + wire codec + fuzz target (opus-engineer; lead reviews `unsafe`); 2 the service crate and pipe ACL (opus-engineer); 3 the app client and setting; 4 P4's ask, timings in `performance.md`, ◆ checkpoint.
+
+**Julian's items addressed**: 28 (cause found and fixed in code; on-screen check next session), 27 (service planned).
