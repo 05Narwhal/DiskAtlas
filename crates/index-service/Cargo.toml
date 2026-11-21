@@ -1,0 +1,23 @@
+[package]
+name = "disk-atlas-index-service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Disk Atlas index service: keeps an NTFS change-journal index per volume and serves it to the app over a named pipe."
+repository.workspace = true
+homepage.workspace = true
+
+[[bin]]
+name = "disk-atlas-index"
+path = "src/main.rs"
+
+[dependencies]
+disk-atlas-lib.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-service.workspace = true
+windows-sys.workspace = true
+
+[lints]
+workspace = true
