@@ -31,6 +31,8 @@ const MAX_SECONDS: f64 = 31_536_000.0;
 /// The first video stream.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VideoInfo {
+    /// The stream's index in the file (what `-map 0:<index>` takes).
+    pub index: u32,
     /// Codec short name ("h264").
     pub codec: String,
     /// Width in pixels.
@@ -44,6 +46,8 @@ pub struct VideoInfo {
 /// The first audio stream.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioInfo {
+    /// The stream's index in the file.
+    pub index: u32,
     /// Codec short name ("aac").
     pub codec: String,
     /// Samples per second.
@@ -134,6 +138,10 @@ pub fn parse(json: &[u8]) -> anyhow::Result<Probe> {
             .and_then(Value::as_str)
             .unwrap_or("");
         let codec = text(stream.get("codec_name")).unwrap_or_default();
+        // A stream index comes from the file's own table: believed only when it is small.
+        let index = number(stream.get("index"))
+            .filter(|i| (0.0..=1024.0).contains(i))
+            .map_or(0, |i| i as u32);
         let attached = stream
             .get("disposition")
             .and_then(|d| d.get("attached_pic"))
@@ -146,6 +154,7 @@ pub fn parse(json: &[u8]) -> anyhow::Result<Probe> {
                     (edge(stream.get("width")), edge(stream.get("height")))
                 {
                     probe.video = Some(VideoInfo {
+                        index,
                         codec,
                         width,
                         height,
@@ -156,6 +165,7 @@ pub fn parse(json: &[u8]) -> anyhow::Result<Probe> {
             }
             "audio" if probe.audio.is_none() => {
                 probe.audio = Some(AudioInfo {
+                    index,
                     codec,
                     sample_rate: number(stream.get("sample_rate"))
                         .filter(|r| (1.0..=768_000.0).contains(r))
@@ -196,6 +206,24 @@ mod tests {
         assert_eq!(probe.duration, Some(12.5));
         assert_eq!(probe.title.as_deref(), Some("Clip"));
         assert_eq!(probe.artist.as_deref(), Some("Me"));
+    }
+
+    #[test]
+    fn streams_are_found_by_their_index_in_the_file() {
+        // An MKV with a cover first and the subtitle in between: the player maps by index.
+        let json = br#"{"streams":[
+            {"index":0,"codec_type":"video","codec_name":"mjpeg","width":600,"height":600,"disposition":{"attached_pic":1}},
+            {"index":1,"codec_type":"video","codec_name":"hevc","width":3840,"height":2160,"avg_frame_rate":"24/1","disposition":{"attached_pic":0}},
+            {"index":2,"codec_type":"subtitle","codec_name":"subrip"},
+            {"index":3,"codec_type":"audio","codec_name":"eac3","sample_rate":"48000","channels":6},
+            {"index":4,"codec_type":"audio","codec_name":"aac","sample_rate":"48000","channels":2}],
+          "format":{"format_name":"matroska,webm","duration":"60"}}"#;
+        let probe = parse(json).unwrap();
+        assert_eq!(probe.video.unwrap().index, 1);
+        assert_eq!(probe.audio.unwrap().index, 3);
+        // An absurd index is not believed.
+        let hostile = br#"{"streams":[{"index":99999999999,"codec_type":"audio","codec_name":"aac"}],"format":{}}"#;
+        assert_eq!(parse(hostile).unwrap().audio.unwrap().index, 0);
     }
 
     #[test]

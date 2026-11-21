@@ -47,6 +47,10 @@ pub const SUBMENU_REST: Duration = Duration::from_millis(150);
 /// motion draws a static stripe.
 pub const SWEEP_PASS: Duration = Duration::from_millis(1200);
 
+/// One pass of the indeterminate bar shown while a preview loads. Reduced motion draws the bar
+/// still, half filled.
+pub const BUSY_PASS: Duration = Duration::from_millis(1400);
+
 /// The environment variable that turns reduced motion on.
 pub const REDUCED_MOTION_VAR: &str = "DISK_ATLAS_REDUCED_MOTION";
 

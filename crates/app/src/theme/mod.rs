@@ -480,6 +480,17 @@ pub mod metrics {
     pub const MEDIA_VOLUME_WIDTH: Pixels = px(72.);
     /// Width of the elapsed and total readouts.
     pub const MEDIA_CLOCK_WIDTH: Pixels = px(52.);
+    /// How far the pointer must move (pixels) to bring back controls that hid after a pause.
+    /// Windows sends a move event with no movement when a window appears under the pointer.
+    pub const MEDIA_WAKE_DISTANCE: f32 = 6.;
+    /// Volume change of one wheel notch over the volume track (0 to 1).
+    pub const MEDIA_VOLUME_WHEEL_STEP: f32 = 0.05;
+    /// Width of the indeterminate bar beside "Reading this file".
+    pub const BUSY_BAR_WIDTH: Pixels = px(120.);
+    /// Height of that bar.
+    pub const BUSY_BAR_HEIGHT: Pixels = px(3.);
+    /// The moving part of that bar, as a fraction of its width.
+    pub const BUSY_BAR_BAND: f32 = 0.38;
     /// A picture is never drawn larger than this multiple of its pixel size.
     pub const QUICK_LOOK_IMAGE_MAX_SCALE: f32 = 2.0;
     /// Lines of text the details pane's preview well shows.

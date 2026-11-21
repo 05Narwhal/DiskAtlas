@@ -960,7 +960,10 @@ impl Render for PdfView {
             window.focus(&self.input_focus);
         }
         let body = match &self.state {
-            State::Opening => center("Opening\u{2026}").into_any_element(),
+            State::Opening => {
+                crate::components::busy::loading("Opening\u{2026}", self.reduced_motion, &colors)
+                    .into_any_element()
+            }
             State::Failed(message) => center(message).into_any_element(),
             State::Locked { .. } => self
                 .password_form(wrong, trying, window, &colors, cx)

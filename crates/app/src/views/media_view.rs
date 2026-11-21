@@ -29,9 +29,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Bounds, Context, ImageSource, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ObjectFit, Pixels, Render, RenderImage, SharedString, Stateful, StyledImage,
-    Window, canvas, div, img, prelude::*, relative, svg,
+    Bounds, ClickEvent, Context, DispatchPhase, ImageSource, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Render, RenderImage,
+    ScrollWheelEvent, SharedString, Stateful, StyledImage, Window, canvas, div, img, prelude::*,
+    px, relative, svg,
 };
 
 use crate::assets::icon;
@@ -44,6 +45,7 @@ use crate::theme::{
     Colors, Theme, fonts, metrics, motion,
     scale::{elevation, radius, space, text},
 };
+use crate::views::zoom_pan::ZoomPan;
 
 /// Seconds the arrow keys move.
 pub const SEEK_STEP: f64 = 5.0;
@@ -72,6 +74,12 @@ pub struct MediaView {
     last_activity: Instant,
     /// The pointer is over the control bar.
     over_controls: bool,
+    /// Where the pointer was at its last move event over the player.
+    pointer: Option<Point<Pixels>>,
+    /// The controls have hidden after a pause in movement (W11)...
+    hidden: bool,
+    /// ...with the pointer here: they come back only after it moves a few pixels from this.
+    hide_anchor: Option<Point<Pixels>>,
     /// How visible the controls are, 0 to 1.
     shown: f32,
     last_tick: Instant,
@@ -83,6 +91,14 @@ pub struct MediaView {
     volume_drag: bool,
     scrub_bounds: Rc<Cell<Bounds<Pixels>>>,
     volume_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Zoom and pan of the video picture.
+    zoom: ZoomPan,
+    /// The size of the picture on screen, from the newest frame.
+    frame_size: (u32, u32),
+    /// The pan drag moved the picture, so the click that ends it is not a play or pause.
+    panned: bool,
+    /// The failure notice was last drawn (or not): the decoder says so from its own thread.
+    failed: bool,
     /// What the last render drew, to skip notifications that change nothing visible.
     drawn: (u32, u64),
     /// Frames shown and time spent preparing them since the last log line.
@@ -124,6 +140,7 @@ impl MediaView {
             _ => error = Some("ffmpeg could not read this file.".into()),
         }
         let now = Instant::now();
+        // A video fills the stage, however small its pixels.
         Self {
             media,
             player: None,
@@ -134,6 +151,9 @@ impl MediaView {
             reduced_motion,
             last_activity: now,
             over_controls: false,
+            pointer: None,
+            hidden: false,
+            hide_anchor: None,
             shown: 1.0,
             last_tick: now,
             scrub: None,
@@ -141,6 +161,10 @@ impl MediaView {
             volume_drag: false,
             scrub_bounds: Rc::new(Cell::new(Bounds::default())),
             volume_bounds: Rc::new(Cell::new(Bounds::default())),
+            zoom: ZoomPan::filling(),
+            frame_size: (0, 0),
+            panned: false,
+            failed: false,
             drawn: (0, 0),
             shown_frames: 0,
             prep: Duration::ZERO,
@@ -181,8 +205,60 @@ impl MediaView {
         }
         let playing = self.ended || player.is_playing();
         self.flash = Some((Instant::now(), playing));
-        self.last_activity = Instant::now();
+        self.wake();
         cx.notify();
+    }
+
+    /// A click or key: the controls come back whatever the pointer did.
+    fn wake(&mut self) {
+        self.last_activity = Instant::now();
+        self.hidden = false;
+        self.hide_anchor = None;
+    }
+
+    /// The pointer moved to `at`. Controls that are up stay up as long as it moves at all; ones
+    /// that have hidden wait for a move of [`metrics::MEDIA_WAKE_DISTANCE`] from where the pointer
+    /// was when they hid. Windows sends a move event when a window appears under a resting
+    /// pointer; that one has no movement and means nothing (W11).
+    fn pointer_moved(&mut self, at: Point<Pixels>) {
+        let moved = self.pointer != Some(at);
+        self.pointer = Some(at);
+        if !moved {
+            return;
+        }
+        if self.hidden
+            && let Some(anchor) = self.hide_anchor
+            && (f32::from(at.x - anchor.x).hypot(f32::from(at.y - anchor.y)))
+                < metrics::MEDIA_WAKE_DISTANCE
+        {
+            return;
+        }
+        self.wake();
+    }
+
+    /// Zooms the picture by `factor` around its centre (the `+` and `-` keys).
+    pub fn zoom_by(&mut self, factor: f32, cx: &mut Context<Self>) {
+        if self.is_video() {
+            self.zoom.zoom_at(factor, (0.0, 0.0), self.frame_size);
+            cx.notify();
+        }
+    }
+
+    /// Back to fitted (the `0` key).
+    pub fn zoom_fit(&mut self, cx: &mut Context<Self>) {
+        if self.is_video() {
+            self.zoom.fit();
+            cx.notify();
+        }
+    }
+
+    /// `position` as pixels from the picture stage's centre.
+    fn zoom_focus(&self, position: Point<Pixels>) -> (f32, f32) {
+        let b = self.zoom.bounds.get();
+        (
+            f32::from(position.x - b.origin.x) - f32::from(b.size.width) / 2.0,
+            f32::from(position.y - b.origin.y) - f32::from(b.size.height) / 2.0,
+        )
     }
 
     /// Moves by `seconds` from the current position.
@@ -190,7 +266,7 @@ impl MediaView {
         if let Some(player) = &self.player {
             player.seek_by(seconds);
             self.ended = false;
-            self.last_activity = Instant::now();
+            self.wake();
             cx.notify();
         }
     }
@@ -226,9 +302,15 @@ impl MediaView {
             return TICK_IDLE;
         };
         let mut changed = false;
+        let failed = player.video_failed();
+        if failed != self.failed {
+            self.failed = failed;
+            changed = true;
+        }
         if let Some(frame) = player.take_frame() {
             let started = Instant::now();
             let (w, h) = (frame.width, frame.height);
+            self.frame_size = (w, h);
             if let Some(buffer) = image::RgbaImage::from_raw(w, h, frame.bgra) {
                 let new = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
                 if let Some(old) = self.image.replace(new) {
@@ -264,6 +346,13 @@ impl MediaView {
         }
         // The controls' fade.
         let target = self.fade_target(player.is_playing());
+        if target == 0.0 && !self.hidden {
+            self.hidden = true;
+            self.hide_anchor = self.pointer;
+        } else if target > 0.0 && self.hidden {
+            self.hidden = false;
+            self.hide_anchor = None;
+        }
         let before = self.shown;
         if self.reduced_motion {
             self.shown = target;
@@ -287,7 +376,10 @@ impl MediaView {
             }
             None => false,
         };
-        let fading = flashing || (self.shown - target).abs() > f32::EPSILON;
+        // The zoom chip fades by repainting.
+        let chip = self.zoom.chip_opacity(self.reduced_motion) > 0.0;
+        changed |= chip;
+        let fading = flashing || chip || (self.shown - target).abs() > f32::EPSILON;
         changed |= (self.shown - before).abs() > f32::EPSILON;
         // The bar and the clock move only when a pixel or a second does.
         let at = player.position();
@@ -324,9 +416,49 @@ impl MediaView {
     }
 
     fn set_volume_at(&mut self, x: Pixels) {
-        let volume = Self::fraction(self.volume_bounds.get(), x);
+        Self::apply_volume(Self::fraction(self.volume_bounds.get(), x));
+    }
+
+    fn apply_volume(volume: f32) {
+        let volume = volume.clamp(0.0, 1.0);
         player::set_volume(volume);
         player::set_muted(volume <= 0.0);
+    }
+
+    /// A wheel notch over the volume track: up raises the volume, down lowers it.
+    fn wheel_volume(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+        let notches = f32::from(event.delta.pixel_delta(px(20.0)).y) / 20.0;
+        let now = if player::muted() {
+            0.0
+        } else {
+            player::volume()
+        };
+        Self::apply_volume(now + notches * metrics::MEDIA_VOLUME_WHEEL_STEP);
+        self.wake();
+        cx.notify();
+    }
+
+    /// Whether a drag that follows the pointer anywhere in the window is under way.
+    fn dragging(&self) -> bool {
+        self.volume_drag || self.scrub.is_some() || self.zoom.dragging()
+    }
+
+    /// The pointer moved during a drag: the knob or the picture follows it.
+    fn drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.scrub.is_some() {
+            self.scrub = Some(Self::fraction(self.scrub_bounds.get(), position.x));
+        }
+        if self.volume_drag {
+            self.set_volume_at(position.x);
+        }
+        if self.zoom.dragging() {
+            let pointer = (f32::from(position.x), f32::from(position.y));
+            if self.zoom.drag_to(pointer, self.frame_size) {
+                self.panned = true;
+            }
+        }
+        self.wake();
+        cx.notify();
     }
 
     /// A control-bar button.
@@ -481,6 +613,9 @@ impl MediaView {
         )
         .flex_none()
         .w(metrics::MEDIA_VOLUME_WIDTH)
+        .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+            this.wheel_volume(event, cx);
+        }))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, event: &MouseDownEvent, _, cx| {
@@ -554,6 +689,7 @@ impl MediaView {
             .clone()
             .or_else(|| self.media.poster.as_ref().map(|p| Arc::clone(&p.image)));
         let source_missing = source.is_none();
+        let zoomed = self.is_video() && self.image.is_some() && !self.zoom.is_fitted();
         div()
             .size_full()
             .flex()
@@ -564,11 +700,26 @@ impl MediaView {
                 stage.p(metrics::QUICK_LOOK_IMAGE_INSET)
             })
             .when_some(source, |stage, image| {
-                stage.child(
-                    img(ImageSource::Render(image))
-                        .object_fit(ObjectFit::Contain)
-                        .size_full(),
-                )
+                if zoomed {
+                    // Zoomed: the picture is placed by hand, the GPU scales the texture.
+                    let (w, h) = self.zoom.display_size(self.frame_size);
+                    let (pan_x, pan_y) = self.zoom.pan();
+                    let (sw, sh) = self.zoom.stage();
+                    stage.relative().overflow_hidden().child(
+                        img(ImageSource::Render(image))
+                            .absolute()
+                            .left(px((sw - w) / 2.0 + pan_x))
+                            .top(px((sh - h) / 2.0 + pan_y))
+                            .w(px(w))
+                            .h(px(h)),
+                    )
+                } else {
+                    stage.child(
+                        img(ImageSource::Render(image))
+                            .object_fit(ObjectFit::Contain)
+                            .size_full(),
+                    )
+                }
             })
             // Sound with no cover: the kind's own icon, big, in place of a picture.
             .when(source_missing && !self.is_video(), |stage| {
@@ -622,6 +773,64 @@ impl MediaView {
         )
     }
 
+    /// The zoom percentage, top right of the picture, while it is up.
+    fn zoom_chip(&self, colors: &Colors) -> Option<gpui::Div> {
+        let opacity = self.zoom.chip_opacity(self.reduced_motion);
+        (opacity > 0.0 && self.frame_size.0 > 0).then(|| {
+            div()
+                .absolute()
+                .top(space::S12)
+                .right(space::S12)
+                .px(space::S8)
+                .py(space::S4)
+                .rounded(radius::mark())
+                .bg(colors.well)
+                .text_color(colors.ink2)
+                .text_size(text::SMALL.size)
+                .opacity(opacity)
+                .child(self.zoom.chip_text(self.frame_size))
+        })
+    }
+
+    /// The notice over the poster when ffmpeg gave no picture at all: it says what is wrong
+    /// instead of leaving a still image that looks like a hung player.
+    fn failure(&self, colors: &Colors) -> Option<gpui::Div> {
+        let player = self.player.as_ref()?;
+        if !player.video_failed() {
+            return None;
+        }
+        let codec = self
+            .media
+            .probe
+            .as_ref()
+            .and_then(|probe| probe.video.as_ref())
+            .map(|video| video.codec.to_uppercase())
+            .filter(|codec| !codec.is_empty());
+        let what = match codec {
+            Some(codec) => format!("The {codec} picture of this video could not be decoded."),
+            None => "The picture of this video could not be decoded.".to_owned(),
+        };
+        Some(
+            div()
+                .absolute()
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap(space::S4)
+                .items_center()
+                .justify_center()
+                .bg(colors.well.opacity(0.82))
+                .text_color(colors.ink2)
+                .text_size(text::SMALL.size)
+                .child(SharedString::from(what))
+                .child(
+                    div()
+                        .text_color(colors.ink3)
+                        .child("The ffmpeg in use may be too old for this codec."),
+                ),
+        )
+    }
+
     /// Title, artist, album, codec lines under an audio file's cover.
     fn facts(&self, colors: &Colors) -> gpui::Div {
         let rows = self.media.facts().into_iter().map(|(label, value)| {
@@ -664,16 +873,8 @@ impl Render for MediaView {
             .size_full()
             .flex()
             .flex_col()
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                this.last_activity = Instant::now();
-                if this.scrub.is_some() {
-                    this.scrub = Some(Self::fraction(this.scrub_bounds.get(), event.position.x));
-                    cx.notify();
-                }
-                if this.volume_drag {
-                    this.set_volume_at(event.position.x);
-                    cx.notify();
-                }
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
+                this.pointer_moved(event.position);
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release_drag))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_drag));
@@ -687,19 +888,91 @@ impl Render for MediaView {
         }
         let player = self.player.clone();
         let video = self.is_video();
+        let zoom_bounds = self.zoom.bounds.clone();
+        let zoomed = self.is_video() && !self.zoom.is_fitted();
         let surface = div()
             .id("media-surface")
             .absolute()
             .size_full()
             .cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)))
-            .child(self.picture(&colors));
+            .when(zoomed, |surface| surface.cursor_grab())
+            .when(self.zoom.dragging(), |surface| surface.cursor_grabbing())
+            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                if std::mem::take(&mut this.panned) {
+                    // The end of a pan, not a click.
+                } else if event.click_count() >= 2 && this.is_video() {
+                    // The second click of a double click: take back the play or pause of the
+                    // first and toggle fit and 100 % under the pointer.
+                    this.toggle(cx);
+                    this.flash = None;
+                    let at = this.zoom_focus(event.position());
+                    this.zoom.toggle_actual(at, this.frame_size);
+                    cx.notify();
+                } else {
+                    this.toggle(cx);
+                }
+            }))
+            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+                // Ctrl and the wheel, or a pinch (Windows sends that as Ctrl and the wheel).
+                if this.is_video() && event.modifiers.control {
+                    let dy = f32::from(event.delta.pixel_delta(px(20.0)).y);
+                    let at = this.zoom_focus(event.position);
+                    this.zoom.zoom_at(1.0015_f32.powf(dy), at, this.frame_size);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, _| {
+                    this.panned = false;
+                    if event.click_count < 2 {
+                        this.zoom
+                            .begin_drag((f32::from(event.position.x), f32::from(event.position.y)));
+                    }
+                }),
+            )
+            .child(self.picture(&colors))
+            .child(
+                canvas(
+                    move |bounds, _, _| zoom_bounds.set(bounds),
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            );
+        // A drag follows the pointer over the control bar and out of the window.
+        let view = cx.entity();
+        let following = self.dragging();
+        let follow = canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                if !following {
+                    return;
+                }
+                let moving = view.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        moving.update(cx, |this, cx| this.drag_to(event.position, cx));
+                    }
+                });
+                let ending = view.clone();
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        ending.update(cx, |this, cx| this.end_drag(cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full();
         let stage = div()
             .relative()
             .flex_1()
             .min_h_0()
             .child(surface)
             .when(video, |stage| stage.children(self.flash_glyph(&colors)))
+            .when(video, |stage| stage.children(self.zoom_chip(&colors)))
+            .when(video, |stage| stage.children(self.failure(&colors)))
             .when(video, |stage| {
                 stage.children(player.as_ref().map(|player| {
                     div()
@@ -710,6 +983,7 @@ impl Render for MediaView {
                         .child(self.controls(player, &colors, cx))
                 }))
             });
+        let root = root.child(follow);
         if video {
             root.child(stage).into_any_element()
         } else {
@@ -730,6 +1004,11 @@ impl Render for MediaView {
 impl MediaView {
     /// The mouse button went up: a scrub ends with a seek, a volume drag just ends.
     fn release_drag(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.end_drag(cx);
+    }
+
+    fn end_drag(&mut self, cx: &mut Context<Self>) {
+        self.zoom.end_drag();
         if let Some(frac) = self.scrub.take()
             && let Some(player) = &self.player
         {

@@ -693,9 +693,12 @@ impl QuickLookPanel {
             LoadState::Idle => {
                 message("Select a file to preview it.", None, colors).into_any_element()
             }
-            LoadState::Loading if loading => {
-                message("Reading this file\u{2026}", None, colors).into_any_element()
-            }
+            LoadState::Loading if loading => crate::components::busy::loading(
+                "Reading this file\u{2026}",
+                self.reduced_motion,
+                colors,
+            )
+            .into_any_element(),
             LoadState::Loading => div().size_full().into_any_element(),
             LoadState::Failed(text) => message(
                 &text,
@@ -1385,9 +1388,12 @@ impl QuickLookPanel {
             LoadState::Idle => {
                 message("Select a file to see its details.", None, colors).into_any_element()
             }
-            LoadState::Loading if loading => {
-                message("Reading details\u{2026}", None, colors).into_any_element()
-            }
+            LoadState::Loading if loading => crate::components::busy::loading(
+                "Reading details\u{2026}",
+                self.reduced_motion,
+                colors,
+            )
+            .into_any_element(),
             LoadState::Loading => div().size_full().into_any_element(),
             LoadState::Failed(text) => {
                 message("The details could not be read.", Some(&text), colors).into_any_element()
@@ -1556,17 +1562,23 @@ impl Render for QuickLookPanel {
                 this.with_pdf(cx, |view, cx| view.open_find(window, cx));
             }))
             .on_action(cx.listener(|this, _: &actions::PdfZoomIn, _, cx| {
-                if !this.with_pdf(cx, |view, cx| view.zoom_by(1.25, cx)) {
+                if !this.with_pdf(cx, |view, cx| view.zoom_by(1.25, cx))
+                    && !this.with_player(cx, |view, cx| view.zoom_by(1.25, cx))
+                {
                     this.with_image_zoom(cx, |z, p| z.zoom_at(1.25, (0.0, 0.0), p));
                 }
             }))
             .on_action(cx.listener(|this, _: &actions::PdfZoomOut, _, cx| {
-                if !this.with_pdf(cx, |view, cx| view.zoom_by(0.8, cx)) {
+                if !this.with_pdf(cx, |view, cx| view.zoom_by(0.8, cx))
+                    && !this.with_player(cx, |view, cx| view.zoom_by(0.8, cx))
+                {
                     this.with_image_zoom(cx, |z, p| z.zoom_at(0.8, (0.0, 0.0), p));
                 }
             }))
             .on_action(cx.listener(|this, _: &actions::PdfFitWidth, _, cx| {
-                if !this.with_pdf(cx, |view, cx| view.fit_width(cx)) {
+                if !this.with_pdf(cx, |view, cx| view.fit_width(cx))
+                    && !this.with_player(cx, MediaView::zoom_fit)
+                {
                     this.with_image_zoom(cx, |z, _| z.fit());
                 }
             }))

@@ -75,7 +75,53 @@ fn locate() -> Option<Ffmpeg> {
     if let Some(path) = std::env::var_os("PATH") {
         dirs.extend(std::env::split_paths(&path));
     }
-    dirs.iter().find_map(|dir| in_dir(dir))
+    // The first build that is recent enough wins over an earlier one that is not: a 2013 build
+    // earlier on the PATH (an old Python package ships one) cannot decode HEVC, VP9 or AV1, and
+    // the player showed a black picture for such an MKV (X4 item 24). With no recent build the
+    // first found is still used, for what it can play.
+    let mut found = dirs.iter().filter_map(|dir| in_dir(dir));
+    let first = found.next()?;
+    if is_recent(&first) {
+        return Some(first);
+    }
+    let recent = found.find(is_recent);
+    if recent.is_none() {
+        tracing::warn!(
+            ffmpeg = %first.ffmpeg.display(),
+            "media: ffmpeg is older than libavcodec {MIN_LIBAVCODEC} and cannot decode current codecs"
+        );
+    }
+    Some(recent.unwrap_or(first))
+}
+
+/// The oldest libavcodec major version believed to decode what files use now (FFmpeg 4.0).
+const MIN_LIBAVCODEC: u32 = 58;
+
+/// The libavcodec major version in the text of `ffmpeg -version`.
+fn libavcodec_major(version: &str) -> Option<u32> {
+    let line = version
+        .lines()
+        .find(|line| line.trim_start().starts_with("libavcodec"))?;
+    let digits: String = line
+        .trim_start()
+        .trim_start_matches("libavcodec")
+        .trim_start()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
+/// Whether `tools` is a build that decodes current codecs. A build that will not say counts as
+/// recent: the check must never take away a working ffmpeg.
+fn is_recent(tools: &Ffmpeg) -> bool {
+    let mut command = command(&tools.ffmpeg);
+    command.arg("-version");
+    match run_capped(command, 8 * 1024, Duration::from_secs(5), None) {
+        Ok(text) => libavcodec_major(&String::from_utf8_lossy(&text))
+            .is_none_or(|major| major >= MIN_LIBAVCODEC),
+        Err(_) => true,
+    }
 }
 
 fn in_dir(dir: &Path) -> Option<Ffmpeg> {
@@ -228,6 +274,21 @@ impl Ffmpeg {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_libavcodec_version_is_read_from_the_banner() {
+        let old = "ffmpeg version N-55702
+libavutil      52. 42.100 / 52. 42.100
+libavcodec     55. 29.100 / 55. 29.100
+";
+        let new = "ffmpeg version 9.1
+libavcodec     62.  3.101 / 62.  3.101
+";
+        assert_eq!(libavcodec_major(old), Some(55));
+        assert_eq!(libavcodec_major(new), Some(62));
+        assert_eq!(libavcodec_major("libavcodec garbage"), None);
+        assert_eq!(libavcodec_major(""), None);
+    }
 
     /// With ffmpeg installed: makes a two-second test clip, probes it and takes a poster. Without
     /// it the test has nothing to say and passes.

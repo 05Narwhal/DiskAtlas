@@ -143,6 +143,9 @@ struct Shared {
     playing: AtomicBool,
     /// The player is gone: the audio thread ends.
     closed: AtomicBool,
+    /// The picture, played from the start, produced no frame at all: ffmpeg could not decode it
+    /// (a codec the build lacks, a stream it could not open).
+    video_failed: AtomicBool,
     children: Mutex<Vec<Child>>,
     av: Mutex<Av>,
     video: Mutex<Video>,
@@ -215,6 +218,9 @@ pub struct Player {
     duration: Option<f64>,
     /// Size and rate of the decoded pictures; `None` for audio.
     video: Option<(u32, u32, f64)>,
+    /// The streams played, by index in the file: ffmpeg is told exactly which, never to choose.
+    video_stream: u32,
+    audio_stream: u32,
     /// The output device, when the file has sound and a device took it.
     audio: Option<AudioOut>,
 }
@@ -236,6 +242,7 @@ impl Player {
             generation: AtomicU64::new(0),
             playing: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            video_failed: AtomicBool::new(false),
             children: Mutex::new(Vec::new()),
             av: Mutex::new(Av {
                 ring: VecDeque::new(),
@@ -272,6 +279,8 @@ impl Player {
             path: path.to_owned(),
             duration: probe.duration.filter(|d| d.is_finite() && *d > 0.0),
             video,
+            video_stream: probe.video.as_ref().map_or(0, |v| v.index),
+            audio_stream: probe.audio.as_ref().map_or(0, |a| a.index),
             audio,
         };
         player.seek(0.0);
@@ -281,6 +290,11 @@ impl Player {
     /// The length, when the file says.
     pub fn duration(&self) -> Option<f64> {
         self.duration
+    }
+
+    /// The picture could not be decoded: nothing came out of ffmpeg from the start of the file.
+    pub fn video_failed(&self) -> bool {
+        self.shared.video_failed.load(Ordering::SeqCst)
     }
 
     /// Whether the sound comes out of a device (false: silent video, or no device).
@@ -379,6 +393,7 @@ impl Player {
         let tools = self.ffmpeg.clone();
         let path = self.path.clone();
         let video = self.video;
+        let (video_stream, audio_stream) = (self.video_stream, self.audio_stream);
         let audio = self.audio.as_ref().map(|out| (out.rate, out.channels));
         std::thread::spawn(move || {
             if let Some((w, h, fps)) = video {
@@ -386,7 +401,7 @@ impl Player {
                 command
                     .args(["-v", "error", "-ss", &format!("{to:.3}"), "-i"])
                     .arg(&path)
-                    .args(["-an", "-sn", "-vf"])
+                    .args(["-map", &format!("0:{video_stream}"), "-an", "-sn", "-vf"])
                     .arg(format!(
                         "fps=fps={fps:.3},scale={w}:{h}:flags=fast_bilinear"
                     ))
@@ -398,7 +413,7 @@ impl Player {
                             read_video(&shared, generation, out, (w, h), to, fps);
                         });
                     }
-                    None => finish_video(&shared, generation),
+                    None => fail_video(&shared, generation, to),
                 }
             }
             if let Some((rate, channels)) = audio {
@@ -406,6 +421,7 @@ impl Player {
                 command
                     .args(["-v", "error", "-ss", &format!("{to:.3}"), "-i"])
                     .arg(&path)
+                    .args(["-map", &format!("0:{audio_stream}")])
                     .args(["-vn", "-sn", "-f", "f32le", "-ar"])
                     .arg(rate.to_string())
                     .args(["-ac"])
@@ -479,6 +495,15 @@ fn finish_video(shared: &Shared, generation: u64) {
     }
 }
 
+/// The video child could not give a picture. From the start of the file that is a failure to
+/// show the user; after a seek it can be the end of the file.
+fn fail_video(shared: &Shared, generation: u64, start: f64) {
+    if start < 0.001 && shared.current(generation) {
+        shared.video_failed.store(true, Ordering::SeqCst);
+    }
+    finish_video(shared, generation);
+}
+
 fn finish_audio(shared: &Shared, generation: u64) {
     if shared.current(generation) {
         lock(&shared.av).audio_done = true;
@@ -539,7 +564,11 @@ fn read_video(
             }
         }
     }
-    finish_video(shared, generation);
+    if index == 0 {
+        fail_video(shared, generation, start);
+    } else {
+        finish_video(shared, generation);
+    }
 }
 
 /// Reads samples from `out` into the ring, whole samples only, until the pipe ends or a seek
@@ -766,6 +795,7 @@ mod tests {
         std::fs::write(&junk, b"definitely not a video").unwrap();
         let probe = Probe {
             video: Some(super::super::probe::VideoInfo {
+                index: 0,
                 codec: "h264".into(),
                 width: 64,
                 height: 64,

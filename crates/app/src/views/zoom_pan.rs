@@ -53,6 +53,9 @@ pub struct ZoomPan {
     key: usize,
     /// The stage's bounds, written while painting.
     pub bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The largest scale of zoom 1.0: a still is not drawn past 2x its pixels, a video fills
+    /// the stage.
+    pub cap: f32,
 }
 
 impl Default for ZoomPan {
@@ -64,11 +67,20 @@ impl Default for ZoomPan {
             changed: None,
             key: 0,
             bounds: Rc::new(Cell::new(Bounds::default())),
+            cap: metrics::QUICK_LOOK_IMAGE_MAX_SCALE,
         }
     }
 }
 
 impl ZoomPan {
+    /// A zoom whose fitted picture fills the stage however small its pixels (a video).
+    pub fn filling() -> Self {
+        Self {
+            cap: f32::MAX,
+            ..Self::default()
+        }
+    }
+
     /// Starts fitted when `key` is not the picture it held.
     pub fn follow(&mut self, key: usize) {
         if self.key != key {
@@ -108,7 +120,7 @@ impl ZoomPan {
         }
         (sw / picture.0 as f32)
             .min(sh / picture.1 as f32)
-            .min(metrics::QUICK_LOOK_IMAGE_MAX_SCALE)
+            .min(self.cap)
     }
 
     /// The picture's size on screen.
@@ -223,6 +235,16 @@ mod tests {
         z.bounds
             .set(Bounds::new(point(px(0.), px(0.)), size(px(w), px(h))));
         z
+    }
+
+    #[test]
+    fn a_filling_zoom_fits_a_small_picture_to_the_stage() {
+        let still = staged(800.0, 600.0);
+        let video = ZoomPan::filling();
+        video.bounds.set(still.bounds.get());
+        // 160 x 120: a still stops at 2x, a video fills the stage (5x).
+        assert!((still.base_scale((160, 120)) - 2.0).abs() < 1e-4);
+        assert!((video.base_scale((160, 120)) - 5.0).abs() < 1e-4);
     }
 
     #[test]
