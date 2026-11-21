@@ -32,6 +32,7 @@ fn main() {
 fn embed_icon() {
     println!("cargo:rerun-if-changed=../../assets/brand/disk-atlas.rc");
     println!("cargo:rerun-if-changed=../../assets/brand/disk-atlas.ico");
+    println!("cargo:rerun-if-changed=../../assets/brand/disk-atlas-light.ico");
     // `compile` reports a missing resource compiler as a build error; the icon is not optional.
     embed_resource::compile("../../assets/brand/disk-atlas.rc", embed_resource::NONE)
         .manifest_required()

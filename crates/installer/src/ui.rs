@@ -46,10 +46,13 @@ static FONT_BOLD: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../assets/fonts/AtkinsonHyperlegibleNext-Bold.ttf"
 ));
-/// One banner for both themes: it is a dark picture with its own background.
-static BANNER: &[u8] = include_bytes!(concat!(
+static BANNER_NIGHT: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../assets/brand/installer-banner.png"
+));
+static BANNER_DAY: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../assets/brand/installer-banner-light.png"
 ));
 
 macro_rules! icon_file {
@@ -643,10 +646,15 @@ impl Setup {
             .into_any_element()
     }
 
-    fn banner(&self) -> impl IntoElement {
-        let image = Arc::new(Image::from_bytes(ImageFormat::Png, BANNER.to_vec()));
-        // The picture is a little taller than 140 px at the window width; `Cover` trims the
-        // top and bottom margin instead of leaving bars.
+    fn banner(&self, colors: Colors) -> impl IntoElement {
+        let bytes = if colors.night {
+            BANNER_NIGHT
+        } else {
+            BANNER_DAY
+        };
+        let image = Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()));
+        // The pictures are not exactly the 4:1 of the 560 x 140 slot; `Cover` trims the margin
+        // instead of leaving bars.
         img(image)
             .object_fit(ObjectFit::Cover)
             .w_full()
@@ -716,7 +724,7 @@ impl Setup {
             .flex()
             .flex_col()
             .size_full()
-            .child(self.banner())
+            .child(self.banner(colors))
             .child(
                 div()
                     .flex()
@@ -995,7 +1003,7 @@ impl Setup {
         }
         let mut column = div().flex().flex_col().size_full();
         if !error {
-            column = column.child(self.banner());
+            column = column.child(self.banner(colors));
         }
         column
             .child(

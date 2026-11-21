@@ -14,20 +14,24 @@
 #
 # See the LICENSE file for the full license text.
 
-"""Cuts the Disk Atlas brand assets out of the one source picture, assets/brand/source.png.
+"""Cuts the Disk Atlas brand assets out of the two source pictures in assets/brand/.
 
-The source (Julian, 2026-11-21) holds the logo on the left and the wide banner on the right, on
-a transparent background. Nothing is redrawn or resampled up: every output is a crop of the
-source at its own pixel size, except the icon sizes, which are scaled down from the logo crop.
+`source.png` is the dark set and `source-light.png` the light set (Julian, 2026-11-21). Each
+holds the logo on the left and the wide banner on the right, on a transparent background.
+Nothing is redrawn or resampled up: every output is a crop of its source at its own pixel
+size, except the icon sizes, which are scaled down from the logo crop.
 
 Needs: Python 3.9+, Pillow, NumPy. Run from anywhere:  python tools/brand/make_brand.py
-Outputs (all checked in; rerun only when source.png changes):
+Outputs (all checked in; rerun only when a source changes). Each name has a `-light` twin made
+from source-light.png; the plain name is the dark set:
   assets/brand/logo.png               the logo, square canvas, transparent, no scaling
   assets/brand/banner.png             the banner as drawn, rounded corners on transparent
   assets/brand/installer-banner.png   the banner cropped inside its rounded corners (opaque
-                                      rectangle), what the installer shows on every theme
+                                      rectangle), what the installer shows
   assets/brand/disk-atlas.ico         16 20 24 32 48 64 128 256 (exe, window and taskbar icon)
-  assets/brand/disk-atlas.rc          resource script that embeds the icon as resource 1
+  assets/brand/disk-atlas.rc          resource script: the dark icon is resource 1 (exe file icon
+                                      and window class), the light one resource 2 (the app swaps
+                                      the window icon to it in the Day theme)
 """
 
 import struct
@@ -39,7 +43,8 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "assets" / "brand"
-SOURCE = OUT / "source.png"
+# (source file, suffix of every output name)
+SETS = (("source.png", ""), ("source-light.png", "-light"))
 
 ICON_SIZES = (16, 20, 24, 32, 48, 64, 128, 256)
 # Share of the icon canvas left empty on each side, so the folder does not touch the edge.
@@ -127,29 +132,39 @@ def write_ico(path, frames):
     path.write_bytes(header + entries + blobs)
 
 
-def main():
-    source = Image.open(SOURCE).convert("RGBA")
+def build(source_name, suffix):
+    source = Image.open(OUT / source_name).convert("RGBA")
     logo_box, banner_box = split_source(source)
 
     logo = square(source.crop(logo_box))
-    logo.save(OUT / "logo.png", optimize=True)
+    logo.save(OUT / f"logo{suffix}.png", optimize=True)
 
     banner = source.crop(banner_box)
-    banner.save(OUT / "banner.png", optimize=True)
+    banner.save(OUT / f"banner{suffix}.png", optimize=True)
 
     inset = opaque_inset(banner)
     installer = banner.crop((inset, inset, banner.width - inset, banner.height - inset))
-    installer.convert("RGB").save(OUT / "installer-banner.png", optimize=True)
+    installer.convert("RGB").save(OUT / f"installer-banner{suffix}.png", optimize=True)
 
-    write_ico(OUT / "disk-atlas.ico", [(s, icon_frame(logo, s)) for s in ICON_SIZES])
+    write_ico(OUT / f"disk-atlas{suffix}.ico", [(s, icon_frame(logo, s)) for s in ICON_SIZES])
+    print(
+        f"{source_name}: logo {logo.size}, banner {banner.size}, "
+        f"installer banner {installer.size} (inset {inset})"
+    )
 
+
+def main():
+    for source_name, suffix in SETS:
+        build(source_name, suffix)
     (OUT / "disk-atlas.rc").write_text(
-        "// Resource 1 is the icon GPUI looks up for the window class, so the taskbar, Alt-Tab and"
-        " the\n// title bar all use it. Written by tools/brand/make_brand.py.\n"
-        '1 ICON "disk-atlas.ico"\n',
+        "// Resource 1 is the icon GPUI looks up for the window class, so the exe file, the\n"
+        "// taskbar, Alt-Tab and the title bar all use it (the dark logo). Resource 2 is the light\n"
+        "// logo; the app sets it as the window icon while the Day theme is on\n"
+        "// (platform/window_icon.rs). Written by tools/brand/make_brand.py.\n"
+        '1 ICON "disk-atlas.ico"\n'
+        '2 ICON "disk-atlas-light.ico"\n',
         newline="\n",
     )
-    print(f"logo {logo.size}, banner {banner.size}, installer banner {installer.size} (inset {inset})")
 
 
 if __name__ == "__main__":

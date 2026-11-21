@@ -1,3 +1,6 @@
-// Resource 1 is the icon GPUI looks up for the window class, so the taskbar, Alt-Tab and the
-// title bar all use it. Written by tools/brand/make_brand.py.
+// Resource 1 is the icon GPUI looks up for the window class, so the exe file, the
+// taskbar, Alt-Tab and the title bar all use it (the dark logo). Resource 2 is the light
+// logo; the app sets it as the window icon while the Day theme is on
+// (platform/window_icon.rs). Written by tools/brand/make_brand.py.
 1 ICON "disk-atlas.ico"
+2 ICON "disk-atlas-light.ico"
