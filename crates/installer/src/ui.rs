@@ -184,6 +184,7 @@ enum Hover {
     ForMe,
     StartMenu,
     Desktop,
+    Service,
     Keep,
 }
 
@@ -795,6 +796,35 @@ impl Setup {
             cx.listener(|this, _: &ClickEvent, _, cx| this.change_folder(cx)),
             cx,
         );
+        // The index service (Z3) is a system service: offered for "For everyone" only.
+        let service_row = (self.options.scope == Scope::All).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .child(self.checkbox(
+                    Hover::Service,
+                    "Disk Atlas index service",
+                    self.options.service,
+                    colors,
+                    reduced,
+                    |this, _| this.options.service = !this.options.service,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .pl(px(24.))
+                        .text_size(px(12.))
+                        .text_color(colors.ink2)
+                        .child(
+                            "Lets Disk Atlas list file names on NTFS drives fast. Runs in the background as a system service and serves names to people who sign in on this PC, including names they may not be able to open. Settings > Disks can stop the app using it.",
+                        ),
+                )
+                .with_animation(
+                    ("service-row", self.epoch),
+                    animation(STANDARD_MS, reduced),
+                    |el, t| el.opacity(t),
+                )
+        });
         div()
             .flex()
             .flex_col()
@@ -871,6 +901,7 @@ impl Setup {
                         cx,
                     )),
             )
+            .children(service_row)
             .child(div().flex_1())
             .child(self.footer(
                 Some(back.into_any_element()),
@@ -1139,13 +1170,23 @@ impl Render for Setup {
             .font_family(UI_FONT)
             .text_color(colors.ink)
             .child(self.caption(colors, reduced, cx))
-            .child(div().relative().flex_1().overflow_hidden().child(
-                div().size_full().child(screen).with_animation(
-                    ("screen", self.epoch),
-                    animation(STANDARD_MS, reduced),
-                    |el, t| el.opacity(t),
+            .child(
+                div().relative().flex_1().overflow_hidden().child(
+                    // Absolute, so the screen's size comes from the window and never from its text.
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .child(screen)
+                        .with_animation(
+                            ("screen", self.epoch),
+                            animation(STANDARD_MS, reduced),
+                            |el, t| el.opacity(t),
+                        ),
                 ),
-            ))
+            )
     }
 }
 
@@ -1163,7 +1204,7 @@ pub fn run(mode: Mode, night_override: Option<bool>, options: InstallOptions) {
                 }
             })
             .detach();
-            let bounds = Bounds::centered(None, size(px(560.), px(380.)), cx);
+            let bounds = Bounds::centered(None, size(px(560.), px(460.)), cx);
             let title = match mode {
                 Mode::Install => "Disk Atlas Setup",
                 Mode::Uninstall { .. } => "Uninstall Disk Atlas",
@@ -1175,7 +1216,7 @@ pub fn run(mode: Mode, night_override: Option<bool>, options: InstallOptions) {
                     ..Default::default()
                 }),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(560.), px(380.))),
+                window_min_size: Some(size(px(560.), px(460.))),
                 is_resizable: false,
                 ..Default::default()
             };

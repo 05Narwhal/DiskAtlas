@@ -76,9 +76,16 @@ pub struct InstallOptions {
     pub dir: PathBuf,
     pub start_menu: bool,
     pub desktop: bool,
+    /// The Disk Atlas index service (Z3). Only takes effect for [`Scope::All`]; see [`Self::wants_service`].
+    pub service: bool,
 }
 
 impl InstallOptions {
+    /// Whether the service is installed: the box is ticked and the scope is "For everyone".
+    pub fn wants_service(&self) -> bool {
+        self.service && self.scope == Scope::All
+    }
+
     /// The defaults of the Welcome screen: for everyone, a Start menu entry, no desktop icon.
     pub fn defaults() -> InstallOptions {
         InstallOptions {
@@ -86,6 +93,7 @@ impl InstallOptions {
             dir: win::default_dir(Scope::All),
             start_menu: true,
             desktop: false,
+            service: true,
         }
     }
 }
@@ -153,6 +161,8 @@ pub fn worker_args(job: &Job, progress: &Path) -> Vec<String> {
             flag(o.start_menu),
             "--desktop".to_owned(),
             flag(o.desktop),
+            "--service".to_owned(),
+            flag(o.wants_service()),
         ]),
         Job::Uninstall { dir, keep_data } => args.extend([
             "uninstall".to_owned(),
@@ -182,6 +192,7 @@ pub fn parse_worker_args(args: &[String]) -> Option<(Job, PathBuf)> {
             dir,
             start_menu: value("--start-menu")? == "1",
             desktop: value("--desktop")? == "1",
+            service: value("--service").is_some_and(|v| v == "1"),
         }),
         "uninstall" => Job::Uninstall {
             dir,
@@ -198,6 +209,8 @@ struct Manifest {
     scope: Option<Scope>,
     files: Vec<PathBuf>,
     shortcuts: Vec<PathBuf>,
+    /// The index service was registered by this install.
+    service: bool,
 }
 
 impl Manifest {
@@ -205,6 +218,9 @@ impl Manifest {
         let mut text = format!("disk-atlas-install 1\nversion={VERSION}\n");
         if let Some(scope) = self.scope {
             text.push_str(&format!("scope={}\n", scope.word()));
+        }
+        if self.service {
+            text.push_str("service=1\n");
         }
         for file in &self.files {
             text.push_str(&format!("file={}\n", file.display()));
@@ -227,6 +243,7 @@ impl Manifest {
             };
             match key {
                 "scope" => manifest.scope = Scope::parse(value),
+                "service" => manifest.service = value == "1",
                 "file" => {
                     let path = PathBuf::from(value);
                     // Only plain relative paths: nothing the uninstaller deletes may leave the folder.
@@ -283,7 +300,85 @@ fn remove_file(path: &Path) -> io::Result<()> {
     }
 }
 
+/// The index service's program, a payload file next to the app.
+pub const SERVICE_EXE: &str = "disk-atlas-index.exe";
+/// How long one `install` or `uninstall` of the service may take before it is given up on.
+const SERVICE_WAIT: Duration = Duration::from_secs(30);
+
+/// What the install does about the service, decided from plain facts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ServicePlan {
+    /// Remove the registered service first (an upgrade: it holds its exe open).
+    uninstall_first: bool,
+    /// Register it after the files are in place.
+    install: bool,
+}
+
+fn service_plan(o: &InstallOptions, in_payload: bool, registered_before: bool) -> ServicePlan {
+    ServicePlan {
+        uninstall_first: registered_before,
+        install: o.wants_service() && in_payload,
+    }
+}
+
+/// Runs `<dir>\disk-atlas-index.exe <verb>` with a bounded wait. The error is a short sentence.
+fn run_service_exe(exe: &Path, verb: &str) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(exe);
+    command
+        .arg(verb)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("could not start it: {e}"))?;
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => {
+                let mut text = String::new();
+                if let Some(mut err) = child.stderr.take() {
+                    io::Read::read_to_string(&mut err, &mut text).ok();
+                }
+                let text = clean(text.trim());
+                return Err(if text.is_empty() {
+                    "it reported a failure".to_owned()
+                } else {
+                    text
+                });
+            }
+            Ok(None) if start.elapsed() < SERVICE_WAIT => {
+                thread::sleep(Duration::from_millis(100));
+            }
+            Ok(None) => {
+                child.kill().ok();
+                child.wait().ok();
+                return Err("it did not finish in time".to_owned());
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+
+type ServiceRunner<'a> = &'a dyn Fn(&Path, &str) -> Result<(), String>;
+
 fn install(o: &InstallOptions, exe: &Path, emit: &mut dyn FnMut(Event)) -> Result<Option<String>> {
+    install_with(o, exe, emit, &run_service_exe)
+}
+
+fn install_with(
+    o: &InstallOptions,
+    exe: &Path,
+    emit: &mut dyn FnMut(Event),
+    service: ServiceRunner<'_>,
+) -> Result<Option<String>> {
     let mut payload = Payload::open(exe)?;
     fs::create_dir_all(&o.dir).with_context(|| format!("creating {}", o.dir.display()))?;
     let old = Manifest::read(&o.dir).unwrap_or_default();
@@ -297,8 +392,24 @@ fn install(o: &InstallOptions, exe: &Path, emit: &mut dyn FnMut(Event)) -> Resul
         ..Manifest::default()
     };
     let mut notes: Vec<String> = Vec::new();
+    let in_payload = entries.iter().any(|e| e.path == Path::new(SERVICE_EXE));
+    let plan = service_plan(o, in_payload, old.service);
 
     let result = (|| -> Result<()> {
+        let service_exe = o.dir.join(SERVICE_EXE);
+        if plan.uninstall_first && service_exe.is_file() {
+            // The running service holds its exe open: stop and remove it before overwriting.
+            emit(Event::Progress {
+                done: 0,
+                total,
+                file: "Stopping the index service".to_owned(),
+            });
+            if let Err(why) = service(&service_exe, "uninstall") {
+                notes.push(format!(
+                    "The old index service could not be stopped ({why})."
+                ));
+            }
+        }
         for entry in &entries {
             emit(Event::Progress {
                 done,
@@ -368,6 +479,19 @@ fn install(o: &InstallOptions, exe: &Path, emit: &mut dyn FnMut(Event)) -> Resul
                 Err(_) => notes.push(format!("The {place} shortcut could not be made.")),
             }
         }
+        if plan.install {
+            emit(Event::Progress {
+                done,
+                total,
+                file: "Starting the index service".to_owned(),
+            });
+            match service(&o.dir.join(SERVICE_EXE), "install") {
+                Ok(()) => manifest.service = true,
+                Err(why) => notes.push(format!(
+                    "The index service could not be set up ({why}). Disk Atlas works without it; search on NTFS drives will be slower."
+                )),
+            }
+        }
         // Files an older version had and this one does not.
         let keep: HashSet<&PathBuf> = manifest.files.iter().collect();
         for stale in old.files.iter().filter(|f| !keep.contains(f)) {
@@ -407,9 +531,33 @@ fn data_dirs() -> Vec<PathBuf> {
 }
 
 fn uninstall(dir: &Path, keep_data: bool, emit: &mut dyn FnMut(Event)) -> Result<Option<String>> {
+    uninstall_with(dir, keep_data, emit, &run_service_exe)
+}
+
+fn uninstall_with(
+    dir: &Path,
+    keep_data: bool,
+    emit: &mut dyn FnMut(Event),
+    service: ServiceRunner<'_>,
+) -> Result<Option<String>> {
     let manifest = Manifest::read(dir)?;
     let scope = manifest.scope.unwrap_or(Scope::User);
     let mut notes: Vec<String> = Vec::new();
+
+    // The service goes first: it holds its exe open, and a failure must not stop the uninstall.
+    let service_exe = dir.join(SERVICE_EXE);
+    if service_exe.is_file() {
+        emit(Event::Progress {
+            done: 0,
+            total: manifest.files.len() as u64,
+            file: "Stopping the index service".to_owned(),
+        });
+        if let Err(why) = service(&service_exe, "uninstall") {
+            notes.push(format!(
+                "The index service could not be removed ({why}); run the uninstaller as administrator to remove it."
+            ));
+        }
+    }
 
     let helper = dir.join("disk-atlas-helper.exe");
     if helper.is_file() {
@@ -581,6 +729,7 @@ mod tests {
                 PathBuf::from(r"licenses\ffmpeg.txt"),
             ],
             shortcuts: vec![PathBuf::from(r"C:\x\Disk Atlas.lnk")],
+            service: true,
         };
         assert_eq!(Manifest::parse(&manifest.render()).unwrap(), manifest);
         for bad in [
@@ -602,6 +751,7 @@ mod tests {
             dir: PathBuf::from(r"C:\Users\O'Brien\Apps\Disk Atlas"),
             start_menu: true,
             desktop: false,
+            service: false,
         });
         let args = worker_args(&job, Path::new(r"C:\t\p.log"));
         let (back, progress) = parse_worker_args(&args[1..]).unwrap();
@@ -618,5 +768,62 @@ mod tests {
             Event::from_line(&failed.to_line()),
             Some(Event::Failed("two lines".to_owned()))
         );
+    }
+
+    fn options(scope: Scope, service: bool) -> InstallOptions {
+        InstallOptions {
+            scope,
+            dir: PathBuf::from(r"C:\x"),
+            start_menu: true,
+            desktop: false,
+            service,
+        }
+    }
+
+    #[test]
+    fn service_is_off_for_just_me_and_planned_only_with_everything_present() {
+        let me = options(Scope::User, true);
+        assert!(!me.wants_service());
+        let args = worker_args(&Job::Install(me.clone()), Path::new("p"));
+        let (Job::Install(back), _) = parse_worker_args(&args[1..]).unwrap() else {
+            panic!("not an install");
+        };
+        assert!(!back.service);
+
+        let all = options(Scope::All, true);
+        assert!(service_plan(&all, true, false).install);
+        assert!(!service_plan(&all, false, false).install);
+        assert!(!service_plan(&options(Scope::All, false), true, false).install);
+        assert!(!service_plan(&me, true, false).install);
+        // An upgrade removes the registered service first, even when the new one is declined.
+        assert!(service_plan(&options(Scope::All, false), true, true).uninstall_first);
+    }
+
+    #[test]
+    fn uninstall_stops_the_service_before_removing_files() {
+        let dir = std::env::temp_dir().join(format!("da-svc-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(SERVICE_EXE), b"x").unwrap();
+        let manifest = Manifest {
+            scope: Some(Scope::All),
+            files: vec![PathBuf::from(SERVICE_EXE)],
+            shortcuts: vec![],
+            service: true,
+        };
+        fs::write(dir.join(MANIFEST), manifest.render()).unwrap();
+        let seen = std::cell::RefCell::new(Vec::new());
+        let note = uninstall_with(&dir, true, &mut |_| {}, &|exe, verb| {
+            // Still on disk when the service is asked to go.
+            seen.borrow_mut().push((verb.to_owned(), exe.is_file()));
+            Err("boom".to_owned())
+        })
+        .unwrap();
+        assert_eq!(*seen.borrow(), vec![("uninstall".to_owned(), true)]);
+        assert!(
+            note.is_some_and(|n| n.contains("boom")),
+            "a failure is a note"
+        );
+        assert!(!dir.join(SERVICE_EXE).exists(), "the uninstall carried on");
+        fs::remove_dir_all(&dir).ok();
     }
 }
