@@ -423,3 +423,39 @@ No new asks from L, F (L's Network Shortcuts `IShellLink` still not built). **P4
 - **Slices**: 1 engine `usn` + wire codec + fuzz target (opus-engineer; lead reviews `unsafe`); 2 the service crate and pipe ACL (opus-engineer); 3 the app client and setting; 4 P4's ask, timings in `performance.md`, ◆ checkpoint.
 
 **Julian's items addressed**: 28 (cause found and fixed in code; on-screen check next session), 27 (service planned).
+
+### Session 2 (2026-11-21): slice 1 (USN engine, wire protocol) built and reviewed; stopped at the Opus context budget
+
+No new `unsafe` asks from L, P or F (L3 part 2 has none; P4 has none; Network Shortcuts `IShellLink` still not built). **F5's `crypt/ccm.rs`** (the last key-handling file in F's ask, no `unsafe`): **accepted**. The plaintext is `Zeroizing`, the tag is compared in constant time, and `MAX_MESSAGE` and the CCM parameter checks bound everything. Minor, not a blocker: the keystream and CBC-MAC stack temporaries are not wiped (same class as the ESSIV temp).
+
+**Done**: `8a3749b` (opus-engineer, slice 1 brief). `disk_atlas_lib::usn`:
+- `record` parses v2/v3 records (FRN as `u128`) plus the enum and journal buffer heads. Every length is checked, a zero length is an error, and v4 is skipped.
+- `UsnTree` stores names in one arena and supports `insert`/`apply`/`upsert`/`remove`. Its `scan(root_frn)` emits scan-local ids from `FIRST_SCAN_ID` and skips orphans and cycles.
+- `win::Volume` covers `open` (`\\.\X:` with `GENERIC_READ`; the root comes from `GetFileInformationByHandle`), `query`, `enumerate` (`MFT_ENUM_DATA_V1`) and `read_changes`, which never blocks and returns `JournalChanged` or `Purged` up front.
+- `wire` runs on `ipc::frame`/`codec` (kinds 0x0300–0x0312): `Hello`/`Volumes`/`Snapshot`/`Changes`, and `ChunkWriter` with `read_stream`. A chunk is at most 1 MiB; the reader caps the total at `MAX_ENTRIES` records and 2 GiB, and checks `End.count`.
+- Fuzz targets `usn_records` and `usn_wire`.
+- Lib tests: 7 pass. Lib clippy `-D warnings` is clean.
+
+**Review: `unsafe` accepted** (`usn/win.rs`: `CloseHandle` l.78, `CreateFileW` l.113, `DeviceIoControl` l.146, `GetFileInformationByHandle` l.170). The checks:
+- The handle is owned, built only from a successful `CreateFileW` and closed once.
+- The volume is opened `GENERIC_READ` and the root with access 0: never write.
+- Each FSCTL input is a local struct passed with its own `size_of`.
+- `out_len` saturates at `u32::MAX` (never more than the buffer), and `returned` is clamped.
+- `Handle` keeps an exposed-provenance address, so there is no `unsafe impl Send`.
+
+**Not verified**:
+- The Windows path has never run on a real volume: `usn_enumerate_drive` (`#[ignore]`, env `DA_USN_DRIVE=C`) needs an elevated shell and stopped at `AccessDenied`.
+- The fuzz crate was not compiled; its check runs at the checkpoint, on Linux.
+
+**Must do in the next slices (found in review)**
+1. **NTFS metafiles**: the enumeration emits `$MFT`, `$Extend` and the rest as children of the root. In `UsnTree::scan`, skip frns whose record number (low 48 bits) is below 24, except the root (5). `$Extend`'s children then fall out as orphans. One test.
+2. The app cannot build an `Index` from a tree: `build_scan` and `INDEX_LIMITS` are `pub(crate)`. Add `usn::build_index(&UsnTree, root_frn, name) -> Result<Index>` in the lib.
+3. Sizes are 0 for files (USN records carry none). Decide from the timing whether the service stats files, or the app fills sizes from its refresh. Hidden/system flags are dropped (`EntryFlags` empty): keep the attribute bits in the tree (cheap).
+4. Timing (rule 5): Julian runs `cargo test -p disk-atlas-lib usn_enumerate_drive -- --ignored --nocapture` in an **elevated** terminal with `DA_USN_DRIVE=C` (one line in the next hand-off), or the session asks him to.
+
+**Left for session 3 (still S4)**
+1. The items above (inline, small), then slice 2: the `crates/index-service` crate (`disk-atlas-index.exe install|uninstall|run`, the `windows-service` crate after the licence and freshness check, pipe `\\.\pipe\DiskAtlasIndex` with the Z3 ACL: SYSTEM full, INTERACTIVE read/write). opus-engineer; the lead reviews `unsafe` and the ACL.
+2. Z4 on screen (from session 1): type "canon" and "2025" while C: is indexing, and see only "Name contains …". Dark and light.
+3. Then slices 3 (the app client and Settings › Search) and 4 (P4's ask, timings, ◆).
+
+**Julian's items addressed**: 27 (the service's engine and protocol built; the service and app client come next).
