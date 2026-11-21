@@ -22,6 +22,7 @@
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 
+use super::wire::WireRecord;
 use super::{MAX_ENTRIES, MAX_NAME_UNITS, Record, UsnError};
 use crate::fs::native::FIRST_SCAN_ID;
 use crate::fs::{EntryFlags, NodeId, NodeKind, ScanEntry, ScanSummary};
@@ -51,6 +52,21 @@ struct Slot {
     dir: bool,
     hidden: bool,
     live: bool,
+}
+
+/// One entry of [`UsnTree::walk`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TreeEntry<'a> {
+    /// File reference number.
+    pub frn: u128,
+    /// The folder's reference number.
+    pub parent: u128,
+    /// File name.
+    pub name: &'a str,
+    /// A folder.
+    pub dir: bool,
+    /// `FILE_ATTRIBUTE_HIDDEN` was set.
+    pub hidden: bool,
 }
 
 /// The tree. Not thread-safe by itself (`&mut` to change); wrap it for sharing.
@@ -254,6 +270,76 @@ impl UsnTree {
         root_frn: u128,
         visit: &mut dyn FnMut(ScanEntry<'_>) -> ControlFlow<()>,
     ) -> ScanSummary {
+        let mut next_id = FIRST_SCAN_ID.0;
+        self.walk_tagged(root_frn, SCAN_ROOT, &mut |s, parent| {
+            let node = NodeId(next_id);
+            let Some(n) = next_id.checked_add(1) else {
+                return ControlFlow::Break(());
+            };
+            next_id = n;
+            visit(ScanEntry {
+                node,
+                parent,
+                name: self.name_of(s),
+                kind: if s.dir {
+                    NodeKind::Directory
+                } else {
+                    NodeKind::File
+                },
+                size: if s.dir { None } else { Some(0) },
+                resource_size: None,
+                modified: None,
+                flags: if s.hidden {
+                    EntryFlags::HIDDEN
+                } else {
+                    EntryFlags::EMPTY
+                },
+                finder_type: None,
+            })?;
+            ControlFlow::Continue(node)
+        })
+    }
+
+    /// The same walk as [`scan`](Self::scan) (same order, same entries left
+    /// out), reporting reference numbers: the root's children name
+    /// `root_frn` as their parent. This is what a snapshot sends, so a
+    /// receiver can keep a mirror that later journal records apply to.
+    pub fn walk(
+        &self,
+        root_frn: u128,
+        visit: &mut dyn FnMut(TreeEntry<'_>) -> ControlFlow<()>,
+    ) -> ScanSummary {
+        self.walk_tagged(root_frn, (), &mut |s, ()| {
+            visit(TreeEntry {
+                frn: s.frn,
+                parent: s.parent,
+                name: self.name_of(s),
+                dir: s.dir,
+                hidden: s.hidden,
+            })
+        })
+    }
+
+    /// Applies a record from the service: a deletion removes the entry,
+    /// anything else adds or replaces it (with its hidden flag).
+    pub fn apply_wire(&mut self, rec: &WireRecord) -> Result<(), UsnError> {
+        if rec.deleted {
+            self.remove(rec.frn);
+            Ok(())
+        } else {
+            self.put(rec.frn, rec.parent, &rec.name, rec.dir, rec.hidden)
+        }
+    }
+
+    /// The walk under `scan` and `walk`. `visit` gets each reachable slot and
+    /// its parent's tag and returns the tag its children get (used only for
+    /// folders), or `Break` to stop.
+    fn walk_tagged<T: Copy>(
+        &self,
+        root_frn: u128,
+        root_tag: T,
+        visit: &mut dyn FnMut(&Slot, T) -> ControlFlow<(), T>,
+    ) -> ScanSummary {
         let mut kids: Vec<(u128, u32)> = self
             .map
             .iter()
@@ -263,9 +349,8 @@ impl UsnTree {
         kids.sort_unstable();
         let candidates = kids.len();
         let mut emitted: usize = 0;
-        let mut next_id = FIRST_SCAN_ID.0;
-        let mut stack: Vec<(u128, NodeId)> = vec![(root_frn, SCAN_ROOT)];
-        'walk: while let Some((frn, id)) = stack.pop() {
+        let mut stack: Vec<(u128, T)> = vec![(root_frn, root_tag)];
+        'walk: while let Some((frn, tag)) = stack.pop() {
             let lo = kids.partition_point(|&(p, _)| p < frn);
             let hi = kids.partition_point(|&(p, _)| p <= frn);
             for &(_, i) in kids.get(lo..hi).unwrap_or(&[]) {
@@ -275,36 +360,14 @@ impl UsnTree {
                 if emitted >= candidates {
                     break 'walk;
                 }
-                let node = NodeId(next_id);
-                let Some(n) = next_id.checked_add(1) else {
-                    break 'walk;
-                };
-                next_id = n;
                 emitted = emitted.saturating_add(1);
-                let flow = visit(ScanEntry {
-                    node,
-                    parent: id,
-                    name: self.name_of(s),
-                    kind: if s.dir {
-                        NodeKind::Directory
-                    } else {
-                        NodeKind::File
-                    },
-                    size: if s.dir { None } else { Some(0) },
-                    resource_size: None,
-                    modified: None,
-                    flags: if s.hidden {
-                        EntryFlags::HIDDEN
-                    } else {
-                        EntryFlags::EMPTY
-                    },
-                    finder_type: None,
-                });
-                if flow.is_break() {
-                    break 'walk;
-                }
-                if s.dir {
-                    stack.push((s.frn, node));
+                match visit(s, tag) {
+                    ControlFlow::Break(()) => break 'walk,
+                    ControlFlow::Continue(child) => {
+                        if s.dir {
+                            stack.push((s.frn, child));
+                        }
+                    }
                 }
             }
         }

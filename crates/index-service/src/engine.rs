@@ -24,6 +24,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use disk_atlas_lib::usn::wire::WireRecord;
+
+/// `FILE_ATTRIBUTE_HIDDEN`.
+const ATTR_HIDDEN: u32 = 0x2;
 use disk_atlas_lib::usn::{UsnError, UsnTree, Volume};
 use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
 
@@ -202,6 +205,7 @@ fn run_volume(drive: char, service: &Service, stop: &AtomicBool) -> Next {
                     name: rec.name(),
                     dir: rec.is_dir(),
                     deleted: rec.is_delete(),
+                    hidden: rec.attributes & ATTR_HIDDEN != 0,
                 });
             }
             Ok(())

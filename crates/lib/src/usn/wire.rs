@@ -31,7 +31,7 @@ use crate::ipc::{
 use super::{MAX_ENTRIES, MAX_NAME_UNITS};
 
 /// The service protocol version. Bumped on any change a peer must notice.
-pub const WIRE_VERSION: u8 = 1;
+pub const WIRE_VERSION: u8 = 2;
 /// Largest payload of one `Chunk` frame (the ipc cap is far higher).
 pub const MAX_CHUNK_PAYLOAD: usize = 1024 * 1024;
 /// Most records in one `Chunk`.
@@ -62,6 +62,7 @@ pub const KIND_ERROR: u16 = 0x0312;
 
 const FLAG_DIR: u8 = 1;
 const FLAG_DELETED: u8 = 2;
+const FLAG_HIDDEN: u8 = 4;
 
 /// Bytes of a record besides its name: two ids, flags, name length prefix.
 const RECORD_FIXED: usize = 16 + 16 + 1 + 4;
@@ -120,6 +121,8 @@ pub struct WireRecord {
     pub dir: bool,
     /// The change is a deletion.
     pub deleted: bool,
+    /// `FILE_ATTRIBUTE_HIDDEN` was set.
+    pub hidden: bool,
 }
 
 /// A reply from the service.
@@ -206,7 +209,8 @@ impl WireRecord {
         put_u128(e, self.parent);
         let dir = if self.dir { FLAG_DIR } else { 0 };
         let deleted = if self.deleted { FLAG_DELETED } else { 0 };
-        e.u8(dir | deleted);
+        let hidden = if self.hidden { FLAG_HIDDEN } else { 0 };
+        e.u8(dir | deleted | hidden);
         e.string(&self.name, MAX_NAME_BYTES)?;
         Ok(())
     }
@@ -215,7 +219,7 @@ impl WireRecord {
         let frn = get_u128(d)?;
         let parent = get_u128(d)?;
         let flags = d.u8()?;
-        if flags & !(FLAG_DIR | FLAG_DELETED) != 0 {
+        if flags & !(FLAG_DIR | FLAG_DELETED | FLAG_HIDDEN) != 0 {
             return Err(bad("unknown record flags"));
         }
         let name = d.string(MAX_NAME_BYTES)?;
@@ -226,6 +230,7 @@ impl WireRecord {
             name: name.to_owned(),
             dir: flags & FLAG_DIR != 0,
             deleted: flags & FLAG_DELETED != 0,
+            hidden: flags & FLAG_HIDDEN != 0,
         })
     }
 }
