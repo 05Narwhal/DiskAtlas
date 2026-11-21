@@ -57,10 +57,18 @@ New module `platform/resident.rs` (Windows; stubs elsewhere), replacing `global_
 ## S1 status
 
 - [x] Design (above)
-- [ ] Build: resident hook + lifecycle + migration + Settings + installer (opus-engineer)
-- [ ] Opus review of every `unsafe` line
+- [x] Build, app side (opus-engineer, 40de047): `lifecycle.rs` (keeper, settings sync, migration), `platform/resident.rs` (hotkey thread, `WINDOW_CLASS = "DiskAtlasResident"`, `RESIDENT_QUIT = 0x8003`), `Request::Wake`/`Quit`, async channel (new dep `async-channel 2.5`, already in the lock via gpui), Settings Quit + resident toggle, agent process retired. Smoke-tested: `--background` stays alive windowless; a second launch opens a window in it; closing it leaves the process.
+- [x] Lead fix: the startup sync no longer writes the Run value (only the Settings toggle does), so a dev build never replaces the installer's entry.
+- [ ] Build, installer side (Installer subsection above): next brief to opus-engineer.
+- [~] Opus review of `unsafe`: `resident.rs` `hook_proc` (477–512) **accepted**. Still to review: `resident.rs` 265, 311, 316, 331, 334, 341, 354, 360, 370, 412–437, 465, 497–557; `global_shortcut.rs` 189, 197.
+- [ ] Not yet exercised: Win+E and the global shortcut pressed for real, foreground activation after a hook trigger.
+- Builder deviations (accepted for now; check at review): Win+E is a General setting row (the integration toggle is gone); `--background` with `general.resident` off quits at once; the hotkey thread runs in every primary non-picker process; a `RegisterHotKey` failure shows under the shortcut row after ~300 ms. A Win+E redirect pointing at a differently named exe is not migrated.
 - [ ] Probe: `tools/window-probe/probe.ps1`, the resident never hung, CPM and Seelen responsive
 - [ ] Checkpoint ◆ (fmt, clippy, workspace tests, light+dark screenshots of Settings › General, fast-forward)
+
+## Julian's items
+
+S1 addresses items 26 (lifecycle), 28 and 31.
 
 ## Notes for other branches
 

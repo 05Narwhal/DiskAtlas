@@ -163,7 +163,9 @@ pub fn sync(cx: &mut App) {
     let resident = wanted(cx);
     let lifecycle = cx.global_mut::<Lifecycle>();
     let chords_changed = lifecycle.chords != Some(chords);
-    let run_changed = lifecycle.run_value != Some(resident);
+    // Only a change made while running (the Settings toggle) writes the Run value; the startup
+    // sync never does, so a dev build cannot replace the installer's entry with its own path.
+    let run_changed = lifecycle.run_value.is_some_and(|was| was != resident);
     lifecycle.chords = Some(chords);
     lifecycle.run_value = Some(resident);
     if chords_changed {
