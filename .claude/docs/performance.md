@@ -202,6 +202,26 @@ DA_BENCH_FOLDER='C:\Users\Julian\Downloads' cargo test -p disk-atlas-lib --relea
 DA_BENCH_DRIVE='X:\' cargo test -p disk-atlas-lib --release --lib host_bench_drive -- --ignored --nocapture --test-threads=1
 ```
 
+### Index service, USN (X3 S4, 2026-11-21)
+
+The USN rows need an **elevated** shell (`\\.\C:` opens only for administrators), so the lane sessions could not run them. **Needs Julian, elevated.** The test is `crates/lib/src/usn/tests.rs::usn_enumerate_drive`; it prints the three numbers below.
+
+| What | Measured | Budget | |
+|---|---|---|---|
+| `FSCTL_ENUM_USN_DATA` of C: into a `UsnTree` (entries, time) | needs Julian, elevated | under the S3 host walk of the same drive (8.8 s per million on `X:\`) | |
+| `build_scan` of that tree into an `Index` | needs Julian, elevated | under 5 s per million (synthetic build: 0.18 s per million) | |
+| `FSCTL_READ_USN_JOURNAL` from the current USN (changes, time) | needs Julian, elevated | well under the service's 2 s poll | |
+
+Fixed bounds in the code, not timings: the app waits at most 300 ms for the pipe (`index_service.rs`, `PIPE_WAIT`), then 5 s per read for `Hello` and `Volumes` and 30 s per read for `Snapshot` and `Changes`, after which `CancelIoEx` ends the read and the S3 path runs. The service polls each journal every 2 s.
+
+The enumeration time also decides the open sizes question (USN records carry no file sizes, so `kind_totals` returns `None` for a service-built index): if enumeration plus a lazy `stat` per file stays near the host walk, the service fills sizes; otherwise the app's refresh does.
+
+Command (elevated PowerShell, in the worktree, release for comparable numbers):
+
+```
+$env:DA_USN_DRIVE='C'; cargo test -p disk-atlas-lib --release --lib usn_enumerate_drive -- --ignored --nocapture --test-threads=1
+```
+
 ## Build settings to adopt in M0
 
 - Release: `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`. Keep unwinding so a parser bug in one volume cannot take the app down.
