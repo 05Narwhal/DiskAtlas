@@ -26,6 +26,10 @@
 //! offsets and counts are checked before use and every loop is bounded.
 
 use std::io;
+use std::sync::atomic::AtomicBool;
+
+use crate::search::Index;
+use crate::search::build::{INDEX_LIMITS, ScanSource, build_scan};
 
 pub mod record;
 pub mod tree;
@@ -92,6 +96,28 @@ pub enum UsnError {
     /// A file name over [`MAX_NAME_UNITS`] units or empty.
     #[error("invalid file name length")]
     BadName,
+}
+
+/// Builds a search index from `tree` as [`UsnTree::scan`] walks it from
+/// `root_frn`, with the same limits as a host scan. The root is named
+/// `name`. `None` when `cancel` was set.
+pub fn build_index(
+    tree: &UsnTree,
+    root_frn: u128,
+    name: &str,
+    cancel: &AtomicBool,
+) -> crate::error::Result<Option<Index>> {
+    build_scan(
+        ScanSource {
+            root: tree::SCAN_ROOT,
+            name,
+            identity: None,
+            scan: &mut |visit| Ok(tree.scan(root_frn, visit)),
+        },
+        cancel,
+        &mut |_| {},
+        INDEX_LIMITS,
+    )
 }
 
 #[cfg(test)]

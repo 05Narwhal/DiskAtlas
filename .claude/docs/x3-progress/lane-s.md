@@ -459,3 +459,31 @@ No new `unsafe` asks from L, P or F (L3 part 2 has none; P4 has none; Network Sh
 3. Then slices 3 (the app client and Settings › Search) and 4 (P4's ask, timings, ◆).
 
 **Julian's items addressed**: 27 (the service's engine and protocol built; the service and app client come next).
+
+### Session 3 (2026-11-21): slice 1's review items; stopped at the Opus context budget
+
+No new asks from L, P or F (L's Network Shortcuts `IShellLink` still not built; P4's ask stays for slice 4).
+
+**Done** (lead, inline):
+- `UsnTree::scan` leaves out NTFS metafiles: record numbers (low 48 bits of the FRN) below 24, except the root. They are not counted; `$Extend`'s children fall out as orphans (counted in `skipped`).
+- The tree keeps `FILE_ATTRIBUTE_HIDDEN` per entry (`Slot.hidden`, no size cost: the slot stays 48 B) and `scan` reports it as `EntryFlags::HIDDEN`, as `NativeFs` does. `upsert` (tests) stays without attributes.
+- `usn::build_index(&UsnTree, root_frn, name, &AtomicBool) -> Result<Option<Index>>` (host limits, `None` when cancelled), so the service and the app can build an `Index` from a tree.
+- Tests: the existing ones moved to FRNs ≥ 24; new `tree_scan_leaves_out_ntfs_metafiles_and_keeps_hidden`. `usn::` 8 pass; lib clippy `-D warnings` clean.
+
+**Still open from session 2's list**: sizes (USN records carry none). Decide with the timing: Julian runs, in an **elevated** terminal in the worktree, `$env:DA_USN_DRIVE='C'; cargo test -p disk-atlas-lib usn_enumerate_drive -- --ignored --nocapture`.
+
+**Left for session 4 (still S4)**
+1. Slice 2 to `opus-engineer` with the brief below; the lead reviews every `unsafe` line and the pipe ACL.
+2. Z4 on screen (session 1): "canon" and "2025" while C: indexes → only "Name contains …". Dark and light.
+3. Then slices 3 (app client, Settings › Search "Use the index service") and 4 (P4's ask, timings, ◆).
+
+**Slice 2 brief (ready to send)**. Spec §3.4 (Z2, Z3) and this file's S4 "Service plan". Owns a new crate `crates/index-service` (bin `disk-atlas-index`, added to the workspace; GPL headers). Does not change `disk_atlas_lib::usn` except to call it (ask the lead if it must).
+1. Dependency: `windows-service` (check licence is MIT/Apache and a release within 18 months; record it in `Cargo.toml` with a comment). Non-Windows: `main` prints that the service is Windows only and exits 1.
+2. Entry points: `disk-atlas-index install` (registers the service, auto start, LocalSystem, description; idempotent), `uninstall` (stop, then delete; idempotent), `run` (service dispatcher), `console` (runs the same loop in the foreground for testing). Exit codes 0/1, one line on stderr on failure.
+3. The loop: for each local NTFS fixed drive, `usn::win::Volume::open`, `enumerate` into a `UsnTree`, then poll `read_changes` every 2 s and `apply`. `JournalChanged`/`Purged` → enumerate again. Keep the last USN and journal id per volume. A volume that fails is skipped with a log line, never a crash.
+4. Pipe `\.\pipe\DiskAtlasIndex`, overlapped or one thread per client (at most 4 clients), ACL from SDDL `D:P(A;;GA;;;SY)(A;;GRGW;;;IU)` (SYSTEM full, INTERACTIVE read/write), `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`. Speaks `usn::wire` (`Hello` version check first; `Volumes`; `Snapshot` streams `tree.scan` through `ChunkWriter`; `Changes` from a saved USN). A bad frame closes that client only. The tree is shared behind a `RwLock`; a snapshot holds the read lock for the walk only.
+5. Every `unsafe` (pipe creation, security descriptor via `ConvertStringSecurityDescriptorToSecurityDescriptorW`/`LocalFree`) has a `// SAFETY:` comment and is listed in the report with line numbers.
+6. Tests (two or three, no admin needed): the request loop on an in-memory duplex (a `Hello` with a wrong version is refused; `Snapshot` of a small tree round-trips through `read_stream`). Checks: `cargo check --workspace`, the crate's tests, clippy `-D warnings` on the crate. `console` run by hand is not required (needs elevation); say so.
+7. Stop after 2 failed attempts and report. Commit when done (no trailer).
+
+**Julian's items addressed**: 27 (the engine can now build the service's index: metafiles out, hidden files marked).
