@@ -571,3 +571,28 @@ No new asks from L, P or F (every `unsafe` ask is accepted; L's Network Shortcut
 3. End-to-end with the real service needs elevation: Julian runs `disk-atlas-index install` and starts it (`sc start DiskAtlasIndex`), then the app should build C: from the service (log line). That goes on his end check.
 
 **Julian's items addressed**: 28 (suggestions without guesses, seen on screen in dark), 27 (the app can take its NTFS index from the service, with a silent fallback to the scan).
+
+### Session 7 (2026-11-21): slice 4, service side, built and reviewed; stopped at the Opus context budget
+
+No new asks from L, F. **Lane P is parked** (`lane-p.md`: "P4 was the last unit of lane P"), so P4's ask may be built on `x3-p-preview` in its worktree.
+
+**Done**
+- `ed9dca3` (opus-engineer). Reviewed by the lead: **accepted**.
+  - Service log in service mode: `engine::log` also writes `%ProgramData%\DiskAtlas\logs\index-service.log` (rotated to `.old` above 4 MiB at start; links at the folder or file refused; a failure is ignored). Startup errors are now logged.
+  - `install` refuses an exe outside `%ProgramFiles%`/`%ProgramFiles(x86)%` (pure `is_under_any`, canonical, case-insensitive, component-wise); `install --allow-any-path` for development. `install` starts the service and waits up to 10 s; `uninstall` stops (bounded) then deletes.
+  - Client: `Timed<S>` + watchdog thread, 5 s per read for Hello/Volumes, 30 s per read for Snapshot/Changes; on expiry `CancelIoEx` and `TimedOut`, so the S3 fallback runs.
+  - **`unsafe` accepted**: `state/index_service.rs:649` `CancelIoEx` (runs under the watchdog lock; `Timed::drop` shuts the watchdog down under the same lock before the `File` field closes the handle; a late fire on an idle handle is a no-op and an `Ok` result is kept).
+  - Tests: service 6 (path guard, log rotation), app `index_service` 6 (a blocked read times out). Clippy `-D warnings` on both crates and fmt clean (engineer's run).
+
+**Known, not fixed**
+- Not verified on a real pipe that `CancelIoEx` aborts a synchronous `ReadFile` (the test uses a fake reader). Check during Julian's end-to-end run (stop the service with `sc pause`-like stall is not possible; it is enough that a normal session still works).
+- The 30 s bound is per read call, not per frame (frames are capped by `StreamLimits`, so it is bounded).
+- `%ProgramData%\DiskAtlas` gets no explicit ACL; a user could pre-create it (links are refused). A folder under Program Files made user-writable is not detected.
+
+**Left for session 8 (still S4)**
+1. P4's ask on `x3-p-preview` (worktree `.worktrees/x3-p`; P is parked): stage `disk-atlas-index.exe` in `tools/package-windows.ps1`, the Z3 checkbox (For everyone only, off for Just me) with its privacy text on Options, `job.rs::install` runs `disk-atlas-index install`, `job.rs::uninstall` runs `uninstall` before removing files. Commit there; P's branch still waits for its own screenshots before its fast-forward.
+2. The Z4 light screenshot (`target/checkpoint/s3launch.ps1 -Theme day -Fresh`, "canon").
+3. Timings in `performance.md` (the USN enumeration needs Julian, elevated: `$env:DA_USN_DRIVE='C'; cargo test -p disk-atlas-lib usn_enumerate_drive -- --ignored --nocapture`).
+4. ◆ checkpoint: fmt, workspace clippy, `cargo test --workspace`, light and dark screenshots of Settings › Disks with the new toggle, rebase, fast-forward `dev`.
+
+**Julian's items addressed**: 27 (the service logs, installs only from Program Files, starts itself; a stalled service no longer holds the app's background thread).
