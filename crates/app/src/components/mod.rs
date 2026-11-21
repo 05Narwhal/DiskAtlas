@@ -32,6 +32,7 @@ pub mod html_pane;
 pub mod icon_tile;
 pub mod markdown;
 pub mod menu;
+pub mod pane_resize;
 pub mod path_field;
 pub mod permission;
 pub mod picker_bar;

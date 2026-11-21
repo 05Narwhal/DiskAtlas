@@ -62,7 +62,7 @@ use crate::state::{
 use crate::theme::{
     Theme, fonts,
     motion::{self, Disclosure},
-    scale::{elevation, radius, size, text},
+    scale::{elevation, radius, text},
 };
 use crate::views::disk_view::DiskView;
 use crate::views::explorer::Explorer;
@@ -1033,16 +1033,19 @@ impl Render for Workspace {
         if self.details_visible || details_frame.is_some() {
             let (extent, opacity) =
                 details_frame.map_or((1.0, 1.0), |frame| (frame.extent, frame.opacity));
+            let pane = crate::components::pane_resize::width(window.viewport_size().width, cx);
             content = content.child(
                 div()
                     .flex_none()
-                    .w(size::DETAILS * extent)
+                    .relative()
+                    .w(pane * extent)
                     .h_full()
                     .overflow_hidden()
                     .opacity(opacity)
+                    .child(crate::components::pane_resize::handle(&colors))
                     .child(
                         div()
-                            .w(size::DETAILS)
+                            .w(pane)
                             .h_full()
                             .border_l_1()
                             .border_color(colors.line)
@@ -1112,6 +1115,13 @@ impl Render for Workspace {
                 },
             )
             .on_drag_move(
+                |event: &gpui::DragMoveEvent<crate::components::pane_resize::ResizePane>,
+                 window,
+                 cx| {
+                    crate::components::pane_resize::follow_drag(event, window, cx);
+                },
+            )
+            .on_drag_move(
                 |event: &gpui::DragMoveEvent<crate::components::file_row::ResizeColumn>,
                  window,
                  cx| {
@@ -1121,6 +1131,7 @@ impl Render for Workspace {
             )
             .on_mouse_up(MouseButton::Left, |_, _, cx| {
                 crate::components::sidebar::persist_width(cx);
+                crate::components::pane_resize::persist(cx);
                 crate::state::columns::persist(cx);
             })
             .text_color(colors.ink)

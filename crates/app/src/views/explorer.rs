@@ -568,6 +568,8 @@ pub struct Explorer {
     /// The width of the Name column as the header last laid it out, for the tooltips of names
     /// that are cut.
     name_width: Rc<Cell<Pixels>>,
+    /// The width of the header's row inside its inset, which the columns share (item 23, 25).
+    row_width: Rc<Cell<Pixels>>,
     /// The positions the list drew last, for fitting a column to its widest visible value.
     visible_rows: Cell<(usize, usize)>,
     /// Folder paths cut to `folder_width`, for the visible result rows.
@@ -725,6 +727,7 @@ impl Explorer {
             ranges: Vec::new(),
             folder_width: Rc::new(Cell::new(Pixels::ZERO)),
             name_width: Rc::new(Cell::new(Pixels::ZERO)),
+            row_width: Rc::new(Cell::new(Pixels::ZERO)),
             visible_rows: Cell::new((0, 0)),
             folder_cache: FolderCache::default(),
             size_fades: Default::default(),
@@ -3905,6 +3908,19 @@ impl Explorer {
         )
         .absolute()
         .size_full();
+        // The room the columns share: the row's width inside its padding.
+        let row_width = self.row_width.clone();
+        let row_probe = canvas(
+            move |bounds, window, _| {
+                // One more frame when the width changed, so the columns use the new room.
+                if row_width.replace(bounds.size.width) != bounds.size.width {
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
         row_frame()
             .text_size(text::SMALL.size)
             .text_color(colors.ink3)
@@ -3916,6 +3932,8 @@ impl Explorer {
             )
             .child(
                 columns(Pixels::ZERO)
+                    .relative()
+                    .child(row_probe)
                     .child(
                         name_cell()
                             .relative()
@@ -3995,6 +4013,18 @@ impl Render for Explorer {
                 .rounded(radius::row())
                 .bg(colors.mark)
         });
+        // The columns get only the room the row has: the header measured it last frame, and the
+        // rows and the header both read their widths after this.
+        let row_content = self.row_width.get() - metrics::ROW_PADDING * 2.;
+        if row_content > Pixels::ZERO {
+            let listing = self.listing.read(cx);
+            let room = col_widths::Room::new(
+                f32::from(row_content),
+                listing.in_results(),
+                listing.resource_forks(),
+            );
+            col_widths::set_room(room, cx);
+        }
         let listing = self.listing.read(cx);
         let count = listing.len();
         let sort = listing.sort();

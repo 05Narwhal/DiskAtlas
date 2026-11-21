@@ -294,10 +294,31 @@ pub fn resizable(
 
 /// `text` cut to fit `width` in the window's current text style, ending in an ellipsis when it
 /// was cut. GPUI's own truncation does not re-measure a cell once it has been laid out, so the
-/// fixed-width columns cut their own text (X3 item 3).
+/// text cells cut their own text (X3 item 3, X4 item 25).
 fn ellipsize(window: &Window, text: SharedString, width: Pixels) -> SharedString {
-    if !overflows(window, &text, width) {
-        return text;
+    match cut_point(window, &text, width) {
+        Some(keep) => SharedString::from(format!("{}\u{2026}", &text[..keep])),
+        None => text,
+    }
+}
+
+/// The first of `candidates` (longest first) that fits `width`; when none does, the last one
+/// cut with an ellipsis. A date or size drops to its short form before it would be cut.
+fn shortest_fit(window: &Window, candidates: Vec<SharedString>, width: Pixels) -> SharedString {
+    let last = candidates.len().saturating_sub(1);
+    for (at, text) in candidates.into_iter().enumerate() {
+        if at == last || !overflows(window, &text, width) {
+            return ellipsize(window, text, width);
+        }
+    }
+    SharedString::default()
+}
+
+/// The byte length of the longest prefix of `text` that fits `width` with an ellipsis after it,
+/// or `None` when the whole text already fits.
+fn cut_point(window: &Window, text: &str, width: Pixels) -> Option<usize> {
+    if !overflows(window, text, width) {
+        return None;
     }
     let style = window.text_style();
     let font_size = style.font_size.to_pixels(window.rem_size());
@@ -327,7 +348,7 @@ fn ellipsize(window: &Window, text: SharedString, width: Pixels) -> SharedString
             hi = mid - 1;
         }
     }
-    SharedString::from(format!("{}\u{2026}", &text[..cuts[lo]]))
+    Some(cuts[lo])
 }
 
 /// True when `text` drawn in the window's current text style is wider than `width`.
@@ -686,6 +707,25 @@ impl RenderOnce for FileRow {
             };
         let name_tip = (self.editing.is_none() && overflows(window, &self.name, name_room))
             .then(|| self.name.clone());
+        // GPUI's `truncate()` keeps the first measure of a cell, so the name is cut here to the
+        // room it was measured to have (X4 item 25). Not before the first layout, and never
+        // while it is being edited.
+        let (shown_name, highlights) = match self
+            .editing
+            .is_none()
+            .then(|| cut_point(window, &self.name, name_room))
+            .flatten()
+        {
+            Some(keep) => (
+                SharedString::from(format!("{}\u{2026}", &self.name[..keep])),
+                self.highlights
+                    .iter()
+                    .filter(|range| range.start < keep)
+                    .map(|range| range.start..range.end.min(keep))
+                    .collect::<Vec<_>>(),
+            ),
+            None => (self.name.clone(), self.highlights.clone()),
+        };
         let position = self.position;
         let mut name = div()
             .id(("row-name", position))
@@ -696,16 +736,16 @@ impl RenderOnce for FileRow {
         if let Some(text) = name_tip {
             name = name.tooltip(move |_, cx| tooltip(text.clone(), cx));
         }
-        name = if self.highlights.is_empty() {
-            name.child(self.name)
+        name = if highlights.is_empty() {
+            name.child(shown_name)
         } else {
             let bold = HighlightStyle {
                 font_weight: Some(FontWeight::BOLD),
                 ..HighlightStyle::default()
             };
             name.child(
-                StyledText::new(self.name)
-                    .with_highlights(self.highlights.into_iter().map(|range| (range, bold))),
+                StyledText::new(shown_name)
+                    .with_highlights(highlights.into_iter().map(|range| (range, bold))),
             )
         };
         if self.link {
@@ -788,20 +828,26 @@ impl RenderOnce for FileRow {
                 let cell = modified_cell(widths.of(Col::Modified))
                     .id(("row-modified", position))
                     .text_color(other_color)
-                    .children(
-                        self.modified
-                            .map(|text| ellipsize(window, text, widths.of(Col::Modified))),
-                    );
+                    .children(self.modified.map(|text| {
+                        let mut forms = vec![text.clone()];
+                        forms.extend(
+                            format::shorter_dates(&text)
+                                .into_iter()
+                                .map(SharedString::from),
+                        );
+                        shortest_fit(window, forms, widths.of(Col::Modified))
+                    }));
                 match tip {
                     Some(text) => cell.tooltip(move |_, cx| tooltip(text.clone(), cx)),
                     None => cell,
                 }
             })
             .child({
-                let size_text = self
-                    .size
-                    .clone()
-                    .map(|text| ellipsize(window, text, widths.of(Col::Size)));
+                let size_text = self.size.clone().map(|text| {
+                    let mut forms = vec![text.clone()];
+                    forms.extend(format::shorter_size(&text).map(SharedString::from));
+                    shortest_fit(window, forms, widths.of(Col::Size))
+                });
                 if self.size_bound {
                     let tip = SharedString::new_static(LOWER_BOUND_TIP);
                     let quiet = if self.selected {

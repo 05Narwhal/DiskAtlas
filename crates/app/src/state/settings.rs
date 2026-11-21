@@ -569,6 +569,8 @@ pub static SETTINGS: &[SettingDef] = &[
     hidden("sidebar.pins_v2", Section::Advanced),
     // The sidebar width in pixels, 180 to 420; absent for the default.
     hidden("sidebar.width", Section::Advanced),
+    // The right preview pane's width in pixels, 240 up to half the window; absent for 300.
+    hidden("details.width", Section::Advanced),
     // The command bar's items (X2 L6): keys in order, `|` a divider, `~` a flexible space,
     // `-` an empty bar; absent for the default bar.
     hidden("toolbar.items", Section::Advanced),

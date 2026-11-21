@@ -83,6 +83,30 @@ pub fn date_time_at_offset(time: Timestamp, utc_offset_seconds: i32) -> String {
     }
 }
 
+/// Shorter forms of a date from [`date_time`], longest first: "25 Apr 2026, 14:03" gives
+/// "25 Apr 2026" and "25 Apr 26". Text of any other shape gives none.
+pub fn shorter_dates(text: &str) -> Vec<String> {
+    let Some((date, _time)) = text.split_once(", ") else {
+        return Vec::new();
+    };
+    let mut forms = vec![date.to_string()];
+    if let Some((rest, year)) = date.rsplit_once(' ')
+        && year.len() == 4
+        && year.bytes().all(|b| b.is_ascii_digit())
+    {
+        forms.push(format!("{rest} {}", &year[2..]));
+    }
+    forms
+}
+
+/// The short form of a size from [`size`]: "881 bytes" gives "881 B". Others have none.
+pub fn shorter_size(text: &str) -> Option<String> {
+    let count = text
+        .strip_suffix(" bytes")
+        .or_else(|| text.strip_suffix(" byte"))?;
+    Some(format!("{count} B"))
+}
+
 /// Plain-words description of an extension. Matched ASCII case-insensitively.
 static KINDS: &[(&str, &str)] = &[
     // Images
@@ -399,6 +423,18 @@ pub fn elide_path_middle<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dates_and_sizes_have_shorter_forms() {
+        assert_eq!(
+            shorter_dates("25 Apr 2026, 14:03"),
+            ["25 Apr 2026", "25 Apr 26"]
+        );
+        assert!(shorter_dates("Unknown").is_empty());
+        assert_eq!(shorter_size("881 bytes").as_deref(), Some("881 B"));
+        assert_eq!(shorter_size("1 byte").as_deref(), Some("1 B"));
+        assert_eq!(shorter_size("4.2 MB"), None);
+    }
 
     const KB: u64 = 1024;
     const MB: u64 = KB * 1024;

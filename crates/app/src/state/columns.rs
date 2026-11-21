@@ -17,6 +17,11 @@
 //!
 //! Saved per kind of list as `columns.<kind>.<column>` (a family key of the settings file). The
 //! width being dragged lives in a process-wide global until the button goes up.
+//!
+//! The explorer reports how much room the row leaves the resizable columns ([`set_room`]). The
+//! widths handed out never add up to more than that, so a narrow pane shrinks the columns (not
+//! below [`MIN_WIDTH`]) instead of pushing them off the right edge, and a divider drag stops
+//! where the Name column would fall below its own minimum (X4 item 23).
 
 use gpui::{App, Global, Pixels, px};
 
@@ -99,8 +104,94 @@ impl Widths {
         px(self.0[column.index()])
     }
 
+    /// The sum of the columns `room` counts.
+    fn total(&self, room: Room) -> f32 {
+        ALL.iter()
+            .filter(|column| room.counts(**column))
+            .map(|column| self.0[column.index()])
+            .sum()
+    }
+
+    /// These widths squeezed into `room`: when they add up to more, every counted column gives
+    /// up the same share of what it has above [`MIN_WIDTH`]; see below for when even that is not enough.
+    fn fitted(mut self, room: Room) -> Self {
+        let total = self.total(room);
+        let headroom: f32 = ALL
+            .iter()
+            .filter(|column| room.counts(**column))
+            .map(|column| self.0[column.index()] - MIN_WIDTH)
+            .sum();
+        let excess = total - room.available;
+        if excess <= 0. {
+            return self;
+        }
+        // Past the minimums there is no room even for them: every column takes an equal share
+        // of what is left, narrower than a column is ever dragged, so each still cuts its own
+        // text to the width it really has.
+        let counted = ALL.iter().filter(|column| room.counts(**column)).count() as f32;
+        let keep = if excess >= headroom {
+            None
+        } else {
+            Some(1. - excess / headroom)
+        };
+        for column in ALL {
+            if room.counts(column) {
+                let width = &mut self.0[column.index()];
+                *width = match keep {
+                    Some(keep) => MIN_WIDTH + (*width - MIN_WIDTH) * keep,
+                    None => room.available / counted,
+                };
+            }
+        }
+        self
+    }
+
     fn set(&mut self, column: Col, width: f32) {
         self.0[column.index()] = clamp(width, column);
+    }
+}
+
+const ALL: [Col; 4] = [Col::Modified, Col::Size, Col::Resource, Col::Kind];
+
+/// What the row leaves the resizable columns, as the explorer measured it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Room {
+    /// Pixels for all the shown resizable columns together (their gaps already taken out).
+    available: f32,
+    /// Whether the Resource fork column is shown.
+    resource: bool,
+}
+
+impl Room {
+    /// The room in a row `content` pixels wide (inside its padding), with the Name column (and,
+    /// in results, the Folder column) kept at their minimums and the gap between every column taken out.
+    pub fn new(content: f32, in_results: bool, resource: bool) -> Self {
+        let shown = 3 + usize::from(resource) + 1 + usize::from(in_results);
+        let flexible = f32::from(crate::theme::metrics::COLUMN_NAME_MIN)
+            + if in_results {
+                f32::from(crate::theme::metrics::COLUMN_FOLDER_MIN)
+            } else {
+                0.
+            };
+        let gaps = f32::from(crate::theme::metrics::COLUMN_GAP) * (shown - 1) as f32;
+        Self {
+            available: (content - flexible - gaps).max(0.),
+            resource,
+        }
+    }
+
+    fn counts(self, column: Col) -> bool {
+        column != Col::Resource || self.resource
+    }
+}
+
+impl Global for Room {}
+
+/// The explorer's measure of the room for the columns now. Not set before the first layout, and
+/// the widths are then unconstrained.
+pub fn set_room(room: Room, cx: &mut App) {
+    if cx.try_global::<Room>() != Some(&room) {
+        cx.set_global(room);
     }
 }
 
@@ -148,7 +239,28 @@ pub fn widths(kind: ListKind, cx: &App) -> Widths {
     {
         widths.set(live.column, live.width);
     }
-    widths
+    match cx.try_global::<Room>() {
+        Some(room) => widths.fitted(*room),
+        None => widths,
+    }
+}
+
+/// The widest `column` of `kind` can be dragged to: what the others leave of the room.
+fn widest(kind: ListKind, column: Col, cx: &App) -> f32 {
+    let Some(room) = cx.try_global::<Room>().copied() else {
+        return MAX_WIDTH;
+    };
+    let settings = Settings::get(cx);
+    let mut saved = Widths::default();
+    for other in ALL {
+        saved.set(
+            other,
+            parse(settings.dynamic(&setting_key(kind, other)), other),
+        );
+    }
+    let saved = saved.fitted(room);
+    let others = saved.total(room) - saved.0[column.index()];
+    (room.available - others).clamp(MIN_WIDTH, MAX_WIDTH)
 }
 
 /// Follows a drag: the column is `width` wide until [`persist`].
@@ -180,8 +292,9 @@ pub fn follow(x: f32, cx: &mut App) {
     let Some((start, width)) = live.anchor else {
         return;
     };
+    let room_for = widest(live.kind, live.column, cx);
     cx.set_global(Live {
-        width: clamp(width - (x - start), live.column),
+        width: clamp(width - (x - start), live.column).min(room_for),
         ..live
     });
 }
@@ -226,6 +339,33 @@ mod tests {
         assert_eq!(parse(Some("NaN"), Col::Kind), 180.);
         assert_eq!(parse(Some("-inf"), Col::Kind), 180.);
         assert_eq!(parse(Some("wide"), Col::Modified), 128.);
+    }
+
+    #[test]
+    fn a_narrow_row_squeezes_the_columns_and_never_below_the_minimum() {
+        let room = Room {
+            available: 300.,
+            resource: false,
+        };
+        let squeezed = Widths::default().fitted(room);
+        let total = squeezed.total(room);
+        assert!((total - 300.).abs() < 0.01, "{total}");
+        for column in [Col::Modified, Col::Size, Col::Kind] {
+            assert!(f32::from(squeezed.of(column)) >= MIN_WIDTH);
+        }
+        // Wider than the columns need: nothing changes.
+        let roomy = Room {
+            available: 900.,
+            resource: false,
+        };
+        assert_eq!(Widths::default().fitted(roomy), Widths::default());
+        // Too narrow for even the minimums: an equal share of what there is.
+        let tiny = Room {
+            available: 60.,
+            resource: true,
+        };
+        let shared = Widths::default().fitted(tiny);
+        assert_eq!(shared.of(Col::Size), px(15.));
     }
 
     #[test]

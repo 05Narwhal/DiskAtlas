@@ -73,6 +73,9 @@ const WINDOW_SIZE: (f32, f32) = (760., 560.);
 const MIN_SIZE: (f32, f32) = (640., 420.);
 /// Width of the left column.
 const LIST_WIDTH: Pixels = px(200.);
+/// The narrowest a setting's label and description get before its control wraps below them.
+const LABEL_MIN_WIDTH: Pixels = px(180.);
+
 /// Height of one row of settings.
 const ROW_HEIGHT: Pixels = px(56.);
 /// Width of the switch's track.
@@ -2400,14 +2403,18 @@ impl SettingsView {
             .group(group)
             .flex()
             .flex_row()
+            // The control drops under the label when the label would get less than
+            // `LABEL_MIN_WIDTH` (X4 item 6), so a label wraps by words, never by letters.
+            .flex_wrap()
             .items_center()
             .gap(space::S12)
             .min_h(ROW_HEIGHT)
             .py(space::S8)
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_grow()
+                    .flex_basis(LABEL_MIN_WIDTH)
+                    .min_w(LABEL_MIN_WIDTH)
                     .flex()
                     .flex_row()
                     .items_start()
