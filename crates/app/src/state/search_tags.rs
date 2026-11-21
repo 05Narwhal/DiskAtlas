@@ -616,9 +616,8 @@ fn is_key(word: &str) -> bool {
     )
 }
 
-/// What the field offers for `input`: a typed form read in full first, then the catalogue entries
-/// whose words begin with what was typed, then free text as an extension, a year, a camera or a
-/// lens.
+/// What the field offers for `input` with no dictionaries: only a typed form (`key:value`,
+/// `.ext`).
 #[cfg(test)]
 pub fn suggest(input: &str, now: DateTime<Local>) -> Vec<Chip> {
     suggest_with(input, now, &[])
@@ -656,8 +655,8 @@ fn catalogue_count(spec: &Spec, dicts: &[&Dictionaries]) -> Option<u32> {
 
 /// [`suggest`] with the values the place really holds (X2 §4.7): the dictionary values that
 /// match the typed text at a word start, commonest first, come before the catalogue; colour
-/// labels and kinds nobody uses are not offered, and text that matches nothing offers no
-/// guessed extension, year or (once pictures were read) camera.
+/// labels and kinds nobody uses are not offered, and no extension, year, camera or lens is ever
+/// guessed from free text (X3 Z4). Without dictionaries only a typed form is offered.
 pub fn suggest_with(input: &str, now: DateTime<Local>, dicts: &[&Dictionaries]) -> Vec<Chip> {
     let input = input.trim();
     let mut out: Vec<Chip> = Vec::new();
@@ -715,55 +714,35 @@ pub fn suggest_with(input: &str, now: DateTime<Local>, dicts: &[&Dictionaries]) 
             push(c, &mut out);
         }
     }
-    if !words.is_empty() {
+    // Z4: until the place's dictionaries exist (the index is still being built) nothing is
+    // offered but what the user typed as a tag; the field's "Name contains …" row stands alone.
+    // Kinds and labels need a count; picture presets need picture metadata.
+    if known && !words.is_empty() {
         for mut c in catalogue(now) {
-            if matches_words(&c.label, &words) {
-                if known {
-                    c.count = catalogue_count(&c.spec, dicts);
-                    if c.count.is_none() && matches!(c.spec, Spec::Label(_) | Spec::Kind(_)) {
-                        continue;
-                    }
-                }
+            if !matches_words(&c.label, &words) {
+                continue;
+            }
+            c.count = catalogue_count(&c.spec, dicts);
+            let wanted = match c.spec {
+                Spec::Label(_) | Spec::Kind(_) => c.count.is_some(),
+                Spec::Taken(_)
+                | Spec::Gps(_)
+                | Spec::Iso(_)
+                | Spec::Focal(_)
+                | Spec::Dimensions { .. } => meta_known,
+                _ => true,
+            };
+            if wanted {
                 push(c, &mut out);
             }
         }
     }
-    if key.is_none() {
-        if let Some(rest) = input.strip_prefix('.') {
-            if let Some(c) = typed("ext", rest, now) {
-                push(c, &mut out);
-            }
-        } else if known {
-            // The dictionaries had their say; nothing guessed on top, except a camera or lens
-            // before any picture has been read.
-            if !meta_known && input.len() >= 3 && out.is_empty() {
-                push(
-                    chip("Camera", input, Spec::Camera(input.to_owned())),
-                    &mut out,
-                );
-                push(chip("Lens", input, Spec::Lens(input.to_owned())), &mut out);
-            }
-        } else if input.len() == 4 && input.bytes().all(|b| b.is_ascii_digit()) {
-            for key in ["modified", "created", "taken"] {
-                if let Some(c) = typed(key, input, now) {
-                    push(c, &mut out);
-                }
-            }
-        } else if input.len() >= 2 && out.is_empty() {
-            if input.len() <= 5
-                && input.bytes().all(|b| b.is_ascii_alphanumeric())
-                && let Some(c) = typed("ext", input, now)
-            {
-                push(c, &mut out);
-            }
-            if input.len() >= 3 {
-                push(
-                    chip("Camera", input, Spec::Camera(input.to_owned())),
-                    &mut out,
-                );
-                push(chip("Lens", input, Spec::Lens(input.to_owned())), &mut out);
-            }
-        }
+    // `.png` is an extension typed as one, not a guess.
+    if key.is_none()
+        && let Some(rest) = input.strip_prefix('.')
+        && let Some(c) = typed("ext", rest, now)
+    {
+        push(c, &mut out);
     }
     out
 }
@@ -849,8 +828,19 @@ mod tests {
         );
         // Text that matches nothing, once cameras are known, guesses nothing.
         assert!(suggest_with("zzzz", now, &[&d]).is_empty());
-        // Without dictionaries it is the old behaviour.
-        assert!(!suggest_with("zzzz", now, &[]).is_empty());
+        // Without dictionaries (still indexing) nothing is guessed: no extension, year, camera,
+        // lens or kind (#11).
+        for text in ["zzzz", "canon", "2025", "pic", "jpg"] {
+            assert!(suggest_with(text, now, &[]).is_empty(), "{text}");
+        }
+        // Kinds known but no picture read yet: no camera guess, no picture presets.
+        let kinds = Dictionaries::from_values(&[(Field::Kind, "Picture", 950)]);
+        assert!(suggest_with("canon", now, &[&kinds]).is_empty());
+        assert!(
+            !suggest_with("taken", now, &[&kinds])
+                .iter()
+                .any(|c| matches!(c.spec, Spec::Taken(_)))
+        );
     }
 
     use super::*;
@@ -943,12 +933,7 @@ mod tests {
 
     #[test]
     fn suggestions_rank_and_highlight() {
-        assert_eq!(suggest("pic", now())[0].label, "Kind: Picture");
-        assert!(
-            suggest("2025", now())
-                .iter()
-                .any(|c| c.label == "Taken: 2025")
-        );
+        // Typed tags stand without dictionaries.
         assert_eq!(
             suggest("camera fuji", now())[0].spec,
             Spec::Camera("fuji".into())
