@@ -386,3 +386,20 @@ No new asks from L, P or F (L's Network Shortcuts `IShellLink` is still not buil
 2. Julian's answer on the budget (above), then build it if he picks (1) or (2).
 
 **Julian's items addressed**: 27 (Home searches come from C:'s index on screen, no second index, no eviction caused by Home; the C:+X: budget question raised), 18 data (unchanged).
+
+### Session 11 (2026-11-21): the watcher seen through Home; index budget raised to 1.5 GiB; S3 closed
+
+No new asks from L, P or F.
+
+**Julian's budget choice: (1), raise.** `INDEX_BUDGET` 768 MiB → **1.5 GiB** (`state/search.rs`); `performance.md` and the spec's "Changes during build" record it.
+
+**On screen** (release build with the new budget, test instance via `target/checkpoint/s3launch.ps1 -Theme night -Fresh`, Julian's settings and cache untouched)
+- Cold launch: C: (544 MB `.idx`) and X: (345 MB) both built and saved in about 7 min. **No `dropped to stay within its memory budget`** anywhere in the log: both drives stay held. Process at that point: 1.43 GB working set, 1.46 GB private (the price of option 1).
+- (d) Downloads pin (Home), "s3watchs4", Where: This volume → 0 results (`target/checkpoint/watch4-before-night.png`). The file was created at 01:42:23, C:'s live refresh finished at 01:42:35, and the search then showed **1 result, `Julian/Downloads`, 22 bytes** (`watch4-after-night.png`), about 12 s. The file was deleted and the instance was stopped by pid.
+- No light screenshot: this session changed nothing on screen (session 7's `volume-day.png` stands for S3).
+
+**◆ Checks**: `cargo fmt --all --check` clean, workspace clippy `-D warnings` clean, **`cargo test --workspace` passes**: app 1099, lib 1340, helper 12 (`target/checkpoint/s3-test5.log`). `dev` fast-forwarded.
+
+**Left in S3**: nothing. Known and accepted: the incremental live rebuild (each refresh rebuilds the whole index, paced by `refresh_every`) is later work. Next unit S4.
+
+**Julian's items addressed**: 27 (a new file in Downloads is found through Home in about 12 s; C: and X: no longer evict each other), 18 data (unchanged).
