@@ -83,7 +83,7 @@ pub fn icon(resource: &str, edge: u32) -> Option<image::RgbaImage> {
 /// file is touched: the shell answers from its file-type registry.
 pub fn extension_icon(extension: &str, edge: u32) -> Option<image::RgbaImage> {
     #[cfg(windows)]
-    return win::extension_icon(extension, edge.clamp(1, 256));
+    return super::com_thread::run(|| win::extension_icon(extension, edge.clamp(1, 256)));
     #[cfg(not(windows))]
     {
         let _ = (extension, edge);
