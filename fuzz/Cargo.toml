@@ -237,6 +237,20 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "usn_records"
+path = "fuzz_targets/usn_records.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "usn_wire"
+path = "fuzz_targets/usn_wire.rs"
+test = false
+doc = false
+bench = false
+
 # The patched ext4-view (see ../vendor/ext4-view/PATCHES.md), as in the root Cargo.toml.
 [patch.crates-io]
 ext4-view = { path = "../vendor/ext4-view" }

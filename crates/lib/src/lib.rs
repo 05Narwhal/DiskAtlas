@@ -62,6 +62,7 @@ pub mod partition;
 pub mod search;
 pub mod sizes;
 pub mod sys;
+pub mod usn;
 
 /// Whole-stack tests: containers, partition maps and volumes together, and
 /// damaged-input sweeps over them.

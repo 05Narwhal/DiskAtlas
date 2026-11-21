@@ -1,0 +1,426 @@
+// Disk Atlas - A cross-platform filesystem explorer.
+//
+// Copyright (C) 2026 Julian A. Loy.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//
+// See the LICENSE file for the full license text.
+
+use std::collections::HashMap;
+use std::ops::ControlFlow;
+use std::sync::atomic::AtomicBool;
+
+use super::record::{ATTR_DIRECTORY, REASON_FILE_DELETE, RecordError, Records};
+use super::tree::{SCAN_ROOT, UsnTree};
+use super::wire::{
+    ChunkWriter, MAX_CHUNK_PAYLOAD, Reply, Request, StreamLimits, StreamOutcome, WireRecord,
+    read_stream, write_reply,
+};
+use crate::fs::ScanEntry;
+
+fn units(name: &str) -> Vec<u8> {
+    name.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+fn v2(frn: u64, parent: u64, reason: u32, attrs: u32, name: &[u8]) -> Vec<u8> {
+    let len = (60 + name.len()).next_multiple_of(8);
+    let mut b = vec![0u8; len];
+    b[0..4].copy_from_slice(&(len as u32).to_le_bytes());
+    b[4..6].copy_from_slice(&2u16.to_le_bytes());
+    b[8..16].copy_from_slice(&frn.to_le_bytes());
+    b[16..24].copy_from_slice(&parent.to_le_bytes());
+    b[24..32].copy_from_slice(&77i64.to_le_bytes());
+    b[40..44].copy_from_slice(&reason.to_le_bytes());
+    b[52..56].copy_from_slice(&attrs.to_le_bytes());
+    b[56..58].copy_from_slice(&(name.len() as u16).to_le_bytes());
+    b[58..60].copy_from_slice(&60u16.to_le_bytes());
+    b[60..60 + name.len()].copy_from_slice(name);
+    b
+}
+
+fn v3(frn: u128, parent: u128, attrs: u32, name: &[u8]) -> Vec<u8> {
+    let len = (76 + name.len()).next_multiple_of(8);
+    let mut b = vec![0u8; len];
+    b[0..4].copy_from_slice(&(len as u32).to_le_bytes());
+    b[4..6].copy_from_slice(&3u16.to_le_bytes());
+    b[8..24].copy_from_slice(&frn.to_le_bytes());
+    b[24..40].copy_from_slice(&parent.to_le_bytes());
+    b[68..72].copy_from_slice(&attrs.to_le_bytes());
+    b[72..74].copy_from_slice(&(name.len() as u16).to_le_bytes());
+    b[74..76].copy_from_slice(&76u16.to_le_bytes());
+    b[76..76 + name.len()].copy_from_slice(name);
+    b
+}
+
+fn v4(len: usize) -> Vec<u8> {
+    let mut b = vec![0u8; len];
+    b[0..4].copy_from_slice(&(len as u32).to_le_bytes());
+    b[4..6].copy_from_slice(&4u16.to_le_bytes());
+    b
+}
+
+#[test]
+fn records_valid_pair_and_unknown_version_skipped() {
+    let mut buf = v2(10, 5, 0, ATTR_DIRECTORY, &units("dir"));
+    buf.extend(v4(48));
+    buf.extend(v3(11, 10, 0, &units("fi\u{e9}.txt")));
+    let recs: Vec<_> = Records::new(&buf).collect::<Result<_, _>>().unwrap();
+    assert_eq!(recs.len(), 2);
+    assert_eq!((recs[0].frn, recs[0].parent, recs[0].usn), (10, 5, 77));
+    assert!(recs[0].is_dir());
+    assert_eq!(recs[0].name(), "dir");
+    assert_eq!((recs[1].frn, recs[1].parent), (11, 10));
+    assert!(!recs[1].is_dir());
+    assert_eq!(recs[1].name(), "fi\u{e9}.txt");
+    // An unpaired surrogate is replaced, not an error.
+    let lone = v2(1, 5, 0, 0, &[0x00, 0xD8, b'a', 0]);
+    let r = Records::new(&lone).next().unwrap().unwrap();
+    assert_eq!(r.name(), "\u{fffd}a");
+}
+
+#[test]
+fn records_hostile() {
+    // Zero length: an error, and the iterator ends.
+    let zero = vec![0u8; 64];
+    let mut it = Records::new(&zero);
+    assert!(matches!(
+        it.next(),
+        Some(Err(RecordError::BadLength { .. }))
+    ));
+    assert!(it.next().is_none());
+    // Length past the buffer.
+    let mut long = v2(1, 5, 0, 0, &units("a"));
+    long[0..4].copy_from_slice(&4096u32.to_le_bytes());
+    assert!(matches!(
+        Records::new(&long).next(),
+        Some(Err(RecordError::Truncated { .. }))
+    ));
+    // Fewer than four bytes.
+    assert!(matches!(
+        Records::new(&[1, 2]).next(),
+        Some(Err(RecordError::Truncated { .. }))
+    ));
+    // Name past the record.
+    let mut past = v2(1, 5, 0, 0, &units("abcd"));
+    past[58..60].copy_from_slice(&200u16.to_le_bytes());
+    assert!(matches!(
+        Records::new(&past).next(),
+        Some(Err(RecordError::BadName { .. }))
+    ));
+    // Name offset inside the header, odd length, empty, offset + length overflowing.
+    for (len, off) in [(2u16, 8u16), (3, 60), (0, 60), (0xFFFE, 0xFFFE)] {
+        let mut b = v2(1, 5, 0, 0, &units("abcd"));
+        b[56..58].copy_from_slice(&len.to_le_bytes());
+        b[58..60].copy_from_slice(&off.to_le_bytes());
+        assert!(matches!(
+            Records::new(&b).next(),
+            Some(Err(RecordError::BadName { .. }))
+        ));
+    }
+    // A v2 record shorter than its header.
+    let mut short = v2(1, 5, 0, 0, &units("ab"));
+    short[0..4].copy_from_slice(&16u32.to_le_bytes());
+    short.truncate(16);
+    assert!(matches!(
+        Records::new(&short).next(),
+        Some(Err(RecordError::BadLength { .. }))
+    ));
+    // Buffer heads.
+    assert!(super::record::parse_enum_head(&[0; 7]).is_err());
+    assert!(super::record::parse_journal_head(&[]).is_err());
+    let (n, rest) = super::record::parse_journal_head(&[1, 0, 0, 0, 0, 0, 0, 0, 9]).unwrap();
+    assert_eq!((n, rest), (1, &[9u8][..]));
+}
+
+fn tree_of(entries: &[(u128, u128, &str, bool)]) -> UsnTree {
+    let mut t = UsnTree::new();
+    for &(f, p, n, d) in entries {
+        t.upsert(f, p, n, d).unwrap();
+    }
+    t
+}
+
+fn collect(t: &UsnTree, root: u128) -> (Vec<(u64, u64, String, bool)>, crate::fs::ScanSummary) {
+    let mut v = Vec::new();
+    let s = t.scan(root, &mut |e: ScanEntry<'_>| {
+        v.push((
+            e.node.0,
+            e.parent.0,
+            e.name.to_owned(),
+            e.kind == crate::fs::NodeKind::Directory,
+        ));
+        ControlFlow::Continue(())
+    });
+    (v, s)
+}
+
+#[test]
+fn tree_scan_skips_orphans_and_cycles_parent_first() {
+    let t = tree_of(&[
+        (30, 20, "deep.txt", false),
+        (20, 10, "sub", true),
+        (10, 5, "top", true),
+        (40, 999, "orphan.txt", false), // parent unknown
+        (50, 51, "cycle-a", true),      // 50 <-> 51, never reaches the root
+        (51, 50, "cycle-b", true),
+        (5, 51, "root-in-cycle", true), // the root's own record points into the cycle
+        (60, 30, "under-a-file", false), // a file cannot hold children
+    ]);
+    let (v, s) = collect(&t, 5);
+    let names: Vec<_> = v.iter().map(|e| e.2.as_str()).collect();
+    assert_eq!(names, ["top", "sub", "deep.txt"]);
+    // Parent before child, scan-local ids, root children under SCAN_ROOT.
+    assert_eq!(v[0].1, SCAN_ROOT.0);
+    assert_eq!(v[1].1, v[0].0);
+    assert_eq!(v[2].1, v[1].0);
+    assert!(v.iter().all(|e| e.0 >= crate::fs::native::FIRST_SCAN_ID.0));
+    assert_eq!(s.entries, 3);
+    // orphan, two cycle entries, and the file's child; the root's own record is not counted.
+    assert_eq!(s.skipped, 4);
+}
+
+#[test]
+fn tree_apply_and_break() {
+    let mut t = UsnTree::new();
+    let mut buf = v2(10, 5, 0, ATTR_DIRECTORY, &units("a"));
+    buf.extend(v2(11, 10, 0, 0, &units("old")));
+    buf.extend(v2(12, 10, 0, 0, &units("gone")));
+    for r in Records::new(&buf) {
+        t.insert(&r.unwrap()).unwrap();
+    }
+    // Rename old half ignored, new half upserts; delete removes; move changes parent.
+    let mut j = v2(11, 10, 0x1000, 0, &units("old"));
+    j.extend(v2(11, 5, 0x2000, 0, &units("new")));
+    j.extend(v2(
+        12,
+        10,
+        REASON_FILE_DELETE | 0x8000_0000,
+        0,
+        &units("gone"),
+    ));
+    for r in Records::new(&j) {
+        t.apply(&r.unwrap()).unwrap();
+    }
+    assert_eq!(t.len(), 2);
+    assert_eq!(t.get(11), Some((5, "new", false)));
+    assert!(t.get(12).is_none());
+    // Break after the first entry.
+    let mut seen = 0;
+    t.scan(5, &mut |_| {
+        seen += 1;
+        ControlFlow::Break(())
+    });
+    assert_eq!(seen, 1);
+    // Limit and bad names.
+    let mut small = UsnTree::with_limit(1);
+    small.upsert(1, 5, "a", false).unwrap();
+    small.upsert(1, 5, "b", false).unwrap(); // replacing is not growing
+    assert!(small.upsert(2, 5, "c", false).is_err());
+    assert!(small.upsert(1, 5, "", false).is_err());
+    assert!(small.upsert(1, 5, &"x".repeat(256), false).is_err());
+}
+
+#[test]
+fn tree_scan_builds_the_same_index_as_the_paths() {
+    let t = tree_of(&[
+        (20, 10, "b.txt", false),
+        (10, 5, "docs", true),
+        (11, 5, "a.txt", false),
+    ]);
+    let cancel = AtomicBool::new(false);
+    let index = crate::search::build::build_scan(
+        crate::search::build::ScanSource {
+            root: SCAN_ROOT,
+            name: "C:",
+            identity: None,
+            scan: &mut |visit| Ok(t.scan(5, visit)),
+        },
+        &cancel,
+        &mut |_| {},
+        crate::search::build::INDEX_LIMITS,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(index.len(), 4);
+    let parents: HashMap<String, String> = (1..index.len())
+        .map(|i| {
+            (
+                index.name(i).to_owned(),
+                index.name(index.parent(i).unwrap()).to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(parents["docs"], "C:");
+    assert_eq!(parents["a.txt"], "C:");
+    assert_eq!(parents["b.txt"], "docs");
+}
+
+fn rec(i: u64, name_len: usize) -> WireRecord {
+    WireRecord {
+        frn: u128::from(i) | (1u128 << 100),
+        parent: 5,
+        name: "n".repeat(name_len),
+        dir: i.is_multiple_of(2),
+        deleted: i.is_multiple_of(7),
+    }
+}
+
+#[test]
+fn wire_chunked_snapshot_round_trips() {
+    let mut out = Vec::new();
+    let mut w = ChunkWriter::new(&mut out, 9);
+    let sent: Vec<_> = (0..6000).map(|i| rec(i, 255)).collect();
+    for r in &sent {
+        w.push(r.clone()).unwrap();
+    }
+    w.finish(0xABCD, -5).unwrap();
+    // More than one frame, each within the chunk cap.
+    let mut probe = out.as_slice();
+    let mut frames = 0;
+    while let Some(f) = crate::ipc::read_frame(&mut probe).unwrap() {
+        assert!(f.payload.len() <= MAX_CHUNK_PAYLOAD);
+        frames += 1;
+    }
+    assert!(frames > 2);
+    let mut got = Vec::new();
+    let end = read_stream(&mut out.as_slice(), 9, StreamLimits::default(), &mut |r| {
+        got.push(r);
+        true
+    })
+    .unwrap();
+    assert_eq!(got, sent);
+    assert_eq!(
+        end,
+        StreamOutcome::End {
+            journal_id: 0xABCD,
+            next_usn: -5,
+            count: 6000
+        }
+    );
+    // Requests round trip.
+    let q = Request::Changes {
+        volume: 'C',
+        journal_id: 3,
+        since_usn: -1,
+    };
+    let (k, f, p) = q.encode().unwrap();
+    assert_eq!(Request::decode(k, f, &p).unwrap(), q);
+    assert!(Request::Snapshot { volume: 'c' }.encode().is_err());
+}
+
+#[test]
+fn wire_hostile_streams_rejected() {
+    let stream = |replies: &[Reply]| {
+        let mut out = Vec::new();
+        for r in replies {
+            write_reply(&mut out, 1, r).unwrap();
+        }
+        out
+    };
+    let run =
+        |bytes: &[u8], limits: StreamLimits| read_stream(&mut &bytes[..], 1, limits, &mut |_| true);
+    let chunk = Reply::Chunk(vec![rec(1, 3), rec(2, 3)]);
+    let end = |count| Reply::End {
+        journal_id: 1,
+        next_usn: 2,
+        count,
+    };
+    // Count mismatch, no End, foreign id.
+    assert!(run(&stream(&[chunk.clone(), end(3)]), StreamLimits::default()).is_err());
+    assert!(
+        run(
+            &stream(std::slice::from_ref(&chunk)),
+            StreamLimits::default()
+        )
+        .is_err()
+    );
+    assert!(
+        read_stream(
+            &mut stream(&[end(0)]).as_slice(),
+            2,
+            StreamLimits::default(),
+            &mut |_| true
+        )
+        .is_err()
+    );
+    assert!(run(&stream(&[end(0)]), StreamLimits::default()).is_ok());
+    // Record total over the cap.
+    let tight = StreamLimits {
+        max_records: 1,
+        max_bytes: u64::MAX,
+    };
+    assert!(run(&stream(&[chunk.clone(), end(2)]), tight).is_err());
+    // An oversized name is refused by the encoder and by the decoder.
+    assert!(Reply::Chunk(vec![rec(1, 256)]).encode().is_err());
+    assert!(Reply::Chunk(vec![rec(1, 0)]).encode().is_err());
+    let (k, f, mut p) = Reply::Chunk(vec![rec(1, 255)]).encode().unwrap();
+    // Name length prefix sits after count(4) + ids(32) + flags(1); make it 256 bytes.
+    let at = 4 + 32 + 1;
+    p[at..at + 4].copy_from_slice(&256u32.to_le_bytes());
+    p.push(b'n');
+    assert!(Reply::decode(k, f, &p).is_err());
+    // Garbage: bad drive, trailing bytes, unknown kind, truncated frame.
+    assert!(Request::decode(0x0302, 0, b"1").is_err());
+    assert!(Request::decode(0x0301, 0, b"x").is_err());
+    assert!(Request::decode(0x0999, 0, b"").is_err());
+    let good = stream(&[end(0)]);
+    assert!(run(&good[..good.len() - 1], StreamLimits::default()).is_err());
+}
+
+/// Manual timing: `DA_USN_DRIVE=C cargo test -p disk-atlas-lib usn_enumerate_drive -- --ignored --nocapture`
+/// from an elevated shell.
+#[test]
+#[ignore = "needs an elevated shell and DA_USN_DRIVE"]
+#[cfg(windows)]
+#[allow(clippy::print_stdout)]
+fn usn_enumerate_drive() {
+    use std::time::Instant;
+    let drive = std::env::var("DA_USN_DRIVE").expect("set DA_USN_DRIVE, e.g. C");
+    let drive = drive.chars().next().expect("a drive letter");
+    let vol = super::Volume::open(drive).expect("open volume (elevated?)");
+    let info = vol.query().expect("query journal");
+    println!("journal {info:?}");
+    let cancel = AtomicBool::new(false);
+    let mut tree = UsnTree::new();
+    let t0 = Instant::now();
+    vol.enumerate(&cancel, &mut tree).expect("enumerate");
+    let enumerated = t0.elapsed();
+    println!("enumerated {} entries in {enumerated:?}", tree.len());
+    let t1 = Instant::now();
+    let index = crate::search::build::build_scan(
+        crate::search::build::ScanSource {
+            root: SCAN_ROOT,
+            name: &format!("{}:", drive.to_ascii_uppercase()),
+            identity: None,
+            scan: &mut |visit| Ok(tree.scan(vol.root_frn(), visit)),
+        },
+        &cancel,
+        &mut |_| {},
+        crate::search::build::INDEX_LIMITS,
+    )
+    .expect("build")
+    .expect("not cancelled");
+    println!(
+        "index of {} entries built in {:?} (skipped {})",
+        index.len(),
+        t1.elapsed(),
+        index.summary().skipped
+    );
+    // Changes since now: should be a short, quick read.
+    let t2 = Instant::now();
+    let mut n = 0u64;
+    let next = vol
+        .read_changes(info.journal_id, info.next_usn, &cancel, &mut |_| {
+            n += 1;
+            Ok(())
+        })
+        .expect("read changes");
+    println!("{n} changes, next usn {next}, {:?}", t2.elapsed());
+}
