@@ -596,3 +596,21 @@ No new asks from L, F. **Lane P is parked** (`lane-p.md`: "P4 was the last unit 
 4. ◆ checkpoint: fmt, workspace clippy, `cargo test --workspace`, light and dark screenshots of Settings › Disks with the new toggle, rebase, fast-forward `dev`.
 
 **Julian's items addressed**: 27 (the service logs, installs only from Program Files, starts itself; a stalled service no longer holds the app's background thread).
+
+### Session 8 (2026-11-21): P4's ask built, not committed (lane P's worktree was being rebased by another session)
+
+No new asks from L or F. The session opened in the main checkout on `dev` and read dev's copy of this file first, which cost context. **Start in `.worktrees/x3-s`.**
+
+**Built by sonnet-builder on `x3-p-preview`, NOT committed.** While it worked, another session started `git rebase dev` in `.worktrees/x3-p` (stopped on a `fuzz/Cargo.toml` conflict while replaying P2) and stashed the work as **`7992d03` "x3p-service-checkbox-wip"**. So lane P is not parked after all. The lead did not touch that rebase or the stash.
+- `tools/package-windows.ps1`: builds and stages `disk-atlas-index.exe` when `crates/index-service` exists, so it still packages without it.
+- `job.rs`: `InstallOptions.service` (default on; `wants_service()` = on and For everyone; `--service 0|1` to the elevated worker); manifest `service=1`. On upgrade it runs `uninstall` before copying the files, then `install` after. A failure is a note on Done, not a failed install; 30 s bound, the process is killed on timeout. Uninstall runs the service `uninstall` first and continues on failure.
+- `ui.rs`: the "Disk Atlas index service" checkbox with Z3 text, For everyone only, fades in. The window is now 560×430 (was 380 high; the text pushed the buttons off). `main.rs`: `--no-service`.
+- Tests 3 new (installer 9 pass); installer clippy `-D warnings` and fmt clean, all **before** the stash. Dark screenshot (untracked): `.worktrees/x3-p/shots/p4-service-option-night.png`. **Not reviewed by the lead yet** (context budget).
+
+**Left for session 9 (still S4)**
+1. Ask lane P / Julian whether a P session is running in `.worktrees/x3-p`. Once its rebase is finished and the tree is clean: `git stash apply 7992d03`, review the diff (`crates/installer/src/{job,ui,main}.rs`, `tools/package-windows.ps1`), run the installer check, clippy and tests, and commit on `x3-p-preview`. Then drop that stash entry, finding it by its tag first. If P is still busy, leave this as an ask in `lane-p.md`.
+2. The Z4 light screenshot (`target/checkpoint/s3launch.ps1 -Theme day -Fresh`, "canon").
+3. The USN timings in `performance.md`. Julian runs this elevated: `$env:DA_USN_DRIVE='C'; cargo test -p disk-atlas-lib usn_enumerate_drive -- --ignored --nocapture`.
+4. ◆ checkpoint: fmt, workspace clippy, `cargo test --workspace`, light and dark screenshots of Settings with the service toggle, rebase, fast-forward `dev`.
+
+**Julian's items addressed**: 25, 26 (the installer offers the service and installs and removes it; uncommitted, see above), 27.
