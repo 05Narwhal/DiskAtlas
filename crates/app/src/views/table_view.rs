@@ -179,13 +179,21 @@ impl Render for TableView {
         .with_width_from_item(Some(0))
         .track_scroll(self.scroll.clone())
         .size_full();
-        let facts = format!(
-            "{} rows, {} columns · {}-separated · {}",
+        // A worksheet has no delimiter and no text encoding (delimiter 0, encoding empty).
+        let mut facts = format!(
+            "{} rows, {} columns",
             grouped(rows),
-            grouped(self.table.columns),
-            delimiter_name(self.table.delimiter),
-            self.table.encoding
+            grouped(self.table.columns)
         );
+        if self.table.delimiter != 0 {
+            facts.push_str(&format!(
+                " · {}-separated",
+                delimiter_name(self.table.delimiter)
+            ));
+        }
+        if !self.table.encoding.is_empty() {
+            facts.push_str(&format!(" · {}", self.table.encoding));
+        }
         div()
             .size_full()
             .flex()

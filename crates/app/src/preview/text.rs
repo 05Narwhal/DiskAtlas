@@ -73,7 +73,12 @@ impl PreviewProvider for TextProvider {
         };
         let truncated = sniff.len > bytes.len() as u64;
         let (decoded, encoding) = decode(&bytes, truncated, fallback(subject));
-        let text = normalise(&decoded);
+        // A log keeps the colour codes of the terminal it was captured in; they are not text.
+        let text = if is_log_name(&subject.name) {
+            normalise(&strip_ansi(&decoded))
+        } else {
+            normalise(&decoded)
+        };
         // Highlighting runs here, on the background executor the providers run on. The text is at
         // most `MAX_TEXT_BYTES`, so the whole of it is done at once rather than in chunks.
         let spans = highlight::highlight(&text, &subject.name, cancel);
@@ -247,6 +252,43 @@ fn windows_1252(byte: u8) -> char {
 
 /// Lone CR and CRLF become LF; control characters other than tab and LF
 /// become U+FFFD.
+/// Removes terminal escape sequences: CSI (`ESC [ ... final`), OSC (`ESC ] ... BEL` or `ESC \`) and
+/// two-byte escapes. One pass; an unfinished sequence at the end is dropped with its start.
+fn strip_ansi(text: &str) -> String {
+    if !text.contains('\u{1b}') {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('[') => {
+                // Parameter and intermediate bytes, then one final byte 0x40..=0x7E.
+                for next in chars.by_ref() {
+                    if ('\u{40}'..='\u{7e}').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                let mut previous_escape = false;
+                for next in chars.by_ref() {
+                    if next == '\u{7}' || (previous_escape && next == '\\') {
+                        break;
+                    }
+                    previous_escape = next == '\u{1b}';
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 fn normalise(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -348,6 +390,28 @@ mod tests {
             Some(Content::Text(text)) => text,
             _ => panic!("expected text"),
         }
+    }
+
+    #[test]
+    fn a_log_loses_its_terminal_escapes() {
+        let bytes =
+            b"\x1b[32m2026 INFO\x1b[0m ok \x1b[1;31mwarn\x1b[0m\n\x1b]0;title\x07next \x1b[";
+        let source = MemSource::new(bytes.to_vec());
+        let sniff = Sniff {
+            head: bytes.to_vec(),
+            len: bytes.len() as u64,
+        };
+        let log = Subject {
+            name: "app.log".into(),
+            ..subject(None, None)
+        };
+        let Some(Content::Text(preview)) = TextProvider
+            .load(&log, &sniff, &source, &AtomicBool::new(false))
+            .unwrap()
+        else {
+            panic!("expected text");
+        };
+        assert_eq!(preview.text(), "2026 INFO ok warn\nnext ");
     }
 
     fn load(bytes: &[u8]) -> TextPreview {

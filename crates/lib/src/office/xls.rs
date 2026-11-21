@@ -895,6 +895,15 @@ mod tests {
         assert!(format_is_date("yyyy-mm-dd") && !format_is_date("0.00 \"m\""));
     }
 
+    /// Writes a sample file for a manual look in Quick Look: `DISK_ATLAS_SAMPLE_DIR=<dir> cargo test -p disk-atlas-lib write_sample -- --ignored`.
+    #[test]
+    #[ignore]
+    fn write_sample() {
+        if let Some(dir) = std::env::var_os("DISK_ATLAS_SAMPLE_DIR") {
+            std::fs::write(std::path::Path::new(&dir).join("sample.xls"), make_xls()).unwrap();
+        }
+    }
+
     #[test]
     fn hostile_bytes_never_panic() {
         let file = make_xls();

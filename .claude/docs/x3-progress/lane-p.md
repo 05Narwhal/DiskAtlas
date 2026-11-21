@@ -87,3 +87,20 @@ Left / asks:
 
 Julian's items addressed: 25 (every dependency in one installer, except the service), 26 (own installer and uninstaller). Check on a clean user: install For everyone, Apps & features entry, uninstall.
 Next: P4 was the last unit of lane P.
+
+## P close-out (2026-11-21, Sonnet) ◆
+
+P1 and P2 driven in the running app (own instance, `USERNAME=dap-p`, by pid) in dark and light; checkpoint passed; branch rebased on `dev` and fast-forwarded.
+
+Found and fixed on screen:
+- **Image zoom was broken** (P1): double click to 100 % drew the picture off screen. The stage-measuring canvas in `views/preview.rs::image_tab` was `.absolute()` without `top_0/left_0`, so it sat one stage height below the stage and every pointer-relative calculation was off by that. Fixed; double click centres 100 % on the pointer, drag pans, `0` fits, `=`/`-` step, the `100 %` chip shows (all seen dark and light).
+- **`.xls` footer** said "delimiter-separated" (worksheets have no delimiter or encoding); `table_view.rs` now omits what does not apply (also fixes `.xlsx`).
+- **`.log` colour escapes** showed as `�[32m`; `preview/text.rs::strip_ansi` removes CSI/OSC sequences for log files (1 test).
+- `tools/screenshot/shot.ps1`: `key` knows `equals` and `minus` (the `type` command sends Unicode packets, which do not reach key bindings).
+- Small ignored tests write sample `.ppt` and `.xls` for a manual look (`DISK_ATLAS_SAMPLE_DIR=<dir> cargo test -p disk-atlas-lib write_sample -- --ignored`).
+
+Seen working: a real Word `.doc` (Slovenian form, table and bold), `.xls` (text, number, date, error, formula), `.ppt` (titles and bullets), `.pages` (preview picture and note), `.rtf` (Windows' own preview handler overlays the built-in reader, as designed; the reader itself is covered by tests), `.log`.
+
+Not verified: video play/pause disc (it fades in about 0.3 s, shorter than the screenshot tool's latency); wheel zoom (no wheel command in the tool; same code path as the keys); pinch; the `.xls`/`.ppt` samples are synthetic (only `.doc` and `.rtf` were real files).
+
+Uncommitted work found in this worktree and **left untouched**: the index-service checkbox in `crates/installer` (`job.rs`, `main.rs`, `ui.rs`) and `tools/package-windows.ps1` (stage `disk-atlas-index.exe`). It is S4's ask from P4, not P4's committed scope. It was set aside during the rebase and put back unchanged afterwards (backup: scratchpad `service-checkbox.patch`). Lane S finishes it (checks and commit) after this merge.
