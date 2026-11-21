@@ -17,7 +17,7 @@ pwsh tools/screenshot/shot.ps1 <subcommand> ...      (powershell.exe works too)
 | `click` | `click -Title "Disk Atlas" -X 300 -Y 200 [-Right] [-Double]` clicks at pixels relative to the window's top-left (same origin as `capture` images). |
 | `drag` | `drag -ProcId N -X 300 -Y 200 -ToX 300 -ToY 400` presses the left button at (X, Y), moves to (ToX, ToY) in 20 steps, and releases (in-app drag and drop). |
 | `type` | `type -Title "Disk Atlas" -Text "hello"` sends Unicode characters. |
-| `key` | `key -Title "Disk Atlas" -Keys ctrl+f` sends one key or chord. Names: Space, Escape, Enter, Tab, Backspace, Delete, Home, End, PageUp, PageDown, Left, Right, Up, Down, Comma, A-Z, 0-9, F1-F12. Modifiers: ctrl, shift, alt, win. |
+| `key` | `key -Title "Disk Atlas" -Keys ctrl+f` sends one key or chord. Names: Space, Escape, Enter, Tab, Backspace, Delete, Home, End, PageUp, PageDown, Left, Right, Up, Down, Comma, Equals, Minus, A-Z, 0-9, F1-F12. Modifiers: ctrl, shift, alt, win. |
 
 Typical loop: `launch`, `capture`, `click`/`key`, `capture`, then close the app
 (`Stop-Process -Name disk-atlas`).

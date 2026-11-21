@@ -351,6 +351,19 @@ mod tests {
         assert_eq!(p.slides[0].lines, ["Loose text"]);
     }
 
+    /// Writes a sample file for a manual look in Quick Look: `DISK_ATLAS_SAMPLE_DIR=<dir> cargo test -p disk-atlas-lib write_sample -- --ignored`.
+    #[test]
+    #[ignore]
+    fn write_sample() {
+        if let Some(dir) = std::env::var_os("DISK_ATLAS_SAMPLE_DIR") {
+            std::fs::write(
+                std::path::Path::new(&dir).join("sample.ppt"),
+                make_ppt(false),
+            )
+            .unwrap();
+        }
+    }
+
     #[test]
     fn hostile_bytes_never_panic() {
         let file = make_ppt(false);
