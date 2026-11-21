@@ -18,8 +18,8 @@
 //!
 //! Command line:
 //! - none: the installer window. `--theme day|night` forces a palette; `--user`, `--dir`, `--desktop`
-//!   and `--no-start-menu` preselect the options.
-//! - `--silent [--user] [--dir <folder>] [--desktop] [--no-start-menu]`: install without a window
+//!   `--no-start-menu` and `--no-service` preselect the options.
+//! - `--silent [--user] [--dir <folder>] [--desktop] [--no-start-menu] [--no-service]`: install without a window
 //!   (for everyone needs an already elevated shell).
 //! - `uninstall.exe`: the uninstaller window; `--silent [--delete-data]` removes without a window.
 //! - `--worker ...`: the elevated half of a "for everyone" job (internal).
@@ -172,6 +172,7 @@ mod cli {
         }
         options.desktop = flag(&args, "--desktop");
         options.start_menu = !flag(&args, "--no-start-menu");
+        options.service = !flag(&args, "--no-service");
 
         if flag(&args, "--silent") {
             if options.scope == Scope::All && !win::is_elevated() {

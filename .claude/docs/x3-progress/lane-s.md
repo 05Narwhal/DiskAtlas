@@ -635,3 +635,27 @@ Julian's scope for this session: items 2 to 4 of the list above; item 1 (P4's se
 3. Then S4 is closed.
 
 **Julian's items addressed**: 28 (Z4 seen in dark and light), 27 (the service toggle in Settings, both themes; timings pending his elevated run).
+
+### Session 9 (2026-11-21, Opus): P4's service ask committed on `x3-p-preview`, ◆ checkpoint, `dev` fast-forwarded
+
+Lane P's merge was done (P close-out on `dev`) and the `x3-p` tree was clean, so stash `7992d03` was applied there (cleanly, over the brand commits) and its entry dropped.
+
+**Reviewed by the lead: accepted, with three fixes**
+- `job.rs`: the service's `uninstall` opens the SCM with CONNECT only and returns Ok for a missing service, so a "Just me" uninstall (never registered, not elevated) gets no false note. Upgrade: `uninstall` first when the old manifest says `service=1`, then the files, then `install` when wanted and in the payload. Every service failure is a note on Done; 30 s bound, killed on timeout. The `install` path guard (Program Files only) means a "For everyone" install to a custom folder outside Program Files gets the note, by design.
+- Fix 1: the checkbox text said "Settings > Search"; the toggle is in **Settings › Disks** (`use_index_service`).
+- Fix 2: the Options content overflowed 430 px (the footer was pushed off the bottom). Window 560×**460**.
+- Fix 3: with the service row shown, Install sat next to Back instead of at the right edge (also in the builder's own shot). Cause: the screen wrapper was `size_full` inside a `flex_1` parent, so in taffy's intrinsic pass its width came from content and the footer's spacer collapsed. The wrapper in `Setup::render` is now absolute (`top/left/right/bottom 0`) inside the `relative` parent; every screen takes its size from the window.
+- Seen on screen (debug package, by pid): Welcome, Options with the service row, Options "Just for me" (row hidden), night and day (`shots/s4-welcome-*.png`, `s4-options-*.png`, `s4-options-justme-*.png`, untracked). `disk-atlas-index.exe` is staged in `dist/stage` (1.3 MB). A silent "Just me" install and uninstall into a scratch folder ran the real service `uninstall` call with no note and removed everything.
+
+**◆ checkpoint**: fmt, workspace clippy `-D warnings`, `cargo test --workspace` (2511 passed, 0 failed, 57 ignored). `dev` fast-forwarded to `x3-p-preview` (also carries lane P's two brand commits).
+
+**Incident**: the silent uninstall test was run with `--delete-data`, which removed the real `%APPDATA%\DiskAtlas` (settings) and `%LOCALAPPDATA%\DiskAtlas` (saved search indexes) of this user. Not recoverable from the Recycle Bin. Indexes rebuild themselves; settings are back to defaults. An installer test must set `APPDATA` and `LOCALAPPDATA` to a scratch folder for the process, or leave `--delete-data` out.
+
+**Not verified (needs Julian, elevated)**: the "For everyone" install registering and starting the service, the upgrade path stopping it, the uninstaller removing it.
+
+**Left (S4)**
+1. Julian runs the USN timing elevated (command in `performance.md`), then the sizes question.
+2. Julian's end check: install For everyone with the service, see `sc query DiskAtlasIndex` Running and the app building C: from the service (log line), uninstall.
+3. Then S4 is closed.
+
+**Julian's items addressed**: 25, 26 (the installer offers, installs and removes the index service), 27.

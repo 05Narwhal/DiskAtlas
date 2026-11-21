@@ -5,7 +5,7 @@
 #   tools\package-windows.ps1 -SkipBuild   reuse the binaries already in target\
 #
 # The payload is everything the app needs at run time, so nothing is downloaded after install:
-#   disk-atlas.exe, disk-atlas-helper.exe, pdfium.dll (PDF preview), ffmpeg.exe and ffprobe.exe
+#   disk-atlas.exe, disk-atlas-helper.exe, disk-atlas-index.exe (the index service, when the crate exists), pdfium.dll (PDF preview), ffmpeg.exe and ffprobe.exe
 #   (video and audio preview), and the licences. pdfium and ffmpeg are downloaded once into
 #   target\package-cache and checked against the SHA-256 pinned below. To update one, change the
 #   version, the URL and the hash together (the hash of a new download is printed on a mismatch).
@@ -51,21 +51,28 @@ function Get-Dependency($dep) {
     throw "could not fetch a verified $($dep.File)"
 }
 
+# The index service (X3 Z2) lives in crates\index-service; this script also works on a branch without it.
+$hasService = Test-Path (Join-Path $root 'crates\index-service\Cargo.toml')
+
 if (-not $SkipBuild) {
     $flags = if ($Debug) { @() } else { @('--release') }
-    cargo build @flags -p disk-atlas -p disk-atlas-helper -p disk-atlas-installer
+    $packages = @('-p', 'disk-atlas', '-p', 'disk-atlas-helper', '-p', 'disk-atlas-installer')
+    if ($hasService) { $packages += @('-p', 'disk-atlas-index-service') }
+    cargo build @flags @packages
     if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 }
 $bin = Join-Path $root "target\$profileDir"
 foreach ($name in 'disk-atlas.exe', 'disk-atlas-helper.exe', 'disk-atlas-setup.exe', 'disk-atlas-pack.exe') {
     if (-not (Test-Path (Join-Path $bin $name))) { throw "missing $name in $bin" }
 }
+if ($hasService -and -not (Test-Path (Join-Path $bin 'disk-atlas-index.exe'))) { throw "missing disk-atlas-index.exe in $bin" }
 
 # Stage the payload.
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force (Join-Path $stage 'licenses') | Out-Null
 Copy-Item (Join-Path $bin 'disk-atlas.exe') $stage
 Copy-Item (Join-Path $bin 'disk-atlas-helper.exe') $stage
+if ($hasService) { Copy-Item (Join-Path $bin 'disk-atlas-index.exe') $stage }
 
 $work = Join-Path $dist 'unpack'
 if (Test-Path $work) { Remove-Item $work -Recurse -Force }

@@ -103,7 +103,7 @@ Seen working: a real Word `.doc` (Slovenian form, table and bold), `.xls` (text,
 
 Not verified: video play/pause disc (it fades in about 0.3 s, shorter than the screenshot tool's latency); wheel zoom (no wheel command in the tool; same code path as the keys); pinch; the `.xls`/`.ppt` samples are synthetic (only `.doc` and `.rtf` were real files).
 
-Uncommitted work found in this worktree and **left untouched**: the index-service checkbox in `crates/installer` (`job.rs`, `main.rs`, `ui.rs`) and `tools/package-windows.ps1` (stage `disk-atlas-index.exe`). It is S4's ask from P4, not P4's committed scope. It was set aside during the rebase and put back unchanged afterwards (backup: scratchpad `service-checkbox.patch`). Lane S finishes it (checks and commit) after this merge.
+Uncommitted work found in this worktree and **left untouched**: the index-service checkbox in `crates/installer` (`job.rs`, `main.rs`, `ui.rs`) and `tools/package-windows.ps1` (stage `disk-atlas-index.exe`). It is S4's ask from P4, not P4's committed scope. It was set aside during the rebase and put back unchanged afterwards (backup: scratchpad `service-checkbox.patch`). Lane S finishes it (checks and commit) after this merge. **Done by S4 session 9 (2026-11-21)**, see `lane-s.md`.
 
 ## Brand replaced (2026-11-21, Julian's new logo and banner)
 
