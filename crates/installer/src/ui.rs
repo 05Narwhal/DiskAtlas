@@ -29,9 +29,9 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, App, AppContext, Application, AssetSource, Bounds, ClickEvent,
-    Context, FontWeight, Hsla, Image, ImageFormat, IntoElement, ParentElement, PathPromptOptions,
-    Render, Result, SharedString, Styled, TitlebarOptions, Window, WindowBounds, WindowControlArea,
-    WindowOptions, div, img, prelude::*, px, relative, rgb, size, svg,
+    Context, FontWeight, Hsla, Image, ImageFormat, IntoElement, ObjectFit, ParentElement,
+    PathPromptOptions, Render, Result, SharedString, Styled, TitlebarOptions, Window, WindowBounds,
+    WindowControlArea, WindowOptions, div, img, prelude::*, px, relative, rgb, size, svg,
 };
 
 use crate::job::{self, Event, InstallOptions, Job, Scope};
@@ -46,13 +46,10 @@ static FONT_BOLD: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../assets/fonts/AtkinsonHyperlegibleNext-Bold.ttf"
 ));
-static BANNER_NIGHT: &[u8] = include_bytes!(concat!(
+/// One banner for both themes: it is a dark picture with its own background.
+static BANNER: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../assets/brand/installer-banner-night.png"
-));
-static BANNER_DAY: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../assets/brand/installer-banner-day.png"
+    "/../../assets/brand/installer-banner.png"
 ));
 
 macro_rules! icon_file {
@@ -646,14 +643,15 @@ impl Setup {
             .into_any_element()
     }
 
-    fn banner(&self, colors: Colors) -> impl IntoElement {
-        let bytes = if colors.night {
-            BANNER_NIGHT
-        } else {
-            BANNER_DAY
-        };
-        let image = Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()));
-        img(image).w_full().h(px(140.)).flex_none()
+    fn banner(&self) -> impl IntoElement {
+        let image = Arc::new(Image::from_bytes(ImageFormat::Png, BANNER.to_vec()));
+        // The picture is a little taller than 140 px at the window width; `Cover` trims the
+        // top and bottom margin instead of leaving bars.
+        img(image)
+            .object_fit(ObjectFit::Cover)
+            .w_full()
+            .h(px(140.))
+            .flex_none()
     }
 
     fn heading(text: &'static str, colors: Colors) -> gpui::Div {
@@ -718,7 +716,7 @@ impl Setup {
             .flex()
             .flex_col()
             .size_full()
-            .child(self.banner(colors))
+            .child(self.banner())
             .child(
                 div()
                     .flex()
@@ -997,7 +995,7 @@ impl Setup {
         }
         let mut column = div().flex().flex_col().size_full();
         if !error {
-            column = column.child(self.banner(colors));
+            column = column.child(self.banner());
         }
         column
             .child(

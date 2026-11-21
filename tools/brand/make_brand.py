@@ -14,254 +14,143 @@
 #
 # See the LICENSE file for the full license text.
 
-"""Builds the Disk Atlas brand assets (decision Z11) into assets/brand/.
+"""Cuts the Disk Atlas brand assets out of the one source picture, assets/brand/source.png.
 
-The mark is a disk platter seen at an angle. Its tracks are drawn as contour lines, the way a
-map draws a hill, and one magenta pin stands on it. Colours come from the two built-in themes
-(assets/themes/{night,day}/theme.toml) so the mark, the app and the installer agree.
+The source (Julian, 2026-11-21) holds the logo on the left and the wide banner on the right, on
+a transparent background. Nothing is redrawn or resampled up: every output is a crop of the
+source at its own pixel size, except the icon sizes, which are scaled down from the logo crop.
 
-Needs: Python 3.9+, Pillow, ImageMagick 7 (`magick`, with the librsvg SVG renderer) on PATH.
-Run from anywhere:  python tools/brand/make_brand.py
-Outputs (all checked in; rerun only when the design changes):
-  assets/brand/mark-night.svg, mark-day.svg   full mark, for large sizes
-  assets/brand/mark-small-night.svg, ...      simplified mark, for 16 to 32 px
-  assets/brand/disk-atlas.ico                 16 20 24 32 48 64 256 (the exe, window and taskbar icon)
-  assets/brand/disk-atlas.rc                  resource script that embeds the icon as resource 1
-  assets/brand/wordmark-{night,day}.svg       one-line wordmark (text; the banner uses outlines from the font)
-  assets/brand/installer-banner-{night,day}.png   wide banner on the theme background
-  assets/brand/preview-{night,day}.png        the mark at 16, 32 and 256 px on the theme background
+Needs: Python 3.9+, Pillow, NumPy. Run from anywhere:  python tools/brand/make_brand.py
+Outputs (all checked in; rerun only when source.png changes):
+  assets/brand/logo.png               the logo, square canvas, transparent, no scaling
+  assets/brand/banner.png             the banner as drawn, rounded corners on transparent
+  assets/brand/installer-banner.png   the banner cropped inside its rounded corners (opaque
+                                      rectangle), what the installer shows on every theme
+  assets/brand/disk-atlas.ico         16 20 24 32 48 64 128 256 (exe, window and taskbar icon)
+  assets/brand/disk-atlas.rc          resource script that embeds the icon as resource 1
 """
 
-import math
-import subprocess
-import sys
-import tempfile
+import struct
+from io import BytesIO
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+import numpy as np
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "assets" / "brand"
-FONT_BOLD = ROOT / "assets" / "fonts" / "AtkinsonHyperlegibleNext-Bold.ttf"
-FONT_REG = ROOT / "assets" / "fonts" / "AtkinsonHyperlegibleNext-Regular.ttf"
+SOURCE = OUT / "source.png"
 
-# Theme values copied from assets/themes. `face` and `edge` are the platter top and its
-# thickness, `track` the contour lines, `rim` the outline that keeps the dark mark readable on a
-# dark taskbar, `pin` the one accent.
-THEMES = {
-    "night": dict(
-        desk="#0B1113", sheet="#172124", face="#24323A", edge="#121A1C", track="#C9D6D2",
-        rim="#C9D6D2", pin="#F25CA2", pin_dark="#C8207F", ink="#E4ECE9", ink2="#AEBBB7",
-        track_alpha=0.55, rim_alpha=0.75,
-    ),
-    "day": dict(
-        desk="#C9D2CF", sheet="#FAFBFA", face="#FFFFFF", edge="#C9D2CF", track="#2B3532",
-        rim="#2B3532", pin="#B0166C", pin_dark="#8A1055", ink="#15201D", ink2="#46534F",
-        track_alpha=0.50, rim_alpha=0.85,
-    ),
-}
-
-TILT = -18.0  # degrees, the platter's long axis
-SQUASH = 0.52  # minor / major axis ratio: the viewing angle
-CX, CY = 128.0, 140.0  # centre of the top face in the 256 box
-R = 112.0  # major radius of the top face
-THICK = 13.0  # visible thickness of the platter
-SMALL_SQUASH = 0.64  # the simplified mark is rounder so it keeps area at 16 px
+ICON_SIZES = (16, 20, 24, 32, 48, 64, 128, 256)
+# Share of the icon canvas left empty on each side, so the folder does not touch the edge.
+ICON_MARGIN = 0.03
+# Pixels with alpha above this count as part of a shape when the source is split.
+ALPHA_FLOOR = 8
 
 
-def ring(scale, wobble, phase, n=120, squash=None):
-    """Points of one contour ring. `wobble` bends it like a height line; the outer rim is round."""
-    pts = []
-    t = math.radians(TILT)
-    for i in range(n):
-        a = 2 * math.pi * i / n
-        k = scale * (1 + wobble * math.sin(2 * a + phase) + wobble * 0.55 * math.sin(3 * a + phase * 1.7))
-        x, y = k * R * math.cos(a), k * R * (SQUASH if squash is None else squash) * math.sin(a)
-        pts.append((CX + x * math.cos(t) - y * math.sin(t), CY + x * math.sin(t) + y * math.cos(t)))
-    return pts
+def runs(flags):
+    """Start and end of each stretch of True values."""
+    found, start = [], None
+    for i, flag in enumerate(flags):
+        if flag and start is None:
+            start = i
+        elif not flag and start is not None:
+            found.append((start, i - 1))
+            start = None
+    if start is not None:
+        found.append((start, len(flags) - 1))
+    return found
 
 
-def path(pts, dy=0.0):
-    head = f"M{pts[0][0]:.2f} {pts[0][1] + dy:.2f}"
-    body = "".join(f"L{x:.2f} {y + dy:.2f}" for x, y in pts[1:])
-    return head + body + "Z"
+def split_source(image):
+    """(logo box, banner box) as (left, top, right, bottom), right and bottom exclusive."""
+    alpha = np.array(image)[:, :, 3] > ALPHA_FLOOR
+    # A one pixel wide anti-aliasing fringe can sit beside the banner; a real shape is wider.
+    stretches = [r for r in runs(alpha.any(axis=0)) if r[1] - r[0] >= 8]
+    if len(stretches) != 2:
+        raise SystemExit(f"expected the logo and the banner, found {len(stretches)} shapes")
+    boxes = []
+    for left, right in stretches:
+        rows = np.where(alpha[:, left : right + 1].any(axis=1))[0]
+        boxes.append((left, int(rows.min()), right + 1, int(rows.max()) + 1))
+    return boxes[0], boxes[1]
 
 
-def pin_path(x, y, h, w):
-    """A map pin with its tip at (x, y): a round head of radius w over a short taper."""
-    cy = y - h + w
-    k = w * 0.5523
-    return (
-        f"M{x:.2f} {y:.2f}"
-        f"C{x - w * 0.18:.2f} {y - h * 0.22:.2f} {x - w:.2f} {cy + w * 0.55:.2f} {x - w:.2f} {cy:.2f}"
-        f"C{x - w:.2f} {cy - k:.2f} {x - k:.2f} {cy - w:.2f} {x:.2f} {cy - w:.2f}"
-        f"C{x + k:.2f} {cy - w:.2f} {x + w:.2f} {cy - k:.2f} {x + w:.2f} {cy:.2f}"
-        f"C{x + w:.2f} {cy + w * 0.55:.2f} {x + w * 0.18:.2f} {y - h * 0.22:.2f} {x:.2f} {y:.2f}Z"
-    )
+def square(image):
+    """The image centred on a transparent square canvas, no scaling."""
+    side = max(image.size)
+    canvas = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+    canvas.paste(image, ((side - image.width) // 2, (side - image.height) // 2))
+    return canvas
 
 
-def mark_svg(theme, small=False):
-    c = THEMES[theme]
-    # A point on the surface where the pin stands: off the hub, towards the upper right.
-    t = math.radians(TILT)
-    px_, py_ = 0.36 * R, -0.10 * R * (SMALL_SQUASH if small else SQUASH)
-    pin_x = CX + px_ * math.cos(t) - py_ * math.sin(t)
-    pin_y = CY + px_ * math.sin(t) + py_ * math.cos(t)
-    if small:
-        sq = SMALL_SQUASH
-        rings = [(0.70, 0.04, 0.3), (0.40, 0.06, 1.4)]
-        stroke, rim_w, pin_h, pin_w = 11.0, 13.0, 108.0, 40.0
-        hub = 0.0
-    else:
-        rings = [(0.88, 0.012, 0.2), (0.74, 0.030, 1.1), (0.60, 0.048, 2.0), (0.46, 0.066, 2.9), (0.32, 0.084, 3.8)]
-        sq = SQUASH
-        stroke, rim_w, pin_h, pin_w = 3.6, 4.0, 82.0, 25.0
-        hub = 0.12
-    top = ring(1.0, 0.0, 0.0, squash=sq)
-    parts = [
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">',
-        f"<title>Disk Atlas ({theme})</title>",
-        # Thickness: the face outline pushed down, then filled between.
-        f'<path d="{path(top, THICK if not small else 20.0)}" fill="{c["edge"]}" stroke="{c["rim"]}" stroke-opacity="{c["rim_alpha"] * 0.8}" '
-        f'stroke-width="{rim_w}" stroke-linejoin="round"/>',
-        f'<path d="{path(top)}" fill="{c["face"]}" stroke="{c["rim"]}" stroke-opacity="{c["rim_alpha"]}" '
-        f'stroke-width="{rim_w}" stroke-linejoin="round"/>',
-    ]
-    for scale, wob, ph in rings:
-        parts.append(
-            f'<path d="{path(ring(scale, wob, ph, squash=sq))}" fill="none" stroke="{c["track"]}" '
-            f'stroke-opacity="{c["track_alpha"]}" stroke-width="{stroke}" stroke-linejoin="round"/>'
+def opaque_inset(banner):
+    """Smallest inset from the banner edge at which the border ring is fully opaque."""
+    alpha = np.array(banner)[:, :, 3]
+    for inset in range(min(banner.size) // 4):
+        ring = np.concatenate(
+            [
+                alpha[inset, inset : alpha.shape[1] - inset],
+                alpha[alpha.shape[0] - 1 - inset, inset : alpha.shape[1] - inset],
+                alpha[inset : alpha.shape[0] - inset, inset],
+                alpha[inset : alpha.shape[0] - inset, alpha.shape[1] - 1 - inset],
+            ]
         )
-    if hub:
-        parts.append(
-            f'<path d="{path(ring(hub, 0.0, 0.0, squash=sq))}" fill="{c["edge"]}" stroke="{c["track"]}" '
-            f'stroke-opacity="{c["track_alpha"]}" stroke-width="{stroke}"/>'
+        if ring.min() >= 250:
+            return inset
+    raise SystemExit("the banner has no opaque border")
+
+
+def icon_frame(logo, size):
+    """One icon size: the logo scaled to fit inside the margin, as PNG bytes."""
+    inner = max(1, round(size * (1 - 2 * ICON_MARGIN)))
+    # Work in premultiplied alpha so the dark edge does not bleed into transparent pixels.
+    scaled = logo.convert("RGBa").resize((inner, inner), Image.LANCZOS).convert("RGBA")
+    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    offset = (size - inner) // 2
+    canvas.paste(scaled, (offset, offset))
+    data = BytesIO()
+    canvas.save(data, format="PNG", optimize=True)
+    return data.getvalue()
+
+
+def write_ico(path, frames):
+    """An .ico of PNG frames, 256 stored as 0 as the format asks."""
+    header = struct.pack("<HHH", 0, 1, len(frames))
+    offset = 6 + 16 * len(frames)
+    entries, blobs = b"", b""
+    for size, png in frames:
+        entries += struct.pack(
+            "<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32, len(png), offset + len(blobs)
         )
-    # Shadow of the pin on the platter, then the pin.
-    parts.append(
-        f'<ellipse cx="{pin_x + 3:.2f}" cy="{pin_y + 1:.2f}" rx="{pin_w * 0.62:.2f}" ry="{pin_w * 0.26:.2f}" '
-        f'fill="#000000" fill-opacity="0.28"/>'
-    )
-    parts.append(
-        f'<path d="{pin_path(pin_x, pin_y, pin_h, pin_w)}" fill="{c["pin"]}" stroke="{c["pin_dark"]}" '
-        f'stroke-width="{max(stroke * 0.5, 1.6)}" stroke-linejoin="round"/>'
-    )
-    parts.append(
-        f'<circle cx="{pin_x:.2f}" cy="{pin_y - pin_h + pin_w:.2f}" r="{pin_w * 0.38:.2f}" fill="#FFFFFF"/>'
-    )
-    parts.append("</svg>")
-    return "\n".join(parts)
-
-
-def wordmark_svg(theme):
-    c = THEMES[theme]
-    return (
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 96" width="420" height="96">'
-        f"<title>Disk Atlas</title>"
-        f'<text x="0" y="68" font-family="Atkinson Hyperlegible Next, Atkinson Hyperlegible, sans-serif" '
-        f'font-size="68" font-weight="700" fill="{c["ink"]}">Disk <tspan fill="{c["pin"]}">Atlas</tspan></text>'
-        "</svg>\n"
-    )
-
-
-def rasterize(svg_text, size, tmp):
-    """SVG text -> RGBA PIL image at size x size, through ImageMagick's librsvg renderer."""
-    src = Path(tmp) / "in.svg"
-    dst = Path(tmp) / "out.png"
-    src.write_text(svg_text, encoding="utf-8")
-    # `rsvg:` forces the librsvg delegate; density scales the 256 viewBox to `size`.
-    density = 72.0 * size / 256.0
-    subprocess.run(
-        ["magick", "-background", "none", "-density", f"{density:.3f}", f"rsvg:{src}", "-resize",
-         f"{size}x{size}", f"PNG32:{dst}"],
-        check=True,
-    )
-    return Image.open(dst).convert("RGBA")
-
-
-def mark_at(theme, size, tmp):
-    return rasterize(mark_svg(theme, small=size <= 32), size, tmp)
-
-
-def hex_rgb(h):
-    h = h.lstrip("#")
-    return tuple(int(h[i : i + 2], 16) for i in (0, 2, 4))
-
-
-def banner(theme, tmp):
-    """Wide installer banner, 960 x 240, on the theme's sheet colour."""
-    c = THEMES[theme]
-    w, h = 960, 240
-    img = Image.new("RGBA", (w, h), hex_rgb(c["sheet"]) + (255,))
-    # A few contour lines wander across the right third, the same idea as the mark, very faint
-    # and fading in from the left so they never run under the text. Drawn on their own layer
-    # because ImageDraw replaces pixels instead of blending.
-    t = hex_rgb(c["track"])
-    lines = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    ld = ImageDraw.Draw(lines)
-    for i in range(6):
-        prev = None
-        for j in range(0, 321, 4):
-            x = 640 + j
-            y = h * 0.5 + 34 * math.sin(j / 53.0 + i * 0.8) * (0.4 + 0.18 * i) + (i - 2.5) * 24
-            alpha = int(52 * min(1.0, j / 120.0))
-            if prev:
-                ld.line([prev, (x, y)], fill=t + (alpha,), width=2)
-            prev = (x, y)
-    img.alpha_composite(lines)
-    d = ImageDraw.Draw(img)
-    mark = mark_at(theme, 192, tmp)
-    img.alpha_composite(mark, (36, (h - 192) // 2))
-    big = ImageFont.truetype(str(FONT_BOLD), 76)
-    small = ImageFont.truetype(str(FONT_REG), 26)
-    x0 = 252
-    d.text((x0, 62), "Disk", font=big, fill=hex_rgb(c["ink"]))
-    d.text((x0 + d.textlength("Disk", font=big) + 20, 62), "Atlas", font=big, fill=hex_rgb(c["pin"]))
-    d.text((x0 + 3, 158), "Read the disks your computer can't.", font=small, fill=hex_rgb(c["ink2"]))
-    return img
-
-
-def preview(theme, tmp):
-    """The mark at 16, 32 and 256 px (shown at 1x and, for 16 and 32, also at 4x) on the theme background."""
-    c = THEMES[theme]
-    w, h = 256 + 32 + 128 + 64 + 5 * 24, 256 + 48
-    img = Image.new("RGBA", (w, h), hex_rgb(c["desk"]) + (255,))
-    x = 24
-    for size, scale in ((256, 1), (32, 4), (16, 8)):
-        m = mark_at(theme, size, tmp)
-        if scale != 1:
-            m = m.resize((size * scale, size * scale), Image.NEAREST)
-        img.alpha_composite(m, (x, (h - m.height) // 2))
-        x += m.width + 24
-    # And the real pixel sizes, small, on the same background.
-    x = 24
-    for size in (16, 32):
-        img.alpha_composite(mark_at(theme, size, tmp), (x, h - size - 8))
-        x += size + 12
-    return img.convert("RGB")
+        blobs += png
+    path.write_bytes(header + entries + blobs)
 
 
 def main():
-    OUT.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as tmp:
-        for theme in THEMES:
-            (OUT / f"mark-{theme}.svg").write_text(mark_svg(theme), encoding="utf-8")
-            (OUT / f"mark-small-{theme}.svg").write_text(mark_svg(theme, small=True), encoding="utf-8")
-            (OUT / f"wordmark-{theme}.svg").write_text(wordmark_svg(theme), encoding="utf-8")
-            banner(theme, tmp).convert("RGB").save(OUT / f"installer-banner-{theme}.png", optimize=True)
-            preview(theme, tmp).save(OUT / f"preview-{theme}.png", optimize=True)
-        # The icon follows the dark mark: its light rim reads on a light or a dark taskbar.
-        sizes = (16, 20, 24, 32, 48, 64, 256)
-        frames = [mark_at("night", s, tmp) for s in sizes]
-        frames[-1].save(OUT / "disk-atlas.ico", format="ICO", sizes=[(s, s) for s in sizes], append_images=frames[:-1])
+    source = Image.open(SOURCE).convert("RGBA")
+    logo_box, banner_box = split_source(source)
+
+    logo = square(source.crop(logo_box))
+    logo.save(OUT / "logo.png", optimize=True)
+
+    banner = source.crop(banner_box)
+    banner.save(OUT / "banner.png", optimize=True)
+
+    inset = opaque_inset(banner)
+    installer = banner.crop((inset, inset, banner.width - inset, banner.height - inset))
+    installer.convert("RGB").save(OUT / "installer-banner.png", optimize=True)
+
+    write_ico(OUT / "disk-atlas.ico", [(s, icon_frame(logo, s)) for s in ICON_SIZES])
+
     (OUT / "disk-atlas.rc").write_text(
-        "// Resource 1 is the icon GPUI looks up for the window class, so the taskbar, Alt-Tab and the\n"
-        "// title bar all use it. Written by tools/brand/make_brand.py.\n"
+        "// Resource 1 is the icon GPUI looks up for the window class, so the taskbar, Alt-Tab and"
+        " the\n// title bar all use it. Written by tools/brand/make_brand.py.\n"
         '1 ICON "disk-atlas.ico"\n',
-        encoding="utf-8",
+        newline="\n",
     )
-    print("wrote", OUT)
+    print(f"logo {logo.size}, banner {banner.size}, installer banner {installer.size} (inset {inset})")
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()
