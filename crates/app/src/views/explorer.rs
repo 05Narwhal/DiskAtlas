@@ -2005,7 +2005,7 @@ impl Explorer {
 
     /// The toast's "Show": selects `path` in its folder, going there first when this window shows
     /// another.
-    fn show_result(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+    pub fn show_result(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return;
         };
