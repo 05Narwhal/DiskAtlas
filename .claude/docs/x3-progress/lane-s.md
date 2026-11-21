@@ -487,3 +487,32 @@ No new asks from L, P or F (L's Network Shortcuts `IShellLink` still not built; 
 7. Stop after 2 failed attempts and report. Commit when done (no trailer).
 
 **Julian's items addressed**: 27 (the engine can now build the service's index: metafiles out, hidden files marked).
+
+### Session 4 (2026-11-21): slice 2 (the service crate) built and reviewed, one ACL fix
+
+No new asks from L, P or F (L's Network Shortcuts `IShellLink` still not built; P4's ask stays for slice 4).
+
+**Done**
+- `8813e02` (opus-engineer, session 3's brief): `crates/index-service` (package `disk-atlas-index-service`, bin `disk-atlas-index`), `install|uninstall|run|console`.
+  - `install` registers "DiskAtlasIndex" as AutoStart and LocalSystem, and updates an existing service. `uninstall` stops (10 s bound), then deletes; it is Ok when the service is absent. **`install` does not start the service.**
+  - `engine.rs` runs one thread per fixed drive: open, query, enumerate, then `read_changes` every 2 s under the write lock. `JournalChanged`/`Purged` re-enumerate. NotNtfs, NoJournal, AccessDenied and BadDrive skip the drive. Other errors drop it and retry after 30 s.
+  - `session.rs::serve<S: Read + Write>`: `Hello` comes first. A reply is built under the read lock and written after it. `Changes` is answered only from a logged batch start (up to 2^20 records), otherwise `NEED_SNAPSHOT`.
+  - `pipe.rs`: at most 4 instances, `FILE_FLAG_FIRST_PIPE_INSTANCE` and `PIPE_REJECT_REMOTE_CLIENTS`. A watchdog `CancelIoEx` ends a client that sends no Hello within 5 s.
+  - 4 tests: wrong Hello version, Snapshot round trip, Changes from a boundary vs `NEED_SNAPSHOT`, a garbage frame ends only that session.
+- **Review: `unsafe` accepted**: `engine.rs` `GetLogicalDrives` l.48 and `GetDriveTypeW` l.59; `pipe.rs` the SDDL conversion, `LocalFree` once from `Drop`, `CreateNamedPipeW`, `OwnedHandle::from_raw_handle`, `ConnectNamedPipe` and `CancelIoEx` (only while `closed` is false under the lock; the owner sets it before dropping the file); `service.rs` `SetConsoleCtrlHandler` (the handler only stores an atomic). No `unsafe impl`.
+- **ACL fix (lead, this session's commit)**: the SDDL gave interactive users `GW`. `FILE_GENERIC_WRITE` includes `FILE_APPEND_DATA`, which on a pipe is `FILE_CREATE_PIPE_INSTANCE`, so any user could have created instances and served fake data to the app. Now `0x0012019b` (generic read, write data, write EA and attributes). Crate clippy `-D warnings` is clean and its 4 tests pass.
+
+**Not verified**: nothing on Windows has run (`console` and `install` need elevation). The USN timing from session 3 is still open: Julian runs `$env:DA_USN_DRIVE='C'; cargo test -p disk-atlas-lib usn_enumerate_drive -- --ignored --nocapture` in an **elevated** terminal in the worktree.
+
+**Decisions for slice 3 (lead)**
+1. **Snapshot must carry FRNs.** `UsnTree::scan` gives scan-local ids, so Snapshot records cannot be matched to `Changes` records. Fix in the lib: a `UsnTree` walk that yields (frn, parent frn, name, dir, hidden), parents before children. Snapshot sends that. The app keeps a `UsnTree` mirror per drive (insert from the Snapshot, `apply` from `Changes`) and rebuilds with `usn::build_index`, paced by `refresh_every` as the S3 live refresh is. The wire format version goes up by one.
+2. **The client checks who serves the pipe.** Before the service runs, any user can create `\.\pipe\DiskAtlasIndex` first. So the app takes `GetNamedPipeServerProcessId` and compares it with the service's PID from the SCM (`QueryServiceStatusEx`). On a mismatch it does not use the pipe and falls back to the S3 path. `unsafe`, so the lead reviews it.
+3. Sizes stay 0 from the service, so `kind_totals` and the storage bar need them. Decide with the timing: either the app fills sizes for a USN-built index from its existing refresh, or the service stats files lazily.
+
+**Left for slice 4**: a log file for service mode (today `eprintln`, lost under the SCM); the admin-only-folder guard on the exe path (the helper has one); `install` also starts the service; P4's ask; timings in `performance.md`; the ◆ checkpoint.
+
+**Left for session 5 (still S4)**
+1. Z4 on screen (from session 1): "canon" and "2025" while C: indexes → only "Name contains …". Dark and light. A release build with a test instance (`target/checkpoint/s3launch.ps1 -Theme night -Fresh`).
+2. Slice 3, decisions 1 to 3 above: the lib walk and the Snapshot change (inline, small), then the app client and Settings › Search "Use the index service" (opus-engineer; the lead reviews the `unsafe` in the PID check).
+
+**Julian's items addressed**: 27 (the index service exists as a crate with install entry points for the installer, not yet run on Windows).

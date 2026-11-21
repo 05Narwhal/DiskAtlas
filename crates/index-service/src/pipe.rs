@@ -47,10 +47,12 @@ use crate::state::Service;
 
 /// The service's pipe.
 pub const PIPE_NAME: &str = r"\\.\pipe\DiskAtlasIndex";
-/// Z3: SYSTEM full control; interactive users read and write data but may not
-/// create pipe instances (no `FILE_CREATE_PIPE_INSTANCE` in `GRGW`), so nobody
-/// else can serve under this name. Nobody else has access.
-pub const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GRGW;;;IU)";
+/// Z3: SYSTEM full control; interactive users read and write data, nobody else
+/// has access. Interactive users get `0x0012019B` (`FILE_GENERIC_READ |
+/// FILE_WRITE_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES`), not `GW`:
+/// `FILE_GENERIC_WRITE` includes `FILE_APPEND_DATA`, which on a pipe is
+/// `FILE_CREATE_PIPE_INSTANCE` and would let any user serve under this name.
+pub const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;0x0012019b;;;IU)";
 /// Clients at once: the pipe's instance limit.
 pub const MAX_CLIENTS: u32 = 4;
 const BUFFER: u32 = 64 * 1024;
