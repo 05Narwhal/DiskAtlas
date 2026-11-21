@@ -55,8 +55,9 @@ const MAX_SAVED_BYTES: u64 = 2 << 30;
 
 /// Memory the finished indexes of all places may hold together (`Index::heap_bytes`, X2 S1). Past
 /// it the index searched longest ago, not the current place's, is dropped and built (or loaded)
-/// again on its next search.
-pub(super) const INDEX_BUDGET: usize = 768 << 20;
+/// again on its next search. 1.5 GiB (Julian, 2026-11-21) so the two large local drives indexed at
+/// launch stay held together: C: 7.8M entries and X: 4.2M at about 78 B each is about 940 MB.
+pub(super) const INDEX_BUDGET: usize = 1536 << 20;
 
 /// What narrows a search besides its text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
