@@ -614,3 +614,24 @@ No new asks from L or F. The session opened in the main checkout on `dev` and re
 4. ◆ checkpoint: fmt, workspace clippy, `cargo test --workspace`, light and dark screenshots of Settings with the service toggle, rebase, fast-forward `dev`.
 
 **Julian's items addressed**: 25, 26 (the installer offers the service and installs and removes it; uncommitted, see above), 27.
+
+### Session 8, continued (2026-11-21): Z4 light, the timing section, ◆ checkpoint
+
+Julian's scope for this session: items 2 to 4 of the list above; item 1 (P4's service ask) stays for **session 9**, after `x3-p` is on `dev` (lane P is mid-merge). No new `unsafe` asks from L or F. Not elevated, so the USN timing could not run here.
+
+**Done**
+- **Z4 in light** (item 28), release build, test instance `target/checkpoint/s3launch.ps1 -Theme day -Fresh`: while C: indexes ("Indexing… 0 items"), "canon" offers only `Name contains "canon"` (`target/checkpoint/z4-canon-day.png`). With session 6's dark pair, Z4 is seen in both themes.
+- **`performance.md` "Index service, USN (X3 S4)"**: the three USN rows (enumerate C:, `build_scan` of that tree, read changes) marked **needs Julian, elevated**, with their budgets and the release command; the fixed bounds the code uses (300 ms pipe wait, 5 s per read for Hello/Volumes, 30 s per read for Snapshot/Changes, 2 s service poll) and how the enumeration time decides the sizes question.
+- **◆ checkpoint**: Settings › Disks with "Use the index service", dark and light (`target/checkpoint/s4-settings-night.png`, `s4-settings-day.png`). Rebased on `dev` (L2 to L4 had landed; one conflict, both sides' "Changes during build" lines kept). fmt, workspace clippy `-D warnings` and `cargo test --workspace` on the rebased tree all pass (2478 passed, 0 failed, 54 ignored). `dev` fast-forwarded.
+
+**Surprising**
+- **"Index memory" in Settings › Disks (`cache_megabytes`, default 256 MB) is read by nothing.** The real cap is `search.rs::INDEX_BUDGET` (1.5 GiB since S3 session 11). The setting tells the user something false. Either wire it to the budget (default 1536) or remove it; for Julian to choose, not done here.
+- L4's kind split comes from the drive's index; a drive indexed by the service has no sizes, so `kind_totals` is `None` there and the bar shows used/free only until the sizes question (the USN timing) is settled.
+- `shot.ps1 -ProcId` resolves to .NET's `MainWindowHandle`, which flips between the main window and Settings, so `type` can land in the other window. Clicking worked; typing into Settings did not. Another lane's pinned Quick Look covered the screen; `-Print` captures through it.
+
+**Left for session 9 (still S4)**
+1. P4's ask on `x3-p-preview` once lane P's merge is done (see session 8's item 1: `git stash apply 7992d03`, review, check, commit there, drop the entry by its tag).
+2. Julian runs the USN timing elevated and the numbers go into `performance.md` (the command is there); then decide sizes.
+3. Then S4 is closed.
+
+**Julian's items addressed**: 28 (Z4 seen in dark and light), 27 (the service toggle in Settings, both themes; timings pending his elevated run).
