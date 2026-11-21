@@ -27,9 +27,6 @@ Julian's items addressed (spec numbering): 6, 7, 9, 11, 15, 20, 21, 29.
 
 Next: L2.
 
-## L4 (2026-11-20): not started, blocked on S3
-
-S3 (`kind_totals`) is not on `dev`: `git grep kind_totals dev` finds nothing, and lane S has only committed S1 (branch `x3-s-system`, no S3 work in its tree). Julian asked to wait for S3 rather than ship used/free only, so nothing was built. L2 and L3 are on `x3-l-chrome` (ebafc4a), not yet fast-forwarded to `dev`.
 ## L2 (2026-11-20): done, gates pass (fmt, clippy -D warnings, workspace tests); dev fast-forward pending
 
 Done (spec 2.2):
@@ -85,3 +82,25 @@ Asks: none (no `unsafe`).
 Julian's items addressed (spec numbering): 16 (complete), Z12.
 
 Next: L4 (after S3).
+
+## L4 (2026-11-21): done, gates pass (fmt, clippy -D warnings, workspace tests); L1-L3 rebased onto `dev` and fast-forwarded with it
+
+Done (spec 2.4):
+- The existing `StorageBar` now shows for every host location, not only drive roots: Home, folders, pins and search results draw their drive (`host_drive`: the drive itself or `covering_drive`). Title and totals are the drive's; "2.0 TB used of 2.8 TB" is the header detail, so collapsed it is one line.
+- **Collapsed by default** (`disk_view.header_collapsed` unset means collapsed; "off" opens it).
+- Kind split from S3: `ensure_kinds` (called from render) cuts `Index::kind_totals(view_root())` of the drive's ready index on the background executor, keyed by the index's address, so a new index means a new cut; until it lands the bar draws used/free (hatched = unaccounted). It reuses the bar's own grow-in, legend and tooltips. Bytes in used but not in the index are drawn as "Other"/system by the existing `legend`.
+- L motion pass: nothing new needed; collapse/expand (Disclosure), segment grow-in and width easing already existed and run on the new path. Not re-timed.
+- S's note on L2: `shell::extension_icon` is wrapped in `com_thread::run`.
+- Checked on screen, real app, isolated APPDATA: dark collapsed and expanded on Home (Pictures 250.9 GB, Movies 419.8 GB, ... Other 1.3 GB); light expanded (used/free while indexing; split in the drag shot). L3 in light: customizer opens, pin drag Desktop -> after Documents lands. Shots in scratchpad, `shots/l4-*.png`.
+- **150 % DPI NOT checked**: this display is 100 % and changing the system scale would alter Julian's machine. Needs his eyes (or a 150 % monitor).
+
+Left / notes:
+- The expanded view repeats "C: / 2.0 TB used of 2.8 TB" (header detail + label row). Cosmetic.
+- A kind split for a folder (not the drive) is not shown; Z5 says the bar is about the whole disk.
+- Disk (not host) bars still use `Sizes` classes, as before; they do not read `kind_totals`.
+- The index count in the status bar reached 7.8M items for C: during the light run (3.9M a minute earlier): lane S should look at whether the "indexing..." counter double counts.
+- A lingering row hover (Recycle Bin) after a drag in light theme; not investigated.
+
+Julian's items addressed (spec numbering): 17, 18 (data from S3).
+
+Next: L is done; the next step is the all-lanes session.

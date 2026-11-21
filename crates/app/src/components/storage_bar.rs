@@ -667,7 +667,19 @@ pub struct StorageBar {
     /// The legend as last shown while measuring, so its numbers move four times a second at most.
     legend_shown: Option<(Instant, Vec<(Piece, u64)>)>,
     legend_timer: Option<gpui::Task<()>>,
+    /// The kind split of the current host drive, cut from its ready index off the UI thread.
+    kinds: Option<KindsCache>,
+    /// The cut being made, with the drive and index it is for.
+    kinds_task: Option<(SourceId, usize, gpui::Task<()>)>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The kinds of one drive's index, as last cut.
+struct KindsCache {
+    drive: SourceId,
+    /// The address of the index it was cut from: a new index is a new cut.
+    key: usize,
+    classes: ClassBytes,
 }
 
 /// What the current partition looked like in the last frame.
@@ -734,6 +746,8 @@ impl StorageBar {
             legend_shown: None,
             legend_timer: None,
             collapse_motion: None,
+            kinds: None,
+            kinds_task: None,
             _subscriptions: subscriptions,
         }
     }
@@ -866,6 +880,73 @@ impl StorageBar {
         }
     }
 
+    /// The local drive whose index answers for the host source `id`: the drive itself, or the
+    /// one that holds it.
+    fn host_drive(sources: &Sources, id: SourceId) -> Option<SourceId> {
+        if sources.is_local_drive(id) {
+            Some(id)
+        } else {
+            sources.covering_drive(id).map(|(drive, _)| drive)
+        }
+    }
+
+    /// Starts cutting the drive's kind split when its ready index is new. The cut walks the
+    /// whole index, so it runs on the background executor; the bar shows used/free until it
+    /// lands and animates the kinds in when it does.
+    fn ensure_kinds(&mut self, cx: &mut Context<Self>) {
+        let Some(current) = self.navigation.read(cx).current().map(|l| l.source()) else {
+            return;
+        };
+        let sources = self.sources.read(cx);
+        let host = sources
+            .source(current)
+            .is_some_and(|s| matches!(s.kind, SourceKind::Host));
+        let drive = host.then(|| Self::host_drive(sources, current)).flatten();
+        let Some(drive) = drive else {
+            return;
+        };
+        let Some(index) = self.search.read(cx).index(drive, cx) else {
+            return;
+        };
+        let key = std::sync::Arc::as_ptr(&index) as usize;
+        if self
+            .kinds
+            .as_ref()
+            .is_some_and(|c| c.drive == drive && c.key == key)
+            || self
+                .kinds_task
+                .as_ref()
+                .is_some_and(|(d, k, _)| *d == drive && *k == key)
+        {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            let classes = cx
+                .background_spawn(async move {
+                    let totals = index.kind_totals(index.view_root());
+                    let mut classes = ClassBytes::default();
+                    for class in KindClass::ALL {
+                        if let Some(slot) = classes.by_class.get_mut(usize::from(class.bits())) {
+                            *slot = totals.get(class).0;
+                        }
+                    }
+                    classes
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.kinds = Some(KindsCache {
+                    drive,
+                    key,
+                    classes,
+                });
+                this.kinds_task = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        self.kinds_task = Some((drive, key, task));
+    }
+
     /// Works out what to draw, or `None` when nothing is to be drawn here.
     fn model(&self, cx: &gpui::App) -> Option<Model> {
         let sources = self.sources.read(cx);
@@ -877,22 +958,35 @@ impl StorageBar {
             // An archive has no free space or partitions to show.
             SourceKind::Archive { .. } | SourceKind::Portable { .. } => None,
             SourceKind::Host => {
-                // Drives of this computer only: Home and folders are not a drive.
-                let root = sources.host_root(current)?;
-                if !is_drive_root(root) {
-                    return None;
-                }
-                let info = current_source.fs.info();
+                // Every host location shows its drive (Z5): Home, a folder, a pin or a search
+                // are on a drive, and the bar is about the whole drive.
+                let drive = Self::host_drive(sources, current);
+                let drive_source = drive.and_then(|id| sources.source(id));
+                let info = drive_source.map_or_else(|| current_source.fs.info(), |s| s.fs.info());
                 let total = info.total_bytes?;
                 let used = total.saturating_sub(info.free_bytes.unwrap_or(0));
-                // TODO(R14): HostSizes gives a drive's kinds and "See what fills this drive".
-                // Until then a host drive draws the system's used and free only.
-                let name = current_source.label.clone();
+                let name = drive_source.map_or_else(
+                    || current_source.label.clone(),
+                    |source| source.label.clone(),
+                );
+                let kinds = self
+                    .kinds
+                    .as_ref()
+                    .filter(|cache| Some(cache.drive) == drive)
+                    .map(|cache| cache.classes);
+                let fill = match kinds {
+                    Some(classes) => Fill::Kinds {
+                        classes,
+                        used,
+                        accounted: used,
+                    },
+                    None => Fill::UsedFree { used },
+                };
                 Some(Model {
                     title: name.clone(),
-                    detail: format::size(total).to_string().into(),
+                    detail: used_of(used, total).into(),
                     parts: vec![PartInfo {
-                        source: Some(current),
+                        source: drive.or(Some(current)),
                         name,
                         caption: used_of(used, total).into(),
                         current: true,
@@ -903,10 +997,10 @@ impl StorageBar {
                     bars: vec![BarPartition {
                         bytes: total,
                         current: true,
-                        fill: Fill::UsedFree { used },
+                        fill,
                     }],
                     current: Some(0),
-                    classes: None,
+                    classes: kinds.map(|classes| (classes, 1.0)),
                     status: Status::None,
                     is_disk: false,
                 })
@@ -1176,6 +1270,7 @@ fn piece_color(piece: Piece, colors: &Colors) -> Hsla {
 impl Render for StorageBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mode = mode(cx);
+        self.ensure_kinds(cx);
         let colors = Theme::get(cx).colors;
         let model = if mode == "hidden" {
             None
@@ -1410,9 +1505,10 @@ impl Render for StorageBar {
             None
         };
 
-        let collapsed = crate::state::settings::Settings::get(cx)
+        // Collapsed until the user opens it (Z5).
+        let collapsed = !crate::state::settings::Settings::get(cx)
             .text_of(HEADER_COLLAPSED_KEY)
-            .is_some_and(|v| v == "on");
+            .is_some_and(|v| v == "off");
         let reveal = self.collapse_motion.and_then(|m| m.at(Instant::now()));
         if reveal.is_some() {
             window.request_animation_frame();
