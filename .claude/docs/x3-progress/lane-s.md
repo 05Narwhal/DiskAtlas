@@ -542,3 +542,32 @@ No new asks from L, P or F (L's Network Shortcuts `IShellLink` still not built; 
 6. GPUI from source (rule 6). Stop after 2 failed attempts and report. Commit when done (no trailer).
 
 **Julian's items addressed**: 27 (the service's snapshot can now feed a mirror that its journal changes keep current).
+
+### Session 6 (2026-11-21): slice 3b (the app client) built and reviewed; Z4 seen on screen (dark); stopped at the Opus context budget
+
+No new asks from L, P or F (every `unsafe` ask is accepted; L's Network Shortcuts `IShellLink` still not built; P4's ask stays for slice 4).
+
+**Done**
+- `e06eebe` (opus-engineer, session 5's brief). Reviewed by the lead: **accepted**.
+  - `state/index_service.rs`: `Link` trait and `Session<S: Read + Write>` (Hello, Volumes, Snapshot, Changes over `read_stream`). `Mirror` holds a `UsnTree`, `root_frn` (from the first Snapshot record whose parent has record number 5; a snapshot without one is refused) and the journal id and next USN. `job(...)` tries the service and falls back to the S3 `run_job`, with one log line. `refresh(...)` sends `Changes`; on `NEED_SNAPSHOT` or a changed journal id it takes a new snapshot.
+  - `index_store.rs`: a local drive listed by the service, with the setting on, is built from the service and **never saved to the cache**. Its live path is `start_service_live` (`POLL`, asks at most every `refresh_every`), and it shares `install_refreshed` with the S3 swap, so Home's views are still cut. If the mirror cannot be trusted, the source goes into `no_service` and is rebuilt through S3. `kind_totals` is `None` for a service-built drive and for its views. `service_drive` is `None` under `cfg!(test)`.
+  - Setting `use_index_service` (default on, Windows only). **Placed in Settings › Disks** next to "Save search indexes" and "Index memory": there is no Search section, and a new one would touch `views/settings.rs`. Lead accepts; spec says "Settings › Search", so this is a recorded deviation.
+  - **`unsafe` accepted**: `index_service.rs:471` `GetNamedPipeServerProcessId` (the handle is borrowed from a live `File`, the out-pointer is a local). The order is: the SCM says Running and gives the PID (`windows-service` `query_status`), then the pipe opens (access `0x0012019b`, identification-level QOS; std adds `SECURITY_SQOS_PRESENT`), then the PIDs are compared, and only then does Hello go out. A busy pipe is retried for up to 300 ms; a missing pipe fails at once.
+  - Lead re-ran: `index_service` 5 pass, `state::settings` 21 pass. The engineer reported app clippy `-D warnings` and fmt clean.
+- **Z4 on screen** (session 1's fix, item 28), release build with 3b, test instance `target/checkpoint/s3launch.ps1 -Theme night -Fresh`. While C: was indexing, "canon" offers only `Name contains "canon"`, and "2025" only `Name contains "2025"`: no camera, lens or `Taken:` chips (`target/checkpoint/z4-canon-night.png`, `z4-2025-night.png`).
+
+**Known, not fixed (minor, from the engineer's report)**
+- Pipe reads block with no timeout. A service that accepts and then stalls holds one background thread, and the drive shows "building". The server is PID-checked, so it is our own code; a read timeout can come in slice 4.
+- A transient outage during the first Snapshot falls back to a full S3 scan. A failed `Changes` stream after records were applied sends the drive to S3 for the rest of the run.
+- The non-Windows build of `index_service.rs` has not been compiled (checkpoint clippy on Linux decides).
+
+**Left for session 7 (still S4)**
+1. The Z4 light screenshot: the same recipe with `-Theme day`, "canon".
+2. Slice 4:
+   - P4's ask (lane-p.md l.83): stage `disk-atlas-index.exe`, the Z3 checkbox (For everyone only) with its privacy text, and `job.rs` install and uninstall through the service's entry points. Lane P's files only if `lane-p.md` says P is parked; otherwise write it as an ask back.
+   - The service: a log file in service mode, the admin-only-folder guard on its exe path, `install` also starts the service, and a read timeout on the client pipe.
+   - Timings in `performance.md`. The USN enumeration timing still needs Julian: in an **elevated** terminal in the worktree, `$env:DA_USN_DRIVE='C'; cargo test -p disk-atlas-lib usn_enumerate_drive -- --ignored --nocapture`.
+   - The ◆ checkpoint (fmt, workspace clippy, `cargo test --workspace`, light and dark screenshots of the Disks settings page with the new toggle, rebase, fast-forward `dev`).
+3. End-to-end with the real service needs elevation: Julian runs `disk-atlas-index install` and starts it (`sc start DiskAtlasIndex`), then the app should build C: from the service (log line). That goes on his end check.
+
+**Julian's items addressed**: 28 (suggestions without guesses, seen on screen in dark), 27 (the app can take its NTFS index from the service, with a silent fallback to the scan).
