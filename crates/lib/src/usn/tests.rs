@@ -257,6 +257,7 @@ fn rec(i: u64, name_len: usize) -> WireRecord {
         name: "n".repeat(name_len),
         dir: i.is_multiple_of(2),
         deleted: i.is_multiple_of(7),
+        hidden: i.is_multiple_of(3),
     }
 }
 
@@ -445,4 +446,69 @@ fn tree_scan_leaves_out_ntfs_metafiles_and_keeps_hidden() {
     );
     // $UsnJrnl falls out as an orphan; the metafiles themselves are not counted.
     assert_eq!(s.skipped, 1);
+}
+
+#[test]
+fn a_mirror_from_walk_and_wire_changes_scans_like_the_source() {
+    let mut src = UsnTree::new();
+    src.upsert(100, 5, "docs", true).unwrap();
+    src.upsert(101, 100, "a.txt", false).unwrap();
+    src.upsert(102, 5, "b.txt", false).unwrap();
+    src.upsert(3, 5, "$Volume", false).unwrap();
+    // The snapshot: reference numbers, the root's children under the root.
+    let mut snap = Vec::new();
+    src.walk(5, &mut |e| {
+        snap.push(WireRecord {
+            frn: e.frn,
+            parent: e.parent,
+            name: e.name.to_owned(),
+            dir: e.dir,
+            deleted: false,
+            hidden: e.hidden,
+        });
+        ControlFlow::Continue(())
+    });
+    assert_eq!(snap.len(), 3, "metafiles are left out of the walk too");
+    assert_eq!((snap[0].frn, snap[0].parent), (100, 5));
+    let mut mirror = UsnTree::new();
+    for r in &snap {
+        mirror.apply_wire(r).unwrap();
+    }
+    // Then a journal batch: a.txt moves to the root hidden, b.txt goes.
+    let moved = WireRecord {
+        frn: 101,
+        parent: 5,
+        name: "a2.txt".into(),
+        dir: false,
+        deleted: false,
+        hidden: true,
+    };
+    let gone = WireRecord {
+        frn: 102,
+        parent: 5,
+        name: "b.txt".into(),
+        dir: false,
+        deleted: true,
+        hidden: false,
+    };
+    for r in [&moved, &gone] {
+        mirror.apply_wire(r).unwrap();
+        if r.deleted {
+            src.remove(r.frn);
+        } else {
+            src.upsert(r.frn, r.parent, &r.name, r.dir).unwrap();
+        }
+    }
+    let list = |t: &UsnTree| {
+        let mut v = Vec::new();
+        t.walk(5, &mut |e| {
+            v.push((e.frn, e.parent, e.name.to_owned()));
+            ControlFlow::Continue(())
+        });
+        v.sort();
+        v
+    };
+    assert_eq!(list(&mirror), list(&src));
+    assert_eq!(mirror.get(101), Some((5, "a2.txt", false)));
+    assert_eq!(mirror.get(102), None);
 }

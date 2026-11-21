@@ -20,7 +20,6 @@ use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
 use std::sync::PoisonError;
 
-use disk_atlas_lib::fs::NodeKind;
 use disk_atlas_lib::ipc::ProtocolError;
 use disk_atlas_lib::usn::wire::{
     ChunkWriter, MAX_MESSAGE, Reply, Request, WIRE_VERSION, WireRecord, read_request, write_reply,
@@ -126,15 +125,15 @@ fn snapshot<S: Write>(
         let st = volume.read().unwrap_or_else(PoisonError::into_inner);
         let mut writer = ChunkWriter::new(&mut buf, id);
         let mut failed: Option<ProtocolError> = None;
-        st.tree.scan(st.root_frn, &mut |e| {
-            // Scan-local ids stand in for reference numbers: the root's
-            // children name `SCAN_ROOT` (1) as their parent.
+        st.tree.walk(st.root_frn, &mut |e| {
+            // Reference numbers, so the app's mirror can apply `Changes`.
             let rec = WireRecord {
-                frn: u128::from(e.node.0),
-                parent: u128::from(e.parent.0),
+                frn: e.frn,
+                parent: e.parent,
                 name: e.name.to_owned(),
-                dir: e.kind == NodeKind::Directory,
+                dir: e.dir,
                 deleted: false,
+                hidden: e.hidden,
             };
             match writer.push(rec) {
                 Ok(()) => ControlFlow::Continue(()),
@@ -296,7 +295,7 @@ mod tests {
         ));
         let mut names = Vec::new();
         let outcome = read_stream(&mut cur, 2, StreamLimits::default(), &mut |rec| {
-            names.push((rec.name, rec.dir));
+            names.push((rec.frn, rec.parent, rec.name, rec.dir));
             true
         })
         .unwrap();
@@ -309,12 +308,14 @@ mod tests {
             }
         );
         names.sort();
+        // Reference numbers, not scan-local ids: the root's children name
+        // the root (5), so `Changes` records apply to a mirror of these.
         assert_eq!(
             names,
             vec![
-                ("a.txt".to_owned(), false),
-                ("b.txt".to_owned(), false),
-                ("docs".to_owned(), true)
+                (100, 5, "docs".to_owned(), true),
+                (101, 100, "a.txt".to_owned(), false),
+                (102, 5, "b.txt".to_owned(), false),
             ]
         );
         let outcome = read_stream(&mut cur, 3, StreamLimits::default(), &mut |_| true).unwrap();
@@ -336,6 +337,7 @@ mod tests {
             name: "c.txt".into(),
             dir: false,
             deleted: false,
+            hidden: false,
         };
         service
             .get('C')

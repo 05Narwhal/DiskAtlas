@@ -38,7 +38,7 @@ pub mod win;
 pub mod wire;
 
 pub use record::{Record, RecordError, Records};
-pub use tree::UsnTree;
+pub use tree::{TreeEntry, UsnTree};
 #[cfg(windows)]
 pub use win::{JournalInfo, Volume};
 
