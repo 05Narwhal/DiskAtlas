@@ -66,7 +66,7 @@ New module `platform/resident.rs` (Windows; stubs elsewhere), replacing `global_
 - [x] Probe: 11 windows incl. `DiskAtlasResident` and the keeper, all answered in 0 ms, 0 HUNG, 20 s watch clean. CPM and Seelen next to it for an hour while indexing: hand-check (needs S2's indexing anyway).
 - [x] Installer quit for real: ignored test `a_running_disk_atlas_quits_on_request` ended a running `--background` in 0.29 s.
 - [x] Debug-only `DISK_ATLAS_INSTANCE=<tag>` suffixes the single-instance pipe name: lane P's running app took my launch otherwise.
-- [~] Checkpoint ◆: fmt ✓, clippy workspace ✓, `cargo test --workspace` 2520 passed / 58 ignored ✓, dark shot ✓ (General shows the resident toggle and the Win+E row). **Left:** light shot (my script wrote the settings file with a BOM via `Set-Content -Encoding utf8`, so `theme = light` was ignored; write it with `[IO.File]::WriteAllText`, run with `DISK_ATLAS_INSTANCE=lane-s`, scroll to the Quit button), then rebase on `dev` and fast-forward `dev` (`git fetch . x4-s-system:dev` works while no worktree has `dev` checked out).
+- [x] Checkpoint ◆ done (2026-11-22): fmt, clippy, workspace tests ✓; dark and light shots of Settings › General ✓ (`shots/s1-general-light.png`; the Quit button is below the fold, not captured, the shot tool cannot scroll); rebased on `dev` (already up to date) and `dev` fast-forwarded to 110c02c. S1 complete.
 
 ## Julian's items
 
