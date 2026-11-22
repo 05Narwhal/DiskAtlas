@@ -83,3 +83,5 @@ Left / notes:
 Julian's items addressed (spec numbering): 27 (checked on screen).
 
 Next: lane L is done (L1 to L4). Checkpoint: see the hand-off about the dev fast-forward.
+
+Checkpoint (L4): rebased on dev (555b43f, P1 to P3 and F3 in) with no code conflicts, only the spec's "Changes during build" list (kept both sides). Clippy `-D warnings` clean after the rebase; `cargo test -p disk-atlas --bins`: 1142 passed, 1 failed: `media::ffmpeg::tests::an_embedded_subtitle_track_is_extracted` (lane P's P2 test, cue start not within 0.01 s of 0.5 on this machine's ffmpeg; not touched by L). Dev fast-forward pending: the main checkout is on branch `lumen-select` with untracked files, not on dev; `x4-l-chrome` is ahead of dev by L1 to L4 and fast-forwardable.
