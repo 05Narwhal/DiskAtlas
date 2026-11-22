@@ -52,7 +52,7 @@ use crate::state::{
     properties::{Ask, PropertiesEnv, PropertiesWindows, ask_for_selection},
     quick_look::{QuickLook, Tab},
     search::{Search, SearchEvent},
-    sizes::Sizes,
+    sizes::{HostTrees, Sizes},
     sources::{SourceKind, Sources, SourcesEvent},
     space_map::SpaceMap,
     strip::Strip,
@@ -78,6 +78,9 @@ struct Shared {
     sources: Entity<Sources>,
     /// The search indexes: two windows searching one place share one index.
     index_store: Entity<IndexStore>,
+    /// The host's folder sizes: one tree per drive for the life of the process, so a window
+    /// opened later finds the numbers and the drive is not walked again.
+    host_trees: Entity<HostTrees>,
     transfers: Entity<Transfers>,
 }
 
@@ -91,6 +94,7 @@ impl Shared {
         let sources = cx.new(Sources::new);
         let shared = Self {
             index_store: cx.new(|cx| IndexStore::new(sources.clone(), cx)),
+            host_trees: cx.new(|cx| HostTrees::new(sources.clone(), cx)),
             sources,
             transfers: cx.new(|_| Transfers::new()),
         };
@@ -154,6 +158,7 @@ impl Workspace {
         let Shared {
             sources,
             index_store,
+            host_trees,
             transfers,
         } = Shared::get_or_create(cx);
         let navigation = cx.new(|_| Navigation::new());
@@ -170,7 +175,15 @@ impl Workspace {
                 cx,
             )
         });
-        let sizes = cx.new(|cx| Sizes::new(sources.clone(), search.clone(), listing.clone(), cx));
+        let sizes = cx.new(|cx| {
+            Sizes::new(
+                sources.clone(),
+                search.clone(),
+                listing.clone(),
+                host_trees.clone(),
+                cx,
+            )
+        });
         // The Properties windows read these; every menu and key that opens one finds them here.
         PropertiesWindows::install(
             PropertiesEnv::new(

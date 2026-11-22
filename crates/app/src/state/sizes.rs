@@ -35,7 +35,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::poll_fn;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -49,7 +49,7 @@ use disk_atlas_lib::sizes::{
     ClassBytes, HostDir, HostSizes, IndexSizes, Priority, SizeState as HostState, Totals,
     is_network_drive,
 };
-use gpui::{App, Context, Entity, SharedString, Subscription, Task};
+use gpui::{App, Context, Entity, EntityId, EventEmitter, SharedString, Subscription, Task};
 
 use super::listing::Listing;
 use super::loader::Rows;
@@ -539,10 +539,11 @@ pub enum Apply {
 
 /// Merges every batch that was waiting into one pass. Any `Rescan`, or more than
 /// [`MAX_BATCH_DIRS`] different folders, makes it [`Apply::All`]; otherwise the folders are
-/// collapsed to one set in first-seen order with `listed` (the folder a window lists) moved to
-/// the front. `None` when there is nothing to do. So a pass reads at most `MAX_BATCH_DIRS`
-/// folders, and a long burst ends in one background re-measure, never a growing queue.
-pub fn merge_batches(waiting: Vec<WatchBatch>, listed: Option<&Path>) -> Option<Apply> {
+/// collapsed to one set in first-seen order with `listed` (the folders the windows list) moved to
+/// the front, in the order given. `None` when there is nothing to do. So a pass reads at most
+/// `MAX_BATCH_DIRS` folders, and a long burst ends in one background re-measure, never a growing
+/// queue.
+pub fn merge_batches(waiting: Vec<WatchBatch>, listed: &[&Path]) -> Option<Apply> {
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut dirs: Vec<PathBuf> = Vec::new();
     for batch in waiting {
@@ -565,10 +566,31 @@ pub fn merge_batches(waiting: Vec<WatchBatch>, listed: Option<&Path>) -> Option<
     if dirs.is_empty() {
         return None;
     }
-    if let Some(at) = listed.and_then(|listed| dirs.iter().position(|dir| dir == listed)) {
-        dirs[..=at].rotate_right(1);
+    // Last first, so the first listed folder ends up first.
+    for folder in listed.iter().rev() {
+        if let Some(at) = dirs.iter().position(|dir| dir == folder) {
+            dirs[..=at].rotate_right(1);
+        }
     }
     Some(Apply::Dirs(dirs))
+}
+
+/// The folders listed by the windows: one per window, keyed by the window's `Sizes`. The
+/// watcher's `wanted` and the batch thread read it from their own threads, so it is a plain shared
+/// map, locked for a moment.
+type Listed = Mutex<HashMap<EntityId, PathBuf>>;
+
+/// The listed folders that lie under `root`, sorted and without repeats: what "here" means to the
+/// batch thread when several windows list folders of one drive.
+fn listed_here<K>(listed: &HashMap<K, PathBuf>, root: &Path) -> Vec<PathBuf> {
+    let mut here: Vec<PathBuf> = listed
+        .values()
+        .filter(|dir| dir.starts_with(root))
+        .cloned()
+        .collect();
+    here.sort();
+    here.dedup();
+    here
 }
 
 /// Where a watcher's batches go: the tree to correct and what to tell the foreground.
@@ -584,12 +606,12 @@ type BatchMessage = (Arc<Route>, WatchBatch);
 
 /// The one thread that applies watcher batches (`invalidate` reads a folder on the calling
 /// thread, so it must never be the UI thread). It takes every batch waiting at once, merges them
-/// per source ([`merge_batches`]), corrects the tree, and tells the foreground when the listed
+/// per source ([`merge_batches`]), corrects the tree, and tells every window when a listed
 /// folder changed. It ends when every sender is gone.
 fn apply_batches(
     batches: &std::sync::mpsc::Receiver<BatchMessage>,
-    listed: &Mutex<Option<PathBuf>>,
-    signal: &Signal,
+    listed: &Listed,
+    fanout: &Fanout,
 ) {
     while let Ok(first) = batches.recv() {
         let mut waiting = vec![first];
@@ -603,10 +625,11 @@ fn apply_batches(
         }
         let listed = lock(listed).clone();
         for (route, group) in routes {
-            let here = listed.as_deref().filter(|dir| dir.starts_with(&route.root));
+            let here = listed_here(&listed, &route.root);
+            let here: Vec<&Path> = here.iter().map(PathBuf::as_path).collect();
             // One bad folder must not end the thread.
             let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                apply_one(&route, merge_batches(group, here), here, signal);
+                apply_one(&route, merge_batches(group, &here), &here, fanout);
             }));
             if applied.is_err() {
                 tracing::warn!("applying a watcher batch panicked");
@@ -615,16 +638,16 @@ fn apply_batches(
     }
 }
 
-/// Applies one source's merged pass. The listed folder is read first, and the foreground hears of
+/// Applies one source's merged pass. The listed folders are read first, and the windows hear of
 /// it before the rest is read.
-fn apply_one(route: &Route, apply: Option<Apply>, listed: Option<&Path>, signal: &Signal) {
+fn apply_one(route: &Route, apply: Option<Apply>, listed: &[&Path], fanout: &Fanout) {
     match apply {
         None => {}
         Some(Apply::All) => {
             lock(&route.validated).mark_all(Instant::now());
             route.sizes.invalidate_all();
-            if listed.is_some() {
-                signal.refresh(route.source);
+            if !listed.is_empty() {
+                fanout.refresh(route.source);
             }
         }
         Some(Apply::Dirs(dirs)) => {
@@ -635,11 +658,13 @@ fn apply_one(route: &Route, apply: Option<Apply>, listed: Option<&Path>, signal:
                     validated.mark(dir, now);
                 }
             }
-            let hit = listed.is_some_and(|listed| dirs.first().is_some_and(|d| d == listed));
+            let hit = dirs
+                .first()
+                .is_some_and(|first| listed.iter().any(|listed| *listed == first));
             for (n, dir) in dirs.iter().enumerate() {
                 route.sizes.invalidate(dir);
                 if hit && n == 0 {
-                    signal.refresh(route.source);
+                    fanout.refresh(route.source);
                 }
             }
         }
@@ -712,6 +737,42 @@ impl Signal {
     }
 }
 
+/// The signals of every window, to push to from the engine's threads. A window registers its
+/// [`Signal`] once; one that was dropped is pruned on the next push.
+#[derive(Default)]
+pub struct Fanout {
+    signals: Mutex<Vec<Weak<Signal>>>,
+}
+
+impl Fanout {
+    fn register(&self, signal: &Arc<Signal>) {
+        let mut signals = lock(&self.signals);
+        signals.retain(|weak| weak.strong_count() > 0);
+        signals.push(Arc::downgrade(signal));
+    }
+
+    /// Runs `push` on every live signal; short locks only.
+    fn each(&self, push: impl Fn(&Signal)) {
+        lock(&self.signals).retain(|weak| match weak.upgrade() {
+            Some(signal) => {
+                push(&signal);
+                true
+            }
+            None => false,
+        });
+    }
+
+    /// Totals changed in the tree of `source`.
+    fn changed(&self, source: SourceId) {
+        self.each(|signal| signal.changed(source));
+    }
+
+    /// A folder listed from `source` was reported changed.
+    fn refresh(&self, source: SourceId) {
+        self.each(|signal| signal.refresh(source));
+    }
+}
+
 /// How a host source's watcher stands.
 enum WatcherSlot {
     /// Not wanted (`watch_changes` is off).
@@ -736,8 +797,9 @@ struct HostTable {
     validated: Arc<Mutex<Validated>>,
     /// Serialises the jobs that queue work in the tree, so a slow one cannot land after a newer.
     gate: Arc<Mutex<()>>,
-    /// The number of the newest such job: an older one skips its `request` and `refocus`.
-    latest: Arc<AtomicU64>,
+    /// Per window, the number of its newest such job: an older one skips its `request` and
+    /// `refocus`. A window's request never cancels another window's.
+    latest: HashMap<EntityId, Arc<AtomicU64>>,
 }
 
 enum HostSlot {
@@ -750,7 +812,7 @@ enum HostSlot {
 }
 
 /// Hands a table's parts to the background executor to stop (they join threads).
-fn retire(sizes: Arc<HostSizes>, watcher: Option<Arc<Watcher>>, cx: &mut Context<Sizes>) {
+fn retire(sizes: Arc<HostSizes>, watcher: Option<Arc<Watcher>>, cx: &mut Context<HostTrees>) {
     cx.background_executor()
         .spawn(async move {
             drop(watcher);
@@ -779,28 +841,34 @@ impl Drop for Job {
     }
 }
 
-/// The size tables of the sources whose index is built, the trees of the host sources, and the
-/// volume check.
-pub struct Sizes {
+/// What [`HostTrees`] tells the windows.
+#[derive(Clone)]
+pub enum HostTreesEvent {
+    /// The tree of a host source is made: every window gives it to its listing.
+    Ready {
+        source: SourceId,
+        sizes: Arc<HostSizes>,
+    },
+    /// The host source went away.
+    Gone { source: SourceId },
+    /// A folder was queued in the tree of `source`: the listings look their rows up again.
+    Measured { source: SourceId },
+}
+
+/// The host's folder trees, one per source, for the life of the process: every window shares
+/// them, so a window opened later finds the tree, and the numbers, already there and the drive is
+/// not walked again. It owns the trees, their watchers, the batch thread and the saving; a
+/// window's [`Sizes`] registers its [`Signal`] and tells it which folder the window shows.
+pub struct HostTrees {
     sources: Entity<Sources>,
-    search: Entity<Search>,
-    listing: Entity<Listing>,
-    tables: HashMap<SourceId, Built>,
-    jobs: HashMap<SourceId, Job>,
-    check: Option<Task<()>>,
     /// The tree and watcher of each host source that has shown a folder.
     hosts: HashMap<SourceId, HostSlot>,
-    /// The folder the listing shows, for the watcher's `wanted`: it asks from its own thread, so
-    /// this is a plain shared value, locked for a moment.
-    listed: Arc<Mutex<Option<PathBuf>>>,
-    /// What the listing showed when it last changed: (source, folder, load number).
-    seen: Option<(SourceId, NodeId, u64)>,
-    /// The host folder shown now.
-    shown: Option<(SourceId, PathBuf)>,
+    /// The folder each window lists, for the watcher's `wanted` and the batch thread.
+    listed: Arc<Listed>,
+    /// The host folder each window shows now.
+    shown: HashMap<EntityId, (SourceId, PathBuf)>,
     /// The settings the host sizes follow, as last seen.
     switches: Switches,
-    /// True while a listing refresh waits out [`LIST_REFRESH`].
-    refresh_pending: bool,
     /// Numbers the watcher starts, so an answer for one that was replaced is dropped.
     watcher_serial: u64,
     /// Host sources whose numbers changed since they were last saved (x1 3.11).
@@ -814,46 +882,46 @@ pub struct Sizes {
     /// ([`saved_sizes::save_at`]).
     first_change: Instant,
     last_change: Instant,
-    signal: Arc<Signal>,
+    /// Every window's signal, and this one's own.
+    fanout: Arc<Fanout>,
     /// The watchers' sinks send here; one thread applies what arrives.
     batches: std::sync::mpsc::Sender<BatchMessage>,
     _drain: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
-impl Sizes {
-    /// Follows `search` for finished indexes, `sources` for sources that went away, `listing` for
-    /// the host folder shown, and the settings for `folder_sizes` and `watch_changes`.
-    pub fn new(
-        sources: Entity<Sources>,
-        search: Entity<Search>,
-        listing: Entity<Listing>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+impl EventEmitter<HostTreesEvent> for HostTrees {}
+
+impl HostTrees {
+    /// Follows `sources` for host sources that went away and the settings for `folder_sizes`,
+    /// `folder_sizes_network` and `watch_changes`.
+    pub fn new(sources: Entity<Sources>, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
-            cx.subscribe(&search, |this, _search, event: &SearchEvent, cx| {
-                if let SearchEvent::IndexReady { source, index } = event {
-                    this.index_ready(*source, Arc::clone(index), cx);
-                }
-            }),
             cx.subscribe(&sources, |this, _sources, event: &SourcesEvent, cx| {
                 if matches!(event, SourcesEvent::Changed) {
                     this.forget_gone(cx);
                 }
             }),
-            cx.observe(&listing, |this, _listing, cx| this.listing_changed(cx)),
             cx.observe_global::<Settings>(|this, cx| this.settings_changed(cx)),
             // No save at quit: GPUI gives all quit tasks together 100 ms (`SHUTDOWN_TIMEOUT`),
             // too little for a big drive. Sizes are saved when they settle (`mark_unsaved`).
         ];
+        let fanout = Arc::new(Fanout::default());
+        // This one's own signal: totals that changed are saved when they settle.
         let signal = Arc::new(Signal::default());
-        let waiting = Arc::clone(&signal);
-        // One foreground task takes what the engine's threads push, and repaints at most every
-        // `SIZE_REPAINT`.
+        fanout.register(&signal);
         let drain = cx.spawn(async move |this, cx| {
+            // `signal` lives in this task: it is what keeps the registration alive.
             loop {
-                let taken = waiting.wait().await;
-                if this.update(cx, |this, cx| this.drain(taken, cx)).is_err() {
+                let taken = signal.wait().await;
+                if this
+                    .update(cx, |this, cx| {
+                        for source in taken.changed {
+                            this.mark_unsaved(source, cx);
+                        }
+                    })
+                    .is_err()
+                {
                     break;
                 }
                 cx.background_executor().timer(SIZE_REPAINT).await;
@@ -861,9 +929,9 @@ impl Sizes {
         });
         // The one thread that applies watcher batches. It ends when the last sender is dropped
         // (the app's, and one in each running watcher's sink).
-        let listed = Arc::new(Mutex::new(None));
+        let listed: Arc<Listed> = Arc::new(Mutex::new(HashMap::new()));
         let (batches, inbox) = std::sync::mpsc::channel::<BatchMessage>();
-        let (for_thread, wake) = (Arc::clone(&listed), Arc::clone(&signal));
+        let (for_thread, wake) = (Arc::clone(&listed), Arc::clone(&fanout));
         if let Err(error) = std::thread::Builder::new()
             .name("disk-atlas-batches".into())
             .spawn(move || apply_batches(&inbox, &for_thread, &wake))
@@ -872,65 +940,74 @@ impl Sizes {
         }
         Self {
             sources,
-            search,
-            listing,
-            tables: HashMap::new(),
-            jobs: HashMap::new(),
-            check: None,
             hosts: HashMap::new(),
             listed,
-            seen: None,
-            shown: None,
+            shown: HashMap::new(),
             switches: Switches::current(cx),
-            refresh_pending: false,
             watcher_serial: 0,
             unsaved: HashSet::new(),
             save_timer: None,
             last_save: Instant::now(),
             first_change: Instant::now(),
             last_change: Instant::now(),
-            signal,
+            fanout,
             batches,
             _drain: drain,
             _subscriptions: subscriptions,
         }
     }
 
-    /// The listing changed: when it shows another host folder, or loaded it again, the folder is
-    /// asked of its tree (`folder_shown`). Cheap for every other change.
-    fn listing_changed(&mut self, cx: &mut Context<Self>) {
-        let key = self.listing.read(cx).host_view_key();
-        if key == self.seen {
-            return;
-        }
-        self.seen = key;
-        let folder = key.and_then(|(source, ..)| {
-            self.listing
-                .read(cx)
-                .host_folder_path(cx)
-                .map(|path| (source, path))
-        });
-        match folder {
-            Some((source, path)) => self.folder_shown(source, path, cx),
-            None => {
-                self.shown = None;
-                *lock(&self.listed) = None;
-            }
-        }
+    /// A window's signal gets what the engine's threads push (held weakly: a closed window's
+    /// is pruned).
+    fn register(&self, signal: &Arc<Signal>) {
+        self.fanout.register(signal);
     }
 
-    /// From the listing, when a host folder is shown: creates the tree (and the watcher) on first
+    /// The trees that are made, for a window opened after them.
+    fn ready_trees(&self) -> Vec<(SourceId, Arc<HostSizes>)> {
+        self.hosts
+            .iter()
+            .filter_map(|(id, slot)| match slot {
+                HostSlot::Ready(table) => Some((*id, Arc::clone(&table.sizes))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The window `window` shows a host folder: creates the tree (and the watcher) on first
     /// use, queues the folder as the setting `folder_sizes` says, and drops the unfinished work of
     /// the folder that was left. A folder whose numbers are older than [`REVALIDATE_AFTER`] is
     /// read again first. Nothing here touches a disk on the calling thread.
-    fn folder_shown(&mut self, source: SourceId, dir: PathBuf, cx: &mut Context<Self>) {
-        *lock(&self.listed) = Some(dir.clone());
-        self.shown = Some((source, dir.clone()));
+    fn folder_shown(
+        &mut self,
+        window: EntityId,
+        source: SourceId,
+        dir: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        lock(&self.listed).insert(window, dir.clone());
+        self.shown.insert(window, (source, dir.clone()));
         match self.hosts.get(&source) {
             None => self.create_host(source, cx),
-            Some(HostSlot::Ready(_)) => self.measure(source, dir, cx),
-            // Creating: `host_created` measures the folder shown by then. Skipped: no sizes.
+            Some(HostSlot::Ready(_)) => self.measure(window, source, dir, cx),
+            // Creating: `host_created` measures the folders shown by then. Skipped: no sizes.
             Some(HostSlot::Creating | HostSlot::Skipped) => {}
+        }
+    }
+
+    /// The window `window` shows no host folder now.
+    fn unshown(&mut self, window: EntityId) {
+        self.shown.remove(&window);
+        lock(&self.listed).remove(&window);
+    }
+
+    /// The window `window` is gone.
+    fn window_gone(&mut self, window: EntityId) {
+        self.unshown(window);
+        for slot in self.hosts.values_mut() {
+            if let HostSlot::Ready(table) = slot {
+                table.latest.remove(&window);
+            }
         }
     }
 
@@ -948,7 +1025,7 @@ impl Sizes {
         self.hosts.insert(source, HostSlot::Creating);
         let network_ok = self.switches.network;
         let load_saved = self.switches.mode != Mode::Off;
-        let signal = Arc::clone(&self.signal);
+        let fanout = Arc::clone(&self.fanout);
         cx.spawn(async move |this, cx| {
             let place = root.clone();
             let made = cx
@@ -960,7 +1037,7 @@ impl Sizes {
                     let serial = crate::platform::volume::serial(&place);
                     let sizes = Arc::new(HostSizes::new(
                         place.clone(),
-                        Box::new(move || signal.changed(source)),
+                        Box::new(move || fanout.changed(source)),
                     ));
                     // The saved numbers show at once; the quiet walk in `host_created` corrects
                     // them. A drive whose serial is unknown or changed loads nothing.
@@ -1016,42 +1093,68 @@ impl Sizes {
                 watcher: WatcherSlot::Off,
                 validated: Arc::new(Mutex::new(Validated::new(Instant::now()))),
                 gate: Arc::new(Mutex::new(())),
-                latest: Arc::new(AtomicU64::new(0)),
+                latest: HashMap::new(),
             }),
         );
-        self.listing.update(cx, |listing, cx| {
-            listing.set_host(source, Some(Arc::clone(&sizes)), cx)
+        cx.emit(HostTreesEvent::Ready {
+            source,
+            sizes: Arc::clone(&sizes),
         });
         if self.switches.watch {
             self.start_watcher(source, cx);
         }
-        let shown = self
-            .shown
-            .clone()
-            .filter(|(shown, _)| *shown == source)
-            .map(|(_, dir)| dir);
+        let windows = self.windows_showing(source);
         if seeded {
             // The saved numbers are on screen; read every folder again behind all other work,
             // the one shown first. Folders keep reading as measured while this runs.
-            let (tree, first) = (Arc::clone(&sizes), shown.clone());
+            let (tree, first) = (
+                Arc::clone(&sizes),
+                windows.first().map(|(_, dir)| dir.clone()),
+            );
             cx.background_executor()
                 .spawn(async move { tree.refresh_saved(first.as_deref()) })
                 .detach();
         }
-        if let Some(dir) = shown {
-            self.measure(source, dir, cx);
+        for (window, dir) in windows {
+            self.measure(window, source, dir, cx);
         }
     }
 
-    /// Asks the tree of `source` for `dir` as [`plan`] says, on the background executor, then
-    /// lets the listing look its rows up again.
-    fn measure(&mut self, source: SourceId, dir: PathBuf, cx: &mut Context<Self>) {
+    /// The windows that show a folder of `source`, with the folder.
+    fn windows_showing(&self, source: SourceId) -> Vec<(EntityId, PathBuf)> {
+        self.shown
+            .iter()
+            .filter(|(_, (shown, _))| *shown == source)
+            .map(|(window, (_, dir))| (*window, dir.clone()))
+            .collect()
+    }
+
+    /// Asks the tree of `source` for `dir` (shown by `window`) as [`plan`] says, on the
+    /// background executor, then lets the listings look their rows up again. What the unfinished
+    /// work keeps includes the folders other windows show in this tree, and the newest-request
+    /// check is per window, so one window's request never cancels another's.
+    fn measure(
+        &mut self,
+        window: EntityId,
+        source: SourceId,
+        dir: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
         let mode = self.switches.mode;
+        let others: Vec<PathBuf> = self
+            .shown
+            .iter()
+            .filter(|(other, (shown, _))| **other != window && *shown == source)
+            .map(|(_, (_, dir))| dir.clone())
+            .collect();
         let Some(HostSlot::Ready(table)) = self.hosts.get_mut(&source) else {
             return;
         };
         let stale = lock(&table.validated).touch(&dir, Instant::now());
-        let plan = plan(mode, &table.root, &dir, stale);
+        let mut plan = plan(mode, &table.root, &dir, stale);
+        if let Some(keep) = &mut plan.refocus {
+            keep.extend(others);
+        }
         let sizes = Arc::clone(&table.sizes);
         let root = table.root.clone();
         let watcher = match &table.watcher {
@@ -1059,7 +1162,7 @@ impl Sizes {
             _ => None,
         };
         let gate = Arc::clone(&table.gate);
-        let latest = Arc::clone(&table.latest);
+        let latest = Arc::clone(table.latest.entry(window).or_default());
         let turn = latest.fetch_add(1, Ordering::SeqCst) + 1;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -1068,7 +1171,8 @@ impl Sizes {
                     if plan.invalidate {
                         sizes.invalidate(&dir);
                     }
-                    // A newer job has taken over: its own plan covers this folder's successor.
+                    // A newer job of this window has taken over: its own plan covers this
+                    // folder's successor.
                     if latest.load(Ordering::SeqCst) == turn {
                         for (path, priority) in &plan.requests {
                             sizes.request(path, *priority);
@@ -1084,11 +1188,8 @@ impl Sizes {
                     }
                 })
                 .await;
-            this.update(cx, |this, cx| {
-                this.listing
-                    .update(cx, |listing, cx| listing.host_tick(source, cx));
-            })
-            .ok();
+            this.update(cx, |_, cx| cx.emit(HostTreesEvent::Measured { source }))
+                .ok();
         })
         .detach();
     }
@@ -1122,7 +1223,7 @@ impl Sizes {
                     Watcher::new(
                         &place,
                         Box::new(move |folder| {
-                            sizes.knows(folder) || lock(&listed).as_deref() == Some(folder)
+                            sizes.knows(folder) || lock(&listed).values().any(|dir| dir == folder)
                         }),
                         // The sink only hands the batch to the batch thread.
                         Box::new(move |batch| {
@@ -1176,10 +1277,8 @@ impl Sizes {
             table.watcher = WatcherSlot::On(watcher);
         }
         // On Linux the watcher covers the open folder's neighbourhood: tell it which.
-        if let Some((shown, dir)) = self.shown.clone()
-            && shown == source
-        {
-            self.measure(source, dir, cx);
+        for (window, dir) in self.windows_showing(source) {
+            self.measure(window, source, dir, cx);
         }
     }
 
@@ -1222,32 +1321,9 @@ impl Sizes {
             self.hosts
                 .retain(|_, slot| !matches!(slot, HostSlot::Skipped));
         }
-        if (now.network != before.network || now.mode != before.mode)
-            && let Some((source, dir)) = self.shown.clone()
-        {
-            self.folder_shown(source, dir, cx);
-        }
-    }
-
-    /// Takes what the engine's threads pushed: repaints the rows, and reads the listing again when
-    /// the batch thread says its folder changed. The batches themselves never come here: the
-    /// batch thread applies them.
-    fn drain(&mut self, taken: Taken, cx: &mut Context<Self>) {
-        if !taken.changed.is_empty() {
-            for source in taken.changed {
-                self.listing
-                    .update(cx, |listing, cx| listing.host_tick(source, cx));
-                self.mark_unsaved(source, cx);
-            }
-            cx.notify();
-        }
-        for source in taken.refresh {
-            if self
-                .shown
-                .as_ref()
-                .is_some_and(|(shown, _)| *shown == source)
-            {
-                self.schedule_list_refresh(cx);
+        if now.network != before.network || now.mode != before.mode {
+            for (window, (source, dir)) in self.shown.clone() {
+                self.folder_shown(window, source, dir, cx);
             }
         }
     }
@@ -1314,6 +1390,202 @@ impl Sizes {
         async move {
             for job in jobs {
                 job.await;
+            }
+        }
+    }
+
+    /// Stops the watcher and workers of a host source that is no longer listed.
+    fn forget_gone(&mut self, cx: &mut Context<Self>) {
+        let sources = self.sources.read(cx);
+        let gone: Vec<SourceId> = self
+            .hosts
+            .keys()
+            .filter(|id| sources.source(**id).is_none())
+            .copied()
+            .collect();
+        for id in gone {
+            self.source_closed(id, cx);
+            cx.emit(HostTreesEvent::Gone { source: id });
+        }
+    }
+
+    /// The host source `id` went away: its tree and watcher are stopped off the UI thread.
+    fn source_closed(&mut self, id: SourceId, cx: &mut Context<Self>) {
+        if let Some(HostSlot::Ready(table)) = self.hosts.remove(&id) {
+            let HostTable { sizes, watcher, .. } = table;
+            let watcher = match watcher {
+                WatcherSlot::On(watcher) => Some(watcher),
+                _ => None,
+            };
+            retire(sizes, watcher, cx);
+        }
+        let mut listed = lock(&self.listed);
+        self.shown.retain(|window, (shown, _)| {
+            let keep = *shown != id;
+            if !keep {
+                listed.remove(window);
+            }
+            keep
+        });
+    }
+}
+
+/// The size tables of the sources whose index is built, this window's view of the host trees
+/// ([`HostTrees`], shared by every window), and the volume check.
+pub struct Sizes {
+    sources: Entity<Sources>,
+    search: Entity<Search>,
+    listing: Entity<Listing>,
+    trees: Entity<HostTrees>,
+    tables: HashMap<SourceId, Built>,
+    jobs: HashMap<SourceId, Job>,
+    check: Option<Task<()>>,
+    /// The host trees that are made, as last told.
+    ready: HashMap<SourceId, Arc<HostSizes>>,
+    /// What the listing showed when it last changed: (source, folder, load number).
+    seen: Option<(SourceId, NodeId, u64)>,
+    /// The host source whose folder is shown now.
+    shown: Option<SourceId>,
+    /// True while a listing refresh waits out [`LIST_REFRESH`].
+    refresh_pending: bool,
+    _drain: Task<()>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Sizes {
+    /// Follows `search` for finished indexes, `sources` for sources that went away, `listing` for
+    /// the host folder shown, and `trees` for the host trees.
+    pub fn new(
+        sources: Entity<Sources>,
+        search: Entity<Search>,
+        listing: Entity<Listing>,
+        trees: Entity<HostTrees>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (weak, window) = (trees.downgrade(), cx.entity_id());
+        let subscriptions = vec![
+            cx.subscribe(&search, |this, _search, event: &SearchEvent, cx| {
+                if let SearchEvent::IndexReady { source, index } = event {
+                    this.index_ready(*source, Arc::clone(index), cx);
+                }
+            }),
+            cx.subscribe(&sources, |this, _sources, event: &SourcesEvent, cx| {
+                if matches!(event, SourcesEvent::Changed) {
+                    this.forget_gone(cx);
+                }
+            }),
+            cx.subscribe(&trees, |this, _trees, event: &HostTreesEvent, cx| {
+                this.trees_event(event, cx)
+            }),
+            cx.observe(&listing, |this, _listing, cx| this.listing_changed(cx)),
+            cx.on_release(move |_, cx| {
+                weak.update(cx, |trees, _| trees.window_gone(window)).ok();
+            }),
+        ];
+        let signal = Arc::new(Signal::default());
+        trees.read(cx).register(&signal);
+        // One foreground task takes what the engine's threads push, and repaints at most every
+        // `SIZE_REPAINT`. It holds the signal: the trees keep only a weak reference.
+        let drain = cx.spawn(async move |this, cx| {
+            loop {
+                let taken = signal.wait().await;
+                if this.update(cx, |this, cx| this.drain(taken, cx)).is_err() {
+                    break;
+                }
+                cx.background_executor().timer(SIZE_REPAINT).await;
+            }
+        });
+        // Trees made before this window opened: no walk, they are given to the listing at once.
+        let ready: HashMap<SourceId, Arc<HostSizes>> =
+            trees.read(cx).ready_trees().into_iter().collect();
+        for (source, sizes) in &ready {
+            listing.update(cx, |listing, cx| {
+                listing.set_host(*source, Some(Arc::clone(sizes)), cx)
+            });
+        }
+        Self {
+            sources,
+            search,
+            listing,
+            trees,
+            tables: HashMap::new(),
+            jobs: HashMap::new(),
+            check: None,
+            ready,
+            seen: None,
+            shown: None,
+            refresh_pending: false,
+            _drain: drain,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// From [`HostTrees`].
+    fn trees_event(&mut self, event: &HostTreesEvent, cx: &mut Context<Self>) {
+        match event {
+            HostTreesEvent::Ready { source, sizes } => {
+                self.ready.insert(*source, Arc::clone(sizes));
+                self.listing.update(cx, |listing, cx| {
+                    listing.set_host(*source, Some(Arc::clone(sizes)), cx)
+                });
+            }
+            HostTreesEvent::Gone { source } => {
+                self.ready.remove(source);
+                self.listing
+                    .update(cx, |listing, cx| listing.set_host(*source, None, cx));
+                if self.shown == Some(*source) {
+                    self.shown = None;
+                }
+            }
+            HostTreesEvent::Measured { source } => {
+                self.listing
+                    .update(cx, |listing, cx| listing.host_tick(*source, cx));
+            }
+        }
+    }
+
+    /// The listing changed: when it shows another host folder, or loaded it again, the folder is
+    /// asked of its tree (`HostTrees::folder_shown`). Cheap for every other change.
+    fn listing_changed(&mut self, cx: &mut Context<Self>) {
+        let key = self.listing.read(cx).host_view_key();
+        if key == self.seen {
+            return;
+        }
+        self.seen = key;
+        let folder = key.and_then(|(source, ..)| {
+            self.listing
+                .read(cx)
+                .host_folder_path(cx)
+                .map(|path| (source, path))
+        });
+        let window = cx.entity_id();
+        match folder {
+            Some((source, path)) => {
+                self.shown = Some(source);
+                self.trees
+                    .update(cx, |trees, cx| trees.folder_shown(window, source, path, cx));
+            }
+            None => {
+                self.shown = None;
+                self.trees.update(cx, |trees, _| trees.unshown(window));
+            }
+        }
+    }
+
+    /// Takes what the engine's threads pushed: repaints the rows, and reads the listing again when
+    /// the batch thread says its folder changed. The batches themselves never come here: the
+    /// batch thread applies them.
+    fn drain(&mut self, taken: Taken, cx: &mut Context<Self>) {
+        if !taken.changed.is_empty() {
+            for source in taken.changed {
+                self.listing
+                    .update(cx, |listing, cx| listing.host_tick(source, cx));
+            }
+            cx.notify();
+        }
+        for source in taken.refresh {
+            if self.shown == Some(source) {
+                self.schedule_list_refresh(cx);
             }
         }
     }
@@ -1427,10 +1699,7 @@ impl Sizes {
     /// The measured tree of a host source, once made. Querying it (`classes`, `children`) is
     /// O(subtree): do that on the background executor.
     pub fn host(&self, source: SourceId) -> Option<Arc<HostSizes>> {
-        match self.hosts.get(&source) {
-            Some(HostSlot::Ready(table)) => Some(Arc::clone(&table.sizes)),
-            _ => None,
-        }
+        self.ready.get(&source).cloned()
     }
 
     /// True when the table of `source` is a lower bound: the bar says "at least X counted".
@@ -1458,44 +1727,24 @@ impl Sizes {
         Some((Arc::clone(&item.fs), image))
     }
 
-    /// Drops the tables of sources that are no longer listed, and stops the watcher and workers of
-    /// a host source that went.
+    /// Drops the tables of sources that are no longer listed (the host trees follow `Sources`
+    /// themselves).
     fn forget_gone(&mut self, cx: &mut Context<Self>) {
         let sources = self.sources.read(cx);
         let gone: Vec<SourceId> = self
             .tables
             .keys()
             .chain(self.jobs.keys())
-            .chain(self.hosts.keys())
             .filter(|id| sources.source(**id).is_none())
             .copied()
             .collect();
         for id in gone {
             self.tables.remove(&id);
             self.jobs.remove(&id);
-            self.listing.update(cx, |listing, cx| {
-                listing.set_table(id, None, cx);
-                listing.set_host(id, None, cx);
-            });
-            self.source_closed(id, cx);
+            self.listing
+                .update(cx, |listing, cx| listing.set_table(id, None, cx));
         }
         cx.notify();
-    }
-
-    /// The host source `id` went away: its tree and watcher are stopped off the UI thread.
-    fn source_closed(&mut self, id: SourceId, cx: &mut Context<Self>) {
-        if let Some(HostSlot::Ready(table)) = self.hosts.remove(&id) {
-            let HostTable { sizes, watcher, .. } = table;
-            let watcher = match watcher {
-                WatcherSlot::On(watcher) => Some(watcher),
-                _ => None,
-            };
-            retire(sizes, watcher, cx);
-        }
-        if self.shown.as_ref().is_some_and(|(shown, _)| *shown == id) {
-            self.shown = None;
-            *lock(&self.listed) = None;
-        }
     }
 
     /// When the window becomes active, and on F5: compares what each table was built from with
@@ -1727,8 +1976,8 @@ mod tests {
 
     #[test]
     fn nothing_waiting_does_nothing() {
-        assert_eq!(merge_batches(vec![], None), None);
-        assert_eq!(merge_batches(vec![dirs(&[])], Some(Path::new("/a"))), None);
+        assert_eq!(merge_batches(vec![], &[]), None);
+        assert_eq!(merge_batches(vec![dirs(&[])], &[Path::new("/a")]), None);
     }
 
     #[test]
@@ -1739,7 +1988,7 @@ mod tests {
                 dirs(&["/b", "/c", "/a"]),
                 dirs(&["/d"]),
             ],
-            Some(Path::new("/c")),
+            &[Path::new("/c")],
         );
         assert_eq!(
             merged,
@@ -1748,18 +1997,64 @@ mod tests {
             ))
         );
         // Without a listed folder (or one not in the set) the order is the first-seen one.
-        let merged = merge_batches(vec![dirs(&["/b", "/a"]), dirs(&["/b"])], None);
+        let merged = merge_batches(vec![dirs(&["/b", "/a"]), dirs(&["/b"])], &[]);
         assert_eq!(
             merged,
             Some(Apply::Dirs(
                 ["/b", "/a"].iter().map(PathBuf::from).collect()
             ))
         );
-        let merged = merge_batches(vec![dirs(&["/b", "/a"])], Some(Path::new("/z")));
+        let merged = merge_batches(vec![dirs(&["/b", "/a"])], &[Path::new("/z")]);
         assert_eq!(
             merged,
             Some(Apply::Dirs(
                 ["/b", "/a"].iter().map(PathBuf::from).collect()
+            ))
+        );
+    }
+
+    #[test]
+    fn the_engines_callbacks_reach_every_window_and_a_closed_one_is_pruned() {
+        let fanout = Fanout::default();
+        let (a, b) = (Arc::new(Signal::default()), Arc::new(Signal::default()));
+        fanout.register(&a);
+        fanout.register(&b);
+        let source = SourceId::for_test(1);
+        fanout.changed(source);
+        fanout.refresh(source);
+        for signal in [&a, &b] {
+            let pending = lock(&signal.pending);
+            assert!(pending.changed.contains(&source) && pending.refresh.contains(&source));
+        }
+        drop(b);
+        fanout.changed(SourceId::for_test(2));
+        assert_eq!(lock(&fanout.signals).len(), 1);
+        assert!(lock(&a.pending).changed.contains(&SourceId::for_test(2)));
+    }
+
+    #[test]
+    fn folders_listed_in_several_windows_are_all_here_and_all_read_first() {
+        let listed: HashMap<u8, PathBuf> = [
+            (1, PathBuf::from("/data/b")),
+            (2, PathBuf::from("/data/a")),
+            (3, PathBuf::from("/data/a")),
+            (4, PathBuf::from("/other/x")),
+        ]
+        .into();
+        let here = listed_here(&listed, Path::new("/data"));
+        assert_eq!(here, [PathBuf::from("/data/a"), PathBuf::from("/data/b")]);
+        let refs: Vec<&Path> = here.iter().map(PathBuf::as_path).collect();
+        let merged = merge_batches(
+            vec![dirs(&["/data/c", "/data/b", "/data/d", "/data/a"])],
+            &refs,
+        );
+        assert_eq!(
+            merged,
+            Some(Apply::Dirs(
+                ["/data/a", "/data/b", "/data/c", "/data/d"]
+                    .iter()
+                    .map(PathBuf::from)
+                    .collect()
             ))
         );
     }
@@ -1774,28 +2069,28 @@ mod tests {
 
     #[test]
     fn exactly_the_limit_stays_folders_and_one_more_is_everything() {
-        let at_limit = merge_batches(vec![many(0, MAX_BATCH_DIRS)], None);
+        let at_limit = merge_batches(vec![many(0, MAX_BATCH_DIRS)], &[]);
         assert!(matches!(&at_limit, Some(Apply::Dirs(d)) if d.len() == MAX_BATCH_DIRS));
         // Two batches that overlap: the union counts, not the sum.
-        let overlapping = merge_batches(vec![many(0, MAX_BATCH_DIRS), many(0, 100)], None);
+        let overlapping = merge_batches(vec![many(0, MAX_BATCH_DIRS), many(0, 100)], &[]);
         assert!(matches!(&overlapping, Some(Apply::Dirs(d)) if d.len() == MAX_BATCH_DIRS));
         // One more different folder: a single `invalidate_all`, no folder read.
-        let over = merge_batches(vec![many(0, MAX_BATCH_DIRS), many(MAX_BATCH_DIRS, 1)], None);
+        let over = merge_batches(vec![many(0, MAX_BATCH_DIRS), many(MAX_BATCH_DIRS, 1)], &[]);
         assert_eq!(over, Some(Apply::All));
-        let over = merge_batches(vec![many(0, MAX_BATCH_DIRS + 1)], Some(Path::new("/d0")));
+        let over = merge_batches(vec![many(0, MAX_BATCH_DIRS + 1)], &[Path::new("/d0")]);
         assert_eq!(over, Some(Apply::All));
     }
 
     #[test]
     fn any_rescan_is_everything() {
         assert_eq!(
-            merge_batches(vec![WatchBatch::Rescan], None),
+            merge_batches(vec![WatchBatch::Rescan], &[]),
             Some(Apply::All)
         );
         assert_eq!(
             merge_batches(
                 vec![dirs(&["/a"]), WatchBatch::Rescan, dirs(&["/b"])],
-                Some(Path::new("/a"))
+                &[Path::new("/a")]
             ),
             Some(Apply::All)
         );
@@ -1821,7 +2116,8 @@ mod tests {
         struct Env {
             dir: PathBuf,
             listing: Entity<Listing>,
-            sizes: Entity<Sizes>,
+            _sizes: Entity<Sizes>,
+            trees: Entity<HostTrees>,
             source: SourceId,
             _sources: Entity<Sources>,
             _search: Entity<Search>,
@@ -1874,8 +2170,16 @@ mod tests {
                     cx,
                 )
             });
-            let sizes =
-                cx.new(|cx| Sizes::new(sources.clone(), search.clone(), listing.clone(), cx));
+            let trees = cx.new(|cx| HostTrees::new(sources.clone(), cx));
+            let sizes = cx.new(|cx| {
+                Sizes::new(
+                    sources.clone(),
+                    search.clone(),
+                    listing.clone(),
+                    trees.clone(),
+                    cx,
+                )
+            });
             let source = cx.update(|cx| {
                 let source = sources
                     .update(cx, |sources, cx| sources.add_host_for_test(dir.clone(), cx))
@@ -1889,7 +2193,8 @@ mod tests {
             Env {
                 dir,
                 listing,
-                sizes,
+                _sizes: sizes,
+                trees,
                 source,
                 _sources: sources,
                 _search: search,
@@ -1993,7 +2298,7 @@ mod tests {
             fn watching(&self, cx: &mut TestAppContext) -> bool {
                 cx.update(|cx| {
                     matches!(
-                        self.sizes.read(cx).hosts.get(&self.source),
+                        self.trees.read(cx).hosts.get(&self.source),
                         Some(HostSlot::Ready(HostTable {
                             watcher: WatcherSlot::On(_),
                             ..
@@ -2003,7 +2308,7 @@ mod tests {
             }
 
             fn tree(&self, cx: &mut TestAppContext) -> Option<Arc<HostSizes>> {
-                cx.update(|cx| match self.sizes.read(cx).hosts.get(&self.source) {
+                cx.update(|cx| match self.trees.read(cx).hosts.get(&self.source) {
                     Some(HostSlot::Ready(table)) => Some(Arc::clone(&table.sizes)),
                     _ => None,
                 })
