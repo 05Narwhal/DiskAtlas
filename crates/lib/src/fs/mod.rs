@@ -40,6 +40,7 @@ pub mod hfs;
 pub mod hfsplus;
 pub mod iso9660;
 pub mod native;
+pub mod ntfs;
 pub mod probe;
 pub mod udf;
 pub mod xfs;

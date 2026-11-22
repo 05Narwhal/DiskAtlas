@@ -112,6 +112,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ntfs_mount"
+path = "fuzz_targets/ntfs_mount.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "fat_mount"
 path = "fuzz_targets/fat_mount.rs"
 test = false

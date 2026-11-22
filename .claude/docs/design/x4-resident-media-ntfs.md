@@ -94,3 +94,4 @@ LZNT1 compression, alternate data streams shown in Properties, hard links, repar
 
 (One line each, newest last, only what later work must know.)
 - S1 (2026-11-21): GPUI 0.2.2 on Windows posts `PostQuitMessage` when its last window closes (`platform/windows/platform.rs` `close_one_window`). The resident process keeps one hidden keeper window (`show: false`, `PopUp`) for its whole life; no GPUI patch. Win+E opens a new window per press; the global shortcut brings one forward. Run value `DiskAtlas` = `"<exe>" --background`; the resident hook window class is `DiskAtlasResident` (the installer posts it a quit). Details: `x4-progress/lane-s.md`.
+- F2 (2026-11-22): NTFS reader is in `fs/ntfs/` (`ntfs::mount`, read-only, no `unsafe`) and is not yet wired into `probe.rs`; F3 does that. Compressed and EFS files fail `open` with `Unsupported` until F3. Real NTFS test images: `tools/test-images/make-ntfs-images.sh`.
