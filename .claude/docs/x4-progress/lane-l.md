@@ -58,3 +58,5 @@ Left / notes:
 Julian's items addressed (spec numbering): 29, 30 (both checked on screen, dark).
 
 Next: L4 (Sonnet, high).
+
+Checkpoint: dev fast-forward pending (main checkout is on branch lumen-select with untracked files, not dev); x4-l-chrome holds L1 to L3, not rebased on dev (dev has not moved since the branch point).
