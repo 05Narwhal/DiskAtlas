@@ -38,3 +38,5 @@ Not run: the fuzz target (no fuzzing on Windows; it is read against `exfat_mount
 ### Asks
 - Lane S: none (no `unsafe`). F3 wires probing; lanes L/P untouched.
 - Julian: still to run `tools\make-bitlocker-test-vhd.ps1` elevated (F3 needs it). Items: 5 (NTFS reader) engine-verified on real images; wiring and in-app view come in F3.
+
+Checkpoint (2026-11-22): fmt, clippy --workspace -D warnings, cargo test --workspace all green (lib 1380 passed, app 1118). Rebased on dev (S1) and re-tested; dev fast-forwarded to 83d0f6c with `git fetch . x4-f-ntfs:dev` (the main checkout is on lumen-select, not dev). No screenshot: no UI in F2.
