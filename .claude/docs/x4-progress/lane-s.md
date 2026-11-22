@@ -59,16 +59,26 @@ New module `platform/resident.rs` (Windows; stubs elsewhere), replacing `global_
 - [x] Design (above)
 - [x] Build, app side (opus-engineer, 40de047): `lifecycle.rs` (keeper, settings sync, migration), `platform/resident.rs` (hotkey thread, `WINDOW_CLASS = "DiskAtlasResident"`, `RESIDENT_QUIT = 0x8003`), `Request::Wake`/`Quit`, async channel (new dep `async-channel 2.5`, already in the lock via gpui), Settings Quit + resident toggle, agent process retired. Smoke-tested: `--background` stays alive windowless; a second launch opens a window in it; closing it leaves the process.
 - [x] Lead fix: the startup sync no longer writes the Run value (only the Settings toggle does), so a dev build never replaces the installer's entry.
-- [ ] Build, installer side (Installer subsection above): next brief to opus-engineer.
-- [~] Opus review of `unsafe`: `resident.rs` `hook_proc` (477–512) **accepted**. Still to review: `resident.rs` 265, 311, 316, 331, 334, 341, 354, 360, 370, 412–437, 465, 497–557; `global_shortcut.rs` 189, 197.
-- [ ] Not yet exercised: Win+E and the global shortcut pressed for real, foreground activation after a hook trigger.
+- [x] Build, installer side (lead, inline, adad4c1): `win::running::quit_and_wait` posts `RESIDENT_QUIT` / `WM_CLOSE` to `DiskAtlasResident` / `DiskAtlasAgent`, waits up to 5 s on the processes; `set_run_value` / `clear_run_values` (HKCU, only values that are ours); install writes the value unless the app's settings say `general.resident = false`; the UI and `--silent` start `--background` after an install unless elevated. Over-the-shoulder admin credentials put the value in the admin's HKCU (accepted).
+- [x] Opus review of `unsafe`: all of `resident.rs` and `global_shortcut.rs` 189/197 **accepted**, one fix: `SetWindowsHookExW` now gets `GetModuleHandleW(null)` (null is only documented for thread hooks). Installer `win::running` (new) reviewed by the lead. Noted: any same-session process can post `RESIDENT_QUIT` (quits our own app only; accepted).
+- [x] Exercised (scratch APPDATA): `--background` alive with 0 visible windows; injected Ctrl+Alt+Shift+F9 (RegisterHotKey path) opened a window and it was foreground. The `WH_KEYBOARD_LL` path (Win+E, Win chords) skips injected keys, so only a real keyboard can test it: **hand-check for Julian**.
 - Builder deviations (accepted for now; check at review): Win+E is a General setting row (the integration toggle is gone); `--background` with `general.resident` off quits at once; the hotkey thread runs in every primary non-picker process; a `RegisterHotKey` failure shows under the shortcut row after ~300 ms. A Win+E redirect pointing at a differently named exe is not migrated.
-- [ ] Probe: `tools/window-probe/probe.ps1`, the resident never hung, CPM and Seelen responsive
-- [ ] Checkpoint ◆ (fmt, clippy, workspace tests, light+dark screenshots of Settings › General, fast-forward)
+- [x] Probe: 11 windows incl. `DiskAtlasResident` and the keeper, all answered in 0 ms, 0 HUNG, 20 s watch clean. CPM and Seelen next to it for an hour while indexing: hand-check (needs S2's indexing anyway).
+- [x] Installer quit for real: ignored test `a_running_disk_atlas_quits_on_request` ended a running `--background` in 0.29 s.
+- [x] Debug-only `DISK_ATLAS_INSTANCE=<tag>` suffixes the single-instance pipe name: lane P's running app took my launch otherwise.
+- [~] Checkpoint ◆: fmt ✓, clippy workspace ✓, `cargo test --workspace` 2520 passed / 58 ignored ✓, dark shot ✓ (General shows the resident toggle and the Win+E row). **Left:** light shot (my script wrote the settings file with a BOM via `Set-Content -Encoding utf8`, so `theme = light` was ignored; write it with `[IO.File]::WriteAllText`, run with `DISK_ATLAS_INSTANCE=lane-s`, scroll to the Quit button), then rebase on `dev` and fast-forward `dev` (`git fetch . x4-s-system:dev` works while no worktree has `dev` checked out).
 
 ## Julian's items
 
 S1 addresses items 26 (lifecycle), 28 and 31.
+
+## Asks for other lanes
+
+- All lanes: when running a debug build next to another lane's, set `DISK_ATLAS_INSTANCE=<lane>` or your launch opens in their app (single instance is per user). Since S1, closing the last window leaves the process running: quit it from Settings › General or kill the pid.
+
+## Surprises
+
+- The settings parser does not strip a UTF-8 BOM, so a settings file saved by Notepad/PowerShell 5 loses its first line. Small fix for whoever next touches `state/settings.rs` (not done: out of S1).
 
 ## Notes for other branches
 

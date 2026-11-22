@@ -157,13 +157,32 @@ fn user_name() -> String {
 
 type SocketName = (interprocess::local_socket::Name<'static>, Option<PathBuf>);
 
+/// Debug builds: `DISK_ATLAS_INSTANCE=<tag>` gives a separate instance (`-<tag>` on the name),
+/// so parallel lane sessions do not hand their launches to each other's app. Letters, digits
+/// and `-` only, at most 32; anything else is ignored. Release builds always use the one name.
+fn debug_instance_tag() -> String {
+    if !cfg!(debug_assertions) {
+        return String::new();
+    }
+    std::env::var("DISK_ATLAS_INSTANCE")
+        .ok()
+        .filter(|tag| {
+            !tag.is_empty()
+                && tag.len() <= 32
+                && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+        .map(|tag| format!("-{tag}"))
+        .unwrap_or_default()
+}
+
 /// The socket's name for this user: `DiskAtlas-<user>` on Windows (a pipe), a file elsewhere
 /// (returned too, to remove a stale one).
 fn socket_name() -> std::io::Result<SocketName> {
     #[cfg(windows)]
     {
         use interprocess::local_socket::{GenericNamespaced, ToNsName};
-        let name = format!("DiskAtlas-{}", user_name()).to_ns_name::<GenericNamespaced>()?;
+        let name = format!("DiskAtlas-{}{}", user_name(), debug_instance_tag())
+            .to_ns_name::<GenericNamespaced>()?;
         Ok((name, None))
     }
     #[cfg(not(windows))]
