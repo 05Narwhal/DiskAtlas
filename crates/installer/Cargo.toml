@@ -26,6 +26,8 @@ zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winreg.workspace = true
+# Posting the running app a quit before its exe is replaced (X4 S1); already in the workspace.
+windows-sys.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource.workspace = true

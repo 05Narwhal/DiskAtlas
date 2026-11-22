@@ -179,7 +179,9 @@ mod cli {
                 eprintln!("Installing for everyone needs an administrator shell. Use --user.");
                 return ExitCode::from(3);
             }
+            let dir = options.dir.clone();
             return if run_plain(&Job::Install(options), &exe) {
+                job::start_resident(&dir);
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE

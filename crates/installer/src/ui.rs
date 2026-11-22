@@ -349,6 +349,9 @@ impl Setup {
                 false
             }
             Event::Done { note } => {
+                if matches!(self.mode, Mode::Install) {
+                    job::start_resident(&self.options.dir);
+                }
                 self.go(Screen::Done(note), cx);
                 true
             }

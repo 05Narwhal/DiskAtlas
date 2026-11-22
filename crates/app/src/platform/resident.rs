@@ -326,9 +326,12 @@ mod imp {
         let want_hook = CHORDS.needs_hook();
         let hook = HOOK.get();
         if want_hook && hook == 0 {
-            // SAFETY: `hook_proc` has the HOOKPROC signature; a global low-level hook needs no
-            // module handle for its own process's code.
-            let made = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), null_mut(), 0) };
+            // SAFETY: a null name gives the handle of this executable, which holds `hook_proc`.
+            // The documentation allows a null module only for a thread hook, so pass it.
+            let module = unsafe { GetModuleHandleW(null()) };
+            // SAFETY: `hook_proc` has the HOOKPROC signature and lives in `module` for the
+            // process's life.
+            let made = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), module, 0) };
             if made.is_null() {
                 // SAFETY: reads the calling thread's last error.
                 let code = unsafe { GetLastError() };

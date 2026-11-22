@@ -369,8 +369,63 @@ fn run_service_exe(exe: &Path, verb: &str) -> Result<(), String> {
 
 type ServiceRunner<'a> = &'a dyn Fn(&Path, &str) -> Result<(), String>;
 
+/// How long a running Disk Atlas gets to quit before its files are replaced or removed.
+const QUIT_WAIT: Duration = Duration::from_secs(5);
+
+/// Whether the app's settings text turns the resident process off (`general.resident = false`).
+/// Anything else (no file, no line, an unreadable value) keeps the default, on.
+fn resident_off_in(settings: &str) -> bool {
+    settings.lines().any(|line| {
+        line.split_once('=').is_some_and(|(key, value)| {
+            key.trim() == "general.resident"
+                && matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "false" | "off" | "no" | "0"
+                )
+        })
+    })
+}
+
+/// Whether this user keeps Disk Atlas running from sign-in (the app's Settings › General toggle).
+fn resident_wanted() -> bool {
+    let off = std::env::var_os("APPDATA")
+        .filter(|base| !base.is_empty())
+        .and_then(|base| {
+            fs::read_to_string(PathBuf::from(base).join("DiskAtlas").join("settings")).ok()
+        })
+        .is_some_and(|text| resident_off_in(&text));
+    !off
+}
+
+/// After a finished install, from the user's own (not elevated) process: starts the resident
+/// process so Win+E and the global shortcut work without signing out. Opens no window. An
+/// elevated installer starts nothing (the app would run elevated); the Run value starts it at the
+/// next sign-in.
+pub fn start_resident(dir: &Path) {
+    if resident_wanted() && !win::is_elevated() {
+        win::spawn_hidden(&dir.join("disk-atlas.exe"), &["--background"]).ok();
+    }
+}
+
 fn install(o: &InstallOptions, exe: &Path, emit: &mut dyn FnMut(Event)) -> Result<Option<String>> {
-    install_with(o, exe, emit, &run_service_exe)
+    // A running app holds its exe open; ask it to quit first. If it does not, the copy fails
+    // with the "still running" message as before.
+    emit(Event::Progress {
+        done: 0,
+        total: 1,
+        file: "Closing Disk Atlas".to_owned(),
+    });
+    win::running::quit_and_wait(QUIT_WAIT);
+    let note = install_with(o, exe, emit, &run_service_exe)?;
+    let mut notes: Vec<String> = note.into_iter().collect();
+    if resident_wanted() {
+        if win::set_run_value(&o.dir.join("disk-atlas.exe")).is_err() {
+            notes.push("Disk Atlas could not be set to start when you sign in; turn it on in Settings › General.".to_owned());
+        }
+    } else {
+        win::clear_run_values();
+    }
+    Ok((!notes.is_empty()).then(|| notes.join(" ")))
 }
 
 fn install_with(
@@ -531,6 +586,13 @@ fn data_dirs() -> Vec<PathBuf> {
 }
 
 fn uninstall(dir: &Path, keep_data: bool, emit: &mut dyn FnMut(Event)) -> Result<Option<String>> {
+    emit(Event::Progress {
+        done: 0,
+        total: 1,
+        file: "Closing Disk Atlas".to_owned(),
+    });
+    win::running::quit_and_wait(QUIT_WAIT);
+    win::clear_run_values();
     uninstall_with(dir, keep_data, emit, &run_service_exe)
 }
 
@@ -797,6 +859,17 @@ mod tests {
         assert!(!service_plan(&me, true, false).install);
         // An upgrade removes the registered service first, even when the new one is declined.
         assert!(service_plan(&options(Scope::All, false), true, true).uninstall_first);
+    }
+
+    #[test]
+    fn only_an_explicit_off_stops_the_resident_process() {
+        assert!(!resident_off_in(""));
+        assert!(!resident_off_in("general.resident = true\ntheme = night"));
+        assert!(resident_off_in(
+            "theme = day\n  general.resident =  false  "
+        ));
+        assert!(!resident_off_in("# general.resident = false"));
+        assert!(!resident_off_in("general.residential = false"));
     }
 
     #[test]

@@ -13,9 +13,10 @@
 //
 // See the LICENSE file for the full license text.
 
-//! What the installer asks Windows for, all through safe code: the registry (through `winreg`),
-//! the shell's folders (read from the registry, so a redirected Desktop is honoured) and the
-//! elevated relaunch (through PowerShell's `Start-Process -Verb RunAs`, which shows the UAC prompt).
+//! What the installer asks Windows for: the registry (through `winreg`), the shell's folders (read
+//! from the registry, so a redirected Desktop is honoured), the elevated relaunch (through
+//! PowerShell's `Start-Process -Verb RunAs`, which shows the UAC prompt), the sign-in Run value and
+//! the quit posted to a running Disk Atlas (the one module with `unsafe`, [`running`]).
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -36,6 +37,11 @@ pub const ERROR_CANCELLED: i32 = 1223;
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DiskAtlas";
 const APP_PATHS: &str = r"Software\Microsoft\Windows\CurrentVersion\App Paths\disk-atlas.exe";
 const SHELL_FOLDERS: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders";
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+/// The app's sign-in entry (X4): `"<exe>" --background`. The app's Settings toggle writes the same.
+const RESIDENT_VALUE: &str = "DiskAtlas";
+/// The X2/X3 shortcut agent's sign-in entry (`--agent --chord ...`), retired in X4.
+const AGENT_VALUE: &str = "DiskAtlasAgent";
 
 fn hive(scope: Scope) -> RegKey {
     RegKey::predef(match scope {
@@ -195,6 +201,49 @@ pub fn run_elevated(exe: &Path, args: &[String]) -> Result<ExitStatus> {
         .context("starting the elevation prompt")
 }
 
+/// The Run value's command for the app at `exe`.
+pub fn resident_command(exe: &Path) -> String {
+    format!("\"{}\" --background", exe.display())
+}
+
+/// Whether a Run value's text is one Disk Atlas wrote under `name`; others are left alone.
+fn run_value_is_ours(name: &str, text: &str) -> bool {
+    match name {
+        RESIDENT_VALUE => text.contains(" --background"),
+        AGENT_VALUE => text.contains("--agent"),
+        _ => false,
+    }
+}
+
+fn delete_run_value_if_ours(key: &RegKey, name: &str) {
+    if let Ok(text) = key.get_value::<String, _>(name)
+        && run_value_is_ours(name, &text)
+    {
+        key.delete_value(name).ok();
+    }
+}
+
+/// Starts Disk Atlas at sign-in for this user (`HKEY_CURRENT_USER`, whatever the install scope),
+/// and removes the X3 agent's entry.
+pub fn set_run_value(exe: &Path) -> Result<()> {
+    let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey(RUN)
+        .context("writing the sign-in entry")?;
+    delete_run_value_if_ours(&key, AGENT_VALUE);
+    key.set_value(RESIDENT_VALUE, &resident_command(exe))
+        .context("writing the sign-in entry")
+}
+
+/// Removes this user's sign-in entries when they are ours.
+pub fn clear_run_values() {
+    if let Ok(key) =
+        RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN, KEY_READ | KEY_SET_VALUE)
+    {
+        delete_run_value_if_ours(&key, RESIDENT_VALUE);
+        delete_run_value_if_ours(&key, AGENT_VALUE);
+    }
+}
+
 /// Starts `exe` detached and hidden, for the uninstaller's self-deletion and the Launch button.
 pub fn spawn_hidden(program: &Path, args: &[&str]) -> Result<()> {
     Command::new(program)
@@ -226,9 +275,117 @@ pub fn delete_later(file: &Path) -> Result<()> {
         .context("scheduling the cleanup")
 }
 
+/// Asking a running Disk Atlas (in this session) to quit, so its exe can be replaced.
+#[allow(unsafe_code)]
+pub mod running {
+    use std::ptr::{null, null_mut};
+    use std::time::{Duration, Instant};
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HWND, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GetWindowThreadProcessId, HWND_MESSAGE, PostMessageW, WM_CLOSE,
+    };
+
+    /// The app's resident hook window (`crates/app/src/platform/resident.rs` `WINDOW_CLASS`).
+    const RESIDENT_CLASS: &str = "DiskAtlasResident";
+    /// The message that window quits on (`resident.rs` `RESIDENT_QUIT`, `WM_APP + 3`).
+    const RESIDENT_QUIT: u32 = 0x8003;
+    /// The X3 shortcut agent's window; it leaves on `WM_CLOSE`.
+    const AGENT_CLASS: &str = "DiskAtlasAgent";
+    /// At most this many windows per class are asked (one is normal); bounds the search.
+    const MAX_WINDOWS: usize = 8;
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(Some(0)).collect()
+    }
+
+    /// The message-only windows of `class`, at most [`MAX_WINDOWS`].
+    fn windows_of(class: &str) -> Vec<HWND> {
+        let class = wide(class);
+        let mut found: Vec<HWND> = Vec::new();
+        let mut after: HWND = null_mut();
+        while found.len() < MAX_WINDOWS {
+            // SAFETY: `class` is a NUL-terminated UTF-16 string that outlives the call; the
+            // parent is the message-only pseudo-handle and `after` is null or the handle the
+            // previous call returned. A null title matches any title.
+            let next = unsafe { FindWindowExW(HWND_MESSAGE, after, class.as_ptr(), null()) };
+            if next.is_null() || found.contains(&next) {
+                break;
+            }
+            found.push(next);
+            after = next;
+        }
+        found
+    }
+
+    /// Posts the quit to every running Disk Atlas (and X3 agent) and waits up to `wait` for those
+    /// processes to end. True when none is left (or none ran).
+    pub fn quit_and_wait(wait: Duration) -> bool {
+        let mut processes = Vec::new();
+        for (class, message) in [(RESIDENT_CLASS, RESIDENT_QUIT), (AGENT_CLASS, WM_CLOSE)] {
+            for hwnd in windows_of(class) {
+                let mut pid = 0u32;
+                // SAFETY: `hwnd` came from `FindWindowExW` just now; a window gone since makes
+                // the call fail and leave `pid` at 0. `pid` is a live local.
+                unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+                let handle = if pid == 0 {
+                    null_mut()
+                } else {
+                    // SAFETY: synchronize-only access to the pid read above; null (gone, or not
+                    // ours to open) is handled below.
+                    unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) }
+                };
+                // SAFETY: posting to a stale handle fails harmlessly; the message carries no
+                // pointers (wParam and lParam are 0).
+                unsafe { PostMessageW(hwnd, message, 0, 0) };
+                if !handle.is_null() {
+                    processes.push(handle);
+                }
+            }
+        }
+        let deadline = Instant::now() + wait;
+        let mut all_gone = true;
+        for handle in processes {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let millis = u32::try_from(left.as_millis()).unwrap_or(u32::MAX);
+            // SAFETY: `handle` is a process handle opened above with `PROCESS_SYNCHRONIZE` and
+            // not yet closed.
+            if unsafe { WaitForSingleObject(handle, millis) } == WAIT_TIMEOUT {
+                all_gone = false;
+            }
+            // SAFETY: the same handle, closed exactly once.
+            unsafe { CloseHandle(handle) };
+        }
+        all_gone && windows_of(RESIDENT_CLASS).is_empty()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_our_run_values_count_as_ours() {
+        let exe = Path::new(r"C:\Program Files\Disk Atlas\disk-atlas.exe");
+        assert!(run_value_is_ours(RESIDENT_VALUE, &resident_command(exe)));
+        assert!(!run_value_is_ours(RESIDENT_VALUE, r"C:\other\thing.exe"));
+        assert!(run_value_is_ours(
+            AGENT_VALUE,
+            r#""C:\x\disk-atlas.exe" --agent --chord ctrl-shift-d"#
+        ));
+        assert!(!run_value_is_ours(AGENT_VALUE, r"C:\x\disk-atlas.exe"));
+        assert!(!run_value_is_ours("Other", &resident_command(exe)));
+    }
+
+    /// By hand, with a Disk Atlas running in this session: it quits within the wait.
+    #[test]
+    #[ignore = "needs a running Disk Atlas"]
+    fn a_running_disk_atlas_quits_on_request() {
+        assert!(running::quit_and_wait(std::time::Duration::from_secs(5)));
+    }
 
     #[test]
     fn variables_expand_and_unknown_ones_stay() {

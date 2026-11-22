@@ -1972,6 +1972,7 @@ dependencies = [
  "anyhow",
  "embed-resource",
  "gpui",
+ "windows-sys 0.61.2",
  "winreg",
  "zip",
 ]
