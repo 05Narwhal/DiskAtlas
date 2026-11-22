@@ -208,6 +208,19 @@ Same machine, release. Bench: `host_bench_drive` with `DA_BENCH_REUSE=1` (keeps 
 | First window of a `--background` process, C: cold scan running | S2a: 1,476 ms (debug 688 ms). S2b, after host trees went per process: 200, 935, 176, 123, 170 ms (request at 0.5 to 8 s after start) | under 150 ms | **missed by about 1.2x** (median 176 ms). Split: request→`open_window` 1 to 3 ms, platform window 31 to 87 ms (later windows 31 ms), `Workspace::new` 2 to 9 ms, to first frame 70 to 140 ms (later windows 55 ms). The 935 ms sample stalled 700 ms between the request and `open_window`, not reproduced in three reruns with finer trace points |
 | Resident memory, C: cold scan running, one window | working set 465 to 510 MB, private 675 MB | under 1.5 GB private | met |
 
+**C: without the service (S2c, 2026-11-22).** `DA_BENCH_DRIVE='C:\'` `host_bench_drive`, release, background-mode scan, first run:
+
+| What | Measured | Compare |
+|---|---|---|
+| Cold build of `C:\`, 7,530,845 entries, 1,417 skipped | 349 s (46 s per million), user CPU about 50 s, **kernel CPU about 1,000 s** | `X:\`: 52 s for 6M (8.8 s per million) |
+| Save / load | 360 ms (523 MB file) / 475 ms | about 63 ms per million |
+| Refresh by folder time, nothing changed | 118 s | |
+| Catch-up (`refresh_checked`), two runs | 111 s, 91 s | `X:\` warm 4.5 s |
+| `refresh_dirty`, 1 folder | wall 2.9 to 3.7 s, CPU 4.0 to 4.6 s | `X:\` 1.5 s at 5.4M |
+| Foreground walk, warm cache, `C:\Windows` (416k entries), 1 / 4 / 8 / 23 threads | 25 to 30 s / 6.8 to 9.3 s / 4.8 to 5.2 s / 4.0 to 5.3 s | `X:\Documents` (5.2M), 1 / 23 threads: 69 to 72 s / 24 to 26 s |
+
+Cause: per entry, C: costs 4 to 5 times what X: costs at every thread count (`C:\Windows` 60 µs per entry on one thread, `X:\Documents` 13 µs), and the time is almost all kernel CPU. More threads help on both drives, so this is not contention in our pool; it is the system volume's filter stack (Defender real-time protection is on; the minifilter list needs elevation to read). Our code makes one `FindNextFile` pass per folder and no extra call per entry. The fix is not in the walk: it is the USN service (X3 S4), which reads the MFT instead and does not go through per-entry enumeration. **Needs Julian, elevated:** the USN rows below for C:, then the app's C: build with the service on. `DISK_ATLAS_SCAN_WORKERS=<n>` (1 to 64) fixes the walk's thread count for measurements like these.
+
 A window opened in the resident process starts no index work: the trace shows only the builds queued at start ("listed at start"). The first-window miss is the case right after sign-in: Win+E pressed before any window was ever open in the process.
 
 Commands (from the worktree, one at a time):

@@ -1023,6 +1023,9 @@ impl HostTrees {
             return;
         };
         self.hosts.insert(source, HostSlot::Creating);
+        crate::state::index_trace::line(|| {
+            format!("host sizes tree created for {}", root.display())
+        });
         let network_ok = self.switches.network;
         let load_saved = self.switches.mode != Mode::Off;
         let fanout = Arc::clone(&self.fanout);

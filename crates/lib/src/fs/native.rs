@@ -667,6 +667,13 @@ fn worker(shared: &Shared, tx: &SyncSender<Batch>, background: bool) {
 /// one for the user), at least 1, at most 16 (X4 W3).
 #[must_use]
 pub fn scan_workers() -> usize {
+    // Measurement aid (X4 S2c): `DISK_ATLAS_SCAN_WORKERS=<n>` fixes the count, 1 to 64.
+    if let Some(n) = std::env::var("DISK_ATLAS_SCAN_WORKERS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+    {
+        return n.clamp(1, 64);
+    }
     std::thread::available_parallelism()
         .map_or(4, usize::from)
         .saturating_sub(1)

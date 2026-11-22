@@ -96,13 +96,24 @@ Start-of-session `unsafe` review: no asks from L, P or F (L2 and L3 have no `uns
 
 - [x] **1. Host folder sizes per process** (opus-engineer, 91225bc; lead reviewed). `HostTrees` entity in `Shared` (app.rs) owns the trees, watchers, batch thread and saves; each window's `Sizes` registers a `Signal` with the trees' `Fanout` (weak refs, pruned on push; lock order fanout → signal, never reversed) and subscribes to `HostTreesEvent::{Ready, Gone, Measured}`; a window opened later gets every existing tree at construction, no new walk. Listed folders are per window (`HashMap<EntityId, PathBuf>`); `latest` is per (tree, window) and `refocus` keeps the other windows' folders, so one window never cancels another's work. `cx.on_release` drops a window's entries. 35 sizes tests pass (2 new), clippy clean. Known and accepted: a watcher hit makes every window on that source `reload_in_place` (wasteful, harmless); on Linux `watcher.focus` follows the last `measure` only. Two windows end to end not exercised by a test: **check at the checkpoint** (open two windows on C:, sizes show in both, one walk in the trace).
 - [x] **2. First window of `--background`**: re-measured after item 1 (release, scratch profile, C: cold scan running): 200, 935, 176, 123, 170 ms; S2a's 1,476 ms is gone. Trace points added in `main.rs::open_main_window` (only with `DISK_ATLAS_TRACE_INDEX`). The remaining ~60 to 80 ms over later windows is the first platform window plus the first paint (font and glyph work); the 935 ms sample had a 700 ms stall between the request and `open_window` that three reruns did not show again. Median misses 150 ms by about 1.2x (not a 2x stop-and-ask). Optional next step: warm the text system at resident start (shape the UI font's common sizes once).
-- [ ] **3. C: cold build**: not run this session (token limit). Run `DA_BENCH_DRIVE='C:\'` `host_bench_drive` (release) and compare with `X:\`'s 52 s for 6M. "With the service" needs the elevated USN rows (Julian).
+- [x] (done in S2c, below) **3. C: cold build**: not run this session (token limit). Run `DA_BENCH_DRIVE='C:\'` `host_bench_drive` (release) and compare with `X:\`'s 52 s for 6M. "With the service" needs the elevated USN rows (Julian).
 - [ ] **4.** `refresh_dirty` rebuild: out of scope unless 3 shows it is the bottleneck.
 - [ ] **5. ◆ Checkpoint**: fmt, clippy, workspace tests, dark and light shots (two windows with folder sizes), rebase on `dev`, ff `dev`.
 
 ### Left for S2c (next session, same unit)
 
 Items 3 and 5 above, and the two-window check from item 1. Then S2 is complete; next unit S3.
+
+## S2 status (session 3, S2c, 2026-11-22)
+
+Start-of-session `unsafe` review: no asks from L (L3 done), P (P3 done) or F (F3 done); all three report no `unsafe`.
+
+- [x] **3. C: cold build** (numbers in `performance.md`, "C: without the service"): 349 s for 7.53M entries (46 s per million, `X:\` 8.8), catch-up 91 to 111 s, refresh with nothing changed 118 s, `refresh_dirty` 2.9 to 3.7 s. **Cause found:** about 1,000 s kernel CPU against 50 s user; per entry C: costs 4 to 5x X: at every thread count (`C:\Windows` 60 µs per entry on one thread vs `X:\Documents` 13 µs; 23 threads 4 to 5 s vs 1 thread 25 to 30 s), so it is the system volume's filter stack, not our pool or code. No host-walk budget exists, so not a stop-and-ask. The fix is the USN service (X3 S4), not the walk. **Needs Julian, elevated:** the USN rows for C:, then the app's C: build with the service on. Added `DISK_ATLAS_SCAN_WORKERS=<n>` (lib `scan_workers`, 1 to 64) as a measurement aid.
+- [x] **4.** `refresh_dirty`: 3 s at 7.5M is not the bottleneck next to the 100 s catch-up on C:; left as is (`refresh_every` already spaces it 75 s apart at 7.5M).
+- [x] **Two-window check:** debug, scratch profile, two windows on `C:\Users\Julian` (second by `--new-window`): the trace shows **one** "host sizes tree created" line, and the second window (built from the existing tree) shows folder sizes. Trace line added in `sizes.rs::create_host`. Shots: `shots/s2c-two-windows-dark.png`, `shots/s2c-two-windows-light.png`. Ctrl+W through `shot.ps1 key` did not close a window (not looked into; may be the tool's focus).
+- [x] **5. ◆ Checkpoint**: see the commit after this note.
+
+S2 complete. Next unit: S3.
 
 ## Julian's items
 
