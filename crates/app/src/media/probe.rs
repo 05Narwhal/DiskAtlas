@@ -56,6 +56,45 @@ pub struct AudioInfo {
     pub channels: Option<u32>,
 }
 
+/// How a subtitle track is stored, which decides how it can be shown (X4 W13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubtitleKind {
+    /// Text ffmpeg can extract (SRT, ASS/SSA, WebVTT, mov_text): drawn by the player.
+    Text,
+    /// Pictures (PGS, VobSub, DVB): burned into the video by ffmpeg.
+    Bitmap,
+}
+
+/// One subtitle track.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubtitleInfo {
+    /// The stream's index in the file.
+    pub index: u32,
+    /// Codec short name ("subrip", "ass", "hdmv_pgs_subtitle").
+    pub codec: String,
+    pub kind: SubtitleKind,
+    /// The language tag the file gives ("eng").
+    pub language: Option<String>,
+    /// The track's title tag.
+    pub title: Option<String>,
+}
+
+/// The kind of a subtitle codec, `None` for one that cannot be shown.
+fn subtitle_kind(codec: &str) -> Option<SubtitleKind> {
+    match codec {
+        "subrip" | "srt" | "ass" | "ssa" | "webvtt" | "mov_text" | "text" => {
+            Some(SubtitleKind::Text)
+        }
+        "hdmv_pgs_subtitle" | "dvd_subtitle" | "dvb_subtitle" | "xsub" => {
+            Some(SubtitleKind::Bitmap)
+        }
+        _ => None,
+    }
+}
+
+/// Most subtitle tracks kept.
+const MAX_SUBTITLES: usize = 32;
+
 /// What is known about a media file. Every field can be missing.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Probe {
@@ -69,6 +108,8 @@ pub struct Probe {
     pub video: Option<VideoInfo>,
     /// The first audio stream.
     pub audio: Option<AudioInfo>,
+    /// The subtitle tracks that can be shown, in file order.
+    pub subtitles: Vec<SubtitleInfo>,
     /// True when a still picture is attached (album art).
     pub has_cover: bool,
     /// Title tag.
@@ -175,6 +216,18 @@ pub fn parse(json: &[u8]) -> anyhow::Result<Probe> {
                         .map(|c| c as u32),
                 });
             }
+            "subtitle" if probe.subtitles.len() < MAX_SUBTITLES => {
+                if let Some(kind) = subtitle_kind(&codec) {
+                    probe.subtitles.push(SubtitleInfo {
+                        index,
+                        codec,
+                        kind,
+                        language: tag(stream.get("tags"), "language")
+                            .filter(|l| !l.eq_ignore_ascii_case("und")),
+                        title: tag(stream.get("tags"), "title"),
+                    });
+                }
+            }
             _ => {}
         }
     }
@@ -191,6 +244,23 @@ pub fn parse(json: &[u8]) -> anyhow::Result<Probe> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subtitle_tracks_are_listed_with_how_they_show() {
+        let probe = parse(
+            br#"{"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":640,"height":360},
+                {"index":2,"codec_type":"subtitle","codec_name":"subrip","tags":{"language":"eng","title":"Full"}},
+                {"index":3,"codec_type":"subtitle","codec_name":"hdmv_pgs_subtitle","tags":{"language":"und"}},
+                {"index":4,"codec_type":"subtitle","codec_name":"eia_608"}],"format":{}}"#,
+        )
+        .unwrap();
+        assert_eq!(probe.subtitles.len(), 2);
+        assert_eq!(probe.subtitles[0].kind, SubtitleKind::Text);
+        assert_eq!(probe.subtitles[0].language.as_deref(), Some("eng"));
+        assert_eq!(probe.subtitles[1].kind, SubtitleKind::Bitmap);
+        assert_eq!(probe.subtitles[1].language, None);
+        assert_eq!(probe.subtitles[1].index, 3);
+    }
 
     #[test]
     fn a_video_with_sound_and_tags() {

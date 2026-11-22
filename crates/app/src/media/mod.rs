@@ -28,3 +28,4 @@ pub mod ffmpeg;
 pub mod job;
 pub mod player;
 pub mod probe;
+pub mod subtitles;
