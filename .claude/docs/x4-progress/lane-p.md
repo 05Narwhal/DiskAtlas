@@ -77,7 +77,7 @@ Screenshot-verified (`shots/p5/p2-subtitles-*.png`): dark, windowed (SRT two lin
 
 **Not verified:** bitmap burn-in (PGS/VobSub): I had no sample and ffmpeg cannot make one from text, so only the filter graph string is tested. Seeking with input `-ss` can miss a picture subtitle that began before the seek point. WebVTT and mov_text tracks were not made (the SRT path is shared: both extract to SRT). ASS styling beyond bold, italic, alignment: none (spec said basic). A file inside a disk or image has no host folder, so no sidecars for it.
 
-Checks: `cargo fmt --all`; `cargo clippy --workspace --all-targets --all-features -D warnings` clean; focused `media::` (26) and `views::media_view` tests pass with the pinned-style ffmpeg 9.0.2 via `DISK_ATLAS_FFMPEG_DIR`. Workspace test run: see the last line of this entry.
+Checks: `cargo fmt --all`; `cargo clippy --workspace --all-targets --all-features -D warnings` clean; focused `media::` (26) and `views::media_view` tests pass with the pinned-style ffmpeg 9.0.2 via `DISK_ATLAS_FFMPEG_DIR`. Workspace test run: `cargo test --workspace` passed (1131 app, 1365 lib); after the rebase on `dev`, clippy workspace clean and the app's 1136 tests pass.
 
 Surprises:
 - My dev run wrote `ql_subtitle_lang` and (for the light shot) `theme = light` into Julian's real `%APPDATA%\DiskAtlas\settings`; both put back (backup restored, the new key removed).
@@ -86,4 +86,6 @@ Surprises:
 
 Asks for other lanes: none. No `unsafe`. No new dependency.
 Julian's items addressed: 17 (fullscreen, session 2) and 18 (this session). Hand-check: a real film with PGS (burn-in) and with an ASS styled track; a Quick Look on a video inside a disk image (no sidecars there by design); fullscreen on a second monitor.
+
+Checkpoint (end of P2): rebased on `dev` (one conflict, the spec's "Changes during build", both sides kept) and `dev` fast-forwarded with `git fetch . x4-p-quicklook:dev` (the main checkout is on `lumen-select`, so no `merge --ff-only` there; its working tree was not touched). Next unit: P3.
 
