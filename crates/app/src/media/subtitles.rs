@@ -21,6 +21,8 @@
 
 use std::path::{Path, PathBuf};
 
+use super::probe::{SubtitleInfo, SubtitleKind};
+
 /// Largest subtitle text read, in bytes.
 pub const MAX_INPUT: usize = 16 * 1024 * 1024;
 
@@ -122,8 +124,10 @@ fn parse_blocks(text: &str) -> Vec<Cue> {
             continue;
         };
         let mut body = String::new();
-        let mut italic = false;
-        let mut bold = false;
+        // Markup on some of the lines only would style them all: a cue is italic or bold when
+        // every one of its lines is.
+        let mut italic = true;
+        let mut bold = true;
         let mut align = 2;
         while let Some(next) = lines.peek() {
             if next.trim().is_empty() || next.contains("-->") {
@@ -131,8 +135,8 @@ fn parse_blocks(text: &str) -> Vec<Cue> {
             }
             let next = lines.next().unwrap_or_default();
             let (plain, found) = strip_tags(next);
-            italic |= found.italic;
-            bold |= found.bold;
+            italic &= found.italic;
+            bold &= found.bold;
             if let Some(an) = found.align {
                 align = an;
             }
@@ -142,14 +146,15 @@ fn parse_blocks(text: &str) -> Vec<Cue> {
             body.push_str(plain.trim());
         }
         let body: String = decode_entities(&body).chars().take(MAX_CUE_CHARS).collect();
+        let styled = !body.is_empty();
         cues.push(Cue {
             start,
             end,
             text: body,
             align,
             pos: None,
-            bold,
-            italic,
+            bold: bold && styled,
+            italic: italic && styled,
         });
         if cues.len() >= MAX_CUES {
             break;
@@ -376,20 +381,115 @@ pub fn language_name(code: &str) -> String {
     name.to_owned()
 }
 
+/// Where a track's cues come from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    /// A text stream of the video, extracted as ASS when `ass` (it keeps position and style).
+    Text { stream: u32, ass: bool },
+    /// A picture stream of the video: ffmpeg burns it into the frames.
+    Bitmap(u32),
+    /// A subtitle file next to the video.
+    File(PathBuf),
+}
+
+/// One entry of the CC menu.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Track {
+    pub label: String,
+    /// The language tag, when the track or file name has one.
+    pub language: Option<String>,
+    pub source: Source,
+}
+
+/// The tracks of the video itself, in file order.
+pub fn embedded_tracks(subtitles: &[SubtitleInfo]) -> Vec<Track> {
+    subtitles
+        .iter()
+        .enumerate()
+        .map(|(n, info)| {
+            let language = info
+                .language
+                .clone()
+                .filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case("und"));
+            let name = language.as_deref().map(language_name);
+            let title = info.title.clone().filter(|t| !t.trim().is_empty());
+            let label = match (name, title) {
+                (Some(name), Some(title)) if !title.eq_ignore_ascii_case(&name) => {
+                    format!("{name} · {title}")
+                }
+                (Some(name), _) => name,
+                (None, Some(title)) => title,
+                (None, None) => format!("Track {}", n + 1),
+            };
+            let source = match info.kind {
+                SubtitleKind::Bitmap => Source::Bitmap(info.index),
+                SubtitleKind::Text => Source::Text {
+                    stream: info.index,
+                    ass: matches!(info.codec.as_str(), "ass" | "ssa"),
+                },
+            };
+            Track {
+                label,
+                language,
+                source,
+            }
+        })
+        .collect()
+}
+
+/// The tracks that are files next to the video.
+pub fn file_tracks(found: &[Sidecar]) -> Vec<Track> {
+    found
+        .iter()
+        .map(|file| {
+            let label = match &file.language {
+                Some(language) => format!("{} (file)", language_name(language)),
+                None => file.path.file_name().map_or_else(
+                    || "Subtitles".to_owned(),
+                    |n| n.to_string_lossy().into_owned(),
+                ),
+            };
+            Track {
+                label,
+                language: file.language.clone(),
+                source: Source::File(file.path.clone()),
+            }
+        })
+        .collect()
+}
+
+/// The first track in the language `remembered` names (what `language_name` gives), `None` for
+/// "off", an empty memory or no match.
+pub fn preferred(tracks: &[Track], remembered: &str) -> Option<usize> {
+    if remembered.is_empty() || remembered == "off" {
+        return None;
+    }
+    tracks.iter().position(|track| {
+        track
+            .language
+            .as_deref()
+            .is_some_and(|language| language_name(language) == remembered)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn srt_and_vtt_give_timed_plain_text() {
-        let srt = "1\r\n00:00:01,500 --> 00:00:03,000\r\n<i>Hello</i> &amp; {\\an8}hi\r\nsecond\r\n\r\n2\r\n00:01:00,000 --> 00:01:02,250\r\nlater\r\n";
+        let srt = "1\r\n00:00:01,500 --> 00:00:03,000\r\n<i>Hello</i> &amp; {\\an8}hi\r\nsecond\r\n\r\n2\r\n00:01:00,000 --> 00:01:02,250\r\n<i>later</i>\r\n";
         let cues = parse(srt.as_bytes());
         assert_eq!(cues.len(), 2);
         assert_eq!((cues[0].start, cues[0].end), (1.5, 3.0));
         assert_eq!(cues[0].text, "Hello & hi\nsecond");
-        assert!(cues[0].italic);
+        assert!(
+            !cues[0].italic,
+            "one italic line does not make the cue italic"
+        );
         assert_eq!(cues[0].align, 8);
         assert_eq!(cues[1].start, 60.0);
+        assert!(cues[1].italic);
         let vtt = "WEBVTT\n\n00:05.000 --> 00:07.000 align:start line:0%\nvtt line\n";
         let cues = parse(vtt.as_bytes());
         assert_eq!(
@@ -462,5 +562,48 @@ mod tests {
         );
         assert_eq!(language_name("eng"), "English");
         assert_eq!(language_name("xx"), "xx");
+    }
+
+    #[test]
+    fn tracks_are_labelled_and_the_remembered_language_is_found() {
+        let info =
+            |index, codec: &str, kind, language: Option<&str>, title: Option<&str>| SubtitleInfo {
+                index,
+                codec: codec.to_owned(),
+                kind,
+                language: language.map(str::to_owned),
+                title: title.map(str::to_owned),
+            };
+        let mut tracks = embedded_tracks(&[
+            info(2, "ass", SubtitleKind::Text, Some("eng"), Some("Signs")),
+            info(
+                3,
+                "hdmv_pgs_subtitle",
+                SubtitleKind::Bitmap,
+                Some("ger"),
+                None,
+            ),
+            info(4, "subrip", SubtitleKind::Text, Some("und"), None),
+        ]);
+        assert_eq!(tracks[0].label, "English · Signs");
+        assert_eq!(
+            tracks[0].source,
+            Source::Text {
+                stream: 2,
+                ass: true
+            }
+        );
+        assert_eq!(tracks[1].label, "German");
+        assert_eq!(tracks[1].source, Source::Bitmap(3));
+        assert_eq!(tracks[2].label, "Track 3");
+        tracks.extend(file_tracks(&[Sidecar {
+            path: PathBuf::from("film.fr.srt"),
+            language: Some("fr".into()),
+        }]));
+        assert_eq!(tracks[3].label, "French (file)");
+        assert_eq!(preferred(&tracks, "German"), Some(1));
+        assert_eq!(preferred(&tracks, "French"), Some(3));
+        assert_eq!(preferred(&tracks, "off"), None);
+        assert_eq!(preferred(&tracks, "Polish"), None);
     }
 }

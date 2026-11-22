@@ -61,3 +61,29 @@ Also left: light-theme fullscreen screenshot, workspace tests, clippy and the `d
 
 Asks for other lanes: none. No `unsafe`. No new dependency.
 Julian's items addressed: 17 (fullscreen, hand-check: Win+E not involved; try it on a second monitor and with the taskbar set to auto-hide), 18 not yet.
+
+## P2 session 3: subtitles (2026-11-22, Sonnet): P2 DONE (W10 and W13, spec 4.2)
+
+Done (item 18):
+- `media/ffmpeg.rs::extract_subtitle(path, stream, ass)`: `-map 0:<i> -c:s srt|ass -f srt|ass pipe:1` through `run_capped` (cap `subtitles::MAX_INPUT`, 180 s: ffmpeg reads the whole file for one track). Test (ffmpeg-gated): a track muxed into an MKV comes back as parseable SRT and ASS; a missing stream is an error.
+- `media/subtitles.rs`: `Track`/`Source` (Text{stream, ass} | Bitmap(stream) | File(path)), `embedded_tracks`, `file_tracks`, `preferred(tracks, remembered)`; labels "<Language> · <title>", "Track N", "<Language> (file)". SRT/WebVTT: a cue is italic or bold only when every line is (one `<i>` line had made the whole cue italic; seen in the first screenshot, fixed).
+- `media/player.rs`: `set_burn_in(Option<stream>)`; at the next seek the video child uses `-filter_complex "[0:v][0:s]overlay,fps,scale[v]" -map "[v]"` (no `-sn`, which would drop the stream the graph reads). Test: the graph string.
+- `views/media_view.rs`: `Subs` state (tracks, choice, cues, generation, loading/failed, menu open). Cues load on a background thread (stale results dropped by generation); `subtitle_layers` draws `subtitles::active(cues, position)` over the stage: `on_mark` letters over eight `stage` copies 1.5 px away, size 4.5 % of the stage height (min 14 px), nine places by numpad alignment (an ASS `\pos` picks the nearest of the nine, so no exact anchor), bottom lines rise above the control bar with its fade (`shown`). Repaints when the set of cues showing or the stage size changes (the tick checks both; fullscreen re-sizes the text). CC button in the control bar (video with at least one track), menu above it: Off, then each track; the chosen row notes "Loading…" or "Could not be read"; opens with a 200 ms fade (none under reduced motion); a click on the picture closes it; opaque `sheet` background. Menu keeps the controls up while open.
+- Sidecars: host files only, from `read_dir` of the file's folder on a thread (a staged copy's folder holds nothing else), capped to 16.
+- Remembered language: hidden setting `ql_subtitle_lang` ("English", or "off"); the first track in that language is chosen for the next video (the video's own tracks first, then again when the sidecar scan arrives, unless the user has chosen).
+- New: `assets/icons/media_cc.svg`, `icon::MEDIA_CC`, six `metrics::MEDIA_SUBTITLE_*` values.
+
+Screenshot-verified (`shots/p5/p2-subtitles-*.png`): dark, windowed (SRT two lines, no italics after the fix), dark fullscreen (text scaled up, above the bar), light with the CC menu open, an ASS `{n8}` cue at the top. Menu lists "English / French / English · Signs / English (file)" for my test MKV (two SRT, one ASS, one `film.en.srt`). The remembered language reopened the next video with English already on.
+
+**Not verified:** bitmap burn-in (PGS/VobSub): I had no sample and ffmpeg cannot make one from text, so only the filter graph string is tested. Seeking with input `-ss` can miss a picture subtitle that began before the seek point. WebVTT and mov_text tracks were not made (the SRT path is shared: both extract to SRT). ASS styling beyond bold, italic, alignment: none (spec said basic). A file inside a disk or image has no host folder, so no sidecars for it.
+
+Checks: `cargo fmt --all`; `cargo clippy --workspace --all-targets --all-features -D warnings` clean; focused `media::` (26) and `views::media_view` tests pass with the pinned-style ffmpeg 9.0.2 via `DISK_ATLAS_FFMPEG_DIR`. Workspace test run: see the last line of this entry.
+
+Surprises:
+- My dev run wrote `ql_subtitle_lang` and (for the light shot) `theme = light` into Julian's real `%APPDATA%\DiskAtlas\settings`; both put back (backup restored, the new key removed).
+- Escape with the CC menu open closes Quick Look, not just the menu (only a click on the picture closes it).
+- Clicking the control bar (scrub, play) does not close the menu.
+
+Asks for other lanes: none. No `unsafe`. No new dependency.
+Julian's items addressed: 17 (fullscreen, session 2) and 18 (this session). Hand-check: a real film with PGS (burn-in) and with an ASS styled track; a Quick Look on a video inside a disk image (no sidecars there by design); fullscreen on a second monitor.
+

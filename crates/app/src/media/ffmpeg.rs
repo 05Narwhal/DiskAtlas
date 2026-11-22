@@ -27,10 +27,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, ensure};
 
-use super::{job, probe};
+use super::{job, probe, subtitles};
 
 /// Names a directory that holds `ffmpeg` and `ffprobe`.
 pub const ENV_DIR: &str = "DISK_ATLAS_FFMPEG_DIR";
+
+/// Longest an embedded subtitle track may take to extract: ffmpeg reads the whole file for it.
+pub const SUBTITLE_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Most bytes of ffprobe's JSON read. Tags are the only unbounded part.
 pub const PROBE_CAP: usize = 256 * 1024;
@@ -224,6 +227,25 @@ impl Ffmpeg {
         probe::parse(&json)
     }
 
+    /// The text of subtitle stream `stream` as SRT, or ASS when `ass` (it keeps position and
+    /// style). At most [`subtitles::MAX_INPUT`] bytes; blocking, and slow on a big file.
+    pub fn extract_subtitle(
+        &self,
+        path: &Path,
+        stream: u32,
+        ass: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> anyhow::Result<Vec<u8>> {
+        let format = if ass { "ass" } else { "srt" };
+        let mut command = command(&self.ffmpeg);
+        command
+            .args(["-v", "error", "-i"])
+            .arg(path)
+            .args(["-map", &format!("0:{stream}"), "-vn", "-an", "-c:s", format])
+            .args(["-f", format, "pipe:1"]);
+        run_capped(command, subtitles::MAX_INPUT, SUBTITLE_TIMEOUT, cancel)
+    }
+
     /// One frame at `at` seconds as JPEG bytes, scaled down to `max_width`.
     /// `cover` takes the attached picture of an audio file instead.
     pub fn poster(
@@ -354,5 +376,48 @@ libavcodec     62.  3.101 / 62.  3.101
             "pipe:1",
         ]);
         assert!(run_capped(endless, 4096, Duration::from_secs(20), None).is_err());
+    }
+
+    /// With ffmpeg installed: a subtitle track muxed into a clip comes back out as text that the
+    /// parser reads, as SRT and as ASS. Without it the test has nothing to say.
+    #[test]
+    fn an_embedded_subtitle_track_is_extracted() {
+        let Some(tools) = get() else { return };
+        let dir = std::env::temp_dir().join(format!("da-ffmpeg-subs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let srt = dir.join("in.srt");
+        std::fs::write(
+            &srt,
+            "1
+00:00:00,500 --> 00:00:01,500
+Hello there
+",
+        )
+        .unwrap();
+        let clip = dir.join("clip.mkv");
+        let mut make = command(&tools.ffmpeg);
+        make.args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("testsrc=size=64x64:rate=10:duration=2")
+            .arg("-i")
+            .arg(&srt)
+            .args(["-map", "0", "-map", "1", "-c:s", "srt"])
+            .arg(&clip);
+        if run_capped(make, 1024, Duration::from_secs(60), None).is_err() {
+            return;
+        }
+        let probe = tools.probe(&clip, None).unwrap();
+        let track = &probe.subtitles[0];
+        for ass in [false, true] {
+            let bytes = tools
+                .extract_subtitle(&clip, track.index, ass, None)
+                .unwrap();
+            let cues = subtitles::parse(&bytes);
+            assert_eq!(cues.len(), 1, "ass: {ass}");
+            assert_eq!(cues[0].text, "Hello there");
+            assert!((cues[0].start - 0.5).abs() < 0.01);
+        }
+        // A stream that is not there is an error, not an empty success.
+        assert!(tools.extract_subtitle(&clip, 9, false, None).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

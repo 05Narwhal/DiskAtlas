@@ -29,7 +29,7 @@ use std::collections::VecDeque;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
@@ -223,6 +223,9 @@ pub struct Player {
     audio_stream: u32,
     /// The output device, when the file has sound and a device took it.
     audio: Option<AudioOut>,
+    /// The bitmap subtitle stream burned into the picture (W13), -1 for none. Read at each seek:
+    /// changing it takes effect at the next one.
+    burn_in: AtomicI64,
 }
 
 impl Player {
@@ -282,6 +285,7 @@ impl Player {
             video_stream: probe.video.as_ref().map_or(0, |v| v.index),
             audio_stream: probe.audio.as_ref().map_or(0, |a| a.index),
             audio,
+            burn_in: AtomicI64::new(-1),
         };
         player.seek(0.0);
         Ok(player)
@@ -295,6 +299,13 @@ impl Player {
     /// The picture could not be decoded: nothing came out of ffmpeg from the start of the file.
     pub fn video_failed(&self) -> bool {
         self.shared.video_failed.load(Ordering::SeqCst)
+    }
+
+    /// Burns the picture subtitle stream `stream` into the video, or none. The caller seeks (to
+    /// `position()`) for it to take effect.
+    pub fn set_burn_in(&self, stream: Option<u32>) {
+        self.burn_in
+            .store(stream.map_or(-1, i64::from), Ordering::SeqCst);
     }
 
     /// Whether the sound comes out of a device (false: silent video, or no device).
@@ -394,18 +405,27 @@ impl Player {
         let path = self.path.clone();
         let video = self.video;
         let (video_stream, audio_stream) = (self.video_stream, self.audio_stream);
+        let burn_in = u32::try_from(self.burn_in.load(Ordering::SeqCst)).ok();
         let audio = self.audio.as_ref().map(|out| (out.rate, out.channels));
         std::thread::spawn(move || {
             if let Some((w, h, fps)) = video {
                 let mut command = ffmpeg::command(&tools.ffmpeg);
                 command
                     .args(["-v", "error", "-ss", &format!("{to:.3}"), "-i"])
-                    .arg(&path)
-                    .args(["-map", &format!("0:{video_stream}"), "-an", "-sn", "-vf"])
-                    .arg(format!(
-                        "fps=fps={fps:.3},scale={w}:{h}:flags=fast_bilinear"
-                    ))
-                    .args(["-pix_fmt", "bgra", "-f", "rawvideo", "pipe:1"]);
+                    .arg(&path);
+                let tail = format!("fps=fps={fps:.3},scale={w}:{h}:flags=fast_bilinear");
+                match burn_in {
+                    // The explicit map is what keeps sound out; `-sn` would drop the subtitle
+                    // stream the graph reads.
+                    Some(sub) => command
+                        .args(["-filter_complex"])
+                        .arg(burn_in_graph(video_stream, sub, &tail))
+                        .args(["-map", "[v]"]),
+                    None => command
+                        .args(["-map", &format!("0:{video_stream}"), "-an", "-sn", "-vf"])
+                        .arg(&tail),
+                };
+                command.args(["-pix_fmt", "bgra", "-f", "rawvideo", "pipe:1"]);
                 match shared.spawn_child(command, generation) {
                     Some(out) => {
                         let shared = Arc::clone(&shared);
@@ -486,6 +506,12 @@ impl Drop for Player {
         self.shared.kill_children();
         self.shared.space.notify_all();
     }
+}
+
+/// The filter graph that draws picture subtitle stream `sub` over video stream `video`, then
+/// ends in `tail` (the fps and scale filters) as `[v]`.
+fn burn_in_graph(video: u32, sub: u32, tail: &str) -> String {
+    format!("[0:{video}][0:{sub}]overlay,{tail}[v]")
 }
 
 fn finish_video(shared: &Shared, generation: u64) {
@@ -726,6 +752,14 @@ mod tests {
         assert_eq!(frame_size(4000, 1), Some((1920, 2)));
         assert_eq!(frame_size(0, 100), None);
         assert_eq!(frame_size(u32::MAX, u32::MAX), Some((1920, 1920)));
+    }
+
+    #[test]
+    fn the_burn_in_graph_reads_the_streams_by_index() {
+        assert_eq!(
+            burn_in_graph(0, 3, "fps=fps=25.000,scale=64:64"),
+            "[0:0][0:3]overlay,fps=fps=25.000,scale=64:64[v]"
+        );
     }
 
     #[test]

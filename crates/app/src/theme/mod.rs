@@ -480,6 +480,16 @@ pub mod metrics {
     pub const MEDIA_ICON: Pixels = px(16.);
     /// Thickness of the scrub and volume tracks.
     pub const MEDIA_TRACK: Pixels = px(4.);
+    /// A subtitle's type size as a fraction of the picture's height (W13).
+    pub const MEDIA_SUBTITLE_HEIGHT: f32 = 0.045;
+    /// The smallest subtitle type size.
+    pub const MEDIA_SUBTITLE_MIN: Pixels = px(14.);
+    /// How far the copies that make a subtitle's outline sit from the letters.
+    pub const MEDIA_SUBTITLE_OUTLINE: Pixels = px(1.5);
+    /// The gap between a subtitle and the picture's edge.
+    pub const MEDIA_SUBTITLE_MARGIN: Pixels = px(28.);
+    /// Width of the CC menu.
+    pub const MEDIA_SUBTITLE_MENU_WIDTH: Pixels = px(260.);
     /// Side of the knob on a track.
     pub const MEDIA_KNOB: Pixels = px(12.);
     /// Width of the volume track.

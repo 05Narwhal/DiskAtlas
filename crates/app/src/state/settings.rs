@@ -583,6 +583,9 @@ pub static SETTINGS: &[SettingDef] = &[
     // The extra sidebar items the user added ("More places"): ids separated by commas. Absent
     // means none are shown.
     hidden("sidebar.extras", Section::Advanced),
+    // The subtitle language last chosen in Quick Look's player, as the language's name
+    // ("English"), or "off" when subtitles were switched off (X4 W13).
+    hidden("ql_subtitle_lang", Section::Advanced),
     hidden("history.folders", Section::Advanced),
     hidden("history.files", Section::Advanced),
     // "on" while the disk view's header is collapsed to one line.

@@ -67,6 +67,8 @@ pub mod icon {
     pub const MEDIA_MUTE: &str = "icons/media_mute.svg";
     /// Media player: loop.
     pub const MEDIA_REPEAT: &str = "icons/media_repeat.svg";
+    /// Media player: subtitles.
+    pub const MEDIA_CC: &str = "icons/media_cc.svg";
 }
 
 macro_rules! embed {
@@ -100,6 +102,7 @@ static ICONS: &[(&str, &[u8])] = embed![
     "media_volume",
     "media_mute",
     "media_repeat",
+    "media_cc",
     "kind_application",
     "kind_archive",
     "kind_audio",
@@ -190,6 +193,7 @@ mod tests {
             icon::MEDIA_VOLUME,
             icon::MEDIA_MUTE,
             icon::MEDIA_REPEAT,
+            icon::MEDIA_CC,
         ];
         let glyphs = crate::theme::Glyph::ALL.map(|glyph| glyph.path());
         assert_eq!(all.len() + glyphs.len(), ICONS.len());

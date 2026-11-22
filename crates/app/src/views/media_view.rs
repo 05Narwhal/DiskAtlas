@@ -24,23 +24,27 @@
 //! They fade out after two idle seconds over a playing video and back in on pointer movement.
 
 use std::cell::Cell;
+use std::io::Read as _;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Bounds, ClickEvent, Context, DispatchPhase, ImageSource, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Render, RenderImage,
-    ScrollWheelEvent, SharedString, Stateful, StyledImage, Window, canvas, div, img, prelude::*,
-    px, relative, svg,
+    AnimationExt, Bounds, ClickEvent, Context, DispatchPhase, FontWeight, ImageSource, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Render,
+    RenderImage, ScrollWheelEvent, SharedString, Stateful, StyledImage, Window, canvas, div, img,
+    prelude::*, px, relative, svg,
 };
 
 use crate::assets::icon;
 use crate::media::{
     ffmpeg,
     player::{self, Player},
+    subtitles::{self, Cue, Source, Track},
 };
 use crate::preview::media::{MediaKind, MediaPreview, clock_text};
+use crate::state::settings::{SettingValue, Settings};
 use crate::theme::{
     Colors, Theme, fonts, metrics, motion,
     scale::{elevation, radius, space, text},
@@ -58,6 +62,34 @@ const TICK_IDLE: Duration = Duration::from_millis(60);
 
 /// How often it runs while the controls fade.
 const TICK_FADE: Duration = Duration::from_millis(16);
+
+/// The subtitles of one video (W13).
+#[derive(Default)]
+struct Subs {
+    /// The CC menu's entries: the video's own tracks, then the files next to it.
+    tracks: Vec<Track>,
+    /// The track shown, by index in `tracks`; `None` is off.
+    choice: Option<usize>,
+    /// The chosen track's cues, when it is text. Drawn by us.
+    cues: Arc<Vec<Cue>>,
+    /// Bumped at each choice: a result for an older one is dropped.
+    generation: u64,
+    /// The chosen track's text is being extracted.
+    loading: bool,
+    /// The chosen track could not be read.
+    failed: bool,
+    /// The CC menu is open.
+    open: bool,
+    /// How many times it has opened: the key of its fade-in.
+    opened: usize,
+    /// What the last render drew of the cues showing, to repaint when it changes.
+    key: u64,
+    /// The stage size the cues were last sized for.
+    stage: (f32, f32),
+    /// The user chose (or the remembered language was applied): the sidecar scan does not
+    /// choose again.
+    settled: bool,
+}
 
 /// The player of one file.
 pub struct MediaView {
@@ -107,6 +139,9 @@ pub struct MediaView {
     since_log: Instant,
     /// The centre glyph after a play or pause: when it started and whether it shows play.
     flash: Option<(Instant, bool)>,
+    subs: Subs,
+    /// A picture subtitle stream is burned into the frames now.
+    burned: bool,
 }
 
 impl MediaView {
@@ -124,7 +159,20 @@ impl MediaView {
                         .await;
                     this.update(cx, |this, cx| {
                         match player {
-                            Ok(player) => this.player = Some(Arc::new(player)),
+                            Ok(player) => {
+                                let player = Arc::new(player);
+                                // A track chosen before the file opened burns in from the start.
+                                if let Some(Source::Bitmap(stream)) = this
+                                    .subs
+                                    .choice
+                                    .and_then(|n| this.subs.tracks.get(n))
+                                    .map(|track| track.source.clone())
+                                {
+                                    player.set_burn_in(Some(stream));
+                                    player.seek(0.0);
+                                }
+                                this.player = Some(player);
+                            }
                             Err(message) => this.error = Some(message.into()),
                         }
                         cx.notify();
@@ -141,7 +189,7 @@ impl MediaView {
         }
         let now = Instant::now();
         // A video fills the stage, however small its pixels.
-        Self {
+        let mut view = Self {
             media,
             player: None,
             error,
@@ -170,7 +218,121 @@ impl MediaView {
             prep: Duration::ZERO,
             since_log: now,
             flash: None,
+            subs: Subs::default(),
+            burned: false,
+        };
+        view.start_subtitles(cx);
+        view
+    }
+
+    /// Lists the subtitle tracks (the video's own at once, the files next to it from a thread)
+    /// and picks the one in the remembered language.
+    fn start_subtitles(&mut self, cx: &mut Context<Self>) {
+        if !self.is_video() {
+            return;
         }
+        if let Some(probe) = &self.media.probe {
+            self.subs.tracks = subtitles::embedded_tracks(&probe.subtitles);
+        }
+        self.pick_remembered(cx);
+        // Files next to the video: only a file on the host has a folder to look in.
+        let Some(path) = self.media.path.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move { sidecars_of(&path) })
+                .await;
+            this.update(cx, |this, cx| {
+                if !found.is_empty() {
+                    this.subs.tracks.extend(subtitles::file_tracks(&found));
+                    this.pick_remembered(cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Chooses the track in the language remembered from the last video, unless one was
+    /// chosen already.
+    fn pick_remembered(&mut self, cx: &mut Context<Self>) {
+        if self.subs.settled {
+            return;
+        }
+        let remembered = Settings::get(cx)
+            .text_of("ql_subtitle_lang")
+            .unwrap_or("off")
+            .to_owned();
+        if let Some(track) = subtitles::preferred(&self.subs.tracks, &remembered) {
+            self.subs.settled = true;
+            self.choose_track(Some(track), false, cx);
+        }
+    }
+
+    /// Shows track `track` (an index of the menu), or none. `remember` stores its language for
+    /// the next video.
+    fn choose_track(&mut self, track: Option<usize>, remember: bool, cx: &mut Context<Self>) {
+        let track = track.filter(|n| *n < self.subs.tracks.len());
+        self.subs.generation += 1;
+        self.subs.choice = track;
+        self.subs.cues = Arc::new(Vec::new());
+        self.subs.loading = false;
+        self.subs.failed = false;
+        self.subs.open = false;
+        if remember {
+            self.subs.settled = true;
+            let language = track
+                .and_then(|n| self.subs.tracks[n].language.as_deref())
+                .map_or_else(|| "off".to_owned(), subtitles::language_name);
+            Settings::set(cx, "ql_subtitle_lang", SettingValue::Text(language));
+        }
+        let source = track.map(|n| self.subs.tracks[n].source.clone());
+        let burn = match &source {
+            Some(Source::Bitmap(stream)) => Some(*stream),
+            _ => None,
+        };
+        if let Some(player) = &self.player {
+            // The burn-in changes the frames: go on from where it is.
+            let changed = burn.is_some() || self.burned;
+            player.set_burn_in(burn);
+            if changed {
+                player.seek(player.position());
+            }
+        }
+        self.burned = burn.is_some();
+        let generation = self.subs.generation;
+        let (Some(source), Some(path)) = (source, self.media.path.clone()) else {
+            cx.notify();
+            return;
+        };
+        if matches!(source, Source::Bitmap(_)) {
+            cx.notify();
+            return;
+        }
+        self.subs.loading = true;
+        cx.spawn(async move |this, cx| {
+            let cues = cx
+                .background_executor()
+                .spawn(async move { load_cues(&source, &path) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.subs.generation != generation {
+                    return;
+                }
+                this.subs.loading = false;
+                match cues {
+                    Some(cues) => this.subs.cues = Arc::new(cues),
+                    None => this.subs.failed = true,
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Whether this view plays `media`'s file.
@@ -289,6 +451,7 @@ impl MediaView {
             || self.scrub.is_some()
             || self.volume_drag
             || self.over_controls
+            || self.subs.open
             || self.last_activity.elapsed() < motion::MEDIA_CONTROLS_IDLE;
         if up { 1.0 } else { 0.0 }
     }
@@ -392,6 +555,20 @@ impl MediaView {
         let mark = ((frac * 1000.0) as u32, at as u64);
         if mark != self.drawn {
             self.drawn = mark;
+            changed = true;
+        }
+        // A cue comes and goes between two seconds: repaint when the set showing changes.
+        let key = subtitles::active(&self.subs.cues, at)
+            .iter()
+            .fold(0u64, |key, cue| key.rotate_left(7) ^ cue.start.to_bits());
+        if key != self.subs.key {
+            self.subs.key = key;
+            changed = true;
+        }
+        // Subtitles are sized from the stage: a resize or fullscreen draws them again.
+        let stage = self.zoom.stage();
+        if stage != self.subs.stage {
+            self.subs.stage = stage;
             changed = true;
         }
         if changed {
@@ -665,6 +842,22 @@ impl MediaView {
             .child(Self::clock(clock_text(at), colors, false))
             .child(scrub)
             .child(Self::clock(clock_text(total), colors, true))
+            .when(self.is_video() && !self.subs.tracks.is_empty(), |bar| {
+                bar.child(
+                    Self::button(
+                        "media-cc",
+                        icon::MEDIA_CC,
+                        self.subs.choice.is_some() || self.subs.open,
+                        colors,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.subs.open = !this.subs.open;
+                        this.subs.opened += 1;
+                        this.wake();
+                        cx.notify();
+                    })),
+                )
+            })
             .child(
                 Self::button("media-loop", icon::MEDIA_REPEAT, self.looping, colors).on_click(
                     cx.listener(|this, _, _, cx| {
@@ -831,6 +1024,187 @@ impl MediaView {
         )
     }
 
+    /// The cues showing now, drawn over the picture: white outlined text, sized from the stage's
+    /// height, placed by each cue's alignment (an ASS `\pos` picks the nearest of the nine).
+    /// Bottom lines rise above the control bar while it shows.
+    fn subtitle_layers(&self, colors: &Colors) -> Vec<gpui::Div> {
+        let Some(player) = self.player.as_ref().filter(|_| !self.subs.cues.is_empty()) else {
+            return Vec::new();
+        };
+        let (_, stage_height) = self.zoom.stage();
+        let active = subtitles::active(&self.subs.cues, player.position());
+        if active.is_empty() || stage_height <= 0.0 {
+            return Vec::new();
+        }
+        let size =
+            px(stage_height * metrics::MEDIA_SUBTITLE_HEIGHT).max(metrics::MEDIA_SUBTITLE_MIN);
+        let lift = (metrics::MEDIA_CONTROLS_HEIGHT + space::S12 * 2.0 + space::S8) * self.shown;
+        let mut layers = Vec::new();
+        for align in 1..=9u8 {
+            let cues: Vec<&&Cue> = active
+                .iter()
+                .filter(|cue| cue_alignment(cue) == align)
+                .collect();
+            if cues.is_empty() {
+                continue;
+            }
+            let (col, row) = ((align - 1) % 3, (align - 1) / 3); // row 0 is the bottom
+            let layer = div()
+                .absolute()
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap(space::S4)
+                .px(metrics::MEDIA_SUBTITLE_MARGIN)
+                .pt(metrics::MEDIA_SUBTITLE_MARGIN)
+                .pb(metrics::MEDIA_SUBTITLE_MARGIN + if row == 0 { lift } else { px(0.) });
+            let layer = match row {
+                0 => layer.justify_end(),
+                1 => layer.justify_center(),
+                _ => layer.justify_start(),
+            };
+            let layer = match col {
+                0 => layer.items_start(),
+                1 => layer.items_center(),
+                _ => layer.items_end(),
+            };
+            layers.push(
+                layer.children(
+                    cues.into_iter()
+                        .map(|cue| Self::outlined(cue, col, size, colors)),
+                ),
+            );
+        }
+        layers
+    }
+
+    /// One cue: the letters over eight copies in black, a pixel and a half away.
+    fn outlined(cue: &Cue, col: u8, size: Pixels, colors: &Colors) -> gpui::Div {
+        let lines = |color: gpui::Hsla| {
+            let block = div()
+                .flex()
+                .flex_col()
+                .text_size(size)
+                .line_height(size * 1.25)
+                .text_color(color)
+                .when(cue.bold, |d| d.font_weight(FontWeight::BOLD))
+                .when(cue.italic, |d| d.italic());
+            let block = match col {
+                0 => block.items_start().text_left(),
+                1 => block.items_center().text_center(),
+                _ => block.items_end().text_right(),
+            };
+            block.children(
+                cue.text
+                    .lines()
+                    .map(|line| div().child(SharedString::from(line.to_owned()))),
+            )
+        };
+        let d = metrics::MEDIA_SUBTITLE_OUTLINE;
+        let mut shadow = Vec::new();
+        for (dx, dy) in [
+            (-1.0, -1.0),
+            (0.0, -1.0),
+            (1.0, -1.0),
+            (-1.0, 0.0),
+            (1.0, 0.0),
+            (-1.0, 1.0),
+            (0.0, 1.0),
+            (1.0, 1.0),
+        ] {
+            shadow.push(
+                lines(colors.stage())
+                    .absolute()
+                    .left(d * dx)
+                    .top(d * dy)
+                    .w_full(),
+            );
+        }
+        div()
+            .relative()
+            .flex_none()
+            .children(shadow)
+            .child(lines(colors.on_mark))
+    }
+
+    /// The CC menu above the control bar: Off, then each track.
+    fn cc_menu(&self, colors: &Colors, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = Theme::get(cx);
+        let (edge, appearance) = (theme.edge(), theme.appearance);
+        let row = |id: usize, label: SharedString, note: Option<&'static str>, selected: bool| {
+            let hover = colors.hover;
+            div()
+                .id(("cc-row", id))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(space::S8)
+                .px(space::S12)
+                .py(space::S8)
+                .rounded(radius::row())
+                .cursor_pointer()
+                .text_size(text::SMALL.size)
+                .text_color(if selected { colors.ink } else { colors.ink2 })
+                .when(selected, |row| row.bg(hover))
+                .hover(move |style| style.bg(hover))
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .children(note.map(|note| div().text_color(colors.ink3).child(note)))
+        };
+        let mut rows = vec![
+            row(0, "Off".into(), None, self.subs.choice.is_none())
+                .on_click(cx.listener(|this, _, _, cx| this.choose_track(None, true, cx)))
+                .into_any_element(),
+        ];
+        for (n, track) in self.subs.tracks.iter().enumerate() {
+            let selected = self.subs.choice == Some(n);
+            let note = if !selected {
+                None
+            } else if self.subs.loading {
+                Some("Loading…")
+            } else if self.subs.failed {
+                Some("Could not be read")
+            } else {
+                None
+            };
+            rows.push(
+                row(n + 1, track.label.clone().into(), note, selected)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.choose_track(Some(n), true, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let menu = div()
+            .id("media-cc-menu")
+            .occlude()
+            .absolute()
+            .right(space::S12)
+            .bottom(metrics::MEDIA_CONTROLS_HEIGHT + space::S12 * 2.0 + space::S8)
+            .w(metrics::MEDIA_SUBTITLE_MENU_WIDTH)
+            .max_h(px(320.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .p(space::S4)
+            .rounded(radius::field())
+            .border_1()
+            .border_color(edge)
+            // Opaque: it lies over the picture, which would show through the bar's tint.
+            .bg(colors.sheet)
+            .shadow(elevation::popover(appearance, colors))
+            .children(rows);
+        if self.reduced_motion {
+            menu.into_any_element()
+        } else {
+            menu.with_animation(
+                ("media-cc-open", self.subs.opened),
+                motion::QUICK.animation(),
+                |menu, delta| menu.opacity(delta),
+            )
+            .into_any_element()
+        }
+    }
+
     /// Title, artist, album, codec lines under an audio file's cover.
     fn facts(&self, colors: &Colors) -> gpui::Div {
         let rows = self.media.facts().into_iter().map(|(label, value)| {
@@ -898,7 +1272,10 @@ impl Render for MediaView {
             .when(zoomed, |surface| surface.cursor_grab())
             .when(self.zoom.dragging(), |surface| surface.cursor_grabbing())
             .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                if std::mem::take(&mut this.panned) {
+                if std::mem::take(&mut this.subs.open) {
+                    // A click outside the CC menu closes it and does nothing more.
+                    cx.notify();
+                } else if std::mem::take(&mut this.panned) {
                     // The end of a pan, not a click.
                 } else if event.click_count() >= 2 && this.is_video() {
                     // The second click of a double click: take back the play or pause of the
@@ -973,6 +1350,10 @@ impl Render for MediaView {
             .when(video, |stage| stage.children(self.flash_glyph(&colors)))
             .when(video, |stage| stage.children(self.zoom_chip(&colors)))
             .when(video, |stage| stage.children(self.failure(&colors)))
+            .when(video, |stage| stage.children(self.subtitle_layers(&colors)))
+            .when(video && self.subs.open, |stage| {
+                stage.child(self.cc_menu(&colors, cx))
+            })
             .when(video, |stage| {
                 stage.children(player.as_ref().map(|player| {
                     div()
@@ -1001,6 +1382,70 @@ impl Render for MediaView {
     }
 }
 
+/// The numpad alignment (1 to 9) a cue is drawn at: its own, or for an exact ASS position the
+/// nearest of the nine places.
+fn cue_alignment(cue: &Cue) -> u8 {
+    if let Some((x, y)) = cue.pos {
+        let third = |v: f32| {
+            if v < 0.34 {
+                0u8
+            } else if v > 0.66 {
+                2
+            } else {
+                1
+            }
+        };
+        // Rows count from the bottom, as the numpad does.
+        return (2 - third(y)) * 3 + third(x) + 1;
+    }
+    if (1..=9).contains(&cue.align) {
+        cue.align
+    } else {
+        2
+    }
+}
+
+/// The subtitle files next to `video` (none when its folder cannot be listed).
+fn sidecars_of(video: &Path) -> Vec<subtitles::Sidecar> {
+    let (Some(dir), Some(name)) = (
+        video.parent(),
+        video.file_name().and_then(|name| name.to_str()),
+    ) else {
+        return Vec::new();
+    };
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let names: Vec<String> = read
+        .filter_map(Result::ok)
+        .take(50_000)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    let mut found = subtitles::sidecars(dir, name, &names);
+    found.truncate(16);
+    found
+}
+
+/// The cues of `source`, read off the UI thread; `None` when it cannot be read.
+fn load_cues(source: &Source, video: &Path) -> Option<Vec<Cue>> {
+    let bytes = match source {
+        Source::Text { stream, ass } => ffmpeg::get()?
+            .extract_subtitle(video, *stream, *ass, None)
+            .ok()?,
+        Source::File(path) => {
+            let mut bytes = Vec::new();
+            std::fs::File::open(path)
+                .ok()?
+                .take(subtitles::MAX_INPUT as u64)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            bytes
+        }
+        Source::Bitmap(_) => return None,
+    };
+    Some(subtitles::parse(&bytes))
+}
+
 impl MediaView {
     /// The mouse button went up: a scrub ends with a seek, a volume drag just ends.
     fn release_drag(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1018,5 +1463,35 @@ impl MediaView {
         }
         self.volume_drag = false;
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cue(align: u8, pos: Option<(f32, f32)>) -> Cue {
+        Cue {
+            start: 0.0,
+            end: 1.0,
+            text: "x".into(),
+            align,
+            pos,
+            bold: false,
+            italic: false,
+        }
+    }
+
+    #[test]
+    fn a_cue_lands_in_one_of_nine_places() {
+        assert_eq!(cue_alignment(&cue(2, None)), 2);
+        assert_eq!(cue_alignment(&cue(8, None)), 8);
+        // Nonsense falls back to the bottom centre.
+        assert_eq!(cue_alignment(&cue(0, None)), 2);
+        assert_eq!(cue_alignment(&cue(200, None)), 2);
+        // An exact position picks the nearest place; y counts from the top.
+        assert_eq!(cue_alignment(&cue(2, Some((0.5, 0.1)))), 8);
+        assert_eq!(cue_alignment(&cue(2, Some((0.1, 0.9)))), 1);
+        assert_eq!(cue_alignment(&cue(2, Some((0.9, 0.5)))), 6);
     }
 }
