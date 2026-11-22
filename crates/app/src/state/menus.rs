@@ -209,6 +209,10 @@ pub struct MenuState {
     pub show_system: bool,
     /// The user's hidden sidebar items are shown, dimmed (View menu).
     pub show_sidebar_hidden: bool,
+    /// The layout shown in the main area, for the View menu's checkmark.
+    pub mode: Option<crate::state::view::ViewMode>,
+    /// The `show_system_volumes` setting, for the View menu.
+    pub show_system_volumes: bool,
 }
 
 /// The menu of `target`. Groups are separated by one separator; an empty group leaves none. An
@@ -650,9 +654,13 @@ fn folder_menu(source: &SourceFacts, in_search: bool, state: &MenuState) -> Vec<
 pub fn view_items(state: &MenuState) -> Vec<MenuItem> {
     let mut view = Vec::new();
     if state.built.space_map {
-        view.push(MenuItem::action("List", workspace::ShowList));
-        view.push(MenuItem::action("Icons", workspace::ShowIcons));
-        view.push(MenuItem::action("Space map", workspace::ShowSpaceMap));
+        use crate::state::view::ViewMode;
+        let on = |m| state.mode == Some(m);
+        view.push(MenuItem::action("List", workspace::ShowList).checked(on(ViewMode::List)));
+        view.push(MenuItem::action("Icons", workspace::ShowIcons).checked(on(ViewMode::Icons)));
+        view.push(
+            MenuItem::action("Space map", workspace::ShowSpaceMap).checked(on(ViewMode::SpaceMap)),
+        );
     }
     if state.built.visibility_toggles {
         if !view.is_empty() {
@@ -673,6 +681,10 @@ pub fn view_items(state: &MenuState) -> Vec<MenuItem> {
     view.push(
         MenuItem::action("Show hidden sidebar items", workspace::ToggleHiddenSidebar)
             .checked(state.show_sidebar_hidden),
+    );
+    view.push(
+        MenuItem::action("Show system volumes", workspace::ToggleSystemVolumes)
+            .checked(state.show_system_volumes),
     );
     view
 }
@@ -805,6 +817,8 @@ mod tests {
         show_hidden: false,
         show_system: false,
         show_sidebar_hidden: false,
+        mode: None,
+        show_system_volumes: false,
     };
 
     fn source(host: bool, hfs: bool) -> SourceFacts {

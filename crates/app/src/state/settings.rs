@@ -443,6 +443,13 @@ pub static SETTINGS: &[SettingDef] = &[
         false,
     ),
     boolean(
+        "show_system_volumes",
+        Section::Disks,
+        "Show system volumes",
+        "List EFI, recovery, reserved and maker's partitions under \"other partitions\"",
+        false,
+    ),
+    boolean(
         "save_search_indexes",
         Section::Disks,
         "Save search indexes",

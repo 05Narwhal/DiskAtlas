@@ -1849,9 +1849,9 @@ impl StorageBar {
         }
         match &model.status {
             Status::None => div().into_any_element(),
-            Status::Reading(0) => small("Reading the file list…".into()).into_any_element(),
+            Status::Reading(0) => small("Indexing…".into()).into_any_element(),
             Status::Reading(entries) => {
-                small(format!("Reading the file list… {} items", format::grouped(*entries)).into())
+                small(format!("Indexing… {} items", format::grouped(*entries)).into())
                     .into_any_element()
             }
             Status::Measuring => small("Measuring…".into()).into_any_element(),
@@ -1963,6 +1963,14 @@ impl StorageBar {
                             colors,
                             cx,
                         ));
+                    }
+                    // While the volume indexes, a soft band sweeps the whole bar (X4 W17); with
+                    // reduced motion the label alone says so.
+                    if !reduced
+                        && model.current == Some(pi)
+                        && matches!(model.status, Status::Reading(_))
+                    {
+                        track = track.child(sweep(false, colors));
                     }
                     track
                 }),

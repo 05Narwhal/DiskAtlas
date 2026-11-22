@@ -40,7 +40,7 @@ use crate::keymap::workspace::{
     CopyToComputer, EditPath, EjectDisk, FocusNext, FocusPrev, GoBack, GoForward, GoUp,
     LeaveSearch, NewWindow, OpenImage, OpenImageFolder, OpenLogConsole, OpenSettings, Properties,
     Refresh, Search as FocusSearch, ShowIcons, ShowList, ShowOnDisk, ShowSpaceMap, ToggleDetails,
-    ToggleFullscreen, ToggleHidden, ToggleHiddenSidebar, ToggleSystemItems,
+    ToggleFullscreen, ToggleHidden, ToggleHiddenSidebar, ToggleSystemItems, ToggleSystemVolumes,
 };
 use crate::keymap::{context, file_list, pick, quick_look};
 use crate::state::settings::{SettingValue, Settings};
@@ -672,6 +672,16 @@ impl Workspace {
         flip(cx, "show_system_items");
     }
 
+    /// The View menu: flips `show_system_volumes`.
+    fn toggle_system_volumes(
+        &mut self,
+        _: &ToggleSystemVolumes,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        flip(cx, "show_system_volumes");
+    }
+
     /// The View menu: shows the sidebar items the user hid, dimmed, or leaves them out again.
     fn toggle_hidden_sidebar(
         &mut self,
@@ -1065,6 +1075,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_hidden))
             .on_action(cx.listener(Self::toggle_system_items))
             .on_action(cx.listener(Self::toggle_hidden_sidebar))
+            .on_action(cx.listener(Self::toggle_system_volumes))
             .on_action(cx.listener(Self::copy_to_computer))
             .on_action(cx.listener(Self::new_window))
             .on_action(cx.listener(Self::eject_disk))

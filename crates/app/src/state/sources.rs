@@ -155,6 +155,10 @@ pub enum SystemKind {
     AppleBoot,
     /// The BIOS boot partition of a GPT disk.
     BiosBoot,
+    /// A Windows recovery or OEM service partition.
+    Recovery,
+    /// A volume the host mounted without a drive letter (Windows `\\?\Volume{GUID}\`).
+    NoLetter,
 }
 
 /// Apple boot and recovery (`426F6F74-0000-11AA-AA11-00306543ECAC`).
@@ -186,6 +190,14 @@ const BIOS_BOOT: Guid = Guid::from_fields(
     [0x74, 0x4E, 0x65, 0x65, 0x64, 0x45, 0x46, 0x49],
 );
 
+/// Windows recovery environment (`DE94BBA4-06D1-4D40-A16A-BFD50179D6AC`).
+const WINDOWS_RECOVERY: Guid = Guid::from_fields(
+    0xDE94_BBA4,
+    0x06D1,
+    0x4D40,
+    [0xA1, 0x6A, 0xBF, 0xD5, 0x01, 0x79, 0xD6, 0xAC],
+);
+
 impl SystemKind {
     /// What the partition is called when its map gives it no name.
     pub fn name(self) -> &'static str {
@@ -194,6 +206,8 @@ impl SystemKind {
             Self::MicrosoftReserved => "Microsoft Reserved",
             Self::AppleBoot => "Apple Boot",
             Self::BiosBoot => "BIOS Boot",
+            Self::Recovery => "Recovery",
+            Self::NoLetter => "Volume without a letter",
         }
     }
 
@@ -210,6 +224,10 @@ impl SystemKind {
                 "Apple boot or recovery partition. macOS uses it to start up and repair itself."
             }
             Self::BiosBoot => "BIOS boot partition. A boot loader uses it; it holds no files.",
+            Self::NoLetter => "Windows keeps this volume without a drive letter, for its own use.",
+            Self::Recovery => {
+                "Recovery or maker's service partition. The computer uses it to repair itself."
+            }
         }
     }
 
@@ -220,6 +238,9 @@ impl SystemKind {
                 return Some(Self::MicrosoftReserved);
             }
             PartitionType::Gpt(guid) if *guid == BIOS_BOOT => return Some(Self::BiosBoot),
+            PartitionType::Gpt(guid) if *guid == WINDOWS_RECOVERY => return Some(Self::Recovery),
+            // Hidden NTFS recovery (0x27), OEM service (0x12) and Dell utility (0xDE).
+            PartitionType::Mbr(0x27 | 0x12 | 0xDE) => return Some(Self::Recovery),
             PartitionType::Gpt(guid) if *guid == APPLE_BOOT || *guid == APPLE_TV_RECOVERY => {
                 return Some(Self::AppleBoot);
             }
@@ -3565,6 +3586,7 @@ impl Sources {
                 continue;
             }
             let id = self.next_source_id();
+            let letterless = root.path.to_string_lossy().starts_with(r"\\?\Volume{");
             self.host_roots.push((id, root.path.clone()));
             self.paths.push(root.path);
             self.items.push(Source {
@@ -3575,7 +3597,7 @@ impl Sources {
                 fs: root.fs,
                 kind: SourceKind::Host,
                 availability: Availability::Browsable,
-                system: None,
+                system: letterless.then_some(SystemKind::NoLetter),
                 role: None,
                 snapshot: None,
             });

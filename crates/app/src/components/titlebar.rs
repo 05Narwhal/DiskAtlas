@@ -150,6 +150,8 @@ impl TitleBar {
             show_hidden: false,
             show_system: false,
             show_sidebar_hidden: false,
+            mode: None,
+            show_system_volumes: false,
         };
         let items = build(&target, &state);
         if items.is_empty() {

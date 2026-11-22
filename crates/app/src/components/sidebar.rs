@@ -510,6 +510,8 @@ impl Sidebar {
             show_hidden: false,
             show_system: false,
             show_sidebar_hidden: false,
+            mode: None,
+            show_system_volumes: false,
         };
         let items = build(&target, &state);
         if items.is_empty() {
@@ -1759,7 +1761,12 @@ impl Sidebar {
         let mut rows = Vec::new();
 
         let mut others: Vec<(&Source, SharedString)> = Vec::new();
+        let show_system = Settings::get(cx).bool_of("show_system_volumes");
         for source in volumes {
+            // System partitions stay out of the list until the user asks for them.
+            if source.system.is_some() && !show_system && current != Some(source.id) {
+                continue;
+            }
             match placement(source.system, &source.availability) {
                 Placement::Listed => {
                     *next_index += 1;
@@ -2476,6 +2483,14 @@ impl Render for Sidebar {
                                 .host_root(source.id)
                                 .map(std::path::Path::to_path_buf)
                                 == home =>
+                    {
+                        continue;
+                    }
+                    // Volumes the host keeps without a letter stay out until asked for.
+                    Entry::Host(source)
+                        if source.system.is_some()
+                            && !settings.bool_of("show_system_volumes")
+                            && current != Some(source.id) =>
                     {
                         continue;
                     }

@@ -657,6 +657,9 @@ pub mod workspace {
             ShowOnDisk,
             /// Show the sidebar items the user hid, dimmed (View menu).
             ToggleHiddenSidebar,
+            /// Show or hide the system partitions in the sidebar (the `show_system_volumes`
+            /// setting; View menu).
+            ToggleSystemVolumes,
         ]
     );
 }

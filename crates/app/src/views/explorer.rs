@@ -1221,6 +1221,8 @@ impl Explorer {
             show_hidden: visibility.show_hidden,
             show_system: visibility.show_system,
             show_sidebar_hidden: false,
+            mode: None,
+            show_system_volumes: false,
         };
         let items = build(target, &state);
         self.show_items(items, at, window, cx);
@@ -1238,9 +1240,15 @@ impl Explorer {
             self.menu.clear();
             return;
         }
-        let focus = self.focus.clone();
+        // In the space map this view is not drawn, so its focus is not in the dispatch tree and
+        // a chosen action would go nowhere (X4 item 12): leave the menu on the window's focus.
+        let map = {
+            let view = self.view.read(cx);
+            view.mode() == ViewMode::SpaceMap && view.disk().is_none() && !view.recycle()
+        };
+        let focus = (!map).then(|| self.focus.clone());
         self.menu
-            .show(items, at, Some(focus), window, cx, |this, _, _, cx| {
+            .show(items, at, focus, window, cx, |this, _, _, cx| {
                 this.menu.clear();
                 cx.notify();
             });
@@ -2772,6 +2780,9 @@ impl Explorer {
             show_sidebar_hidden: crate::state::settings::Settings::get(cx)
                 .text_of("sidebar.show_hidden")
                 == Some("on"),
+            mode: Some(self.view.read(cx).mode()),
+            show_system_volumes: crate::state::settings::Settings::get(cx)
+                .bool_of("show_system_volumes"),
         }
     }
 

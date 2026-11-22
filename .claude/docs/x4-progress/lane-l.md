@@ -21,3 +21,22 @@ Left / notes:
 Julian's items addressed (spec numbering): 25, 23, 6, 13.
 
 Next: L2.
+
+## L2 (2026-11-22): done; checks run at the end of the session (see hand-off)
+
+Done (spec 2.2), causes in the spec's "Changes during build":
+- **Items 7, 8 (path bar).** `components/breadcrumb.rs` rewritten: segments measured, as many trailing ones as fit, earlier ones fold into a "…" button with a small menu (fades in, instant under reduced motion, closes on a click outside). After the last segment at least 48 px stay as the edit click zone. Every segment has a pointer, hover fill, darker pressed fill. Checked on screen (dark) with a 6-deep path: "…" menu lists the folded folders; the empty space opens the field as before.
+- **Item 12 *R* (space map View menu).** Cause and fix in the spec. Checked on screen in the space map: layout items show a check on the current one, "Show system volumes" toggles and its check shows on reopening. Not walked in list/icons/search results views separately: the same `view_items` serves them and the list view already worked.
+- **Item 10 (system volumes).** `show_system_volumes` setting (Settings › Disks, View menu, action `ToggleSystemVolumes`). Recovery and no-letter volumes join the existing EFI/MSR/boot kinds; they are hidden unless the toggle is on. Sidebar checked on screen after the change.
+- **Item 11 (indexing).** Sweep across the whole bar while the volume indexes, label "Indexing… N items". Built for the disk-view model (`Status::Reading`); NOT confirmed on screen: the bar for host drive C: in the screenshots showed no band and its label did not change (the status bar says "indexing… N items" separately). Julian or the checkpoint should look at a disk-view volume while it reads. Reported as unverified.
+
+Left / notes:
+- No percentage: the index state has no total. S2's per-volume progress should supply one; then change the label (`storage_bar.rs`, `Status::Reading`).
+- GPT hidden / no-automount attribute bits are not read (lib `Partition` lacks them); detection is by type GUID, MBR id and the letterless path.
+- Light theme not screenshotted for the fold menu or the toggle row.
+- Settings › Disks row "Open other partitions" exists (unrelated, older).
+- No `unsafe`; nothing to ask lane S. S2: expose a per-volume total for the "43 %" label.
+
+Julian's items addressed (spec numbering): 7, 8, 12, 10 verified on screen; 11 built, not seen on screen, no percentage.
+
+Next: L3.
