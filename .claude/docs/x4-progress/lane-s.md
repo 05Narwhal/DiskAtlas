@@ -90,6 +90,20 @@ The first session's opus-engineer stopped on the usage limit with its work uncom
 
 Testing note: never start the app with `Start-Process -WindowStyle Hidden`. The process then gets SW_HIDE and its windows never show. Start `--background` normally; it opens no visible window by itself.
 
+## S2 status (session 2, S2b, 2026-11-22)
+
+Start-of-session `unsafe` review: no asks from L, P or F (L2 and L3 have no `unsafe`; P2 fullscreen needed none; F2 has none).
+
+- [x] **1. Host folder sizes per process** (opus-engineer, 91225bc; lead reviewed). `HostTrees` entity in `Shared` (app.rs) owns the trees, watchers, batch thread and saves; each window's `Sizes` registers a `Signal` with the trees' `Fanout` (weak refs, pruned on push; lock order fanout → signal, never reversed) and subscribes to `HostTreesEvent::{Ready, Gone, Measured}`; a window opened later gets every existing tree at construction, no new walk. Listed folders are per window (`HashMap<EntityId, PathBuf>`); `latest` is per (tree, window) and `refocus` keeps the other windows' folders, so one window never cancels another's work. `cx.on_release` drops a window's entries. 35 sizes tests pass (2 new), clippy clean. Known and accepted: a watcher hit makes every window on that source `reload_in_place` (wasteful, harmless); on Linux `watcher.focus` follows the last `measure` only. Two windows end to end not exercised by a test: **check at the checkpoint** (open two windows on C:, sizes show in both, one walk in the trace).
+- [x] **2. First window of `--background`**: re-measured after item 1 (release, scratch profile, C: cold scan running): 200, 935, 176, 123, 170 ms; S2a's 1,476 ms is gone. Trace points added in `main.rs::open_main_window` (only with `DISK_ATLAS_TRACE_INDEX`). The remaining ~60 to 80 ms over later windows is the first platform window plus the first paint (font and glyph work); the 935 ms sample had a 700 ms stall between the request and `open_window` that three reruns did not show again. Median misses 150 ms by about 1.2x (not a 2x stop-and-ask). Optional next step: warm the text system at resident start (shape the UI font's common sizes once).
+- [ ] **3. C: cold build**: not run this session (token limit). Run `DA_BENCH_DRIVE='C:\'` `host_bench_drive` (release) and compare with `X:\`'s 52 s for 6M. "With the service" needs the elevated USN rows (Julian).
+- [ ] **4.** `refresh_dirty` rebuild: out of scope unless 3 shows it is the bottleneck.
+- [ ] **5. ◆ Checkpoint**: fmt, clippy, workspace tests, dark and light shots (two windows with folder sizes), rebase on `dev`, ff `dev`.
+
+### Left for S2c (next session, same unit)
+
+Items 3 and 5 above, and the two-window check from item 1. Then S2 is complete; next unit S3.
+
 ## Julian's items
 
 S1 addresses items 26 (lifecycle), 28 and 31. S2 addresses item 26 (indexing) and gives L2 the progress for item 11.

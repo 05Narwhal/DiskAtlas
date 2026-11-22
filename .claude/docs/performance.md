@@ -205,7 +205,7 @@ Same machine, release. Bench: `host_bench_drive` with `DA_BENCH_REUSE=1` (keeps 
 | `refresh_dirty`, 1 folder, `X:\` | wall 1.51 to 1.63 s, CPU 1.95 to 2.0 s | about 1 s CPU | still missed by 2x: the whole-index rebuild after the listing (unchanged by S2) |
 | A window after the last one closed (resident, indexes held) | first frame 106 ms after the request, no index build | under 150 ms, no indexing | met |
 | Second window while one is open (`--new-window`) | 100 ms | under 150 ms | met |
-| First window of a `--background` process, C: cold scan running | 1,476 ms (debug build: 688 ms) | under 150 ms | **missed**: first window of the process; cause not found yet (S2b) |
+| First window of a `--background` process, C: cold scan running | S2a: 1,476 ms (debug 688 ms). S2b, after host trees went per process: 200, 935, 176, 123, 170 ms (request at 0.5 to 8 s after start) | under 150 ms | **missed by about 1.2x** (median 176 ms). Split: request→`open_window` 1 to 3 ms, platform window 31 to 87 ms (later windows 31 ms), `Workspace::new` 2 to 9 ms, to first frame 70 to 140 ms (later windows 55 ms). The 935 ms sample stalled 700 ms between the request and `open_window`, not reproduced in three reruns with finer trace points |
 | Resident memory, C: cold scan running, one window | working set 465 to 510 MB, private 675 MB | under 1.5 GB private | met |
 
 A window opened in the resident process starts no index work: the trace shows only the builds queued at start ("listed at start"). The first-window miss is the case right after sign-in: Win+E pressed before any window was ever open in the process.

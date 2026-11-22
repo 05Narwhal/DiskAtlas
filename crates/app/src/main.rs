@@ -119,6 +119,7 @@ pub(crate) fn open_main_window(
         ),
         None => Bounds::centered(None, window_size, cx),
     };
+    crate::state::index_trace::line(|| "window: bounds known".into());
     // What the active window shows, read before the new window exists.
     let here = match &folder {
         None => active
@@ -129,6 +130,7 @@ pub(crate) fn open_main_window(
     let title: gpui::SharedString = picker::active()
         .map_or_else(|| WINDOW_TITLE.to_owned(), |pick| pick.title.clone())
         .into();
+    crate::state::index_trace::line(|| "window: here and title known".into());
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some(title),
@@ -140,9 +142,13 @@ pub(crate) fn open_main_window(
         window_background: theme::window_background(cx),
         ..Default::default()
     };
+    crate::state::index_trace::line(|| "window: open_window starts".into());
     let main = match cx.open_window(options, |window, cx| {
+        crate::state::index_trace::line(|| "window: platform window made".into());
         platform::window_icon::apply_current(window, cx);
-        cx.new(|cx| Workspace::new(window, cx))
+        let workspace = cx.new(|cx| Workspace::new(window, cx));
+        crate::state::index_trace::line(|| "window: workspace made".into());
+        workspace
     }) {
         Ok(main) => main,
         Err(error) => {
