@@ -470,6 +470,13 @@ pub mod metrics {
     pub const PDF_FIELD_WIDTH: Pixels = px(220.);
     /// Side of the PDF viewer's small buttons.
     pub const PDF_BUTTON: Pixels = px(26.);
+    /// The PDF page sidebar: its width when first opened, its limits, and the grip on its edge.
+    pub const PDF_SIDEBAR_WIDTH: Pixels = px(168.);
+    pub const PDF_SIDEBAR_MIN: Pixels = px(112.);
+    pub const PDF_SIDEBAR_MAX: Pixels = px(320.);
+    pub const PDF_SIDEBAR_GRIP: Pixels = px(6.);
+    /// The page number under a thumbnail.
+    pub const PDF_THUMB_LABEL: Pixels = px(18.);
     /// Side of the kind icon an audio file with no cover shows.
     pub const MEDIA_COVER_ICON: Pixels = px(72.);
     /// The play or pause glyph's disc in the player, before it scales.

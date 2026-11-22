@@ -455,6 +455,10 @@ pub mod quick_look {
             PdfZoomOut,
             /// Fit the PDF on screen to the panel's width (Ctrl+0).
             PdfFitWidth,
+            /// Fit one whole page of the PDF on screen in the panel (P).
+            PdfFitPage,
+            /// Show or hide the page sidebar of the PDF on screen (S).
+            PdfSidebar,
         ]
     );
 }
@@ -806,6 +810,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("+", quick_look::PdfZoomIn, panel),
         KeyBinding::new("-", quick_look::PdfZoomOut, panel),
         KeyBinding::new("0", quick_look::PdfFitWidth, panel),
+        KeyBinding::new("p", quick_look::PdfFitPage, panel),
+        KeyBinding::new("s", quick_look::PdfSidebar, panel),
     ]);
     cx.bind_keys([KeyBinding::new("escape", pdf::Close, Some(COMPRESS_SHEET))]);
     let pdf_input = Some(PDF_INPUT);

@@ -69,6 +69,8 @@ pub mod icon {
     pub const MEDIA_REPEAT: &str = "icons/media_repeat.svg";
     /// Media player: subtitles.
     pub const MEDIA_CC: &str = "icons/media_cc.svg";
+    /// PDF viewer: page sidebar toggle.
+    pub const PDF_SIDEBAR: &str = "icons/pdf_sidebar.svg";
 }
 
 macro_rules! embed {
@@ -103,6 +105,7 @@ static ICONS: &[(&str, &[u8])] = embed![
     "media_mute",
     "media_repeat",
     "media_cc",
+    "pdf_sidebar",
     "kind_application",
     "kind_archive",
     "kind_audio",
@@ -194,6 +197,7 @@ mod tests {
             icon::MEDIA_MUTE,
             icon::MEDIA_REPEAT,
             icon::MEDIA_CC,
+            icon::PDF_SIDEBAR,
         ];
         let glyphs = crate::theme::Glyph::ALL.map(|glyph| glyph.path());
         assert_eq!(all.len() + glyphs.len(), ICONS.len());

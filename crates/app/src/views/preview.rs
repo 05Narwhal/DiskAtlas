@@ -1875,6 +1875,12 @@ impl Render for QuickLookPanel {
                     this.with_image_zoom(cx, |z, _| z.fit());
                 }
             }))
+            .on_action(cx.listener(|this, _: &actions::PdfFitPage, _, cx| {
+                this.with_pdf(cx, |view, cx| view.fit_page(cx));
+            }))
+            .on_action(cx.listener(|this, _: &actions::PdfSidebar, _, cx| {
+                this.with_pdf(cx, |view, cx| view.toggle_sidebar(cx));
+            }))
             .on_action(cx.listener(|this, _: &actions::ScrollLeft, _, cx| {
                 if !this.with_player(cx, |view, cx| view.seek_by(-SEEK_STEP, cx)) {
                     this.scroll_text(-1, 0, cx);
