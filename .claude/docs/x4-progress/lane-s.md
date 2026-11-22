@@ -111,7 +111,7 @@ Start-of-session `unsafe` review: no asks from L (L3 done), P (P3 done) or F (F3
 - [x] **3. C: cold build** (numbers in `performance.md`, "C: without the service"): 349 s for 7.53M entries (46 s per million, `X:\` 8.8), catch-up 91 to 111 s, refresh with nothing changed 118 s, `refresh_dirty` 2.9 to 3.7 s. **Cause found:** about 1,000 s kernel CPU against 50 s user; per entry C: costs 4 to 5x X: at every thread count (`C:\Windows` 60 µs per entry on one thread vs `X:\Documents` 13 µs; 23 threads 4 to 5 s vs 1 thread 25 to 30 s), so it is the system volume's filter stack, not our pool or code. No host-walk budget exists, so not a stop-and-ask. The fix is the USN service (X3 S4), not the walk. **Needs Julian, elevated:** the USN rows for C:, then the app's C: build with the service on. Added `DISK_ATLAS_SCAN_WORKERS=<n>` (lib `scan_workers`, 1 to 64) as a measurement aid.
 - [x] **4.** `refresh_dirty`: 3 s at 7.5M is not the bottleneck next to the 100 s catch-up on C:; left as is (`refresh_every` already spaces it 75 s apart at 7.5M).
 - [x] **Two-window check:** debug, scratch profile, two windows on `C:\Users\Julian` (second by `--new-window`): the trace shows **one** "host sizes tree created" line, and the second window (built from the existing tree) shows folder sizes. Trace line added in `sizes.rs::create_host`. Shots: `shots/s2c-two-windows-dark.png`, `shots/s2c-two-windows-light.png`. Ctrl+W through `shot.ps1 key` did not close a window (not looked into; may be the tool's focus).
-- [x] **5. ◆ Checkpoint**: see the commit after this note.
+- [x] **5. ◆ Checkpoint**: fmt, clippy clean; workspace tests 1,368 lib + 11 other pass, app 1,138 pass and **1 fails: `media::ffmpeg::tests::an_embedded_subtitle_track_is_extracted`** (`(cues[0].start - 0.5).abs() < 0.01` at `ffmpeg.rs:417`). It comes from `dev` (lane P, P2) after the rebase; S touches nothing in `media/`, so it did not block the fast-forward. Rebased on `dev` (one docs conflict in the design file, both sides kept) and `dev` fast-forwarded.
 
 S2 complete. Next unit: S3.
 
@@ -120,6 +120,8 @@ S2 complete. Next unit: S3.
 S1 addresses items 26 (lifecycle), 28 and 31. S2 addresses item 26 (indexing) and gives L2 the progress for item 11.
 
 ## Asks for other lanes
+
+- Lane P: `media::ffmpeg::tests::an_embedded_subtitle_track_is_extracted` fails on `dev` (first cue start not 0.5 s within 0.01, for `ass` false or true; seen 2026-11-22 in the S2c checkpoint, with this machine's ffmpeg on PATH). Please find the cause (ffmpeg version, a `-ss`/start offset?).
 
 - Lane L (L2, W17): `IndexStore::progress(source)` is in on `x4-s-system` (0.0–0.99 or `None` = no total known, show the text without a percentage). It reaches `dev` at S2's checkpoint.
 
