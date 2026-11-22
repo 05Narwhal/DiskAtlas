@@ -369,6 +369,17 @@ impl Colors {
     pub fn wash(&self, glyph: Glyph) -> Hsla {
         self.tint(glyph).alpha(self.wash_alpha)
     }
+
+    /// Black, the same in both themes: what a full screen picture does not fill (W10).
+    pub fn stage(&self) -> Hsla {
+        rgb(0x000000).into()
+    }
+
+    /// The glass scrim of the full screen top bar: black fading from `alpha` at the top edge
+    /// to nothing (W10). Light content on it does not follow the theme: use `on_mark`.
+    pub fn scrim(&self, alpha: f32) -> Hsla {
+        self.stage().alpha(alpha)
+    }
 }
 
 #[cfg(test)]

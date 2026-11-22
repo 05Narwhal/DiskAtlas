@@ -414,6 +414,12 @@ pub mod metrics {
     pub const QUICK_LOOK_TAB_HEIGHT: Pixels = px(28.);
     /// Height of the Quick Look header (`r1-redesign.md` 5.2).
     pub const QUICK_LOOK_HEADER_HEIGHT: Pixels = px(56.);
+    /// Height of the full screen Quick Look's top bar and of the zone that shows it (W10).
+    pub const QUICK_LOOK_BAR_HEIGHT: Pixels = px(64.);
+    /// Width of the full screen Details panel.
+    pub const QUICK_LOOK_FULL_DETAILS_WIDTH: Pixels = px(440.);
+    /// Top alpha of the top bar's scrim.
+    pub const QUICK_LOOK_BAR_SCRIM: f32 = 0.72;
     /// Side of the kind tile in the Quick Look header.
     pub const QUICK_LOOK_KIND_TILE: Pixels = px(32.);
     /// Side of the file icon drawn on the kind tile.

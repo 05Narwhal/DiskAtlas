@@ -718,6 +718,7 @@ impl<V: Render + Focusable> Render for AuxFrame<V> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = Theme::get(cx).colors;
         let fullscreen = window.is_fullscreen();
+        let covered = fullscreen && self.full_screen;
         self.fullscreen_changed = fullscreen != self.was_fullscreen;
         self.was_fullscreen = fullscreen;
         let is_macos = cfg!(target_os = "macos");
@@ -760,17 +761,26 @@ impl<V: Render + Focusable> Render for AuxFrame<V> {
             .on_action(cx.listener(|this, _: &keymap::aux::Close, window, cx| {
                 this.close(window, cx);
             }))
-            .bg(colors.chrome)
+            .bg(if covered {
+                colors.stage()
+            } else {
+                colors.chrome
+            })
             .map(crate::theme::track_input)
             .text_color(colors.ink)
             .font(fonts::ui_font())
             .text_size(text::BODY.size)
-            .child(bar)
+            // Full screen shows the content alone on black (W10); the body draws its own bar.
+            .when(!covered, |frame| frame.child(bar))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
-                    .bg(colors.sheet)
+                    .bg(if covered {
+                        colors.stage()
+                    } else {
+                        colors.sheet
+                    })
                     .child(self.body.clone()),
             )
     }

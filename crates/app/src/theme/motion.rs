@@ -30,6 +30,12 @@ use gpui::{Animation, App, Global};
 /// How long Quick Look's window fades in. Not played when reduced motion is on.
 pub const QUICK_LOOK_FADE: Duration = Duration::from_millis(120);
 
+/// How long the full screen top bar takes to slide down (ease-out). Instant when reduced motion is on.
+pub const QUICK_LOOK_BAR_SLIDE: Duration = Duration::from_millis(200);
+
+/// How long the full screen top bar stays after the pointer leaves it.
+pub const QUICK_LOOK_BAR_HIDE: Duration = Duration::from_millis(1500);
+
 /// How long the player's controls stay up after the last pointer movement.
 pub const MEDIA_CONTROLS_IDLE: Duration = Duration::from_secs(2);
 

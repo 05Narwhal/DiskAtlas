@@ -34,12 +34,15 @@ use std::sync::Arc;
 use disk_atlas_lib::fs::{NodeKind, Stream};
 use disk_atlas_lib::search::kind::classify_entry;
 use gpui::{
-    Animation, AnimationExt, AnyElement, AnyWindowHandle, App, ClickEvent, Context, Div, ElementId,
-    Empty, Entity, FocusHandle, Focusable, FontWeight, Hsla, ImageSource, IntoElement,
-    ListHorizontalSizingBehavior, MouseButton, ObjectFit, Pixels, Render, SharedString, Stateful,
-    StyledImage, Subscription, UniformListScrollHandle, Window, div, ease_out_quint, img, point,
-    prelude::*, px, size, svg, transparent_black, uniform_list,
+    Animation, AnimationExt, AnyElement, AnyWindowHandle, App, ClickEvent, Context, DispatchPhase,
+    Div, ElementId, Empty, Entity, FocusHandle, Focusable, FontWeight, Hsla, ImageSource,
+    IntoElement, ListHorizontalSizingBehavior, MouseButton, MouseMoveEvent, ObjectFit, Pixels,
+    Render, SharedString, Stateful, StyledImage, Subscription, UniformListScrollHandle, Window,
+    canvas, div, ease_out_quint, img, linear_color_stop, linear_gradient, point, prelude::*, px,
+    size, svg, transparent_black, uniform_list,
 };
+
+use crate::assets::icon;
 
 use crate::components::details::code_line;
 use crate::components::html_pane::{HtmlPane, html_view};
@@ -57,7 +60,7 @@ use crate::preview::{
 use crate::state::facts::{DetailRow, kind_text, tab_rows};
 use crate::state::listing::Motion;
 use crate::state::quick_look::{LoadState, QuickLook, Tab, tab_after_fork_switch};
-use crate::state::settings::Settings;
+use crate::state::settings::{SettingValue, Settings};
 use crate::theme::{
     Colors, Glyph, Theme, fonts, metrics, motion,
     scale::{radius, space, text},
@@ -148,8 +151,28 @@ fn message(text: &str, hint: Option<&str>, colors: &Colors) -> Div {
 /// Whether HTML files get the webview page view. On Windows the webview sits in an owned popup /// window over the body (GPUI draws through DirectComposition, which hides child windows; see /// `components/html_pane.rs`). Where no backend exists the pane reports a failure and the panel /// shows the source with a notice. Kept as a switch to turn the feature off in one place.
 const HTML_WEBVIEW: bool = true;
 
+/// The full screen top bar (W10): it slides down while the pointer is in the top zone and goes
+/// 1.5 s after the pointer leaves it.
+#[derive(Default)]
+struct FullBar {
+    /// Showing (or about to).
+    shown: bool,
+    /// Sliding away: still drawn until the slide ends.
+    exiting: bool,
+    /// The pointer is below the bar and the hide timer runs.
+    leaving: bool,
+    /// Counts every change of state; a timer acts only when nothing changed since it began.
+    generation: u64,
+    /// Counts each slide, so each plays its animation once.
+    cycle: u64,
+    /// The Details panel at the right is open.
+    details: bool,
+}
+
 /// The Quick Look panel.
 pub struct QuickLookPanel {
+    /// The top bar of the full screen view.
+    bar: FullBar,
     quick_look: Entity<QuickLook>,
     /// The Bytes tab: it reads the stream and draws the grid itself.
     bytes: Entity<BytesView>,
@@ -205,6 +228,7 @@ impl QuickLookPanel {
         let reduced_motion = motion::reduced(cx);
         let bytes = cx.new(|cx| BytesView::new(quick_look.clone(), cx));
         Self {
+            bar: FullBar::default(),
             quick_look,
             bytes,
             tab_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -361,6 +385,263 @@ impl QuickLookPanel {
     /// closes `QuickLook` and gives the keyboard back to the list: one route for every way out.
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         aux_window::close_window(window, cx);
+    }
+
+    /// Escape: leaves full screen when it is on, else closes the window.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.is_fullscreen() {
+            window.toggle_fullscreen();
+        } else {
+            self.close(window, cx);
+        }
+    }
+
+    /// Space: plays or pauses while full screen (nothing when no video or audio is on screen),
+    /// and closes the window otherwise (W10).
+    fn space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.is_fullscreen() {
+            self.with_player(cx, MediaView::toggle);
+        } else {
+            self.close(window, cx);
+        }
+    }
+
+    /// The pointer is at height `y` in the full screen window: the top zone shows the bar and
+    /// keeps it; anywhere else starts the hide timer, once.
+    fn pointer_at(&mut self, y: Pixels, cx: &mut Context<Self>) {
+        let bar = &mut self.bar;
+        if y < metrics::QUICK_LOOK_BAR_HEIGHT {
+            bar.generation += 1;
+            bar.leaving = false;
+            if !bar.shown {
+                bar.cycle += 1;
+                bar.shown = true;
+                bar.exiting = false;
+                cx.notify();
+            }
+        } else if bar.shown && !bar.leaving {
+            bar.leaving = true;
+            bar.generation += 1;
+            let generation = bar.generation;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(motion::QUICK_LOOK_BAR_HIDE)
+                    .await;
+                this.update(cx, |this, cx| this.hide_bar(generation, cx))
+                    .ok();
+            })
+            .detach();
+        }
+    }
+
+    /// The hide timer ran out with the pointer still away: the bar slides up (or just goes
+    /// when motion is reduced).
+    fn hide_bar(&mut self, generation: u64, cx: &mut Context<Self>) {
+        if self.bar.generation != generation || !self.bar.leaving {
+            return;
+        }
+        self.bar.shown = false;
+        self.bar.cycle += 1;
+        self.bar.leaving = false;
+        self.bar.generation += 1;
+        self.bar.exiting = !self.reduced_motion;
+        if self.bar.exiting {
+            let generation = self.bar.generation;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(motion::QUICK_LOOK_BAR_SLIDE)
+                    .await;
+                this.update(cx, |this, cx| {
+                    if this.bar.generation == generation && !this.bar.shown {
+                        this.bar.exiting = false;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// The Details button of the full screen bar (and the `I` key).
+    fn toggle_details(&mut self, cx: &mut Context<Self>) {
+        self.bar.details = !self.bar.details;
+        cx.notify();
+    }
+
+    /// One button of the full screen top bar: light on the scrim whatever the theme. `glyph`
+    /// is an icon, or `None` for the text `label`.
+    fn bar_button(
+        id: &'static str,
+        face: (Option<&'static str>, &'static str),
+        on: bool,
+        colors: &Colors,
+        act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let hover = colors.on_mark.alpha(0.16);
+        let fill = if on {
+            colors.on_mark.alpha(0.24)
+        } else {
+            transparent_black()
+        };
+        let button = div()
+            .id(id)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(metrics::QUICK_LOOK_KIND_TILE)
+            .min_w(metrics::QUICK_LOOK_KIND_TILE)
+            .px(space::S8)
+            .rounded(radius::row())
+            .bg(fill)
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| act(this, window, cx)));
+        match face {
+            (Some(glyph), _) => button.child(
+                svg()
+                    .path(glyph)
+                    .flex_none()
+                    .size(metrics::QUICK_LOOK_KIND_ICON)
+                    .text_color(colors.on_mark),
+            ),
+            (None, label) => button.text_size(text::SMALL.size).child(label),
+        }
+    }
+
+    /// The full screen top bar: file icon, name, kind and size in bytes at the left; Details,
+    /// always on top, leave full screen and close at the right, over a dark gradient that fades
+    /// into the content.
+    fn full_bar(
+        &mut self,
+        name: SharedString,
+        colors: &Colors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let kind = self
+            .quick_look
+            .read(cx)
+            .subject()
+            .map(|subject| kind_text(&subject.name, NodeKind::File, subject.finder_codes))
+            .unwrap_or_default();
+        let bytes = match self.quick_look.read(cx).details() {
+            LoadState::Ready(details) => details.metadata.size,
+            _ => None,
+        };
+        let line = match bytes {
+            Some(bytes) => format!("{kind} \u{b7} {} bytes", format::grouped(bytes)),
+            None => kind.to_string(),
+        };
+        let glyph = Glyph::from_class(classify_entry(&name, false, None));
+        let pinned = Settings::get(cx).bool_of("ql_keep_on_top");
+        let tile = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(metrics::QUICK_LOOK_KIND_TILE)
+            .rounded(radius::row())
+            .bg(colors.on_mark.alpha(0.16))
+            .child(
+                svg()
+                    .path(glyph.path())
+                    .flex_none()
+                    .size(metrics::QUICK_LOOK_KIND_ICON)
+                    .text_color(colors.on_mark),
+            );
+        let bar = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .h(metrics::QUICK_LOOK_BAR_HEIGHT)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(space::S8)
+            .px(space::S16)
+            .text_color(colors.on_mark)
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(colors.scrim(metrics::QUICK_LOOK_BAR_SCRIM), 0.),
+                linear_color_stop(colors.scrim(0.), 1.),
+            ))
+            .child(tile)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(text::HEADING.size)
+                            .font_weight(FontWeight::BOLD)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(text::SMALL.size)
+                            .text_color(colors.on_mark.alpha(0.72))
+                            .child(line),
+                    ),
+            )
+            .child(Self::bar_button(
+                "ql-bar-details",
+                (None, "Details"),
+                self.bar.details,
+                colors,
+                |this, _, cx| this.toggle_details(cx),
+                cx,
+            ))
+            .child(Self::bar_button(
+                "ql-bar-pin",
+                (Some(if pinned { icon::PIN_FILLED } else { icon::PIN }), ""),
+                pinned,
+                colors,
+                move |_, _, cx| {
+                    Settings::set(cx, "ql_keep_on_top", SettingValue::Bool(!pinned));
+                },
+                cx,
+            ))
+            .child(Self::bar_button(
+                "ql-bar-leave",
+                (Some(icon::CONTRACT), ""),
+                false,
+                colors,
+                |_, window, _| window.toggle_fullscreen(),
+                cx,
+            ))
+            .child(Self::bar_button(
+                "ql-bar-close",
+                (Some(icon::CLOSE), ""),
+                false,
+                colors,
+                |this, window, cx| this.close(window, cx),
+                cx,
+            ));
+        if self.reduced_motion {
+            return bar.top_0().into_any_element();
+        }
+        // Slides down on showing and up on going; the key changes with each so each plays once.
+        let height = f32::from(metrics::QUICK_LOOK_BAR_HEIGHT);
+        let entering = self.bar.shown;
+        bar.with_animation(
+            (
+                "ql-bar",
+                usize::from(entering) + 2 * self.bar.cycle as usize,
+            ),
+            Animation::new(motion::QUICK_LOOK_BAR_SLIDE).with_easing(ease_out_quint()),
+            move |bar, delta| {
+                let hidden = if entering { 1. - delta } else { delta };
+                bar.top(px(-height * hidden))
+            },
+        )
+        .into_any_element()
     }
 
     /// An arrow key pressed in the window moves the selection of the main window's list.
@@ -1468,6 +1749,7 @@ impl Render for QuickLookPanel {
             return Empty.into_any_element();
         }
         let tab = quick_look.tab();
+        let fullscreen = window.is_fullscreen();
         if !self.shows_html(cx) {
             self.html.update(cx, |pane, _| pane.hide());
         }
@@ -1512,6 +1794,17 @@ impl Render for QuickLookPanel {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &actions::Close, window, cx| {
                 this.close(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::Escape, window, cx| {
+                this.escape(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::Space, window, cx| {
+                this.space(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::FullDetails, window, cx| {
+                if window.is_fullscreen() {
+                    this.toggle_details(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &actions::PreviousFile, _, cx| {
                 this.move_selection(Motion::Up, cx);
@@ -1605,18 +1898,68 @@ impl Render for QuickLookPanel {
             .text_color(colors.ink)
             .font(fonts::ui_font())
             .text_size(text::BODY.size)
-            .child(self.render_header((name, meta), tab, stream, fork_switch, &colors, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .mx(metrics::QUICK_LOOK_WELL_MARGIN)
-                    .mb(metrics::QUICK_LOOK_WELL_MARGIN)
-                    .rounded(radius::sheet())
-                    .bg(colors.well)
-                    .overflow_hidden()
-                    .child(body),
-            );
+            .relative();
+        let panel = if fullscreen {
+            // Full screen (W10): the content fills the window on black, the top bar overlays it.
+            let view = cx.entity();
+            let details = self.bar.details.then(|| self.details_tab(&colors, cx));
+            let bar =
+                (self.bar.shown || self.bar.exiting).then(|| self.full_bar(name, &colors, cx));
+            panel
+                .bg(colors.stage())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .bg(colors.stage())
+                        .child(body),
+                )
+                // The pointer is followed over everything, the player's occluding bar included.
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, (), window, _| {
+                            let view = view.clone();
+                            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                                if phase == DispatchPhase::Bubble {
+                                    view.update(cx, |this, cx| {
+                                        this.pointer_at(event.position.y, cx)
+                                    });
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+                .children(details.map(|list| {
+                    div()
+                        .absolute()
+                        .top(metrics::QUICK_LOOK_BAR_HEIGHT)
+                        .right_0()
+                        .bottom_0()
+                        .w(metrics::QUICK_LOOK_FULL_DETAILS_WIDTH)
+                        .bg(colors.sheet)
+                        .text_color(colors.ink)
+                        .child(list)
+                }))
+                .children(bar)
+        } else {
+            panel
+                .child(self.render_header((name, meta), tab, stream, fork_switch, &colors, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .mx(metrics::QUICK_LOOK_WELL_MARGIN)
+                        .mb(metrics::QUICK_LOOK_WELL_MARGIN)
+                        .rounded(radius::sheet())
+                        .bg(colors.well)
+                        .overflow_hidden()
+                        .child(body),
+                )
+        };
 
         // The window opens with a fade (opacity only: the window is the panel's size).
         if self.reduced_motion {

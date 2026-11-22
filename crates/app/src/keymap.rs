@@ -413,8 +413,14 @@ pub mod quick_look {
             Toggle,
             /// Close the panel and return to the list (Escape).
             Close,
+            /// Escape in the Quick Look window: leaves full screen, else closes the panel.
+            Escape,
+            /// Space in the Quick Look window: plays or pauses while full screen, else closes.
+            Space,
             /// Full screen on or off (F11, Ctrl+Cmd+F on macOS).
             ToggleFullscreen,
+            /// Opens or closes the Details panel of the full screen view (I).
+            FullDetails,
             /// Show the next tab.
             NextTab,
             /// Show the previous tab.
@@ -775,10 +781,10 @@ pub fn init(cx: &mut App) {
     ]);
     let panel = Some(QUICK_LOOK);
     cx.bind_keys([
-        KeyBinding::new("escape", quick_look::Close, panel),
+        KeyBinding::new("escape", quick_look::Escape, panel),
         // Space closes from anywhere in the panel, a focused button included. A text field inside
         // the panel (the bytes view's "Go to byte") must bind Space in its own, deeper context.
-        KeyBinding::new("space", quick_look::Close, panel),
+        KeyBinding::new("space", quick_look::Space, panel),
         KeyBinding::new("up", quick_look::PreviousFile, panel),
         KeyBinding::new("down", quick_look::NextFile, panel),
         KeyBinding::new("home", quick_look::FirstFile, panel),
@@ -787,6 +793,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("pagedown", quick_look::ScrollPageDown, panel),
         KeyBinding::new("left", quick_look::ScrollLeft, panel),
         KeyBinding::new("right", quick_look::ScrollRight, panel),
+        KeyBinding::new("i", quick_look::FullDetails, panel),
         KeyBinding::new("k", quick_look::PlayPause, panel),
         KeyBinding::new("m", quick_look::ToggleMute, panel),
         KeyBinding::new("secondary-f", quick_look::PdfFind, panel),

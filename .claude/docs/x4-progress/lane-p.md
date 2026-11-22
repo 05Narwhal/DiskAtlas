@@ -46,3 +46,18 @@ Asks for other lanes: none. No `unsafe`. No new dependency.
 Julian's items addressed so far: 18 (the engine half only; nothing visible yet), 17 not started.
 
 Checks run: focused `cargo test -p disk-atlas --bin disk-atlas media::` 23 passed (5 new); rustfmt on the two files. Clippy not run: the new `subtitles` items are unused until the player draws them, so `-D warnings` dead-code would fail until the next session wires them.
+
+## P2 session 2: fullscreen (2026-11-22, Sonnet): fullscreen DONE (W10), subtitles still to do, resume as P2 again (spec 4.2)
+
+Done (item 17):
+- **Fullscreen Quick Look** (`views/preview.rs`, `views/aux_window.rs`): the aux frame draws the body alone on black when `full_screen && is_fullscreen()`; the panel drops its header and well and fills the window. Top bar (`full_bar`): kind tile, name, "<kind> · N bytes", Details toggle (right-hand overlay with the Details rows, also key `I`), pin (`ql_keep_on_top`), leave fullscreen, close; dark gradient scrim (`Colors::scrim`, `on_mark` text so it ignores the theme). Shows when the pointer is in the top 64 px (window-level mouse listener from a canvas, so the player's occluding control bar does not hide moves), slides 200 ms ease-out (`motion::QUICK_LOOK_BAR_SLIDE`), slides up 1.5 s after the pointer leaves (`QUICK_LOOK_BAR_HIDE`, generation-counted); reduced motion = no slide.
+- Keys: new actions `Escape` (fullscreen: leave; else close) and `Space` (fullscreen: play/pause; else close), `FullDetails` (`I`). `Close` kept for the menu.
+- Screenshot-verified in dark (1920x1080 monitor): over the taskbar, black-free picture, bar down with the pointer in the top zone, Details panel, Escape back to the windowed player (`shots/p5/p2-*.png`). **Not seen:** the hide after 1.5 s (`p2-full-hidden.png` was captured but not looked at), the light theme, the slide mid-motion. Space-to-pause in fullscreen was not keyed (a click toggled play).
+- Details panel is 440 px wide; long values (Data fork bytes) can still clip.
+- `Colors::stage()` (black) and `Colors::scrim(alpha)` are the new theme values.
+
+Left of P2: all of **W13** (subtitles): the engine half (`media/subtitles.rs`, probe tracks) is committed and unused, so `cargo clippy -D warnings` fails on dead code until it is wired. Build plan is in the P2 entry above (ffmpeg `extract_subtitle`, `SubState`, drawing over the stage with outline, CC button and menu, `ql_subtitle_lang`, sidecars for host files, burn-in for bitmap tracks via `-filter_complex overlay` in `Player`). Subtitle lines must sit above the control bar while it shows; in fullscreen the scrim bar does not matter.
+Also left: light-theme fullscreen screenshot, workspace tests, clippy and the `dev` fast-forward (checkpoint is the end of P2).
+
+Asks for other lanes: none. No `unsafe`. No new dependency.
+Julian's items addressed: 17 (fullscreen, hand-check: Win+E not involved; try it on a second monitor and with the taskbar set to auto-hide), 18 not yet.
