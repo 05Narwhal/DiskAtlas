@@ -234,6 +234,7 @@ pub fn build(target: &MenuTarget, state: &MenuState) -> Vec<MenuItem> {
         MenuTarget::SidebarVolume(facts) => volume_menu(facts, state),
         MenuTarget::SidebarPlace => vec![
             vec![MenuItem::action("Open", context::Open).icon(Icon::Open)],
+            customize_sidebar_group(),
             properties_group(state, context::Properties),
         ],
         MenuTarget::SidebarPin { first, last } => vec![
@@ -260,6 +261,7 @@ pub fn build(target: &MenuTarget, state: &MenuState) -> Vec<MenuItem> {
                         .icon(Icon::Refresh),
                 ]
             },
+            customize_sidebar_group(),
         ],
         MenuTarget::SidebarPins => vec![
             vec![
@@ -275,9 +277,10 @@ pub fn build(target: &MenuTarget, state: &MenuState) -> Vec<MenuItem> {
                 .icon(Icon::Settings),
         ]],
         MenuTarget::SidebarCloud => {
-            vec![vec![
-                MenuItem::action("Open", context::Open).icon(Icon::Open),
-            ]]
+            vec![
+                vec![MenuItem::action("Open", context::Open).icon(Icon::Open)],
+                customize_sidebar_group(),
+            ]
         }
         MenuTarget::Crumb { current } => vec![
             if *current {
@@ -291,6 +294,14 @@ pub fn build(target: &MenuTarget, state: &MenuState) -> Vec<MenuItem> {
         MenuTarget::TextField { has_selection } => text_menu(*has_selection, state),
     };
     join(groups)
+}
+
+/// "Customize sidebar...", the one item every sidebar menu carries (X4 L3).
+fn customize_sidebar_group() -> Vec<MenuItem> {
+    vec![
+        MenuItem::action("Customize sidebar\u{2026}", context::CustomizeSidebar)
+            .icon(Icon::Settings),
+    ]
 }
 
 /// The last group of a menu: Properties, with the action its owner handles. Empty when this build
@@ -764,7 +775,11 @@ fn disk_menu(facts: &DiskFacts, state: &MenuState) -> Vec<Vec<MenuItem>> {
         )
         .icon(Icon::CopyPath),
     );
-    vec![group, properties_group(state, context::Properties)]
+    vec![
+        group,
+        customize_sidebar_group(),
+        properties_group(state, context::Properties),
+    ]
 }
 
 fn volume_menu(facts: &VolumeFacts, state: &MenuState) -> Vec<Vec<MenuItem>> {
@@ -773,7 +788,11 @@ fn volume_menu(facts: &VolumeFacts, state: &MenuState) -> Vec<Vec<MenuItem>> {
         group
             .push(MenuItem::action("Search this volume", context::SearchVolume).icon(Icon::Search));
     }
-    vec![group, properties_group(state, context::Properties)]
+    vec![
+        group,
+        customize_sidebar_group(),
+        properties_group(state, context::Properties),
+    ]
 }
 
 fn text_menu(has_selection: bool, state: &MenuState) -> Vec<Vec<MenuItem>> {
@@ -1166,6 +1185,7 @@ mod tests {
                 "  Show housekeeping files",
                 "  -",
                 "  Show hidden sidebar items",
+                "  Show system volumes",
                 "Sort by >",
                 "  Name*",
                 "  Modified",
@@ -1223,8 +1243,8 @@ mod tests {
             in_search: true,
         });
         assert_eq!(got[0], "View >");
-        assert_eq!(got[9], "Sort by >");
-        assert_eq!(got[10], "  Relevance");
+        assert_eq!(got[10], "Sort by >");
+        assert_eq!(got[11], "  Relevance");
         assert!(!got.contains(&"Refresh".to_owned()));
         assert!(got.contains(&"  Folder".to_owned()));
     }
@@ -1274,6 +1294,8 @@ mod tests {
                 "Allow reading disks",
                 "Copy device path",
                 "-",
+                "Customize sidebar\u{2026}",
+                "-",
                 "Properties"
             ]
         );
@@ -1284,18 +1306,44 @@ mod tests {
             can_eject: false,
             can_close_tray: false,
         }));
-        assert_eq!(image, ["Show this disk", "Copy as path", "-", "Properties"]);
+        assert_eq!(
+            image,
+            [
+                "Show this disk",
+                "Copy as path",
+                "-",
+                "Customize sidebar\u{2026}",
+                "-",
+                "Properties"
+            ]
+        );
         let volume = menu(&MenuTarget::SidebarVolume(VolumeFacts {
             image: false,
             browsable: true,
         }));
-        assert_eq!(volume, ["Open", "Search this volume", "-", "Properties"]);
+        assert_eq!(
+            volume,
+            [
+                "Open",
+                "Search this volume",
+                "-",
+                "Customize sidebar\u{2026}",
+                "-",
+                "Properties"
+            ]
+        );
         let unreadable = menu(&MenuTarget::SidebarVolume(VolumeFacts {
             image: true,
             browsable: false,
         }));
-        assert_eq!(unreadable, ["Open", "-", "Properties"]);
-        assert_eq!(menu(&MenuTarget::SidebarPlace), ["Open", "-", "Properties"]);
+        assert_eq!(
+            unreadable,
+            ["Open", "-", "Customize sidebar\u{2026}", "-", "Properties"]
+        );
+        assert_eq!(
+            menu(&MenuTarget::SidebarPlace),
+            ["Open", "-", "Customize sidebar\u{2026}", "-", "Properties"]
+        );
     }
 
     #[test]

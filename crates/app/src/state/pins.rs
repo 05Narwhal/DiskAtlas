@@ -710,6 +710,45 @@ pub fn restore_defaults(list: &[String], defaults: &[String]) -> Option<Vec<Stri
     (next != list).then_some(next)
 }
 
+/// The default pins `list` lacks: what the customizer offers to bring back (X4 L3).
+pub fn missing_defaults(list: &[String], defaults: &[String]) -> Vec<String> {
+    defaults
+        .iter()
+        .filter(|pin| !list.iter().any(|have| same(have, pin)))
+        .cloned()
+        .collect()
+}
+
+/// `list` with the default pin `item` put back: Home at the top, the Recycle Bin after Home,
+/// a folder at the end. `None` when it is there already or the list is full.
+pub fn restore_one(list: &[String], item: &str) -> Option<Vec<String>> {
+    if !is_marker(item) {
+        return add(list, item);
+    }
+    if list.len() >= MAX_PINS || list.iter().any(|pin| pin == item) {
+        return None;
+    }
+    let at = if item == BIN_MARK {
+        list.iter()
+            .position(|pin| pin == HOME_MARK)
+            .map_or(0, |home| home + 1)
+    } else {
+        0
+    };
+    let mut next = list.to_vec();
+    next.insert(at, item.to_owned());
+    Some(next)
+}
+
+/// Puts one default pin back, from the customizer's dim row.
+pub fn restore_pin(cx: &mut gpui::App, item: &str) {
+    use crate::state::settings::Settings;
+    let current = Settings::get(cx).list_of("pinned").to_vec();
+    if let Some(next) = restore_one(&current, item) {
+        Settings::set_list(cx, "pinned", next);
+    }
+}
+
 /// "Restore default pins" for the sidebar's section menu.
 pub fn restore(cx: &mut gpui::App) {
     use crate::state::settings::Settings;
@@ -735,6 +774,21 @@ pub fn migrate(cx: &mut gpui::App) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_unpinned_recycle_bin_comes_back_after_home() {
+        let defaults = vec![HOME_MARK.to_owned(), BIN_MARK.to_owned()];
+        let list = vec![HOME_MARK.to_owned()];
+        assert_eq!(missing_defaults(&list, &defaults), [BIN_MARK]);
+        assert_eq!(restore_one(&list, BIN_MARK).unwrap(), [HOME_MARK, BIN_MARK]);
+        let bare: Vec<String> = Vec::new();
+        assert_eq!(restore_one(&bare, BIN_MARK).unwrap(), [BIN_MARK]);
+        assert_eq!(
+            restore_one(&[BIN_MARK.to_owned()], HOME_MARK).unwrap(),
+            [HOME_MARK, BIN_MARK]
+        );
+        assert!(restore_one(&[BIN_MARK.to_owned()], BIN_MARK).is_none());
+    }
+
     use super::*;
     use std::collections::HashMap;
 

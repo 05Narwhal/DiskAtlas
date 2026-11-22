@@ -40,3 +40,21 @@ Left / notes:
 Julian's items addressed (spec numbering): 7, 8, 12, 10 verified on screen; 11 built, not seen on screen, no percentage.
 
 Next: L3.
+
+## L3 (2026-11-22): done; checks run at the end of the session (see hand-off)
+
+Done (spec 2.3, items 29, 30):
+- **Item 29 (open the customizer).** "Customize sidebar..." is now in every sidebar menu (pin, place, volume, disk, cloud; it was only on the section headings and the Pinned heading), placed before Properties. A right-click on any sidebar space not claimed by a row opens a menu with it. A press held 0.8 s (`HOLD`) on the sidebar without moving more than 4 px (`HOLD_SLOP`) enters edit mode; release or a move cancels it, a timer of an earlier press does nothing (`hold_id`).
+- **Item 30 (every item listed).** Cause: an unpinned default (Recycle Bin, Home, a known folder) left the `pinned` list, so edit mode had no row for it and it could not come back except by "Restore default pins". Now, while editing, the Pinned section also lists the default pins the list lacks, dim, each with a plus ("Put back in the sidebar"); Home goes to the top, the Recycle Bin after Home, a folder at the end (`pins::restore_one`, `missing_defaults`). The Pinned section shows in edit mode even when every pin was removed.
+- W9 walked on screen (dark): unpin Recycle Bin from its menu, hold on the sidebar -> edit mode, Recycle Bin dim at the end of Pinned with a plus, plus pressed -> it is back second after Home.
+- Also fixed two stale menu tests from L2 (the View menu's "Show system volumes" row).
+
+Left / notes:
+- Light theme not screenshotted. The hold was driven with a scripted press (SendInput, 1.3 s); no tool for it in `shot.ps1`.
+- Only default pins come back by the plus; a folder the user pinned and then removed is not remembered (use Pin to sidebar).
+- The hold also arms on a press on a row; a click or drag cancels it, a long press on a row opens edit mode as well.
+- No `unsafe`; nothing to ask lane S.
+
+Julian's items addressed (spec numbering): 29, 30 (both checked on screen, dark).
+
+Next: L4 (Sonnet, high).

@@ -294,6 +294,10 @@ pub struct Sidebar {
     allow_focus: [FocusHandle; 2],
     /// The sidebar is in edit mode (X2 L6).
     editing: bool,
+    /// The press that may become a hold (X4 L3): where it began, and which press it is, so a
+    /// timer of an earlier press does nothing.
+    hold: Option<Point<Pixels>>,
+    hold_id: u64,
     /// Edit mode opening or closing, while it does.
     edit_motion: Option<Disclosure>,
     /// Where the draggable rows and sections were as last laid out: top and height in the
@@ -342,6 +346,8 @@ impl Sidebar {
             previous: None,
             allow_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             editing: false,
+            hold: None,
+            hold_id: 0,
             edit_motion: None,
             sources,
             navigation,
@@ -638,6 +644,36 @@ impl Sidebar {
         cx.notify();
     }
 
+    /// A press on the sidebar starts the hold clock; held for `HOLD` without moving, it opens
+    /// the customizer (X4 L3). A release, a move past `HOLD_SLOP` or a drag cancels it.
+    fn begin_hold(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.editing {
+            return;
+        }
+        self.hold = Some(at);
+        self.hold_id += 1;
+        let id = self.hold_id;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HOLD).await;
+            this.update(cx, |this, cx| {
+                if this.hold.take().is_some() && this.hold_id == id {
+                    this.set_editing(true, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn move_hold(&mut self, to: Point<Pixels>) {
+        if let Some(from) = self.hold {
+            let (dx, dy) = (f32::from(to.x - from.x), f32::from(to.y - from.y));
+            if dx.hypot(dy) > HOLD_SLOP {
+                self.hold = None;
+            }
+        }
+    }
+
     fn context_customize(
         &mut self,
         _: &context::CustomizeSidebar,
@@ -838,6 +874,70 @@ impl Sidebar {
         } else {
             frame.into_any_element()
         })
+    }
+
+    /// The default pins the user removed (Home, the Recycle Bin, the known folders), dim, each
+    /// with a plus that puts it back (X4 L3). Only while the sidebar is being customized.
+    fn removed_pin_rows(
+        &self,
+        pinned: &[String],
+        colors: &Colors,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let missing = pins::missing_defaults(pinned, &pins::default_list());
+        missing
+            .into_iter()
+            .filter(|item| item != pins::BIN_MARK || crate::state::recycle::SUPPORTED)
+            .enumerate()
+            .map(|(n, item)| {
+                let glyph = match item.as_str() {
+                    pins::HOME_MARK => crate::theme::Icon::Home,
+                    pins::BIN_MARK => crate::theme::Icon::RecycleBin,
+                    other => pins::pin_icon(other),
+                };
+                let name = pins::display_name(&item);
+                let (hover, ink) = (colors.hover, colors.ink);
+                let add = div()
+                    .id(("sidebar-restore-pin", n))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(20.))
+                    .rounded(radius::row())
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .tab_stop(true)
+                    .focus(move |style| {
+                        crate::theme::keyboard_only(style, |style| style.border_color(ink))
+                    })
+                    .tooltip(|_, cx| tooltip("Put back in the sidebar".into(), cx))
+                    .child(
+                        svg()
+                            .path(crate::theme::Icon::Plus.path())
+                            .size(metrics::ICON_SMALL)
+                            .text_color(colors.ink2),
+                    )
+                    .on_click(cx.listener(move |_, _, _, cx| pins::restore_pin(cx, &item)));
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .flex_none()
+                    .pr(space::S4)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .opacity(0.55)
+                            .child(self.group_label(&name, glyph, colors)),
+                    )
+                    .child(add)
+                    .into_any_element()
+            })
+            .collect()
     }
 
     /// A section in its place. In edit mode it carries its eye and a grip to drag it by, and
@@ -2366,6 +2466,9 @@ fn disk_size(disk: &Disk) -> Option<SharedString> {
 /// The saved order of the sections and the list of what the user hid (`sidebar_layout`).
 const SECTIONS_KEY: &str = "sidebar.sections";
 const HIDDEN_KEY: &str = "sidebar.hidden";
+/// How long a press on the sidebar must last to open the customizer, and how far it may drift.
+const HOLD: std::time::Duration = std::time::Duration::from_millis(800);
+const HOLD_SLOP: f32 = 4.0;
 
 /// The height of the strip at the top of the sidebar in edit mode.
 const EDIT_HEADER: Pixels = px(44.);
@@ -2616,7 +2719,7 @@ impl Render for Sidebar {
             .current()
             .and_then(|location| sources.host_path_of(location));
         let pinned = Settings::get(cx).list_of("pinned").to_vec();
-        if !pinned.is_empty() {
+        if !pinned.is_empty() || lay.editing {
             let names = pins::display_names(&pinned);
             let pin_drag = self
                 .reflow
@@ -2686,6 +2789,13 @@ impl Render for Sidebar {
                 })
                 .flatten()
                 .chain(pin_drag.and_then(|drag| drag.gap(reflow::END, &colors, now)))
+                // While customizing, a default pin the user removed waits to be put back.
+                .chain(
+                    lay.editing
+                        .then(|| self.removed_pin_rows(&pinned, &colors, cx))
+                        .into_iter()
+                        .flatten(),
+                )
                 .collect();
             if !rows.is_empty() {
                 sections.push((
@@ -2904,6 +3014,29 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::context_copy_device_path))
             .on_action(cx.listener(Self::context_eject))
             .on_action(cx.listener(Self::context_close_tray))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.begin_hold(event.position, cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, _| {
+                this.move_hold(event.position);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.hold = None),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.hold = None),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.open_menu_for(Hit::Heading, event.position, window, cx);
+                }),
+            )
             .size_full()
             .flex()
             .flex_col()
