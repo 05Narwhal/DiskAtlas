@@ -54,13 +54,14 @@ use crate::state::device_access::DeviceAccess;
 use crate::state::dnd::{DragPaths, DragPin, accept_drops};
 use crate::state::extras::{self, Extra};
 use crate::state::goto;
+use crate::state::history;
 use crate::state::menus::{BUILT, DiskFacts, MenuState, MenuTarget, VolumeFacts, build};
 use crate::state::navigation::{Location, Navigation};
 use crate::state::order::SortSpec;
 use crate::state::pins::{self, CloudPlace, SyncRequests};
 use crate::state::properties::{PropertiesTarget, PropertiesWindows, Request};
 use crate::state::settings::{SettingValue, Settings};
-use crate::state::sidebar_layout::{self as layout, Section};
+use crate::state::sidebar_layout::{self as layout, HIDDEN_KEY, SECTIONS_KEY, Section};
 use crate::state::sources::{
     Availability, Disk, DiskId, Source, SourceGroup, SourceId, SourceKind, Sources, SystemKind,
     is_quiet_role,
@@ -685,49 +686,60 @@ impl Sidebar {
 
     /// Hides or shows one entry of the hidden list and saves the list.
     fn set_entry_hidden(&mut self, key: String, hide: bool, cx: &mut Context<Self>) {
-        // An extra is opt-in: the list holds what is shown, so hiding removes it.
-        if let Some(id) = key.strip_prefix("x:") {
-            let mut shown = layout::parse_hidden(Settings::get(cx).text_of(extras::EXTRAS_KEY));
-            if layout::set_hidden(&mut shown, id.to_owned(), !hide) {
+        let label = if hide {
+            "Hide in sidebar"
+        } else {
+            "Show in sidebar"
+        };
+        history::sidebar(cx, label, |cx| {
+            // An extra is opt-in: the list holds what is shown, so hiding removes it.
+            if let Some(id) = key.strip_prefix("x:") {
+                let mut shown = layout::parse_hidden(Settings::get(cx).text_of(extras::EXTRAS_KEY));
+                if layout::set_hidden(&mut shown, id.to_owned(), !hide) {
+                    Settings::set(
+                        cx,
+                        extras::EXTRAS_KEY,
+                        SettingValue::Text(layout::serialize_hidden(&shown)),
+                    );
+                }
+                return;
+            }
+            let mut hidden = layout::parse_hidden(Settings::get(cx).text_of(HIDDEN_KEY));
+            if layout::set_hidden(&mut hidden, key, hide) {
                 Settings::set(
                     cx,
-                    extras::EXTRAS_KEY,
-                    SettingValue::Text(layout::serialize_hidden(&shown)),
+                    HIDDEN_KEY,
+                    SettingValue::Text(layout::serialize_hidden(&hidden)),
                 );
             }
-            return;
-        }
-        let mut hidden = layout::parse_hidden(Settings::get(cx).text_of(HIDDEN_KEY));
-        if layout::set_hidden(&mut hidden, key, hide) {
-            Settings::set(
-                cx,
-                HIDDEN_KEY,
-                SettingValue::Text(layout::serialize_hidden(&hidden)),
-            );
-        }
+        });
     }
 
     /// Puts `from` before the section at `slot` of the saved order and saves it.
     fn reorder_to_slot(&mut self, from: Section, slot: usize, cx: &mut Context<Self>) {
-        let mut order = layout::parse_order(Settings::get(cx).text_of(SECTIONS_KEY));
-        let Some(position) = order.iter().position(|s| *s == from) else {
-            return;
-        };
-        if layout::move_section(&mut order, position, slot) {
-            Settings::set(
-                cx,
-                SECTIONS_KEY,
-                SettingValue::Text(layout::serialize_order(&order)),
-            );
-        }
+        history::sidebar(cx, "Move section", |cx| {
+            let mut order = layout::parse_order(Settings::get(cx).text_of(SECTIONS_KEY));
+            let Some(position) = order.iter().position(|s| *s == from) else {
+                return;
+            };
+            if layout::move_section(&mut order, position, slot) {
+                Settings::set(
+                    cx,
+                    SECTIONS_KEY,
+                    SettingValue::Text(layout::serialize_order(&order)),
+                );
+            }
+        });
     }
 
     /// The order and the hidden list back to what a new install has (the pins have their own
     /// "Restore default pins").
     fn restore_layout(&mut self, cx: &mut Context<Self>) {
-        Settings::reset(cx, SECTIONS_KEY);
-        Settings::reset(cx, HIDDEN_KEY);
-        Settings::reset(cx, extras::EXTRAS_KEY);
+        history::sidebar(cx, "Reset sidebar layout", |cx| {
+            Settings::reset(cx, SECTIONS_KEY);
+            Settings::reset(cx, HIDDEN_KEY);
+            Settings::reset(cx, extras::EXTRAS_KEY);
+        });
     }
 
     /// A drag of an item of `kind` starts: the layout before it is kept and the gap opens.
@@ -2463,9 +2475,6 @@ fn disk_size(disk: &Disk) -> Option<SharedString> {
     (disk.size > 0).then(|| SharedString::from(format::size(disk.size)))
 }
 
-/// The saved order of the sections and the list of what the user hid (`sidebar_layout`).
-const SECTIONS_KEY: &str = "sidebar.sections";
-const HIDDEN_KEY: &str = "sidebar.hidden";
 /// How long a press on the sidebar must last to open the customizer, and how far it may drift.
 const HOLD: std::time::Duration = std::time::Duration::from_millis(800);
 const HOLD_SLOP: f32 = 4.0;

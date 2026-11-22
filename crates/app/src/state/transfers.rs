@@ -571,7 +571,7 @@ pub struct Spec {
 }
 
 /// What the window that asked is told when an extract or a compress ends well.
-fn finished_of(kind: Kind, job: &Job, notice: &Notice) -> Finished {
+fn finished_of(kind: Kind, job: &Job, notice: &Notice, created: Vec<PathBuf>) -> Finished {
     let reveal = notice.reveal.clone();
     let name = destination_label(reveal.as_deref().unwrap_or(&job.dest));
     let folder = match kind {
@@ -592,6 +592,12 @@ fn finished_of(kind: Kind, job: &Job, notice: &Notice) -> Finished {
         format!("{} {name}", kind.done())
     };
     Finished {
+        created,
+        label: if kind == Kind::Compress {
+            "Compress"
+        } else {
+            "Extract"
+        },
         text,
         reveal,
         folder,
@@ -851,6 +857,11 @@ pub struct Pending {
 /// shows a toast with "Show".
 #[derive(Clone)]
 pub struct Finished {
+    /// What the job made on this computer, for the undo history: the folder an extract made for
+    /// itself, else what it wrote in the destination, or the archive.
+    pub created: Vec<PathBuf>,
+    /// "Extract" or "Compress", the action's name in the history.
+    pub label: &'static str,
     /// "Extracted photos" or "Created photos.zip".
     pub text: String,
     /// What "Show" selects: the folder an extract made, or the first thing it wrote, or the
@@ -1077,21 +1088,32 @@ impl Transfers {
         };
         if let Some(Running { job, .. }) = self.running.take() {
             let kind = job.work.kind();
+            let mut created = Vec::new();
             let notice = match result {
                 Ok(Outcome::Copied(summary)) => {
                     let mut notice = notice_for(kind, job.id, &job.dest, &summary);
                     if let Some(made) = &job.made {
                         notice.reveal = Some(made.clone());
                     }
+                    // Only paths on this computer: a copy onto a device made none.
+                    if kind == Kind::Extract {
+                        created = match &job.made {
+                            Some(made) => vec![made.clone()],
+                            None => summary.created.clone(),
+                        };
+                    }
                     notice
                 }
-                Ok(Outcome::Created(made)) => created_notice(job.id, &made),
+                Ok(Outcome::Created(made)) => {
+                    created = vec![made.path.clone()];
+                    created_notice(job.id, &made)
+                }
                 Ok(Outcome::CompressStopped) => compress_stopped_notice(job.id),
                 Err(error) => failure_notice(kind, job.id, &job.dest, &error),
             };
             if kind != Kind::Copy && matches!(notice.kind, NoticeKind::Done | NoticeKind::Problems)
             {
-                self.finished = Some(finished_of(kind, &job, &notice));
+                self.finished = Some(finished_of(kind, &job, &notice, created));
             }
             self.notice = Some(notice);
         }
@@ -1320,6 +1342,17 @@ impl Transfers {
     fn drain(&mut self, cx: &mut Context<Self>) -> bool {
         let drained = self.drain_messages();
         if let Some(done) = self.finished.take() {
+            // Once, here, however many windows hear of it: what the job made can be undone.
+            if !done.created.is_empty() {
+                let label = done.label;
+                crate::state::history::History::record(
+                    cx,
+                    crate::ops::Step::Copied {
+                        created: done.created.clone(),
+                        label,
+                    },
+                );
+            }
             cx.emit(TransfersEvent::Finished(done));
         }
         if drained.finished {

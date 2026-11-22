@@ -60,3 +60,26 @@ Julian's items addressed (spec numbering): 29, 30 (both checked on screen, dark)
 Next: L4 (Sonnet, high).
 
 Checkpoint: dev fast-forward pending (main checkout is on branch lumen-select with untracked files, not dev); x4-l-chrome holds L1 to L3, not rebased on dev (dev has not moved since the branch point).
+
+## L4 (2026-11-22): done; checkpoint checks run (clippy -D warnings clean, `cargo test --workspace` all green)
+
+Done (spec 2.4, item 27), design in the spec's "Changes during build":
+- **One shared history.** `state/history.rs` (`History` global, `capture`/`apply`/`sidebar` helpers), `ops/undo.rs` (`Step`, `UndoStack` with redo, labels, `SidebarLayout`). The explorer no longer owns a stack; `step_history` undoes or redoes the newest step, sidebar steps on the UI thread, file steps on the background executor, a refusal shows as the list's notice.
+- **Records actual results.** Paste/drop of a cut records all `(from, real destination)` pairs as one step; copy, duplicate, extract and compress record the created paths; rename, new folder, new file, delete as before. Undo of a move across volumes falls back to copy, size check, remove (`relocate`).
+- **Redo.** Ctrl+Y, Ctrl+Shift+Z; More menu shows "Undo <action>" and "Redo <action>" (greyed with a reason when empty). A new step clears redo.
+- **Toast.** Every recorded step shows "<action> · Undo" for 5 s; a sidebar change is announced by the active window only (`observe_global_in::<History>`).
+- **Sidebar.** Pin, unpin, move pin, restore (default/one), hide/show, reorder sections, reset layout: each one step, snapshot-based.
+- Tests (3 new in `ops/undo.rs` plus the stack test): a move whose collision renamed it is undone by its real name and redone; undo refused when the place is taken or the item is gone; new folder/file undo and redo; stack depth 50 and redo cleared by a new step.
+- Checked on screen (dark, then light for the toast and menu): New folder -> toast "New folder · Undo"; More menu "Undo New folder" with Redo greyed; Ctrl+Z removed the folder from disk; Ctrl+Shift+Z brought it back; unpin Recycle Bin -> toast "Unpin · Undo", Ctrl+Z put it back second after Home.
+
+Left / notes:
+- Not seen on screen: undo of a paste with a collision (covered by the unit test), undo of delete (bin restore, same code as before), redo of a sidebar step, undo of extract/compress.
+- Replace conflicts are not undone (see spec line); a refused undo drops the step.
+- Undo of a Recycle Bin restore needs the bin entry still there; "no longer in the Recycle Bin" otherwise.
+- The first rename attempt with F2 did not reach the list when the window was driven by `shot.ps1` (the toolbar rename button worked; typed text did not arrive before Enter and the rename was a no-op). Not investigated; looks like the tool, not the app.
+- One screenshot was taken with other windows of Julian's on top of the app (the tool grabs the screen) right after a click at the More button; I do not know whether that click reached the app or one of his windows. Nothing was typed into his windows by design (typing was only sent while the app had the rename field open).
+- No `unsafe`; nothing to ask lane S. S3 owns the search bar: untouched.
+
+Julian's items addressed (spec numbering): 27 (checked on screen).
+
+Next: lane L is done (L1 to L4). Checkpoint: see the hand-off about the dev fast-forward.

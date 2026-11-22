@@ -93,6 +93,10 @@ pub struct BarFacts {
     pub details_open: bool,
     /// Rows of a disk Disk Atlas reads can be copied to this computer.
     pub copy_to_computer: bool,
+    /// What Undo would take back ("Move"), or `None` when there is nothing to undo.
+    pub undo: Option<&'static str>,
+    /// What Redo would do again, or `None`.
+    pub redo: Option<&'static str>,
 }
 
 impl Cmd {
@@ -343,7 +347,6 @@ impl Cmd {
                 | Self::Rename
                 | Self::Share
                 | Self::Delete
-                | Self::Undo
                 | Self::Duplicate
         );
         if edit && !facts.host {
@@ -357,6 +360,7 @@ impl Cmd {
             {
                 Some("Select something first")
             }
+            Self::Undo if facts.undo.is_none() => Some("Nothing to undo"),
             Self::Rename if facts.selected != 1 => Some("Select one item to rename"),
             Self::Terminal if !facts.host => Some("Only for folders on this computer"),
             Self::QuickLook if facts.selected == 0 => Some("Select something first"),
@@ -441,6 +445,14 @@ pub fn new_items(facts: &BarFacts) -> Vec<MenuItem> {
     items
 }
 
+/// "Undo Move" or "Redo Move", greyed with `none` as its reason when there is nothing.
+fn history_item(what: Option<&str>, verb: &str, none: &str, action: impl gpui::Action) -> MenuItem {
+    match what {
+        Some(what) => MenuItem::action(format!("{verb} {what}"), action),
+        None => MenuItem::action(verb.to_owned(), action).disabled(none.to_owned()),
+    }
+}
+
 /// The "more" menu: whatever did not fit, then the items that live only here.
 pub fn more_items(
     hidden: &[Cmd],
@@ -459,7 +471,11 @@ pub fn more_items(
                 let Some(action) = cmd.action() else {
                     continue;
                 };
-                let item = MenuItem::boxed(cmd.name(), action).icon(cmd.icon());
+                let name = match (cmd, facts.undo) {
+                    (Cmd::Undo, Some(what)) => format!("Undo {what}"),
+                    _ => cmd.name().to_owned(),
+                };
+                let item = MenuItem::boxed(name, action).icon(cmd.icon());
                 match cmd.disabled_reason(facts) {
                     Some(reason) => item.disabled(reason),
                     None => item,
@@ -471,6 +487,15 @@ pub fn more_items(
     if !items.is_empty() {
         items.push(MenuItem::Separator);
     }
+    // The Edit entries, named for what they act on. The bar's own Undo button, when it was
+    // folded into this menu, is already above.
+    if !hidden.contains(&Cmd::Undo) {
+        items.push(
+            history_item(facts.undo, "Undo", "Nothing to undo", host_ops::Undo).icon(Icon::Undo),
+        );
+    }
+    items
+        .push(history_item(facts.redo, "Redo", "Nothing to redo", host_ops::Redo).icon(Icon::Redo));
     items.push(MenuItem::action("Select all", file_list::SelectAll).icon(Icon::SelectAll));
     items.push(MenuItem::action("Open disk image\u{2026}", workspace::OpenImage).icon(Icon::Open));
     if folder_image {

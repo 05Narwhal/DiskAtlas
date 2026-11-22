@@ -464,27 +464,32 @@ pub fn sync_now(cx: &mut gpui::App) {
 /// Pins `path`; nothing happens when it is pinned already.
 pub fn pin(cx: &mut gpui::App, path: &Path) {
     use crate::state::settings::Settings;
-    let current = Settings::get(cx).list_of("pinned").to_vec();
-    if let Some(next) = add(&current, &path.display().to_string()) {
-        Settings::set_list(cx, "pinned", next);
-    }
+    crate::state::history::sidebar(cx, "Pin to sidebar", |cx| {
+        let current = Settings::get(cx).list_of("pinned").to_vec();
+        if let Some(next) = add(&current, &path.display().to_string()) {
+            Settings::set_list(cx, "pinned", next);
+        }
+    });
 }
 
 /// Removes the pin at `index`, or moves it to `to`.
 pub fn edit(cx: &mut gpui::App, index: usize, to: Option<usize>) {
     use crate::state::settings::Settings;
-    let current = Settings::get(cx).list_of("pinned").to_vec();
-    let next = match to {
-        Some(to) => move_pin(&current, index, to),
-        None => (index < current.len()).then(|| {
-            let mut next = current.clone();
-            next.remove(index);
-            next
-        }),
-    };
-    if let Some(next) = next {
-        Settings::set_list(cx, "pinned", next);
-    }
+    let label = if to.is_some() { "Move pin" } else { "Unpin" };
+    crate::state::history::sidebar(cx, label, |cx| {
+        let current = Settings::get(cx).list_of("pinned").to_vec();
+        let next = match to {
+            Some(to) => move_pin(&current, index, to),
+            None => (index < current.len()).then(|| {
+                let mut next = current.clone();
+                next.remove(index);
+                next
+            }),
+        };
+        if let Some(next) = next {
+            Settings::set_list(cx, "pinned", next);
+        }
+    });
 }
 
 /// First run: when no pins were ever imported and none are kept, import once.
@@ -743,19 +748,23 @@ pub fn restore_one(list: &[String], item: &str) -> Option<Vec<String>> {
 /// Puts one default pin back, from the customizer's dim row.
 pub fn restore_pin(cx: &mut gpui::App, item: &str) {
     use crate::state::settings::Settings;
-    let current = Settings::get(cx).list_of("pinned").to_vec();
-    if let Some(next) = restore_one(&current, item) {
-        Settings::set_list(cx, "pinned", next);
-    }
+    crate::state::history::sidebar(cx, "Restore pin", |cx| {
+        let current = Settings::get(cx).list_of("pinned").to_vec();
+        if let Some(next) = restore_one(&current, item) {
+            Settings::set_list(cx, "pinned", next);
+        }
+    });
 }
 
 /// "Restore default pins" for the sidebar's section menu.
 pub fn restore(cx: &mut gpui::App) {
     use crate::state::settings::Settings;
-    let current = Settings::get(cx).list_of("pinned").to_vec();
-    if let Some(next) = restore_defaults(&current, &default_list()) {
-        Settings::set_list(cx, "pinned", next);
-    }
+    crate::state::history::sidebar(cx, "Restore default pins", |cx| {
+        let current = Settings::get(cx).list_of("pinned").to_vec();
+        if let Some(next) = restore_defaults(&current, &default_list()) {
+            Settings::set_list(cx, "pinned", next);
+        }
+    });
 }
 
 /// Runs the one-time migration of `sidebar.pins_v2` (call once at start, after `first_run`).

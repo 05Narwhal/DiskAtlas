@@ -371,6 +371,8 @@ pub mod host_ops {
             DeletePermanently,
             /// Take back the last operation (Ctrl+Z).
             Undo,
+            /// Do the last undone operation again (Ctrl+Y, Ctrl+Shift+Z).
+            Redo,
             /// Remember the selected items to copy (Ctrl+C).
             CopyItems,
             /// Remember the selected items to move (Ctrl+X).

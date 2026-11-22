@@ -55,12 +55,13 @@ use crate::keymap::{
     BUTTON, FILE_LIST, RENAMING, context, controls, file_list, host_ops, menu as menu_keys,
     quick_look,
 };
-use crate::ops::{self, Conflict, DeletePlan, HostPath, Step, UndoStack};
+use crate::ops::{self, Conflict, DeletePlan, HostPath, Step};
 use crate::state::archives::{self, ExtractMode};
 use crate::state::columns::{self as col_widths, Col, ListKind};
 use crate::state::compress;
 use crate::state::device_access::DeviceAccess;
 use crate::state::dnd::{self, DragEntries, DragPaths};
+use crate::state::history::History;
 use crate::state::icon_grid;
 use crate::state::listing::{Click, Listing, ListingEvent, LoadState, Motion, PortableTarget};
 use crate::state::menus::{BUILT, MAX_ROW_FACTS, MenuState, MenuTarget, RowFacts, build};
@@ -333,6 +334,7 @@ fn paste_job(items: &[HostPath], dir: &HostPath, cut: bool, conflict: Conflict) 
         ..OpOutcome::default()
     };
     let mut created = Vec::new();
+    let mut moved = Vec::new();
     for item in items {
         let done = if cut {
             ops::move_into(item, dir, conflict)
@@ -342,10 +344,7 @@ fn paste_job(items: &[HostPath], dir: &HostPath, cut: bool, conflict: Conflict) 
         match done {
             Ok(Some(to)) => {
                 if cut {
-                    outcome.steps.push(Step::Moved {
-                        from: item.path().to_path_buf(),
-                        to: to.clone(),
-                    });
+                    moved.push((item.path().to_path_buf(), to.clone()));
                 }
                 created.push(to);
             }
@@ -356,9 +355,14 @@ fn paste_job(items: &[HostPath], dir: &HostPath, cut: bool, conflict: Conflict) 
             }
         }
     }
+    // One step for the whole paste or drop, with the names the items really got.
+    if !moved.is_empty() {
+        outcome.steps.push(Step::Moved { pairs: moved });
+    }
     if !cut && !created.is_empty() {
         outcome.steps.push(Step::Copied {
             created: created.clone(),
+            label: "Copy",
         });
     }
     outcome.select = created
@@ -505,6 +509,9 @@ struct OpOutcome {
     spent_clipboard: bool,
     /// A toast to show: what happened, with Undo.
     toast: Option<String>,
+    /// The step an undo (`false`) or a redo (`true`) just did: once it worked it goes to the
+    /// other side of the history.
+    history: Option<(Step, bool)>,
 }
 
 pub struct Explorer {
@@ -513,8 +520,9 @@ pub struct Explorer {
     view: Entity<ViewState>,
     /// The name being edited in place.
     renaming: Option<Renaming>,
-    /// What Ctrl+Z takes back.
-    undo: UndoStack,
+    /// How many steps the history had recorded when this window last looked: a newer one that
+    /// came from the sidebar is announced here with a toast.
+    seen_steps: u64,
     /// True while a confirmation prompt waits for an answer; Ctrl+Z does nothing then.
     prompt_open: bool,
     /// What Ctrl+C or Ctrl+X remembered.
@@ -670,6 +678,21 @@ impl Explorer {
                 }
             }),
             cx.observe_global::<DeviceAccess>(|_, cx| cx.notify()),
+            // The history is shared by every window: its labels are on this window's menus, and
+            // a sidebar change made here is announced here (file steps announce themselves).
+            cx.observe_global_in::<History>(window, |this, window, cx| {
+                let (recorded, from_sidebar) = History::recorded(cx);
+                if recorded != this.seen_steps {
+                    this.seen_steps = recorded;
+                    if from_sidebar
+                        && window.is_window_active()
+                        && let Some(label) = History::label_of(cx, false)
+                    {
+                        this.show_toast(label.to_owned(), cx);
+                    }
+                }
+                cx.notify();
+            }),
             cx.subscribe(&view, |this, _, _: &ViewEvent, cx| {
                 // The other layout has other row heights: start at the top.
                 this.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -701,7 +724,7 @@ impl Explorer {
             listing,
             view,
             renaming: None,
-            undo: UndoStack::default(),
+            seen_steps: crate::state::history::History::recorded(cx).0,
             prompt_open: false,
             ops_clipboard: None,
             collapse_on_release: None,
@@ -1493,7 +1516,10 @@ impl Explorer {
                 }
             }
             if !created.is_empty() {
-                outcome.steps.push(Step::Copied { created });
+                outcome.steps.push(Step::Copied {
+                    created,
+                    label: "Duplicate",
+                });
             }
             outcome
         });
@@ -2434,15 +2460,23 @@ impl Explorer {
     }
 
     fn finish_op(&mut self, outcome: OpOutcome, cx: &mut Context<Self>) {
+        // What was done is announced with its name and an Undo, unless the operation has words
+        // of its own.
+        let announce = outcome.steps.last().map(|step| step.label().to_owned());
         for step in outcome.steps {
-            self.undo.push(step);
+            History::record(cx, step);
+        }
+        if let Some((step, redo)) = outcome.history
+            && outcome.error.is_none()
+        {
+            History::finished(cx, step, redo);
         }
         if outcome.spent_clipboard {
             self.ops_clipboard = None;
         }
         self.ops_notice = outcome.error.map(SharedString::from);
         self.pending_select = outcome.select;
-        match outcome.toast {
+        match outcome.toast.or(announce) {
             Some(text) => self.show_toast(text, cx),
             None => self.dismiss_toast(cx),
         }
@@ -2536,8 +2570,7 @@ impl Explorer {
             match ops::rename(&renaming.path, &name) {
                 Ok(to) => OpOutcome {
                     steps: vec![Step::Moved {
-                        from: renaming.path.path().to_path_buf(),
-                        to,
+                        pairs: vec![(renaming.path.path().to_path_buf(), to)],
                     }],
                     select: Some((name, false)),
                     ..OpOutcome::default()
@@ -2764,6 +2797,8 @@ impl Explorer {
             archive,
             details_open: self.details_shown,
             copy_to_computer: BUILT.copy_to_computer,
+            undo: History::label_of(cx, false),
+            redo: History::label_of(cx, true),
         }
     }
 
@@ -3253,21 +3288,43 @@ impl Explorer {
         .detach();
     }
 
-    /// Ctrl+Z: takes back the last operation.
+    /// Ctrl+Z: takes back the newest step of the history, whichever window did it.
     fn undo(&mut self, _: &host_ops::Undo, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_history(false, window, cx);
+    }
+
+    /// Ctrl+Y and Ctrl+Shift+Z: does the step that was taken back again.
+    fn redo(&mut self, _: &host_ops::Redo, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_history(true, window, cx);
+    }
+
+    /// Undoes or redoes one step. The sidebar's steps are settings and apply here at once; file
+    /// steps run on the background executor like the operation did, and a refusal says why.
+    fn step_history(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.prompt_open {
             return;
         }
-        let Some(step) = self.undo.pop() else {
+        let Some(step) = History::take(cx, redo) else {
             return;
         };
         self.dismiss_toast(cx);
-        self.run_op(window, cx, move || match step.undo() {
-            Ok(()) => OpOutcome::default(),
-            Err(error) => OpOutcome {
-                error: Some(error),
-                ..OpOutcome::default()
-            },
+        if let Step::Sidebar { before, after, .. } = &step {
+            crate::state::history::apply(cx, if redo { after } else { before });
+            History::finished(cx, step, redo);
+            return;
+        }
+        self.run_op(window, cx, move || {
+            let done = if redo { step.redo() } else { step.undo() };
+            match done {
+                Ok(()) => OpOutcome {
+                    history: Some((step, redo)),
+                    ..OpOutcome::default()
+                },
+                Err(error) => OpOutcome {
+                    error: Some(error),
+                    ..OpOutcome::default()
+                },
+            }
         });
     }
 
@@ -4240,6 +4297,7 @@ impl Render for Explorer {
             .on_action(cx.listener(Self::move_to_trash))
             .on_action(cx.listener(Self::delete_permanently))
             .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::paste_items))
             .on_action(cx.listener(|this, _: &host_ops::CopyItems, _, cx| {
                 this.remember_items(false, cx);

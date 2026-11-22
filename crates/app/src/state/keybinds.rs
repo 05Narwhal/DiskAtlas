@@ -186,6 +186,14 @@ pub static COMMANDS: &[Command] = &[
         host_ops::Undo
     ),
     command!(
+        "redo",
+        "Files",
+        "Redo",
+        ["secondary-y", "secondary-shift-z"],
+        List,
+        host_ops::Redo
+    ),
+    command!(
         "copy",
         "Files",
         "Copy",

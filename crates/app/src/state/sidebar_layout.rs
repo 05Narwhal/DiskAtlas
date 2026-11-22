@@ -23,6 +23,10 @@
 
 use std::collections::BTreeSet;
 
+/// The saved order of the sections and the list of what the user hid.
+pub const SECTIONS_KEY: &str = "sidebar.sections";
+pub const HIDDEN_KEY: &str = "sidebar.hidden";
+
 /// One block of the sidebar, in the sense of one heading with its rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Section {
