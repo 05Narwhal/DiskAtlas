@@ -193,6 +193,23 @@ CPU is `Process.TotalProcessorTime` read through PowerShell before and after (no
 
 Because of the `refresh_dirty` miss, a live index waits longer between refreshes as it grows: 10 s per million entries, from 10 s to 120 s (`state/index_watch.rs::refresh_every`). On `X:\` (6M) that is 60 s, so a drive that changes all the time costs about 5 % of one core instead of 27 %. A refresh that rebuilds only the changed part is the real fix, left for later.
 
+### Resident index (X4 S2, 2026-11-22)
+
+Same machine, release. Bench: `host_bench_drive` with `DA_BENCH_REUSE=1` (keeps the saved `X:\` file, which is days old, so about 525 folders really changed). App: `--background` with a scratch profile, `DISK_ATLAS_TRACE_INDEX=1`, `DISK_ATLAS_INSTANCE=s2`, windows asked for by a second launch.
+
+| What | Measured | Budget | |
+|---|---|---|---|
+| Load `X:\` index, 5,369,913 entries | 237 to 287 ms | index usable in under 200 ms (at 1M) | about 50 ms per million; met at 1M |
+| Catch-up of `X:\` (`refresh_checked`), warm OS cache, 529 folders changed | 4.5 to 4.8 s (X3 `refresh`: 17.3 s) | none | 3.8x faster |
+| Same, first run after the OS cache was cold | 26.7 s | none | the cost is the metadata reads; background IO priority |
+| `refresh_dirty`, 1 folder, `X:\` | wall 1.51 to 1.63 s, CPU 1.95 to 2.0 s | about 1 s CPU | still missed by 2x: the whole-index rebuild after the listing (unchanged by S2) |
+| A window after the last one closed (resident, indexes held) | first frame 106 ms after the request, no index build | under 150 ms, no indexing | met |
+| Second window while one is open (`--new-window`) | 100 ms | under 150 ms | met |
+| First window of a `--background` process, C: cold scan running | 1,476 ms (debug build: 688 ms) | under 150 ms | **missed**: first window of the process; cause not found yet (S2b) |
+| Resident memory, C: cold scan running, one window | working set 465 to 510 MB, private 675 MB | under 1.5 GB private | met |
+
+A window opened in the resident process starts no index work: the trace shows only the builds queued at start ("listed at start"). The first-window miss is the case right after sign-in: Win+E pressed before any window was ever open in the process.
+
 Commands (from the worktree, one at a time):
 
 ```

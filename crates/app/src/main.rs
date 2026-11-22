@@ -151,6 +151,10 @@ pub(crate) fn open_main_window(
         }
     };
     views::aux_window::register_main(cx, main.into());
+    main.update(cx, |_, window, _| {
+        window.on_next_frame(|_, _| crate::state::index_trace::first_frame());
+    })
+    .ok();
     if let Some(folder) = folder {
         cx.spawn(async move |cx| {
             let folder = cx
@@ -178,6 +182,13 @@ pub(crate) fn open_main_window(
 /// Carries out one request: shows the folder in the active main window and brings it forward, or
 /// opens a new window. A resident process with no main window opens one for `Show` and `Open`.
 fn serve(cx: &mut App, request: Request) {
+    crate::state::index_trace::request_received(match &request {
+        Request::Wake => "wake",
+        Request::Quit => "quit",
+        Request::Show => "show",
+        Request::Open(_) => "open",
+        Request::NewWindow { .. } => "new-window",
+    });
     match request {
         Request::Wake => {}
         Request::Quit => cx.quit(),
@@ -246,6 +257,7 @@ fn serve_requests(cx: &mut App, first: Request, incoming: RequestReceiver) {
 }
 
 fn main() {
+    crate::state::index_trace::init();
     // `disk-atlas <path>` and one instance per user. A `--flag` belongs to another mode (the
     // device helper, the agent, the picker), which must not hand over to the running window.
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();

@@ -30,7 +30,7 @@ use disk_atlas_lib::search::dict::Dictionaries;
 use disk_atlas_lib::search::kind::KindSet;
 use disk_atlas_lib::search::{
     BuildProgress, FileMeta, Hits, Index, MetaCache, MetaProgress, MetaQuery, MetaSource, Query,
-    build, persist, refine, refresh, terms,
+    Refreshed, build, persist, refine, refresh_checked, terms,
 };
 use gpui::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 
@@ -1379,6 +1379,7 @@ pub(super) fn run_job(
     host_root: Option<&Path>,
     cancel: &AtomicBool,
     progress: &AtomicU64,
+    expected: &AtomicU64,
 ) -> Result<Option<(Index, Dictionaries)>, Error> {
     let identity = if volume {
         fs.identity()
@@ -1391,11 +1392,28 @@ pub(super) fn run_job(
     let mut on_step = |step: BuildProgress| progress.store(step.entries, Ordering::Relaxed);
 
     let mut index = None;
+    // Nothing was listed again: the saved file already holds this index.
+    let mut unchanged = false;
     if let Some((identity, name, dir)) = &target {
         let path = dir.join(name);
+        // The entry count of the last saved index, for the build's progress (header only).
+        if let Ok(file) = File::open(&path)
+            && let Ok(meta) = file.metadata()
+            && let Some(n) =
+                persist::saved_entries(&mut BufReader::new(file), meta.len(), identity.id)
+        {
+            expected.store(n, Ordering::Relaxed);
+        }
         match host_root.filter(|_| !volume) {
             None => {
                 if let Some(saved) = load_saved(&path, *identity) {
+                    super::index_trace::line(|| {
+                        format!(
+                            "{}: loaded from cache, {} entries",
+                            fs.info().name,
+                            saved.len()
+                        )
+                    });
                     let dicts = load_dicts(&dir.join(dict_file_name(name)))
                         .unwrap_or_else(|| Dictionaries::of(&saved));
                     return Ok(Some((saved, dicts)));
@@ -1404,11 +1422,25 @@ pub(super) fn run_job(
             Some(root) => {
                 if let Some(saved) = load_saved_by_id(&path, identity.id) {
                     let started = std::time::Instant::now();
-                    let Some((fresh, listed)) =
-                        refresh(root, &fs.info().name, &saved, cancel, &mut on_step)?
+                    // The survey compares every folder's time on the bounded pool; a drive
+                    // that did not change keeps its saved index with nothing built (X4 S2).
+                    let Some(done) =
+                        refresh_checked(root, &fs.info().name, &saved, cancel, &mut on_step)?
                     else {
                         return Ok(None);
                     };
+                    let (fresh, listed) = match done {
+                        Refreshed::Unchanged => (saved, 0),
+                        Refreshed::Changed(fresh, listed) => (fresh, listed),
+                    };
+                    unchanged = listed == 0;
+                    super::index_trace::line(|| {
+                        format!(
+                            "{}: cache loaded, catch-up listed {listed} folders in {} ms",
+                            fs.info().name,
+                            started.elapsed().as_millis()
+                        )
+                    });
                     tracing::debug!(
                         listed,
                         entries = fresh.len(),
@@ -1424,6 +1456,7 @@ pub(super) fn run_job(
     let index = match index {
         Some(index) => index,
         None => {
+            super::index_trace::line(|| format!("{}: full scan starts", fs.info().name));
             let Some(built) = build(fs, cancel, &mut on_step)? else {
                 return Ok(None);
             };
@@ -1435,7 +1468,17 @@ pub(super) fn run_job(
         _ => index,
     };
 
-    let dicts = Dictionaries::of(&index);
+    let saved_dicts = unchanged
+        .then(|| {
+            target
+                .as_ref()
+                .and_then(|(_, name, dir)| load_dicts(&dir.join(dict_file_name(name))))
+        })
+        .flatten();
+    let dicts = saved_dicts.unwrap_or_else(|| Dictionaries::of(&index));
+    if unchanged {
+        return Ok(Some((index, dicts)));
+    }
     if let Some((_, name, dir)) = target {
         match save_to_cache(&dir, &name, &index) {
             Ok(saved) => {

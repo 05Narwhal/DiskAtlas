@@ -34,7 +34,7 @@ use crate::search::build::build;
 use crate::search::index::Index;
 use crate::search::persist;
 use crate::search::query::Query;
-use crate::search::refresh::{refresh, refresh_dirty};
+use crate::search::refresh::{Refreshed, refresh, refresh_checked, refresh_dirty};
 
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1e3
@@ -127,27 +127,38 @@ fn host_bench_drive() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("drive.idx");
 
-    let t = Instant::now();
-    let fs = NativeFs::new(&root, "Drive").unwrap();
-    let index = build(&fs, &never, &mut |_| {})
-        .unwrap()
-        .unwrap()
-        .with_identity(identity);
-    println!(
-        "host_bench_drive: build {:.0} ms, {} entries, heap {} bytes ({:.1} per entry), skipped {}",
-        ms(t),
-        index.len(),
-        index.heap_bytes(),
-        index.heap_bytes() as f64 / f64::from(index.len()),
-        index.summary().skipped,
-    );
+    let reuse = std::env::var_os("DA_BENCH_REUSE").is_some() && file.exists();
+    if reuse {
+        println!("host_bench_drive: reusing the saved file, no build");
+    }
+    if !reuse {
+        let t = Instant::now();
+        let mut fs = NativeFs::new(&root, "Drive").unwrap();
+        if std::env::var_os("DA_BENCH_FOREGROUND").is_some() {
+            println!("host_bench_drive: foreground scan");
+            fs = fs.with_foreground_scan();
+        }
+        let index = build(&fs, &never, &mut |_| {})
+            .unwrap()
+            .unwrap()
+            .with_identity(identity);
+        println!(
+            "host_bench_drive: build {:.0} ms, {} entries, heap {} bytes ({:.1} per entry), skipped {}",
+            ms(t),
+            index.len(),
+            index.heap_bytes(),
+            index.heap_bytes() as f64 / f64::from(index.len()),
+            index.summary().skipped,
+        );
 
-    let t = Instant::now();
-    let mut out = std::io::BufWriter::new(std::fs::File::create(&file).unwrap());
-    persist::save(&index, &mut out).unwrap();
-    drop(out);
+        let t = Instant::now();
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&file).unwrap());
+        persist::save(&index, &mut out).unwrap();
+        drop(out);
+        let len = std::fs::metadata(&file).unwrap().len();
+        println!("host_bench_drive: save {:.0} ms, file {len} bytes", ms(t));
+    }
     let len = std::fs::metadata(&file).unwrap().len();
-    println!("host_bench_drive: save {:.0} ms, file {len} bytes", ms(t));
 
     let t = Instant::now();
     let loaded = persist::load_by_id(
@@ -172,6 +183,23 @@ fn host_bench_drive() {
         ms(t),
         fresh.len()
     );
+
+    for run in 1..=2 {
+        let t = Instant::now();
+        let out = refresh_checked(&root, "Drive", &loaded, &never, &mut |_| {})
+            .unwrap()
+            .unwrap();
+        let what = match &out {
+            Refreshed::Unchanged => "unchanged, no index built".to_owned(),
+            Refreshed::Changed(index, listed) => {
+                format!("changed, {listed} folders listed, {} entries", index.len())
+            }
+        };
+        println!(
+            "host_bench_drive: catch-up (refresh_checked) run {run}: {:.0} ms, {what}",
+            ms(t)
+        );
+    }
 
     let fresh = fresh.with_identity(identity);
     let dirty: HashSet<PathBuf> = first_folder(&root).into_iter().collect();

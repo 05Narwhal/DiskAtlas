@@ -68,11 +68,35 @@ New module `platform/resident.rs` (Windows; stubs elsewhere), replacing `global_
 - [x] Debug-only `DISK_ATLAS_INSTANCE=<tag>` suffixes the single-instance pipe name: lane P's running app took my launch otherwise.
 - [x] Checkpoint ◆ done (2026-11-22): fmt, clippy, workspace tests ✓; dark and light shots of Settings › General ✓ (`shots/s1-general-light.png`; the Quit button is below the fold, not captured, the shot tool cannot scroll); rebased on `dev` (already up to date) and `dev` fast-forwarded to 110c02c. S1 complete.
 
+## S2 status (session 1, 2026-11-22)
+
+The first session's opus-engineer stopped on the usage limit with its work uncommitted and unreported; this session reviewed it, fixed two clippy lints and a misplaced doc comment, measured and committed. Numbers: `performance.md` "Resident index (X4 S2)". Decisions: design file "Changes during build", S2 line.
+
+- [x] Measure: `X:\` load, catch-up warm and cold, `refresh_dirty`; in the app, new window after the last closed (106 ms, no index build), second window (100 ms), memory (675 MB private while C: scans).
+- [x] Catch-up instead of rebuild: `search::refresh_checked` (parallel survey on `fs::native::scan_workers()` = cores − 1, background mode; unchanged → saved index kept, not re-saved, saved dictionaries reused). `X:\` catch-up 17.3 s → 4.5 s warm.
+- [x] Bounded pool: host scans and the survey use `scan_workers()` (was `clamp(2, 16)` of all cores).
+- [x] Incremental saves: already debounced (`index_watch::save_due`); added a save of changed live indexes on quit (`IndexStore::save_dirty_on_quit`).
+- [x] Per-volume progress for W17: `IndexStore::progress(source) -> Option<f32>` (0.0–0.99, never goes back; total from the last saved file's header, `persist::saved_entries`; `None` for a never-indexed volume).
+- [x] Trace: `state/index_trace.rs`, `DISK_ATLAS_TRACE_INDEX=1` prints build reasons, cache loads, catch-up times and request→first-frame times to stderr.
+- [x] `unsafe` reviewed and **accepted**: `search/refresh.rs::windows_modified` (`GetFileAttributesExW`, NUL-terminated wide string living for the call, struct matches the info level, paths of 240+ bytes go to `std`). It does not follow reparse points, which matches how `gather` stores a folder's time; a mismatch could only cause an extra listing.
+
+### Left for S2b (next session, same unit)
+
+1. **Host folder sizes per process, not per window.** `Sizes` is created per window (`app.rs` ~173) and each window makes its own `HostSizes` tree and quiet walk of the drive (`sizes.rs` ~948). Move the trees (and their watchers) to process state next to `IndexStore`, kept while resident. Concurrency and lifecycle: opus-engineer with a budgeted brief, lead reviews.
+2. **First window of a `--background` process: 1.48 s release** (688 ms debug) while C: cold-scans; later windows ~100 ms. Find the cause (GPU device or font init on the first real window? contention with the scan?) and fix, or open the renderer in the keeper window.
+3. **C: cold build did not finish in about 4 minutes** in the app (scratch profile, release). Measure it with `host_bench_drive` on `C:\` with and without the service, and compare with `X:\`'s 52 s for 6M.
+4. `refresh_dirty` still rebuilds the whole index (2 s CPU at 5.4M): out of scope unless the numbers above make it the bottleneck.
+5. Then the ◆ checkpoint: fmt, clippy, workspace tests, shots, rebase, ff `dev`.
+
+Testing note: never start the app with `Start-Process -WindowStyle Hidden`. The process then gets SW_HIDE and its windows never show. Start `--background` normally; it opens no visible window by itself.
+
 ## Julian's items
 
-S1 addresses items 26 (lifecycle), 28 and 31.
+S1 addresses items 26 (lifecycle), 28 and 31. S2 addresses item 26 (indexing) and gives L2 the progress for item 11.
 
 ## Asks for other lanes
+
+- Lane L (L2, W17): `IndexStore::progress(source)` is in on `x4-s-system` (0.0–0.99 or `None` = no total known, show the text without a percentage). It reaches `dev` at S2's checkpoint.
 
 - All lanes: when running a debug build next to another lane's, set `DISK_ATLAS_INSTANCE=<lane>` or your launch opens in their app (single instance is per user). Since S1, closing the last window leaves the process running: quit it from Settings › General or kill the pid.
 

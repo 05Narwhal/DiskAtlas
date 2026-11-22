@@ -32,6 +32,7 @@ use disk_atlas_lib::sys::Background;
 use gpui::{Context, Entity, EntityId, EventEmitter, SharedString, Subscription, Task};
 
 use super::index_service::{self, Failure, Mirror, Refreshed};
+use super::index_trace;
 use super::index_watch::{self, Live, POLL, Plan, REFRESH_EVERY, RefreshJob};
 use super::search::{
     INDEX_BUDGET, META_FILE, PROGRESS_INTERVAL, cache_sibling, failure_text, find_by_names,
@@ -106,6 +107,10 @@ pub struct IndexStore {
     /// The source whose build is running. At most one at a time.
     running: Option<SourceId>,
     build_tasks: HashMap<SourceId, BuildJob>,
+    /// Why each queued source is waiting to build, for the trace.
+    why: HashMap<SourceId, &'static str>,
+    /// How far each running build is, 0.0..=0.99, never going back (W17).
+    fractions: HashMap<SourceId, f32>,
     next_serial: u64,
     /// The live watching of each ready local-drive index (X3 S3).
     live: HashMap<SourceId, Live>,
@@ -174,6 +179,8 @@ impl IndexStore {
             ),
             // "Read disks when opened" turned on queues the volumes that are listed.
             cx.observe_global::<Settings>(|this, cx| this.sync_sources(cx)),
+            // A refreshed index not saved yet is saved on the way out (X4 S2).
+            cx.on_app_quit(|this, cx| this.save_dirty_on_quit(cx)),
         ];
         let mut store = Self {
             sources,
@@ -186,6 +193,8 @@ impl IndexStore {
             queue: BuildQueue::default(),
             running: None,
             build_tasks: HashMap::new(),
+            why: HashMap::new(),
+            fractions: HashMap::new(),
             next_serial: 0,
             live: HashMap::new(),
             next_live: 0,
@@ -202,6 +211,40 @@ impl IndexStore {
         store
     }
 
+    /// Saves, on the background executor, the live indexes that changed since their last save.
+    /// The returned future ends when the saves have; the app waits for it only for GPUI's short
+    /// shutdown time, and a save cut short leaves its temporary file, never a torn cache file
+    /// (the cache is written beside itself and renamed).
+    fn save_dirty_on_quit(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> impl std::future::Future<Output = ()> + use<> {
+        let mut saves = Vec::new();
+        for (source, live) in &mut self.live {
+            if !live.unsaved || live.job.is_some() {
+                continue;
+            }
+            if let (Some(IndexState::Ready(index)), Some(dicts)) =
+                (self.indexes.get(source), self.dicts.get(source))
+            {
+                live.unsaved = false;
+                let (index, dicts) = (Arc::clone(index), Arc::clone(dicts));
+                index_trace::line(|| {
+                    format!("source {source:?}: saving the changed index on quit")
+                });
+                saves.push(
+                    cx.background_executor()
+                        .spawn(async move { save_live_index(&index, &dicts) }),
+                );
+            }
+        }
+        async move {
+            for save in saves {
+                save.await;
+            }
+        }
+    }
+
     /// Where the index of `source` stands. `None` for a source that is not indexed (and for a
     /// host source nobody searched yet).
     ///
@@ -212,6 +255,24 @@ impl IndexStore {
                 .get(&source)
                 .and_then(|drive| self.indexes.get(drive))
         })
+    }
+
+    /// How far the build of `source`'s index is, from 0.0 to 0.99 (it never reaches 1: the
+    /// index is ready then), for "Indexing... 43 %". `None` when no build is running for it or
+    /// its drive, and when the total is not known: the total is the entry count of the volume's
+    /// previous saved index, so a volume never indexed before has none. Never goes back.
+    /// A source inside a drive reports its drive's progress, as [`state`](Self::state) does.
+    #[allow(dead_code, reason = "the storage bar (lane L) is the caller")]
+    pub fn progress(&self, source: SourceId) -> Option<f32> {
+        let id = if self.indexes.contains_key(&source) {
+            source
+        } else {
+            *self.covers.get(&source)?
+        };
+        match self.indexes.get(&id)? {
+            IndexState::Building { .. } => self.fractions.get(&id).copied(),
+            _ => None,
+        }
     }
 
     /// The finished index of `source`, shared; `None` until it is ready.
@@ -472,6 +533,7 @@ impl IndexStore {
             if eager && !self.covers.contains_key(&id) && !self.indexes.contains_key(&id) {
                 self.indexes.insert(id, IndexState::Absent);
                 self.queue.push(id);
+                self.why.entry(id).or_insert("listed at start");
             }
         }
         let currents: Vec<SourceId> = self.currents().collect();
@@ -607,10 +669,14 @@ impl IndexStore {
             }
             self.indexes.insert(source, IndexState::Absent);
             self.queue.push(source);
+            self.why.entry(source).or_insert("wanted by a window");
         }
         if matches!(self.indexes.get(&source), Some(IndexState::Absent)) {
             // Dropped for the memory budget: built or loaded again.
             self.queue.push(source);
+            self.why
+                .entry(source)
+                .or_insert("wanted again after a drop");
         }
         self.queue.prioritize(source);
         cx.emit(IndexEvent::Changed);
@@ -631,6 +697,7 @@ impl IndexStore {
         self.stop_live(source, cx);
         self.indexes.insert(source, IndexState::Absent);
         self.queue.push(source);
+        self.why.insert(source, "rebuild asked");
         self.queue.prioritize(source);
         cx.emit(IndexEvent::Changed);
         self.start_next(cx);
@@ -688,12 +755,17 @@ impl IndexStore {
         let name = fs.info().name.to_string();
         let cancel = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(AtomicU64::new(0));
+        let expected = Arc::new(AtomicU64::new(0));
+        let why = self.why.remove(&id).unwrap_or("queued");
+        index_trace::line(|| format!("source {id:?}: build starts ({why})"));
+        self.fractions.remove(&id);
         self.next_serial += 1;
         let serial = self.next_serial;
 
         let build_task = {
             let cancel = Arc::clone(&cancel);
             let progress = Arc::clone(&progress);
+            let expected = Arc::clone(&expected);
             cx.spawn(async move |this, cx| {
                 let result = cx
                     .background_executor()
@@ -712,6 +784,7 @@ impl IndexStore {
                                     host_root.as_deref(),
                                     &cancel,
                                     &progress,
+                                    &expected,
                                 )
                             },
                         )
@@ -727,7 +800,13 @@ impl IndexStore {
             loop {
                 cx.background_executor().timer(PROGRESS_INTERVAL).await;
                 let alive = this.update(cx, |this, cx| {
-                    this.apply_progress(id, serial, progress.load(Ordering::Relaxed), cx)
+                    this.apply_progress(
+                        id,
+                        serial,
+                        progress.load(Ordering::Relaxed),
+                        expected.load(Ordering::Relaxed),
+                        cx,
+                    )
                 });
                 if !matches!(alive, Ok(true)) {
                     break;
@@ -755,6 +834,7 @@ impl IndexStore {
         id: SourceId,
         serial: u64,
         entries: u64,
+        expected: u64,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.build_tasks.get(&id).map(|job| job.serial) != Some(serial) {
@@ -764,6 +844,9 @@ impl IndexStore {
             && *shown != entries
         {
             *shown = entries;
+            if let Some(next) = fraction(entries, expected, self.fractions.get(&id).copied()) {
+                self.fractions.insert(id, next);
+            }
             cx.emit(IndexEvent::Changed);
         }
         true
@@ -1148,11 +1231,15 @@ impl IndexStore {
             return;
         }
         self.build_tasks.remove(&id);
+        self.fractions.remove(&id);
         if self.running == Some(id) {
             self.running = None;
         }
         match result {
             Ok(Some((index, dicts))) => {
+                index_trace::line(|| {
+                    format!("source {id:?}: index ready, {} entries", index.len())
+                });
                 let index = Arc::new(index);
                 let dicts = match self.meta_cache.lock().ok().as_deref() {
                     Some(Some(cache)) => dicts.with_meta(cache),
@@ -1189,6 +1276,16 @@ impl IndexStore {
         self.start_next(cx);
         cx.emit(IndexEvent::Finished(id));
     }
+}
+
+/// The next shown fraction of a build that has scanned `entries` of an `expected` total (0 when
+/// not known): clamped to 0.99, never below `previous`. `None` with no total.
+fn fraction(entries: u64, expected: u64, previous: Option<f32>) -> Option<f32> {
+    if expected == 0 {
+        return None;
+    }
+    let now = (entries as f64 / expected as f64).clamp(0.0, 0.99) as f32;
+    Some(now.max(previous.unwrap_or(0.0)))
 }
 
 /// Sources waiting for their index, first in line first. A source appears once.
@@ -1230,6 +1327,23 @@ mod tests {
 
     fn id(n: u32) -> SourceId {
         SourceId::for_test(n)
+    }
+
+    #[test]
+    fn progress_is_monotonic_and_capped() {
+        assert_eq!(fraction(10, 0, None), None);
+        let mut shown = None;
+        let mut last = 0.0_f32;
+        // The count passes the expected total, and one report comes in lower than the one before.
+        for entries in [0, 250, 500, 400, 999, 1000, 5000] {
+            shown = fraction(entries, 1000, shown);
+            let now = shown.unwrap();
+            assert!(now >= last, "{now} went below {last}");
+            assert!(now <= 0.99);
+            last = now;
+        }
+        assert_eq!(last, 0.99);
+        assert_eq!(fraction(500, 1000, None), Some(0.5));
     }
 
     #[test]

@@ -26,7 +26,7 @@ pub use index::{Index, IndexFlags, KindTotals};
 pub use meta::{FileMeta, MetaCache, MetaKey, MetaProgress, MetaQuery, MetaSource, refine};
 pub use order::{HitOrder, order_hits};
 pub use query::{HEAD, Hits, Query, match_ranges, terms};
-pub use refresh::{refresh, refresh_dirty};
+pub use refresh::{Refreshed, refresh, refresh_checked, refresh_dirty};
 
 pub mod build;
 pub mod dict;

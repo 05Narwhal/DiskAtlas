@@ -30,6 +30,7 @@ pub mod goto;
 pub mod icon_grid;
 pub mod index_service;
 pub mod index_store;
+pub mod index_trace;
 pub mod index_watch;
 pub mod keybinds;
 pub mod label_pass;

@@ -24,17 +24,17 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rayon::prelude::*;
 use std::fs;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::error::Result;
-use crate::fs::native::{FIRST_SCAN_ID, ROOT, gather, timestamp};
+use crate::fs::native::{FIRST_SCAN_ID, ROOT, gather, scan_workers, timestamp};
 use crate::fs::{MAX_SCAN_FOLDERS, NodeId, NodeKind, ScanEntry, ScanSummary};
 use crate::search::build::{BuildProgress, INDEX_LIMITS, ScanSource, build_scan};
 use crate::search::index::Index;
+use crate::sys::Background;
 
 const NONE: u32 = u32::MAX;
 
@@ -102,7 +102,163 @@ pub fn refresh(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(BuildProgress),
 ) -> Result<Option<(Index, u64)>> {
-    rebuild_from(root, name, old, &Reuse::ByTime, cancel, progress)
+    match refresh_checked(root, name, old, cancel, progress)? {
+        None => Ok(None),
+        Some(Refreshed::Changed(index, listed)) => Ok(Some((index, listed))),
+        // Nothing changed: the same walk, which keeps every saved folder, gives the index.
+        Some(Refreshed::Unchanged) => rebuild_from(
+            root,
+            name,
+            old,
+            &Reuse::Unless(&HashSet::new()),
+            cancel,
+            progress,
+        ),
+    }
+}
+
+/// What [`refresh_checked`] found.
+pub enum Refreshed {
+    /// Every saved folder still has its saved modified time: the saved index is current as it
+    /// is, and no new index was built.
+    Unchanged,
+    /// The new index, and how many folders were listed again.
+    Changed(Index, u64),
+}
+
+/// [`refresh`] in two steps (X4 S2). First every saved folder's time is compared, in parallel
+/// on [`scan_workers`] background threads and without building anything; when none changed the
+/// answer is [`Refreshed::Unchanged`] and the caller keeps the saved index. Otherwise the index
+/// is built from the saved one, listing again only the folders found changed. The index is the
+/// same as [`refresh`]'s sequential walk gives (a test holds the two together).
+///
+/// # Errors
+///
+/// As [`refresh`].
+pub fn refresh_checked(
+    root: &Path,
+    name: &str,
+    old: &Index,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(BuildProgress),
+) -> Result<Option<Refreshed>> {
+    let links = Links::of(old);
+    let (reuse_changed, slow) = match survey(root, old, &links, cancel) {
+        Survey::Cancelled => return Ok(None),
+        Survey::Changed(changed) if changed.is_empty() => return Ok(Some(Refreshed::Unchanged)),
+        Survey::Changed(changed) => (changed, false),
+        // A saved name that cannot be joined back to a path: compare the slow way.
+        Survey::Fallback => (HashSet::new(), true),
+    };
+    let reuse = if slow {
+        Reuse::ByTime
+    } else {
+        Reuse::Unless(&reuse_changed)
+    };
+    Ok(rebuild_from(root, name, old, &reuse, cancel, progress)?
+        .map(|(index, listed)| Refreshed::Changed(index, listed)))
+}
+
+enum Survey {
+    Cancelled,
+    Fallback,
+    Changed(HashSet<PathBuf>),
+}
+
+/// Folders per claim of a survey worker.
+const SURVEY_CHUNK: usize = 64;
+
+/// The host paths of the saved folders whose modified time is no longer the saved one (or whose
+/// names cannot be joined back to a path), found by walking the saved tree level by level and
+/// reading each level's times on [`scan_workers`] threads in background mode.
+fn survey(root: &Path, old: &Index, links: &Links, cancel: &AtomicBool) -> Survey {
+    let workers = scan_workers();
+    let mut changed = HashSet::new();
+    let mut level: Vec<(u32, PathBuf)> = vec![(0, root.to_path_buf())];
+    while !level.is_empty() {
+        let moved: Vec<AtomicBool> = (0..level.len()).map(|_| AtomicBool::new(false)).collect();
+        let next = AtomicUsize::new(0);
+        let work = || {
+            let _background = Background::enter();
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                let from = next.fetch_add(SURVEY_CHUNK, Ordering::Relaxed);
+                let Some(chunk) = level.get(from..).filter(|chunk| !chunk.is_empty()) else {
+                    return;
+                };
+                for (at, (saved, path)) in chunk.iter().take(SURVEY_CHUNK).enumerate() {
+                    // A folder whose time differs may still hold exactly its saved children
+                    // (NTFS reports a folder's own time late in its parent's listing, and the
+                    // root has no saved time): one listing tells, and then it is not changed.
+                    if (*saved == 0 || !unchanged(old, links, *saved, path))
+                        && !folder_same(path, old, links, *saved)
+                        && let Some(flag) = moved.get(from.saturating_add(at))
+                    {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+        };
+        if workers <= 1 || level.len() <= SURVEY_CHUNK {
+            work();
+        } else {
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    scope.spawn(work);
+                }
+            });
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Survey::Cancelled;
+        }
+        let mut below = Vec::new();
+        for ((saved, path), flag) in level.into_iter().zip(&moved) {
+            for j in links.children(saved).filter(|&j| old.is_folder(j)) {
+                if old.name(j).contains('\u{FFFD}') {
+                    return Survey::Fallback;
+                }
+                below.push((j, path.join(old.name(j))));
+            }
+            if flag.load(Ordering::Relaxed) {
+                changed.insert(path);
+            }
+        }
+        level = below;
+    }
+    Survey::Changed(changed)
+}
+
+/// True when listing the folder at `path` gives exactly the saved children of entry `saved`:
+/// the same names, kinds, sizes, times and flags (the order of the listing is not compared).
+fn folder_same(path: &Path, old: &Index, links: &Links, saved: u32) -> bool {
+    let Ok(listing) = fs::read_dir(path) else {
+        return false;
+    };
+    let kept: HashMap<&str, u32> = links.children(saved).map(|j| (old.name(j), j)).collect();
+    let mut seen = 0_usize;
+    for item in listing {
+        let Ok(entry) = item else {
+            return false;
+        };
+        let g = gather(&entry);
+        let name = g.name.to_string_lossy();
+        let same = kept
+            .get(&*name)
+            .and_then(|&j| old.entry(j))
+            .is_some_and(|e| {
+                e.kind == g.kind
+                    && e.size == g.size
+                    && e.modified == g.modified
+                    && e.flags == g.flags
+            });
+        if !same {
+            return false;
+        }
+        seen = seen.saturating_add(1);
+    }
+    seen == kept.len()
 }
 
 /// Like [`refresh`], for a caller that knows which folders changed (the live watcher of the
@@ -191,12 +347,12 @@ fn scan_reusing(
     let mut folders: u64 = 1;
     let mut next_id = FIRST_SCAN_ID.0;
 
-    // One level of folders at a time: their times are read in parallel (the stat of every
-    // saved folder is the whole cost of a refresh), then the level is walked in order.
+    // One level of folders at a time: their times are compared (a survey has done the
+    // parallel work already when the caller is `refresh_checked`), then the level is walked in order.
     while !queue.is_empty() {
         let level: Vec<Pending> = std::mem::take(&mut queue);
         let same: Vec<bool> = level
-            .par_iter()
+            .iter()
             .map(|p| {
                 p.saved
                     .is_some_and(|saved| reuse.keeps(old, links, saved, &p.path))
@@ -305,8 +461,61 @@ fn unchanged(old: &Index, links: &Links, saved: u32, path: &Path) -> bool {
     let Some(was) = old.modified_nanos(saved) else {
         return false;
     };
-    let now = timestamp(fs::metadata(path).and_then(|m| m.modified())).map(|t| t.unix_nanos());
-    now == Some(was) && joinable(old, links, saved)
+    now_nanos(path) == Some(was) && joinable(old, links, saved)
+}
+
+/// The modified time of the folder at `path`, in Unix nanoseconds, as the index stores it.
+fn now_nanos(path: &Path) -> Option<i64> {
+    #[cfg(windows)]
+    if let Some(found) = windows_modified(path) {
+        return found;
+    }
+    timestamp(fs::metadata(path).and_then(|m| m.modified())).map(|t| t.unix_nanos())
+}
+
+/// One system call for a folder's time, without opening a handle: `std::fs::metadata` opens,
+/// asks and closes, which measured at about 380 us a folder on a busy drive (X4 S2). `None`
+/// when the path is too long for the call (the caller then uses `std`); `Some(None)` when the
+/// folder cannot be asked about.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn windows_modified(path: &Path) -> Option<Option<i64>> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileAttributesExW, GetFileExInfoStandard, WIN32_FILE_ATTRIBUTE_DATA,
+    };
+    /// 100 ns ticks from 1601-01-01 to 1970-01-01.
+    const UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
+    // Past MAX_PATH the call needs a `\?\` form that `std` makes for itself.
+    if path.as_os_str().len() >= 240 {
+        return None;
+    }
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `data` is a plain-data struct that the call fills; `wide` is a NUL-terminated
+    // UTF-16 string that lives for the call; the info level matches the struct passed.
+    let data = unsafe {
+        let mut data: WIN32_FILE_ATTRIBUTE_DATA = std::mem::zeroed();
+        let ok = GetFileAttributesExW(
+            wide.as_ptr(),
+            GetFileExInfoStandard,
+            std::ptr::from_mut(&mut data).cast(),
+        );
+        if ok == 0 {
+            return Some(None);
+        }
+        data
+    };
+    let time = &data.ftLastWriteTime;
+    let ticks = (i64::from(time.dwHighDateTime) << 32) | i64::from(time.dwLowDateTime);
+    Some(
+        ticks
+            .checked_sub(UNIX_EPOCH_TICKS)
+            .and_then(|t| t.checked_mul(100)),
+    )
 }
 
 /// True when every child folder's name of entry `saved` can be joined back to a path.
@@ -384,6 +593,82 @@ mod tests {
         refresh(dir, "root", old, &AtomicBool::new(false), &mut |_| {})
             .unwrap()
             .unwrap()
+    }
+
+    #[test]
+    fn the_parallel_survey_gives_the_sequential_walks_index() {
+        let dir = TempDir::new("survey");
+        tree(&dir.0);
+        // More folders in one level than a worker claims at once, so threads really share it.
+        for n in 0..150 {
+            fs::create_dir_all(dir.0.join(format!("wide/w{n:03}"))).unwrap();
+            fs::write(dir.0.join(format!("wide/w{n:03}/f.txt")), b"x").unwrap();
+        }
+        let old = full(&dir.0);
+        let never = AtomicBool::new(false);
+        let checked = |old: &Index| {
+            refresh_checked(&dir.0, "root", old, &never, &mut |_| {})
+                .unwrap()
+                .unwrap()
+        };
+        // Nothing changed. NTFS may report a folder's time in its parent's listing later than
+        // from the folder itself, so a folder or two can be listed again: either way the
+        // result is the tree as it is.
+        match checked(&old) {
+            Refreshed::Unchanged => {}
+            Refreshed::Changed(index, _) => assert_eq!(paths(&index), paths(&old)),
+        }
+        let (same, _) = rebuild_from(&dir.0, "root", &old, &Reuse::ByTime, &never, &mut |_| {})
+            .unwrap()
+            .unwrap();
+        assert_eq!(paths(&same), paths(&old));
+
+        tick();
+        fs::write(dir.0.join("wide/w077/new.txt"), b"n").unwrap();
+        fs::create_dir_all(dir.0.join("wide/w140/sub")).unwrap();
+        fs::remove_file(dir.0.join("c/three.txt")).unwrap();
+        let Refreshed::Changed(fast, listed) = checked(&old) else {
+            panic!("changes were missed");
+        };
+        let (slow, _) = rebuild_from(&dir.0, "root", &old, &Reuse::ByTime, &never, &mut |_| {})
+            .unwrap()
+            .unwrap();
+        assert_eq!(paths(&fast), paths(&slow));
+        assert_eq!(paths(&fast), paths(&full(&dir.0)));
+        assert!(listed >= 3, "w077, w140 and c were listed again: {listed}");
+
+        // A change to the root alone is seen by its own listing.
+        let old = full(&dir.0);
+        tick();
+        fs::write(dir.0.join("top2.txt"), b"t").unwrap();
+        let Refreshed::Changed(root_only, _) = checked(&old) else {
+            panic!("a new file in the root was missed");
+        };
+        assert_eq!(paths(&root_only), paths(&full(&dir.0)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_one_call_folder_time_equals_the_std_one() {
+        let dir = TempDir::new("nanos");
+        tree(&dir.0);
+        for folder in [dir.0.clone(), dir.0.join("a"), dir.0.join("a/b")] {
+            let std_time =
+                timestamp(fs::metadata(&folder).and_then(|m| m.modified())).map(|t| t.unix_nanos());
+            assert!(std_time.is_some());
+            assert_eq!(windows_modified(&folder), Some(std_time));
+        }
+        assert_eq!(windows_modified(&dir.0.join("missing")), Some(None));
+    }
+
+    #[test]
+    fn a_cancelled_survey_gives_nothing() {
+        let dir = TempDir::new("survey-cancel");
+        tree(&dir.0);
+        let old = full(&dir.0);
+        let out =
+            refresh_checked(&dir.0, "root", &old, &AtomicBool::new(true), &mut |_| {}).unwrap();
+        assert!(out.is_none());
     }
 
     #[test]

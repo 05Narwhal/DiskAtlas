@@ -663,6 +663,16 @@ fn worker(shared: &Shared, tx: &SyncSender<Batch>, background: bool) {
     }
 }
 
+/// How many threads a scan or a refresh of a host tree uses: every core but one (the app keeps
+/// one for the user), at least 1, at most 16 (X4 W3).
+#[must_use]
+pub fn scan_workers() -> usize {
+    std::thread::available_parallelism()
+        .map_or(4, usize::from)
+        .saturating_sub(1)
+        .clamp(1, 16)
+}
+
 /// [`NativeFs::scan`]: `root` is the host folder of [`ROOT`].
 ///
 /// Worker threads list folders; each folder's listing reaches this thread as
@@ -673,9 +683,7 @@ fn scan_tree(
     background: bool,
     visit: &mut dyn FnMut(ScanEntry<'_>) -> ControlFlow<()>,
 ) -> Result<ScanSummary> {
-    let workers = std::thread::available_parallelism()
-        .map_or(4, usize::from)
-        .clamp(2, 16);
+    let workers = scan_workers();
     let shared = Shared {
         work: Mutex::new(Work {
             queue: VecDeque::from([(0, root.to_path_buf())]),

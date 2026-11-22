@@ -233,6 +233,28 @@ pub fn load_by_id(input: &mut dyn Read, file_len: u64, id: [u8; 16]) -> Result<O
     load_matching(input, file_len, &|found| found.id == id)
 }
 
+/// How many entries the saved index of the volume `id` holds, from its 80-byte header alone
+/// (nothing else is read). `None` for a file that is not ours, is of another volume or version,
+/// or whose header is damaged. Used as the expected total of the next build's progress.
+pub fn saved_entries(input: &mut dyn Read, file_len: u64, id: [u8; 16]) -> Option<u64> {
+    if file_len < HEADER_LEN {
+        return None;
+    }
+    let header = read_section(input, 0, HEADER_LEN).ok()?;
+    let header = header.first_chunk::<80>()?;
+    if header.get(..8) != Some(&MAGIC[..]) {
+        return None;
+    }
+    let field = Header(header);
+    if field.u32(AT_VERSION) != VERSION
+        || field.bytes16(24) != id
+        || field.u64(AT_FILE_LEN) != file_len
+    {
+        return None;
+    }
+    Some(u64::from(field.u32(AT_ENTRIES))).filter(|&n| n > 0)
+}
+
 fn load_matching(
     input: &mut dyn Read,
     file_len: u64,
