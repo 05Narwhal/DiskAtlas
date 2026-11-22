@@ -241,6 +241,8 @@ pub struct Found {
     pub size: u64,
     /// File attribute flags of the key.
     pub attrs: u32,
+    /// Reparse tag of the key; meaningful when `attrs` has the reparse bit.
+    pub reparse_tag: u32,
     /// Modification time of the key, as a FILETIME.
     pub modified: u64,
     /// Name space of the key.
@@ -362,6 +364,7 @@ impl Walker {
                 file_ref: entry.file_ref,
                 size: name.size,
                 attrs: name.attrs,
+                reparse_tag: name.reparse_tag,
                 modified: name.modified,
                 namespace: name.namespace,
             }));

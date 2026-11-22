@@ -28,16 +28,24 @@
 //! the folder's index entry, like Windows' own listings, and can lag the
 //! file; `metadata` reads the file's record.
 //!
-//! Not handled here: alternate data streams, compression (`open` fails with
-//! `Unsupported`), EFS encryption (the same), reparse targets, hard link
-//! names beyond what the index shows, and writing.
+//! Compressed files (LZNT1) read through `compressed::Compressed`.
+//!
+//! Alternate data streams are the node's extended attributes (`xattrs`,
+//! `read_xattr`), named as on Windows (`Zone.Identifier`). A symbolic link
+//! or junction is a `Symlink` with its stored target and is never followed;
+//! other reparse points leave the file as it is. Hard links are several
+//! index entries naming one record, so they are one node.
+//!
+//! Not handled here: EFS encryption (`open` fails with `Unsupported`),
+//! the content of files Windows keeps outside the volume (cloud
+//! placeholders, WOF), and writing.
 
 use std::sync::Arc;
 
 use crate::error::{CorruptKind, Corruption, Error, Location, Result};
 use crate::fs::{
     AllocationMap, DirBatch, DirEntry, DirProgress, DirStream, EntryFlags, Extent, FileSystem,
-    MAX_ALLOCATION_BUCKETS, Metadata, NodeId, NodeKind, Stream, VolumeInfo,
+    MAX_ALLOCATION_BUCKETS, Metadata, NodeId, NodeKind, Stream, VolumeInfo, XattrInfo,
 };
 use crate::io::block::BlockSource;
 
@@ -50,12 +58,15 @@ use upcase::Upcase;
 
 pub mod attr;
 pub mod boot;
+pub mod compressed;
 #[cfg(test)]
 mod fuzz_seeds;
 pub mod index;
 pub mod le;
+pub mod lznt1;
 pub mod node;
 pub mod record;
+pub mod reparse;
 pub mod runs;
 #[cfg(test)]
 pub mod test_volume;
@@ -280,7 +291,9 @@ impl Ntfs {
     /// A folder's index tree.
     fn tree_of(&self, dir: NodeId) -> Result<Tree> {
         let n = self.ctx().load(dir.0)?;
-        if !n.is_dir {
+        // A junction or symbolic link to a folder is not followed: its
+        // target is a path on the machine that made it.
+        if !n.is_dir || is_link(&n) {
             return Err(Error::NotADirectory { node: dir.0 });
         }
         let root = n
@@ -292,11 +305,39 @@ impl Ntfs {
     /// A file's node, refusing folders.
     fn file_node(&self, node: NodeId) -> Result<Node> {
         let n = self.ctx().load(node.0)?;
-        if n.is_dir && !n.reparse {
+        if n.is_dir && !is_link(&n) {
             return Err(Error::IsADirectory { node: node.0 });
         }
         Ok(n)
     }
+}
+
+/// True for a symbolic link or junction. Files with another kind of reparse
+/// point are not links.
+fn is_link(n: &Node) -> bool {
+    n.reparse_value
+        .as_deref()
+        .is_some_and(|v| le::u32_at(v, 0).is_ok_and(reparse::is_link))
+}
+
+/// The target a symbolic link or junction stores; `None` for every other
+/// node and for a link that stores no name.
+fn link_target(n: &Node, number: u64) -> Result<Option<String>> {
+    match &n.reparse_value {
+        Some(value) => reparse::target(value, number),
+        None => Ok(None),
+    }
+}
+
+/// A stream's bytes: the decompressed content for a compressed one.
+fn data_source(data: Data) -> Result<Arc<dyn BlockSource>> {
+    if data.flags() & attr::FLAG_ENCRYPTED != 0 {
+        return Err(Error::Unsupported("NTFS encryption (EFS)".into()));
+    }
+    if let Some((file, unit_shift)) = data.compressed() {
+        return Ok(Arc::new(compressed::Compressed::new(file, unit_shift)?));
+    }
+    Ok(data.source())
 }
 
 /// Counts the set bits of `bitmap` for clusters `lo..hi`.
@@ -378,20 +419,27 @@ impl DirStream for NtDir {
             if found.namespace == 2 || number < FIRST_USER_RECORD || self.walker.name.is_empty() {
                 continue;
             }
-            let is_dir = found.attrs & attr::ATTR_DIRECTORY_INDEX != 0
-                && found.attrs & attr::ATTR_REPARSE == 0;
+            let has_index = found.attrs & attr::ATTR_DIRECTORY_INDEX != 0;
+            let is_link =
+                found.attrs & attr::ATTR_REPARSE != 0 && reparse::is_link(found.reparse_tag);
+            let mut flags = entry_flags(found.attrs);
+            if is_link && has_index {
+                flags = flags.with(EntryFlags::LINKS_TO_DIRECTORY);
+            }
             out.push(DirEntry {
                 node: NodeId(number),
                 name: &self.walker.name,
-                kind: if is_dir {
+                kind: if is_link {
+                    NodeKind::Symlink
+                } else if has_index {
                     NodeKind::Directory
                 } else {
                     NodeKind::File
                 },
-                size: (!is_dir).then_some(found.size),
+                size: (!is_link && !has_index).then_some(found.size),
                 resource_size: None,
                 modified: attr::filetime(found.modified),
-                flags: entry_flags(found.attrs),
+                flags,
             });
             added = added.saturating_add(1);
         }
@@ -410,25 +458,34 @@ impl FileSystem for Ntfs {
 
     fn metadata(&self, node: NodeId) -> Result<Metadata> {
         let n = self.ctx().load(node.0)?;
-        let is_dir = n.is_dir && !n.reparse;
+        // A damaged link value is shown as a link with no target.
+        let link = link_target(&n, node.0).unwrap_or(None);
+        let is_link = is_link(&n);
+        let is_dir = n.is_dir && !is_link;
         let std = n.std;
+        let mut flags = std.map_or(EntryFlags::EMPTY, |s| entry_flags(s.attrs));
+        if is_link && n.is_dir {
+            flags = flags.with(EntryFlags::LINKS_TO_DIRECTORY);
+        }
         Ok(Metadata {
             node,
-            kind: if is_dir {
+            kind: if is_link {
+                NodeKind::Symlink
+            } else if is_dir {
                 NodeKind::Directory
             } else {
                 NodeKind::File
             },
-            size: (!is_dir).then(|| n.data.as_ref().map_or(0, Data::len)),
+            size: (!is_dir && !is_link).then(|| n.data.as_ref().map_or(0, Data::len)),
             resource_size: None,
             created: std.and_then(|s| attr::filetime(s.created)),
             modified: std.and_then(|s| attr::filetime(s.modified)),
             accessed: std.and_then(|s| attr::filetime(s.accessed)),
-            flags: std.map_or(EntryFlags::EMPTY, |s| entry_flags(s.attrs)),
-            link_target: None,
+            flags,
+            link_target: link,
             finder_codes: None,
             owner: None,
-            attributes: None,
+            attributes: u32::try_from(n.streams.len()).ok().filter(|&c| c > 0),
             finder_info: None,
         })
     }
@@ -525,17 +582,48 @@ impl FileSystem for Ntfs {
         if n.std.is_some_and(|s| s.attrs & ATTR_ENCRYPTED != 0) {
             return Err(Error::Unsupported("NTFS encryption (EFS)".into()));
         }
+        // A link gives the stored target path.
+        if is_link(&n) {
+            let target = link_target(&n, node.0)?.unwrap_or_default();
+            return Ok(Arc::new(Resident(target.into_bytes())));
+        }
         let Some(data) = n.data else {
             return Ok(Arc::new(Resident(Vec::new())));
         };
-        let flags = data.flags();
-        if flags & attr::FLAG_ENCRYPTED != 0 {
-            return Err(Error::Unsupported("NTFS encryption (EFS)".into()));
-        }
-        if flags & attr::FLAG_COMPRESSED != 0 {
-            return Err(Error::Unsupported("NTFS compression".into()));
-        }
-        Ok(data.source())
+        data_source(data)
+    }
+
+    fn xattrs(&self, node: NodeId) -> Result<Vec<XattrInfo>> {
+        let n = self.ctx().load(node.0)?;
+        Ok(n.streams
+            .iter()
+            .map(|(name, data)| XattrInfo {
+                name: name.clone(),
+                size: data.len(),
+            })
+            .collect())
+    }
+
+    fn read_xattr(&self, node: NodeId, name: &str, max: usize) -> Result<Option<Vec<u8>>> {
+        let n = self.ctx().load(node.0)?;
+        // Stream names compare like file names.
+        let want: Vec<u16> = name.encode_utf16().collect();
+        let Some((_, data)) = n.streams.into_iter().find(|(have, _)| {
+            self.upcase
+                .compare(have.encode_utf16(), want.iter().copied())
+                .is_eq()
+        }) else {
+            return Ok(None);
+        };
+        let len = data.len();
+        let size = usize::try_from(len)
+            .ok()
+            .filter(|&s| s <= max)
+            .ok_or_else(|| Error::Unsupported("stream is larger than the limit".into()))?;
+        let source = data_source(data)?;
+        let mut value = vec![0u8; size];
+        source.read_at(0, &mut value)?;
+        Ok(Some(value))
     }
 }
 
@@ -975,5 +1063,41 @@ mod tests {
             checked += 1;
         }
         eprintln!("{checked} real NTFS images checked");
+    }
+
+    #[test]
+    #[allow(clippy::print_stderr)]
+    fn a_real_compressed_image_matches_its_manifest() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/test-images/out");
+        let path = dir.join("ntfs-compressed.img");
+        if !path.exists() {
+            eprintln!("skipping: {} is missing", path.display());
+            return;
+        }
+        let fs = mount(Arc::new(FileSource::open(&path).unwrap())).unwrap();
+        let manifest = std::fs::read_to_string(dir.join("ntfs-compressed.img.sha256")).unwrap();
+        let mut compressed = 0;
+        for line in manifest.lines() {
+            let (hash, name) = line.split_once("  ").unwrap();
+            let node = walk_path(&fs, name);
+            let bytes = read_all(&*fs.open(node, Stream::Data).unwrap()).unwrap();
+            let digest: String = Sha256::digest(&bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            assert_eq!(digest, hash, "{name}");
+            // The runs on disk hold fewer bytes than the file: it is compressed.
+            let on_disk: u64 = fs
+                .extents(node, Stream::Data)
+                .unwrap()
+                .iter()
+                .map(|e| e.len)
+                .sum();
+            if on_disk < bytes.len() as u64 {
+                compressed += 1;
+            }
+            eprintln!("{name}: {} bytes, {on_disk} on disk", bytes.len());
+        }
+        assert!(compressed >= 2, "ntfs-3g stored no compressed file");
     }
 }

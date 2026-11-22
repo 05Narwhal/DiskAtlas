@@ -352,9 +352,10 @@ pub fn mount(source: Arc<dyn BlockSource>, content: Content) -> Result<Option<Mo
         Content::BitLocker => Ok(Some(Mount::Container(crate::crypt::bitlocker::mount(
             source,
         )?))),
-        Content::Mfs | Content::CoreStorage | Content::Ntfs | Content::Empty | Content::Unknown => {
-            Ok(None)
-        }
+        Content::Ntfs => Ok(Some(Mount::Volume(Arc::new(crate::fs::ntfs::mount(
+            source,
+        )?)))),
+        Content::Mfs | Content::CoreStorage | Content::Empty | Content::Unknown => Ok(None),
     }
 }
 

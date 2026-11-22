@@ -16,7 +16,7 @@
 //! Attributes of an MFT record: the iterator over a record's attributes and
 //! readers for the few attribute bodies the reader needs.
 
-use super::le::{self, other, u8_at, u16_at, u32_at, u64_at};
+use super::le::{self, invalid, other, u8_at, u16_at, u32_at, u64_at};
 use crate::error::{Location, Result};
 use crate::fs::Timestamp;
 
@@ -70,6 +70,9 @@ pub struct NonRes<'a> {
     pub real: u64,
     /// Initialized size in bytes (first extent only).
     pub init: u64,
+    /// Compression unit size: a unit is `2^unit_shift` clusters (0 when the
+    /// attribute has no compression unit; first extent only).
+    pub unit_shift: u8,
     /// The mapping pairs.
     pub runs: &'a [u8],
 }
@@ -152,12 +155,22 @@ impl<'a> Attrs<'a> {
                     "run list offset is outside the attribute",
                 ));
             }
+            let unit_shift = u8_at(a, 0x22)?;
+            if unit_shift > 16 {
+                return Err(invalid(
+                    STRUCTURE,
+                    loc,
+                    "compression unit size exponent",
+                    u64::from(unit_shift),
+                ));
+            }
             Body::NonResident(NonRes {
                 start_vcn: u64_at(a, 0x10)?,
                 last_vcn: u64_at(a, 0x18)?,
                 allocated: u64_at(a, 0x28)?,
                 real: u64_at(a, 0x30)?,
                 init: u64_at(a, 0x38)?,
+                unit_shift,
                 runs: a.get(runs_off..).unwrap_or(&[]),
             })
         } else {
@@ -265,6 +278,8 @@ pub struct FileName<'a> {
     pub size: u64,
     /// File attribute flags.
     pub attrs: u32,
+    /// The reparse tag, meaningful only when `attrs` has the reparse bit.
+    pub reparse_tag: u32,
     /// 0 POSIX, 1 Win32, 2 DOS, 3 Win32 and DOS.
     pub namespace: u8,
     /// The name as UTF-16LE bytes.
@@ -282,6 +297,7 @@ impl<'a> FileName<'a> {
             modified: u64_at(value, 0x10)?,
             size: u64_at(value, 0x30)?,
             attrs: u32_at(value, 0x38)?,
+            reparse_tag: u32_at(value, 0x3C)?,
             namespace: u8_at(value, 0x41)?,
             name: le::bytes(value, 0x42, units.saturating_mul(2))?,
         })

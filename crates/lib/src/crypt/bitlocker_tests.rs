@@ -426,14 +426,19 @@ fn the_elephant_diffuser_and_unknown_methods_are_unsupported() {
 }
 
 #[test]
-fn unlock_goes_through_the_probe_and_reports_a_filesystem_with_no_reader() {
+fn unlock_goes_through_the_probe_and_the_ntfs_reader() {
     let (v, _) = volume(&Spec::new(img::METHOD_XTS128));
     let locked: &dyn LockedVolume = &v;
     assert!(locked.hint().is_none());
+    // The probe sees NTFS and mounts it. The fixture is a boot-sector
+    // lookalike with a pattern after it, so the NTFS reader rejects it as
+    // damaged (a real volume is checked with the image from
+    // `tools\make-bitlocker-test-vhd.ps1`).
     match locked.unlock(PASSWORD) {
-        Err(Error::Unsupported(message)) => assert!(message.contains("NTFS"), "{message}"),
-        Err(e) => panic!("unexpected error: {e}"),
-        Ok(_) => panic!("NTFS has no reader here"),
+        Err(Error::Unsupported(message)) => panic!("NTFS has a reader now: {message}"),
+        Err(Error::WrongPassword) => panic!("the password is right"),
+        Err(_) => {}
+        Ok(_) => panic!("a pattern is not an NTFS volume"),
     }
     assert!(matches!(
         locked.unlock("wrong").err(),

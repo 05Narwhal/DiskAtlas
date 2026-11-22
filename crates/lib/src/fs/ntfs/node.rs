@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use super::attr::{self, Attr, Attrs, Body, NonRes, StdInfo};
 use super::boot::Geometry;
-use super::le::{self, invalid, limit, other, u8_at, u16_at, u32_at, u64_at};
+use super::le::{self, invalid, limit, other, u16_at, u32_at, u64_at};
 use super::record::{self, Header, IN_USE, IS_DIR, REF_MASK};
 use super::runs::{FileData, Resident, RunList};
 use super::{MAX_EXT_RECORDS, MAX_LIST_BYTES, MAX_LIST_ENTRIES};
@@ -42,6 +42,8 @@ pub enum Data {
         file: Arc<FileData>,
         /// The attribute flags (compressed, encrypted, sparse).
         flags: u16,
+        /// Compression unit size exponent of the first extent.
+        unit_shift: u8,
     },
 }
 
@@ -64,6 +66,19 @@ impl Data {
         match self {
             Self::Resident(v) => Arc::new(Resident(v.clone())),
             Self::NonResident { file, .. } => file.clone(),
+        }
+    }
+
+    /// The stream and compression unit exponent when the data is
+    /// non-resident and flagged compressed.
+    pub fn compressed(&self) -> Option<(Arc<FileData>, u8)> {
+        match self {
+            Self::NonResident {
+                file,
+                flags,
+                unit_shift,
+            } if flags & attr::FLAG_COMPRESSED != 0 => Some((file.clone(), *unit_shift)),
+            _ => None,
         }
     }
 
@@ -94,9 +109,32 @@ pub struct Node {
     pub alloc: Option<Arc<FileData>>,
     /// The file has a `$REPARSE_POINT` attribute.
     pub reparse: bool,
+    /// The value of the `$REPARSE_POINT` (always resident on a real volume).
+    pub reparse_value: Option<Vec<u8>>,
+    /// The named `$DATA` attributes (alternate data streams), by name, in
+    /// the order the record lists them. At most [`MAX_STREAMS`].
+    pub streams: Vec<(String, Data)>,
+}
+
+/// Most alternate data streams read from one file; the rest are ignored.
+pub const MAX_STREAMS: usize = 128;
+
+/// Named `$DATA` attributes (and extents of them) collected from one file.
+const MAX_NAMED_PIECES: usize = 1024;
+
+/// A named `$DATA` attribute, or one extent of it.
+struct NamedPiece {
+    name: Vec<u8>,
+    body: NamedBody,
+}
+
+enum NamedBody {
+    Resident(Vec<u8>),
+    Piece(Piece),
 }
 
 /// One extent's worth of a non-resident attribute, copied out of its record.
+#[derive(Clone)]
 struct Piece {
     start_vcn: u64,
     last_vcn: u64,
@@ -104,6 +142,7 @@ struct Piece {
     real: u64,
     init: u64,
     flags: u16,
+    unit_shift: u8,
     runs: Vec<u8>,
 }
 
@@ -116,6 +155,7 @@ impl Piece {
             real: n.real,
             init: n.init,
             flags,
+            unit_shift: n.unit_shift,
             runs: n.runs.to_vec(),
         }
     }
@@ -137,6 +177,8 @@ struct Collected {
     root: Option<Vec<u8>>,
     alloc_pieces: Vec<Piece>,
     reparse: bool,
+    reparse_value: Option<Vec<u8>>,
+    named: Vec<NamedPiece>,
 }
 
 impl Collected {
@@ -168,7 +210,24 @@ impl Collected {
                 (attr::INDEX_ALLOCATION, Body::NonResident(n)) if a.name_is("$I30") => {
                     self.alloc_pieces.push(Piece::new(&n, a.flags));
                 }
-                (attr::REPARSE_POINT, _) => self.reparse = true,
+                (attr::DATA, body) if self.named.len() < MAX_NAMED_PIECES => {
+                    let body = match body {
+                        Body::Resident(v) => NamedBody::Resident(v.to_vec()),
+                        Body::NonResident(n) => NamedBody::Piece(Piece::new(&n, a.flags)),
+                    };
+                    self.named.push(NamedPiece {
+                        name: a.name.to_vec(),
+                        body,
+                    });
+                }
+                (attr::REPARSE_POINT, body) => {
+                    self.reparse = true;
+                    if let Body::Resident(v) = body
+                        && v.len() <= super::reparse::MAX_VALUE
+                    {
+                        self.reparse_value.get_or_insert_with(|| v.to_vec());
+                    }
+                }
                 _ => {}
             }
         }
@@ -212,7 +271,7 @@ impl Ctx<'_> {
         mut pieces: Vec<Piece>,
         number: u64,
         partial: bool,
-    ) -> Result<Option<(FileData, u16)>> {
+    ) -> Result<Option<(FileData, u16, u8)>> {
         pieces.sort_by_key(|p| p.start_vcn);
         let Some(first) = pieces.first() else {
             return Ok(None);
@@ -243,6 +302,7 @@ impl Ctx<'_> {
         Ok(Some((
             FileData::new(self.source.clone(), runs, cs, real, init),
             flags,
+            first.unit_shift,
         )))
     }
 
@@ -250,7 +310,7 @@ impl Ctx<'_> {
         match src {
             ListSrc::Resident(v) => Ok(v),
             ListSrc::Piece(p) => {
-                let Some((fd, _)) = self.assemble(vec![p], number, false)? else {
+                let Some((fd, ..)) = self.assemble(vec![p], number, false)? else {
                     return Ok(Vec::new());
                 };
                 if fd.len() > MAX_LIST_BYTES {
@@ -286,16 +346,18 @@ impl Ctx<'_> {
             }
             let ty = u32_at(list, pos)?;
             let len = usize::from(u16_at(list, pos.saturating_add(4))?);
-            let name_len = u8_at(list, pos.saturating_add(6))?;
             if len < 0x1A || pos.saturating_add(len) > list.len() {
                 return Err(other(LIST, loc, "entry length is outside the list"));
             }
-            let wanted = match ty {
-                attr::STANDARD_INFORMATION | attr::VOLUME_NAME | attr::REPARSE_POINT => true,
-                attr::DATA => name_len == 0,
-                attr::INDEX_ROOT | attr::INDEX_ALLOCATION => true,
-                _ => false,
-            };
+            let wanted = matches!(
+                ty,
+                attr::STANDARD_INFORMATION
+                    | attr::VOLUME_NAME
+                    | attr::REPARSE_POINT
+                    | attr::DATA
+                    | attr::INDEX_ROOT
+                    | attr::INDEX_ALLOCATION
+            );
             let rec = u64_at(list, pos.saturating_add(0x10))? & REF_MASK;
             if wanted && rec != number {
                 out.insert(rec);
@@ -344,14 +406,16 @@ impl Ctx<'_> {
             Some(v) => Some(Data::Resident(v)),
             None => self
                 .assemble(std::mem::take(&mut c.data_pieces), n, false)?
-                .map(|(fd, flags)| Data::NonResident {
+                .map(|(fd, flags, unit_shift)| Data::NonResident {
                     file: Arc::new(fd),
                     flags,
+                    unit_shift,
                 }),
         };
         let alloc = self
             .assemble(std::mem::take(&mut c.alloc_pieces), n, false)?
-            .map(|(fd, _)| Arc::new(fd));
+            .map(|(fd, ..)| Arc::new(fd));
+        let streams = self.streams(std::mem::take(&mut c.named), n);
         Ok(Node {
             number: n,
             is_dir: hdr.flags & IS_DIR != 0,
@@ -361,7 +425,53 @@ impl Ctx<'_> {
             root: c.root,
             alloc,
             reparse: c.reparse,
+            reparse_value: c.reparse_value,
+            streams,
         })
+    }
+
+    /// Joins the extents of each named `$DATA` into a stream. A stream whose
+    /// run list is damaged is left out: it must not hide the file.
+    fn streams(&self, named: Vec<NamedPiece>, number: u64) -> Vec<(String, Data)> {
+        let mut order: Vec<Vec<u8>> = Vec::new();
+        for p in &named {
+            if !order.contains(&p.name) {
+                if order.len() >= MAX_STREAMS {
+                    break;
+                }
+                order.push(p.name.clone());
+            }
+        }
+        let mut out = Vec::with_capacity(order.len());
+        for name in order {
+            let mut resident = None;
+            let mut pieces = Vec::new();
+            for p in named.iter().filter(|p| p.name == name) {
+                match &p.body {
+                    NamedBody::Resident(v) => {
+                        resident.get_or_insert_with(|| v.clone());
+                    }
+                    NamedBody::Piece(piece) => pieces.push(piece.clone()),
+                }
+            }
+            let data = match resident {
+                Some(v) => Some(Data::Resident(v)),
+                None => match self.assemble(pieces, number, false) {
+                    Ok(found) => found.map(|(fd, flags, unit_shift)| Data::NonResident {
+                        unit_shift,
+                        file: Arc::new(fd),
+                        flags,
+                    }),
+                    Err(_) => None,
+                },
+            };
+            if let Some(data) = data {
+                let mut text = String::new();
+                le::decode_name(&name, &mut text);
+                out.push((text, data));
+            }
+        }
+        out
     }
 }
 
@@ -395,7 +505,7 @@ pub fn bootstrap_mft(
         mft: &probe,
     };
     ctx.assemble(first, 0, true)?
-        .map(|(fd, _)| fd)
+        .map(|(fd, ..)| fd)
         .ok_or_else(|| {
             other(
                 STRUCTURE,

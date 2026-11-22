@@ -1583,7 +1583,9 @@ mod tests {
         }
         // APFS has a reader: HFS+ bytes are no container.
         assert!(probe::mount(source(bytes.clone()), Content::Apfs).is_err());
-        for content in [Content::Ntfs, Content::Empty, Content::Unknown] {
+        // NTFS has a reader too: HFS+ bytes are no NTFS volume.
+        assert!(probe::mount(source(bytes.clone()), Content::Ntfs).is_err());
+        for content in [Content::Empty, Content::Unknown] {
             assert!(
                 probe::mount(source(bytes.clone()), content)
                     .unwrap()

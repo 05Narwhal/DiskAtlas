@@ -201,27 +201,27 @@ impl FileData {
     }
 }
 
-impl BlockSource for FileData {
-    fn len(&self) -> u64 {
-        self.size
+impl FileData {
+    /// Fills `buf` from the clusters the run list maps, ignoring the
+    /// initialized size (a compressed stream's units are read this way).
+    pub fn read_mapped(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        let mapped = self.runs.clusters().saturating_mul(self.cluster_size);
+        check_range(offset, buf.len(), mapped)?;
+        self.read_inner(offset, buf, u64::MAX)
     }
 
-    fn sector_size(&self) -> u32 {
-        512
-    }
-
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
-        check_range(offset, buf.len(), self.size)?;
+    /// Reads `buf` at `offset`; bytes at and after `init` are zeros.
+    fn read_inner(&self, offset: u64, buf: &mut [u8], init: u64) -> Result<()> {
         let mut done = 0usize;
         while done < buf.len() {
             let (_, rest) = buf.split_at_mut(done);
             let pos = offset.saturating_add(u64::try_from(done).unwrap_or(u64::MAX));
-            if pos >= self.init {
+            if pos >= init {
                 rest.fill(0);
                 return Ok(());
             }
             let want = u64::try_from(rest.len()).unwrap_or(u64::MAX);
-            let limit = self.init.saturating_sub(pos).min(want);
+            let limit = init.saturating_sub(pos).min(want);
             let vcn = pos.checked_div(self.cluster_size).unwrap_or(0);
             let run = self.runs.find(vcn).ok_or_else(|| {
                 other(
@@ -253,6 +253,21 @@ impl BlockSource for FileData {
             done = done.saturating_add(n_usize);
         }
         Ok(())
+    }
+}
+
+impl BlockSource for FileData {
+    fn len(&self) -> u64 {
+        self.size
+    }
+
+    fn sector_size(&self) -> u32 {
+        512
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        check_range(offset, buf.len(), self.size)?;
+        self.read_inner(offset, buf, self.init)
     }
 }
 

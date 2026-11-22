@@ -1285,16 +1285,20 @@ fn prepare(found: Found, opened: Result<Arc<dyn BlockSource>, Availability>) -> 
     }
 }
 
-/// An NTFS (or BitLocker) partition no reader here can open is read through the volume Windows
-/// mounted from the same bytes (`x3` 5.1): the volume's GUID path opens as a host folder.
-/// A locked BitLocker volume says so and how to unlock it. Anything else is returned unchanged.
+/// An NTFS partition of a disk Windows has mounted is read through that volume (`x4` W1: the
+/// host's NTFS keeps reading and writing through Windows; the in-house reader serves images,
+/// unlocked containers, disks Windows did not mount and other hosts). A BitLocker partition no
+/// reader here can open is read the same way, and a locked one says so and how to unlock it.
+/// Anything else is returned unchanged.
 fn through_windows(
     mut volume: PreparedVolume,
     disk: &Path,
     host: &[disk_atlas_lib::io::device::VolumeEntry],
 ) -> PreparedVolume {
     use disk_atlas_lib::io::device::{BitLockerState, volume_for_extent};
-    if volume.fs.is_some() || !matches!(volume.plan.format, "NTFS" | "BitLocker") {
+    if !matches!(volume.plan.format, "NTFS" | "BitLocker")
+        || (volume.fs.is_some() && volume.plan.format != "NTFS")
+    {
         return volume;
     }
     let Some(entry) = volume_for_extent(host, disk, volume.plan.start, volume.plan.len) else {

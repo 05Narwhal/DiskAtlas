@@ -135,7 +135,6 @@ fn unsupported_reason(format: &str) -> String {
     match format {
         "Unknown" => "Disk Atlas does not recognise what is stored here.".to_owned(),
         "Empty" => "Nothing is stored here.".to_owned(),
-        "NTFS" => "NTFS is read through Windows; not available here yet.".to_owned(),
         other => format!("{other}. Disk Atlas cannot read {other} yet."),
     }
 }
@@ -2939,12 +2938,8 @@ mod tests {
     #[test]
     fn a_format_with_no_reader_gives_its_reason() {
         assert_eq!(
-            placement(None, &unsupported("NTFS")),
-            Placement::Other("NTFS is read through Windows; not available here yet.".into())
-        );
-        assert_eq!(
-            placement(None, &unsupported("ext")),
-            Placement::Other("ext. Disk Atlas cannot read ext yet.".into())
+            placement(None, &unsupported("MFS")),
+            Placement::Other("MFS. Disk Atlas cannot read MFS yet.".into())
         );
         assert_eq!(
             placement(None, &unsupported("Unknown")),

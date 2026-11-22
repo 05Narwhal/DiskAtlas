@@ -148,6 +148,10 @@ fn nonresident(ty: u32, name: &str, h: NonRes, runs: &[u8], id: u16) -> Vec<u8> 
         0x20,
         &u16::try_from(runs_off).unwrap().to_le_bytes(),
     );
+    if h.flags & 1 != 0 {
+        // Compressed: units of 2^4 clusters.
+        a[0x22] = 4;
+    }
     put(&mut a, 0x28, &h.allocated.to_le_bytes());
     put(&mut a, 0x30, &h.real.to_le_bytes());
     put(&mut a, 0x38, &h.init.to_le_bytes());
@@ -580,6 +584,82 @@ fn build(cyclic: bool) -> Built {
             }
         }
     }
+    Built { image: img }
+}
+
+/// What the compressed `alpha.txt` of `compressed()` reads as: a raw chunk
+/// of patterned bytes and three chunks of `A` (one unit of 16 clusters), a
+/// unit that is a hole, and 2000 bytes of a unit stored as it is.
+pub fn compressed_expected() -> Vec<u8> {
+    let mut v: Vec<u8> = (0..4096).map(pattern).collect();
+    v.resize(16 * CLUSTER, b'A');
+    v.resize(32 * CLUSTER, 0);
+    v.extend((0..2000).map(|i| pattern(i + 1)));
+    v
+}
+
+/// The standard volume with `alpha.txt` replaced by a compressed file (flag
+/// 0x0001, units of 16 clusters): unit 0 is LZNT1 in clusters 100 to 104 and
+/// a hole after, unit 1 is a hole, unit 2 is 16 clusters stored as they are
+/// at 110. See `compressed_expected` for the content.
+pub fn compressed() -> Built {
+    use super::lznt1::tests::{Tok, compressed_chunk, raw_chunk};
+    let mut img = build(false).image;
+    let mut stream = raw_chunk(&(0..4096).map(pattern).collect::<Vec<_>>());
+    for _ in 0..3 {
+        stream.extend(compressed_chunk(&[
+            Tok::Lit(b'A'),
+            Tok::Ref { disp: 1, len: 4095 },
+        ]));
+    }
+    put(&mut img, 100 * CLUSTER, &stream);
+    for i in 0..16 * CLUSTER {
+        img[110 * CLUSTER + i] = pattern(i + 1);
+    }
+    let h = NonRes {
+        start_vcn: 0,
+        last_vcn: 47,
+        allocated: 21 * CLUSTER as u64,
+        real: 34_768,
+        init: 34_768,
+        flags: 1,
+    };
+    let attr = nonresident(
+        0x80,
+        "",
+        h,
+        &mapping_pairs(&[(5, Some(100)), (27, None), (16, Some(110))]),
+        1,
+    );
+    let rec = record(20, 1, 0, &[std_info(0x20), attr]);
+    put(&mut img, MFT_LCN * CLUSTER + 20 * RECORD, &rec);
+    Built { image: img }
+}
+
+/// What `alpha.txt` holds in [`streams_and_links`], and its named stream.
+pub const ALPHA_TEXT: &[u8] = b"alpha";
+pub const ZONE_TEXT: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+
+/// The standard volume with `alpha.txt` given a `Zone.Identifier` stream and
+/// `zed.txt` turned into a symbolic link to `C:\data` (reparse bit set in
+/// its record; its index entry still says a plain file, as a listing lags).
+pub fn streams_and_links() -> Built {
+    let mut img = build(false).image;
+    let alpha = record(
+        20,
+        1,
+        0,
+        &[
+            std_info(0x20),
+            resident(0x80, "", ALPHA_TEXT, 1),
+            resident(0x80, "Zone.Identifier", ZONE_TEXT, 2),
+            resident(0x80, "x", b"", 3),
+        ],
+    );
+    put(&mut img, MFT_LCN * CLUSTER + 20 * RECORD, &alpha);
+    let link = super::reparse::tests::symlink("\\??\\C:\\data", "C:\\data");
+    let zed = record(19, 1, 0, &[std_info(0x420), resident(0xC0, "", &link, 1)]);
+    put(&mut img, MFT_LCN * CLUSTER + 19 * RECORD, &zed);
     Built { image: img }
 }
 
