@@ -416,8 +416,14 @@ pub mod metrics {
     pub const QUICK_LOOK_HEADER_HEIGHT: Pixels = px(56.);
     /// Height of the full screen Quick Look's top bar and of the zone that shows it (W10).
     pub const QUICK_LOOK_BAR_HEIGHT: Pixels = px(64.);
-    /// Width of the full screen Details panel.
-    pub const QUICK_LOOK_FULL_DETAILS_WIDTH: Pixels = px(440.);
+    /// Width of the full screen Details glass panel (Y11).
+    pub const QUICK_LOOK_FULL_DETAILS_WIDTH: Pixels = px(360.);
+    /// Label column of the Details rows inside the glass panel.
+    pub const QUICK_LOOK_GLASS_LABEL_WIDTH: Pixels = px(96.);
+    /// Gap between the Details glass panel and the window edge, and below the top bar.
+    pub const QUICK_LOOK_FULL_DETAILS_INSET: Pixels = px(12.);
+    /// Alpha of the Details glass panel's black fill.
+    pub const QUICK_LOOK_FULL_DETAILS_GLASS: f32 = 0.78;
     /// Top alpha of the top bar's scrim.
     pub const QUICK_LOOK_BAR_SCRIM: f32 = 0.72;
     /// Side of the kind tile in the Quick Look header.

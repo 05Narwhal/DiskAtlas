@@ -35,3 +35,18 @@ Checks: `cargo clippy -p disk-atlas -- -D warnings` clean; `cargo test -p disk-a
 Left for Julian's hand-check: full screen: cursor vanishes with the controls and returns on a real move; clicking the top bar or its empty strip does not pause; `.` after `,` goes forward and back by one picture.
 Asks for other lanes: none. No `unsafe`. No new dependency.
 Julian's items addressed: 14, 11, 12, 13, 17, 6.
+
+## P3: fullscreen look and zoom (2026-11-24, Sonnet) ◆ done (spec 3.3, Y11; items 18 *R*, 5, 15)
+
+Done:
+- **18 black fill**: cause in the spec's "Changes during build" (the video stage painted `colors.well`). Seen: black bands round Pegasus 3 in full screen, `shots/p5/p3-fullscreen-details-glass.png`.
+- **5 Details glass**: 360 px, black glass at 0.78, 12 px radius and inset, light text, 200 ms slide-in from the right (reduced motion: none), stops above the video controls. Seen in the same shot. The glass is a flat translucent fill: GPUI has no backdrop blur, same as the top bar's scrim.
+- **15 zoom anchor**: wheel zoom was already pointer-anchored everywhere; `+`/`-` keys now anchor at the pointer when over the picture/pages (`zoom_by_at` in media and PDF views, `key_zoom_focus` for images).
+
+Checks: `cargo fmt --all`; `cargo clippy -p disk-atlas -- -D warnings` clean. No new tests (visual).
+
+**Not driven:** Ctrl+wheel and pinch (the shot tool cannot send a wheel), so item 15 is accepted from the code only; the slide-in animation mid-way; the Details panel over an image or PDF in full screen. Long names in the glass Details still cut at the edge without an ellipsis.
+
+Left for Julian's hand-check: full screen on a video (bands black in both themes), `I` for Details (glass, controls stay full width under it), Ctrl+wheel and Ctrl+= over a point of an image, a video and a PDF.
+Asks for other lanes: none. No `unsafe`. No new dependency.
+Julian's items addressed: 18, 5, 15.

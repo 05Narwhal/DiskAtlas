@@ -167,6 +167,10 @@ struct FullBar {
     cycle: u64,
     /// The Details panel at the right is open.
     details: bool,
+    /// Counts each opening of the Details panel, so each slide-in plays once.
+    details_cycle: usize,
+    /// The Details rows are drawn in the narrow glass panel (full screen): shorter labels.
+    narrow_rows: bool,
 }
 
 /// The Quick Look panel.
@@ -467,6 +471,7 @@ impl QuickLookPanel {
     /// The Details button of the full screen bar (and the `I` key).
     fn toggle_details(&mut self, cx: &mut Context<Self>) {
         self.bar.details = !self.bar.details;
+        self.bar.details_cycle += 1;
         cx.notify();
     }
 
@@ -915,10 +920,15 @@ impl QuickLookPanel {
                 .px(space::S16)
                 .text_size(text::BODY.size)
         };
+        let label_width = if self.bar.narrow_rows {
+            metrics::QUICK_LOOK_GLASS_LABEL_WIDTH
+        } else {
+            metrics::QUICK_LOOK_LABEL_WIDTH
+        };
         let label = |text: &'static str| {
             div()
                 .flex_none()
-                .w(metrics::QUICK_LOOK_LABEL_WIDTH)
+                .w(label_width)
                 .truncate()
                 .text_color(colors.ink3)
                 .child(text)
@@ -938,18 +948,13 @@ impl QuickLookPanel {
                     .text_size(text::SMALL.size)
                     .text_color(colors.ink3)
                     .child(div().flex_1().min_w_0().truncate().child(*left))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(metrics::QUICK_LOOK_LABEL_WIDTH)
-                            .child(*right),
-                    ),
+                    .child(div().flex_none().w(label_width).child(*right)),
                 DetailRow::Pair(left, right) => frame()
                     .child(div().flex_1().min_w_0().truncate().child(left.clone()))
                     .child(
                         div()
                             .flex_none()
-                            .w(metrics::QUICK_LOOK_LABEL_WIDTH)
+                            .w(label_width)
                             .truncate()
                             .child(right.clone()),
                     ),
@@ -1639,6 +1644,15 @@ impl QuickLookPanel {
         )
     }
 
+    /// Where a zoom key aims: the pointer when it is over the picture stage, else the centre.
+    fn key_zoom_focus(&self, pointer: gpui::Point<Pixels>) -> (f32, f32) {
+        if self.zoom.bounds.get().contains(&pointer) {
+            self.zoom_focus(pointer)
+        } else {
+            (0.0, 0.0)
+        }
+    }
+
     /// Runs `act` on the zoom when a picture is on screen; false when none is.
     fn with_image_zoom(
         &mut self,
@@ -1857,18 +1871,22 @@ impl Render for QuickLookPanel {
             .on_action(cx.listener(|this, _: &actions::PdfFind, window, cx| {
                 this.with_pdf(cx, |view, cx| view.open_find(window, cx));
             }))
-            .on_action(cx.listener(|this, _: &actions::PdfZoomIn, _, cx| {
-                if !this.with_pdf(cx, |view, cx| view.zoom_by(1.25, cx))
-                    && !this.with_player(cx, |view, cx| view.zoom_by(1.25, cx))
+            .on_action(cx.listener(|this, _: &actions::PdfZoomIn, window, cx| {
+                let pointer = window.mouse_position();
+                if !this.with_pdf(cx, |view, cx| view.zoom_by_at(1.25, pointer, cx))
+                    && !this.with_player(cx, |view, cx| view.zoom_by_at(1.25, pointer, cx))
                 {
-                    this.with_image_zoom(cx, |z, p| z.zoom_at(1.25, (0.0, 0.0), p));
+                    let at = this.key_zoom_focus(pointer);
+                    this.with_image_zoom(cx, |z, p| z.zoom_at(1.25, at, p));
                 }
             }))
-            .on_action(cx.listener(|this, _: &actions::PdfZoomOut, _, cx| {
-                if !this.with_pdf(cx, |view, cx| view.zoom_by(0.8, cx))
-                    && !this.with_player(cx, |view, cx| view.zoom_by(0.8, cx))
+            .on_action(cx.listener(|this, _: &actions::PdfZoomOut, window, cx| {
+                let pointer = window.mouse_position();
+                if !this.with_pdf(cx, |view, cx| view.zoom_by_at(0.8, pointer, cx))
+                    && !this.with_player(cx, |view, cx| view.zoom_by_at(0.8, pointer, cx))
                 {
-                    this.with_image_zoom(cx, |z, p| z.zoom_at(0.8, (0.0, 0.0), p));
+                    let at = this.key_zoom_focus(pointer);
+                    this.with_image_zoom(cx, |z, p| z.zoom_at(0.8, at, p));
                 }
             }))
             .on_action(cx.listener(|this, _: &actions::PdfFitWidth, _, cx| {
@@ -1914,10 +1932,27 @@ impl Render for QuickLookPanel {
             .font(fonts::ui_font())
             .text_size(text::BODY.size)
             .relative();
+        self.bar.narrow_rows = false;
         let panel = if fullscreen {
             // Full screen (W10): the content fills the window on black, the top bar overlays it.
             let view = cx.entity();
-            let details = self.bar.details.then(|| self.details_tab(&colors, cx));
+            // The Details glass floats over the picture, so its text is light whatever the theme.
+            self.bar.narrow_rows = true;
+            let mut glass = colors;
+            glass.ink = colors.on_mark;
+            glass.ink2 = colors.on_mark.alpha(0.78);
+            glass.ink3 = colors.on_mark.alpha(0.6);
+            glass.sheet = transparent_black();
+            glass.well = colors.on_mark.alpha(0.14);
+            let details = self.bar.details.then(|| self.details_tab(&glass, cx));
+            // Video controls run the full width at the bottom; the glass stops above them.
+            let controls_clear = if self.shows_media(cx) {
+                metrics::MEDIA_CONTROLS_HEIGHT + metrics::QUICK_LOOK_FULL_DETAILS_INSET * 3.0
+            } else {
+                metrics::QUICK_LOOK_FULL_DETAILS_INSET
+            };
+            let cycle = self.bar.details_cycle;
+            let reduced = self.reduced_motion;
             let bar =
                 (self.bar.shown || self.bar.exiting).then(|| self.full_bar(name, &colors, cx));
             panel
@@ -1949,17 +1984,40 @@ impl Render for QuickLookPanel {
                     .size_full(),
                 )
                 .children(details.map(|list| {
-                    div()
+                    let inset = metrics::QUICK_LOOK_FULL_DETAILS_INSET;
+                    let width = f32::from(metrics::QUICK_LOOK_FULL_DETAILS_WIDTH);
+                    let panel = div()
                         .absolute()
                         .top(metrics::QUICK_LOOK_BAR_HEIGHT)
-                        .right_0()
-                        .bottom_0()
+                        .right(inset)
+                        .bottom(controls_clear)
                         .w(metrics::QUICK_LOOK_FULL_DETAILS_WIDTH)
                         .id("ql-full-details")
                         .occlude()
-                        .bg(colors.sheet)
-                        .text_color(colors.ink)
-                        .child(list)
+                        .overflow_hidden()
+                        .rounded(radius::sheet())
+                        .border_1()
+                        .border_color(colors.on_mark.alpha(0.14))
+                        .bg(colors.scrim(metrics::QUICK_LOOK_FULL_DETAILS_GLASS))
+                        .text_color(colors.on_mark)
+                        .child(list);
+                    if reduced {
+                        return panel.into_any_element();
+                    }
+                    // Slides in from the right edge (Y11).
+                    let travel = width + f32::from(inset);
+                    panel
+                        .with_animation(
+                            ("ql-full-details-slide", cycle),
+                            Animation::new(motion::QUICK_LOOK_BAR_SLIDE)
+                                .with_easing(ease_out_quint()),
+                            move |panel, delta| {
+                                panel
+                                    .right(inset - px(travel * (1. - delta)))
+                                    .opacity(delta)
+                            },
+                        )
+                        .into_any_element()
                 }))
                 .children(bar)
         } else {

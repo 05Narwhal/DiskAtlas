@@ -406,10 +406,16 @@ impl MediaView {
         self.wake();
     }
 
-    /// Zooms the picture by `factor` around its centre (the `+` and `-` keys).
-    pub fn zoom_by(&mut self, factor: f32, cx: &mut Context<Self>) {
+    /// A zoom key: around the pointer when it is over the picture (`pointer` in window
+    /// coordinates), else around the centre (Y11, item 15).
+    pub fn zoom_by_at(&mut self, factor: f32, pointer: Point<Pixels>, cx: &mut Context<Self>) {
         if self.is_video() {
-            self.zoom.zoom_at(factor, (0.0, 0.0), self.frame_size);
+            let at = if self.zoom.bounds.get().contains(&pointer) {
+                self.zoom_focus(pointer)
+            } else {
+                (0.0, 0.0)
+            };
+            self.zoom.zoom_at(factor, at, self.frame_size);
             cx.notify();
         }
     }
@@ -938,7 +944,13 @@ impl MediaView {
     }
 
     /// The picture: the newest frame, else the poster, else nothing.
-    fn picture(&self, colors: &Colors) -> gpui::Div {
+    /// In full screen the bands round the video are black, not the theme's well (Y11, item 18).
+    fn picture(&self, colors: &Colors, fullscreen: bool) -> gpui::Div {
+        let backdrop = if fullscreen {
+            colors.stage()
+        } else {
+            colors.well
+        };
         let source = self
             .image
             .clone()
@@ -950,7 +962,7 @@ impl MediaView {
             .flex()
             .items_center()
             .justify_center()
-            .when(self.is_video(), |stage| stage.bg(colors.well))
+            .when(self.is_video(), |stage| stage.bg(backdrop))
             .when(!self.is_video(), |stage| {
                 stage.p(metrics::QUICK_LOOK_IMAGE_INSET)
             })
@@ -1372,7 +1384,7 @@ impl Render for MediaView {
                     }
                 }),
             )
-            .child(self.picture(&colors))
+            .child(self.picture(&colors, window.is_fullscreen()))
             .child(
                 canvas(
                     move |bounds, _, _| zoom_bounds.set(bounds),

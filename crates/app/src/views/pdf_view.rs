@@ -421,6 +421,16 @@ impl PdfView {
         self.zoom_at(factor, None, cx);
     }
 
+    /// A zoom key: around the pointer when it is over the pages (`pointer` in window
+    /// coordinates), else around the middle (Y11, item 15).
+    pub fn zoom_by_at(&mut self, factor: f32, pointer: Point<Pixels>, cx: &mut Context<Self>) {
+        let bounds = self.measured.get();
+        let focus = bounds
+            .contains(&pointer)
+            .then(|| point(pointer.x - bounds.origin.x, pointer.y - bounds.origin.y));
+        self.zoom_at(factor, focus, cx);
+    }
+
     /// Zooms by `factor`, keeping the spot of the page under `focus` (a point in the view; its
     /// middle when none) where it is.
     fn zoom_at(&mut self, factor: f32, focus: Option<Point<Pixels>>, cx: &mut Context<Self>) {
