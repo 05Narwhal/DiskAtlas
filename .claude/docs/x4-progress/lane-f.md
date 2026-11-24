@@ -54,3 +54,20 @@ Checkpoint: fmt, clippy --workspace --all-targets --all-features -D warnings, ca
 - **In-app screenshots taken (dark)** with this worktree's debug build, no other instance running: `shots/ntfs-4k-open-dark.png` (ntfs-4k.img: AtlasTest, NTFS, read-only, 6 items, sizes right) and `shots/ntfs-compressed-dark.png` (ntfs-compressed.img: AtlasZ, `cz/` lists 4 files, mixed.bin previewed, so LZNT1 decodes in the app). Shots are untracked, as in the other lanes. How to open an image: right-click, "Open in Disk Atlas" (Enter opens Quick Look, double-click only selects, a path argument opens its folder). `shot.ps1` fails under pwsh (Add-Type): use powershell.exe and target by `-ProcId`.
 - **Seen, not fixed:** the NTFS listing shows a "Resource fork" column (Mac-only; NTFS has none). A "Volume (NTFS)" entry (888 MB, 0 items, 3 hidden, probably a Windows recovery partition) appears under This computer. Both for lane L or a later pass.
 - Not done: index `$BITMAP`, WOF/cloud placeholder content, EFS, NTFS writing.
+
+### BitLocker check, retried (2026-11-22, later still)
+Still no `bl-xts.vhd` / `bl-cbc.vhd`: `X:\da_bitlocker` absent, no VHD attached (`Get-Volume` shows only C:, X: and one 931 MB NTFS partition), a recursive search of X:\ and C:\Users\Julian found nothing. Julian's message did not name a folder. `atlas_check` NOT run on either VHD. Lane F has no unit after F3 in `x4-lanes.md`.
+
+### BitLocker end to end, run (2026-11-24)
+Julian ran `tools\make-bitlocker-test-vhd.ps1`: `X:\da_bitlocker\bl-xts.vhd` (XtsAes128) and `bl-cbc.vhd` (Aes128), password `atlas-test`. `ATLAS_BITLOCKER_SECRET=atlas-test atlas_check <vhd> --read-data`:
+
+| Image | Unlock | NTFS mount | Walk | Data read | Errors |
+|---|---|---|---|---|---|
+| bl-xts.vhd | ok | ok, 5.7 ms, label ATLASBL | 14 entries (5 folders, 9 files) | 265.0 KiB, 24.1 MB/s | 0 |
+| bl-cbc.vhd | ok | ok, 4.9 ms, label ATLASBL | 10 entries (1 folder, 9 files) | 265.0 KiB, 26.1 MB/s | 0 |
+
+Contents match what Windows wrote: `hello.txt` is 19 bytes (`hello from <name>` + CRLF), plus `System Volume Information` with its `FVE2.*` files and `WPSettings.dat`; the xts image also has the recovery-rotation folders. Both ciphers unlock and the in-house NTFS reader walks and reads a Windows-made volume through the BitLocker layer. The NTFS reader needed no fix.
+
+Fix: `atlas_check` did not list `Content::Ntfs` as readable, so it stopped at "NTFS (no reader yet, not walked)". Added; also `ATLAS_CHECK_LIST=1` prints each walked path. The trailing "BitLocker (no reader yet, not walked)" line for the container itself is cosmetic.
+
+Not covered: only `hello.txt` is a real file, so no multi-run, compressed or large Windows-made file was read; recovery-password unlock was not tried; in-app view of these VHDs not screenshotted. Julian's X4 hand-check item for the BitLocker image can drop the "no real image" caveat.

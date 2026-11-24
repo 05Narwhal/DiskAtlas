@@ -381,6 +381,9 @@ fn walk_volume(fs: &dyn FileSystem, max_entries: usize, read_data: bool) -> Walk
                 } else {
                     format!("{path}/{}", entry.name)
                 };
+                if std::env::var_os("ATLAS_CHECK_LIST").is_some() {
+                    println!("  {:?} {} ({:?} bytes)", entry.kind, child, entry.size);
+                }
                 let mut item = EngineEntry {
                     path: child.clone(),
                     kind: 'o',
@@ -893,6 +896,7 @@ fn run(args: &Args) -> Result<bool, String> {
                     | Content::Ext
                     | Content::Xfs
                     | Content::Btrfs
+                    | Content::Ntfs
             )
         })
         .collect();
