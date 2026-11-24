@@ -25,12 +25,12 @@
 
 pub use atlas_fs_core::fs::*;
 
-pub mod apfs;
+pub use atlas_apfs as apfs;
 pub use atlas_btrfs as btrfs;
 pub use atlas_exfat as exfat;
 pub mod ext;
 pub use atlas_fat as fat;
-pub mod hfs;
+pub use atlas_hfs as hfs;
 pub use atlas_hfsplus as hfsplus;
 pub use atlas_iso9660 as iso9660;
 pub mod native;
@@ -39,6 +39,8 @@ pub mod probe;
 pub use atlas_udf as udf;
 pub use atlas_xfs as xfs;
 
+#[cfg(test)]
+mod apfs_tests;
 #[cfg(test)]
 mod btrfs_fuzz_seeds;
 #[cfg(test)]
@@ -51,6 +53,10 @@ mod exfat_tests;
 mod fat_fuzz_seeds;
 #[cfg(test)]
 mod fat_tests;
+#[cfg(test)]
+mod hfs_fuzz_seeds;
+#[cfg(test)]
+mod hfs_tests;
 #[cfg(test)]
 mod hfsplus_fuzz_seeds;
 #[cfg(test)]

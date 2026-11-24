@@ -519,6 +519,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-apfs"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+ "atlas-hfsplus",
+]
+
+[[package]]
 name = "atlas-btrfs"
 version = "0.1.0"
 dependencies = [
@@ -547,6 +555,14 @@ name = "atlas-fs-core"
 version = "0.1.0"
 dependencies = [
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "atlas-hfs"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+ "atlas-hfsplus",
 ]
 
 [[package]]
@@ -2054,10 +2070,12 @@ version = "26.0.1-alpha"
 dependencies = [
  "aes 0.9.4",
  "argon2",
+ "atlas-apfs",
  "atlas-btrfs",
  "atlas-exfat",
  "atlas-fat",
  "atlas-fs-core",
+ "atlas-hfs",
  "atlas-hfsplus",
  "atlas-iso9660",
  "atlas-ntfs",

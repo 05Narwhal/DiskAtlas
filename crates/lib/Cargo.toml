@@ -29,6 +29,8 @@ atlas-udf.workspace = true
 atlas-ntfs.workspace = true
 atlas-btrfs.workspace = true
 atlas-xfs.workspace = true
+atlas-hfs.workspace = true
+atlas-apfs.workspace = true
 disk-atlas-libarchive-sys = { workspace = true, optional = true }
 aes.workspace = true
 argon2.workspace = true
@@ -65,6 +67,8 @@ atlas-iso9660 = { workspace = true, features = ["test-util"] }
 atlas-udf = { workspace = true, features = ["test-util"] }
 atlas-btrfs = { workspace = true, features = ["test-util"] }
 atlas-xfs = { workspace = true, features = ["test-util"] }
+atlas-hfs = { workspace = true, features = ["test-util"] }
+atlas-apfs = { workspace = true, features = ["test-util"] }
 lzma-rs.workspace = true
 
 [target.'cfg(windows)'.dependencies]

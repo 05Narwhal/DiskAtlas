@@ -45,6 +45,10 @@ atlas-ntfs = { version = "0.1", path = "X:/Documents/Coding/Projects/Libraries/R
 atlas-btrfs = { version = "0.1", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-btrfs" }
 # XFS reader (K2: extracted from the engine; crate lives outside this repo).
 atlas-xfs = { version = "0.1", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-xfs" }
+# Classic HFS reader (K2: extracted from the engine; crate lives outside this repo).
+atlas-hfs = { version = "0.1", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-hfs" }
+# APFS reader (K2: extracted from the engine; crate lives outside this repo).
+atlas-apfs = { version = "0.1", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-apfs" }
 
 # ext2/3/4 reader (lead session, 2026-11-16; MIT OR Apache-2.0, 1.0.0 released
 # 2026-09-14, no unsafe, reads through its own positional-read trait).

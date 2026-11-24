@@ -7,7 +7,7 @@ Worktree `.worktrees/x5-k`, branch `x5-k-libraries`. Spec §5, decisions Y1 to Y
 | Unit | State |
 |---|---|
 | K1 | done 2026-11-24 |
-| K2 | not started |
+| K2 | done 2026-11-24 |
 | K3 | not started |
 | K4 | not started |
 
@@ -72,3 +72,18 @@ Names: crate `atlas-<name>`, folder `X:/Documents/Coding/Projects/Libraries/Rust
 - **Left for K2.** The other nine filesystems, by the recipe. Do `hfs` first (it depends on `atlas-hfsplus`), then `apfs` (it uses hfsplus `compression` and `unicode`).
 - **Asks for other lanes.** None. Other lanes' imports are unchanged.
 - **Julian's items.** Item 1 (libraries to crates.io): core and HFS+ are done.
+
+### K2, 2026-11-24 (Opus lead, sonnet-builder built it in three batches)
+
+- **Done.** Nine crates extracted by the recipe into `X:/Documents/Coding/Projects/Libraries/Rust/`, each its own repo on `main` with one commit: `atlas-fat`, `atlas-exfat`, `atlas-iso9660`, `atlas-udf`, `atlas-ntfs`, `atlas-btrfs`, `atlas-xfs`, `atlas-hfs`, `atlas-apfs`. `disk-atlas-lib` re-exports each at `fs::<name>`; `crates/app` unchanged. All have `#![forbid(unsafe_code)]` (no `unsafe` found).
+  - Library tests: fat 21, exfat 28, iso9660 8, udf 11, ntfs 22, btrfs 16, xfs 8, hfs 104, apfs 32, each plus its doctest; clippy `-D warnings` with all features clean.
+  - Moved back to the app: `fs/<name>_tests.rs` (the probe tests; none for ntfs) and `fs/<name>_fuzz_seeds.rs` (probe seeds; hfs also the DC42 seed, since `dc42` moves in K3).
+  - Fuzz: `fat_mount`, `exfat_mount`, `iso9660_mount`, `udf_mount`, `ntfs_mount`, `btrfs_mount`, `xfs_mount`, `hfs_records`, `apfs_btree_node` moved to the libraries; `hfs_mount` and `apfs_mount` stay in the app (they drive extract).
+- **atlas-fs-core gained** `ContainerVolume`, `VolumeRole`, `VolumeState`, `LockedVolume` (second commit in its repo): APFS returns them, so they could not stay in the app's `probe.rs`, which now re-exports them. K3's BitLocker and LUKS implement `LockedVolume` from there.
+- **Dependency edges:** exfat, iso9660 and udf depend on `atlas-fat` (chain reader, DOS time); udf also on `atlas-iso9660` (`days_from_civil`, doc-hidden pub); hfs and apfs on `atlas-hfsplus`. Publish order: fs-core, hfsplus, fat, iso9660, then the rest.
+- **test-util:** fat, exfat (pulls fat's), iso9660, udf, btrfs, xfs (pulls optional `zstd`), hfs (pulls hfsplus's), apfs. ntfs has none: its fixtures need test-only helpers and nothing outside uses them.
+- **Checks.** Worktree: `cargo check -p disk-atlas-lib --all-targets`, `cargo check -p disk-atlas`, clippy on `disk-atlas-lib`, `cargo fmt -p disk-atlas-lib`; `cargo test -p disk-atlas-lib --lib` for each moved-back filter, `probe` (31), `end_to_end` (18). Not run: fuzzing (Windows), `cargo package` (K3).
+- **Surprises.** Some module files contain bytes that make grep call them binary: survey with `grep -a` (batch 1 missed udf's iso9660 dep that way). The app's `fuzz/` crate does not build: `luks_mount.rs` misses the `argon2_total` field of `Limits` (from before K2; K3 moves LUKS and fixes it there).
+- **Left for K3.** Images, partitions, BitLocker, LUKS by the recipe; `cargo package --list` and `cargo publish --dry-run` (or `package --no-verify`) on all crates.
+- **Asks for other lanes.** None.
+- **Julian's items.** Item 1: all ten filesystem crates are extracted.

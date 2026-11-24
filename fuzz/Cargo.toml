@@ -91,13 +91,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "hfs_records"
-path = "fuzz_targets/hfs_records.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "appledouble"
 path = "fuzz_targets/appledouble.rs"
 test = false
@@ -156,13 +149,6 @@ bench = false
 [[bin]]
 name = "ext_mount"
 path = "fuzz_targets/ext_mount.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "apfs_btree_node"
-path = "fuzz_targets/apfs_btree_node.rs"
 test = false
 doc = false
 bench = false

@@ -27,16 +27,130 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
+name = "argon2"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "134c52ddac6d63c576bef8168db10c83c49c26444ecbc68060fef078925a901c"
+dependencies = [
+ "base64ct",
+ "blake2",
+ "cpufeatures",
+ "password-hash",
+ "zeroize",
+]
+
+[[package]]
+name = "atlas-apfs"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+ "atlas-hfsplus",
+]
+
+[[package]]
+name = "atlas-btrfs"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+ "miniz_oxide 0.8.9",
+ "zstd",
+]
+
+[[package]]
+name = "atlas-exfat"
+version = "0.1.0"
+dependencies = [
+ "atlas-fat",
+ "atlas-fs-core",
+]
+
+[[package]]
+name = "atlas-fat"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+]
+
+[[package]]
+name = "atlas-fs-core"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
+name = "atlas-hfs"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+ "atlas-hfsplus",
+]
+
+[[package]]
+name = "atlas-hfsplus"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+ "lzfse_rust",
+ "miniz_oxide 0.8.9",
+]
+
+[[package]]
+name = "atlas-iso9660"
+version = "0.1.0"
+dependencies = [
+ "atlas-fat",
+ "atlas-fs-core",
+]
+
+[[package]]
+name = "atlas-ntfs"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+]
+
+[[package]]
+name = "atlas-udf"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+ "atlas-iso9660",
+]
+
+[[package]]
+name = "atlas-xfs"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+]
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
+name = "base64ct"
+version = "1.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
+
+[[package]]
+name = "blake2"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b5d4d889834ee8ecfc0f8426ad30faf7cdcb10f741a8e6d7224d95325479f6f"
+dependencies = [
+ "digest",
+]
 
 [[package]]
 name = "block-buffer"
@@ -258,23 +372,41 @@ dependencies = [
 name = "disk-atlas-lib"
 version = "26.0.1-alpha"
 dependencies = [
+ "aes",
+ "argon2",
+ "atlas-apfs",
+ "atlas-btrfs",
+ "atlas-exfat",
+ "atlas-fat",
+ "atlas-fs-core",
+ "atlas-hfs",
+ "atlas-hfsplus",
+ "atlas-iso9660",
+ "atlas-ntfs",
+ "atlas-udf",
+ "atlas-xfs",
  "base64",
  "bzip2",
  "disk-atlas-libarchive-sys",
  "ext4-view",
  "flate2",
+ "hmac",
  "lzfse_rust",
  "lzma-rust2",
  "memchr",
  "miniz_oxide 0.8.9",
  "notify",
+ "pbkdf2",
  "quick-xml",
  "rayon",
  "serde_json",
  "sevenz-rust2",
+ "sha1",
+ "sha2",
  "tar",
  "thiserror",
  "windows-sys",
+ "zeroize",
  "zip",
  "zstd",
 ]
@@ -621,6 +753,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "password-hash"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aab41826031698d6ffcd9cff78ef56ef998e39dc7e5067cdfebe373842d4723b"
+dependencies = [
+ "phc",
+]
+
+[[package]]
 name = "pbkdf2"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -628,6 +769,16 @@ checksum = "112d82ceb8c5bf524d9af484d4e4970c9fd5a0cc15ba14ad93dccd28873b0629"
 dependencies = [
  "digest",
  "hmac",
+]
+
+[[package]]
+name = "phc"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "44dc769b75f93afdddd8c7fa12d685292ddeff1e66f7f0f3a234cf1818afe892"
+dependencies = [
+ "base64ct",
+ "ctutils",
 ]
 
 [[package]]
