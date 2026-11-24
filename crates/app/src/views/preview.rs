@@ -19,7 +19,7 @@
 //! The view holds no data of its own beyond focus, scroll positions and two small caches of
 //! what it derived from `QuickLook` (the widest text row, the Details rows). Everything that
 //! reads a disk lives in `state/quick_look.rs` and runs on the background executor; this file
-//! only draws what has arrived. Design: `.claude/docs/design/m5-quicklook-copy.md` §4 and
+//! only draws what has arrived. Design: `m5-quicklook-copy.md` §4 and
 //! `r1-redesign.md` 6.
 //!
 //! Keys: the window has no workspace, so the panel's root holds focus and handles every

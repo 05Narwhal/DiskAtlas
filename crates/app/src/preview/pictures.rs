@@ -20,7 +20,7 @@
 //! declares first (`MAX_IMAGE_PIXELS`, `MAX_DECODED_BYTES`), runs under `catch_unwind`, and a
 //! picture past `VIEW_EDGE` on its long side is scaled down before it becomes a texture, so a
 //! 64 MP file never holds a 256 MB texture. Codecs the app does not carry (HEIC, AVIF, JXL) are
-//! left to the shell fallback (`.claude/docs/design/x2-look-reach-preview.md` 4.2).
+//! left to the shell fallback (`x2-look-reach-preview.md` 4.2).
 
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};

@@ -1,6 +1,6 @@
 // Disk Atlas - A cross-platform filesystem explorer.
 //
-// Copyright (C) 2026 Julian A. Loy.
+// Copyright (C) 2026 someone A. Loy.
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published by
@@ -4039,14 +4039,14 @@ mod tests {
     fn names_below_finds_the_path_from_a_drive_to_a_folder() {
         let names = |a: &str, b: &str| names_below(Path::new(a), Path::new(b));
         if cfg!(windows) {
-            let julian = vec!["Users".to_owned(), "Julian".to_owned()];
-            assert_eq!(names(r"C:\", r"C:\Users\Julian"), Some(julian.clone()));
+            let julian = vec!["Users".to_owned(), "someone".to_owned()];
+            assert_eq!(names(r"C:\", r"C:\Users\someone"), Some(julian.clone()));
             assert_eq!(
-                names(r"c:\", r"C:\users\Julian"),
-                Some(vec!["users".to_owned(), "Julian".to_owned()])
+                names(r"c:\", r"C:\users\someone"),
+                Some(vec!["users".to_owned(), "someone".to_owned()])
             );
-            assert_eq!(names(r"X:\", r"C:\Users\Julian"), None);
-            assert_eq!(names(r"C:\Users\Jul", r"C:\Users\Julian"), None);
+            assert_eq!(names(r"D:\", r"C:\Users\someone"), None);
+            assert_eq!(names(r"C:\Users\some", r"C:\Users\someone"), None);
             assert_eq!(names(r"C:\", r"C:\"), None);
         } else {
             assert_eq!(

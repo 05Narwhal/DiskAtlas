@@ -18,7 +18,7 @@
 //!
 //! The declared size is the provider's real job: the pipeline refuses a
 //! picture whose declared size is past its limits before anything decodes it
-//! (`.claude/docs/design/m5-quicklook-copy.md` §3). The bytes are hostile, so
+//! (`m5-quicklook-copy.md` §3). The bytes are hostile, so
 //! every read here is a `get` that can fail, every sum is checked, and every
 //! walk has a bound. A header that cannot be parsed is an error, never a
 //! guess.

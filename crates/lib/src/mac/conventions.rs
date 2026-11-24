@@ -16,7 +16,7 @@
 //! The table of housekeeping items: names that operating systems and tools
 //! leave on volumes and that the user normally does not want to see, and the
 //! root `.hidden` list of old Mac OS X.
-//! Source: `.claude/docs/design/r10-everyday.md` section 5.1.
+//! Source: `r10-everyday.md` section 5.1.
 //!
 //! Everything here is pure except [`read_hidden_list`], which reads one
 //! small file from a volume.

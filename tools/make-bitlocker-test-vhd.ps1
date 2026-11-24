@@ -1,7 +1,7 @@
 # Makes small BitLocker test disks for Disk Atlas (lane F, unit F5).
 #
 # Run from an ELEVATED PowerShell (Run as administrator), on Windows 10/11 Pro or better:
-#   powershell -ExecutionPolicy Bypass -File tools\make-bitlocker-test-vhd.ps1 -OutDir X:\da_bitlocker
+#   powershell -ExecutionPolicy Bypass -File tools\make-bitlocker-test-vhd.ps1 -OutDir D:\da_bitlocker
 #
 # It creates two fixed VHDs of 128 MB, each with an NTFS volume holding hello.txt, encrypted with
 # BitLocker and then locked and detached. Nothing touches a real disk: it only attaches the VHDs
@@ -9,7 +9,7 @@
 # recovery-xts.txt and recovery-cbc.txt beside the images.
 #   bl-xts.vhd  XtsAes128 (the Windows 10/11 default)
 #   bl-cbc.vhd  Aes128    (AES-CBC, with the older diffuser-less layout of Windows 8 and later)
-param([string]$OutDir = "X:\da_bitlocker")
+param([string]$OutDir = (Join-Path $env:TEMP 'da_bitlocker'))
 
 $ErrorActionPreference = "Stop"
 $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -59,4 +59,4 @@ detach vdisk
 
 Make-Image "bl-xts" "XtsAes128" "recovery-xts.txt"
 Make-Image "bl-cbc" "Aes128" "recovery-cbc.txt"
-Write-Host "Done. Tell Claude the folder: $OutDir"
+Write-Host "Done. The test disks are in $OutDir"

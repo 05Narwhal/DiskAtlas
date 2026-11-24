@@ -15,7 +15,7 @@
 
 //! The color tokens of the interface, one palette for day and one for night.
 //!
-//! The values are the "Color" table in `.claude/docs/ui-design.md` (1.2). All text pairs meet
+//! The values are the "Color" table in `ui-design.md` (1.2). All text pairs meet
 //! 4.5:1 contrast; keep it that way when adding a token (a test checks it).
 
 use gpui::{Hsla, Rgba, rgb};

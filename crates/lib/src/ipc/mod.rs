@@ -13,7 +13,7 @@
 //
 // See the LICENSE file for the full license text.
 
-//! The provider protocol (`.claude/docs/design/provider-protocol.md`, version
+//! The provider protocol (`provider-protocol.md`, version
 //! 1): frames, payload encoding and the device-helper messages.
 //!
 //! Both ends of the pipe treat the other as hostile. Every length, tag and

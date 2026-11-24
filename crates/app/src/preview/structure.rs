@@ -14,7 +14,7 @@
 // See the LICENSE file for the full license text.
 
 //! Plain-words explanations of known file headers for the bytes view.
-//! Built in M5 task 3c from `.claude/docs/design/m5-quicklook-copy.md` §4.2.
+//! Built in M5 task 3c from `m5-quicklook-copy.md` §4.2.
 //!
 //! [`describe`] looks at the first bytes of a stream and, when they match a
 //! known header, returns one [`Structure`]: its fields, each with the byte

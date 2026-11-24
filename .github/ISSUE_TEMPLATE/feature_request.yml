@@ -1,0 +1,16 @@
+name: Feature request
+description: A format, a preview, or something the app should do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: want
+    attributes:
+      label: What you would like
+      description: What you are trying to do, and what Disk Atlas should do to help.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: Where you ran into it, and how you work around it today.

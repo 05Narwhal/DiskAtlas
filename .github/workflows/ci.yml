@@ -2,8 +2,11 @@ name: CI
 
 on:
   push:
-    branches: [master, dev]
+    branches: [main]
   pull_request:
+  schedule:
+    - cron: "0 4 * * 1" # fuzz smoke run, Mondays
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -19,6 +22,7 @@ env:
 jobs:
   fmt:
     name: rustfmt
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,8 +31,10 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all -- --check
 
+  # Every push compiles on all three systems. Only Windows is released.
   check:
-    name: clippy + test (${{ matrix.os }})
+    name: check (${{ matrix.os }})
+    if: github.event_name != 'schedule'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -40,7 +46,8 @@ jobs:
       # Package list derived from the gpui 0.2.2 dependency tree (default
       # features: x11 + wayland). Only libraries linked at build or link time
       # are needed; wayland, fontconfig and vulkan are dlopen'd at runtime.
-      # Revisit this list whenever gpui is bumped.
+      # Revisit this list whenever gpui is bumped. CMake (libarchive) is
+      # preinstalled on every runner.
       - name: Install system packages (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -49,6 +56,21 @@ jobs:
             libxkbcommon-dev \
             libxkbcommon-x11-dev \
             libxcb1-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check
+        run: cargo check --workspace --all-targets --locked
+
+  # Lints and tests on the released platform.
+  test:
+    name: clippy + test (windows)
+    if: github.event_name != 'schedule'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -62,11 +84,12 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
-  # Short smoke run of the cargo-fuzz targets in fuzz/. Needs nightly for
-  # libFuzzer's sanitizer flags. The engine has no GPUI dependency, so no
-  # system packages are needed. Seeds come from the HFS+ test volume builder.
+  # Short smoke run of the cargo-fuzz targets in fuzz/, weekly and on demand.
+  # Needs nightly for libFuzzer's sanitizer flags. The engine has no GPUI
+  # dependency, so no system packages are needed.
   fuzz:
     name: fuzz (30 s per target)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -15,7 +15,7 @@
 
 //! The text provider: decides whether the sniffed bytes look like text,
 //! reads up to `MAX_TEXT_BYTES`, picks the encoding and normalises line
-//! endings (`.claude/docs/design/m5-quicklook-copy.md` §3).
+//! endings (`m5-quicklook-copy.md` §3).
 //!
 //! What it never does is guess UTF-16 without a byte-order mark, or trust
 //! the extension: a file is text because of what is in it, or because the

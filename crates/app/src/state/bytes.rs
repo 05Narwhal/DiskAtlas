@@ -17,7 +17,7 @@
 //! ([`ByteWindow`]), which pages of the stream are in memory ([`PageCache`]), what is selected
 //! ([`Selection`]), and how rows, values and the clipboard text are written. The view
 //! (`views/bytes.rs`) draws from these and runs the reads on the background executor.
-//! Design: `.claude/docs/design/m5-quicklook-copy.md` §4.1.
+//! Design: `m5-quicklook-copy.md` §4.1.
 //!
 //! Offsets are `u64` all the way down: a stream may be far larger than the address space, and
 //! every sum that could pass `u64::MAX` saturates or is checked.

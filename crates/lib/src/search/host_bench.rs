@@ -18,7 +18,7 @@
 //!
 //! ```text
 //! DA_BENCH_FOLDER=C:\Users\me\Downloads cargo test -p disk-atlas-lib --release --lib host_bench_scoped -- --ignored --nocapture --test-threads=1
-//! DA_BENCH_DRIVE=X:\ cargo test -p disk-atlas-lib --release --lib host_bench_drive -- --ignored --nocapture --test-threads=1
+//! DA_BENCH_DRIVE=D:\ cargo test -p disk-atlas-lib --release --lib host_bench_drive -- --ignored --nocapture --test-threads=1
 //! ```
 //!
 //! Nothing is written outside `target/host_bench`.

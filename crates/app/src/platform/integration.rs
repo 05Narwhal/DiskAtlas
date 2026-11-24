@@ -1247,7 +1247,7 @@ mod tests {
     fn resident_run_value_is_ours_by_its_argument_not_its_path() {
         let ours = |text: &str| (REG_SZ, sz(text));
         let installed = ours(r#""C:\Program Files\Disk Atlas\disk-atlas.exe" --background"#);
-        let dev = ours(r#""X:\build\debug\disk-atlas.exe" --background"#);
+        let dev = ours(r#""D:\build\debug\disk-atlas.exe" --background"#);
         assert!(is_resident_value(&installed) && is_resident_value(&dev));
         // Another program's value under the same name, or the wrong type, is not ours.
         assert!(!is_resident_value(&ours(r#""C:\Other.exe" --silent"#)));

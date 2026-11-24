@@ -16,7 +16,7 @@
 //! The window Quick Look, Properties and Settings share: our own title bar (a drag area, the
 //! title, a close button) over a body, in its own OS window.
 //!
-//! Design: `.claude/docs/design/r10-everyday.md` 7.2 and `r1-redesign.md` 6. [`open`] restores
+//! Design: `r10-everyday.md` 7.2 and `r1-redesign.md` 6. [`open`] restores
 //! the bounds saved in the settings file under the window's key, moved back onto a display that still exists, and
 //! saves them again 500 ms after they stop changing. Closing the main window closes every
 //! auxiliary window ([`register_main`], [`window_closed`]).

@@ -90,12 +90,6 @@ anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 thiserror = "2"
 tracing = "0.1"
-
-# decmpfs (HFS+ and APFS file compression). zlib through miniz_oxide (pure
-# Rust, already in the lock file through GPUI). LZFSE and LZVN through
-# lzfse_rust (approved by Julian on 2026-11-10; LZVN chunks are decoded as
-# LZFSE `bvxn` blocks).
-lzfse_rust = "0.2"
 miniz_oxide = "0.8"
 
 # Disk image readers (approved by Julian on 2026-11-10). UDIF bzip2 chunks
@@ -204,21 +198,8 @@ pdfium-render = { version = "0.9", default-features = false, features = ["pdfium
 # Markdown parser for the rendered preview (MIT, 0.13.6 current as of 2026-11-16). Lane Q, X12.
 pulldown-cmark = { version = "0.13", default-features = false }
 
-# LUKS1 and LUKS2 unlock (X3 F5, lane F, lead decision under rule 7), all RustCrypto, all
-# MIT OR Apache-2.0, all on the 0.9 / 0.11 / 0.13 line that zip and sevenz-rust2 already put in the
-# lock file, so no second copy of any of them is built except argon2. aes 0.9.4 (the block cipher
-# under the in-house XTS and CBC, key schedules wiped on drop), pbkdf2 0.13.0 and
-# hmac 0.13.0 (keyslot key derivation), sha1 0.11.0 and sha2 0.11.1 (hash specs and the key
-# diffusion; the `sha2` entry above is the 0.10 line the app uses, so the lib names this one
-# `sha2-next`), argon2 0.6.0 (LUKS2 argon2i/id keyslots; 2026 release; `alloc` only, so the
-# memory is ours to allocate fallibly), zeroize 1.9 (secrets are wiped when dropped).
-aes = { version = "0.9", default-features = false, features = ["zeroize"] }
-pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
-hmac = { version = "0.13", default-features = false, features = ["zeroize"] }
-sha1 = { version = "0.11", default-features = false }
-sha2-next = { package = "sha2", version = "0.11", default-features = false, features = ["zeroize"] }
-argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
-zeroize = { version = "1", default-features = false, features = ["alloc"] }
+# The LUKS and BitLocker crypto (aes, pbkdf2, hmac, sha1, sha2 0.11, argon2, zeroize) and the
+# decmpfs decoder (lzfse_rust) moved with their code into atlas-luks and atlas-hfsplus (X5 K3/K4).
 
 # Windows FFI for physical disk queries (DeviceIoControl) and the app's
 # "Restart as administrator" (ShellExecuteExW, token elevation). Already in

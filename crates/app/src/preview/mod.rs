@@ -37,7 +37,7 @@
 //!   256 KB line (minified code) cannot make a single row that takes
 //!   seconds to shape on the UI thread.
 //!
-//! Design: `.claude/docs/design/m5-quicklook-copy.md` §3.
+//! Design: `m5-quicklook-copy.md` §3.
 
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};

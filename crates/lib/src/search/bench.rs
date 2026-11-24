@@ -18,7 +18,7 @@
 //! [`synthetic`] builds an [`Index`] through [`build`] from a deterministic
 //! generator, so the timings below cover the same code a real volume goes
 //! through. The ignored tests print the figures the roadmap records against
-//! the budgets in `.claude/docs/performance.md`; run them in release:
+//! the budgets in `performance.md`; run them in release:
 //!
 //! ```text
 //! cargo test -p disk-atlas-lib --release --lib search_bench_1m -- --ignored --nocapture
@@ -40,7 +40,7 @@
 //!   even at a few thousand entries.
 //! - **Names** have 1 to 4 words joined by a space, `_`, `-` or camelCase,
 //!   in lower, Title or UPPER case; 15 % end in a number. Files get an
-//!   extension from the lists in the design (`.claude/docs/design/m4-search.md`
+//!   extension from the lists in the design (`m4-search.md`
 //!   section 4.2) except 7 % that have none; 2 % of folders end in `.app`.
 //! - **Tree.** Each folder holds 1 to 200 entries (skewed towards the low
 //!   end, mean about 50) and takes its share of the entries left to place.

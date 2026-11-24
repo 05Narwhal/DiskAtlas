@@ -19,7 +19,7 @@
 //! `--install`), or once per app launch with elevation (`--device-helper`).
 //! It runs with high rights, so it is small: three requests, listed devices
 //! only, and no write operation anywhere. Wire format:
-//! `.claude/docs/design/provider-protocol.md`.
+//! `provider-protocol.md`.
 
 mod guards;
 #[cfg(windows)]

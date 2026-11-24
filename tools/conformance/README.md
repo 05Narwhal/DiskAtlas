@@ -153,7 +153,7 @@ engine's own decomposition (the one it uses for lookups: Unicode 3.2
 canonical decomposition with Apple's excluded ranges), so a composed name and
 its decomposed form match. Two names that differ in some other way, for
 example one the engine stored in an older decomposition (the notes in
-`.claude/docs/filesystems.md` explain this), still show up as one entry only
+`filesystems.md` explain this), still show up as one entry only
 in the manifest and one only in Disk Atlas. That is a finding to report, not
 noise to ignore.
 

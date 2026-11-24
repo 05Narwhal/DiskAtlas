@@ -1,0 +1,6 @@
+# Paths tools\release\export.ps1 leaves out of the public repository, on top of .claude\, shots\,
+# graphify-out\, .worktrees\ and every CLAUDE.md. One PowerShell -like pattern per line, matched
+# against the path git prints (forward slashes); * also matches across folders.
+
+# The export tooling itself: private, and it names what it scans for.
+tools/release/*

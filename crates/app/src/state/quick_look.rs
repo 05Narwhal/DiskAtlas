@@ -20,7 +20,7 @@
 //! (holding Down must not start a load per row), and builds the preview on the
 //! background executor with `preview::load`. Every result carries the
 //! generation it was started under; a result for a file the user has left is
-//! dropped. Design: `.claude/docs/design/m5-quicklook-copy.md` §3.
+//! dropped. Design: `m5-quicklook-copy.md` §3.
 //!
 //! The panel (M5 task 6) reads the state through the accessors and calls
 //! [`QuickLook::toggle`], [`QuickLook::close`], [`QuickLook::set_tab`] and
