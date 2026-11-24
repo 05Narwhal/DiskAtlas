@@ -519,6 +519,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-btrfs"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+ "miniz_oxide 0.8.9",
+ "zstd",
+]
+
+[[package]]
 name = "atlas-exfat"
 version = "0.1.0"
 dependencies = [
@@ -558,11 +567,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-ntfs"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+]
+
+[[package]]
 name = "atlas-udf"
 version = "0.1.0"
 dependencies = [
  "atlas-fs-core",
  "atlas-iso9660",
+]
+
+[[package]]
+name = "atlas-xfs"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+ "zstd",
 ]
 
 [[package]]
@@ -2030,12 +2054,15 @@ version = "26.0.1-alpha"
 dependencies = [
  "aes 0.9.4",
  "argon2",
+ "atlas-btrfs",
  "atlas-exfat",
  "atlas-fat",
  "atlas-fs-core",
  "atlas-hfsplus",
  "atlas-iso9660",
+ "atlas-ntfs",
  "atlas-udf",
+ "atlas-xfs",
  "base64 0.22.1",
  "bzip2",
  "disk-atlas-libarchive-sys",

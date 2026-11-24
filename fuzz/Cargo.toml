@@ -84,13 +84,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "ntfs_mount"
-path = "fuzz_targets/ntfs_mount.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "hfs_mount"
 path = "fuzz_targets/hfs_mount.rs"
 test = false
@@ -163,20 +156,6 @@ bench = false
 [[bin]]
 name = "ext_mount"
 path = "fuzz_targets/ext_mount.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "xfs_mount"
-path = "fuzz_targets/xfs_mount.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "btrfs_mount"
-path = "fuzz_targets/btrfs_mount.rs"
 test = false
 doc = false
 bench = false

@@ -1,26 +1,26 @@
-// Disk Atlas - A cross-platform filesystem explorer.
-//
-// Copyright (C) 2026 Julian A. Loy.
-//
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
-//
-// See the LICENSE file for the full license text.
-
+// Disk Atlas - A cross-platform filesystem explorer.
+//
+// Copyright (C) 2026 Julian A. Loy.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//
+// See the LICENSE file for the full license text.
+
 //! Writes the `probe` fuzz seeds for the udf images. The mount seeds are
 //! written by the `atlas-udf` crate.
 
 use std::fs;
 use std::path::Path;
 
-use crate::fs::udf::fuzz_seeds::volumes;
 use crate::fs::probe::PROBE_BYTES;
+use crate::fs::udf::fuzz_seeds::volumes;
 
 /// Writes the first `PROBE_BYTES` of each udf seed volume into
 /// `$DISK_ATLAS_FUZZ_SEEDS/probe`, keeping the seeds the crate names them by.
