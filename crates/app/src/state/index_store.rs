@@ -306,7 +306,6 @@ impl IndexStore {
     /// its drive, and when the total is not known: the total is the entry count of the volume's
     /// previous saved index, so a volume never indexed before has none. Never goes back.
     /// A source inside a drive reports its drive's progress, as [`state`](Self::state) does.
-    #[allow(dead_code, reason = "the storage bar (lane L) is the caller")]
     pub fn progress(&self, source: SourceId) -> Option<f32> {
         let id = if self.indexes.contains_key(&source) {
             source

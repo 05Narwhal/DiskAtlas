@@ -508,6 +508,11 @@ impl Search {
         self.store.read(cx).state(source)
     }
 
+    /// How far the build of `source`'s index is (0 to 0.99), when its total is known.
+    pub fn index_progress(&self, source: SourceId, cx: &App) -> Option<f32> {
+        self.store.read(cx).progress(source)
+    }
+
     /// The finished index of `source`, shared; `None` until it is ready.
     pub fn index(&self, source: SourceId, cx: &App) -> Option<Arc<Index>> {
         self.store.read(cx).ready(source)

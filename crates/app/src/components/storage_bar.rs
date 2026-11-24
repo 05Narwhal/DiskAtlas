@@ -602,8 +602,9 @@ impl PartInfo {
 /// What the right end of the first line says besides a selection.
 enum Status {
     None,
-    /// The file list is being read; the number is how many entries so far.
-    Reading(u64),
+    /// The file list is being read; how many entries so far, and how far along it is (0 to 1)
+    /// when the volume's earlier index gave a total.
+    Reading(u64, Option<f32>),
     /// The index is built and the table is not.
     Measuring,
     /// "at least X counted".
@@ -975,11 +976,28 @@ impl StorageBar {
                     .as_ref()
                     .filter(|cache| Some(cache.drive) == drive)
                     .map(|cache| cache.classes);
+                // Where the drive's index stands (X5 Y8). Until the kinds are cut, the used part
+                // is "not measured yet" and carries the sweep; the label says how far it is.
+                let state = drive.and_then(|id| search.index_state(id, cx));
+                let status = match state {
+                    Some(IndexState::Building { entries }) => Status::Reading(
+                        *entries,
+                        drive.and_then(|id| search.index_progress(id, cx)),
+                    ),
+                    Some(IndexState::Absent) => Status::Reading(0, None),
+                    Some(IndexState::Ready(_)) if kinds.is_none() => Status::Measuring,
+                    _ => Status::None,
+                };
                 let fill = match kinds {
                     Some(classes) => Fill::Kinds {
                         classes,
                         used,
                         accounted: used,
+                    },
+                    None if !matches!(status, Status::None) => Fill::Kinds {
+                        classes: ClassBytes::default(),
+                        used,
+                        accounted: 0,
                     },
                     None => Fill::UsedFree { used },
                 };
@@ -1002,7 +1020,7 @@ impl StorageBar {
                     }],
                     current: Some(0),
                     classes: kinds.map(|classes| (classes, 1.0)),
-                    status: Status::None,
+                    status,
                     is_disk: false,
                 })
             }
@@ -1153,13 +1171,16 @@ impl StorageBar {
                             Status::None
                         }
                     }
-                    Some(IndexState::Building { entries }) => Status::Reading(*entries),
+                    Some(IndexState::Building { entries }) => Status::Reading(
+                        *entries,
+                        search.index_progress(current, cx),
+                    ),
                     Some(IndexState::Ready(_)) => Status::Measuring,
                     Some(IndexState::Failed(_)) => Status::None,
                     Some(IndexState::Absent) | None => {
                         // A snapshot is never read on open: its index builds on first use.
                         if index_on_open(cx) && current_source.snapshot.is_none() {
-                            Status::Reading(0)
+                            Status::Reading(0, None)
                         } else {
                             Status::Calculate(current)
                         }
@@ -1335,7 +1356,7 @@ impl Render for StorageBar {
             legend(&classes, used, width)
         });
         // While measuring, the numbers move four times a second at most.
-        let measuring = matches!(model.status, Status::Reading(_) | Status::Measuring)
+        let measuring = matches!(model.status, Status::Reading(..) | Status::Measuring)
             || matches!(
                 current.map(|c| c.1.fill),
                 Some(Fill::Kinds { used, accounted, .. }) if accounted < used
@@ -1849,8 +1870,12 @@ impl StorageBar {
         }
         match &model.status {
             Status::None => div().into_any_element(),
-            Status::Reading(0) => small("Indexing…".into()).into_any_element(),
-            Status::Reading(entries) => {
+            Status::Reading(_, Some(done)) => {
+                small(format!("Indexing… {} %", (done * 100.0).floor() as u32).into())
+                    .into_any_element()
+            }
+            Status::Reading(0, None) => small("Indexing…".into()).into_any_element(),
+            Status::Reading(entries, None) => {
                 small(format!("Indexing… {} items", format::grouped(*entries)).into())
                     .into_any_element()
             }
@@ -1964,14 +1989,6 @@ impl StorageBar {
                             cx,
                         ));
                     }
-                    // While the volume indexes, a soft band sweeps the whole bar (X4 W17); with
-                    // reduced motion the label alone says so.
-                    if !reduced
-                        && model.current == Some(pi)
-                        && matches!(model.status, Status::Reading(_))
-                    {
-                        track = track.child(sweep(false, colors));
-                    }
                     track
                 }),
         )
@@ -2047,7 +2064,11 @@ impl StorageBar {
                     .border_color(colors.line);
             }
             Piece::NotMeasured => {
-                element = element.overflow_hidden().child(sweep(reduced, colors));
+                // Reduced motion: no sweep, the label says so (X5 Y8).
+                element = element.overflow_hidden();
+                if !reduced {
+                    element = element.child(sweep(colors));
+                }
             }
             Piece::Kind(_) | Piece::System | Piece::Used => {}
         }
@@ -2244,18 +2265,15 @@ fn legend_bytes(classes: &ClassBytes, used: u64, width_px: f32, piece: Piece) ->
         .map_or(0, |(_, bytes)| bytes)
 }
 
-/// The measuring sweep: a lighter band that crosses the bar once per `SWEEP_PASS`; with reduced
-/// motion a still stripe.
-fn sweep(reduced: bool, colors: &Colors) -> AnyElement {
+/// The measuring sweep: a lighter band that crosses the part not yet counted once per
+/// `SWEEP_PASS`. The caller leaves it out under reduced motion.
+fn sweep(colors: &Colors) -> AnyElement {
     let band = div()
         .absolute()
         .top_0()
         .h_full()
         .w(relative(metrics::STORAGE_SWEEP_BAND))
         .bg(colors.relief.opacity(metrics::STORAGE_SWEEP_OPACITY));
-    if reduced {
-        return band.left_0().into_any_element();
-    }
     band.with_animation(
         "storage-sweep",
         Animation::new(motion::SWEEP_PASS).repeat(),
