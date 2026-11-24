@@ -19,4 +19,10 @@ Left / notes:
 
 Julian's items addressed (spec numbering): 2 (built; label percentage and fade not seen), 19 (checked on screen, close button).
 
-Next: L2.
+
+
+## L2 (2026-11-24): NOT done, cause partly found
+
+See the spec's "Changes during build" L2 line. Verified: parsers and the GPU still handle all 10 GLBs under 100 MB on Julian's disk; the 48 MiB cap was too low (now 128 MiB); the two 766 MB files stay generic. Unresolved: no GLB gets a thumbnail in the running app even when small; `make` never reaches `model_still`. Screenshots: `shots/l2-*.png` (none show a thumbnail).
+Next session: L2 again, start at `thumbnails.rs` `make`/`pump` with file-based logging (the app has no stderr). Test with `DISK_ATLAS_INSTANCE=l2test`, a scratch APPDATA, and the folder as an argument; another instance may hold the lock.
+Sidebar: Julian reported a hover/selected rectangle that stops at the end of the label, not full width; no sidebar source changed in any lane (checked git and the worktrees), so a stale binary is likely; a fresh build screenshot showed full-width highlight on "GLB files". Not reproduced.

@@ -154,8 +154,10 @@ pub fn video_eligible(name: &str, kind: NodeKind, size: Option<u64>) -> bool {
         && ffmpeg::get().is_some()
 }
 
-/// Largest 3D model parsed just for its thumbnail (the file is read whole).
-const MAX_MODEL_THUMB_FILE: u64 = 48 * 1024 * 1024;
+/// Largest 3D model parsed just for its thumbnail (the file is read whole, then dropped once
+/// parsed). Sketchfab-style GLBs with embedded textures run 60 to 70 MB; the 3D parsers took
+/// about 0.5 s on a 70 MB one. Past this, or past the engine's own cap, the file keeps its icon.
+const MAX_MODEL_THUMB_FILE: u64 = 128 * 1024 * 1024;
 
 /// The model's colour in a thumbnail: thumbnails are cached on disk and shared by both themes, so
 /// it is a mid grey that reads on the light and the dark tile.
