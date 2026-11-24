@@ -21,7 +21,7 @@ Julian's items addressed (spec numbering): 2 (built; label percentage and fade n
 
 
 
-## L2 (2026-11-24): done; dev fast-forward pending lane S's `unsafe` review (L1's hover guard)
+## L2 (2026-11-24): done; L1 and L2 fast-forwarded into `dev` (hover guard accepted by lane S)
 
 Cause (spec "Changes during build"): `Thumbnails::want` re-armed the SETTLE timer on every call; two render passes per frame call it with different sets, so the timer never fired and `pump` never ran, for every thumbnail kind. Fix: `armed_for` key set, only a new key restarts the wait. Also from the first L2 attempt: model thumbnail size cap 48 to 128 MiB. Seen on screen (dark, list view of the GLB folder): models have thumbnails. Test folder is `X:\DocumentsD Printingd models\GLB files` (the earlier path in notes was mangled).
 
