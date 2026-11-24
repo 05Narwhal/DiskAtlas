@@ -42,27 +42,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "udif"
-path = "fuzz_targets/udif.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "sparseimage"
-path = "fuzz_targets/sparseimage.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "plist"
-path = "fuzz_targets/plist.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "search_index_load"
 path = "fuzz_targets/search_index_load.rs"
 test = false
@@ -72,13 +51,6 @@ bench = false
 [[bin]]
 name = "hidden_list"
 path = "fuzz_targets/hidden_list.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "dc42"
-path = "fuzz_targets/dc42.rs"
 test = false
 doc = false
 bench = false
@@ -223,34 +195,6 @@ bench = false
 [[bin]]
 name = "archive_rar"
 path = "fuzz_targets/archive_rar.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "vhd"
-path = "fuzz_targets/vhd.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "vdi"
-path = "fuzz_targets/vdi.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "vhdx"
-path = "fuzz_targets/vhdx.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "vmdk"
-path = "fuzz_targets/vmdk.rs"
 test = false
 doc = false
 bench = false

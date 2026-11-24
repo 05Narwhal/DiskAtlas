@@ -49,6 +49,20 @@ atlas-xfs = { version = "0.1", path = "X:/Documents/Coding/Projects/Libraries/Ru
 atlas-hfs = { version = "0.1", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-hfs" }
 # APFS reader (K2: extracted from the engine; crate lives outside this repo).
 atlas-apfs = { version = "0.1", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-apfs" }
+# Partition map reader (GPT, MBR, APM) (K3: extracted from the engine; crate lives outside this repo).
+atlas-partition = { version = "0.1", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-partition" }
+# UDIF .dmg reader and property lists (K3: extracted from the engine; crate lives outside this repo).
+atlas-dmg = { version = "0.1", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-dmg" }
+# Sparse bundle and sparse image readers (K3: extracted from the engine; crate lives outside this repo).
+atlas-sparsebundle = { version = "0.1", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-sparsebundle" }
+# DiskCopy 4.2 reader (K3: extracted from the engine; crate lives outside this repo).
+atlas-dc42 = { version = "0.1", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-dc42" }
+# VHD and VHDX readers (K3: extracted from the engine; crate lives outside this repo).
+atlas-vhd = { version = "0.1", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-vhd" }
+# VMDK reader (K3: extracted from the engine; crate lives outside this repo).
+atlas-vmdk = { version = "0.1", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-vmdk" }
+# VDI reader (K3: extracted from the engine; crate lives outside this repo).
+atlas-vdi = { version = "0.1", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-vdi" }
 
 # ext2/3/4 reader (lead session, 2026-11-16; MIT OR Apache-2.0, 1.0.0 released
 # 2026-09-14, no unsafe, reads through its own positional-read trait).

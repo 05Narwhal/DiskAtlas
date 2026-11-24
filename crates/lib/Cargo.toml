@@ -31,6 +31,13 @@ atlas-btrfs.workspace = true
 atlas-xfs.workspace = true
 atlas-hfs.workspace = true
 atlas-apfs.workspace = true
+atlas-partition.workspace = true
+atlas-dmg.workspace = true
+atlas-sparsebundle.workspace = true
+atlas-dc42.workspace = true
+atlas-vhd.workspace = true
+atlas-vmdk.workspace = true
+atlas-vdi.workspace = true
 disk-atlas-libarchive-sys = { workspace = true, optional = true }
 aes.workspace = true
 argon2.workspace = true
@@ -57,8 +64,6 @@ zstd.workspace = true
 rayon.workspace = true
 thiserror.workspace = true
 
-# lzma-rs only encodes test fixtures; UDIF LZMA chunks use the in-house
-# decoder in image/udif/lzma.rs.
 [dev-dependencies]
 atlas-hfsplus = { workspace = true, features = ["test-util"] }
 atlas-fat = { workspace = true, features = ["test-util"] }
@@ -69,7 +74,10 @@ atlas-btrfs = { workspace = true, features = ["test-util"] }
 atlas-xfs = { workspace = true, features = ["test-util"] }
 atlas-hfs = { workspace = true, features = ["test-util"] }
 atlas-apfs = { workspace = true, features = ["test-util"] }
-lzma-rs.workspace = true
+atlas-partition = { workspace = true, features = ["test-util"] }
+atlas-dmg = { workspace = true, features = ["test-util"] }
+atlas-sparsebundle = { workspace = true, features = ["test-util"] }
+atlas-dc42 = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(windows)'.dependencies]
 # Features added on top of the workspace set (x2 S3, eject and optical drives):

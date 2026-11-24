@@ -59,7 +59,7 @@ pub mod ipc;
 pub mod mac;
 pub mod model;
 pub mod office;
-pub mod partition;
+pub use atlas_partition as partition;
 pub mod search;
 pub mod sizes;
 pub mod sys;

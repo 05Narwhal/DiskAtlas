@@ -27,16 +27,13 @@ use crate::error::{Error, IoContext, Result};
 use crate::io::block::BlockSource;
 use crate::io::file::FileSource;
 
-pub mod dc42;
-pub mod plist;
+pub use atlas_dc42 as dc42;
+pub use atlas_dmg::{plist, udif};
 pub mod raw;
-pub mod sparsebundle;
-pub mod sparseimage;
-pub mod udif;
-pub mod vdi;
-pub mod vhd;
-pub mod vhdx;
-pub mod vmdk;
+pub use atlas_sparsebundle::{sparsebundle, sparseimage};
+pub use atlas_vdi as vdi;
+pub use atlas_vhd::{vhd, vhdx};
+pub use atlas_vmdk as vmdk;
 
 /// A disk image container format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -538,3 +535,6 @@ RW 8 FLAT \"d-flat.vmdk\" 0
         assert_eq!(ImageFormat::DiskCopy42.name(), "DiskCopy 4.2");
     }
 }
+
+#[cfg(test)]
+mod udif_tests;

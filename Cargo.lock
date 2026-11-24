@@ -536,6 +536,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-dc42"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+]
+
+[[package]]
+name = "atlas-dmg"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+ "atlas-hfsplus",
+ "base64 0.22.1",
+ "bzip2",
+ "lzfse_rust",
+ "lzma-rs",
+ "miniz_oxide 0.8.9",
+ "quick-xml 0.41.0",
+]
+
+[[package]]
 name = "atlas-exfat"
 version = "0.1.0"
 dependencies = [
@@ -590,11 +611,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-partition"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+]
+
+[[package]]
+name = "atlas-sparsebundle"
+version = "0.1.0"
+dependencies = [
+ "atlas-dmg",
+ "atlas-fs-core",
+]
+
+[[package]]
 name = "atlas-udf"
 version = "0.1.0"
 dependencies = [
  "atlas-fs-core",
  "atlas-iso9660",
+]
+
+[[package]]
+name = "atlas-vdi"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+]
+
+[[package]]
+name = "atlas-vhd"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+]
+
+[[package]]
+name = "atlas-vmdk"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+ "flate2",
 ]
 
 [[package]]
@@ -2072,6 +2130,8 @@ dependencies = [
  "argon2",
  "atlas-apfs",
  "atlas-btrfs",
+ "atlas-dc42",
+ "atlas-dmg",
  "atlas-exfat",
  "atlas-fat",
  "atlas-fs-core",
@@ -2079,7 +2139,12 @@ dependencies = [
  "atlas-hfsplus",
  "atlas-iso9660",
  "atlas-ntfs",
+ "atlas-partition",
+ "atlas-sparsebundle",
  "atlas-udf",
+ "atlas-vdi",
+ "atlas-vhd",
+ "atlas-vmdk",
  "atlas-xfs",
  "base64 0.22.1",
  "bzip2",
@@ -2088,7 +2153,6 @@ dependencies = [
  "flate2",
  "hmac 0.13.0",
  "lzfse_rust",
- "lzma-rs",
  "lzma-rust2",
  "memchr",
  "miniz_oxide 0.8.9",
