@@ -13,18 +13,25 @@
 //
 // See the LICENSE file for the full license text.
 
-//! glTF 2.0 and GLB: triangle geometry of the default scene, with node
-//! transforms. Materials and textures are ignored. Buffers come from the
-//! GLB binary chunk or from `data:` URIs; a buffer in a separate file is
-//! reported (never a host path, never a URL).
+//! glTF 2.0 and GLB: triangle geometry of the default scene, with node transforms, `TEXCOORD_0`
+//! and the base colour of each primitive's material (factor, texture, alpha mask). Buffers come
+//! from the GLB binary chunk, from `data:` URIs or, through [`Sidecars`], from a relative file;
+//! a URL or an unsafe path is never followed. Images come the same way or from a buffer view. A
+//! missing image only costs the material its picture; a missing buffer is an error.
 
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use base64::Engine as _;
 use serde_json::Value;
 
+use super::textures::{Textures, uri_path};
 use super::xform::Xform;
-use super::{Builder, MAX_VERTICES, Mesh, ModelError, check_cancel};
+use super::{
+    Builder, MAX_MODEL_FILE, MAX_SIDECAR, MAX_VERTICES, Material, Mesh, ModelError, Sidecars,
+    check_cancel,
+};
 
 /// Deepest node nesting followed.
 const MAX_DEPTH: usize = 32;
@@ -41,7 +48,7 @@ fn bad(why: &'static str) -> ModelError {
 pub(super) fn parse(
     bytes: &[u8],
     cancel: &AtomicBool,
-    _sidecars: &dyn super::Sidecars,
+    sidecars: &dyn Sidecars,
 ) -> Result<Mesh, ModelError> {
     let (json_bytes, bin) = if bytes.starts_with(GLB_MAGIC) {
         split_glb(bytes)?
@@ -51,15 +58,33 @@ pub(super) fn parse(
     let root: Value =
         serde_json::from_slice(json_bytes).map_err(|_| bad("the glTF JSON is not valid"))?;
     let doc = Doc {
-        buffers: load_buffers(&root, bin)?,
+        buffers: load_buffers(&root, bin, sidecars)?,
         root: &root,
+        sidecars,
     };
-    let mut builder = Builder::new();
+    let mut out = Out {
+        builder: Builder::new(),
+        materials: HashMap::new(),
+        images: HashMap::new(),
+        files: Textures::default(),
+    };
     let mut visits = 0usize;
     for node in doc.scene_roots() {
-        doc.visit(node, &Xform::IDENTITY, 0, &mut visits, &mut builder, cancel)?;
+        doc.visit(node, &Xform::IDENTITY, 0, &mut visits, &mut out, cancel)?;
     }
-    builder.finish()
+    out.builder.finish()
+}
+
+/// The mesh being built and what node visits share: a mesh used by two nodes adds its
+/// materials and images once.
+struct Out {
+    builder: Builder,
+    /// Builder material of each glTF material index (`None`: plain, or past the limit).
+    materials: HashMap<usize, Option<u32>>,
+    /// Bytes of each glTF image index (`None`: unreadable or over the budget).
+    images: HashMap<usize, Option<Arc<[u8]>>>,
+    /// Image files, so two images naming one file read it once.
+    files: Textures,
 }
 
 /// The JSON chunk and the optional BIN chunk of a GLB container.
@@ -107,7 +132,24 @@ fn split_glb(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>), ModelError> {
     Ok((json.ok_or(bad("the GLB has no JSON chunk"))?, bin))
 }
 
-fn load_buffers(root: &Value, bin: Option<&[u8]>) -> Result<Vec<Vec<u8>>, ModelError> {
+/// The bytes of a `data:` URI; `None` when `uri` is not one.
+fn data_uri(uri: &str) -> Option<Result<Vec<u8>, ModelError>> {
+    let rest = uri.strip_prefix("data:")?;
+    let Some((_, b64)) = rest.split_once(";base64,") else {
+        return Some(Err(bad("a data URI is not base64")));
+    };
+    Some(
+        base64::engine::general_purpose::STANDARD
+            .decode(b64.trim())
+            .map_err(|_| bad("a data URI is not valid base64")),
+    )
+}
+
+fn load_buffers(
+    root: &Value,
+    bin: Option<&[u8]>,
+    sidecars: &dyn Sidecars,
+) -> Result<Vec<Vec<u8>>, ModelError> {
     let Some(list) = root.get("buffers").and_then(Value::as_array) else {
         return Ok(Vec::new());
     };
@@ -115,23 +157,26 @@ fn load_buffers(root: &Value, bin: Option<&[u8]>) -> Result<Vec<Vec<u8>>, ModelE
         return Err(bad("too many buffers"));
     }
     let mut out = Vec::with_capacity(list.len());
+    let mut external = 0u64;
     for (n, buffer) in list.iter().enumerate() {
         let data = match buffer.get("uri").and_then(Value::as_str) {
             None if n == 0 => bin
                 .map(<[u8]>::to_vec)
                 .ok_or(bad("the model has no binary data"))?,
             None => return Err(bad("a buffer has no data")),
-            Some(uri) => {
-                let rest = uri
-                    .strip_prefix("data:")
-                    .ok_or(bad("the geometry is in a separate file"))?;
-                let (_, b64) = rest
-                    .split_once(";base64,")
-                    .ok_or(bad("a data URI is not base64"))?;
-                base64::engine::general_purpose::STANDARD
-                    .decode(b64.trim())
-                    .map_err(|_| bad("a data URI is not valid base64"))?
-            }
+            Some(uri) => match data_uri(uri) {
+                Some(decoded) => decoded?,
+                None => {
+                    let data = uri_path(uri)
+                        .and_then(|path| sidecars.read(&path, MAX_SIDECAR))
+                        .ok_or(bad("the geometry is in a separate file"))?;
+                    external = external.saturating_add(data.len() as u64);
+                    if external > MAX_MODEL_FILE {
+                        return Err(ModelError::TooLarge("the buffer files are over 512 MiB"));
+                    }
+                    data
+                }
+            },
         };
         out.push(data);
     }
@@ -141,6 +186,7 @@ fn load_buffers(root: &Value, bin: Option<&[u8]>) -> Result<Vec<Vec<u8>>, ModelE
 struct Doc<'a> {
     root: &'a Value,
     buffers: Vec<Vec<u8>>,
+    sidecars: &'a dyn Sidecars,
 }
 
 /// An accessor whose element range was checked against its buffer.
@@ -196,7 +242,7 @@ impl Doc<'_> {
         parent: &Xform,
         depth: usize,
         visits: &mut usize,
-        out: &mut Builder,
+        out: &mut Out,
         cancel: &AtomicBool,
     ) -> Result<(), ModelError> {
         if depth > MAX_DEPTH {
@@ -227,7 +273,7 @@ impl Doc<'_> {
         &self,
         mesh: usize,
         world: &Xform,
-        out: &mut Builder,
+        out: &mut Out,
         cancel: &AtomicBool,
     ) -> Result<(), ModelError> {
         let mesh = self
@@ -251,11 +297,32 @@ impl Doc<'_> {
             else {
                 continue;
             };
-            let welded: Vec<u32> = self
-                .read_positions(pos)?
+            let positions = self.read_positions(pos)?;
+            // Texture coordinates are optional and never an error: without them the primitive
+            // is drawn plain.
+            let uvs = prim
+                .get("attributes")
+                .and_then(|a| a.get("TEXCOORD_0"))
+                .and_then(index_of)
+                .and_then(|acc| self.read_uvs(acc).ok())
+                .filter(|uvs| uvs.len() == positions.len());
+            let welded: Vec<u32> = positions
                 .into_iter()
-                .map(|p| out.vertex(world.apply(p)))
+                .enumerate()
+                .map(|(i, p)| {
+                    let uv = uvs
+                        .as_ref()
+                        .and_then(|uvs| uvs.get(i))
+                        .copied()
+                        .filter(|uv| uv.iter().all(|c| c.is_finite()));
+                    out.builder.vertex_attr(world.apply(p), uv, None)
+                })
                 .collect::<Result<_, _>>()?;
+            let material = prim
+                .get("material")
+                .and_then(index_of)
+                .and_then(|m| self.material(m, out));
+            out.builder.use_material(material);
             let indices: Vec<usize> = match prim.get("indices").and_then(index_of) {
                 Some(acc) => self.read_indices(acc)?,
                 None => (0..welded.len()).collect(),
@@ -271,9 +338,9 @@ impl Doc<'_> {
                 check_cancel(cancel, n)?;
                 let (a, b, c) = (at(a)?, at(b)?, at(c)?);
                 if flip {
-                    out.triangle(a, c, b)
+                    out.builder.triangle(a, c, b)
                 } else {
-                    out.triangle(a, b, c)
+                    out.builder.triangle(a, b, c)
                 }
             };
             let count = indices.len();
@@ -306,13 +373,18 @@ impl Doc<'_> {
     }
 
     /// Resolves accessor `acc` and checks that every element lies inside its
-    /// buffer. `scalar` selects SCALAR, otherwise VEC3.
-    fn accessor(&self, acc: usize, scalar: bool) -> Result<(Layout<'_>, usize), ModelError> {
+    /// buffer. `want` is the accessor type (`SCALAR`, `VEC2`, `VEC3`) and `comps` its number of
+    /// components.
+    fn accessor(
+        &self,
+        acc: usize,
+        want: &str,
+        comps: usize,
+    ) -> Result<(Layout<'_>, usize, bool), ModelError> {
         let a = self
             .list("accessors")
             .get(acc)
             .ok_or(bad("a primitive uses a missing accessor"))?;
-        let want = if scalar { "SCALAR" } else { "VEC3" };
         if a.get("type").and_then(Value::as_str) != Some(want) {
             return Err(bad("an accessor has the wrong type"));
         }
@@ -336,11 +408,7 @@ impl Doc<'_> {
             5125 | 5126 => 4,
             _ => return Err(bad("an accessor has an unknown component type")),
         };
-        let size = if scalar {
-            width
-        } else {
-            width.saturating_mul(3)
-        };
+        let size = width.saturating_mul(comps);
         let view = self
             .list("bufferViews")
             .get(
@@ -377,11 +445,45 @@ impl Doc<'_> {
         if let Some(last) = count.checked_sub(1) {
             layout.element(last, size)?;
         }
-        Ok((layout, width))
+        let normalized = a.get("normalized").and_then(Value::as_bool) == Some(true);
+        Ok((layout, width, normalized))
+    }
+
+    /// `TEXCOORD_0`: floats, or normalized unsigned bytes or shorts. `v` is already image-space.
+    fn read_uvs(&self, acc: usize) -> Result<Vec<[f32; 2]>, ModelError> {
+        let (l, width, normalized) = self.accessor(acc, "VEC2", 2)?;
+        let scale = match l.component {
+            5126 => None,
+            5121 if normalized => Some(255.0f32),
+            5123 if normalized => Some(65535.0f32),
+            _ => return Err(bad("texture coordinates are in an unsupported form")),
+        };
+        let mut out = Vec::with_capacity(l.count);
+        for n in 0..l.count {
+            let b = l.element(n, width.saturating_mul(2))?;
+            let mut uv = [0.0f32; 2];
+            for (slot, c) in uv.iter_mut().zip(b.chunks_exact(width)) {
+                *slot = match scale {
+                    None => f32::from_le_bytes(c.try_into().map_err(|_| bad("cut short"))?),
+                    Some(max) => {
+                        let mut four = [0u8; 4];
+                        four.get_mut(..width)
+                            .ok_or(bad("a coordinate is cut short"))?
+                            .copy_from_slice(c);
+                        // Integers this small are exact in f32.
+                        #[allow(clippy::cast_precision_loss)]
+                        let raw = u32::from_le_bytes(four) as f32;
+                        raw / max
+                    }
+                };
+            }
+            out.push(uv);
+        }
+        Ok(out)
     }
 
     fn read_positions(&self, acc: usize) -> Result<Vec<[f32; 3]>, ModelError> {
-        let (l, _) = self.accessor(acc, false)?;
+        let (l, _, _) = self.accessor(acc, "VEC3", 3)?;
         if l.component != 5126 {
             return Err(bad("positions are not floating point"));
         }
@@ -398,7 +500,7 @@ impl Doc<'_> {
     }
 
     fn read_indices(&self, acc: usize) -> Result<Vec<usize>, ModelError> {
-        let (l, width) = self.accessor(acc, true)?;
+        let (l, width, _) = self.accessor(acc, "SCALAR", 1)?;
         if !matches!(l.component, 5121 | 5123 | 5125) {
             return Err(bad("indices are not unsigned integers"));
         }
@@ -414,6 +516,122 @@ impl Doc<'_> {
             );
         }
         Ok(out)
+    }
+}
+
+impl Doc<'_> {
+    /// The builder material for glTF material `index`, made on first use. `None` for a missing
+    /// material, a plain white one and one past the material limit: the triangles get no
+    /// material.
+    fn material(&self, index: usize, out: &mut Out) -> Option<u32> {
+        if let Some(id) = out.materials.get(&index) {
+            return *id;
+        }
+        let id = self.make_material(index, out);
+        out.materials.insert(index, id);
+        id
+    }
+
+    fn make_material(&self, index: usize, out: &mut Out) -> Option<u32> {
+        let m = self.list("materials").get(index)?;
+        let pbr = m.get("pbrMetallicRoughness");
+        let mut material = Material::new(m.get("name").and_then(Value::as_str).unwrap_or(""));
+        if let Some(factor) = pbr
+            .and_then(|p| p.get("baseColorFactor"))
+            .and_then(Value::as_array)
+            .filter(|f| f.len() == 4)
+        {
+            for (slot, v) in material.base_color.iter_mut().zip(factor) {
+                if let Some(x) = v.as_f64() {
+                    #[allow(clippy::cast_possible_truncation)] // clamped to 0..1 right after
+                    let x = (x as f32).clamp(0.0, 1.0);
+                    *slot = x;
+                }
+            }
+            // The factor is linear; the material holds the colour as shown.
+            for c in material.base_color.iter_mut().take(3) {
+                *c = srgb(*c);
+            }
+        }
+        let texture = pbr.and_then(|p| p.get("baseColorTexture"));
+        // Only the first set of texture coordinates is read.
+        let first_set = texture
+            .and_then(|t| t.get("texCoord"))
+            .is_none_or(|t| t.as_u64() == Some(0));
+        if first_set
+            && let Some(image) = texture
+                .and_then(|t| t.get("index"))
+                .and_then(index_of)
+                .and_then(|t| self.list("textures").get(t))
+                .and_then(|t| t.get("source"))
+                .and_then(index_of)
+        {
+            material.texture = self.image(image, out);
+        }
+        if m.get("alphaMode").and_then(Value::as_str) == Some("MASK") {
+            let cutoff = m.get("alphaCutoff").and_then(Value::as_f64).unwrap_or(0.5);
+            #[allow(clippy::cast_possible_truncation)] // clamped to 0..1 right after
+            let cutoff = (cutoff as f32).clamp(0.0, 1.0);
+            material.alpha_cutoff = Some(cutoff);
+        }
+        if material.base_color == [1.0; 4]
+            && material.texture.is_none()
+            && material.alpha_cutoff.is_none()
+        {
+            return None;
+        }
+        out.builder.add_material(material).ok()
+    }
+
+    /// The encoded bytes of glTF image `index`, read once.
+    fn image(&self, index: usize, out: &mut Out) -> Option<Arc<[u8]>> {
+        if let Some(hit) = out.images.get(&index) {
+            return hit.clone();
+        }
+        let got = self.load_image(index, out);
+        out.images.insert(index, got.clone());
+        got
+    }
+
+    fn load_image(&self, index: usize, out: &mut Out) -> Option<Arc<[u8]>> {
+        let image = self.list("images").get(index)?;
+        let bytes: Vec<u8> = if let Some(view) = image.get("bufferView").and_then(index_of) {
+            self.view_bytes(view)?.to_vec()
+        } else {
+            let uri = image.get("uri").and_then(Value::as_str)?;
+            match data_uri(uri) {
+                Some(decoded) => decoded.ok()?,
+                None => {
+                    let path = uri_path(uri)?;
+                    return out.files.load(&path, self.sidecars, &mut out.builder);
+                }
+            }
+        };
+        if bytes.is_empty() || bytes.len() > MAX_SIDECAR || !out.builder.admit_texture(bytes.len())
+        {
+            return None;
+        }
+        Some(Arc::from(bytes))
+    }
+
+    /// The bytes of buffer view `index`, if the whole view lies inside its buffer.
+    fn view_bytes(&self, index: usize) -> Option<&[u8]> {
+        let view = self.list("bufferViews").get(index)?;
+        let buffer = self.buffers.get(view.get("buffer").and_then(index_of)?)?;
+        let start = view.get("byteOffset").and_then(index_of).unwrap_or(0);
+        let len = view.get("byteLength").and_then(index_of)?;
+        buffer.get(start..start.checked_add(len)?)
+    }
+}
+
+/// A linear colour component as sRGB-encoded.
+fn srgb(c: f32) -> f32 {
+    if c >= 1.0 {
+        1.0
+    } else if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
     }
 }
 

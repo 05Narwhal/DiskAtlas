@@ -20,3 +20,22 @@ Asks for other lanes: none. No `unsafe`. No new dependency.
 Julian's items addressed: 2, 3 (hand-check: Ctrl+wheel and pinch on a real PDF, the sidebar drag, Page fit with mixed page sizes and with the wheel).
 
 Checkpoint (end of P3): rebased on `dev` and `dev` fast-forwarded with `git fetch . x4-p-quicklook:dev`. Next unit: P4.
+
+
+## P4: 3D textures (2026-11-24, Sonnet) ◆ DONE (spec 4.4, item 1)
+
+Done:
+- **Lib** (`crates/lib/src/model/`): `Mesh` gained `uvs`, `colors`, `materials`, `groups`; `Builder` welds on position+uv+colour and sorts triangles into one run per material in `finish`. New `Sidecars` trait and `parse_with`; `parse` is unchanged (no sidecars). Built by `opus-engineer` from my interface: OBJ `vt` + `mtllib`/`usemtl` + new `mtl.rs` (`Kd`, `d`/`Tr`, `map_Kd`), PLY vertex colours / vertex uv / per-face `texcoord` / `comment TextureFile`, glTF TEXCOORD_0 + `baseColorFactor` + `baseColorTexture` (bufferView, data URI or file) + `MASK`; `textures.rs` holds the path rules (no `..`, absolute, drive, NUL, over 260) and a read-once cache. Caps: 64 textures, 256 MiB encoded, 4096 materials, 128 MiB per sidecar, 16 MTL files.
+- **App**: `viewport/mod.rs` interleaved 24-byte vertex (pos, uv, colour), per-material bind group (colour, texture, alpha cut-off), sRGB texture with a CPU mip chain and 8x anisotropy, one draw per group; vertex colours multiply. `preview/model.rs`: `decode_textures` (image-crate limits, 2048 px cap, 256 MiB decoded budget, shared by `Arc` when two materials use one picture) and `HostSidecars`. Thumbnails decode embedded textures at 256 px (GLB) and show PLY colours; OBJ/PLY with separate files stay flat in thumbnails (no sidecar access there).
+- Tests: lib `model` 29 pass (14 new in `tests_textured.rs`, hostile paths, truncated PLY/GLB, invariants); app `preview::model` 2 pass (host sidecar escape attempts, texture scale-down and garbage). Fuzz target `model` now also runs `parse_with` with a sidecar that answers every name (not run: Windows). Fixtures: `tools/test-models/make_textured_models.py <dir>` writes cube.obj+mtl, textured.ply, coloured.ply, checker.glb and checker.png (all original).
+- Screenshots seen (scratchpad, not added to `shots/`): dark OBJ (two materials), GLB, textured PLY, coloured PLY; light OBJ; list thumbnails (GLB textured, PLY coloured). All three formats agree on orientation (v flip checked against a gradient texture).
+- Checks: `cargo fmt --all`; `cargo clippy --workspace --all-targets --all-features -D warnings` clean; `cargo test -p disk-atlas-lib --lib model` 29 pass; `cargo test -p disk-atlas --bin disk-atlas preview::model` 2 pass. Workspace test run not repeated (memory, see P1); the rest of the app tests were not touched by this unit.
+
+Cause note (a bug found while building): `Builder::triangle` dropped the first triangle's material when `use_material` came before any triangle; fixed and covered by the OBJ test. Also fixed: a UV-split cube reported "Not watertight" (seams split vertices); the check now welds by position first.
+
+Not driven: a real downloaded model (the fixtures are synthetic), a 4096 px texture, `alphaMode MASK` on screen, a `.gltf` with external `.bin`/images from a real exporter, Wireframe mode with a textured model (code path unchanged), thumbnails of OBJ with sidecars (flat by design).
+
+Surprises: running a dev build next to lane S's needed `DISK_ATLAS_INSTANCE=p4` plus scratch `APPDATA`/`LOCALAPPDATA`, so Julian's real settings were not touched this time. The classifier refused a by-pid `Stop-Process` at the end; the instance had already exited by then.
+
+Asks for other lanes: none. No `unsafe`. No new dependency.
+Julian's items addressed: 1 (hand-check: a real textured OBJ+MTL, a GLB from Blender or Sketchfab, a PLY with colours; an OBJ with a texture in a subfolder).

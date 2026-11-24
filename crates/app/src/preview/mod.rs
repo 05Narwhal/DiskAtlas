@@ -297,7 +297,7 @@ impl ImagePreview {
 }
 
 pub use media::MediaPreview;
-pub use model::ModelPreview;
+pub use model::{ModelPreview, decode_textures};
 pub use office::OfficePreview;
 pub use pdf::PdfPreview;
 pub use table::TablePreview;

@@ -160,6 +160,8 @@ const MAX_MODEL_THUMB_FILE: u64 = 48 * 1024 * 1024;
 /// The model's colour in a thumbnail: thumbnails are cached on disk and shared by both themes, so
 /// it is a mid grey that reads on the light and the dark tile.
 const MODEL_THUMB_COLOR: [f32; 3] = [0.62, 0.64, 0.68];
+/// Longest side of a texture decoded for a thumbnail.
+const MODEL_THUMB_TEXTURE_SIDE: u32 = 256;
 
 /// True for an STL, OBJ, PLY, glTF/GLB or 3MF small enough to draw a still of (X2 P6).
 pub fn model_eligible(name: &str, kind: NodeKind, size: Option<u64>) -> bool {
@@ -515,7 +517,10 @@ fn model_still(want: &Want) -> Option<image::RgbaImage> {
     let mesh = model::parse(format, &bytes, &never).ok()?;
     drop(bytes);
     let edge = want.key.edge;
-    let pixels = crate::viewport::still(Arc::new(mesh), edge, edge, MODEL_THUMB_COLOR).ok()?;
+    // Pictures only where the file carries them (a GLB); small, as the thumbnail is.
+    let textures = crate::preview::decode_textures(&mesh, MODEL_THUMB_TEXTURE_SIDE);
+    let pixels =
+        crate::viewport::still(Arc::new(mesh), &textures, edge, edge, MODEL_THUMB_COLOR).ok()?;
     image::RgbaImage::from_raw(edge, edge, pixels)
 }
 

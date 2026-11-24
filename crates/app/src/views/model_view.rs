@@ -150,6 +150,7 @@ impl ModelView {
         self.drawn_size = (w, h);
         let scene = Arc::clone(&self.scene);
         let mesh = Arc::clone(&self.model.mesh);
+        let textures = Arc::clone(&self.model.textures);
         let (camera, wire) = (self.camera, self.wireframe);
         let rgb = {
             let c = Theme::get(cx).colors.ink2.to_rgb();
@@ -161,7 +162,7 @@ impl ModelView {
                 .spawn(async move {
                     let mut slot = scene.lock().map_err(|_| "The viewer failed.".to_string())?;
                     if slot.is_none() {
-                        *slot = Some(Scene::upload(mesh)?);
+                        *slot = Some(Scene::upload(mesh, &textures)?);
                     }
                     let scene = slot
                         .as_mut()

@@ -26,9 +26,11 @@
 //! caller implements; [`parse`] has none.
 
 mod gltf;
+mod mtl;
 mod obj;
 mod ply;
 mod stl;
+mod textures;
 mod threemf;
 mod xform;
 
@@ -244,11 +246,38 @@ impl Mesh {
     }
 
     fn is_watertight(&self) -> bool {
+        // Vertices split by a texture seam or a colour change are one point for this check.
+        let split = !self.uvs.is_empty() || !self.colors.is_empty();
+        let canonical: Vec<u32> = if split {
+            let mut seen: HashMap<[u32; 3], u32> = HashMap::new();
+            self.positions
+                .iter()
+                .enumerate()
+                .map(|(n, p)| {
+                    let at = u32::try_from(n).unwrap_or(u32::MAX);
+                    *seen.entry(p.map(|v| (v + 0.0).to_bits())).or_insert(at)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let weld = |i: u32| -> u32 {
+            if split {
+                usize::try_from(i)
+                    .ok()
+                    .and_then(|i| canonical.get(i))
+                    .copied()
+                    .unwrap_or(i)
+            } else {
+                i
+            }
+        };
         let mut edges: Vec<u64> = Vec::with_capacity(self.indices.len());
         for tri in self.indices.as_chunks::<3>().0.iter() {
             let (Some(&a), Some(&b), Some(&c)) = (tri.first(), tri.get(1), tri.get(2)) else {
                 return false;
             };
+            let (a, b, c) = (weld(a), weld(b), weld(c));
             for (p, q) in [(a, b), (b, c), (c, a)] {
                 let (lo, hi) = if p < q { (p, q) } else { (q, p) };
                 edges.push((u64::from(lo) << 32) | u64::from(hi));
@@ -322,8 +351,7 @@ impl Builder {
         if uv.is_none() && color.is_none() {
             return self.vertex(p);
         }
-        if !p.iter().all(|v| v.is_finite()) || !uv.is_none_or(|t| t.iter().all(|v| v.is_finite()))
-        {
+        if !p.iter().all(|v| v.is_finite()) || !uv.is_none_or(|t| t.iter().all(|v| v.is_finite())) {
             return Err(ModelError::Malformed("a coordinate is not a number"));
         }
         let key = (
@@ -384,8 +412,8 @@ impl Builder {
         {
             return false;
         }
-        self.textures += 1;
-        self.texture_bytes += bytes;
+        self.textures = self.textures.saturating_add(1);
+        self.texture_bytes = self.texture_bytes.saturating_add(bytes);
         true
     }
 
@@ -402,11 +430,13 @@ impl Builder {
         if self.mesh.indices.len() / 3 >= MAX_TRIANGLES {
             return Err(ModelError::TooLarge("more than 20 million triangles"));
         }
-        if self.current != NO_MATERIAL && self.tri_material.is_empty() {
-            self.tri_material
-                .resize(self.mesh.indices.len() / 3, NO_MATERIAL);
+        // Tracking starts at the first triangle that has a material (including the very first
+        // triangle, when `tri_material` is still empty and so is `indices`).
+        let done = self.mesh.indices.len() / 3;
+        if self.current != NO_MATERIAL && self.tri_material.len() < done {
+            self.tri_material.resize(done, NO_MATERIAL);
         }
-        if !self.tri_material.is_empty() {
+        if self.current != NO_MATERIAL || !self.tri_material.is_empty() {
             self.tri_material.push(self.current);
         }
         self.mesh.indices.extend_from_slice(&[a, b, c]);
@@ -435,6 +465,7 @@ impl Builder {
 
     /// Reorders the triangles into one run per material (stable within a material) and fills
     /// `groups`. Bounded by the number of materials, not by how often the file switched.
+    #[allow(clippy::arithmetic_side_effects)] // counts and offsets are bounded by MAX_TRIANGLES
     fn group_by_material(&mut self) {
         let materials = self.mesh.materials.len();
         // Slot `materials` holds the triangles with no material.
@@ -549,3 +580,6 @@ mod tests;
 
 #[cfg(test)]
 mod tests_formats;
+
+#[cfg(test)]
+mod tests_textured;

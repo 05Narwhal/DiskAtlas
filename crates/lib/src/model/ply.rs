@@ -13,13 +13,15 @@
 //
 // See the LICENSE file for the full license text.
 
-//! PLY: ASCII, binary little-endian and binary big-endian. Vertex
-//! positions and face lists are used; every other element is skipped by
-//! reading through it.
+//! PLY: ASCII, binary little-endian and binary big-endian. Vertex positions, colours and texture
+//! coordinates (per vertex, or per face corner in a `texcoord` list) and face lists are used; a
+//! `comment TextureFile` line names the picture. Every other element is skipped by reading
+//! through it.
 
 use std::sync::atomic::AtomicBool;
 
-use super::{Builder, MAX_TRIANGLES, MAX_VERTICES, Mesh, ModelError, check_cancel, fan};
+use super::textures::{Textures, clean_path};
+use super::{Builder, MAX_TRIANGLES, MAX_VERTICES, Material, Mesh, ModelError, check_cancel, fan};
 
 const MAX_HEADER: usize = 64 * 1024;
 const MAX_PROPERTIES: usize = 64;
@@ -122,12 +124,77 @@ impl Reader<'_> {
     }
 }
 
+/// A vertex kept as read until a face with its own texture coordinates needs it.
+struct RawVertex {
+    p: [f32; 3],
+    uv: Option<[f32; 2]>,
+    color: Option<[u8; 4]>,
+}
+
+/// Where a vertex's colour and texture coordinate sit among its properties.
+#[derive(Default)]
+struct Attrs {
+    /// red, green, blue and (optional) alpha.
+    color: Option<([usize; 3], Option<usize>)>,
+    uv: Option<[usize; 2]>,
+}
+
+impl Attrs {
+    fn find(element: &Element) -> Self {
+        let find = |n: &str| {
+            element
+                .props
+                .iter()
+                .position(|p| p.name == n && p.list.is_none())
+        };
+        let color = match (find("red"), find("green"), find("blue")) {
+            (Some(r), Some(g), Some(b)) => Some(([r, g, b], find("alpha"))),
+            _ => None,
+        };
+        let uv = [
+            ("s", "t"),
+            ("u", "v"),
+            ("texture_u", "texture_v"),
+            ("texture_s", "texture_t"),
+        ]
+        .iter()
+        .find_map(|(a, b)| Some([find(a)?, find(b)?]));
+        Self { color, uv }
+    }
+}
+
+/// A colour channel as 0 to 255: floats are 0 to 1, 16-bit values scale down, the rest are
+/// taken as written.
+fn channel(v: f64, ty: Ty) -> u8 {
+    let scaled = match ty {
+        Ty::F32 | Ty::F64 => v * 255.0,
+        Ty::U16 => v / 257.0,
+        _ => v,
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped, NaN is 0
+    {
+        scaled.round().clamp(0.0, 255.0) as u8
+    }
+}
+
+/// A texture coordinate with `v` turned to run down the image; `None` unless both are finite.
+fn flip_uv(u: f64, v: f64) -> Option<[f32; 2]> {
+    #[allow(clippy::cast_possible_truncation)] // f32 is the vertex format
+    let uv = [u as f32, (1.0 - v) as f32];
+    uv.iter().all(|c| c.is_finite()).then_some(uv)
+}
+
 pub(super) fn parse(
     bytes: &[u8],
     cancel: &AtomicBool,
-    _sidecars: &dyn super::Sidecars,
+    sidecars: &dyn super::Sidecars,
 ) -> Result<Mesh, ModelError> {
-    let (format, elements, body_at) = header(bytes)?;
+    let Header {
+        format,
+        elements,
+        body_at,
+        texture_file,
+    } = header(bytes)?;
     let body = bytes
         .get(body_at..)
         .ok_or(ModelError::Malformed("no data after the header"))?;
@@ -144,8 +211,31 @@ pub(super) fn parse(
         at: 0,
         text,
     };
+    // Faces that carry their own texture coordinates need the raw vertices, because one vertex
+    // can have a different coordinate in each face that uses it.
+    let per_face_uv = elements.iter().any(|e| {
+        e.name == "face"
+            && e.props
+                .iter()
+                .any(|p| p.list.is_some() && p.name == "texcoord")
+    });
+    let has_uv = per_face_uv
+        || elements
+            .iter()
+            .any(|e| e.name == "vertex" && Attrs::find(e).uv.is_some());
     let mut builder = Builder::new();
+    if has_uv
+        && let Some(file) = texture_file.as_deref().and_then(clean_path)
+        && let Some(texture) = Textures::default().load(&file, sidecars, &mut builder)
+    {
+        let mut material = Material::new("");
+        material.texture = Some(texture);
+        if let Ok(id) = builder.add_material(material) {
+            builder.use_material(Some(id));
+        }
+    }
     let mut welded: Vec<u32> = Vec::new();
+    let mut raw: Vec<RawVertex> = Vec::new();
     let mut work = 0usize;
     for element in &elements {
         let is_vertex = element.name == "vertex";
@@ -165,11 +255,24 @@ pub(super) fn parse(
         } else {
             None
         };
+        let attrs = if is_vertex {
+            Attrs::find(element)
+        } else {
+            Attrs::default()
+        };
         let faces = is_face
             .then(|| {
                 element.props.iter().position(|p| {
                     p.list.is_some() && (p.name == "vertex_indices" || p.name == "vertex_index")
                 })
+            })
+            .flatten();
+        let face_uvs = is_face
+            .then(|| {
+                element
+                    .props
+                    .iter()
+                    .position(|p| p.list.is_some() && p.name == "texcoord")
             })
             .flatten();
         if is_vertex {
@@ -182,11 +285,15 @@ pub(super) fn parse(
             return Err(ModelError::TooLarge("more than 20 million faces"));
         }
         let mut polygon: Vec<u32> = Vec::new();
+        let mut corner_uvs: Vec<f64> = Vec::new();
+        let mut corners: Vec<u32> = Vec::new();
+        let mut values = vec![0.0f64; element.props.len()];
         for _ in 0..element.count {
             work = work.wrapping_add(1);
             check_cancel(cancel, work)?;
             let mut xyz = [0.0f32; 3];
             polygon.clear();
+            corner_uvs.clear();
             for (i, prop) in element.props.iter().enumerate() {
                 if let Some(count_ty) = prop.list {
                     let n = reader.value(count_ty)?;
@@ -204,14 +311,28 @@ pub(super) fn parse(
                             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                             // range-checked above
                             let index = v as usize;
-                            let w = *welded
-                                .get(index)
-                                .ok_or(ModelError::Malformed("a face uses a missing vertex"))?;
-                            polygon.push(w);
+                            if per_face_uv {
+                                if index >= raw.len() {
+                                    return Err(ModelError::Malformed(
+                                        "a face uses a missing vertex",
+                                    ));
+                                }
+                                polygon.push(u32::try_from(index).unwrap_or(u32::MAX));
+                            } else {
+                                let w = *welded
+                                    .get(index)
+                                    .ok_or(ModelError::Malformed("a face uses a missing vertex"))?;
+                                polygon.push(w);
+                            }
+                        } else if Some(i) == face_uvs {
+                            corner_uvs.push(v);
                         }
                     }
                 } else {
                     let v = reader.value(prop.ty)?;
+                    if let Some(slot) = values.get_mut(i) {
+                        *slot = v;
+                    }
                     if let Some(p) = pos {
                         for (axis, slot) in p.iter().enumerate() {
                             if *slot == i
@@ -228,16 +349,62 @@ pub(super) fn parse(
                 }
             }
             if is_vertex {
-                welded.push(builder.vertex(xyz)?);
+                let value = |i: usize| values.get(i).copied().unwrap_or(0.0);
+                let ty = |i: usize| element.props.get(i).map_or(Ty::U8, |p| p.ty);
+                let color = attrs.color.map(|([r, g, b], a)| {
+                    [
+                        channel(value(r), ty(r)),
+                        channel(value(g), ty(g)),
+                        channel(value(b), ty(b)),
+                        a.map_or(255, |a| channel(value(a), ty(a))),
+                    ]
+                });
+                let uv = attrs.uv.and_then(|[u, v]| flip_uv(value(u), value(v)));
+                if per_face_uv {
+                    if !xyz.iter().all(|c| c.is_finite()) {
+                        return Err(ModelError::Malformed("a coordinate is not a number"));
+                    }
+                    raw.push(RawVertex { p: xyz, uv, color });
+                } else {
+                    welded.push(builder.vertex_attr(xyz, uv, color)?);
+                }
             } else if faces.is_some() {
-                fan(&mut builder, &polygon)?;
+                if per_face_uv {
+                    // One coordinate pair per corner, or the vertices' own.
+                    let own = corner_uvs.len() == polygon.len().saturating_mul(2);
+                    corners.clear();
+                    for (k, index) in polygon.iter().enumerate() {
+                        let r = usize::try_from(*index)
+                            .ok()
+                            .and_then(|i| raw.get(i))
+                            .ok_or(ModelError::Malformed("a face uses a missing vertex"))?;
+                        let face_uv = own
+                            .then(|| {
+                                let at = k.saturating_mul(2);
+                                flip_uv(*corner_uvs.get(at)?, *corner_uvs.get(at.checked_add(1)?)?)
+                            })
+                            .flatten();
+                        corners.push(builder.vertex_attr(r.p, face_uv.or(r.uv), r.color)?);
+                    }
+                    fan(&mut builder, &corners)?;
+                } else {
+                    fan(&mut builder, &polygon)?;
+                }
             }
         }
     }
     builder.finish()
 }
 
-fn header(bytes: &[u8]) -> Result<(Format, Vec<Element>, usize), ModelError> {
+struct Header {
+    format: Format,
+    elements: Vec<Element>,
+    body_at: usize,
+    /// The name in a `comment TextureFile` line.
+    texture_file: Option<String>,
+}
+
+fn header(bytes: &[u8]) -> Result<Header, ModelError> {
     const BAD: ModelError = ModelError::Malformed("the header is not valid");
     let limit = bytes.len().min(MAX_HEADER);
     let head = bytes.get(..limit).ok_or(BAD)?;
@@ -245,6 +412,7 @@ fn header(bytes: &[u8]) -> Result<(Format, Vec<Element>, usize), ModelError> {
     let mut format = None;
     let mut elements: Vec<Element> = Vec::new();
     let mut first = true;
+    let mut texture_file = None;
     loop {
         let rest = head.get(at..).ok_or(BAD)?;
         let end = rest.iter().position(|b| *b == b'\n').ok_or(BAD)?;
@@ -302,8 +470,18 @@ fn header(bytes: &[u8]) -> Result<(Format, Vec<Element>, usize), ModelError> {
                 });
             }
             ["end_header"] => break,
+            ["comment", keyword, name @ ..]
+                if keyword.eq_ignore_ascii_case("TextureFile") && !name.is_empty() =>
+            {
+                texture_file = Some(name.join(" "));
+            }
             _ => {}
         }
     }
-    Ok((format.ok_or(BAD)?, elements, at))
+    Ok(Header {
+        format: format.ok_or(BAD)?,
+        elements,
+        body_at: at,
+        texture_file,
+    })
 }
