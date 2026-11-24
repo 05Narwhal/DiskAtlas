@@ -35,8 +35,8 @@ use super::index_service::{self, Failure, Mirror, Refreshed};
 use super::index_trace;
 use super::index_watch::{self, Live, POLL, Plan, REFRESH_EVERY, RefreshJob};
 use super::search::{
-    INDEX_BUDGET, META_FILE, PROGRESS_INTERVAL, cache_sibling, failure_text, find_by_names,
-    index_on_open, indexable, indexed_on_open, load_meta, run_job, save_live_index, set_meta_dicts,
+    HostMeta, INDEX_BUDGET, META_FILE, PROGRESS_INTERVAL, cache_sibling, failure_text,
+    find_by_names, index_on_open, indexable, indexed_on_open, load_meta, run_job, save_live_index,
 };
 use super::settings::Settings;
 use super::sources::{Source, SourceId, SourceKind, Sources, SourcesEvent};
@@ -55,9 +55,6 @@ pub enum IndexState {
 
 /// The metadata cache of files, loaded on first use and shared with the running queries.
 pub type SharedMeta = Arc<Mutex<Option<MetaCache>>>;
-
-/// The camera and lens values of the picture metadata read so far.
-pub type SharedMetaDicts = Arc<Mutex<Option<Arc<Dictionaries>>>>;
 
 /// What changed in the [`IndexStore`].
 pub enum IndexEvent {
@@ -96,8 +93,12 @@ pub struct IndexStore {
     indexes: HashMap<SourceId, IndexState>,
     /// The values each ready index holds, for suggestions.
     dicts: HashMap<SourceId, Arc<Dictionaries>>,
-    /// Camera and lens values of the picture metadata read so far (all places).
-    meta_dicts: SharedMetaDicts,
+    /// The camera and lens values of the picture files of each ready index, read from the
+    /// metadata cache (X4 S3). Each index has its own: a value read on another volume is not
+    /// here.
+    pictures: HashMap<SourceId, Arc<Dictionaries>>,
+    /// The tasks that work out `pictures`, one per index; a newer one replaces the older.
+    picture_tasks: HashMap<SourceId, Task<()>>,
     /// The metadata cache of files (Created and picture tags), loaded on first use.
     meta_cache: SharedMeta,
     /// When each index was last searched (a counter), for the budget.
@@ -186,7 +187,8 @@ impl IndexStore {
             sources,
             indexes: HashMap::new(),
             dicts: HashMap::new(),
-            meta_dicts: Arc::default(),
+            pictures: HashMap::new(),
+            picture_tasks: HashMap::new(),
             meta_cache: Arc::default(),
             used: HashMap::new(),
             clock: 0,
@@ -207,7 +209,7 @@ impl IndexStore {
             _subscriptions: subscriptions,
         };
         store.sync_sources(cx);
-        store.load_meta_dicts(cx);
+        store.load_meta_cache(cx);
         store
     }
 
@@ -344,26 +346,109 @@ impl IndexStore {
             || self.queue.waiting.contains(&source)
     }
 
-    /// The values `source`'s index holds, and the picture values: what the field suggests.
-    pub fn dictionaries(&self, source: Option<SourceId>) -> Vec<Arc<Dictionaries>> {
+    /// What the field suggests for a search over `sources` (X4 W6): for each, the values its
+    /// index holds and the picture values of its files, nothing from any other volume. A source
+    /// inside a drive counts as the drive. One whose dictionaries are not ready yet contributes
+    /// nothing, so with none ready the field offers only what was typed as a tag.
+    pub fn dictionaries(&self, sources: &[SourceId]) -> Vec<Arc<Dictionaries>> {
+        let mut seen: Vec<SourceId> = Vec::new();
         let mut out = Vec::new();
-        let own = source.and_then(|source| {
-            self.dicts
-                .get(&source)
-                .or_else(|| self.dicts.get(self.covers.get(&source)?))
-        });
-        if let Some(d) = own {
-            out.push(Arc::clone(d));
-        }
-        if let Some(d) = self.meta_dicts.lock().ok().and_then(|g| g.clone()) {
-            out.push(d);
+        for source in sources {
+            let owner = self.covers.get(source).copied().unwrap_or(*source);
+            if seen.contains(&owner) {
+                continue;
+            }
+            seen.push(owner);
+            out.extend(self.dicts.get(&owner).map(Arc::clone));
+            out.extend(self.pictures.get(&owner).map(Arc::clone));
         }
         out
     }
 
-    /// The metadata cache and the picture dictionaries a query reads and extends.
-    pub fn meta(&self) -> (SharedMeta, SharedMetaDicts) {
-        (Arc::clone(&self.meta_cache), Arc::clone(&self.meta_dicts))
+    /// The metadata cache a query reads and extends.
+    pub fn meta(&self) -> SharedMeta {
+        Arc::clone(&self.meta_cache)
+    }
+
+    /// Works out, on the background executor, the camera and lens values of the picture files of
+    /// `source`'s index from the metadata cache, and keeps them for the field's suggestions.
+    /// Called when the index is built, replaced or refined (the cache grew), and when the saved
+    /// cache has loaded. A source inside a drive means the drive. Inside a disk there are no
+    /// picture values (nothing is read from them).
+    pub fn refresh_pictures(&mut self, source: SourceId, cx: &mut Context<Self>) {
+        let source = self.covers.get(&source).copied().unwrap_or(source);
+        let Some(IndexState::Ready(index)) = self.indexes.get(&source) else {
+            self.pictures.remove(&source);
+            self.picture_tasks.remove(&source);
+            return;
+        };
+        let Some(root) = self
+            .sources
+            .read(cx)
+            .host_root(source)
+            .map(Path::to_path_buf)
+        else {
+            self.pictures.remove(&source);
+            return;
+        };
+        let index = Arc::clone(index);
+        let cache = Arc::clone(&self.meta_cache);
+        let task = cx.spawn(async move |this, cx| {
+            let searched = Arc::clone(&index);
+            let built = cx
+                .background_executor()
+                .spawn(async move {
+                    let guard = cache.lock().ok()?;
+                    let records = guard.as_ref()?;
+                    let from = HostMeta {
+                        index: Arc::clone(&searched),
+                        root,
+                    };
+                    Some(Dictionaries::pictures_of(&searched, records, &from))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.pictures_ready(source, &index, built, cx)
+            })
+            .ok();
+        });
+        // Replacing the old task stops it.
+        self.picture_tasks.insert(source, task);
+    }
+
+    /// The picture values of `index` are worked out: keep them unless that index was replaced
+    /// meanwhile. `None`: the cache is not loaded yet (the load asks again).
+    fn pictures_ready(
+        &mut self,
+        source: SourceId,
+        index: &Arc<Index>,
+        built: Option<Dictionaries>,
+        cx: &mut Context<Self>,
+    ) {
+        let current = matches!(
+            self.indexes.get(&source),
+            Some(IndexState::Ready(now)) if Arc::ptr_eq(now, index)
+        );
+        if !current {
+            return;
+        }
+        if let Some(built) = built {
+            self.pictures.insert(source, Arc::new(built));
+            cx.emit(IndexEvent::Changed);
+        }
+    }
+
+    /// [`Self::refresh_pictures`] for every ready index.
+    fn refresh_all_pictures(&mut self, cx: &mut Context<Self>) {
+        let ready: Vec<SourceId> = self
+            .indexes
+            .iter()
+            .filter(|(_, state)| matches!(state, IndexState::Ready(_)))
+            .map(|(id, _)| *id)
+            .collect();
+        for source in ready {
+            self.refresh_pictures(source, cx);
+        }
     }
 
     /// Notes that `source`'s index was just searched, for the budget.
@@ -413,25 +498,27 @@ impl IndexStore {
             .map(|source| self.covers.get(&source).copied().unwrap_or(source))
     }
 
-    /// Reads the saved picture metadata once, in the background, for the camera and lens values
-    /// the field suggests.
-    fn load_meta_dicts(&mut self, cx: &mut Context<Self>) {
-        let (cache, dicts) = (Arc::clone(&self.meta_cache), Arc::clone(&self.meta_dicts));
-        cx.background_executor()
-            .spawn(async move {
-                let Some(file) = cache_sibling("meta").map(|dir| dir.join(META_FILE)) else {
-                    return;
-                };
-                let Some(loaded) = load_meta(&file) else {
-                    return;
-                };
-                let Ok(mut guard) = cache.lock() else {
-                    return;
-                };
-                let cache = guard.get_or_insert(loaded);
-                set_meta_dicts(&dicts, cache);
-            })
-            .detach();
+    /// Reads the saved picture metadata once, in the background; then the picture values of the
+    /// indexes that are ready by then are worked out.
+    fn load_meta_cache(&mut self, cx: &mut Context<Self>) {
+        let cache = Arc::clone(&self.meta_cache);
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_executor()
+                .spawn(async move {
+                    let file = cache_sibling("meta").map(|dir| dir.join(META_FILE))?;
+                    let loaded = load_meta(&file)?;
+                    let mut guard = cache.lock().ok()?;
+                    guard.get_or_insert(loaded);
+                    Some(())
+                })
+                .await;
+            if loaded.is_some() {
+                this.update(cx, |this, cx| this.refresh_all_pictures(cx))
+                    .ok();
+            }
+        })
+        .detach();
     }
 
     /// Drops the least recently searched ready indexes, never `keep`, until the rest fit
@@ -468,6 +555,8 @@ impl IndexStore {
             self.stop_live(victim, cx);
             self.indexes.insert(victim, IndexState::Absent);
             self.dicts.remove(&victim);
+            self.pictures.remove(&victim);
+            self.picture_tasks.remove(&victim);
             self.used.remove(&victim);
         }
     }
@@ -520,6 +609,8 @@ impl IndexStore {
             }
             self.stop_live(id, cx);
             self.dicts.remove(&id);
+            self.pictures.remove(&id);
+            self.picture_tasks.remove(&id);
             self.used.remove(&id);
             self.queue.remove(id);
             // Dropping the job sets its cancel flag.
@@ -992,7 +1083,6 @@ impl IndexStore {
             return;
         };
         let old = Arc::clone(old);
-        let meta = Arc::clone(&self.meta_cache);
         let Some(live) = self.live.get_mut(&source) else {
             return;
         };
@@ -1001,12 +1091,10 @@ impl IndexStore {
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancel);
         let task = cx.spawn(async move |this, cx| {
-            let result =
-                cx.background_executor()
-                    .spawn(async move {
-                        index_watch::run_refresh(&root, &name, &old, &plan, &flag, &meta)
-                    })
-                    .await;
+            let result = cx
+                .background_executor()
+                .spawn(async move { index_watch::run_refresh(&root, &name, &old, &plan, &flag) })
+                .await;
             this.update(cx, |this, cx| {
                 this.finish_live_refresh(source, token, result, cx);
             })
@@ -1078,6 +1166,7 @@ impl IndexStore {
         self.enforce_budget(&keep, cx);
         if matches!(self.indexes.get(&source), Some(IndexState::Ready(_))) {
             self.refresh_views(source, cx);
+            self.refresh_pictures(source, cx);
         }
         cx.emit(IndexEvent::Changed);
         cx.emit(IndexEvent::Finished(source));
@@ -1241,10 +1330,9 @@ impl IndexStore {
                     format!("source {id:?}: index ready, {} entries", index.len())
                 });
                 let index = Arc::new(index);
-                let dicts = match self.meta_cache.lock().ok().as_deref() {
-                    Some(Some(cache)) => dicts.with_meta(cache),
-                    _ => dicts,
-                };
+                // A saved copy may hold picture values read on other volumes: they are not this
+                // volume's. Its own come from `refresh_pictures`.
+                let dicts = dicts.without_pictures();
                 self.touch(id);
                 self.dicts.insert(id, Arc::new(dicts));
                 self.indexes
@@ -1260,6 +1348,7 @@ impl IndexStore {
                         None => self.start_live(id, cx),
                     }
                     self.refresh_views(id, cx);
+                    self.refresh_pictures(id, cx);
                 }
                 cx.emit(IndexEvent::Ready { source: id, index });
             }

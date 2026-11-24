@@ -32,7 +32,6 @@ use disk_atlas_lib::sizes::watch::{MAX_BATCH_DIRS, WatchBatch, Watcher};
 use disk_atlas_lib::sys::Background;
 use gpui::Task;
 
-use super::index_store::SharedMeta;
 use super::search::cache_sibling;
 
 /// A refresh starts at most this often per source; changes arriving meanwhile are collected.
@@ -236,7 +235,6 @@ pub fn run_refresh(
     old: &Index,
     plan: &Plan,
     cancel: &AtomicBool,
-    meta: &SharedMeta,
 ) -> Result<Option<(Index, Dictionaries)>, Error> {
     let _background = Background::enter();
     let mut ignore = |_| {};
@@ -256,11 +254,8 @@ pub fn run_refresh(
         Some(identity) => index.with_identity(identity),
         None => index,
     };
+    // Picture values are the store's, per index.
     let dicts = Dictionaries::of(&index);
-    let dicts = match meta.lock().ok().as_deref() {
-        Some(Some(cache)) => dicts.with_meta(cache),
-        _ => dicts,
-    };
     Ok(Some((index, dicts)))
 }
 

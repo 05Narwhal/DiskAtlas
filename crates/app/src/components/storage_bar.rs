@@ -39,6 +39,7 @@ use crate::state::navigation::{Location, Navigation};
 use crate::state::order::{SortColumn, SortSpec};
 use crate::state::properties::{PropertiesTarget, PropertiesWindows, Request};
 use crate::state::search::{Filters, IndexState, Search, SearchEvent};
+use crate::state::search_tags::SearchScope;
 use crate::state::settings::Settings;
 use crate::state::sizes::Sizes;
 use crate::state::sources::{Availability, SourceId, SourceKind, Sources, SourcesEvent};
@@ -788,7 +789,7 @@ impl StorageBar {
                     search.activate(cx);
                     let filters = Filters {
                         kinds,
-                        this_folder: false,
+                        scope: SearchScope::Disk,
                         // The bar counts hidden files, so this search shows them: the numbers match. The filter
                         // ends with the search; the setting is not touched.
                         include_hidden: true,

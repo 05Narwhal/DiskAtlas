@@ -39,6 +39,19 @@ const MAX_VALUE: usize = 64;
 /// Most suggestions shown.
 pub const MAX_SUGGESTIONS: usize = 8;
 
+/// Where a search looks (X4 W5). It is the user's choice for the window and stays between
+/// searches.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SearchScope {
+    /// The folder the search began in.
+    Folder,
+    /// The whole volume of that folder.
+    #[default]
+    Disk,
+    /// Every attached host volume and every disk or image open in the app.
+    AllDisks,
+}
+
 /// What a chip narrows by.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Spec {
@@ -48,8 +61,8 @@ pub enum Spec {
     Size(RangeInclusive<u64>),
     Modified(RangeInclusive<i64>),
     Created(RangeInclusive<i64>),
-    /// True: the folder the search began in. False: the whole volume.
-    Where(bool),
+    /// Where the search looks: the folder it began in, the whole volume, or every disk.
+    Where(SearchScope),
     Taken(RangeInclusive<i64>),
     Camera(String),
     Lens(String),
@@ -390,10 +403,21 @@ pub fn typed(key: &str, value: &str, now: DateTime<Local>) -> Option<Chip> {
             Some(chip("Taken", &l, Spec::Taken(r)))
         }
         "where" | "in" | "location" => match fold(value).replace(' ', "").as_str() {
-            "folder" | "thisfolder" => Some(chip("Location", "this folder", Spec::Where(true))),
-            "disk" | "thisdisk" | "everywhere" | "all" => {
-                Some(chip("Location", "this disk", Spec::Where(false)))
-            }
+            "folder" | "thisfolder" => Some(chip(
+                "Location",
+                "this folder",
+                Spec::Where(SearchScope::Folder),
+            )),
+            "disk" | "thisdisk" | "volume" | "thisvolume" => Some(chip(
+                "Location",
+                "this disk",
+                Spec::Where(SearchScope::Disk),
+            )),
+            "all" | "alldisks" | "everywhere" => Some(chip(
+                "Location",
+                "all disks",
+                Spec::Where(SearchScope::AllDisks),
+            )),
             _ => None,
         },
         "camera" => Some(chip("Camera", value, Spec::Camera(value.to_owned()))),
@@ -563,6 +587,7 @@ fn catalogue(now: DateTime<Local>) -> Vec<Chip> {
     }
     add("where", "folder");
     add("where", "disk");
+    add("where", "all");
     add("taken", "year");
     add("taken", "lastyear");
     add("gps", "yes");
@@ -645,12 +670,16 @@ fn catalogue_count(spec: &Spec, dicts: &[&Dictionaries]) -> Option<u32> {
         Spec::Label(colour) => (Field::Label, colour.to_string()),
         _ => return None,
     };
-    dicts.iter().find_map(|d| {
-        d.get(field)
-            .values()
-            .find(|m| m.text == text)
-            .map(|m| m.count)
-    })
+    // The same kind or label in several places counts all of them.
+    dicts
+        .iter()
+        .filter_map(|d| {
+            d.get(field)
+                .values()
+                .find(|m| m.text == text)
+                .map(|m| m.count)
+        })
+        .reduce(u32::saturating_add)
 }
 
 /// [`suggest`] with the values the place really holds (X2 §4.7): the dictionary values that
@@ -709,8 +738,22 @@ pub fn suggest_with(input: &str, now: DateTime<Local>, dicts: &[&Dictionaries]) 
                 }
             }
         }
-        found.sort_by_key(|c| std::cmp::Reverse(c.count));
+        // The same value in several places' dictionaries (All disks) is one chip with the
+        // counts added.
+        let mut merged: Vec<Chip> = Vec::with_capacity(found.len());
         for c in found {
+            match merged.iter_mut().find(|m| m.same(&c)) {
+                Some(m) => {
+                    m.count = match (m.count, c.count) {
+                        (Some(a), Some(b)) => Some(a.saturating_add(b)),
+                        (a, b) => a.or(b),
+                    };
+                }
+                None => merged.push(c),
+            }
+        }
+        merged.sort_by_key(|c| std::cmp::Reverse(c.count));
+        for c in merged {
             push(c, &mut out);
         }
     }
@@ -847,6 +890,78 @@ mod tests {
 
     fn now() -> DateTime<Local> {
         Local.with_ymd_and_hms(2026, 11, 17, 12, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn a_value_of_another_volume_is_offered_only_for_all_disks_and_counts_add_up() {
+        // The dictionaries of this disk, and of another volume that also holds pictures.
+        let here = Dictionaries::from_values(&[
+            (Field::Camera, "Canon EOS R6", 10),
+            (Field::Kind, "Picture", 10),
+        ]);
+        let there = Dictionaries::from_values(&[
+            (Field::Camera, "Canon EOS R6", 5),
+            (Field::Camera, "Canon EOS 5D", 7),
+            (Field::Kind, "Picture", 12),
+        ]);
+        let labels = |dicts: &[&Dictionaries]| -> Vec<(String, Option<u32>)> {
+            suggest_with("canon", now(), dicts)
+                .into_iter()
+                .map(|c| (c.label, c.count))
+                .collect()
+        };
+        // This disk: the other volume's camera is not offered.
+        assert_eq!(
+            labels(&[&here]),
+            [("Camera: Canon EOS R6".to_owned(), Some(10))]
+        );
+        // All disks: the union, one chip per value with the counts added, commonest first.
+        assert_eq!(
+            labels(&[&here, &there]),
+            [
+                ("Camera: Canon EOS R6".to_owned(), Some(15)),
+                ("Camera: Canon EOS 5D".to_owned(), Some(7)),
+            ]
+        );
+        let kind = suggest_with("pic", now(), &[&here, &there]);
+        assert_eq!(kind.first().and_then(|c| c.count), Some(22));
+        // Picture presets need a camera or lens in the scope: none here, so none offered.
+        let kinds_only = Dictionaries::from_values(&[(Field::Kind, "Picture", 3)]);
+        assert!(
+            !suggest_with("taken", now(), &[&kinds_only])
+                .iter()
+                .any(|c| matches!(c.spec, Spec::Taken(_)))
+        );
+        assert!(
+            suggest_with("taken", now(), &[&here])
+                .iter()
+                .any(|c| matches!(c.spec, Spec::Taken(_)))
+        );
+    }
+
+    #[test]
+    fn a_dictionary_not_ready_offers_only_typed_forms() {
+        for text in ["canon", "pic", "jpg", "2025", "taken", "red"] {
+            assert!(suggest_with(text, now(), &[]).is_empty(), "{text}");
+        }
+        let typed = suggest_with("camera:x", now(), &[]);
+        assert_eq!(typed.len(), 1);
+        assert!(typed[0].count.is_none());
+        assert_eq!(
+            typed_chip_scope("where:all"),
+            Some(SearchScope::AllDisks),
+            "where:all is All disks"
+        );
+        assert_eq!(typed_chip_scope("where:disk"), Some(SearchScope::Disk));
+        assert_eq!(typed_chip_scope("where:folder"), Some(SearchScope::Folder));
+    }
+
+    fn typed_chip_scope(input: &str) -> Option<SearchScope> {
+        let (key, value) = input.split_once(':')?;
+        match typed(key, value, now())?.spec {
+            Spec::Where(scope) => Some(scope),
+            _ => None,
+        }
     }
 
     #[test]

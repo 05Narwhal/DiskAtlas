@@ -45,9 +45,9 @@ use std::path::PathBuf;
 
 use crate::error::{CorruptKind, Corruption, Error, IoContext, Location, Result};
 use crate::search::fold::fold;
-use crate::search::index::{Index, NO_TIME};
+use crate::search::index::{Index, NO_SIZE, NO_TIME};
 use crate::search::kind::KindClass;
-use crate::search::meta::MetaCache;
+use crate::search::meta::{MetaCache, MetaKey, MetaSource, path_hash};
 
 /// First eight bytes of a saved dictionary file.
 pub const MAGIC: [u8; 8] = *b"DATLDICT";
@@ -357,6 +357,51 @@ impl Dictionaries {
         out.set(Field::Camera, Dict::from_counts(camera.0));
         out.set(Field::Lens, Dict::from_counts(lens.0));
         out
+    }
+
+    /// Dictionaries holding only the camera and lens values of the picture files of `index`
+    /// that `cache` has a record for. A file is looked up exactly as `refine` keys it
+    /// (`source.path` hashed, with the index's size and modified time), so a record of another
+    /// volume, or of a file that changed since it was read, never counts. One pass over the
+    /// entries.
+    pub fn pictures_of(index: &Index, cache: &MetaCache, source: &dyn MetaSource) -> Dictionaries {
+        let mut camera = Counter::default();
+        let mut lens = Counter::default();
+        if !cache.is_empty() {
+            let sizes = index.sizes();
+            let times = index.modified_times();
+            for entry in 1..index.len() {
+                if index.is_folder(entry) || index.kind_class(entry) != KindClass::Image {
+                    continue;
+                }
+                let Some(path) = source.path(entry) else {
+                    continue;
+                };
+                let slot = entry as usize;
+                let key = MetaKey {
+                    path_hash: path_hash(&path),
+                    size: sizes.get(slot).copied().unwrap_or(NO_SIZE),
+                    modified: times.get(slot).copied().unwrap_or(NO_TIME),
+                };
+                if let Some(meta) = cache.get(&key) {
+                    camera.add(&meta.camera);
+                    lens.add(&meta.lens);
+                }
+            }
+        }
+        let mut out = Dictionaries::default();
+        out.set(Field::Camera, Dict::from_counts(camera.0));
+        out.set(Field::Lens, Dict::from_counts(lens.0));
+        out
+    }
+
+    /// These dictionaries without any camera or lens value: a volume's own values never carry
+    /// pictures read elsewhere (those come from [`pictures_of`](Self::pictures_of) per index).
+    #[must_use]
+    pub fn without_pictures(mut self) -> Dictionaries {
+        self.set(Field::Camera, Dict::default());
+        self.set(Field::Lens, Dict::default());
+        self
     }
 
     /// Bytes held by every dictionary.
@@ -699,5 +744,74 @@ mod tests {
         let last = bad.len() - 1;
         bad[last] = 0xFF;
         assert!(load(&bad).is_err());
+    }
+
+    /// Paths as "volume/name", so two volumes with equal names hash apart.
+    struct Named(&'static str, Index);
+
+    impl MetaSource for Named {
+        fn path(&self, entry: u32) -> Option<String> {
+            Some(format!("{}/{}", self.0, self.1.name(entry)))
+        }
+
+        fn read(&self, _entry: u32) -> Option<crate::search::meta::FileMeta> {
+            None
+        }
+    }
+
+    #[test]
+    fn pictures_come_from_the_images_of_one_index_only() {
+        use crate::search::meta::FileMeta;
+        use crate::search::query::fixtures::{file, index, root};
+
+        let specs = [root("r"), file("a.jpg", 0), file("b.txt", 0)];
+        let key = |path: &str, size| MetaKey {
+            path_hash: path_hash(path),
+            size,
+            modified: NO_TIME,
+        };
+        let cam = |camera: &str| FileMeta {
+            camera: camera.to_owned(),
+            lens: "Lens A".to_owned(),
+            ..FileMeta::default()
+        };
+        let mut cache = MetaCache::new();
+        cache.insert(key("one/a.jpg", 10), cam("Canon"));
+        // The same file name on another volume, a text file with a camera, and a record of a
+        // file that changed size since it was read.
+        cache.insert(key("two/a.jpg", 10), cam("Nikon"));
+        cache.insert(key("one/b.txt", 10), cam("Leica"));
+        let one = Named("one", index(&specs));
+        let d = Dictionaries::pictures_of(&one.1, &cache, &one);
+        let cams: Vec<_> = d
+            .get(Field::Camera)
+            .values()
+            .map(|m| (m.text, m.count))
+            .collect();
+        assert_eq!(cams, [("Canon", 1)]);
+        assert_eq!(d.get(Field::Lens).len(), 1);
+        assert!(d.get(Field::Extension).is_empty());
+
+        let mut stale = MetaCache::new();
+        stale.insert(key("one/a.jpg", 99), cam("Canon"));
+        assert!(
+            Dictionaries::pictures_of(&one.1, &stale, &one)
+                .get(Field::Camera)
+                .is_empty()
+        );
+
+        // A volume with no record, and an empty cache, offer nothing.
+        let three = Named("three", index(&specs));
+        assert!(
+            Dictionaries::pictures_of(&three.1, &cache, &three)
+                .get(Field::Camera)
+                .is_empty()
+        );
+        assert!(
+            Dictionaries::pictures_of(&one.1, &MetaCache::new(), &one)
+                .get(Field::Camera)
+                .is_empty()
+        );
+        assert!(d.without_pictures().get(Field::Camera).is_empty());
     }
 }

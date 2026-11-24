@@ -37,6 +37,7 @@ use crate::assets::icon;
 use crate::components::menu::{Menu, MenuEvent, MenuItem};
 use crate::keymap::{BUTTON, controls};
 use crate::state::search::{Filters, Search};
+use crate::state::search_tags::SearchScope;
 use crate::theme::{
     Colors, Theme, metrics,
     scale::{radius, size, space, text},
@@ -102,7 +103,7 @@ impl Control {
     #[cfg(test)]
     fn item_count(self) -> usize {
         match self {
-            Control::Where => WHERE_LABELS.len(),
+            Control::Where => WHERE_SCOPES.len(),
             Control::Kind => KindClass::ALL.len(),
             Control::Size => SizeChoice::ALL.len(),
             Control::Modified => DateChoice::ALL.len(),
@@ -111,8 +112,12 @@ impl Control {
     }
 }
 
-/// The two scopes of the Where menu, in menu order: index 1 is `this_folder`.
-const WHERE_LABELS: [&str; 2] = ["This volume", "This folder"];
+/// The scopes of the Where menu, in menu order, with their labels (X4 W5).
+const WHERE_SCOPES: [(SearchScope, &str); 3] = [
+    (SearchScope::Folder, "This folder"),
+    (SearchScope::Disk, "This disk"),
+    (SearchScope::AllDisks, "All disks"),
+];
 
 /// A row of the Size menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,10 +238,7 @@ fn choose<Tz: TimeZone>(
     let mut next = filters.clone();
     match control {
         Control::Where => {
-            if index >= WHERE_LABELS.len() {
-                return None;
-            }
-            next.this_folder = index == 1;
+            next.scope = WHERE_SCOPES.get(index)?.0;
         }
         Control::Kind => {
             let class = *KindClass::ALL.get(index)?;
@@ -266,7 +268,7 @@ fn modified_index(filters: &Filters, remembered: usize) -> usize {
 /// True when `control` narrows the search (or, for Hidden items, widens it) and is drawn filled.
 fn is_active(control: Control, filters: &Filters) -> bool {
     match control {
-        Control::Where => filters.this_folder,
+        Control::Where => filters.scope != SearchScope::default(),
         Control::Kind => !filters.kinds.is_empty(),
         Control::Size => filters.size.is_some(),
         Control::Modified => filters.modified.is_some(),
@@ -294,7 +296,10 @@ fn control_text(control: Control, filters: &Filters, remembered_date: usize) -> 
     let name = control.name();
     match control {
         Control::Where => {
-            let scope = WHERE_LABELS[usize::from(filters.this_folder)];
+            let scope = WHERE_SCOPES
+                .iter()
+                .find(|(scope, _)| *scope == filters.scope)
+                .map_or("", |(_, label)| *label);
             format!("{name}: {scope}")
         }
         Control::Kind if !filters.kinds.is_empty() => format!("{name}: {}", kind_value(filters)),
@@ -323,10 +328,9 @@ fn menu_items(
     remembered_date: usize,
 ) -> Vec<(&'static str, bool)> {
     match control {
-        Control::Where => WHERE_LABELS
+        Control::Where => WHERE_SCOPES
             .iter()
-            .enumerate()
-            .map(|(index, label)| (*label, (index == 1) == filters.this_folder))
+            .map(|(scope, label)| (*label, *scope == filters.scope))
             .collect(),
         Control::Kind => KindClass::ALL
             .iter()
@@ -733,11 +737,21 @@ mod tests {
     #[test]
     fn where_chooses_the_scope() {
         let now = local(9, 0);
-        let folder = choose(Control::Where, 1, &filters(), &now).unwrap();
-        assert!(folder.this_folder);
-        let volume = choose(Control::Where, 0, &folder, &now).unwrap();
-        assert!(!volume.this_folder);
-        assert_eq!(choose(Control::Where, 2, &filters(), &now), None);
+        let folder = choose(Control::Where, 0, &filters(), &now).unwrap();
+        assert_eq!(folder.scope, SearchScope::Folder);
+        let disk = choose(Control::Where, 1, &folder, &now).unwrap();
+        assert_eq!(disk.scope, SearchScope::Disk);
+        let all = choose(Control::Where, 2, &disk, &now).unwrap();
+        assert_eq!(all.scope, SearchScope::AllDisks);
+        assert_eq!(choose(Control::Where, 3, &filters(), &now), None);
+        assert_eq!(
+            menu_items(Control::Where, &all, 0),
+            [
+                ("This folder", false),
+                ("This disk", false),
+                ("All disks", true)
+            ]
+        );
     }
 
     #[test]
@@ -792,7 +806,7 @@ mod tests {
     fn controls_read_their_value_when_active() {
         let now = local(9, 0);
         let mut f = filters();
-        assert_eq!(control_text(Control::Where, &f, 0), "Where: This volume");
+        assert_eq!(control_text(Control::Where, &f, 0), "Where: This disk");
         assert_eq!(control_text(Control::Kind, &f, 0), "Kind");
         assert_eq!(control_text(Control::Size, &f, 0), "Size");
         assert_eq!(control_text(Control::Modified, &f, 0), "Date modified");
@@ -806,7 +820,7 @@ mod tests {
             assert!(!is_active(control, &f));
         }
 
-        f = choose(Control::Where, 1, &f, &now).unwrap();
+        f = choose(Control::Where, 0, &f, &now).unwrap();
         f = choose(Control::Size, 2, &f, &now).unwrap();
         f = choose(Control::Modified, 3, &f, &now).unwrap();
         f = choose(Control::Kind, 3, &f, &now).unwrap();
@@ -857,8 +871,8 @@ mod tests {
         assert_eq!(first_checked(Control::Size, &filters(), 0), 0);
         assert_eq!(first_checked(Control::Modified, &filters(), 4), 0);
         assert_eq!(
-            menu_items(Control::Where, &filters(), 0)[0],
-            ("This volume", true)
+            menu_items(Control::Where, &filters(), 0)[1],
+            ("This disk", true)
         );
         assert_eq!(Control::Kind.item_count(), KindClass::ALL.len());
         assert_eq!(Control::Modified.item_count(), 6);

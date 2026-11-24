@@ -115,6 +115,25 @@ Start-of-session `unsafe` review: no asks from L (L3 done), P (P3 done) or F (F3
 
 S2 complete. Next unit: S3.
 
+## S3 status (session 1, 2026-11-24)
+
+Start-of-session `unsafe` review: no asks; `git diff dev...` of L, P and F adds no `unsafe`.
+
+- [x] **Cause of item 9 (*R*)** written in the design file: one process-wide picture dictionary (`meta_dicts`) was appended for every scope, and `with_meta(cache)` also baked the whole cache's cameras and lenses into every volume's saved dictionaries.
+- [x] **W6** (opus-engineer, lead reviewed): `Dictionaries::pictures_of(index, cache, source)` builds camera and lens values per index from its own image entries (same key as `refine`); `IndexStore` keeps them per source and recomputes in the background after a build, a live refresh, a refine that added records, and the cache load. `dictionaries(&[SourceId])` takes the scope; the global append and `with_meta` are gone, and `without_pictures()` strips old saved copies. Same value on several volumes = one chip with summed count. Neighbouring fix: `HostMeta::file` stops at `view_root()` (a Home view of C: built wrong paths, so its metadata reads failed).
+- [x] **W5, partly**: `Filters.scope: SearchScope { Folder, Disk, AllDisks }`, Where menu "This folder / This disk / All disks", `where:all`, the scope is kept across searches. All disks indexes every disk in scope (`want_scope`) and suggests from their union. **The list shows only the current disk's hits; other disks show as a line ("Also on other disks: D: 1204, Backup 33", "Still indexing E:").** A merged list needs `Listing`/`RowSource`/`Reach::Hit`/open/Properties to take hits from several indexes and sources: a listing redesign, so **stop-and-ask: Julian / Fable** (proposal: a parts-based `RowSource` with per-part id offsets, k-way merge of the parts' orders, a source on `Reach::Hit`).
+- Tests: 2 in `search_tags` (other volume's camera offered only for All disks, summed; no dictionaries → typed forms only), 1 lib (`pictures_of` keeps only the index's image records). `search` 66 + lib `search` 150 pass, clippy clean.
+- Open for the lead to decide at S3b: a kept "This folder" scope makes Ctrl+F with no text list the folder at once (`is_active` counts Folder); `pictures_of` holds the meta-cache mutex during its pass; All disks may push indexes over the 1.5 GiB budget.
+- [ ] **Not done:** screenshots of the running build (suggestions on a picture-free disk, the Where menu, the All disks line), dark and light; the ◆ checkpoint.
+
+### Left for S3b
+1. Julian's answer on the All disks merged list (build it, or accept the line).
+2. Run the build: check item 9 in the field on a disk with no pictures and on one with, every scope; shots dark and light.
+3. Decide the Ctrl+F / This folder point above.
+4. ◆ checkpoint: fmt, clippy, workspace tests, rebase, ff `dev`.
+
+S3 addresses items 14 (partly) and 9.
+
 ## Julian's items
 
 S1 addresses items 26 (lifecycle), 28 and 31. S2 addresses item 26 (indexing) and gives L2 the progress for item 11.

@@ -39,7 +39,7 @@ use super::index_store::{IndexEvent, IndexStore};
 use super::listing::{Listing, ListingEvent, LoadState};
 use super::navigation::{Location, Navigation, NavigationEvent};
 use super::scoped_search::{ScopedSearch, ScopedState, build_scoped};
-use super::search_tags::{Chip, Spec};
+use super::search_tags::{Chip, SearchScope, Spec};
 use super::settings::Settings;
 use super::sources::{Source, SourceId, SourceKind, Sources};
 use super::visibility::Visibility;
@@ -62,8 +62,9 @@ pub(super) const INDEX_BUDGET: usize = 1536 << 20;
 /// What narrows a search besides its text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filters {
-    /// Where: false is the whole volume, true is the folder shown when the search began.
-    pub this_folder: bool,
+    /// Where the search looks (Where menu): the folder shown when it began, its volume, or every
+    /// disk. Kept by the window between searches.
+    pub scope: SearchScope,
     /// The kinds to admit; empty admits any.
     pub kinds: KindSet,
     /// Data size in bytes.
@@ -81,7 +82,7 @@ pub struct Filters {
 impl Filters {
     /// True when anything but `include_hidden` is set.
     pub fn is_active(&self) -> bool {
-        self.this_folder
+        self.scope == SearchScope::Folder
             || !self.kinds.is_empty()
             || self.size.is_some()
             || self.modified.is_some()
@@ -103,7 +104,7 @@ impl Filters {
             Spec::Kind(class) => self.kinds = self.kinds.with(*class),
             Spec::Size(range) => self.size = Some(range.clone()),
             Spec::Modified(range) => self.modified = Some(range.clone()),
-            Spec::Where(folder) => self.this_folder = *folder,
+            Spec::Where(scope) => self.scope = *scope,
             _ => {}
         }
         self.chips.push(chip);
@@ -118,7 +119,7 @@ impl Filters {
             Spec::Kind(class) => self.kinds = self.kinds.without(class),
             Spec::Size(_) => self.size = None,
             Spec::Modified(_) => self.modified = None,
-            Spec::Where(_) => self.this_folder = false,
+            Spec::Where(_) => self.scope = SearchScope::Disk,
             _ => {}
         }
     }
@@ -219,6 +220,13 @@ pub struct Search {
     /// The folder whose hits stand in for a "This volume" search while the volume's index is
     /// not ready (the field says so).
     partial: Option<SharedString>,
+    /// What an All disks search found on the other disks (their names and counts), for a line in
+    /// the field: the list shows the hits of the disk the window is on.
+    elsewhere: Option<SharedString>,
+    /// Set when the query over the other disks is superseded.
+    elsewhere_cancel: Arc<AtomicBool>,
+    elsewhere_generation: u64,
+    elsewhere_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -255,8 +263,14 @@ impl Search {
                     }
                 }
                 IndexEvent::Finished(source) => {
-                    if this.active && this.current_source(cx) == Some(*source) {
+                    if !this.active {
+                        return;
+                    }
+                    if this.current_source(cx) == Some(*source) {
                         this.run_query(cx);
+                    } else if this.filters.scope == SearchScope::AllDisks {
+                        // Another disk's index arrived: its hits join the line in the field.
+                        this.run_elsewhere(cx);
                     }
                 }
             }),
@@ -303,6 +317,10 @@ impl Search {
             scoped: None,
             scoped_serial: 0,
             partial: None,
+            elsewhere: None,
+            elsewhere_cancel: Arc::default(),
+            elsewhere_generation: 0,
+            elsewhere_task: None,
             _subscriptions: subscriptions,
         };
         search.report(cx);
@@ -320,10 +338,56 @@ impl Search {
         });
     }
 
-    /// What the field can suggest for the current place: its index's values and the picture
-    /// values.
+    /// What the field can suggest (X4 W6): the values the scope's volumes hold. This folder and
+    /// This disk use the current volume's; All disks the union of every disk's. A volume whose
+    /// dictionaries are not ready contributes nothing.
     pub fn dictionaries(&self, cx: &App) -> Vec<Arc<Dictionaries>> {
-        self.store.read(cx).dictionaries(self.current_source(cx))
+        let sources: Vec<SourceId> = match self.filters.scope {
+            SearchScope::AllDisks => self.disk_sources(cx),
+            SearchScope::Folder | SearchScope::Disk => {
+                self.current_source(cx).into_iter().collect()
+            }
+        };
+        self.store.read(cx).dictionaries(&sources)
+    }
+
+    /// The sources an All disks search covers (X4 W5): every local drive of this computer and
+    /// every volume of a disk or image open in the app, not phones, network locations, archives,
+    /// snapshots or the partitions the computer itself needs.
+    fn disk_sources(&self, cx: &App) -> Vec<SourceId> {
+        let sources = self.sources.read(cx);
+        sources
+            .items()
+            .iter()
+            .filter(|source| {
+                indexable(source)
+                    && source.snapshot.is_none()
+                    && source.system.is_none()
+                    && match source.kind {
+                        SourceKind::Volume { .. } => true,
+                        SourceKind::Host => sources.is_local_drive(source.id),
+                        _ => false,
+                    }
+            })
+            .map(|source| source.id)
+            .collect()
+    }
+
+    /// Asks the store to index every disk an All disks search covers that has no index yet.
+    fn want_scope(&mut self, cx: &mut Context<Self>) {
+        if self.filters.scope != SearchScope::AllDisks {
+            return;
+        }
+        let missing: Vec<SourceId> = {
+            let store = self.store.read(cx);
+            self.disk_sources(cx)
+                .into_iter()
+                .filter(|id| matches!(store.state(*id), None | Some(IndexState::Absent)))
+                .collect()
+        };
+        for id in missing {
+            self.store.update(cx, |store, cx| store.want(id, cx));
+        }
     }
 
     /// Starts a search (Ctrl+F): remembers the folder shown, makes sure the current source gets
@@ -339,6 +403,7 @@ impl Search {
         if let Some(source) = self.current_source(cx) {
             self.store.update(cx, |store, cx| store.want(source, cx));
         }
+        self.want_scope(cx);
         cx.emit(SearchEvent::Changed);
         self.run_query(cx);
     }
@@ -382,7 +447,7 @@ impl Search {
 
     /// A line for the field about why the results are what they are, when there is one.
     pub fn notice(&self) -> Option<&SharedString> {
-        self.notice.as_ref()
+        self.notice.as_ref().or(self.elsewhere.as_ref())
     }
 
     /// The folder a "This volume" search shows the hits of for now, while the volume's index
@@ -416,8 +481,12 @@ impl Search {
         if self.filters == filters {
             return;
         }
+        let widened = self.filters.scope != filters.scope;
         self.filters = filters;
         cx.emit(SearchEvent::Changed);
+        if widened {
+            self.want_scope(cx);
+        }
         self.run_query(cx);
     }
 
@@ -425,6 +494,7 @@ impl Search {
     pub fn clear_filters(&mut self, cx: &mut Context<Self>) {
         let cleared = Filters {
             include_hidden: self.filters.include_hidden,
+            scope: self.filters.scope,
             ..Filters::default()
         };
         self.set_filters(cleared, cx);
@@ -473,7 +543,12 @@ impl Search {
         self.meta_progress = None;
         self.notice = None;
         self.text = SharedString::default();
-        self.filters = Filters::default();
+        // Where to look stays as the user left it.
+        self.filters = Filters {
+            scope: self.filters.scope,
+            ..Filters::default()
+        };
+        self.stop_elsewhere();
         self.active = false;
         self.last = None;
         self.origin = None;
@@ -513,10 +588,12 @@ impl Search {
             self.meta_progress = None;
             self.notice = None;
             self.partial = None;
+            self.stop_elsewhere();
             self.listing
                 .update(cx, |listing, cx| listing.leave_results(cx));
             return;
         }
+        self.run_elsewhere(cx);
         let Some(source) = self.current_source(cx) else {
             return;
         };
@@ -548,7 +625,7 @@ impl Search {
             .is_some_and(|source| matches!(source.kind, SourceKind::Host));
         // The folder's own index also holds the folders above it: a "This volume" search of it
         // keeps to the folder, so those are not shown as hits.
-        let origin = if filters.this_folder || from_folder {
+        let origin = if filters.scope == SearchScope::Folder || from_folder {
             self.origin
                 .as_ref()
                 .filter(|origin| origin.source() == source)
@@ -556,7 +633,7 @@ impl Search {
         } else {
             None
         };
-        self.partial = (from_folder && !filters.this_folder)
+        self.partial = (from_folder && filters.scope != SearchScope::Folder)
             .then(|| {
                 self.origin
                     .as_ref()
@@ -585,7 +662,7 @@ impl Search {
         self.meta_progress = (!meta.is_empty()).then(|| Arc::clone(&progress));
         self.notice = ((!meta.is_empty() || label.is_some()) && host_root.is_none())
             .then(|| "Not available inside disks".into());
-        let (cache, meta_dicts) = self.store.read(cx).meta();
+        let cache = self.store.read(cx).meta();
         self.progress_task = (!meta.is_empty()).then(|| {
             cx.spawn(async move |this, cx| {
                 loop {
@@ -622,30 +699,38 @@ impl Search {
                     let previous = last.as_ref().map(|(query, hits)| (query, hits.as_ref()));
                     let raw = search_index.search(&query, previous, &cancel)?;
                     let label_root = host_root.clone();
+                    let mut grew = false;
                     let mut shown = if meta.is_empty() {
                         None
                     } else {
-                        Some(refine_hits(
+                        let (kept, added) = refine_hits(
                             &search_index,
                             &raw,
                             &meta,
                             host_root,
-                            (&cache, &meta_dicts),
+                            &cache,
                             &cancel,
                             &progress,
-                        )?)
+                        )?;
+                        grew = added;
+                        Some(kept)
                     };
                     if let Some(colour) = label {
                         let base = shown.as_ref().unwrap_or(&raw);
                         shown = Some(label_hits(&search_index, base, colour, label_root));
                     }
-                    Some((query, raw, shown))
+                    Some((query, raw, shown, grew))
                 })
                 .await;
-            let Some((query, hits, shown)) = found else {
+            let Some((query, hits, shown, grew)) = found else {
                 return;
             };
             this.update(cx, |this, cx| {
+                if grew {
+                    // Files were read: this volume's picture values for the field change.
+                    this.store
+                        .update(cx, |store, cx| store.refresh_pictures(source, cx));
+                }
                 this.apply_hits(generation, index, query, hits, shown, cx)
             })
             .ok();
@@ -708,6 +793,150 @@ impl Search {
             return None;
         };
         Some((folder, item.label.to_string(), names))
+    }
+
+    /// Stops the query over the other disks and forgets what it found.
+    fn stop_elsewhere(&mut self) {
+        self.elsewhere_cancel.store(true, Ordering::Relaxed);
+        self.elsewhere_cancel = Arc::default();
+        self.elsewhere_generation += 1;
+        self.elsewhere_task = None;
+        self.elsewhere = None;
+    }
+
+    /// All disks (X4 W5): runs the query on every other disk whose index is ready, on the
+    /// background executor (one after the other, checking `cancel` between them), and puts how
+    /// many hits each has in the line the field shows. The list shows the hits of the disk the
+    /// window is on; the disks still indexing are named too. Nothing happens for the other scopes.
+    fn run_elsewhere(&mut self, cx: &mut Context<Self>) {
+        if self.filters.scope != SearchScope::AllDisks {
+            if self.elsewhere.is_some() || self.elsewhere_task.is_some() {
+                self.stop_elsewhere();
+            }
+            return;
+        }
+        // Keeps `elsewhere` shown until the new answer lands: the line does not flicker.
+        self.elsewhere_cancel.store(true, Ordering::Relaxed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.elsewhere_cancel = Arc::clone(&cancel);
+        self.elsewhere_generation += 1;
+        let generation = self.elsewhere_generation;
+        self.want_scope(cx);
+
+        // The disk the window is on is the list's own (a folder of a drive means the drive).
+        let here = self.current_source(cx).map(|source| {
+            self.sources
+                .read(cx)
+                .covering_drive(source)
+                .map_or(source, |(drive, _)| drive)
+        });
+        let mut ready: Vec<(SourceId, SharedString, Arc<Index>, Option<PathBuf>)> = Vec::new();
+        let mut pending: Vec<SharedString> = Vec::new();
+        {
+            let store = self.store.read(cx);
+            let sources = self.sources.read(cx);
+            for id in self.disk_sources(cx) {
+                if Some(id) == here {
+                    continue;
+                }
+                let Some(label) = sources.source(id).map(|source| source.label.clone()) else {
+                    continue;
+                };
+                match store.ready(id) {
+                    Some(index) => {
+                        let root = sources.host_root(id).map(Path::to_path_buf);
+                        ready.push((id, label, index, root));
+                    }
+                    None if !matches!(store.state(id), Some(IndexState::Failed(_))) => {
+                        pending.push(label);
+                    }
+                    None => {}
+                }
+            }
+        }
+        for (id, ..) in &ready {
+            self.store.update(cx, |store, _| store.touch(*id));
+        }
+        let (text, filters) = (self.text.clone(), self.filters.clone());
+        let meta = filters.meta_query();
+        let label = filters.label();
+        let cache = self.store.read(cx).meta();
+        self.elsewhere_task = Some(cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move {
+                    let progress = MetaProgress::default();
+                    let mut counts: Vec<(SourceId, SharedString, usize, bool)> = Vec::new();
+                    for (id, name, index, root) in ready {
+                        if cancel.load(Ordering::Relaxed) {
+                            return None;
+                        }
+                        // A view of a drive's index holds the rest of the drive too.
+                        let scope = (index.view_root() != 0).then(|| index.view_root());
+                        let query = make_query(&text, &filters, scope);
+                        let raw = index.search(&query, None, &cancel)?;
+                        let label_root = root.clone();
+                        let mut grew = false;
+                        let mut shown = if meta.is_empty() {
+                            None
+                        } else {
+                            let (kept, added) =
+                                refine_hits(&index, &raw, &meta, root, &cache, &cancel, &progress)?;
+                            grew = added;
+                            Some(kept)
+                        };
+                        if let Some(colour) = label {
+                            let base = shown.as_ref().unwrap_or(&raw);
+                            shown = Some(label_hits(&index, base, colour, label_root));
+                        }
+                        let count = shown.as_ref().unwrap_or(&raw).len();
+                        counts.push((id, name, count, grew));
+                    }
+                    Some(counts)
+                })
+                .await;
+            let Some(counts) = found else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                this.elsewhere_found(generation, counts, pending, cx);
+            })
+            .ok();
+        }));
+    }
+
+    /// The other disks' hit counts of the query of `generation` are in.
+    fn elsewhere_found(
+        &mut self,
+        generation: u64,
+        counts: Vec<(SourceId, SharedString, usize, bool)>,
+        pending: Vec<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        if generation != self.elsewhere_generation || !self.active {
+            return;
+        }
+        for (id, _, _, grew) in &counts {
+            if *grew {
+                self.store
+                    .update(cx, |store, cx| store.refresh_pictures(*id, cx));
+            }
+        }
+        let with_hits: Vec<String> = counts
+            .iter()
+            .filter(|(_, _, count, _)| *count > 0)
+            .map(|(_, name, count, _)| format!("{name} {count}"))
+            .collect();
+        let mut lines: Vec<String> = Vec::new();
+        if !with_hits.is_empty() {
+            lines.push(format!("Also on other disks: {}", with_hits.join(", ")));
+        }
+        if !pending.is_empty() {
+            let names: Vec<&str> = pending.iter().map(SharedString::as_ref).collect();
+            lines.push(format!("Still indexing {}", names.join(", ")));
+        }
+        self.elsewhere = (!lines.is_empty()).then(|| lines.join(". ").into());
+        cx.emit(SearchEvent::Changed);
     }
 
     /// Stops the query under way and drops its result: there is nothing to search yet.
@@ -782,10 +1011,10 @@ pub(super) const META_FILE: &str = "files.meta";
 /// The most bytes of a picture read for its details.
 const META_HEAD: u64 = 1 << 20;
 
-/// Reads the files of a host index for [`refine`].
-struct HostMeta {
-    index: Arc<Index>,
-    root: PathBuf,
+/// Reads the files of a host index for [`refine`], and names them for the picture dictionaries.
+pub(super) struct HostMeta {
+    pub(super) index: Arc<Index>,
+    pub(super) root: PathBuf,
 }
 
 impl HostMeta {
@@ -795,14 +1024,21 @@ impl HostMeta {
         if entry == 0 || entry >= self.index.len() {
             return None;
         }
+        // A view of a drive's index is rooted at a folder: the chain ends there, not at the
+        // drive's root (the source's root is that folder).
+        let top = self.index.view_root();
         let mut names = vec![self.index.name(entry)];
         let mut at = entry;
         for _ in 0..4096 {
             let parent = self.index.parent(at)?;
-            if parent == 0 {
+            if parent == top {
                 let mut path = self.root.clone();
                 path.extend(names.iter().rev());
                 return Some(path);
+            }
+            if parent == at {
+                // The index's own root, outside the view.
+                return None;
             }
             names.push(self.index.name(parent));
             at = parent;
@@ -869,12 +1105,12 @@ fn refine_hits(
     raw: &Hits,
     meta: &MetaQuery,
     root: Option<PathBuf>,
-    (cache, meta_dicts): (&Mutex<Option<MetaCache>>, &Mutex<Option<Arc<Dictionaries>>>),
+    cache: &Mutex<Option<MetaCache>>,
     cancel: &AtomicBool,
     progress: &MetaProgress,
-) -> Option<Hits> {
+) -> Option<(Hits, bool)> {
     let Some(root) = root else {
-        return Some(raw.retain(&[]));
+        return Some((raw.retain(&[]), false));
     };
     let source = HostMeta {
         index: Arc::clone(index),
@@ -897,26 +1133,16 @@ fn refine_hits(
         cancel,
         progress,
     );
-    if cache.len() != before {
-        set_meta_dicts(meta_dicts, cache);
-    }
     if cache.len() != before
         && let Some((path, dir)) = &file
         && let Err(error) = save_meta(dir, path, cache)
     {
         tracing::warn!(%error, "saving the file metadata cache failed");
     }
+    let grew = cache.len() != before;
     let mut keep = kept?;
     keep.sort_unstable();
-    Some(raw.retain(&keep))
-}
-
-/// Makes the camera and lens values of `cache` the suggestions' picture dictionaries.
-pub(super) fn set_meta_dicts(slot: &Mutex<Option<Arc<Dictionaries>>>, cache: &MetaCache) {
-    let dicts = Arc::new(Dictionaries::default().with_meta(cache));
-    if let Ok(mut guard) = slot.lock() {
-        *guard = Some(dicts);
-    }
+    Some((raw.retain(&keep), grew))
 }
 
 /// The hits that carry the colour label `colour` (host indexes only; a disk has no labels).
@@ -1767,7 +1993,7 @@ mod tests {
         };
         assert!(!hidden.is_active());
         let folder = Filters {
-            this_folder: true,
+            scope: SearchScope::Folder,
             ..Filters::default()
         };
         assert!(folder.is_active());
@@ -1791,7 +2017,7 @@ mod tests {
     #[test]
     fn the_query_carries_text_filters_and_scope() {
         let filters = Filters {
-            this_folder: true,
+            scope: SearchScope::Folder,
             kinds: KindSet::EMPTY.with(KindClass::Document),
             size: Some(5..=50),
             modified: Some(-3..=7),
@@ -1811,7 +2037,7 @@ mod tests {
                 extensions: filters.extensions(),
             }
         );
-        // The scope comes from the caller, not from `this_folder`.
+        // The scope comes from the caller, not from `scope`.
         assert_eq!(make_query("x", &filters, None).scope, None);
         assert_eq!(
             make_query("x", &Filters::default(), None),
@@ -2152,7 +2378,11 @@ mod tests {
                 // `activate` would ask for the root's index; this test is about the time before.
                 search.active = true;
                 search.origin = Some(here);
-                search.filters.this_folder = this_folder;
+                search.filters.scope = if this_folder {
+                    SearchScope::Folder
+                } else {
+                    SearchScope::Disk
+                };
             });
         });
         cx.run_until_parked();
@@ -2269,7 +2499,11 @@ mod tests {
             search.update(cx, |search, _| {
                 search.active = true;
                 search.origin = Some(here);
-                search.filters.this_folder = this_folder;
+                search.filters.scope = if this_folder {
+                    SearchScope::Folder
+                } else {
+                    SearchScope::Disk
+                };
             });
         });
         cx.run_until_parked();
