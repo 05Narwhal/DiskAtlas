@@ -8,7 +8,7 @@ Worktree `.worktrees/x5-k`, branch `x5-k-libraries`. Spec §5, decisions Y1 to Y
 |---|---|
 | K1 | done 2026-11-24 |
 | K2 | done 2026-11-24 |
-| K3 | not started |
+| K3 | done 2026-11-24 |
 | K4 | not started |
 
 ## Decisions made in K1
@@ -26,6 +26,12 @@ Worktree `.worktrees/x5-k`, branch `x5-k-libraries`. Spec §5, decisions Y1 to Y
   K1 checked the 20 moved files: each carried only Julian's copyright, and every commit touching them is his.
 - **No `#[non_exhaustive]` on `NodeKind`, `Metadata`, `VolumeInfo`, `Stream`, `AllocationMap`** in `atlas-fs-core` (removed in K1): every format builds `Metadata { .. }` literals and matches `Stream` exhaustively, which `non_exhaustive` forbids across crates. `JournalState` and the error types keep it. Adding a field to these types is therefore a 0.2 release. Bringing the attribute back needs constructors and every build site changed: a possible later unit, not K2/K3.
 - **`rust-version = "1.88"`** (the code uses let-chains; edition 2024).
+
+## Decisions made in K3
+
+- **Crate contents.** `atlas-partition`: `partition/{mod,apm,gpt,mbr}`. `atlas-dmg`: `udif` (with `udif/lzma`) and `plist`, depends on `atlas-hfsplus` (`lzfse_decode`). `atlas-sparsebundle`: `sparseimage` and `sparsebundle`, depends on `atlas-dmg` (`plist`). `atlas-dc42`, `atlas-vmdk`, `atlas-vdi`: one module each. `atlas-vhd`: `vhd` and `vhdx`. `atlas-luks`: `luks`, `kdf`, `xts`, `source` (all public; the shared crypto). `atlas-bitlocker`: `bitlocker`, `ccm`, depends on `atlas-luks` (`source`, `xts`, `kdf`). The `crypt/mod.rs` error helpers are copied into each crate. `image/mod.rs` (detect, sniff, `open`, `ImageFormat`) and `image/raw.rs` stay in the app and re-export: multi-module crates as `pub use atlas_dmg::{plist, udif};`, single-module ones as `pub use atlas_dc42 as dc42;`.
+- **Unlocking without probe.** `LockedVolume::unlock` mounts the decrypted payload, which needs the app's `fs::probe`. The libraries now take it as an argument: `pub type Mounter = fn(Arc<dyn BlockSource>) -> Result<Arc<dyn FileSystem>>` in `atlas-luks` (bitlocker uses the same), `mount(source, mounter)`, and a private wrapper type (opened volume + mounter) implements `LockedVolume`. `open`/`open_with_limits` are unchanged. The app's `probe.rs` passes its own mounter, which keeps today's error messages.
+- **Test fixtures used by `end_to_end.rs`** (`udif::tests::{Block, ChunkSpec, build}`, `sparsebundle::tests::plist_xml`, `plist::tests::HEADER`) become `test-util` fixtures as in K1.
 
 ## The recipe (K2 and K3 follow it for each crate)
 
@@ -87,3 +93,18 @@ Names: crate `atlas-<name>`, folder `X:/Documents/Coding/Projects/Libraries/Rust
 - **Left for K3.** Images, partitions, BitLocker, LUKS by the recipe; `cargo package --list` and `cargo publish --dry-run` (or `package --no-verify`) on all crates.
 - **Asks for other lanes.** None.
 - **Julian's items.** Item 1: all ten filesystem crates are extracted.
+
+### K3, 2026-11-24 (Opus lead, sonnet-builder built it in two batches)
+
+- **Done.** Nine more crates by the recipe and the K3 decisions above, each its own repo on `main` with one commit: `atlas-partition` (55 tests), `atlas-dmg` (62), `atlas-sparsebundle` (39), `atlas-dc42` (6), `atlas-vhd` (15), `atlas-vmdk` (9), `atlas-vdi` (6), `atlas-luks` (26), `atlas-bitlocker` (31), each plus its doctest; clippy `-D warnings` with all features clean; `#![forbid(unsafe_code)]` on all. `disk-atlas-lib` re-exports them (`partition` at the crate root, the images in `image/mod.rs`, crypt in `crypt/mod.rs`); `crates/app` unchanged. Worktree commits `b5dd677`, `071f630`.
+  - Moved back to the app: `image/udif_tests.rs` (sniffing a built dmg), `crypt/luks_tests.rs` and `crypt/bitlocker_tests.rs` (everything that unlocks through probe), `crypt/fuzz_seeds.rs` (whole; still `DISK_ATLAS_FUZZ_SEEDS`).
+  - Unlock: `atlas_luks::luks::Mounter`; `probe.rs` has `mount_unlocked(payload, "LUKS" | "BitLocker")` with the old bodies and messages.
+  - Fuzz: eight image targets moved to the libraries. `partition_map`, `luks_mount`, `bitlocker_mount` stay in the app (they probe); the luks target got its missing `argon2_total`, and the app's `fuzz/` crate builds again (`cargo check --bins`).
+  - Visibility added: test-util fixtures `udif::tests`, `plist::tests`, `sparsebundle::tests`, `dc42::fixtures`, `gpt::testutil`, `mbr::testutil`, `luks test_image`, `bitlocker_image`; doc-hidden pub `xts::AesKey` and `xts::tweak_of` (bitlocker's CCM uses them).
+  - `crypt/hdr.tmp` (a stray, unreferenced GPL-header fragment) deleted.
+- **Publish check, all 20 crates.** `cargo package` alone fails on every crate but core: it resolves `atlas-fs-core` on crates.io even with `--no-verify`. So the 20 were copied into a scratch workspace with sibling path deps and run through `cargo publish --dry-run --workspace` (cargo 1.98 publishes path deps through a local overlay): **all 20 packaged, built and verified, exit 0, no manifest warnings**. Largest is `atlas-luks` at 770 KB compressed (its LUKS fixtures). Cargo's verified upload order, a valid publish order for K4: fs-core, btrfs, dc42, fat, hfsplus, luks, ntfs, partition, vdi, vhd, vmdk, xfs, apfs, bitlocker, dmg, exfat, hfs, iso9660, sparsebundle, udf. Recipe step 7's "`publish --dry-run` waits for K3" is answered: use that workspace trick, or publish in that order.
+- **Checks.** Worktree: `cargo check -p disk-atlas-lib --all-targets`, `cargo check -p disk-atlas`, clippy on `disk-atlas-lib`; `cargo test -p disk-atlas-lib --lib` for `udif_tests` (1), `end_to_end` (18), `image::` (16), `mac::` (67), `crypt` (13, 2 ignored seed writers), `probe` (32). Not run: fuzzing (Windows).
+- **Surprises.** The library files were written LF (the app's are CRLF). The BitLocker probe test now runs the real 0x100000-round stretch (~0.5 s), because probe opens with default limits. `atlas-luks` needed `#[allow(clippy::large_enum_variant)]` on `AesKey` (fires only standalone).
+- **Left for K4.** `disk-atlas-lib` may still list crypto and image dependencies (`aes`, `argon2`, `hmac`, `pbkdf2`, `sha1`, `zeroize`, …) that only the moved code used; prune them in K4 when the export drops the `path` keys. Then the release (spec §5.3).
+- **Asks for other lanes.** None; no `unsafe` moved.
+- **Julian's items.** Item 1: all 20 libraries are extracted and pass a publish dry run; publishing itself is Julian's.
