@@ -134,9 +134,21 @@ Start-of-session `unsafe` review: no asks; `git diff dev...` of L, P and F adds 
 
 S3 addresses items 14 (partly) and 9.
 
+## S3 status (session 2, S3b, 2026-11-24)
+
+Start-of-session `unsafe` review: no asks; `git diff dev...` of L, P and F adds no `unsafe`.
+
+- [x] **Julian (2026-11-24): accept the "Also on other disks" line for X4.** The merged All-disks list is later work for a designed unit (parts-based `RowSource`, see S3 session 1). The line is not clickable: the status is one string painted inside the field, and per-disk targets would need the field's painting reworked. Proposed for the same later unit.
+- [x] **Ctrl+F / This folder decided:** the scope is not a filter. `Filters::is_active` no longer counts `SearchScope::Folder`, so a kept "This folder" with no text shows the folder as usual, not a recursive listing.
+- [x] **Field run** (debug, scratch profile, `DISK_ATLAS_INSTANCE=s3b`): while C: indexes, typing "ca" offers only "Name contains" (W6 unready case); the Where menu lists the three scopes; All disks shows "Still indexing X:, Volume (NTFS)". Shots dark: `shots/s3b-unready-dark.png`, `s3b-where-dark.png`, `s3b-alldisks-dark.png`.
+- [ ] **Not checked in the field (hand-check):** camera/lens offered on a picture disk and not on a picture-free one. The meta cache is not saved between runs, so it needs a picture search first (e.g. a `camera:` chip on a photo folder of X:, then the same text on the ext4 conformance image, This disk and All disks). Opening `target/conformance/ext4.img` from a path argument only selected it in its folder; double-clicking it in the shot tool did not open it either (not looked into). Light shots not taken. The unit tests cover the rule (2 in `search_tags`, 1 lib).
+- [x] **◆ Checkpoint:** fmt, clippy clean; lib 1,392 and the other crates pass; app 1,140 pass, 1 fails: the same `media::ffmpeg::tests::an_embedded_subtitle_track_is_extracted` as S2c (lane P's ask stands). Rebased on `dev` and `dev` fast-forwarded.
+
+S3 complete: item 9 done; item 14 done as accepted (line, not a merged list). Lane S has no units left in X4.
+
 ## Julian's items
 
-S1 addresses items 26 (lifecycle), 28 and 31. S2 addresses item 26 (indexing) and gives L2 the progress for item 11.
+S1 addresses items 26 (lifecycle), 28 and 31. S3 addresses item 9 and item 14 (as accepted by Julian: the other disks as a line). S2 addresses item 26 (indexing) and gives L2 the progress for item 11.
 
 ## Asks for other lanes
 
