@@ -23,6 +23,7 @@ pub mod checksum;
 pub mod columns;
 pub mod compress;
 pub mod device_access;
+pub mod device_sizes;
 pub mod dnd;
 pub mod extras;
 pub mod facts;

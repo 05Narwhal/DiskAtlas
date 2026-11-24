@@ -54,3 +54,30 @@ Julian's items addressed: 20 (causes found and fixed; the slow warm survey left 
 Checkpoint: see the commit below.
 
 Next: S3 (iPhone), Sonnet / medium.
+
+## S3 (2026-11-24, Sonnet): iPhone — item 3
+
+Start-of-session `unsafe` review: no new asks from P, L or K in this file. No `unsafe` added.
+
+Done (Y9):
+- **Names:** the iPhone's volumes are "Internal Storage" and "Apps" (`state/sources.rs::ios_volume_name`; was "Media").
+- **Photos entry:** a third volume "Photos" per ready iPhone, `platform/ios.rs::open_photos` (`Mode::Photos`: the same AFC media connection with `/DCIM` as the volume's root). It copies out with the normal copy and drag (same `IosFs`, same writer).
+- **Locked/untrusted:** `Mode::Photos` checks `/DCIM` exists on open; a phone without it says `ios::PHOTOS_MISSING` ("Unlock your iPhone and tap Trust. (A phone with no photos has no photo folder yet.)") instead of opening empty. A locked or untrusted phone as a whole still shows the existing DeviceWaiting row ("Unlock …" / "Trust this computer on …").
+- **Folder sizes over AFC:** new `state/device_sizes.rs::walk` (iterative, symlinks not followed, saturating, caps `MAX_ENTRIES` 200k / `MAX_TIME` 90 s / depth 64 per folder row, cancel flag; capped totals read "over …") and `Listing::spawn_device_sizes`: after a folder of an AFC source loads, its first 256 folder rows are measured one at a time in the background and each total lands on its row (`apply_totals`). Showing another folder drops the task and sets the flag.
+- Checks: `cargo check` and `cargo clippy -p disk-atlas -- -D warnings` clean; `cargo test -p disk-atlas --bin disk-atlas -- device_sizes platform::ios` 17 passed (1 new: walk on a temp tree, and cancel).
+
+Left:
+- **Not seen on a real iPhone** (none here): no screenshot. Photos open path, the Trust message and the size walk's speed over AFC are untested against a device. The walk shares the device's single worker thread, so navigation interleaves with it request by request.
+- Sizes are not cached between visits (walked again each time a folder loads); no running "…" state while a row is being measured (the cell is empty until its total lands).
+- The WPD-only iPhone row (photos only, via Windows' own driver) is unchanged; its storage names come from the device.
+
+Hand-check for Julian (iPhone plugged in, unlocked, trusted):
+1. The iPhone shows Photos, Internal Storage, Apps. Photos opens straight into the DCIM folders (100APPLE…); copy and drag a photo out.
+2. Internal Storage: folder rows get sizes after a few seconds each; moving to another folder stops the old walks.
+3. Lock the phone and re-plug: the row says to unlock / tap Trust; no empty Photos.
+
+Asks for other lanes: none.
+Surprises: none.
+Julian's items addressed: 3 (names, Photos, sizes, locked message), unverified on hardware.
+
+Checkpoint: dev fast-forward pending until committed below.

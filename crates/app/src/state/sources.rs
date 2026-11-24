@@ -571,6 +571,15 @@ fn wpd_twin(wpd_id: &str, ready: &[&str], apple_wpd: usize) -> bool {
         || (is_apple_wpd(wpd_id) && apple_wpd == 1 && ready.len() == 1)
 }
 
+/// What the sidebar calls one volume of an iPhone: the names Windows gives, and "Photos".
+fn ios_volume_name(object_id: &str) -> &'static str {
+    match object_id {
+        "photos" => "Photos",
+        "media" => "Internal Storage",
+        _ => "Apps",
+    }
+}
+
 /// The path that identifies an iPhone's row, so it never collides with a drive or a PnP id.
 fn ios_path(udid: &str) -> PathBuf {
     PathBuf::from(format!("ios:{udid}"))
@@ -637,26 +646,34 @@ fn ios_poll(
             let cache = cache
                 .get_or_insert_with(|| shared_cache(cell, dir.clone(), cache_bytes))
                 .clone();
-            let open = |media: bool| -> Result<Arc<ios::IosFs>, String> {
+            // Windows names the two volumes "Internal Storage" and "Apps"; "Photos" opens `/DCIM`
+            // as a volume of its own (x5 Y9).
+            let open = |object_id: &str| -> Result<Arc<ios::IosFs>, String> {
                 let cache = cache
                     .clone()
                     .ok_or_else(|| String::from("no cache folder"))?;
-                let label = String::from(if media { "Media" } else { "Apps" });
-                let fs = if media {
-                    ios::open_media(&device.udid, label, cache)
-                } else {
-                    ios::open_apps(&device.udid, label, cache)
-                };
-                fs.map_err(|error| error.to_string())
+                let label = String::from(ios_volume_name(object_id));
+                match object_id {
+                    "photos" => ios::open_photos(&device.udid, label, cache)
+                        .map_err(|_| ios::PHOTOS_MISSING.to_owned()),
+                    "media" => ios::open_media(&device.udid, label, cache)
+                        .map_err(|error| error.to_string()),
+                    _ => ios::open_apps(&device.udid, label, cache)
+                        .map_err(|error| error.to_string()),
+                }
             };
-            for (media, object_id, name) in [(true, "media", "Media"), (false, "apps", "Apps")] {
-                let opened = open(media);
+            for object_id in ["photos", "media", "apps"] {
+                let opened = open(object_id);
                 // Writes go through AFC, behind the app's own action and confirmation (3.7).
                 let writer = opened.as_ref().ok().cloned().map(PortableWriter::ios);
                 volumes.push(PortableOpened {
                     object_id: object_id.to_owned(),
-                    name: name.to_owned(),
-                    capacity: if media { device.capacity } else { None },
+                    name: ios_volume_name(object_id).to_owned(),
+                    capacity: if object_id == "media" {
+                        device.capacity
+                    } else {
+                        None
+                    },
                     fs: opened.map(|fs| fs as Arc<dyn FileSystem>),
                     writer,
                 });

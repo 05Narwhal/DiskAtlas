@@ -624,6 +624,8 @@ pub struct Listing {
     loaded_with_table: bool,
     /// The task resolving the totals of rows that were loaded before their table.
     resolve_task: Option<Task<()>>,
+    /// Measures the folder rows of an iPhone listing, one at a time (x5 Y9).
+    device_task: Option<(Task<()>, super::device_sizes::CancelOnDrop)>,
     /// When a re-sort by size may run (see [`ResortGuard`]).
     resort: ResortGuard,
     /// True while a re-sort by size waits for the guard.
@@ -706,6 +708,7 @@ impl Listing {
             load_epoch: 0,
             loaded_with_table: false,
             resolve_task: None,
+            device_task: None,
             resort: ResortGuard::default(),
             resort_wanted: false,
             resort_timer: None,
@@ -1268,6 +1271,71 @@ impl Listing {
             })
             .ok();
         }));
+    }
+
+    /// On an iPhone (AFC) a folder row has no index to read its size from: walks the folder rows
+    /// of the listing one at a time in the background and puts each total on its row as it
+    /// lands. The walk stops when another folder is shown (the task and its flag drop).
+    fn spawn_device_sizes(&mut self, cx: &mut Context<Self>) {
+        use super::device_sizes::{CancelOnDrop, MAX_FOLDERS, walk};
+        self.device_task = None;
+        if self.results.is_some() {
+            return;
+        }
+        let Some(location) = self.location.as_ref() else {
+            return;
+        };
+        let Some(source) = self.sources.read(cx).source(location.source()) else {
+            return;
+        };
+        if !matches!(source.kind, SourceKind::Portable { .. })
+            || source.fs.info().format != Some("AFC")
+        {
+            return;
+        }
+        let fs = Arc::clone(&source.fs);
+        let RowSource::Folder(rows) = &self.shown.rows else {
+            return;
+        };
+        let folders: Vec<(u32, NodeId)> = rows
+            .iter()
+            .filter(|(_, entry)| entry.kind == NodeKind::Directory)
+            .map(|(arrival, entry)| (arrival, entry.node))
+            .take(MAX_FOLDERS)
+            .collect();
+        if folders.is_empty() {
+            return;
+        }
+        let epoch = self.load_epoch;
+        let flag = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::clone(&flag);
+        let task = cx.spawn(async move |this, cx| {
+            let mut found: Vec<(u32, Totals)> = Vec::new();
+            let mut lower = false;
+            for (arrival, node) in folders {
+                let fs = Arc::clone(&fs);
+                let stop = Arc::clone(&cancel);
+                let done = cx
+                    .background_executor()
+                    .spawn(async move { walk(fs.as_ref(), node, &stop) })
+                    .await;
+                let Some((totals, partial)) = done else {
+                    return;
+                };
+                lower |= partial;
+                found.push((arrival, totals));
+                let items = found.clone();
+                let alive = this.update(cx, |this, cx| {
+                    if this.load_epoch == epoch {
+                        this.apply_totals(epoch, items, lower, cx);
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        });
+        self.device_task = Some((task, CancelOnDrop(flag)));
     }
 
     /// Puts resolved totals on the rows, and orders them again once when the list is sorted by
@@ -2281,6 +2349,7 @@ impl Listing {
             if self.host {
                 self.spawn_resolve_live(cx);
             }
+            self.spawn_device_sizes(cx);
             // Something changed while the folder was being read: read it again.
             if std::mem::take(&mut self.refresh_after_load) {
                 self.reload_in_place(cx);
