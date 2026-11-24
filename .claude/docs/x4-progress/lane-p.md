@@ -39,3 +39,5 @@ Surprises: running a dev build next to lane S's needed `DISK_ATLAS_INSTANCE=p4` 
 
 Asks for other lanes: none. No `unsafe`. No new dependency.
 Julian's items addressed: 1 (hand-check: a real textured OBJ+MTL, a GLB from Blender or Sketchfab, a PLY with colours; an OBJ with a texture in a subfolder).
+
+Checkpoint (end of P4): rebased on `dev` (S3b was in), clippy and the new tests re-run on the rebased tree, `dev` fast-forwarded with `git fetch . x4-p-quicklook:dev`. Lane P is done: P1 to P4.
