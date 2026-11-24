@@ -1171,10 +1171,9 @@ impl StorageBar {
                             Status::None
                         }
                     }
-                    Some(IndexState::Building { entries }) => Status::Reading(
-                        *entries,
-                        search.index_progress(current, cx),
-                    ),
+                    Some(IndexState::Building { entries }) => {
+                        Status::Reading(*entries, search.index_progress(current, cx))
+                    }
                     Some(IndexState::Ready(_)) => Status::Measuring,
                     Some(IndexState::Failed(_)) => Status::None,
                     Some(IndexState::Absent) | None => {

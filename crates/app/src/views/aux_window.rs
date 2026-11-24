@@ -716,6 +716,7 @@ pub fn caption_drag(bar: Stateful<Div>, window: &Window) -> Stateful<Div> {
 
 impl<V: Render + Focusable> Render for AuxFrame<V> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::platform::hover_guard::clear_on_leave(window, cx);
         let colors = Theme::get(cx).colors;
         let fullscreen = window.is_fullscreen();
         let covered = fullscreen && self.full_screen;

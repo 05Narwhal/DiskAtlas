@@ -26,6 +26,7 @@ pub mod global_shortcut;
 // Backend only (x2 S6 part a): the sidebar and mount wiring come in a later part.
 pub mod gvfs;
 pub mod hide;
+pub mod hover_guard;
 #[allow(dead_code)] // The undo record and its planning are pure and built everywhere.
 pub mod integration;
 pub mod ios;
