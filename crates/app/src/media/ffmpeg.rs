@@ -414,7 +414,18 @@ Hello there
             let cues = subtitles::parse(&bytes);
             assert_eq!(cues.len(), 1, "ass: {ass}");
             assert_eq!(cues[0].text, "Hello there");
-            assert!((cues[0].start - 0.5).abs() < 0.01);
+            // Some ffmpeg builds shift a muxed subtitle packet by a fraction of a
+            // second (a git build puts this one at 0.7), so the start gets a window
+            // and the cue's length is the exact check.
+            assert!(
+                (0.5..1.0).contains(&cues[0].start),
+                "start {} ass {ass}",
+                cues[0].start
+            );
+            assert!(
+                (cues[0].end - cues[0].start - 1.0).abs() < 0.01,
+                "ass {ass}"
+            );
         }
         // A stream that is not there is an error, not an empty success.
         assert!(tools.extract_subtitle(&clip, 9, false, None).is_err());
