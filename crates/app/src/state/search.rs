@@ -80,10 +80,10 @@ pub struct Filters {
 }
 
 impl Filters {
-    /// True when anything but `include_hidden` is set.
+    /// True when a filter is set. The scope and `include_hidden` are not filters: the scope is
+    /// kept between searches (X4 W5), so a kept "This folder" alone does not start a search.
     pub fn is_active(&self) -> bool {
-        self.scope == SearchScope::Folder
-            || !self.kinds.is_empty()
+        !self.kinds.is_empty()
             || self.size.is_some()
             || self.modified.is_some()
             || !self.chips.is_empty()
@@ -1985,7 +1985,7 @@ mod tests {
     }
 
     #[test]
-    fn only_filters_other_than_hidden_are_active() {
+    fn only_filters_are_active_not_scope_or_hidden() {
         assert!(!Filters::default().is_active());
         let hidden = Filters {
             include_hidden: true,
@@ -1996,7 +1996,7 @@ mod tests {
             scope: SearchScope::Folder,
             ..Filters::default()
         };
-        assert!(folder.is_active());
+        assert!(!folder.is_active());
         let kinds = Filters {
             kinds: KindSet::EMPTY.with(KindClass::Image),
             ..Filters::default()
