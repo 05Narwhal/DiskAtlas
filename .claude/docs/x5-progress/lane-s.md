@@ -25,4 +25,6 @@ Asks for other lanes: none.
 
 Surprises: `keybinds::display` cannot show `platform-…` chords (GPUI's `Keystroke::parse` rejects it); the default had to be written `cmd-shift-e`, as `chord_of` writes Win on Windows.
 
+Checkpoint: rebased on `dev`, `dev` fast-forwarded to the S1 commit.
+
 Next: S2 (indexing that never starts; C: without storage parts), Opus / high.
