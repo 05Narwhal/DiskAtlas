@@ -229,3 +229,7 @@ Julian's list of 28 items after testing X2, plus NTFS and more formats: the free
 ## X4. Resident process, media and NTFS (2026-11-21)
 
 Built 2026-11-21 to 2026-11-24 in four lanes (`x4-lanes.md`, spec `design/x4-resident-media-ntfs.md`): L chrome, list, sidebar and undo; S resident process, index speed and scopes; P Quick Look (video, fullscreen, subtitles, PDF zoom, 3D textures); F real images and the in-house NTFS reader with BitLocker checked end to end. All merged into `dev` on 2026-11-24. What still needs Julian's hardware or eyes, and what is known and unfixed: `x4-progress/hand-check.md`. Left for a later designed unit: a merged All-disks result list.
+
+## X5. Libraries, release, Quick Look and system fixes (2026-11-24)
+
+Julian's 22 items after testing X4: the format engines extracted as `atlas-*` crates (MIT OR Apache-2.0) under `Libraries\Rust` and made ready for crates.io; a fresh public GitHub repo with Windows release CI (unsigned, no updater, Julian the only author); Win+E also opening Start, Win+Shift+E as the default shortcut, Ctrl+C on dev runs, indexing that does not start; iPhone photos and sizes; Quick Look video habits, subtitles everywhere and their settings, the fullscreen Details overlay; storage bar animation, stuck hover, GLB thumbnails. Spec: `design/x5-release-libraries-media.md`. Plan, lanes S (Opus), P (Sonnet), L (Sonnet), K (Opus for K1, then Sonnet), rules and start prompts: `x5-lanes.md`. Planned 2026-11-24, not started.
