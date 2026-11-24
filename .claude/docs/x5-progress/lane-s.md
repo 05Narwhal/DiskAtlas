@@ -28,3 +28,29 @@ Surprises: `keybinds::display` cannot show `platform-…` chords (GPUI's `Keystr
 Checkpoint: rebased on `dev`, `dev` fast-forwarded to the S1 commit.
 
 Next: S2 (indexing that never starts; C: without storage parts), Opus / high.
+
+## S2 (2026-11-24, Opus): indexing that never starts; C: without parts — item 20 *R*
+
+Start-of-session `unsafe` review: **lane L `platform/hover_guard.rs::post_outside_move` accepted.** One `PostMessageW(hwnd, WM_MOUSEMOVE, 0, lparam)` to the window's own HWND, read from GPUI's window handle on the UI thread; a destroyed window makes the call fail harmlessly. Checked against GPUI 0.2.2 `events.rs`: the posted move sets `hovered` and calls `TrackMouseEvent(TME_LEAVE)`, which posts `WM_MOUSELEAVE` at once (the cursor is outside), so `hovered` goes false again with the position at -20000 and `needs_clearing` is false: no loop. `wParam` 0 means no button, so no drag starts. Lane L may fast-forward.
+
+Done (causes in the spec's "Changes during build"):
+- Reproduced cold and warm (scratch profiles, a renamed exe copy, `DISK_ATLAS_INSTANCE=s2`, `DISK_ATLAS_TRACE_INDEX=1`). Both finish with C: and X: ready and in parts (`shots/x5/s2-warm-1.png`, `s2-cold-1.png`, `s2-cold-x.png`). Cold: C: 280 s, X: 78 s. Warm: C: 172 s (catch-up survey 150 s), X: 93 s (survey 75 s).
+- `state/index_store.rs`: three lost paths fixed: a budget-dropped index is queued again when a window shows its volume; a loading listing holds builds at most `LISTING_HOLD` (2 s) with a timer that wakes the queue; `forget_window` restarts the queue. The trace's "index ready" line now gives MB held.
+- Published for lane L: `IndexStore::volume_progress(source) -> Option<VolumeProgress>` (phase with entries and fraction, plus whole-volume `kinds: Option<KindTotals>` kept across budget drops, `None` for service-built indexes).
+- Checks: `cargo clippy -p disk-atlas -- -D warnings` clean; `cargo test -p disk-atlas --bin disk-atlas -- index_store` 6 passed (1 new).
+
+Left:
+- **The warm catch-up survey is slow** (150 s on C: for ~1,000 changed folders, 75 s on X:), and the second drive waits behind it. That is the longest "nothing happens" Julian can see. Not a stall; a performance unit (`search::refresh` survey, `refresh_checked`). Candidate: show the saved index's parts at once (its `kinds` are known the moment it loads) and survey after; or run the two drives' surveys side by side. Needs a decision: a new unit, not S3.
+- Running category sizes during a full scan need `BuildProgress` to carry `KindTotals` (engine, `crates/lib/src/search/build.rs`); not built.
+- No screenshot of a stall: none reproduced on a one-window run. Resident mode with windows opened and closed mid-listing is covered by the `forget_window` fix but was not driven.
+
+Asks for other lanes:
+- **Lane L:** read `volume_progress` in the storage bar instead of `ensure_kinds` → `Index::kind_totals`: it keeps the parts when an index is dropped for the budget, and gives no parts (instead of all-zero ones) for a service-built index. `VolumePhase::Waiting` is "queued behind another drive", worth its own label ("Waiting for C:…" or similar).
+
+Surprises: another session's cleanup killed every `disk-atlas.exe` mid-run (no crash in the event log); test runs now use a renamed copy of the exe.
+
+Julian's items addressed: 20 (causes found and fixed; the slow warm survey left as a follow-up).
+
+Checkpoint: see the commit below.
+
+Next: S3 (iPhone), Sonnet / medium.

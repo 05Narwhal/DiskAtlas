@@ -294,7 +294,9 @@ impl Search {
             // The store forgets this window when it closes.
             {
                 let (store, id) = (store.clone(), cx.entity_id());
-                cx.on_release(move |_, cx| store.update(cx, |store, _| store.forget_window(id)))
+                cx.on_release(move |_, cx| {
+                    store.update(cx, |store, cx| store.forget_window(id, cx))
+                })
             },
         ];
         let search = Self {

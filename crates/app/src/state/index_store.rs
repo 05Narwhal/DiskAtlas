@@ -83,8 +83,41 @@ struct Window {
     current: Option<SourceId>,
     /// Its folder listing is loading: builds wait for it, unless somebody is searching.
     loading: bool,
+    /// When that listing started loading: builds wait for it only [`LISTING_HOLD`] (X5 S2).
+    loading_since: Option<Instant>,
     /// A search is on.
     searching: bool,
+}
+
+/// How long a folder listing holds back the index builds (X5 S2). The hold lets the first
+/// listing have the disk to itself; a listing that never ends (a folder on a device that stopped
+/// answering) no longer holds every build of the process for good.
+const LISTING_HOLD: Duration = Duration::from_secs(2);
+
+/// Where a volume's index stands, for the storage bar (X5 S2, read by lane L).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(dead_code, reason = "the storage bar (lane L) is the reader")]
+pub enum VolumePhase {
+    /// Queued behind another build (or held for the first listing).
+    Waiting,
+    /// Being built or loaded: `entries` read so far, `fraction` 0.0..=0.99 when the total is
+    /// known from a saved index.
+    Building { entries: u64, fraction: Option<f32> },
+    /// Ready to search.
+    Ready,
+    /// Could not be built.
+    Failed,
+}
+
+/// A volume's index state and the file bytes per kind class of the whole volume (X5 S2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(dead_code, reason = "the storage bar (lane L) is the reader")]
+pub struct VolumeProgress {
+    pub phase: VolumePhase,
+    /// The category sizes of the volume's last ready index. Kept when the index itself is
+    /// dropped for the memory budget, so the bar keeps its parts; `None` until a first index
+    /// is ready, and for an index from the index service (it has no file sizes).
+    pub kinds: Option<KindTotals>,
 }
 
 /// The indexes, their dictionaries, the build queue and the budget.
@@ -131,6 +164,12 @@ pub struct IndexStore {
     view_tasks: HashMap<SourceId, Task<()>>,
     /// The windows, by the id of their `Search`.
     windows: HashMap<EntityId, Window>,
+    /// The category sizes of each volume's last ready index (X5 S2), kept across budget drops.
+    kinds: HashMap<SourceId, KindTotals>,
+    /// The tasks that work out `kinds`, one per volume; a newer one replaces the older.
+    kind_tasks: HashMap<SourceId, Task<()>>,
+    /// Wakes the queue when the listing hold runs out (X5 S2).
+    hold_wake: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -206,6 +245,9 @@ impl IndexStore {
             no_service: HashSet::new(),
             view_tasks: HashMap::new(),
             windows: HashMap::new(),
+            kinds: HashMap::new(),
+            kind_tasks: HashMap::new(),
+            hold_wake: None,
             _subscriptions: subscriptions,
         };
         store.sync_sources(cx);
@@ -275,6 +317,52 @@ impl IndexStore {
             IndexState::Building { .. } => self.fractions.get(&id).copied(),
             _ => None,
         }
+    }
+
+    /// Where the index of `source` (or of the drive holding it) stands, and the volume's
+    /// category sizes (X5 S2). `None` for a source that is not indexed.
+    #[allow(dead_code, reason = "the storage bar (lane L) is the caller")]
+    pub fn volume_progress(&self, source: SourceId) -> Option<VolumeProgress> {
+        let id = self.covers.get(&source).copied().unwrap_or(source);
+        let phase = match self.indexes.get(&id)? {
+            IndexState::Absent => VolumePhase::Waiting,
+            IndexState::Building { entries } => VolumePhase::Building {
+                entries: *entries,
+                fraction: self.fractions.get(&id).copied(),
+            },
+            IndexState::Ready(_) => VolumePhase::Ready,
+            IndexState::Failed(_) => VolumePhase::Failed,
+        };
+        Some(VolumeProgress {
+            phase,
+            kinds: self.kinds.get(&id).copied(),
+        })
+    }
+
+    /// Works out, on the background executor, the category sizes of `source`'s new ready
+    /// `index` and keeps them (X5 S2). An index from the service has no sizes: none are kept.
+    fn cut_kinds(&mut self, source: SourceId, index: Arc<Index>, cx: &mut Context<Self>) {
+        if self.service.contains_key(&source) {
+            self.kinds.remove(&source);
+            self.kind_tasks.remove(&source);
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            let totals = cx
+                .background_executor()
+                .spawn(async move { index.kind_totals(index.view_root()) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.kind_tasks.remove(&source);
+                if this.indexes.contains_key(&source) {
+                    this.kinds.insert(source, totals);
+                    cx.emit(IndexEvent::Changed);
+                }
+            })
+            .ok();
+        });
+        // Replacing the old task stops it.
+        self.kind_tasks.insert(source, task);
     }
 
     /// The finished index of `source`, shared; `None` until it is ready.
@@ -472,21 +560,41 @@ impl IndexStore {
     ) {
         let slot = self.windows.entry(window).or_default();
         let moved = slot.current != current;
+        // A listing that goes on loading keeps the time it started.
+        let loading_since = match (loading, slot.loading_since) {
+            (true, Some(at)) if !moved => Some(at),
+            (true, _) => Some(Instant::now()),
+            (false, _) => None,
+        };
         *slot = Window {
             current,
             loading,
+            loading_since,
             searching,
         };
-        if moved && let Some(source) = current {
-            self.queue
-                .prioritize(self.covers.get(&source).copied().unwrap_or(source));
+        if let Some(source) = current {
+            let owner = self.covers.get(&source).copied().unwrap_or(source);
+            // X5 S2: an index dropped for the memory budget is `Absent` and in no queue. Shown
+            // again, it is built (or loaded) again; before, it stayed absent for good, and its
+            // drive's storage bar had no parts.
+            if matches!(self.indexes.get(&owner), Some(IndexState::Absent))
+                && !self.queue.waiting.contains(&owner)
+            {
+                self.queue.push(owner);
+                self.why.entry(owner).or_insert("shown again after a drop");
+            }
+            if moved {
+                self.queue.prioritize(owner);
+            }
         }
         self.start_next(cx);
     }
 
-    /// A window is gone.
-    pub fn forget_window(&mut self, window: EntityId) {
+    /// A window is gone. A build its listing held back may start now (X5 S2: before, nothing
+    /// woke the queue when the last loading window closed).
+    pub fn forget_window(&mut self, window: EntityId, cx: &mut Context<Self>) {
         self.windows.remove(&window);
+        self.start_next(cx);
     }
 
     /// The sources the windows are at; a source inside a drive counts as the drive, whose index
@@ -611,6 +719,8 @@ impl IndexStore {
             self.dicts.remove(&id);
             self.pictures.remove(&id);
             self.picture_tasks.remove(&id);
+            self.kinds.remove(&id);
+            self.kind_tasks.remove(&id);
             self.used.remove(&id);
             self.queue.remove(id);
             // Dropping the job sets its cancel flag.
@@ -801,8 +911,29 @@ impl IndexStore {
             return;
         }
         let searching = self.windows.values().any(|window| window.searching);
-        let loading = self.windows.values().any(|window| window.loading);
-        if !searching && loading {
+        let now = Instant::now();
+        // X5 S2: a listing holds the builds for LISTING_HOLD at most, and a timer wakes the
+        // queue when the hold runs out (before, a listing that never ended held every build).
+        let hold = self
+            .windows
+            .values()
+            .filter(|window| window.loading)
+            .filter_map(|window| window.loading_since)
+            .map(|since| LISTING_HOLD.saturating_sub(now.duration_since(since)))
+            .filter(|left| !left.is_zero())
+            .max();
+        if !searching && let Some(left) = hold {
+            if !self.queue.waiting.is_empty() && self.hold_wake.is_none() {
+                index_trace::line(|| format!("builds held {} ms for a listing", left.as_millis()));
+                self.hold_wake = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(left).await;
+                    this.update(cx, |this, cx| {
+                        this.hold_wake = None;
+                        this.start_next(cx);
+                    })
+                    .ok();
+                }));
+            }
             return;
         }
         while let Some(id) = self.queue.pop() {
@@ -1164,9 +1295,11 @@ impl IndexStore {
         let mut keep: HashSet<SourceId> = self.currents().collect();
         keep.insert(source);
         self.enforce_budget(&keep, cx);
-        if matches!(self.indexes.get(&source), Some(IndexState::Ready(_))) {
+        if let Some(IndexState::Ready(index)) = self.indexes.get(&source) {
+            let index = Arc::clone(index);
             self.refresh_views(source, cx);
             self.refresh_pictures(source, cx);
+            self.cut_kinds(source, index, cx);
         }
         cx.emit(IndexEvent::Changed);
         cx.emit(IndexEvent::Finished(source));
@@ -1327,7 +1460,11 @@ impl IndexStore {
         match result {
             Ok(Some((index, dicts))) => {
                 index_trace::line(|| {
-                    format!("source {id:?}: index ready, {} entries", index.len())
+                    format!(
+                        "source {id:?}: index ready, {} entries, {} MB held",
+                        index.len(),
+                        index.heap_bytes() >> 20
+                    )
                 });
                 let index = Arc::new(index);
                 // A saved copy may hold picture values read on other volumes: they are not this
@@ -1349,6 +1486,7 @@ impl IndexStore {
                     }
                     self.refresh_views(id, cx);
                     self.refresh_pictures(id, cx);
+                    self.cut_kinds(id, Arc::clone(&index), cx);
                 }
                 cx.emit(IndexEvent::Ready { source: id, index });
             }
@@ -1471,6 +1609,31 @@ mod tests {
         assert_eq!(queue.pop(), Some(id(1)));
         assert_eq!(queue.pop(), Some(id(3)));
         assert_eq!(queue.pop(), None);
+    }
+
+    /// X5 S2: an index dropped for the budget is `Absent` and in no queue; a window showing its
+    /// volume queues it again (before, it stayed absent for good).
+    #[gpui::test]
+    fn a_dropped_index_is_queued_again_when_a_window_shows_it(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        cx.update(|cx| cx.set_global(Settings::defaults()));
+        let sources = cx.new(Sources::new);
+        let store = cx.new(|cx| IndexStore::new(sources, cx));
+        let window = cx.new(|_| ()).entity_id();
+        cx.update(|cx| {
+            store.update(cx, |store, cx| {
+                store.indexes.insert(id(7), IndexState::Absent);
+                assert!(!store.queue.waiting.contains(&id(7)));
+                // The window's listing is loading, so nothing starts and the queue can be seen.
+                store.report(window, Some(id(7)), true, false, cx);
+                assert_eq!(store.queue.waiting.front(), Some(&id(7)));
+                assert!(
+                    store
+                        .volume_progress(id(7))
+                        .is_some_and(|p| p.phase == VolumePhase::Waiting)
+                );
+            });
+        });
     }
 
     #[gpui::test]
