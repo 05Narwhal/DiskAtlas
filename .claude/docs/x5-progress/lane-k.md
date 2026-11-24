@@ -9,7 +9,7 @@ Worktree `.worktrees/x5-k`, branch `x5-k-libraries`. Spec §5, decisions Y1 to Y
 | K1 | done 2026-11-24 |
 | K2 | done 2026-11-24 |
 | K3 | done 2026-11-24 |
-| K4 | not started |
+| K4 | done 2026-11-24 |
 
 ## Decisions made in K1
 
@@ -108,3 +108,20 @@ Names: crate `atlas-<name>`, folder `X:/Documents/Coding/Projects/Libraries/Rust
 - **Left for K4.** `disk-atlas-lib` may still list crypto and image dependencies (`aes`, `argon2`, `hmac`, `pbkdf2`, `sha1`, `zeroize`, …) that only the moved code used; prune them in K4 when the export drops the `path` keys. Then the release (spec §5.3).
 - **Asks for other lanes.** None; no `unsafe` moved.
 - **Julian's items.** Item 1: all 20 libraries are extracted and pass a publish dry run; publishing itself is Julian's.
+
+### K4, 2026-11-24 (Opus lead, built inline)
+
+- **Done.**
+  - `tools/release/export.ps1` (+ `denylist.txt`): copies `git ls-files` minus `.claude/`, `shots/`, `graphify-out/`, `.worktrees/`, `target/`, `dist/`, every `CLAUDE.md` and the denylist (which holds `tools/release/*` itself); strips absolute `path = "X:/…"` keys from every `Cargo.toml` and lets `cargo metadata` move `Cargo.lock` onto crates.io (fails until the libraries are published, and says so); scans text files for the git email, `X:\`, `C:\Users\<USERNAME>`, Claude, Anthropic, co-author trailers, and README images missing from the export; writes `<Out>.scan.txt`; commits once on `main` as git `user.name`/`user.email`, no trailer, only when the scan is clean (or `-CommitAnyway`).
+  - Public files: README rewritten (what it does, download + SmartScreen note, no-updater note, build steps, library table, layout), `THIRD-PARTY.md` (FFmpeg 9.1 gyan essentials GPL-3.0, PDFium, vendored libarchive/ext4-view/xattr, Atkinson fonts OFL), `CONTRIBUTING.md`, `SECURITY.md` (GitHub private reporting), `CONTRIBUTORS.md` (placeholder names removed), issue forms (bug, feature, security link).
+  - CI (`ci.yml`): on `main` pushes and PRs: fmt, `cargo check --workspace --all-targets --locked` on Windows/macOS/Linux, clippy + tests on Windows only; fuzz smoke moved to weekly + manual. `release.yml`: on `v*`, checks the tag equals the workspace version, runs `tools/package-windows.ps1`, writes `SHA256SUMS.txt`, `gh release create` with both (pre-release when the version has `-`).
+  - No updater: none exists (no HTTP client crate in the workspace, no update check).
+  - Pruned from `disk-atlas-lib` and the workspace: `aes`, `argon2`, `hmac`, `pbkdf2`, `sha1`, `sha2-next`, `zeroize`, `lzfse_rust` (only the moved code used them).
+  - Scrubbed from tracked files: 15 `` `.claude/docs/…` `` references in rustdoc (now just the design file name), "Tell Claude" and `X:\` defaults in `make-bitlocker-test-vhd.ps1`, `C:\Users\Julian` in a `sources.rs` test (now `someone`), `X:\` in two test strings and a bench doc, `.gitignore`'s `.claude/settings.local.json` line (now `settings.local.json`, same effect).
+  - `hand-check.md` created with the release part: publish loop in K3's order, screenshot, export, push, tag.
+- **Export dry run** (scratchpad, before publishing): 864 files; scan 0 for every pattern except `docs/screenshots/main-dark.png` missing; `Cargo.lock` not moved (libraries unpublished). Test commit with `-CommitAnyway`: one commit by `05Narwhal`, no trailer, no excluded path, largest file 0.9 MB.
+- **Checks.** `cargo check -p disk-atlas-lib --all-targets`, `-p disk-atlas`, `-p disk-atlas-installer -p disk-atlas-index-service --all-targets`; clippy `-D warnings` on `disk-atlas-lib`; the two tests whose strings changed (`names_below…`, `resident_run_value…`). Not run: the workflows (need GitHub), macOS/Linux builds.
+- **Deviation.** The scan checks `C:\Users\<this user>` rather than every `C:\Users`: 14 generic test paths (`C:\Users\a`, `C:\Users\Public`) would otherwise block every export.
+- **Left for Julian** (hand-check): publish the 20 crates, take a README screenshot without private folders (existing `shots/` show `.claude`, the iPhone name, personal pins), rerun the export, create the public repo, push, tag.
+- **Asks for other lanes.** None. Note for the final session: the export takes tracked files only, so commit before exporting.
+- **Julian's items.** Item 22 (GitHub release) ready to run; item 1 waits only on publishing.
