@@ -20,6 +20,8 @@ default = ["rar"]
 rar = ["dep:disk-atlas-libarchive-sys"]
 
 [dependencies]
+atlas-fs-core.workspace = true
+atlas-hfsplus.workspace = true
 disk-atlas-libarchive-sys = { workspace = true, optional = true }
 aes.workspace = true
 argon2.workspace = true
@@ -49,6 +51,7 @@ thiserror.workspace = true
 # lzma-rs only encodes test fixtures; UDIF LZMA chunks use the in-house
 # decoder in image/udif/lzma.rs.
 [dev-dependencies]
+atlas-hfsplus = { workspace = true, features = ["test-util"] }
 lzma-rs.workspace = true
 
 [target.'cfg(windows)'.dependencies]

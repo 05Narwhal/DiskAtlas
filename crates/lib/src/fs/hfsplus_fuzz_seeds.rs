@@ -18,11 +18,11 @@
 use std::fs;
 use std::path::Path;
 
-use super::compression::fixtures::{
+use crate::fs::hfsplus::compression::fixtures::{
     content, header, lzfse, lzvn, lzvn_literals, offsets_fork, pieces, zlib, zlib_fork,
 };
-use super::links::{DIR_PRIVATE_FOLDER, FILE_PRIVATE_FOLDER};
-use super::test_volume::{
+use crate::fs::hfsplus::links::{DIR_PRIVATE_FOLDER, FILE_PRIVATE_FOLDER};
+use crate::fs::hfsplus::test_volume::{
     FileSpec, MIN_JOURNAL, ROOT, TestJournal, TestList, VolumeBuilder, XattrValue, changed_blocks,
     wrap,
 };
@@ -43,7 +43,7 @@ fn volumes() -> Vec<(&'static str, Vec<u8>)> {
             ROOT,
             "data.bin",
             17,
-            FileSpec::regular(0).modified(super::test_volume::MODIFIED + 99),
+            FileSpec::regular(0).modified(crate::fs::hfsplus::test_volume::MODIFIED + 99),
         )
         .file(
             ROOT,
@@ -343,11 +343,11 @@ fn write_fuzz_seeds() {
 /// starts on the valid path.
 #[test]
 fn journaled_seeds_replay() {
-    use super::journal::JournalState;
-    use super::test_volume::source;
+    use crate::fs::hfsplus::journal::JournalState;
+    use crate::fs::hfsplus::test_volume::source;
 
     for (name, image) in journaled_volumes() {
-        let fs = super::mount(source(image)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let fs = crate::fs::hfsplus::mount(source(image)).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(
             fs.journal(),
             &JournalState::Replayed {
@@ -369,8 +369,9 @@ fn compressed_seeds_decode() {
 
     for (_, name, decmpfs, fork) in compressed_files() {
         let fork: Arc<dyn BlockSource> = Arc::new(MemSource::new(fork.unwrap_or_default()));
-        let source = super::compression::open(&decmpfs, 1, &mut || Ok(Arc::clone(&fork)))
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let source =
+            crate::fs::hfsplus::compression::open(&decmpfs, 1, &mut || Ok(Arc::clone(&fork)))
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
         let expected = if source.len() == 3000 {
             content(3000)
         } else {

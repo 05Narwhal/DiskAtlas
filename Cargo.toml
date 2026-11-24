@@ -27,6 +27,11 @@ homepage = "https://github.com/05Narwhal/DiskAtlas"
 disk-atlas-lib = { path = "crates/lib" }
 disk-atlas-libarchive-sys = { path = "crates/libarchive-sys" }
 
+# Core traits and types of the filesystem readers (K1: extracted from the engine; crate lives outside this repo).
+atlas-fs-core = { version = "0.1", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-fs-core" }
+# HFS+ and HFSX reader (K1: extracted from the engine; crate lives outside this repo).
+atlas-hfsplus = { version = "0.1", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-hfsplus" }
+
 # ext2/3/4 reader (lead session, 2026-11-16; MIT OR Apache-2.0, 1.0.0 released
 # 2026-09-14, no unsafe, reads through its own positional-read trait).
 ext4-view = "1"

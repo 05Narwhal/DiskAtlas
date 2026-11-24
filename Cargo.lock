@@ -519,6 +519,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-fs-core"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "atlas-hfsplus"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+ "lzfse_rust",
+ "miniz_oxide 0.8.9",
+]
+
+[[package]]
 name = "atomic"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1983,6 +1999,8 @@ version = "26.0.1-alpha"
 dependencies = [
  "aes 0.9.4",
  "argon2",
+ "atlas-fs-core",
+ "atlas-hfsplus",
  "base64 0.22.1",
  "bzip2",
  "disk-atlas-libarchive-sys",

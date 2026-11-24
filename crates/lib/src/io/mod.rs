@@ -15,8 +15,8 @@
 
 //! Block layer: positional reads over devices, images and slices of either.
 
-pub mod block;
+pub use atlas_fs_core::io::{block, file};
+
 pub mod cache;
 pub mod device;
-pub mod file;
 pub mod space;
