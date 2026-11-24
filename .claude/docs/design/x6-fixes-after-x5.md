@@ -14,7 +14,7 @@ Written by the Opus lead on 2026-11-24 from Julian's list after testing X5 (11 i
 2. **This machine is Julian's machine.** Seelen UI, G-SYNC (on) and the NVIDIA overlay (on) are all present here, so items 1 and 8 can be reproduced in-session, except that the keyboard hook skips injected keys (item 1 needs a real keyboard: write the steps for Julian).
 3. Julian's screenshots are in the main checkout, untracked: `X:\Documents\Coding\Projects\Desktop-Apps\Cargo\disk-atlas\shots\x6\julian-*.png` (hover-a, hover-b: minimize button stuck; fs-pdf, fs-glb: format controls under the fullscreen top bar; ql-title: clipped header; mkv: the "ffmpeg too old" notice).
 
-Item numbers are Julian's list in order: 1 Win+E opens Seelen's start menu *R*, 2 hover that stays on *R*, 3 volume slider *R*, 4 format controls unreachable in fullscreen, 5 Quick Look title cut off, 6 iPhone "Photos" duplicates "Internal Storage", 7 thumbnail loading spinner, 8 fullscreen flicker, NVIDIA overlay icons and choppy video *R*, 9 skip animation, 10 MKVs that do not play *R*, 11 indexing glow on the storage bar.
+Item numbers are Julian's list in order: 1 Win+E opens Seelen's start menu *R*, 2 hover that stays on *R*, 3 volume slider *R*, 4 format controls unreachable in fullscreen, 5 Quick Look title cut off, 6 iPhone "Photos" duplicates "Internal Storage", 7 thumbnail loading spinner, 8 fullscreen flicker, NVIDIA overlay icons and choppy video *R*, 9 skip animation, 10 MKVs that do not play *R*, 11 indexing glow on the storage bar, 12 sidebar entries under a disk that open to "does not exist" (added 2026-11-25, screenshot `julian-sidebar-ghosts.png`: under C: "NTFS volume" and "Recycle Bin", under X: "User S-1-5-21-…" rows beside the real "Server & Data").
 
 ## 1. Decisions
 
@@ -31,6 +31,7 @@ Item numbers are Julian's list in order: 1 Win+E opens Seelen's start menu *R*, 
 | Z9 | **Skip animation: side ripple.** On ← / →, on the side skipped toward (left for back, right for forward, vertically centred, inset from the edge): a soft glass circle (top bar's glass) with three chevrons lighting one after another in the skip direction (staggered ~80 ms) and "5 s" under them. Repeated presses stack ("10 s", "15 s") and restart the chevron run; the badge fades out ~500 ms after the last press. Durations from `theme::motion`. Reduced motion: static chevrons, fade only. Replaces X5's centred "⟲ 5" badge. | Item 9, Julian chose it. |
 | Z10 | **Dev runs decode everything the installed app does.** Cause (found by the lead, 2026-11-24): this PC has no current ffmpeg; the only one is the 2013 `N-55702` build in Python's `Scripts` folder, which plays H.264 only. The installer bundles ffmpeg 9.1 beside the exe, but `cargo run` has none, so dev runs fall back to the 2013 build (X5 P1 tested with a 9.1 that existed only in a scratch folder). Fix: `tools/dev-setup.ps1` downloads the same pinned ffmpeg 9.1 essentials build `tools/package-windows.ps1` uses (one shared definition of URL and checksum) into `%LOCALAPPDATA%\DiskAtlas\ffmpeg`, which `media::ffmpeg::locate` already searches before `PATH`. Then check the first four folders of Julian's "Movies to watch" play in a dev run, and say in the hand-check how to test (run the script once, or test the installed build). | Item 10 *R*, Julian chose the script. Not a bug of the installed app. |
 | Z11 | **Indexing glow.** The bar holds still while indexing; every ~2.5 s a soft narrow highlight (~15 % of the bar's width, theme accent at low alpha) runs left to right across the **uncounted part only** in ~900 ms, then pauses. Category segments still grow in as sizes arrive; the glow fades out when done. Replaces the X5 L1 continuous sweep. Reduced motion: no glow. | Item 11, Julian chose it. |
+| Z12 | **The sidebar shows only entries that open.** Cause first: find where the rows under a disk come from (volume label rows like "NTFS volume", the per-user `$Recycle.Bin\S-1-5-21-…` folders shown as "User S-1-5-21-…", "Recycle Bin") and why opening them says "does not exist" (a path built wrong, a shell name instead of a path, an NTFS-reader path vs the host path). Then: an entry that is a real, useful place and fails only because of a bug gets fixed; system internals (per-user Recycle Bin SID folders, `System Volume Information`, NTFS metadata files, a bare volume-label row that duplicates the disk row) are hidden, and the Recycle Bin is reached through the existing Recycle Bin pin only. No row in the sidebar may open to "does not exist". | Item 12, Julian: "hide those and similar ones if they are not important". |
 
 ## 2. Lane S: system
 
@@ -56,9 +57,12 @@ Z2, Z6. Any new `unsafe` waits for lane S's review. Check close, maximize, minim
 ### 4.2 Thumbnail spinners, indexing glow (items 7, 11). Unit L2.
 Z7, Z11. `state/thumbnails.rs` knows the queue (keep the X5 L2 settle-timer fix intact); the status bar reads a count from it.
 
+### 4.3 Sidebar entries that do not open (item 12). Unit L3.
+Z12. Screenshot the C: and X: groups before and after.
+
 ## 5. Final session
 
-As X5's: full fmt, clippy `-D warnings` and `cargo test --workspace` once; light and dark of every changed screen; the 11 items walked in the running build; `x6-progress/hand-check.md` for Julian (real-keyboard Win+E with and without Seelen, fullscreen video and 3D under G-SYNC by eye, the MKV folder after `tools/dev-setup.ps1`); roadmap updated; X6 worktrees removed after Julian says so.
+As X5's: full fmt, clippy `-D warnings` and `cargo test --workspace` once; light and dark of every changed screen; the 12 items walked in the running build; `x6-progress/hand-check.md` for Julian (real-keyboard Win+E with and without Seelen, fullscreen video and 3D under G-SYNC by eye, the MKV folder after `tools/dev-setup.ps1`); roadmap updated; X6 worktrees removed after Julian says so.
 
 ## Changes during build
 

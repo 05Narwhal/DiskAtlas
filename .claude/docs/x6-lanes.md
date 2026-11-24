@@ -6,7 +6,7 @@ Three sessions in parallel, each in its own worktree, run like the X5 lanes. Wri
 |---|---|---|---|
 | **S** system | `.worktrees/x6-s` / `x6-s-system` | **Opus** | spec §2 (items 1, 8), and the `unsafe` review for every lane |
 | **P** Quick Look | `.worktrees/x6-p` / `x6-p-quicklook` | **Sonnet** | spec §3 (items 3, 4, 5, 9, 10) |
-| **L** chrome and list | `.worktrees/x6-l` / `x6-l-chrome` | **Sonnet** | spec §4 (items 2, 6, 7, 11) |
+| **L** chrome and list | `.worktrees/x6-l` / `x6-l-chrome` | **Sonnet** | spec §4 (items 2, 6, 7, 11, 12) |
 
 Only lane S runs on Opus. Every subagent is Sonnet or Haiku.
 
@@ -63,14 +63,15 @@ At the start of every S session: review any `unsafe` other lanes left as asks in
 |---|---|---|---|---|
 | L1 ◆ | Stuck hover on caption buttons and gear (*R*), iPhone without "Photos". | 4.1 | Sonnet / **high** | GPUI source first for the non-client path |
 | L2 ◆ | Thumbnail spinners and status count, indexing glow. | 4.2 | Sonnet / medium | |
+| L3 ◆ | Sidebar rows under a disk that open to "does not exist": fix or hide (item 12). | 4.3 | Sonnet / medium | Cause first; added 2026-11-25 |
 
 ## Cross-lane waits
 
 - S2 owns the window/presentation side and the player's frame pacing; P2 owns the fullscreen top bar layout in `views/preview.rs`. A needed edit in the other's area is small and noted in that lane's progress file.
 - L1's hover fix touches the title bar; S1 does not. Every `unsafe` from P and L waits for lane S's review before its fast-forward.
-- P2 after P1, L2 after L1.
+- P2 after P1, L2 after L1, L3 after L2.
 - A blocked lane takes its next unblocked unit and records the swap.
 
 ## When all three are done
 
-One Sonnet session on `dev` (medium), spec §5: full checks once, both themes on every changed screen, the 11 items walked in the running app, `x6-progress/hand-check.md` for Julian, the roadmap updated, and the X6 worktrees removed after Julian says so.
+One Sonnet session on `dev` (medium), spec §5: full checks once, both themes on every changed screen, the 12 items walked in the running app, `x6-progress/hand-check.md` for Julian, the roadmap updated, and the X6 worktrees removed after Julian says so.
