@@ -552,7 +552,10 @@ impl QuickLookPanel {
                     .size(metrics::QUICK_LOOK_KIND_ICON)
                     .text_color(colors.on_mark),
             );
+        // `occlude`: a click on the bar or its empty parts never reaches the video (item 6).
         let bar = div()
+            .id("ql-full-bar")
+            .occlude()
             .absolute()
             .left_0()
             .right_0()
@@ -1894,6 +1897,12 @@ impl Render for QuickLookPanel {
             .on_action(cx.listener(|this, _: &actions::PlayPause, _, cx| {
                 this.with_player(cx, MediaView::toggle);
             }))
+            .on_action(cx.listener(|this, _: &actions::StepFrame, _, cx| {
+                this.with_player(cx, |view, cx| view.step_frame(1, cx));
+            }))
+            .on_action(cx.listener(|this, _: &actions::StepFrameBack, _, cx| {
+                this.with_player(cx, |view, cx| view.step_frame(-1, cx));
+            }))
             .on_action(cx.listener(|this, _: &actions::ToggleMute, _, cx| {
                 this.with_player(cx, MediaView::toggle_mute);
             }))
@@ -1946,6 +1955,8 @@ impl Render for QuickLookPanel {
                         .right_0()
                         .bottom_0()
                         .w(metrics::QUICK_LOOK_FULL_DETAILS_WIDTH)
+                        .id("ql-full-details")
+                        .occlude()
                         .bg(colors.sheet)
                         .text_color(colors.ink)
                         .child(list)

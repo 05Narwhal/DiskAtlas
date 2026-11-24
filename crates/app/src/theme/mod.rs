@@ -481,6 +481,8 @@ pub mod metrics {
     pub const MEDIA_COVER_ICON: Pixels = px(72.);
     /// The play or pause glyph's disc in the player, before it scales.
     pub const MEDIA_FLASH_SIZE: Pixels = px(88.);
+    /// Height of the skip badge and the frame-number chip in the player.
+    pub const MEDIA_BADGE_HEIGHT: Pixels = px(44.);
     /// Side of a player button.
     pub const MEDIA_BUTTON: Pixels = px(28.);
     /// Side of a player button's icon.

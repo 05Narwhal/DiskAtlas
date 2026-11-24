@@ -31,10 +31,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnimationExt, Bounds, ClickEvent, Context, DispatchPhase, FontWeight, ImageSource, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Render,
-    RenderImage, ScrollWheelEvent, SharedString, Stateful, StyledImage, Window, canvas, div, img,
-    prelude::*, px, relative, svg,
+    AnimationExt, Bounds, ClickEvent, Context, CursorStyle, DispatchPhase, FontWeight, ImageSource,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels,
+    Point, Render, RenderImage, ScrollWheelEvent, SharedString, Stateful, StyledImage, Window,
+    canvas, div, img, prelude::*, px, relative, svg,
 };
 
 use crate::assets::icon;
@@ -139,6 +139,10 @@ pub struct MediaView {
     since_log: Instant,
     /// The centre glyph after a play or pause: when it started and whether it shows play.
     flash: Option<(Instant, bool)>,
+    /// The skip badge: when the last skip was, which way, and the seconds so far in the run.
+    skip: Option<(Instant, bool, f64)>,
+    /// The frame number chip after a frame step: when it was set and the number.
+    stepped: Option<(Instant, u64)>,
     subs: Subs,
     /// A picture subtitle stream is burned into the frames now.
     burned: bool,
@@ -171,6 +175,8 @@ impl MediaView {
                                     player.set_burn_in(Some(stream));
                                     player.seek(0.0);
                                 }
+                                // Video and audio always play on open (Y10).
+                                player.play();
                                 this.player = Some(player);
                             }
                             Err(message) => this.error = Some(message.into()),
@@ -218,6 +224,8 @@ impl MediaView {
             prep: Duration::ZERO,
             since_log: now,
             flash: None,
+            skip: None,
+            stepped: None,
             subs: Subs::default(),
             burned: false,
         };
@@ -428,9 +436,44 @@ impl MediaView {
         if let Some(player) = &self.player {
             player.seek_by(seconds);
             self.ended = false;
+            // A skip in the same direction while the badge is up adds to its count.
+            let forward = seconds >= 0.0;
+            let run = match self.skip {
+                Some((at, dir, total)) if dir == forward && at.elapsed() < motion::MEDIA_SKIP => {
+                    total + seconds.abs()
+                }
+                _ => seconds.abs(),
+            };
+            self.skip = Some((Instant::now(), forward, run));
+            self.stepped = None;
             self.wake();
             cx.notify();
         }
+    }
+
+    /// Pauses and moves one picture forward (`direction` 1) or back (-1), and shows the number
+    /// of the picture for a moment.
+    pub fn step_frame(&mut self, direction: i32, cx: &mut Context<Self>) {
+        let (Some(player), true) = (self.player.clone(), self.is_video()) else {
+            return;
+        };
+        let Some(period) = player.frame_period() else {
+            return;
+        };
+        if player.is_playing() {
+            player.pause();
+        }
+        // An accurate seek shows the first picture at or after the target, so aim a quarter of a
+        // period early: the target picture, never its neighbour. Rounding the position back
+        // gives the same number for the next step.
+        let now = (player.position() / period).round();
+        let number = (now + f64::from(direction.signum())).max(0.0);
+        player.seek((number - 0.25).max(0.0) * period);
+        self.ended = false;
+        self.skip = None;
+        self.stepped = Some((Instant::now(), number as u64));
+        self.wake();
+        cx.notify();
     }
 
     /// Mutes or unmutes.
@@ -539,6 +582,25 @@ impl MediaView {
             }
             None => false,
         };
+        // The skip badge and the frame number fade by repainting, then are dropped.
+        let mut badge = false;
+        if let Some((at, ..)) = self.skip {
+            if at.elapsed() < motion::MEDIA_SKIP {
+                badge = true;
+            } else {
+                self.skip = None;
+            }
+            changed = true;
+        }
+        if let Some((at, _)) = self.stepped {
+            if at.elapsed() < motion::MEDIA_SKIP {
+                badge = true;
+            } else {
+                self.stepped = None;
+            }
+            changed = true;
+        }
+        let flashing = flashing || badge;
         // The zoom chip fades by repainting.
         let chip = self.zoom.chip_opacity(self.reduced_motion) > 0.0;
         changed |= chip;
@@ -966,6 +1028,47 @@ impl MediaView {
         )
     }
 
+    /// The skip badge ("⟲ 5", "5 ⟳": the seconds of the run so far) or, after a frame step, the
+    /// number of the picture: a glass chip in the centre that fades out. Not hit-tested.
+    fn badge(&self, colors: &Colors) -> Option<gpui::Div> {
+        let (label, at) = if let Some((at, forward, total)) = self.skip {
+            let seconds = total.round() as u64;
+            let label = if forward {
+                format!("{seconds} \u{27f3}")
+            } else {
+                format!("\u{27f2} {seconds}")
+            };
+            (label, at)
+        } else if let Some((at, number)) = self.stepped {
+            (format!("Frame {}", number + 1), at)
+        } else {
+            return None;
+        };
+        let t = (at.elapsed().as_secs_f32() / motion::MEDIA_SKIP.as_secs_f32()).min(1.0);
+        Some(
+            div()
+                .absolute()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(1.0 - t)
+                .child(
+                    div()
+                        .h(metrics::MEDIA_BADGE_HEIGHT)
+                        .px(space::S16)
+                        .flex()
+                        .items_center()
+                        .rounded_full()
+                        .bg(colors.well.opacity(0.78))
+                        .text_color(colors.ink)
+                        .text_size(text::HEADING.size)
+                        .font_weight(FontWeight::BOLD)
+                        .child(SharedString::from(label)),
+                ),
+        )
+    }
+
     /// The zoom percentage, top right of the picture, while it is up.
     fn zoom_chip(&self, colors: &Colors) -> Option<gpui::Div> {
         let opacity = self.zoom.chip_opacity(self.reduced_motion);
@@ -1194,7 +1297,7 @@ impl MediaView {
 }
 
 impl Render for MediaView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors: Colors = Theme::get(cx).colors;
         let root = div()
             .id("media-view")
@@ -1219,6 +1322,11 @@ impl Render for MediaView {
         let video = self.is_video();
         let zoom_bounds = self.zoom.bounds.clone();
         let zoomed = self.is_video() && !self.zoom.is_fitted();
+        // In full screen the pointer goes with the controls and comes back on a real move (Y10).
+        let hide_cursor = video
+            && window.is_fullscreen()
+            && self.hidden
+            && player.as_ref().is_some_and(|player| player.is_playing());
         let surface = div()
             .id("media-surface")
             .absolute()
@@ -1226,6 +1334,7 @@ impl Render for MediaView {
             .cursor_pointer()
             .when(zoomed, |surface| surface.cursor_grab())
             .when(self.zoom.dragging(), |surface| surface.cursor_grabbing())
+            .when(hide_cursor, |surface| surface.cursor(CursorStyle::None))
             .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                 if std::mem::take(&mut this.subs.open) {
                     // A click outside the CC menu closes it and does nothing more.
@@ -1303,6 +1412,7 @@ impl Render for MediaView {
             .min_h_0()
             .child(surface)
             .when(video, |stage| stage.children(self.flash_glyph(&colors)))
+            .when(video, |stage| stage.children(self.badge(&colors)))
             .when(video, |stage| stage.children(self.zoom_chip(&colors)))
             .when(video, |stage| stage.children(self.failure(&colors)))
             .when(video, |stage| {

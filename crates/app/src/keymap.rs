@@ -449,6 +449,10 @@ pub mod quick_look {
             PlayPause,
             /// Mute or unmute the video or audio on screen (M).
             ToggleMute,
+            /// Pause and step the video on screen one picture forward (.).
+            StepFrame,
+            /// Pause and step the video on screen one picture back (,).
+            StepFrameBack,
             /// Open Find in the PDF on screen (Ctrl+F).
             PdfFind,
             /// Zoom the PDF on screen in (Ctrl+=).
@@ -805,6 +809,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("i", quick_look::FullDetails, panel),
         KeyBinding::new("k", quick_look::PlayPause, panel),
         KeyBinding::new("m", quick_look::ToggleMute, panel),
+        KeyBinding::new(".", quick_look::StepFrame, panel),
+        KeyBinding::new(",", quick_look::StepFrameBack, panel),
         KeyBinding::new("secondary-f", quick_look::PdfFind, panel),
         KeyBinding::new("secondary-=", quick_look::PdfZoomIn, panel),
         KeyBinding::new("secondary-+", quick_look::PdfZoomIn, panel),

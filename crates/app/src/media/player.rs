@@ -68,6 +68,15 @@ pub fn set_volume(volume: f32) {
     VOLUME.store(volume.to_bits(), Ordering::Relaxed);
 }
 
+/// The gain for slider position `p` (0 to 1): a 60 dB range, so equal slider moves sound like
+/// equal loudness steps. Zero is mute; one is full volume.
+pub fn gain_for(p: f32) -> f32 {
+    if !p.is_finite() || p <= 0.0 {
+        return 0.0;
+    }
+    10f32.powf(3.0 * (p.min(1.0) - 1.0))
+}
+
 /// Whether sound is muted.
 pub fn muted() -> bool {
     MUTED.load(Ordering::Relaxed)
@@ -289,6 +298,11 @@ impl Player {
         };
         player.seek(0.0);
         Ok(player)
+    }
+
+    /// Seconds between two pictures, when the file has a picture.
+    pub fn frame_period(&self) -> Option<f64> {
+        self.video.map(|(_, _, fps)| 1.0 / fps)
     }
 
     /// The length, when the file says.
@@ -650,7 +664,7 @@ fn fill(shared: &Shared, channels: usize, data: &mut [f32]) {
         data.fill(0.0);
         return;
     }
-    let gain = if muted() { 0.0 } else { volume() * volume() };
+    let gain = if muted() { 0.0 } else { gain_for(volume()) };
     let mut av = lock(&shared.av);
     for frame in data.chunks_mut(channels.max(1)) {
         if av.ring.len() >= channels {
@@ -760,6 +774,17 @@ mod tests {
             burn_in_graph(0, 3, "fps=fps=25.000,scale=64:64"),
             "[0:0][0:3]overlay,fps=fps=25.000,scale=64:64[v]"
         );
+    }
+
+    #[test]
+    fn the_volume_curve_is_sixty_decibels_and_mute_at_zero() {
+        assert_eq!(gain_for(0.0), 0.0);
+        assert_eq!(gain_for(f32::NAN), 0.0);
+        assert!((gain_for(1.0) - 1.0).abs() < 1e-6);
+        assert!((gain_for(0.0001) - 0.001).abs() < 1e-5);
+        // Halving the slider from the top is 30 dB down.
+        assert!((gain_for(0.5) - 10f32.powf(-1.5)).abs() < 1e-6);
+        assert_eq!(gain_for(9.0), 1.0);
     }
 
     #[test]
