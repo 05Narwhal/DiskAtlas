@@ -26,7 +26,7 @@
 //! decoded is remembered as absent and the row keeps its kind's glyph, without a message. Other
 //! kinds keep their glyph; PDF, fonts and 3D models are later work on the same pipeline.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -265,6 +265,10 @@ pub struct Thumbnails {
     queue: VecDeque<Want>,
     running: usize,
     settle: Option<Task<()>>,
+    /// Keys queued since the settle timer was armed: only a key outside it (the user scrolled to
+    /// something new) restarts the wait. Two render passes a frame ask for different sets, and
+    /// restarting on each call kept the timer from ever firing.
+    armed_for: HashSet<Key>,
 }
 
 impl Thumbnails {
@@ -276,6 +280,7 @@ impl Thumbnails {
             queue: VecDeque::new(),
             running: 0,
             settle: None,
+            armed_for: HashSet::new(),
         }
     }
 
@@ -302,6 +307,7 @@ impl Thumbnails {
                 self.slots.remove(&stale.key);
             }
         }
+        let mut fresh = false;
         for want in wants {
             self.clock += 1;
             match self.slots.get_mut(&want.key) {
@@ -309,17 +315,27 @@ impl Thumbnails {
                 Some(Slot::Pending | Slot::Absent) => {}
                 None => {
                     self.slots.insert(want.key, Slot::Pending);
+                    fresh |= self.armed_for.insert(want.key);
                     self.queue.push_back(want);
                 }
             }
         }
         if self.queue.is_empty() {
             self.settle = None;
+            self.armed_for.clear();
+            return;
+        }
+        if self.settle.is_some() && !fresh {
             return;
         }
         self.settle = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SETTLE).await;
-            this.update(cx, |this, cx| this.pump(cx)).ok();
+            this.update(cx, |this, cx| {
+                this.settle = None;
+                this.armed_for.clear();
+                this.pump(cx);
+            })
+            .ok();
         }));
     }
 

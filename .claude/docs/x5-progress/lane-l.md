@@ -21,8 +21,12 @@ Julian's items addressed (spec numbering): 2 (built; label percentage and fade n
 
 
 
-## L2 (2026-11-24): NOT done, cause partly found
+## L2 (2026-11-24): done; dev fast-forward pending lane S's `unsafe` review (L1's hover guard)
 
-See the spec's "Changes during build" L2 line. Verified: parsers and the GPU still handle all 10 GLBs under 100 MB on Julian's disk; the 48 MiB cap was too low (now 128 MiB); the two 766 MB files stay generic. Unresolved: no GLB gets a thumbnail in the running app even when small; `make` never reaches `model_still`. Screenshots: `shots/l2-*.png` (none show a thumbnail).
-Next session: L2 again, start at `thumbnails.rs` `make`/`pump` with file-based logging (the app has no stderr). Test with `DISK_ATLAS_INSTANCE=l2test`, a scratch APPDATA, and the folder as an argument; another instance may hold the lock.
-Sidebar: Julian reported a hover/selected rectangle that stops at the end of the label, not full width; no sidebar source changed in any lane (checked git and the worktrees), so a stale binary is likely; a fresh build screenshot showed full-width highlight on "GLB files". Not reproduced.
+Cause (spec "Changes during build"): `Thumbnails::want` re-armed the SETTLE timer on every call; two render passes per frame call it with different sets, so the timer never fired and `pump` never ran, for every thumbnail kind. Fix: `armed_for` key set, only a new key restarts the wait. Also from the first L2 attempt: model thumbnail size cap 48 to 128 MiB. Seen on screen (dark, list view of the GLB folder): models have thumbnails. Test folder is `X:\DocumentsD Printingd models\GLB files` (the earlier path in notes was mangled).
+
+Left / notes:
+- Icons view and light theme not re-screenshotted; the 766 MB GLBs stay generic; no Details reason text for skipped files.
+- Folder list shows Kind "Document" for .glb (not in this unit's scope).
+- A repaint loop calls `want` ~100 times a second while indexing; harmless now, but a cheap early-out if the set is unchanged would save work.
+- No new `unsafe`. Julian's item addressed: 4.
