@@ -34,6 +34,19 @@ pub fn attach_parent() {
     win::attach_parent();
 }
 
+/// Debug builds only: lets Ctrl+C in the terminal of a dev run (`cargo run -p disk-atlas`) end
+/// the whole process, resident part included (X5 S1, Y6).
+///
+/// Every build is a GUI program (Y10), so a dev run has no console and never saw Ctrl+C; `cargo
+/// run` ignores Ctrl+C itself and waits for its child, so the run kept going. Joining the parent's
+/// console puts the process back in the set the terminal signals. The handler saves pending
+/// settings and exits. A launch with no parent console (Explorer, sign-in) is untouched, and a
+/// release build never joins a console here.
+pub fn stop_on_ctrl_c_in_dev_runs() {
+    #[cfg(all(windows, debug_assertions, not(disk_atlas_console)))]
+    win::stop_on_ctrl_c();
+}
+
 #[cfg(all(windows, not(disk_atlas_console)))]
 #[allow(unsafe_code)]
 mod win {
@@ -47,6 +60,45 @@ mod win {
         ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
         SetStdHandle,
     };
+    #[cfg(debug_assertions)]
+    use windows_sys::{
+        Win32::Foundation::{ERROR_ACCESS_DENIED, GetLastError},
+        Win32::System::Console::{
+            CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, SetConsoleCtrlHandler,
+        },
+        core::BOOL,
+    };
+
+    /// Ctrl+C, Ctrl+Break or the terminal closing: save pending settings, then end the process.
+    /// Runs on a thread the system makes for it.
+    #[cfg(debug_assertions)]
+    unsafe extern "system" fn on_ctrl(event: u32) -> BOOL {
+        match event {
+            CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT => {
+                crate::state::settings::Settings::flush();
+                std::process::exit(130);
+            }
+            _ => 0,
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn stop_on_ctrl_c() {
+        // SAFETY: plain call with a constant process id; fails with no parent console.
+        let attached = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } != 0
+            // A CLI mode attached already (`attach_parent`).
+            // SAFETY: reads the calling thread's last error.
+            || unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
+        if !attached {
+            return;
+        }
+        // SAFETY: `on_ctrl` has the PHANDLER_ROUTINE signature and lives for the process. The
+        // first call clears an inherited "ignore Ctrl+C" flag.
+        unsafe {
+            SetConsoleCtrlHandler(None, 0);
+            SetConsoleCtrlHandler(Some(on_ctrl), 1);
+        }
+    }
 
     fn valid(handle: HANDLE) -> bool {
         !handle.is_null() && handle != INVALID_HANDLE_VALUE

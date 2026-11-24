@@ -20,6 +20,11 @@
 //! The chord comes from a settings file, so it is untrusted; [`parse_chord`] is strict. Parsing
 //! and the matcher are pure and built everywhere.
 
+/// The global shortcut when the settings hold none (X5 S1, Y5): Win+Shift+E, written the way
+/// `keybinds::chord_of` writes it on Windows (`cmd` is the Windows key there), so Settings shows
+/// it and can tell it from a rebound chord. Always on; the user can only rebind it.
+pub const DEFAULT_CHORD: &str = "cmd-shift-e";
+
 /// The longest chord text that is looked at.
 const MAX_CHORD_BYTES: usize = 64;
 
@@ -134,6 +139,14 @@ pub fn parse_chord(chord: &str) -> Option<Hotkey> {
         }
     }
     (hotkey.ctrl || hotkey.alt || hotkey.win).then_some(hotkey)
+}
+
+/// The chord the shortcut setting stands for: the saved one when [`parse_chord`] accepts it, else
+/// [`DEFAULT_CHORD`].
+pub fn chord_or_default(saved: Option<&str>) -> &str {
+    saved
+        .filter(|chord| parse_chord(chord).is_some())
+        .unwrap_or(DEFAULT_CHORD)
 }
 
 /// The path of this program as plain text, for the command line and for display.
@@ -270,6 +283,17 @@ mod tests {
         }
         let long = format!("secondary-{}d", "alt-".repeat(40));
         assert_eq!(parse_chord(&long), None);
+    }
+
+    #[test]
+    fn the_default_chord_is_win_shift_e_and_fills_a_missing_or_bad_setting() {
+        assert_eq!(
+            parse_chord(DEFAULT_CHORD),
+            Some(hk(false, false, true, true, b'E'.into()))
+        );
+        assert_eq!(chord_or_default(None), DEFAULT_CHORD);
+        assert_eq!(chord_or_default(Some("shift-d")), DEFAULT_CHORD);
+        assert_eq!(chord_or_default(Some("secondary-alt-d")), "secondary-alt-d");
     }
 
     #[test]

@@ -271,6 +271,8 @@ fn main() {
     if platform::console::wants_console(&args) {
         platform::console::attach_parent();
     }
+    // Debug builds: Ctrl+C in the terminal ends a dev run (Y6).
+    platform::console::stop_on_ctrl_c_in_dev_runs();
     // `--background` (and `--agent`, its old name from the X3 sign-in entry): claim the instance
     // and open no window; the resident hotkeys and the indexes run from here.
     let background = args.iter().any(single_instance::is_background_flag);

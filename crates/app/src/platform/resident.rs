@@ -21,8 +21,14 @@
 //! least one such chord is armed, because the system keeps those for itself. Any other chord uses
 //! `RegisterHotKey` on the thread's window. The chords live in atomics (a packed `u32`, 0 for
 //! off), so the hook's callback takes no lock, allocates nothing and logs nothing: it matches,
-//! swallows the key, sends the dummy key that keeps Start shut, and posts a message to the window.
-//! The window procedure then sends the [`Request`] into the GPUI channel without blocking.
+//! swallows the key and posts a message to the window. The window procedure then sends the
+//! [`Request`] into the GPUI channel without blocking.
+//!
+//! Start opens when the Windows key goes up with no other key seen since it went down. The chord
+//! key is swallowed, so after a chord fires the hook also swallows the Windows key's release and
+//! injects, in one `SendInput`, an unassigned key's press and release followed by that release
+//! (X5 S1, Y4; the PowerToys and AutoHotkey "menu mask"). One batch keeps the order: the mask key
+//! is always seen before the Windows key goes up.
 //!
 //! The window also takes [`RESIDENT_QUIT`], which the installer posts before it replaces the
 //! program. Nothing here sends a message to another window, and nothing broadcasts.
@@ -191,14 +197,14 @@ mod imp {
     use std::cell::Cell;
     use std::ptr::{null, null_mut};
     use std::sync::OnceLock;
-    use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 
     use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-        RegisterHotKey, SendInput, UnregisterHotKey, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN,
-        VK_SHIFT,
+        GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+        KEYEVENTF_KEYUP, RegisterHotKey, SendInput, UnregisterHotKey, VK_CONTROL, VK_LWIN, VK_MENU,
+        VK_RWIN, VK_SHIFT,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
@@ -227,6 +233,8 @@ mod imp {
     /// The virtual-key code of the chord key that went down and was swallowed (0 for none); its
     /// key-up is swallowed too, and its repeats do not fire again.
     static SWALLOWED: AtomicU32 = AtomicU32::new(0);
+    /// True after a chord with the Windows key fired, until the Windows key's release is masked.
+    static MASK_WIN_UP: AtomicBool = AtomicBool::new(false);
     /// The Win32 error of the last `RegisterHotKey` for the shortcut; 0 when it worked or is off.
     static SHORTCUT_ERROR: AtomicU32 = AtomicU32::new(0);
 
@@ -344,6 +352,7 @@ mod imp {
             unsafe { UnhookWindowsHookEx(hook as *mut core::ffi::c_void) };
             HOOK.set(0);
             SWALLOWED.store(0, Ordering::Release);
+            MASK_WIN_UP.store(false, Ordering::Release);
         }
 
         // The shortcut uses RegisterHotKey unless it has the Windows key (then the hook has it).
@@ -393,12 +402,13 @@ mod imp {
                 0
             }
             WM_TRIGGER_SHORTCUT => {
-                send(Request::Show);
+                // Y5: the global shortcut opens a new window too, the same as Win+E.
+                send(Request::NewWindow { path: None });
                 0
             }
             WM_HOTKEY => {
                 if wparam == HOTKEY_ID as usize {
-                    send(Request::Show);
+                    send(Request::NewWindow { path: None });
                 }
                 0
             }
@@ -449,34 +459,53 @@ mod imp {
         }
     }
 
-    /// Presses and releases the unassigned key, so the Windows key's release is not "Win alone".
-    fn send_dummy_key() {
-        let key = |flags| INPUT {
+    /// One keyboard event for `SendInput`.
+    const fn key_event(vk: u16, flags: u32) -> INPUT {
+        INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
-                    wVk: VK_DUMMY,
+                    wVk: vk,
                     wScan: 0,
                     dwFlags: flags,
                     time: 0,
                     dwExtraInfo: 0,
                 },
             },
-        };
-        let inputs = [key(0), key(KEYEVENTF_KEYUP)];
-        // SAFETY: `inputs` is a valid array of two INPUT records and the size is that of one.
-        unsafe {
+        }
+    }
+
+    /// Stands in for the swallowed release of the Windows key `win` (left or right): the
+    /// unassigned key's press and release, then the release, in one batch, so Windows sees a key
+    /// between the Windows key's press and release and does not open Start. The batch is injected,
+    /// so this hook lets it through.
+    fn release_win_masked(win: u16) {
+        let up = KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY;
+        let inputs = [
+            key_event(VK_DUMMY, 0),
+            key_event(VK_DUMMY, KEYEVENTF_KEYUP),
+            key_event(win, up),
+        ];
+        // SAFETY: `inputs` is a valid array of three INPUT records and the size is that of one.
+        let sent = unsafe {
             SendInput(
                 inputs.len() as u32,
                 inputs.as_ptr(),
                 std::mem::size_of::<INPUT>() as i32,
             )
         };
+        if sent == 0 {
+            // Blocked (UIPI, a secure desktop): try the plain release on its own, so the system
+            // does not keep the Windows key down.
+            let plain = [key_event(win, up)];
+            // SAFETY: as above, with one record.
+            unsafe { SendInput(1, plain.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+        }
     }
 
     /// The low-level keyboard hook. It runs on the resident thread inside the system's input
-    /// path, so it takes no lock, allocates nothing and logs nothing: atomics, the dummy key and
-    /// one `PostMessageW`.
+    /// path, so it takes no lock, allocates nothing and logs nothing: atomics, one `PostMessageW`
+    /// per chord, and one `SendInput` per masked Windows key release.
     unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if code == HC_ACTION as i32 && lparam != 0 {
             // SAFETY: for HC_ACTION the system passes a pointer to a KBDLLHOOKSTRUCT that is
@@ -490,7 +519,8 @@ mod imp {
                 {
                     // Only the first key-down acts; a held key repeats and is swallowed.
                     if SWALLOWED.swap(u32::from(vk), Ordering::AcqRel) != u32::from(vk) {
-                        send_dummy_key();
+                        // Every hook chord has the Windows key: mask its release (Y4).
+                        MASK_WIN_UP.store(true, Ordering::Release);
                         let window = WINDOW.load(Ordering::Acquire) as HWND;
                         let message = match trigger {
                             Trigger::WinE => WM_TRIGGER_WIN_E,
@@ -507,6 +537,13 @@ mod imp {
                         .compare_exchange(u32::from(vk), 0, Ordering::AcqRel, Ordering::Acquire)
                         .is_ok()
                 {
+                    return 1;
+                }
+                if matches!(message, WM_KEYUP | WM_SYSKEYUP)
+                    && (vk == VK_LWIN || vk == VK_RWIN)
+                    && MASK_WIN_UP.swap(false, Ordering::AcqRel)
+                {
+                    release_win_masked(vk);
                     return 1;
                 }
             }

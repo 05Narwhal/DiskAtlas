@@ -712,7 +712,7 @@ pub struct SettingsView {
     integration_focus: [FocusHandle; 3],
     /// The global shortcut row.
     shortcut: ShortcutState,
-    /// Its Change (or Set), Clear and Copy buttons.
+    /// Its Change (or Set), Reset and Copy buttons.
     shortcut_focus: [FocusHandle; 3],
     query: String,
     section: Section,
@@ -1554,12 +1554,12 @@ impl SettingsView {
 
     // Global shortcut ---------------------------------------------------------------------------
 
-    /// The saved chord, when it is one the agent accepts.
+    /// The chord in force: the saved one, or the default Win+Shift+E (Y5).
     fn shortcut_chord(cx: &App) -> Option<String> {
-        Settings::get(cx)
-            .dynamic(GLOBAL_SHORTCUT)
-            .filter(|chord| global_shortcut::parse_chord(chord).is_some())
-            .map(str::to_owned)
+        Some(
+            global_shortcut::chord_or_default(Settings::get(cx).dynamic(GLOBAL_SHORTCUT))
+                .to_owned(),
+        )
     }
 
     /// One key arrived while recording the global shortcut. The chord is not checked against the
@@ -1629,9 +1629,10 @@ impl SettingsView {
             this.update(cx, |this, cx| {
                 this.shortcut.pending = false;
                 if error.is_some() {
+                    // Back to the default, which the hook always gets.
                     Settings::set_dynamic(cx, GLOBAL_SHORTCUT, None);
                     this.shortcut.error =
-                        Some("Another program already uses that shortcut. Try another.".into());
+                        Some("In use by another app. Back to the default; try another.".into());
                 }
                 this.note_key_move();
                 cx.notify();
@@ -2927,7 +2928,7 @@ impl SettingsView {
         group
     }
 
-    /// The "Global shortcut" row. Windows: the chord, Change and Clear. Linux: the command to bind
+    /// The "Global shortcut" row. Windows: the chord, Change and Reset. Linux: the command to bind
     /// in the desktop's own settings, with a Copy button.
     fn render_shortcut(&mut self, colors: Colors, cx: &mut Context<Self>) -> Div {
         let fade = motion::timing_for(motion::QUICK, motion::reduced(cx));
@@ -2985,7 +2986,7 @@ impl SettingsView {
                 div()
                     .text_size(text::SMALL.size)
                     .text_color(colors.ink2)
-                    .child("Bring Disk Atlas forward from any program. Works only while Disk Atlas runs."),
+                    .child("Opens a new Disk Atlas window from any program. Works only while Disk Atlas runs."),
             );
             if let Some((who, why)) = &self.key_notice
                 && *who == GLOBAL_SHORTCUT
@@ -3037,10 +3038,13 @@ impl SettingsView {
                 .child(value)
                 .when(pending, |side| side.child(waiting))
                 .child(change);
-            if chord.is_some() && !recording {
+            let customised = chord
+                .as_deref()
+                .is_some_and(|chord| chord != global_shortcut::DEFAULT_CHORD);
+            if customised && !recording {
                 let clear = Self::text_button(
                     "settings-shortcut-clear",
-                    "Clear",
+                    "Reset",
                     &self.shortcut_focus[1],
                     colors,
                     !pending,

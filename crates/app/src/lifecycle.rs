@@ -142,11 +142,11 @@ fn open_keeper(cx: &mut App) {
     }
 }
 
-/// The chord the setting holds, when it is one the hotkey thread accepts.
+/// The chord the setting holds, or the default Win+Shift+E (Y5) when it holds none.
 fn shortcut_hotkey(settings: &Settings) -> Option<Hotkey> {
-    settings
-        .dynamic(SHORTCUT_SETTING)
-        .and_then(global_shortcut::parse_chord)
+    global_shortcut::parse_chord(global_shortcut::chord_or_default(
+        settings.dynamic(SHORTCUT_SETTING),
+    ))
 }
 
 /// Brings the hotkey thread, the Run value and the keeper in line with the settings.
