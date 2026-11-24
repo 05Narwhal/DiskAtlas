@@ -31,6 +31,14 @@ disk-atlas-libarchive-sys = { path = "crates/libarchive-sys" }
 atlas-fs-core = { version = "0.1", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-fs-core" }
 # HFS+ and HFSX reader (K1: extracted from the engine; crate lives outside this repo).
 atlas-hfsplus = { version = "0.1", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-hfsplus" }
+# FAT12, FAT16 and FAT32 reader (K2: extracted from the engine; crate lives outside this repo).
+atlas-fat = { version = "0.1", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-fat" }
+# exFAT reader (K2: extracted from the engine; crate lives outside this repo).
+atlas-exfat = { version = "0.1", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-exfat" }
+# ISO 9660 with Joliet and Rock Ridge reader (K2: extracted from the engine; crate lives outside this repo).
+atlas-iso9660 = { version = "0.1", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-iso9660" }
+# UDF reader (K2: extracted from the engine; crate lives outside this repo).
+atlas-udf = { version = "0.1", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-udf" }
 
 # ext2/3/4 reader (lead session, 2026-11-16; MIT OR Apache-2.0, 1.0.0 released
 # 2026-09-14, no unsafe, reads through its own positional-read trait).

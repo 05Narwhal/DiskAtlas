@@ -84,22 +84,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "exfat_mount"
-path = "fuzz_targets/exfat_mount.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "ntfs_mount"
 path = "fuzz_targets/ntfs_mount.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "fat_mount"
-path = "fuzz_targets/fat_mount.rs"
 test = false
 doc = false
 bench = false
@@ -170,20 +156,6 @@ bench = false
 [[bin]]
 name = "icns"
 path = "fuzz_targets/icns.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "iso9660_mount"
-path = "fuzz_targets/iso9660_mount.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "udf_mount"
-path = "fuzz_targets/udf_mount.rs"
 test = false
 doc = false
 bench = false

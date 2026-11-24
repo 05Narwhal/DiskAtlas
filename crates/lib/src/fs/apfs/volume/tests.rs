@@ -37,7 +37,7 @@ fn ready(image: Vec<u8>) -> Vec<Result<Arc<dyn FileSystem>>> {
         .map(|v| match v.state {
             VolumeState::Ready(fs) => Ok(fs),
             VolumeState::Failed(e) => Err(e),
-            VolumeState::Locked(_) => panic!("no locked volumes here"),
+            _ => panic!("no locked volumes here"),
         })
         .collect()
 }
