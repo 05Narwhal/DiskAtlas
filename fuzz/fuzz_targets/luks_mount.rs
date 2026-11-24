@@ -27,6 +27,8 @@
 use std::sync::Arc;
 
 use disk_atlas_lib::crypt::luks::{self, Limits};
+use disk_atlas_lib::error::{Error, Result};
+use disk_atlas_lib::fs::FileSystem;
 use disk_atlas_lib::fs::probe::{self, Content};
 use disk_atlas_lib::io::block::{BlockSource, MemSource};
 use libfuzzer_sys::fuzz_target;
@@ -38,11 +40,17 @@ const LIMITS: Limits = Limits {
     argon2_memory_kib: 16 * 1024,
     argon2_time: 6,
     argon2_cpus: 4,
+    argon2_total: 6 * 16 * 1024,
 };
+
+/// `mount` only builds the locked volume here; nothing unlocks it.
+fn no_mounter(_: Arc<dyn BlockSource>) -> Result<Arc<dyn FileSystem>> {
+    Err(Error::unsupported("not mounted in the fuzz target"))
+}
 
 fuzz_target!(|data: &[u8]| {
     let source: Arc<dyn BlockSource> = Arc::new(MemSource::new(data));
-    let _ = luks::mount(Arc::clone(&source));
+    let _ = luks::mount(Arc::clone(&source), no_mounter);
     let Ok(volume) = luks::open_with_limits(Arc::clone(&source), LIMITS) else {
         return;
     };

@@ -38,6 +38,8 @@ atlas-dc42.workspace = true
 atlas-vhd.workspace = true
 atlas-vmdk.workspace = true
 atlas-vdi.workspace = true
+atlas-luks.workspace = true
+atlas-bitlocker.workspace = true
 disk-atlas-libarchive-sys = { workspace = true, optional = true }
 aes.workspace = true
 argon2.workspace = true
@@ -78,6 +80,8 @@ atlas-partition = { workspace = true, features = ["test-util"] }
 atlas-dmg = { workspace = true, features = ["test-util"] }
 atlas-sparsebundle = { workspace = true, features = ["test-util"] }
 atlas-dc42 = { workspace = true, features = ["test-util"] }
+atlas-luks = { workspace = true, features = ["test-util"] }
+atlas-bitlocker = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(windows)'.dependencies]
 # Features added on top of the workspace set (x2 S3, eject and optical drives):

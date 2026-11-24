@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::fs::{FileSystem, apfs, hfs, hfsplus};
 use crate::io::block::BlockSource;
 
@@ -270,14 +270,49 @@ pub fn mount(source: Arc<dyn BlockSource>, content: Content) -> Result<Option<Mo
             source,
         )?)))),
         Content::Apfs => Ok(Some(Mount::Container(apfs::mount(source)?))),
-        Content::Luks => Ok(Some(Mount::Container(crate::crypt::luks::mount(source)?))),
+        Content::Luks => Ok(Some(Mount::Container(crate::crypt::luks::mount(
+            source,
+            mount_inside_luks,
+        )?))),
         Content::BitLocker => Ok(Some(Mount::Container(crate::crypt::bitlocker::mount(
             source,
+            mount_inside_bitlocker,
         )?))),
         Content::Ntfs => Ok(Some(Mount::Volume(Arc::new(crate::fs::ntfs::mount(
             source,
         )?)))),
         Content::Mfs | Content::CoreStorage | Content::Empty | Content::Unknown => Ok(None),
+    }
+}
+
+/// The mounter the LUKS reader runs on a volume it has unlocked.
+fn mount_inside_luks(payload: Arc<dyn BlockSource>) -> Result<Arc<dyn FileSystem>> {
+    mount_unlocked(payload, "LUKS")
+}
+
+/// The mounter the BitLocker reader runs on a volume it has unlocked.
+fn mount_inside_bitlocker(payload: Arc<dyn BlockSource>) -> Result<Arc<dyn FileSystem>> {
+    mount_unlocked(payload, "BitLocker")
+}
+
+/// Probes and mounts what an unlocked `container` ("LUKS", "BitLocker") volume
+/// holds: one filesystem, not another container.
+fn mount_unlocked(payload: Arc<dyn BlockSource>, container: &str) -> Result<Arc<dyn FileSystem>> {
+    let content = probe(&*payload)?;
+    match mount(payload, content)? {
+        Some(Mount::Volume(fs)) => Ok(fs),
+        Some(_) => Err(Error::unsupported(format!(
+            "the unlocked volume holds a container ({}) that cannot be opened inside a {container} volume yet",
+            content.format_name()
+        ))),
+        None => Err(Error::unsupported(format!(
+            "the unlocked volume holds {}, which has no reader",
+            match content {
+                Content::Empty => "nothing",
+                Content::Unknown => "data in a format that is not recognised",
+                other => other.format_name(),
+            }
+        ))),
     }
 }
 

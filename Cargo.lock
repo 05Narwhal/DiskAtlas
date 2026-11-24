@@ -527,6 +527,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-bitlocker"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+ "atlas-luks",
+ "sha2 0.11.1",
+ "zeroize",
+]
+
+[[package]]
 name = "atlas-btrfs"
 version = "0.1.0"
 dependencies = [
@@ -601,6 +611,23 @@ version = "0.1.0"
 dependencies = [
  "atlas-fat",
  "atlas-fs-core",
+]
+
+[[package]]
+name = "atlas-luks"
+version = "0.1.0"
+dependencies = [
+ "aes 0.9.4",
+ "argon2",
+ "atlas-fs-core",
+ "base64 0.22.1",
+ "hmac 0.13.0",
+ "pbkdf2 0.13.0",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2 0.11.1",
+ "zeroize",
+ "zstd",
 ]
 
 [[package]]
@@ -2129,6 +2156,7 @@ dependencies = [
  "aes 0.9.4",
  "argon2",
  "atlas-apfs",
+ "atlas-bitlocker",
  "atlas-btrfs",
  "atlas-dc42",
  "atlas-dmg",
@@ -2138,6 +2166,7 @@ dependencies = [
  "atlas-hfs",
  "atlas-hfsplus",
  "atlas-iso9660",
+ "atlas-luks",
  "atlas-ntfs",
  "atlas-partition",
  "atlas-sparsebundle",

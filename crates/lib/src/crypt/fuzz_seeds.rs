@@ -24,10 +24,11 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use super::bitlocker::{self, Limits};
-use super::bitlocker_image::{self as img, PASSWORD as BL_PASSWORD, Spec};
-use super::luks;
-use super::test_image::{NAMES, PASSWORD, compact};
+use atlas_bitlocker::bitlocker::{self, Limits};
+use atlas_bitlocker::bitlocker_image::{self as img, PASSWORD as BL_PASSWORD, Spec};
+use atlas_luks::luks;
+use atlas_luks::test_image::{NAMES, PASSWORD, compact};
+
 use crate::fs::probe::{self, Content};
 use crate::io::block::MemSource;
 

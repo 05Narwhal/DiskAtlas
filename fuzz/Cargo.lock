@@ -48,12 +48,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-bitlocker"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+ "atlas-luks",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
 name = "atlas-btrfs"
 version = "0.1.0"
 dependencies = [
  "atlas-fs-core",
  "miniz_oxide 0.8.9",
  "zstd",
+]
+
+[[package]]
+name = "atlas-dc42"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+]
+
+[[package]]
+name = "atlas-dmg"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+ "atlas-hfsplus",
+ "base64",
+ "bzip2",
+ "miniz_oxide 0.8.9",
+ "quick-xml",
 ]
 
 [[package]]
@@ -104,9 +133,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-luks"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "argon2",
+ "atlas-fs-core",
+ "base64",
+ "hmac",
+ "pbkdf2",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
 name = "atlas-ntfs"
 version = "0.1.0"
 dependencies = [
+ "atlas-fs-core",
+]
+
+[[package]]
+name = "atlas-partition"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+]
+
+[[package]]
+name = "atlas-sparsebundle"
+version = "0.1.0"
+dependencies = [
+ "atlas-dmg",
  "atlas-fs-core",
 ]
 
@@ -116,6 +176,28 @@ version = "0.1.0"
 dependencies = [
  "atlas-fs-core",
  "atlas-iso9660",
+]
+
+[[package]]
+name = "atlas-vdi"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+]
+
+[[package]]
+name = "atlas-vhd"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+]
+
+[[package]]
+name = "atlas-vmdk"
+version = "0.1.0"
+dependencies = [
+ "atlas-fs-core",
+ "flate2",
 ]
 
 [[package]]
@@ -375,15 +457,24 @@ dependencies = [
  "aes",
  "argon2",
  "atlas-apfs",
+ "atlas-bitlocker",
  "atlas-btrfs",
+ "atlas-dc42",
+ "atlas-dmg",
  "atlas-exfat",
  "atlas-fat",
  "atlas-fs-core",
  "atlas-hfs",
  "atlas-hfsplus",
  "atlas-iso9660",
+ "atlas-luks",
  "atlas-ntfs",
+ "atlas-partition",
+ "atlas-sparsebundle",
  "atlas-udf",
+ "atlas-vdi",
+ "atlas-vhd",
+ "atlas-vmdk",
  "atlas-xfs",
  "base64",
  "bzip2",

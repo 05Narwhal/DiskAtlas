@@ -27,6 +27,8 @@
 use std::sync::Arc;
 
 use disk_atlas_lib::crypt::bitlocker::{self, Limits};
+use disk_atlas_lib::error::{Error, Result};
+use disk_atlas_lib::fs::FileSystem;
 use disk_atlas_lib::fs::probe::{self, Content};
 use disk_atlas_lib::io::block::{BlockSource, MemSource};
 use libfuzzer_sys::fuzz_target;
@@ -35,9 +37,14 @@ const PASSWORD: &str = "atlas-test";
 const RECOVERY: &str = "013574-244442-000033-720885-440000-000077-010989-344707";
 const LIMITS: Limits = Limits { stretch_rounds: 8 };
 
+/// `mount` only builds the locked volume here; nothing unlocks it.
+fn no_mounter(_: Arc<dyn BlockSource>) -> Result<Arc<dyn FileSystem>> {
+    Err(Error::unsupported("not mounted in the fuzz target"))
+}
+
 fuzz_target!(|data: &[u8]| {
     let source: Arc<dyn BlockSource> = Arc::new(MemSource::new(data));
-    let _ = bitlocker::mount(Arc::clone(&source));
+    let _ = bitlocker::mount(Arc::clone(&source), no_mounter);
     let Ok(volume) = bitlocker::open_with_limits(Arc::clone(&source), LIMITS) else {
         return;
     };
