@@ -122,7 +122,11 @@ impl Reader<'_> {
     }
 }
 
-pub(super) fn parse(bytes: &[u8], cancel: &AtomicBool) -> Result<Mesh, ModelError> {
+pub(super) fn parse(
+    bytes: &[u8],
+    cancel: &AtomicBool,
+    _sidecars: &dyn super::Sidecars,
+) -> Result<Mesh, ModelError> {
     let (format, elements, body_at) = header(bytes)?;
     let body = bytes
         .get(body_at..)

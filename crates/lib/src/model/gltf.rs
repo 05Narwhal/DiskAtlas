@@ -38,7 +38,11 @@ fn bad(why: &'static str) -> ModelError {
     ModelError::Malformed(why)
 }
 
-pub(super) fn parse(bytes: &[u8], cancel: &AtomicBool) -> Result<Mesh, ModelError> {
+pub(super) fn parse(
+    bytes: &[u8],
+    cancel: &AtomicBool,
+    _sidecars: &dyn super::Sidecars,
+) -> Result<Mesh, ModelError> {
     let (json_bytes, bin) = if bytes.starts_with(GLB_MAGIC) {
         split_glb(bytes)?
     } else {

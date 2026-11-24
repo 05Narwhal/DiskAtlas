@@ -22,7 +22,11 @@ use super::{Builder, MAX_VERTICES, Mesh, ModelError, check_cancel, fan};
 
 const UNSET: u32 = u32::MAX;
 
-pub(super) fn parse(bytes: &[u8], cancel: &AtomicBool) -> Result<Mesh, ModelError> {
+pub(super) fn parse(
+    bytes: &[u8],
+    cancel: &AtomicBool,
+    _sidecars: &dyn super::Sidecars,
+) -> Result<Mesh, ModelError> {
     let text = String::from_utf8_lossy(bytes);
     let mut raw: Vec<[f32; 3]> = Vec::new();
     // Welded index of each raw vertex, made when a face first uses it.
