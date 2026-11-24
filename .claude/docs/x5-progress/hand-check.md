@@ -1,6 +1,51 @@
 # X5 hand-check for Julian
 
-The final X5 session completes this file (spec §6). Lane K wrote the release part on 2026-11-24 (K4).
+Final X5 session, 2026-11-24 (Sonnet). Lane K wrote the release part (K4).
+
+## Final-session checks (all four lanes are merged into `dev`)
+
+- `cargo fmt --all --check` clean; `cargo clippy --workspace --all-targets --all-features -- -D warnings` clean; `cargo test --workspace`: **1799 passed, 49 ignored**, 0 failed.
+- Dark and light screenshots of the running build (scratch profile): `shots/x5/final-main-a.png` (dark), `shots/x5/final-main-light.png` (light). Both show the host-drive storage bar with the indexing sweep and "Indexing… N items" on C: (items 2, 20), no stuck hover, iPhone row in the sidebar.
+- Not re-walked in the final session (seen by their lanes in dark only, see `lane-*.md`): light theme of Quick Look (subtitle settings, full-screen glass Details), the "N %" label, GLB thumbnails in Icons view.
+
+## The 22 items
+
+| # | Item | State |
+|---|---|---|
+| 1 | Libraries to crates.io | 20 crates extracted, dry-run publish passes; **you publish** (steps below) |
+| 2 | Storage bar animation while indexing | Built, sweep seen; "N %" label and fade-out not seen |
+| 3 | iPhone names, Photos, sizes | Built; **needs a real iPhone** |
+| 4 | GLB thumbnails | Fixed (cause: timer re-armed every repaint); seen in list view |
+| 5 | Details glass overlay in full screen | Built, seen |
+| 6 | Top-bar click pauses | Fixed in code; **not driven in full screen** |
+| 7 | Win+E also opens Start | Fixed in the hook; **real keyboard only** |
+| 8 | Win+Shift+E default | Built; real keyboard; macOS/Linux registration not done |
+| 9 | Subtitle settings | Built; box/shadow variants not seen playing |
+| 10 | MKV that does not play | Cause: ancient ffmpeg first on PATH; `locate()` now finds 9.1; confirm on a dev run |
+| 11 | Hide cursor with controls | Built; **not seen** (screenshots omit the pointer) |
+| 12 | Skip animation | Seen (shot at a raised duration) |
+| 13 | `.` and `,` frame step | Seen with `,` |
+| 14 | Autoplay | Built, seen |
+| 15 | Ctrl+zoom anchor | Code only; Ctrl+wheel and pinch not driven |
+| 16 | Subtitles in MP4 etc. | Built; try mov_text |
+| 17 | Volume curve | Built (10^(3(p-1))), unit-tested |
+| 18 | Black fill in full screen | Fixed, seen |
+| 19 | Stuck hover | Fixed for the close button; others share the mechanism |
+| 20 | Indexing never starts; C: without parts | Three lost paths fixed; one test; slow warm catch-up (150 s on C:) remains |
+| 21 | Ctrl+C on a dev run | Built; **needs a real Ctrl+C** |
+| 22 | GitHub release | Ready to run (below) |
+
+## Needs you (hardware or real input)
+
+1. **Win+E / Win+Shift+E** (real keyboard; injected keys are skipped by the hook): `cargo run -p disk-atlas` from a terminal, Settings › General "Win+E opens Disk Atlas" on. Press Win+E fast and slow, releasing Win before and after E: a new window each time, Start never opens, a lone Win tap still opens Start. Win+Shift+E does the same; Settings shows it under Global shortcut (Change…, Reset).
+2. **Ctrl+C** in that terminal ends the app and returns the prompt; no `disk-atlas.exe` left in Task Manager.
+3. **iPhone** (unlocked, trusted): Photos, Internal Storage, Apps. Photos opens into DCIM and a photo copies out; folder sizes in Internal Storage fill in. Locked phone: the Unlock/Trust message, no empty Photos.
+4. **Quick Look video, full screen:** the cursor disappears with the controls and returns on a real move; clicking the top bar does not pause; `.` after `,` steps forward and back; `I` shows the glass Details with controls full width under it; bands are black in both themes.
+5. **MKV:** play Pegasus 3 and a VP9/AV1 MKV from a dev run (a current ffmpeg is found without setup now). MP4 with mov_text subtitles; Settings › Quick Look subtitle options, including box and shadow backgrounds.
+6. **Zoom:** Ctrl+wheel and Ctrl+= over a point of an image, a video and a PDF.
+7. **Storage bar:** after a second launch the label reads "Indexing… N %", the sweep fades out and the categories grow in.
+8. **macOS and Linux:** the global-shortcut registration (item 8) and the hover fix are Windows only; the first CI run will say whether those platforms compile.
+9. Carried over from X4 (still open): the index service install, the installer upgrade on a clean user, BitLocker and LUKS images, CPM and Seelen beside the resident process for an hour.
 
 ## Release: publish the libraries, then the app (items 1 and 22)
 
