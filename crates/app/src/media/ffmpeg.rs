@@ -16,7 +16,8 @@
 //! The ffmpeg sidecar: finding it, running it with limits, taking a frame.
 //!
 //! Port of Lumen's `Ffmpeg` handle, cut to what a preview needs. Lookup order:
-//! `DISK_ATLAS_FFMPEG_DIR`, the directory of the executable, then `PATH`.
+//! `DISK_ATLAS_FFMPEG_DIR`, the directory of the executable, `DiskAtlas\ffmpeg` in the user's
+//! local app data, `PATH`, then the usual install places (WinGet, Chocolatey, Scoop, `C:\ffmpeg`).
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -64,6 +65,16 @@ pub fn get() -> Option<&'static Ffmpeg> {
     FOUND.get_or_init(locate).as_ref()
 }
 
+/// Whether the build in use is older than [`MIN_LIBAVCODEC`]: it plays H.264 and little else
+/// (X5 P1, item 10). Set once by [`get`].
+static OUTDATED: AtomicBool = AtomicBool::new(false);
+
+/// The ffmpeg in use is too old to decode HEVC, VP9 or AV1, and no current one was found.
+pub fn is_outdated() -> bool {
+    get();
+    OUTDATED.load(Ordering::Relaxed)
+}
+
 fn locate() -> Option<Ffmpeg> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Some(dir) = std::env::var_os(ENV_DIR) {
@@ -75,13 +86,18 @@ fn locate() -> Option<Ffmpeg> {
     {
         dirs.push(dir);
     }
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    if let Some(local) = &local {
+        dirs.push(local.join("DiskAtlas").join("ffmpeg"));
+    }
     if let Some(path) = std::env::var_os("PATH") {
         dirs.extend(std::env::split_paths(&path));
     }
+    dirs.extend(install_places(local.as_deref()));
     // The first build that is recent enough wins over an earlier one that is not: a 2013 build
     // earlier on the PATH (an old Python package ships one) cannot decode HEVC, VP9 or AV1, and
-    // the player showed a black picture for such an MKV (X4 item 24). With no recent build the
-    // first found is still used, for what it can play.
+    // the player showed a black picture for such an MKV (X4 item 24, X5 item 10). With no recent
+    // build the first found is still used, for what it can play (H.264).
     let mut found = dirs.iter().filter_map(|dir| in_dir(dir));
     let first = found.next()?;
     if is_recent(&first) {
@@ -89,12 +105,62 @@ fn locate() -> Option<Ffmpeg> {
     }
     let recent = found.find(is_recent);
     if recent.is_none() {
+        OUTDATED.store(true, Ordering::Relaxed);
         tracing::warn!(
             ffmpeg = %first.ffmpeg.display(),
             "media: ffmpeg is older than libavcodec {MIN_LIBAVCODEC} and cannot decode current codecs"
         );
     }
     Some(recent.unwrap_or(first))
+}
+
+/// Most package folders and version folders looked into under one package manager.
+const MAX_PACKAGE_DIRS: usize = 32;
+
+/// Where a person's ffmpeg usually is when it is not on the PATH of a program started from an
+/// explorer window: WinGet (`Gyan.FFmpeg`, `BtbN.FFmpeg`), Chocolatey, Scoop and the folders the
+/// ffmpeg download page suggests. Directories that do not exist cost one failed lookup each.
+fn install_places(local: Option<&Path>) -> Vec<PathBuf> {
+    let mut places = Vec::new();
+    if let Some(local) = local {
+        let packages = local.join("Microsoft").join("WinGet").join("Packages");
+        let names = std::fs::read_dir(&packages)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| {
+                let name = entry.file_name().to_string_lossy().to_lowercase();
+                name.contains("ffmpeg")
+            })
+            .take(MAX_PACKAGE_DIRS);
+        for package in names {
+            let dir = package.path();
+            places.push(dir.clone());
+            places.push(dir.join("bin"));
+            // The zip unpacks to `ffmpeg-<version>-full_build\bin`.
+            for build in std::fs::read_dir(&dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .take(MAX_PACKAGE_DIRS)
+            {
+                places.push(build.path().join("bin"));
+            }
+        }
+    }
+    if let Some(program_data) = std::env::var_os("ProgramData") {
+        places.push(PathBuf::from(program_data).join("chocolatey").join("bin"));
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        places.push(PathBuf::from(home).join("scoop").join("shims"));
+    }
+    if let Some(files) = std::env::var_os("ProgramFiles") {
+        places.push(PathBuf::from(files).join("ffmpeg").join("bin"));
+    }
+    if cfg!(windows) {
+        places.push(PathBuf::from(r"C:\ffmpeg\bin"));
+    }
+    places
 }
 
 /// The oldest libavcodec major version believed to decode what files use now (FFmpeg 4.0).

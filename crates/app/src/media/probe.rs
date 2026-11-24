@@ -82,9 +82,11 @@ pub struct SubtitleInfo {
 /// The kind of a subtitle codec, `None` for one that cannot be shown.
 fn subtitle_kind(codec: &str) -> Option<SubtitleKind> {
     match codec {
-        "subrip" | "srt" | "ass" | "ssa" | "webvtt" | "mov_text" | "text" => {
-            Some(SubtitleKind::Text)
-        }
+        // Every text format ffmpeg can turn into SRT or ASS, whatever container holds it (MKV,
+        // MP4/MOV `mov_text`, WebM WebVTT, AVI and TS carrying the older text formats).
+        "subrip" | "srt" | "ass" | "ssa" | "webvtt" | "mov_text" | "text" | "microdvd"
+        | "subviewer" | "subviewer1" | "sami" | "realtext" | "jacosub" | "mpl2" | "pjs" | "stl"
+        | "vplayer" | "ttml" | "arib_caption" => Some(SubtitleKind::Text),
         "hdmv_pgs_subtitle" | "dvd_subtitle" | "dvb_subtitle" | "xsub" => {
             Some(SubtitleKind::Bitmap)
         }
@@ -251,10 +253,13 @@ mod tests {
             br#"{"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":640,"height":360},
                 {"index":2,"codec_type":"subtitle","codec_name":"subrip","tags":{"language":"eng","title":"Full"}},
                 {"index":3,"codec_type":"subtitle","codec_name":"hdmv_pgs_subtitle","tags":{"language":"und"}},
-                {"index":4,"codec_type":"subtitle","codec_name":"eia_608"}],"format":{}}"#,
+                {"index":4,"codec_type":"subtitle","codec_name":"eia_608"},
+                {"index":5,"codec_type":"subtitle","codec_name":"mov_text"},
+                {"index":6,"codec_type":"subtitle","codec_name":"webvtt"},
+                {"index":7,"codec_type":"subtitle","codec_name":"microdvd"}],"format":{}}"#,
         )
         .unwrap();
-        assert_eq!(probe.subtitles.len(), 2);
+        assert_eq!(probe.subtitles.len(), 5);
         assert_eq!(probe.subtitles[0].kind, SubtitleKind::Text);
         assert_eq!(probe.subtitles[0].language.as_deref(), Some("eng"));
         assert_eq!(probe.subtitles[1].kind, SubtitleKind::Bitmap);

@@ -41,7 +41,7 @@ use crate::assets::icon;
 use crate::media::{
     ffmpeg,
     player::{self, Player},
-    subtitles::{self, Cue, Source, Track},
+    subtitles::{self, Background, Cue, Source, Style, Track},
 };
 use crate::preview::media::{MediaKind, MediaPreview, clock_text};
 use crate::state::settings::{SettingValue, Settings};
@@ -1016,18 +1016,19 @@ impl MediaView {
                 .text_color(colors.ink2)
                 .text_size(text::SMALL.size)
                 .child(SharedString::from(what))
-                .child(
-                    div()
-                        .text_color(colors.ink3)
-                        .child("The ffmpeg in use may be too old for this codec."),
-                ),
+                .child(div().text_color(colors.ink3).child(if ffmpeg::is_outdated() {
+                    "The ffmpeg on this PC is too old and plays H.264 only. Install a current one (winget install Gyan.FFmpeg) and reopen the file."
+                } else {
+                    "The ffmpeg in use may be too old for this codec."
+                })),
         )
     }
 
-    /// The cues showing now, drawn over the picture: white outlined text, sized from the stage's
-    /// height, placed by each cue's alignment (an ASS `\pos` picks the nearest of the nine).
-    /// Bottom lines rise above the control bar while it shows.
-    fn subtitle_layers(&self, colors: &Colors) -> Vec<gpui::Div> {
+    /// The cues showing now, drawn over the picture in the Quick Look › Subtitles style: sized
+    /// from the stage's height, placed by each cue's alignment (an ASS `\pos` picks the nearest
+    /// of the nine) unless the style overrides styled subtitles. Bottom lines rise above the
+    /// control bar while it shows.
+    fn subtitle_layers(&self, colors: &Colors, style: &Style) -> Vec<gpui::Div> {
         let Some(player) = self.player.as_ref().filter(|_| !self.subs.cues.is_empty()) else {
             return Vec::new();
         };
@@ -1036,14 +1037,15 @@ impl MediaView {
         if active.is_empty() || stage_height <= 0.0 {
             return Vec::new();
         }
-        let size =
-            px(stage_height * metrics::MEDIA_SUBTITLE_HEIGHT).max(metrics::MEDIA_SUBTITLE_MIN);
-        let lift = (metrics::MEDIA_CONTROLS_HEIGHT + space::S12 * 2.0 + space::S8) * self.shown;
+        let size = px(stage_height * metrics::MEDIA_SUBTITLE_HEIGHT * style.scale)
+            .max(metrics::MEDIA_SUBTITLE_MIN);
+        let lift = (metrics::MEDIA_CONTROLS_HEIGHT + space::S12 * 2.0 + space::S8) * self.shown
+            + px(stage_height * style.lift);
         let mut layers = Vec::new();
         for align in 1..=9u8 {
             let cues: Vec<&&Cue> = active
                 .iter()
-                .filter(|cue| cue_alignment(cue) == align)
+                .filter(|cue| placed(cue, style) == align)
                 .collect();
             if cues.is_empty() {
                 continue;
@@ -1068,63 +1070,16 @@ impl MediaView {
                 1 => layer.items_center(),
                 _ => layer.items_end(),
             };
-            layers.push(
-                layer.children(
-                    cues.into_iter()
-                        .map(|cue| Self::outlined(cue, col, size, colors)),
-                ),
-            );
+            layers.push(layer.children(cues.into_iter().map(|cue| {
+                let (bold, italic) = if style.override_ass {
+                    (false, false)
+                } else {
+                    (cue.bold, cue.italic)
+                };
+                cue_block(&cue.text, bold, italic, col, size, style, colors)
+            })));
         }
         layers
-    }
-
-    /// One cue: the letters over eight copies in black, a pixel and a half away.
-    fn outlined(cue: &Cue, col: u8, size: Pixels, colors: &Colors) -> gpui::Div {
-        let lines = |color: gpui::Hsla| {
-            let block = div()
-                .flex()
-                .flex_col()
-                .text_size(size)
-                .line_height(size * 1.25)
-                .text_color(color)
-                .when(cue.bold, |d| d.font_weight(FontWeight::BOLD))
-                .when(cue.italic, |d| d.italic());
-            let block = match col {
-                0 => block.items_start().text_left(),
-                1 => block.items_center().text_center(),
-                _ => block.items_end().text_right(),
-            };
-            block.children(
-                cue.text
-                    .lines()
-                    .map(|line| div().child(SharedString::from(line.to_owned()))),
-            )
-        };
-        let d = metrics::MEDIA_SUBTITLE_OUTLINE;
-        let mut shadow = Vec::new();
-        for (dx, dy) in [
-            (-1.0, -1.0),
-            (0.0, -1.0),
-            (1.0, -1.0),
-            (-1.0, 0.0),
-            (1.0, 0.0),
-            (-1.0, 1.0),
-            (0.0, 1.0),
-            (1.0, 1.0),
-        ] {
-            shadow.push(
-                lines(colors.stage())
-                    .absolute()
-                    .left(d * dx)
-                    .top(d * dy)
-                    .w_full(),
-            );
-        }
-        div()
-            .relative()
-            .flex_none()
-            .children(shadow)
-            .child(lines(colors.on_mark))
     }
 
     /// The CC menu above the control bar: Off, then each track.
@@ -1350,7 +1305,9 @@ impl Render for MediaView {
             .when(video, |stage| stage.children(self.flash_glyph(&colors)))
             .when(video, |stage| stage.children(self.zoom_chip(&colors)))
             .when(video, |stage| stage.children(self.failure(&colors)))
-            .when(video, |stage| stage.children(self.subtitle_layers(&colors)))
+            .when(video, |stage| {
+                stage.children(self.subtitle_layers(&colors, &subtitle_style(Settings::get(cx))))
+            })
             .when(video && self.subs.open, |stage| {
                 stage.child(self.cc_menu(&colors, cx))
             })
@@ -1379,6 +1336,115 @@ impl Render for MediaView {
                 }))
                 .into_any_element()
         }
+    }
+}
+
+/// The Quick Look › Subtitles settings as a [`Style`].
+pub fn subtitle_style(settings: &Settings) -> Style {
+    Style::from_settings(
+        settings.choice_of("ql_sub_size"),
+        settings.choice_of("ql_sub_color"),
+        settings.choice_of("ql_sub_background"),
+        settings.int_of("ql_sub_box_opacity"),
+        settings.choice_of("ql_sub_outline"),
+        settings.choice_of("ql_sub_font"),
+        settings.int_of("ql_sub_position"),
+        settings.bool_of("ql_sub_override_ass"),
+    )
+}
+
+/// The numpad cell a cue is drawn in: the bottom centre when the style overrides the file.
+fn placed(cue: &Cue, style: &Style) -> u8 {
+    if style.override_ass {
+        2
+    } else {
+        cue_alignment(cue)
+    }
+}
+
+/// The typeface for "System" in Settings.
+const SYSTEM_FONT: &str = if cfg!(windows) {
+    "Segoe UI"
+} else if cfg!(target_os = "macos") {
+    "Helvetica Neue"
+} else {
+    "sans-serif"
+};
+
+/// One cue (or the settings page's preview line): the letters in the style's colour, over their
+/// background (none, a shadow, a box) and an outline of copies in the stage's dark.
+pub fn cue_block(
+    text: &str,
+    bold: bool,
+    italic: bool,
+    col: u8,
+    size: Pixels,
+    style: &Style,
+    colors: &Colors,
+) -> gpui::Div {
+    let lines = |color: gpui::Hsla| {
+        let block = div()
+            .flex()
+            .flex_col()
+            .text_size(size)
+            .line_height(size * 1.25)
+            .text_color(color)
+            .when(style.system_font, |d| d.font_family(SYSTEM_FONT))
+            .when(bold, |d| d.font_weight(FontWeight::BOLD))
+            .when(italic, |d| d.italic());
+        let block = match col {
+            0 => block.items_start().text_left(),
+            1 => block.items_center().text_center(),
+            _ => block.items_end().text_right(),
+        };
+        block.children(
+            text.lines()
+                .map(|line| div().child(SharedString::from(line.to_owned()))),
+        )
+    };
+    let dark = colors.stage();
+    let mut copies = Vec::new();
+    if let Background::Shadow = style.background {
+        for dx in [-1.0, 0.0, 1.0] {
+            copies.push(
+                lines(dark.opacity(0.45))
+                    .absolute()
+                    .left(px(dx * 1.5))
+                    .top(px(3.0))
+                    .w_full(),
+            );
+        }
+    }
+    if style.outline > 0.0 {
+        let d = px(style.outline);
+        for (dx, dy) in [
+            (-1.0, -1.0),
+            (0.0, -1.0),
+            (1.0, -1.0),
+            (-1.0, 0.0),
+            (1.0, 0.0),
+            (-1.0, 1.0),
+            (0.0, 1.0),
+            (1.0, 1.0),
+        ] {
+            copies.push(lines(dark).absolute().left(d * dx).top(d * dy).w_full());
+        }
+    }
+    let letters: gpui::Hsla = gpui::rgb(style.color).into();
+    let inner = div()
+        .relative()
+        .flex_none()
+        .children(copies)
+        .child(lines(letters));
+    match style.background {
+        Background::Boxed(opacity) => div()
+            .flex_none()
+            .px(space::S8)
+            .py(space::S4)
+            .rounded(radius::row())
+            .bg(dark.opacity(opacity))
+            .child(inner),
+        _ => inner,
     }
 }
 

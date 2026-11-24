@@ -3253,6 +3253,33 @@ impl SettingsView {
             }))
     }
 
+    /// A line of subtitle over a dark strip, drawn by the player's own routine, so a change in the
+    /// Subtitles settings above shows before any video is opened (X5 Y13).
+    fn render_subtitle_preview(colors: Colors, cx: &mut Context<Self>) -> Div {
+        let style = crate::views::media_view::subtitle_style(Settings::get(cx));
+        let size = px(18.0 * style.scale);
+        div()
+            .mt(space::S12)
+            .h(px(112.0))
+            .rounded(radius::row())
+            .bg(colors.well)
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_end()
+            .pb(space::S12 + px(112.0 * style.lift))
+            .child(crate::views::media_view::cue_block(
+                "The quick brown fox jumps
+over the lazy dog",
+                false,
+                false,
+                1,
+                size,
+                &style,
+                &colors,
+            ))
+    }
+
     /// The settings of `section` that answer the search.
     fn defs_in(&self, section: Section) -> Vec<&'static SettingDef> {
         #[allow(unused_mut, reason = "tests add rows")]
@@ -3294,6 +3321,11 @@ impl SettingsView {
             {
                 body = body.child(self.render_themes(colors, cx));
                 body = body.child(self.render_label_names(colors, cx));
+            }
+            Section::QuickLook
+                if self.query.is_empty() || "subtitle".contains(&self.query.to_lowercase()) =>
+            {
+                body = body.child(Self::render_subtitle_preview(colors, cx));
             }
             Section::Advanced | Section::Browsing => {
                 body = body.child(self.render_actions(section, colors, cx));

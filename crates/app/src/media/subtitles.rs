@@ -472,6 +472,83 @@ pub fn preferred(tracks: &[Track], remembered: &str) -> Option<usize> {
     })
 }
 
+/// How the letters of a cue are drawn: the Quick Look › Subtitles settings (X5 Y13), read once
+/// per frame by the player and by the settings page's preview line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Style {
+    /// Multiplies the size set from the picture's height.
+    pub scale: f32,
+    /// The letters' colour as 0xRRGGBB.
+    pub color: u32,
+    pub background: Background,
+    /// The dark line around each letter, in logical pixels.
+    pub outline: f32,
+    /// Draw with the system's own typeface instead of the app's.
+    pub system_font: bool,
+    /// How far above the bottom edge the lowest line sits, as a fraction of the picture height.
+    pub lift: f32,
+    /// Ignore the file's placement, bold and italic.
+    pub override_ass: bool,
+}
+
+/// What sits behind the letters.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Background {
+    None,
+    /// A soft dark shadow under the letters.
+    Shadow,
+    /// A box, with this opacity (0.1 to 1.0).
+    Boxed(f32),
+}
+
+impl Style {
+    /// The style the settings words describe. An unknown word gives the default for its setting.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per setting; a struct would only rename them"
+    )]
+    pub fn from_settings(
+        size: &str,
+        color: &str,
+        background: &str,
+        box_opacity: i64,
+        outline: &str,
+        font: &str,
+        position: i64,
+        override_ass: bool,
+    ) -> Self {
+        Self {
+            scale: match size {
+                "xs" => 0.7,
+                "s" => 0.85,
+                "l" => 1.25,
+                "xl" => 1.6,
+                _ => 1.0,
+            },
+            color: match color {
+                "yellow" => 0xFFE14D,
+                "cyan" => 0x4DE1FF,
+                "green" => 0x7DFF8A,
+                _ => 0xFFFFFF,
+            },
+            background: match background {
+                "shadow" => Background::Shadow,
+                "box" => Background::Boxed(box_opacity.clamp(10, 100) as f32 / 100.0),
+                _ => Background::None,
+            },
+            outline: match outline {
+                "none" => 0.0,
+                "thin" => 1.0,
+                "thick" => 2.5,
+                _ => 1.5,
+            },
+            system_font: font == "system",
+            lift: position.clamp(0, 40) as f32 / 100.0,
+            override_ass,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -605,5 +682,22 @@ mod tests {
         assert_eq!(preferred(&tracks, "French"), Some(3));
         assert_eq!(preferred(&tracks, "off"), None);
         assert_eq!(preferred(&tracks, "Polish"), None);
+    }
+
+    #[test]
+    fn style_words_map_and_unknown_words_fall_back() {
+        let d = Style::from_settings("m", "white", "none", 60, "medium", "theme", 0, false);
+        assert_eq!(d.scale, 1.0);
+        assert_eq!(d.outline, 1.5);
+        assert_eq!(d.background, Background::None);
+        let odd = Style::from_settings("??", "??", "??", 0, "??", "??", 999, true);
+        assert_eq!((odd.scale, odd.color, odd.outline), (1.0, 0xFFFFFF, 1.5));
+        assert_eq!(odd.lift, 0.4);
+        let boxed = Style::from_settings("xl", "yellow", "box", 5, "thick", "system", -3, false);
+        assert_eq!(boxed.background, Background::Boxed(0.1));
+        assert_eq!(
+            (boxed.scale, boxed.lift, boxed.system_font),
+            (1.6, 0.0, true)
+        );
     }
 }
