@@ -34,6 +34,7 @@
 //! that would say when it leaves. So the system is asked where the pointer is, and while it is
 //! still over the window it is asked again until it is not, or GPUI tracks it again.
 
+#[cfg(windows)]
 use std::time::Duration;
 
 use gpui::{App, Window};
@@ -62,11 +63,12 @@ fn wants_clearing(window: &Window, cx: &App) -> bool {
 /// Call from the root view's `render`: starts a look at where the pointer is when GPUI says it
 /// has left. Costs two reads while the pointer is in the window.
 pub fn clear_on_leave(window: &mut Window, cx: &mut App) {
-    if !cfg!(windows) || cfg!(test) || !wants_clearing(window, cx) {
-        return;
-    }
     #[cfg(windows)]
-    watch(window, cx);
+    if !cfg!(test) && wants_clearing(window, cx) {
+        watch(window, cx);
+    }
+    #[cfg(not(windows))]
+    let _ = (window, cx);
 }
 
 /// Posts the clearing move once the pointer is off `window`, one watch per window at a time.

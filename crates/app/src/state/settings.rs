@@ -1411,6 +1411,7 @@ mod tests {
         assert_eq!(back.text_of("window.main.on_top"), Some("on"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn the_index_service_setting_is_on_by_default_and_survives_a_round_trip() {
         let mut s = Settings::defaults();

@@ -7,7 +7,7 @@ One session at a time, units in order (`../x7-lanes.md`).
 | U1 | done | session 1 (Opus), 2026-11-25 |
 | U2 | done | session 2 (Opus), 2026-11-25 |
 | U3 | done, waiting on Julian | sessions 3 to 6 (Opus): cadence fix in; the rest is at scan-out or in GPUI's present (stop-and-ask); Julian's step 2 and the GPUI decision in `hand-check.md` |
-| U4 | in progress | session 7 (Sonnet): workflows, packaging scripts, CI written; Linux trial in WSL under way (see log) |
+| U4 | done | sessions 7 and 8 (Sonnet): workflows, packaging scripts, CI; Linux clippy, tests and packages checked in WSL; macOS only in CI |
 | U5 | open | |
 | U6 | open | |
 
@@ -68,3 +68,11 @@ One session at a time, units in order (`../x7-lanes.md`).
 - **Found by the WSL build:** the app did not compile on Linux (`forget_wpd_twins` used a Windows-only field). Cause and fix line in the spec; the fix is in `state/sources.rs`. A full `cargo clippy --workspace --all-targets --all-features -- -D warnings` on Linux runs in WSL (`~/da-x7`, target `~/da-x7-target`, log `~/da-x7-clippy.log`); more Linux-only failures may show.
 - **Next, in order:** (1) the WSL toolchain is nightly with no clippy (the first run failed on that): `wsl -d kali-linux -- bash -lc 'rustup component add clippy'`, rerun the clippy line in the background (it takes a while), read `~/da-x7-clippy.log`; fix what is Linux-only (one spec line each), re-sync with `tar --force-local -cf - crates | wsl -d kali-linux -- bash -lc 'tar -xf - -C ~/da-x7'`; (2) `cargo test --workspace` in WSL, same way (tests failing only on Linux are CI failures to fix or gate); (3) build release there (`~/da-x7-target/release` has the binaries once the fix compiles) and run `PACKAGE_DIST=~/da-x7-dist tools/package-linux.sh` in `~/da-x7`: check the tar.gz, `dpkg-deb -c`, `./*.AppImage --appimage-extract-and-run --version` or a launch under WSLg, and `install.sh` into a scratch root; (4) macOS cannot run here: say so in U5's docs; (5) then U4 is done; U5.
 - Not checked yet: the Linux packages end to end, the macOS script (CI only), Windows on Arm (not built: no pinned ffmpeg for it).
+
+### U4 (session 8, Sonnet, 2026-11-25), done
+
+- WSL now has toolchain 1.98.0 (the pinned one; the default nightly there reports lints 1.98.0 does not). Linux clippy `-D warnings` on the workspace: clean after `#![cfg_attr(not(windows), allow(dead_code))]` in `main.rs`, three small fixes (`platform/hover_guard.rs`, `platform/integration.rs`), see the spec. Linux tests: 1145 app and the lib tests pass after gating two Windows-only assertions (`state/settings.rs`, `search/refresh.rs`).
+- Linux packages built and inspected (tar.gz, .deb, AppImage); the binary starts under X11, panics under WSLg's Wayland (GPUI, environment). `install.sh` takes `DESTDIR` now; install and uninstall into a scratch root checked.
+- Windows after the edits: `cargo clippy -p disk-atlas --all-targets --all-features -- -D warnings` 0 errors; `search::refresh` and `settings` tests pass; `cargo fmt --all --check` clean. Not run on Windows: the full workspace tests (U6).
+- WSL copies (`~/da-x7`, `~/da-x7-target*`, `~/da-x7-dist`) can be deleted when U4 is no longer needed; they hold several GB. The WSL copy uses Julian's uncommitted `Cargo.toml` (crates.io atlas crates); the committed one points at sibling path crates, which a CI runner will not have: **U5 must check what `Cargo.toml` the release tag will carry** (path deps would fail CI on all three systems).
+- **Next:** U5 (spec §3.3 to §3.6), Sonnet.

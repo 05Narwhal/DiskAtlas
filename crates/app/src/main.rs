@@ -18,6 +18,8 @@
 // parent's console (`platform::console`). A build made with `DISK_ATLAS_CONSOLE=1` keeps the
 // console subsystem (build.rs sets the `disk_atlas_console` cfg).
 #![cfg_attr(not(disk_atlas_console), windows_subsystem = "windows")]
+// Much of the platform layer is Windows-only; on other systems its items are unused (X7 U4).
+#![cfg_attr(not(windows), allow(dead_code))]
 
 mod app;
 mod assets;

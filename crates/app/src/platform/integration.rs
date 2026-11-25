@@ -1129,10 +1129,10 @@ mod os {
             }
             None => {
                 let (_, target) = conf_candidates(env);
-                if let Some(Ok(text)) = read_conf(&target).map(String::from_utf8) {
-                    if conf_names_us(&text) {
-                        std::fs::write(&target, conf_unset(&text)).map_err(io)?;
-                    }
+                if let Some(Ok(text)) = read_conf(&target).map(String::from_utf8)
+                    && conf_names_us(&text)
+                {
+                    std::fs::write(&target, conf_unset(&text)).map_err(io)?;
                 }
             }
         }
