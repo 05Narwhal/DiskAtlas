@@ -1,5 +1,23 @@
 # Lane L progress (X6)
 
+## L3 (2026-11-25): done; `dev` fast-forward pending (stacked on L1's unreviewed commit). Lane L has no more units
+
+Item 12 (sidebar rows that open to "does not exist", *R*). Commit 4a7cf56. No `unsafe`.
+
+Done:
+- Cause in the spec's "Changes during build": Recycle Bin rows kept the NTFS reader's ids after the volume was swapped to Windows' filesystem. Windows Recycle Bin rows are now gone everywhere; Mac trash and Desktop rows are looked up again on the Windows filesystem.
+- The unnamed C: volume ("NTFS volume") is not listed under its disk; C: stays under "This computer". Its disk row has no chevron.
+- Regression test `trash_rows_of_a_windows_volume_open_and_leave_out_the_recycle_bin` (failed before the fix). `state::sources` tests and `clippy -p disk-atlas --all-targets`: pass.
+- Seen dark on the running build with the disks read through the helper (Julian accepted the UAC prompt): `shots/x6/l3-after.png` (this worktree, untracked). "Before" is `julian-sidebar-ghosts.png`. "Server & Data" opened (8 items).
+
+Not seen: the disk view of C: and opening its partition from there; the label there and in the tab is still "NTFS volume".
+
+Noticed, not fixed (not in X6): at the default sidebar width a twin disk's heading truncates before "· C:" / "· X:", so the two Lexar rows read the same. C: now has no row under it to tell them apart by.
+
+For Julian: if you would rather keep a row under C: (named e.g. "Local Disk (C:)"), it is one condition in `read_through` (`state/sources.rs`).
+
+Left for `dev`: lane S's review of L1's `unsafe` (below), then rebase `x6-l-chrome` on `dev` and `merge --ff-only` (brings L1's guard, L2, L3).
+
 ## L2 (2026-11-25): done; `dev` fast-forward pending (stacked on L1's unreviewed commit)
 
 Items 7 (thumbnail loading feedback) and 11 (indexing glow). `x6-l-chrome` is rebased on `dev` (with P2), so one `merge --ff-only` brings L1's guard and L2 together once lane S accepts the L1 `unsafe` below. L2 adds no `unsafe`.
