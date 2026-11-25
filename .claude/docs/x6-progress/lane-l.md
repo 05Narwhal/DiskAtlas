@@ -1,0 +1,25 @@
+# Lane L progress (X6)
+
+## L1 (2026-11-25): done; item 2's guard half waits for lane S before `dev`
+
+Items: 2 (stuck hover, *R*), 6 (iPhone without "Photos").
+
+**Ask lane S (`unsafe`):** `crates/app/src/platform/hover_guard.rs`, module `win32`: `GetCursorPos` + `WindowFromPoint` (`pointer_over`, new) and `PostMessageW` (`post_outside_move`, accepted in X5, now takes the `isize` handle read when the watch started, so it can outlive the window; the call then fails and is ignored, but Windows can reuse a handle value). It is the commit "X6 L1: hover guard asks the system where the pointer is" on branch `x6-l-chrome`, **dev fast-forward pending** that review. Record "accepted" or the fixes here or in `lane-s.md`. After it: rebase `x6-l-chrome` on `dev` and `merge --ff-only`.
+
+Done:
+- Item 2, two causes (spec "Changes during build"): hover-keyed animation wrappers reset element state (`titlebar::window_control`, Properties rating stars), and the X5 guard cleared hover under a pointer resting on the title bar. Z2's hypothesis (unhandled `WM_NCMOUSELEAVE`) was wrong: GPUI handles it.
+- Regression test: `titlebar::window_control_hover` (failed before the fix).
+- Seen with a real cursor (`SendInput`) on the running build: min, max, close and gear, left in one move or slowly, up off the window, right, left, down into content; minimize and maximize clicked. All at rest afterwards; resting on a button stays lit (`shots/x6/l1-hover.png`, in this worktree, untracked). Stars: lit 1 to 3 at rest, cleared by a one-move exit (`l1-stars.png`).
+- Item 6: "Photos" entry, `ios::open_photos`, `Mode::Photos` removed. Julian's phone shows "Internal Storage" and "Apps" (`l1-iphone.png`).
+
+Consequence to know: the "Unlock your iPhone and tap Trust" text of the Photos entry (a paired phone that shows no `/DCIM`) went with it. The not-yet-trusted and locked states from the device list keep their own hint.
+
+For Julian (real mouse, with Seelen running): flick off the top of the window from minimize, maximize, close and the gear; click minimize, restore from the taskbar. Nothing should stay lit.
+
+Surprises:
+- `with_animation` puts its key into the element ids below it. Never wrap an element that has `on_hover` (or any state) in an animation keyed by something that state changes.
+- Driving the app resizes and saves window geometry into the real settings file (`window.properties`, `start.last`, folder history); restored by hand this session.
+
+Left: Linux keeps the old hover behaviour on leaving the window (as X5).
+
+Next: L2.
