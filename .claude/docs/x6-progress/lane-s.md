@@ -58,3 +58,21 @@ Next S2 session (session 3):
 5. Steps for Julian by eye (G-SYNC on, overlay on): 24, 30 and 60 fps clips windowed and full screen; full-screen pause and resume; moving the mouse to show the controls; GLB orbit; whether the overlay's Instant Replay and mic icons still pop up.
 
 Ask for Julian: the display reports 60 Hz (`EnumDisplaySettings`). If the G-SYNC panel is meant to run faster, set it in Windows display settings; it changes what "smooth" can be.
+
+## S2 session 3 (2026-11-25): the app paints every frame; the loss is after `Present`
+
+`unsafe` asks: none new.
+
+**Measured** (release build, 24 fps clip, `present.ps1`; results in `s2-probe3.txt`):
+- **The main window's 60/s is the storage bar's indexing sweep** (`storage_bar.rs` `sweep`, an endless `Animation::repeat()`). `DISK_ATLAS_FRAME_TRACE=1` on an idle window: 510 of 511 frames labelled `storage-sweep` (label added, kept), 5 ms CPU each. It runs as long as the drive's index is `Building`; in a worktree build C: sits at "Indexing… 0 items" forever (the disk helper is not next to the exe, so the index never moves), so the sweep never stops. With the installed build it stops when the index is done, but costs 60 frames/s until then. Z11 (lane L, L2) replaced the sweep with a pulse every 2.5 s; **for lane L:** between pulses it should request no frames; check with `DISK_ATLAS_FRAME_TRACE=1` and a label of its own (idle frames ~0/s).
+- **It is not the choppiness.** A/B with `DISK_ATLAS_REDUCED_MOTION=1` (no sweep): the main window drops to ~4 presents/s, but full-screen Quick Look on screen (ddagrab) stays at 8.4 distinct frames/s with freezes of 23–86 vblanks, same as with the sweep (8.1/s).
+- **The app paints every video frame in full screen.** A temporary paint probe on the video stage (one log line per paint with the frame's identity; removed again): full screen 463 distinct frames painted in 19.7 s = 23.5/s, gaps 30–60 ms, **longest 67 ms**; the player logs 48–49 frames per 2 s throughout. So nothing inside the app or GPUI's frame clock freezes; the 0.4–1.4 s freezes seen on screen happen after `Present` (DWM, the driver, G-SYNC or the overlay).
+- PresentMon's "displayed" columns are not reliable for GPUI's DirectComposition swap chains here: Quick Look's presents show "displayed 0/s" in one run and normal in the next, windowed too, while the screen showed 24/s. And during ddagrab capture PresentMon loses most events. Trust paint log + ddagrab, not PresentMon's display columns.
+
+**Not yet done:** cause line in the spec (the cause is narrowed, not found), the fix, GLB orbit, 60 fps clip, Julian's eye steps.
+
+Next S2 session (session 4), all without a rebuild where possible (a release build takes ~11 min):
+1. Window rectangle test from outside: a small PowerShell script that, after F11, `SetWindowPos`es the Quick Look window to one pixel short of the monitor (and, separately, adds `WS_EX_*`/style changes back), then ddagrab capture. If the freezes go, the cause is the driver treating a monitor-sized borderless window as a full-screen app (fits the overlay icons), and the fix is our own `SetWindowPos` after GPUI's `toggle_fullscreen` (`unsafe` Win32 in our code, reviewed in-session; no GPUI patch).
+2. If not: check ddagrab itself is honest in full screen (capture the clip played full screen in another player, e.g. ffplay `-fs`, same clip).
+3. Ask Julian (notification) to switch the NVIDIA overlay off once and say whether full-screen playback is smooth then: separates overlay from G-SYNC.
+4. Then the cause line, the fix, GLB orbit, 60 fps clip, the eye steps for Julian (list in session 2's notes).

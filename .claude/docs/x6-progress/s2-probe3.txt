@@ -1,0 +1,38 @@
+# S2 session 3 probes (2026-11-25), release build, 24 fps testsrc2 1080p
+
+## Idle main window, DISK_ATLAS_FRAME_TRACE=1, 10 s
+511 frames, labels: storage-sweep 510, none 1; cpu ~5 ms
+
+## base (sweep on), present.ps1 -Ffmpeg
+#### swap chain 0x25B25AA6CE0 (1797 presents)
+== to-fullscreen (3.0 s): presents/s=60.0 displayed/s=58.7 dropped=4 | modes: Composed: Flip=181 | mode changes=0
+== fullscreen (10.7 s): presents/s=2.1 displayed/s=1.9 dropped=2 | modes: Composed: Flip=22 | mode changes=0
+== fullscreen-pointer (6.2 s): presents/s=60.0 displayed/s=59.9 dropped=1 | modes: Composed: Flip=373 | mode changes=0
+== fullscreen-paused (5.0 s): presents/s=60.0 displayed/s=59.8 dropped=1 | modes: Composed: Flip=301 | mode changes=0
+#### swap chain 0x25B523C20C0 (470 presents)
+== to-fullscreen (3.0 s): presents/s=7.0 displayed/s=0.0 dropped=21 | modes: Composed: Flip=21 | mode changes=0
+== fullscreen-pointer (6.2 s): presents/s=21.4 displayed/s=0.0 dropped=133 | modes: Composed: Flip=133 | mode changes=0
+== fullscreen-paused (5.0 s): presents/s=12.2 displayed/s=0.0 dropped=61 | modes: Composed: Flip=61 | mode changes=0
+#### screen base.fullscreen.cap.txt: distinct frames/s=8.1 | intervals n=83 p5=16.2 p50=46.7 p95=1,261.9 max=1,416.7 | in vblanks 1v:7 2v:30 3v:31 4v:8 23v:1 33v:1 45v:1 76v:1 83v:2 85v:1
+#### screen base.windowed.cap.txt: distinct frames/s=24.0 | intervals n=240 p5=18.2 p50=46.3 p95=58.0 max=72.5 | in vblanks 1v:14 2v:92 3v:126 4v:8
+
+## nosweep (DISK_ATLAS_REDUCED_MOTION=1), present.ps1 -Ffmpeg
+#### swap chain 0x28AC515C720 (186 presents)
+== windowed (10.5 s): presents/s=0.1 displayed/s=0.1 dropped=0 | modes: Composed: Flip=1 | mode changes=0
+== to-fullscreen (3.0 s): presents/s=3.7 displayed/s=3.7 dropped=0 | modes: Composed: Flip=11 | mode changes=0
+== fullscreen (10.4 s): presents/s=0.1 displayed/s=0.1 dropped=0 | modes: Composed: Flip=1 | mode changes=0
+== fullscreen-pointer (6.2 s): presents/s=3.9 displayed/s=3.7 dropped=1 | modes: Composed: Flip=24 | mode changes=0
+== fullscreen-paused (5.0 s): presents/s=1.2 displayed/s=1.0 dropped=1 | modes: Composed: Flip=6 | mode changes=0
+#### swap chain 0x28ADAA30BF0 (695 presents)
+== to-fullscreen (3.0 s): presents/s=45.2 displayed/s=41.2 dropped=12 | modes: Composed: Flip=136 | mode changes=0
+== fullscreen (10.4 s): presents/s=1.1 displayed/s=1.1 dropped=0 | modes: Composed: Flip=11 | mode changes=0
+== fullscreen-pointer (6.2 s): presents/s=38.5 displayed/s=35.4 dropped=19 | modes: Composed: Flip=239 | mode changes=0
+== fullscreen-paused (5.0 s): presents/s=12.0 displayed/s=11.8 dropped=1 | modes: Composed: Flip=60 | mode changes=0
+== to-windowed (2.0 s): presents/s=37.5 displayed/s=34.5 dropped=6 | modes: Composed: Flip=75 | mode changes=0
+#### screen nosweep.fullscreen.cap.txt: distinct frames/s=8.4 | intervals n=84 p5=31.3 p50=47.8 p95=943.6 max=1,435.0 | in vblanks 1v:3 2v:32 3v:41 4v:1 23v:1 31v:1 45v:1 57v:1 82v:1 83v:1 86v:1
+#### screen nosweep.windowed.cap.txt: distinct frames/s=24.1 | intervals n=241 p5=17.0 p50=46.0 p95=62.1 max=76.4 | in vblanks 0v:1 1v:16 2v:94 3v:112 4v:17 5v:1
+
+## paint probe (temporary canvas on the video stage), present.ps1 without capture
+fs=false paints=462 distinct=327 (windowed + paused phases)
+fs=true  paints=662 distinct=463 span=19.7s -> 23.5 distinct/s; gaps ms: 10:15 20:8 30:195 40:80 50:158 60:6; max 67
+player: 48-49 frames per 2 s throughout

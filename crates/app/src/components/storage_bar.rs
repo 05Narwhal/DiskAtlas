@@ -2066,6 +2066,7 @@ impl StorageBar {
                 // Reduced motion: no sweep, the label says so (X5 Y8).
                 element = element.overflow_hidden();
                 if !reduced {
+                    crate::frame_trace::note(cx, "storage-sweep");
                     element = element.child(sweep(colors));
                 }
             }
