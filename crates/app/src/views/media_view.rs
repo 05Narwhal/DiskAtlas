@@ -33,8 +33,8 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnimationExt, Bounds, ClickEvent, Context, CursorStyle, DispatchPhase, FontWeight, ImageSource,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels,
-    Point, Render, RenderImage, ScrollWheelEvent, SharedString, Stateful, StyledImage, Window,
-    canvas, div, img, prelude::*, px, relative, svg,
+    Point, Render, RenderImage, ScrollWheelEvent, SharedString, Stateful, StyledImage,
+    Transformation, Window, canvas, div, img, prelude::*, px, radians, relative, svg,
 };
 
 use crate::assets::icon;
@@ -62,6 +62,37 @@ const TICK_IDLE: Duration = Duration::from_millis(60);
 
 /// How often it runs while the controls fade.
 const TICK_FADE: Duration = Duration::from_millis(16);
+
+/// How lit a chevron of the skip ripple is when it is not its turn.
+const CHEVRON_DIM: f32 = 0.35;
+
+/// The skip ripple's opacity `elapsed` after the last skip: full while it holds, then fading.
+fn skip_opacity(elapsed: Duration) -> f32 {
+    let fading = elapsed.saturating_sub(motion::MEDIA_SKIP_HOLD);
+    (1.0 - fading.as_secs_f32() / motion::MEDIA_SKIP_FADE.as_secs_f32()).max(0.0)
+}
+
+/// How lit chevron `index` (0 is the first in the skip direction) is `elapsed` after a skip.
+/// Each lights quickly and dims slowly, one stagger after the one before. With reduced motion
+/// all three stand still.
+fn chevron_light(index: usize, elapsed: Duration, reduced: bool) -> f32 {
+    if reduced {
+        return 1.0;
+    }
+    let Some(since) = elapsed.checked_sub(motion::MEDIA_SKIP_STAGGER * index as u32) else {
+        return CHEVRON_DIM;
+    };
+    let t = since.as_secs_f32() / motion::MEDIA_SKIP_PULSE.as_secs_f32();
+    if t >= 1.0 {
+        return CHEVRON_DIM;
+    }
+    let level = if t < 1.0 / 3.0 {
+        t * 3.0
+    } else {
+        (1.0 - t) * 1.5
+    };
+    motion::lerp(CHEVRON_DIM, 1.0, level)
+}
 
 /// The subtitles of one video (W13).
 #[derive(Default)]
@@ -139,7 +170,7 @@ pub struct MediaView {
     since_log: Instant,
     /// The centre glyph after a play or pause: when it started and whether it shows play.
     flash: Option<(Instant, bool)>,
-    /// The skip badge: when the last skip was, which way, and the seconds so far in the run.
+    /// The skip ripple: when the last skip was, which way, and the seconds so far in the run.
     skip: Option<(Instant, bool, f64)>,
     /// The frame number chip after a frame step: when it was set and the number.
     stepped: Option<(Instant, u64)>,
@@ -442,10 +473,10 @@ impl MediaView {
         if let Some(player) = &self.player {
             player.seek_by(seconds);
             self.ended = false;
-            // A skip in the same direction while the badge is up adds to its count.
+            // A skip in the same direction while the ripple is up adds to its count.
             let forward = seconds >= 0.0;
             let run = match self.skip {
-                Some((at, dir, total)) if dir == forward && at.elapsed() < motion::MEDIA_SKIP => {
+                Some((at, dir, total)) if dir == forward && skip_opacity(at.elapsed()) > 0.0 => {
                     total + seconds.abs()
                 }
                 _ => seconds.abs(),
@@ -588,10 +619,10 @@ impl MediaView {
             }
             None => false,
         };
-        // The skip badge and the frame number fade by repainting, then are dropped.
+        // The skip ripple and the frame number move by repainting, then are dropped.
         let mut badge = false;
         if let Some((at, ..)) = self.skip {
-            if at.elapsed() < motion::MEDIA_SKIP {
+            if skip_opacity(at.elapsed()) > 0.0 {
                 badge = true;
             } else {
                 self.skip = None;
@@ -1040,22 +1071,64 @@ impl MediaView {
         )
     }
 
-    /// The skip badge ("⟲ 5", "5 ⟳": the seconds of the run so far) or, after a frame step, the
-    /// number of the picture: a glass chip in the centre that fades out. Not hit-tested.
-    fn badge(&self, colors: &Colors) -> Option<gpui::Div> {
-        let (label, at) = if let Some((at, forward, total)) = self.skip {
-            let seconds = total.round() as u64;
-            let label = if forward {
-                format!("{seconds} \u{27f3}")
-            } else {
-                format!("\u{27f2} {seconds}")
-            };
-            (label, at)
-        } else if let Some((at, number)) = self.stepped {
-            (format!("Frame {}", number + 1), at)
+    /// The skip ripple: on the side skipped toward, a glass circle with three chevrons that
+    /// light one after another and the seconds of the run under them. Not hit-tested.
+    fn skip_ripple(&self, colors: &Colors) -> Option<gpui::Div> {
+        let (at, forward, total) = self.skip?;
+        let elapsed = at.elapsed();
+        let turn = if forward { 0.0 } else { std::f32::consts::PI };
+        let chevrons = (0..3).map(|place| {
+            // Back runs right to left, so its first chevron is the rightmost.
+            let index = if forward { place } else { 2 - place };
+            let light = chevron_light(index, elapsed, self.reduced_motion);
+            svg()
+                .path(icon::CHEVRON)
+                .flex_none()
+                .w(metrics::MEDIA_SKIP_CHEVRON_WIDTH)
+                .h(metrics::MEDIA_SKIP_CHEVRON_HEIGHT)
+                .text_color(colors.on_mark.alpha(light))
+                .with_transformation(Transformation::rotate(radians(turn)))
+        });
+        let circle = div()
+            .flex_none()
+            .size(metrics::MEDIA_SKIP_SIZE)
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(space::S8)
+            .rounded_full()
+            .bg(colors.scrim(metrics::QUICK_LOOK_BAR_SCRIM))
+            .border_1()
+            .border_color(colors.on_mark.alpha(0.14))
+            .child(div().flex().flex_row().gap(space::S4).children(chevrons))
+            .child(
+                div()
+                    .text_size(text::SMALL.size)
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(colors.on_mark)
+                    .child(SharedString::from(format!("{} s", total.round() as u64))),
+            );
+        let side = div()
+            .absolute()
+            .size_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .px(metrics::MEDIA_SKIP_INSET)
+            .opacity(skip_opacity(elapsed));
+        let side = if forward {
+            side.justify_end()
         } else {
-            return None;
+            side.justify_start()
         };
+        Some(side.child(circle))
+    }
+
+    /// The number of the picture after a frame step: a glass chip in the centre that fades out.
+    /// Not hit-tested.
+    fn frame_chip(&self, colors: &Colors) -> Option<gpui::Div> {
+        let (at, number) = self.stepped?;
         let t = (at.elapsed().as_secs_f32() / motion::MEDIA_SKIP.as_secs_f32()).min(1.0);
         Some(
             div()
@@ -1076,7 +1149,7 @@ impl MediaView {
                         .text_color(colors.ink)
                         .text_size(text::HEADING.size)
                         .font_weight(FontWeight::BOLD)
-                        .child(SharedString::from(label)),
+                        .child(SharedString::from(format!("Frame {}", number + 1))),
                 ),
         )
     }
@@ -1424,7 +1497,8 @@ impl Render for MediaView {
             .min_h_0()
             .child(surface)
             .when(video, |stage| stage.children(self.flash_glyph(&colors)))
-            .when(video, |stage| stage.children(self.badge(&colors)))
+            .when(video, |stage| stage.children(self.skip_ripple(&colors)))
+            .when(video, |stage| stage.children(self.frame_chip(&colors)))
             .when(video, |stage| stage.children(self.zoom_chip(&colors)))
             .when(video, |stage| stage.children(self.failure(&colors)))
             .when(video, |stage| {
@@ -1657,6 +1731,40 @@ impl MediaView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_skip_ripple_holds_then_fades() {
+        let ms = Duration::from_millis;
+        assert_eq!(skip_opacity(ms(0)), 1.0);
+        assert_eq!(skip_opacity(motion::MEDIA_SKIP_HOLD), 1.0);
+        let half = motion::MEDIA_SKIP_HOLD + motion::MEDIA_SKIP_FADE / 2;
+        assert!((skip_opacity(half) - 0.5).abs() < 0.01);
+        assert_eq!(skip_opacity(motion::MEDIA_SKIP_HOLD + motion::MEDIA_SKIP_FADE), 0.0);
+        assert_eq!(skip_opacity(ms(60_000)), 0.0);
+    }
+
+    #[test]
+    fn the_chevrons_light_one_after_another() {
+        let peak = |index: usize| motion::MEDIA_SKIP_STAGGER * index as u32 + motion::MEDIA_SKIP_PULSE / 3;
+        for lit in 0..3 {
+            for other in 0..3 {
+                let level = chevron_light(other, peak(lit), false);
+                assert!((CHEVRON_DIM..=1.0).contains(&level));
+                if other == lit {
+                    assert!((level - 1.0).abs() < 0.01, "chevron {lit} at its peak: {level}");
+                } else {
+                    assert!(level < 0.99, "chevron {other} while {lit} peaks: {level}");
+                }
+            }
+        }
+        // Before its turn and after the run, a chevron is dim.
+        assert_eq!(chevron_light(2, Duration::ZERO, false), CHEVRON_DIM);
+        assert_eq!(chevron_light(0, Duration::from_secs(1), false), CHEVRON_DIM);
+        // Reduced motion: all three stand still, fully lit.
+        for index in 0..3 {
+            assert_eq!(chevron_light(index, Duration::ZERO, true), 1.0);
+        }
+    }
 
     fn cue(align: u8, pos: Option<(f32, f32)>) -> Cue {
         Cue {
