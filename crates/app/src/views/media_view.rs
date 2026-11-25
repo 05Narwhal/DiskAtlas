@@ -15,9 +15,11 @@
 
 //! The player in the Quick Look Preview tab (X2 P3, spec §4.3).
 //!
-//! [`MediaView`] owns one `media::player::Player`. A timer task polls it: it takes the newest due
-//! frame, turns it into a GPUI picture (the previous one's texture is dropped), watches for the
-//! end and steps the controls' fade. The player's children die when the view is dropped.
+//! [`MediaView`] owns one `media::player::Player`. While a video plays (or its controls fade),
+//! GPUI's frame clock drives it: each vblank it takes the frame due for that vblank ([`Cadence`]),
+//! turns it into a GPUI picture (the previous one's texture is dropped), watches for the end and
+//! steps the controls' fade. Otherwise a timer task does the same, more slowly. The player's
+//! children die when the view is dropped.
 //!
 //! Controls: play/pause (click the picture, or `K`), a scrub bar with hover time, `Left` and
 //! `Right` for 5 seconds (the panel forwards them), volume, mute (`M`), loop, elapsed and total.
@@ -54,14 +56,62 @@ use crate::views::zoom_pan::ZoomPan;
 /// Seconds the arrow keys move.
 pub const SEEK_STEP: f64 = 5.0;
 
-/// How often the timer runs while a video plays: faster than any frame rate played.
-const TICK_PLAYING: Duration = Duration::from_millis(8);
-
 /// How often it runs otherwise.
 const TICK_IDLE: Duration = Duration::from_millis(60);
 
 /// How often it runs while the controls fade.
 const TICK_FADE: Duration = Duration::from_millis(16);
+
+/// Picks the frames on GPUI's frame clock so each one starts on the same side of a vblank
+/// (X7 item 4). A frame is due when the clock plus `lead` has reached it; `lead` moves so a new
+/// frame becomes due half a vblank past its time, as far as can be from the vblank on either
+/// side, so clock and wake jitter no longer move pictures a vblank early or late.
+#[derive(Clone, Copy, Debug)]
+struct Cadence {
+    /// The last frame callback.
+    last: Option<Instant>,
+    /// The vblank period, smoothed, in seconds.
+    period: f64,
+    /// Seconds added to the clock when choosing, within half a period either way.
+    lead: f64,
+}
+
+impl Default for Cadence {
+    fn default() -> Self {
+        Self {
+            last: None,
+            period: 1.0 / 60.0,
+            lead: 0.0,
+        }
+    }
+}
+
+impl Cadence {
+    /// A frame callback at `now`.
+    fn beat(&mut self, now: Instant) {
+        if let Some(last) = self.last.replace(now) {
+            let interval = now.saturating_duration_since(last).as_secs_f64();
+            // A missed or doubled vblank says nothing about the period.
+            if (0.004..0.05).contains(&interval) && interval < self.period * 1.5 {
+                self.period += (interval - self.period) * 0.05;
+            }
+        }
+    }
+
+    /// A frame was taken this vblank, `margin` seconds after it became due (clock plus lead
+    /// minus its time). Only a frame new this vblank says where the phase is.
+    fn settle(&mut self, margin: f64) {
+        if (0.0..self.period).contains(&margin) {
+            let half = self.period / 2.0;
+            self.lead = (self.lead + (half - margin) * 0.1).clamp(-half, half);
+        }
+    }
+
+    /// The frame clock stopped (paused, hidden): the next beat starts a new interval.
+    fn rest(&mut self) {
+        self.last = None;
+    }
+}
 
 /// How lit a skip chevron is when it is not its turn.
 const CHEVRON_DIM: f32 = 0.35;
@@ -246,6 +296,11 @@ pub struct MediaView {
     subs: Subs,
     /// A picture subtitle stream is burned into the frames now.
     burned: bool,
+    /// GPUI's frame clock drives [`Self::tick`] (a callback chain on the window is running).
+    on_frames: bool,
+    cadence: Cadence,
+    /// The controls or a glyph are fading.
+    fading: bool,
 }
 
 impl MediaView {
@@ -285,7 +340,7 @@ impl MediaView {
                     })
                     .ok();
                     // The timer: ends when the view is dropped.
-                    while let Ok(next) = this.update(cx, |this, cx| this.tick(cx)) {
+                    while let Ok(next) = this.update(cx, |this, cx| this.tick(None, cx)) {
                         cx.background_executor().timer(next).await;
                     }
                 })
@@ -328,6 +383,9 @@ impl MediaView {
             stepped: None,
             subs: Subs::default(),
             burned: false,
+            on_frames: false,
+            cadence: Cadence::default(),
+            fading: false,
         };
         view.start_subtitles(cx);
         view
@@ -603,8 +661,34 @@ impl MediaView {
         if up { 1.0 } else { 0.0 }
     }
 
-    /// One turn of the timer. Returns how long to wait for the next.
-    fn tick(&mut self, cx: &mut Context<Self>) -> Duration {
+    /// GPUI's frame clock is wanted: a video playing, or something fading over one.
+    fn wants_frames(&self) -> bool {
+        self.is_video()
+            && (self.fading || self.player.as_ref().is_some_and(|player| player.is_playing()))
+    }
+
+    /// Runs [`Self::tick`] at each of `window`'s frames, before it draws, until the view no
+    /// longer wants frames or is dropped.
+    fn on_frame(window: &mut Window, view: gpui::WeakEntity<Self>) {
+        window.on_next_frame(move |window, cx| {
+            let again = view
+                .update(cx, |this, cx| {
+                    this.tick(Some(Instant::now()), cx);
+                    this.on_frames
+                })
+                .unwrap_or(false);
+            if again {
+                Self::on_frame(window, view);
+            }
+        });
+    }
+
+    /// One turn: of the frame clock (`frame` is when its callback ran) or of the timer (`None`).
+    /// Returns how long the timer waits for the next.
+    fn tick(&mut self, frame: Option<Instant>, cx: &mut Context<Self>) -> Duration {
+        if frame.is_none() && self.on_frames {
+            return TICK_IDLE;
+        }
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick);
         self.last_tick = now;
@@ -617,7 +701,19 @@ impl MediaView {
             self.failed = failed;
             changed = true;
         }
-        if let Some(frame) = player.take_frame() {
+        let picked = match frame {
+            Some(at) => {
+                self.cadence.beat(at);
+                let lead = self.cadence.lead;
+                let picked = player.take_frame_for(lead);
+                if let Some(frame) = &picked {
+                    self.cadence.settle(player.position() + lead - frame.pts);
+                }
+                picked
+            }
+            None => player.take_frame(),
+        };
+        if let Some(frame) = picked {
             let started = Instant::now();
             let (w, h) = (frame.width, frame.height);
             self.frame_size = (w, h);
@@ -737,16 +833,21 @@ impl MediaView {
             self.subs.stage = stage;
             changed = true;
         }
+        self.fading = fading;
+        let wanted = self.wants_frames();
+        if frame.is_some() {
+            if !wanted {
+                self.on_frames = false;
+                self.cadence.rest();
+            }
+        } else if wanted {
+            // The next render starts the frame clock.
+            changed = true;
+        }
         if changed {
             cx.notify();
         }
-        if fading {
-            TICK_FADE
-        } else if playing && self.is_video() {
-            TICK_PLAYING
-        } else {
-            TICK_IDLE
-        }
+        if fading { TICK_FADE } else { TICK_IDLE }
     }
 
     /// The fraction of `bounds` that `x` is across.
@@ -1469,6 +1570,10 @@ impl MediaView {
 
 impl Render for MediaView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.on_frames && self.wants_frames() {
+            self.on_frames = true;
+            Self::on_frame(window, cx.weak_entity());
+        }
         let colors: Colors = Theme::get(cx).colors;
         let root = div()
             .id("media-view")
@@ -1867,6 +1972,42 @@ mod tests {
             assert_eq!(chevron_light(index, Duration::ZERO, true), 1.0);
         }
         assert_eq!(chevron_travel(1.0, true), 0.0);
+    }
+
+    /// 30 fps on 60 Hz: frames first due just past a vblank (the jittery place) end up due half
+    /// a vblank past it, and a frame that came late does not move the phase.
+    #[test]
+    fn the_cadence_moves_new_frames_to_mid_vblank() {
+        let mut cadence = Cadence::default();
+        let period = cadence.period;
+        let start = Instant::now();
+        for n in 0..240u32 {
+            cadence.beat(start + Duration::from_secs_f64(f64::from(n) * period));
+        }
+        assert!((cadence.period - period).abs() < 1e-6);
+        // The clock at frame k's first due vblank is its time plus 0.5 ms, before any lead.
+        for _ in 0..120 {
+            cadence.settle(0.0005 + cadence.lead);
+        }
+        let margin = 0.0005 + cadence.lead;
+        assert!((margin - period / 2.0).abs() < 0.001, "margin {margin}");
+        let settled = cadence.lead;
+        cadence.settle(period * 1.2);
+        cadence.settle(-0.002);
+        assert_eq!(cadence.lead, settled);
+        assert!(cadence.lead.abs() <= period / 2.0);
+    }
+
+    #[test]
+    fn a_missed_vblank_does_not_stretch_the_period() {
+        let mut cadence = Cadence::default();
+        let period = cadence.period;
+        let start = Instant::now();
+        cadence.beat(start);
+        cadence.beat(start + Duration::from_secs_f64(period * 2.0));
+        cadence.rest();
+        cadence.beat(start + Duration::from_secs(5));
+        assert_eq!(cadence.period, period);
     }
 
     #[test]

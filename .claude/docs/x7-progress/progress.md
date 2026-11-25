@@ -6,7 +6,7 @@ One session at a time, units in order (`../x7-lanes.md`).
 |---|---|---|
 | U1 | done | session 1 (Opus), 2026-11-25 |
 | U2 | done | session 2 (Opus), 2026-11-25 |
-| U3 | in progress | session 3 (Opus): steps 1 and 3 measured; step 2 asked of Julian; cadence fix not built |
+| U3 | in progress | sessions 3 and 4 (Opus): cadence fix in; windowed 3-1 pairs, main window's 60/s and Julian's step 2 left |
 | U4 | open | |
 | U5 | open | |
 | U6 | open | |
@@ -36,3 +36,10 @@ One session at a time, units in order (`../x7-lanes.md`).
 - **Next:** build the cadence fix (tick on GPUI's frame while playing, choose the frame for the coming vblank; read gpui-0.2.2's `request_animation_frame` / `on_next_frame` first), rerun `tear.ps1` on `target/x7-probe/clip2` (expect all 2s), then the main window's nonstop 60/s presents (step 3's second half). The clip cut is in `target/x7-probe/clip2/`; recreate with the ffmpeg line in `u3-probe.txt` if gone.
 - **Asked of Julian (step 2), waiting:** play `X:\Documents\Videos\Video tekmovanje konec 1.mp4` from about 2:38 windowed in another player (ffplay: `%LOCALAPPDATA%\DiskAtlasfmpeg` has none, so Films & TV or VLC) and say if it tears there; then set G-SYNC to "full screen only" once and say if Disk Atlas still tears windowed. Tearing only in Disk Atlas under G-SYNC windowed points at GPUI's sync interval 0, which is stop-and-ask (vendored, patched GPUI).
 - Settings file backed up and restored. No Disk Atlas left running.
+
+### U3 (session 4, Opus, 2026-11-25), still in progress
+
+- Second cause of the choppiness, and the fix: the audio clock moved a device buffer at a time (spec "Changes during build"). `media/player.rs`: `Av::filled`, `filled_at`, `take_frame_for`. `views/media_view.rs`: `Cadence`, `on_frame` chain on `Window::on_next_frame`, `TICK_PLAYING` gone. Tests: `the_cadence_moves_new_frames_to_mid_vblank`, `a_missed_vblank_does_not_stretch_the_period`.
+- Probe (release, clip2): full screen `{1: 7, 2: 166, 3: 6}` (was `{1: 22, 2: 134, 3: 22}`), the odd ones only while the lead settles; windowed `{1: 15, 2: 152, 3: 11}` (was `{1: 38, 2: 104, 3: 37}`), isolated 3-1 pairs throughout. Numbers in `u3-probe.txt`; `tools/frame-probe/runs.py` prints the runs in order.
+- Checked: clippy `-D warnings` on `disk-atlas`; tests `media` (36). Settings file backed up and restored (the probe had changed it). No Disk Atlas left running. No screenshot: nothing visible changed but the motion.
+- **Next, in order:** (1) the windowed 3-1 pairs: log `Cadence` margins and the draw time of a new frame; a margin near 0 or `period` means the choice, a long draw means a missed composition (then the texture upload, `RenderImage` per frame, is the suspect; reuse one texture only if GPUI allows it from outside). (2) Step 3's second half: the main window's nonstop 60/s presents. GPUI 0.2.2 `window.rs:1036` presents for a second after input while active, and every `request_frame` with `needs_present`; find what keeps ours dirty or presenting (trace with `tools/frame-probe/present.ps1`). (3) Julian's step 2 answer (still waiting, see session 3), then `x7-progress/hand-check.md` lines for item 4.

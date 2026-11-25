@@ -9,3 +9,11 @@ tear3.fullscreen (Quick Look 1920x1079; strip 256x1078):
   grabs=360 pictures=178 (29.7/s) vblanks_per_picture={1: 22, 2: 134, 3: 22}
   flagged 22, clean horizontal split 0, all 22 inside 1-vblank pictures
 First 6 s of the full file (tear1): still picture, no motion (not usable).
+
+After the cadence fix (smooth audio clock, frames chosen on GPUI's frame clock, Cadence lead), release build:
+tear4.windowed: pictures=179 vblanks_per_picture={1: 15, 2: 152, 3: 11, 5: 1} (was {1: 38, 2: 104, 3: 37})
+tear5.fullscreen (-Full): pictures=179 vblanks_per_picture={1: 7, 2: 166, 3: 6} (was {1: 22, 2: 134, 3: 22})
+Runs in order (tools/frame-probe/runs.py), full screen: the 1s and 3s sit in the first ~1.5 s (lead settling), then all 2s:
+  112322222212222222232222122222223222221222222222222222222222322122222222222222222223222221222321222222222222222222222222222222222222...
+Windowed: isolated 3-1 / 1-3 pairs all through (one in ~15 pictures). Not yet told apart: a choice off by a vblank, or a present
+that missed DWM's composition (the new 1080p texture is uploaded inside the draw). Next: log Cadence margins and draw times.

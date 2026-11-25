@@ -131,6 +131,10 @@ struct Av {
     audio_done: bool,
     /// Frames of sound the device has taken since the last seek.
     consumed: u64,
+    /// The frames the device's last buffer took, and when it took them: the clock runs through
+    /// a buffer smoothly instead of jumping a buffer at a time (X7 item 4).
+    filled: u64,
+    filled_at: Option<Instant>,
     /// The time the last seek went to.
     base: f64,
     /// For the wall clock: when it last started to run.
@@ -261,6 +265,8 @@ impl Player {
                 ring: VecDeque::new(),
                 audio_done: true,
                 consumed: 0,
+                filled: 0,
+                filled_at: None,
                 base: 0.0,
                 wall_start: None,
                 wall_ready: false,
@@ -337,7 +343,12 @@ impl Player {
     pub fn position(&self) -> f64 {
         let av = lock(&self.shared.av);
         let at = match &self.audio {
-            Some(out) => av.base + av.consumed as f64 / f64::from(out.rate),
+            Some(out) => {
+                let rate = f64::from(out.rate);
+                let through = av.filled_at.map_or(0.0, |at| at.elapsed().as_secs_f64());
+                let buffer = av.filled as f64 / rate;
+                av.base + av.consumed.saturating_sub(av.filled) as f64 / rate + through.min(buffer)
+            }
             None => {
                 av.base
                     + av.wall_start
@@ -402,6 +413,7 @@ impl Player {
             av.ring.clear();
             av.audio_done = self.audio.is_none();
             av.consumed = 0;
+            av.filled = 0;
             av.base = to;
             av.wall_start = None;
             // Without a picture to wait for, a silent clock has nothing to run on.
@@ -483,7 +495,12 @@ impl Player {
     /// The newest picture that is due, if there is one the screen has not shown: the first one
     /// after a seek shows at once even when paused. Cheap; call it every tick.
     pub fn take_frame(&self) -> Option<VideoFrame> {
-        let now = self.position();
+        self.take_frame_for(0.0)
+    }
+
+    /// [`Self::take_frame`] for the picture that will be on screen `lead` seconds from now.
+    pub fn take_frame_for(&self, lead: f64) -> Option<VideoFrame> {
+        let now = self.position() + lead;
         let mut video = lock(&self.shared.video);
         let mut out = None;
         if video.need_first {
@@ -663,10 +680,13 @@ fn read_audio(shared: &Shared, generation: u64, mut out: ChildStdout, cap: usize
 fn fill(shared: &Shared, channels: usize, data: &mut [f32]) {
     if !shared.playing.load(Ordering::Relaxed) {
         data.fill(0.0);
+        // The clock stops where the last buffer ends.
+        lock(&shared.av).filled = 0;
         return;
     }
     let gain = if muted() { 0.0 } else { gain_for(volume()) };
     let mut av = lock(&shared.av);
+    let before = av.consumed;
     for frame in data.chunks_mut(channels.max(1)) {
         if av.ring.len() >= channels {
             for sample in frame.iter_mut() {
@@ -681,6 +701,8 @@ fn fill(shared: &Shared, channels: usize, data: &mut [f32]) {
             }
         }
     }
+    av.filled = av.consumed.saturating_sub(before);
+    av.filled_at = Some(Instant::now());
 }
 
 /// Opens the default output device on a thread that keeps the stream alive.
