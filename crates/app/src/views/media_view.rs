@@ -1104,7 +1104,7 @@ impl MediaView {
             .child(div().flex().flex_row().gap(space::S4).children(chevrons))
             .child(
                 div()
-                    .text_size(text::SMALL.size)
+                    .text_size(text::BODY.size)
                     .font_weight(FontWeight::BOLD)
                     .text_color(colors.on_mark)
                     .child(SharedString::from(format!("{} s", total.round() as u64))),
@@ -1739,19 +1739,26 @@ mod tests {
         assert_eq!(skip_opacity(motion::MEDIA_SKIP_HOLD), 1.0);
         let half = motion::MEDIA_SKIP_HOLD + motion::MEDIA_SKIP_FADE / 2;
         assert!((skip_opacity(half) - 0.5).abs() < 0.01);
-        assert_eq!(skip_opacity(motion::MEDIA_SKIP_HOLD + motion::MEDIA_SKIP_FADE), 0.0);
+        assert_eq!(
+            skip_opacity(motion::MEDIA_SKIP_HOLD + motion::MEDIA_SKIP_FADE),
+            0.0
+        );
         assert_eq!(skip_opacity(ms(60_000)), 0.0);
     }
 
     #[test]
     fn the_chevrons_light_one_after_another() {
-        let peak = |index: usize| motion::MEDIA_SKIP_STAGGER * index as u32 + motion::MEDIA_SKIP_PULSE / 3;
+        let peak =
+            |index: usize| motion::MEDIA_SKIP_STAGGER * index as u32 + motion::MEDIA_SKIP_PULSE / 3;
         for lit in 0..3 {
             for other in 0..3 {
                 let level = chevron_light(other, peak(lit), false);
                 assert!((CHEVRON_DIM..=1.0).contains(&level));
                 if other == lit {
-                    assert!((level - 1.0).abs() < 0.01, "chevron {lit} at its peak: {level}");
+                    assert!(
+                        (level - 1.0).abs() < 0.01,
+                        "chevron {lit} at its peak: {level}"
+                    );
                 } else {
                     assert!(level < 0.99, "chevron {other} while {lit} peaks: {level}");
                 }

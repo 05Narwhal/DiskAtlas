@@ -17,7 +17,8 @@
 //! document column, or the P4 grid with a tab per sheet.
 
 use gpui::{
-    AnyElement, Context, Entity, IntoElement, Render, SharedString, Window, div, prelude::*,
+    AnyElement, Context, Entity, IntoElement, Render, SharedString, Stateful, Window, div,
+    prelude::*,
 };
 
 use crate::components::handler_pane::{HandlerPane, Shown, handler_view};
@@ -69,7 +70,69 @@ impl OfficeView {
         }
     }
 
-    fn sheets(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// Whether the system's preview handler has, or is about to have, its window over the body.
+    pub fn covered(&self, cx: &gpui::App) -> bool {
+        self.handler.read(cx).shown() != Shown::Builtin
+    }
+
+    /// The sheet tabs for the full screen top bar, which holds them there. `None` when the file
+    /// has one sheet or none, or the preview handler shows it.
+    pub fn bar_controls(
+        &mut self,
+        colors: &Colors,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<gpui::Div>> {
+        if self.handler.read(cx).shown() == Shown::Handler {
+            return None;
+        }
+        let Body::Sheets(sheets) = &self.preview.body else {
+            return None;
+        };
+        if sheets.len() < 2 {
+            return None;
+        }
+        Some(
+            div()
+                .id("office-bar-sheets")
+                .flex()
+                .flex_row()
+                .gap(space::S4)
+                .min_w_0()
+                .overflow_x_scroll()
+                .children(self.sheet_tabs(colors, cx)),
+        )
+    }
+
+    /// One button per sheet, the shown one filled.
+    fn sheet_tabs(&self, colors: &Colors, cx: &mut Context<Self>) -> Vec<Stateful<gpui::Div>> {
+        let Body::Sheets(sheets) = &self.preview.body else {
+            return Vec::new();
+        };
+        let current = self.sheet.min(sheets.len().saturating_sub(1));
+        let (ink, ink3, field, hover) = (colors.ink, colors.ink3, colors.field, colors.hover);
+        sheets
+            .iter()
+            .enumerate()
+            .map(|(index, sheet)| {
+                let selected = index == current;
+                div()
+                    .id(("office-sheet", index))
+                    .flex_none()
+                    .px(space::S8)
+                    .py(space::S4)
+                    .rounded(radius::row())
+                    .text_size(text::SMALL.size)
+                    .text_color(if selected { ink } else { ink3 })
+                    .when(selected, |tab| tab.bg(field))
+                    .when(!selected, |tab| tab.hover(move |tab| tab.bg(hover)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick(index, cx)))
+                    .child(SharedString::from(sheet.name.clone()))
+            })
+            .collect()
+    }
+
+    fn sheets(&mut self, fullscreen: bool, cx: &mut Context<Self>) -> AnyElement {
         let colors: Colors = Theme::get(cx).colors;
         let Body::Sheets(sheets) = &self.preview.body else {
             return div().into_any_element();
@@ -93,35 +156,20 @@ impl OfficeView {
             .bg(colors.well)
             .border_b_1()
             .border_color(colors.line)
-            .children(sheets.iter().enumerate().map(|(index, sheet)| {
-                let selected = index == current;
-                div()
-                    .id(("office-sheet", index))
-                    .flex_none()
-                    .px(space::S8)
-                    .py(space::S4)
-                    .rounded(radius::row())
-                    .text_size(text::SMALL.size)
-                    .text_color(if selected { colors.ink } else { colors.ink3 })
-                    .when(selected, |tab| tab.bg(colors.field))
-                    .when(!selected, |tab| tab.hover(|tab| tab.bg(colors.hover)))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick(index, cx)))
-                    .child(SharedString::from(sheet.name.clone()))
-            }));
+            .children(self.sheet_tabs(&colors, cx));
         div()
             .size_full()
             .flex()
             .flex_col()
-            .when(sheets.len() > 1, |column| column.child(tabs))
+            .when(sheets.len() > 1 && !fullscreen, |column| column.child(tabs))
             .child(div().flex_1().min_h_0().children(self.table.clone()))
             .into_any_element()
     }
 }
 
 impl Render for OfficeView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let builtin = self.builtin(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let builtin = self.builtin(window.is_fullscreen(), cx);
         if self.handler.read(cx).shown() == Shown::Builtin {
             return builtin;
         }
@@ -144,14 +192,14 @@ impl Render for OfficeView {
 
 impl OfficeView {
     /// The built-in renderer's view of the file.
-    fn builtin(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn builtin(&mut self, fullscreen: bool, cx: &mut Context<Self>) -> AnyElement {
         let colors: Colors = Theme::get(cx).colors;
         match &self.preview.body {
             Body::Document { doc, images } => {
                 markdown_view::render_with_images("quick-look-office", doc, images, &colors)
                     .into_any_element()
             }
-            Body::Sheets(_) => self.sheets(cx),
+            Body::Sheets(_) => self.sheets(fullscreen, cx),
             Body::Legacy | Body::Protected => {
                 let (headline, detail) = if matches!(self.preview.body, Body::Protected) {
                     (

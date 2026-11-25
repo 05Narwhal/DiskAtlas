@@ -174,6 +174,21 @@ struct FullBar {
     narrow_rows: bool,
 }
 
+/// The colours of text and controls on a dark glass over the picture (the full screen bar and
+/// Details panel): light whatever the theme.
+fn on_scrim(colors: Colors) -> Colors {
+    let mut glass = colors;
+    glass.ink = colors.on_mark;
+    glass.ink2 = colors.on_mark.alpha(0.78);
+    glass.ink3 = colors.on_mark.alpha(0.6);
+    glass.sheet = colors.stage();
+    glass.well = colors.on_mark.alpha(0.14);
+    glass.field = colors.on_mark.alpha(0.16);
+    glass.hover = colors.on_mark.alpha(0.16);
+    glass.line = colors.on_mark.alpha(0.14);
+    glass
+}
+
 /// The Quick Look panel.
 pub struct QuickLookPanel {
     /// The top bar of the full screen view.
@@ -216,6 +231,9 @@ pub struct QuickLookPanel {
     detail_rows: Option<(u64, Arc<[DetailRow]>)>,
     /// Zoom and pan of the picture on screen.
     zoom: ZoomPan,
+    /// The window was full screen at the last render: the viewers' own toolbars are in the
+    /// top bar then.
+    fullscreen: bool,
     /// Read once: the fade is not played.
     reduced_motion: bool,
     /// Held by the panel's root, so the `QuickLook` key context is on the focus path while the
@@ -255,6 +273,7 @@ impl QuickLookPanel {
             scrolled_for: 0,
             detail_rows: None,
             zoom: ZoomPan::default(),
+            fullscreen: false,
             reduced_motion,
             focus: cx.focus_handle(),
             _subscription: subscription,
@@ -414,6 +433,8 @@ impl QuickLookPanel {
     /// The pointer is at height `y` in the full screen window: the top zone shows the bar and
     /// keeps it; anywhere else starts the hide timer, once.
     fn pointer_at(&mut self, y: Pixels, cx: &mut Context<Self>) {
+        // The bar holds the PDF's Find box: it stays while that is open.
+        let held = self.pdf_find_open(cx);
         let bar = &mut self.bar;
         if y < metrics::QUICK_LOOK_BAR_HEIGHT {
             bar.generation += 1;
@@ -424,7 +445,7 @@ impl QuickLookPanel {
                 bar.exiting = false;
                 cx.notify();
             }
-        } else if bar.shown && !bar.leaving {
+        } else if bar.shown && !bar.leaving && !held {
             bar.leaving = true;
             bar.generation += 1;
             let generation = bar.generation;
@@ -443,6 +464,10 @@ impl QuickLookPanel {
     /// when motion is reduced).
     fn hide_bar(&mut self, generation: u64, cx: &mut Context<Self>) {
         if self.bar.generation != generation || !self.bar.leaving {
+            return;
+        }
+        if self.pdf_find_open(cx) {
+            self.bar.leaving = false;
             return;
         }
         self.bar.shown = false;
@@ -467,6 +492,166 @@ impl QuickLookPanel {
             .detach();
         }
         cx.notify();
+    }
+
+    /// Whether the PDF on screen has its Find row up.
+    fn pdf_find_open(&self, cx: &Context<Self>) -> bool {
+        self.shows_pdf(cx)
+            && self
+                .pdf
+                .as_ref()
+                .is_some_and(|view| view.read(cx).find_open())
+    }
+
+    /// The current format's own controls, which in full screen live in the top bar (X6 Z4):
+    /// the PDF toolbar, the 3D view modes, Rendered / Source, or the sheet tabs.
+    fn format_controls(
+        &mut self,
+        colors: &Colors,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.quick_look.read(cx).tab() != Tab::Preview {
+            return None;
+        }
+        if self.shows_pdf(cx) {
+            let view = self.pdf.clone()?;
+            return view
+                .update(cx, |view, cx| view.bar_controls(window, colors, cx))
+                .map(IntoElement::into_any_element);
+        }
+        if self.shows_office(cx) {
+            let view = self.office.clone()?;
+            return view
+                .update(cx, |view, cx| view.bar_controls(colors, cx))
+                .map(IntoElement::into_any_element);
+        }
+        let buttons = if self.shows_model(cx) {
+            let viewport = self.model.clone()?;
+            self.model_buttons(&viewport, colors, cx)
+        } else if self.shows_markdown(cx) {
+            self.markdown_buttons(colors, cx)
+        } else {
+            return None;
+        };
+        Some(
+            div()
+                .flex()
+                .flex_row()
+                .gap(space::S4)
+                .children(buttons)
+                .into_any_element(),
+        )
+    }
+
+    /// Reset view, Shaded and Wireframe.
+    fn model_buttons(
+        &self,
+        viewport: &Entity<ModelView>,
+        colors: &Colors,
+        cx: &mut Context<Self>,
+    ) -> Vec<Stateful<Div>> {
+        let wireframe = viewport.read(cx).wireframe();
+        let target = viewport.clone();
+        let mut buttons = vec![
+            Self::button(
+                "quick-look-model-reset",
+                &self.remote_focus,
+                false,
+                colors.hover,
+                colors,
+                move |_, _, cx| target.update(cx, |view, cx| view.reset(cx)),
+                cx,
+            )
+            .h(metrics::QUICK_LOOK_FORK_HEIGHT)
+            .px(space::S8)
+            .text_size(text::SMALL.size)
+            .child("Reset view"),
+        ];
+        let modes = [(false, "Shaded"), (true, "Wireframe")];
+        for (index, (wire, label)) in modes.into_iter().enumerate() {
+            let target = viewport.clone();
+            buttons.push(
+                Self::button(
+                    ("quick-look-model-mode", index),
+                    &self.view_focus[index],
+                    wireframe == wire,
+                    colors.hover,
+                    colors,
+                    move |_, _, cx| target.update(cx, |view, cx| view.set_wireframe(wire, cx)),
+                    cx,
+                )
+                .h(metrics::QUICK_LOOK_FORK_HEIGHT)
+                .px(space::S8)
+                .text_size(text::SMALL.size)
+                .child(label),
+            );
+        }
+        buttons
+    }
+
+    /// Whether the file shown is HTML (its rendered view is the webview).
+    fn subject_is_html(&self, cx: &Context<Self>) -> bool {
+        self.quick_look
+            .read(cx)
+            .subject()
+            .is_some_and(|subject| html_rules::is_html_name(&subject.name))
+    }
+
+    /// Rendered and Source, after "Load remote content" for a rendered HTML page.
+    fn markdown_buttons(&self, colors: &Colors, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let is_html = self.subject_is_html(cx);
+        let broken = is_html && self.html.read(cx).failure().is_some();
+        let mut buttons = Vec::new();
+        if is_html && self.rendered && !broken {
+            let loaded = self.html.read(cx).remote();
+            let label = if loaded {
+                "Remote content loaded"
+            } else {
+                "Load remote content"
+            };
+            buttons.push(
+                Self::button(
+                    "quick-look-remote",
+                    &self.remote_focus,
+                    loaded,
+                    colors.hover,
+                    colors,
+                    |this, _, cx| {
+                        this.html.update(cx, |pane, _| pane.load_remote());
+                        cx.notify();
+                    },
+                    cx,
+                )
+                .h(metrics::QUICK_LOOK_FORK_HEIGHT)
+                .px(space::S8)
+                .text_size(text::SMALL.size)
+                .child(label),
+            );
+        }
+        let views = [(true, "Rendered"), (false, "Source")];
+        for (index, (rendered, label)) in views.into_iter().enumerate() {
+            buttons.push(
+                Self::button(
+                    ("quick-look-view", index),
+                    &self.view_focus[index],
+                    self.rendered == rendered,
+                    colors.hover,
+                    colors,
+                    move |this, _, cx| {
+                        this.rendered = rendered;
+                        cx.notify();
+                    },
+                    cx,
+                )
+                .debug_selector(|| format!("quick-look-view-{index}"))
+                .h(metrics::QUICK_LOOK_FORK_HEIGHT)
+                .px(space::S8)
+                .text_size(text::SMALL.size)
+                .child(label),
+            );
+        }
+        buttons
     }
 
     /// The Details button of the full screen bar (and the `I` key).
@@ -525,8 +710,11 @@ impl QuickLookPanel {
         &mut self,
         name: SharedString,
         colors: &Colors,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let glass = on_scrim(*colors);
+        let controls = self.format_controls(&glass, window, cx);
         let kind = self
             .quick_look
             .read(cx)
@@ -574,14 +762,19 @@ impl QuickLookPanel {
             .text_color(colors.on_mark)
             .bg(linear_gradient(
                 180.,
-                linear_color_stop(colors.scrim(metrics::QUICK_LOOK_BAR_SCRIM), 0.),
+                linear_color_stop(
+                    colors.scrim(metrics::QUICK_LOOK_BAR_SCRIM),
+                    metrics::QUICK_LOOK_BAR_SOLID,
+                ),
                 linear_color_stop(colors.scrim(0.), 1.),
             ))
             .child(tile)
+            // The title takes the room left over, so it gives way before the controls do.
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(metrics::QUICK_LOOK_FULL_TITLE_MIN)
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
                     .child(
@@ -598,6 +791,16 @@ impl QuickLookPanel {
                             .child(line),
                     ),
             )
+            .children(controls.map(|controls| {
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_row()
+                    .mr(space::S8)
+                    .text_color(glass.ink)
+                    .child(controls)
+            }))
             .child(Self::bar_button(
                 "ql-bar-details",
                 (None, "Details"),
@@ -1178,6 +1381,7 @@ impl QuickLookPanel {
         if stale && let Some(old) = self.model.take() {
             old.update(cx, |view, cx| view.release(cx));
         }
+        let fullscreen = self.fullscreen;
         let wire_default = Settings::get(cx).choice_of("ql_model_view") == "wireframe";
         let viewport = match &self.model {
             Some(view) => view.clone(),
@@ -1188,58 +1392,24 @@ impl QuickLookPanel {
                 view
             }
         };
-        let wireframe = viewport.read(cx).wireframe();
-        let modes = [(false, "Shaded"), (true, "Wireframe")];
-        let mut buttons = Vec::new();
-        for (index, (wire, label)) in modes.into_iter().enumerate() {
-            let target = viewport.clone();
-            buttons.push(
-                Self::button(
-                    ("quick-look-model-mode", index),
-                    &self.view_focus[index],
-                    wireframe == wire,
-                    colors.hover,
-                    colors,
-                    move |_, _, cx| target.update(cx, |view, cx| view.set_wireframe(wire, cx)),
-                    cx,
+        let bar = (!fullscreen).then(|| {
+            div()
+                .flex_none()
+                .flex()
+                .flex_row()
+                .justify_end()
+                .px(space::S16)
+                .py(space::S4)
+                .border_b_1()
+                .border_color(colors.line)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(space::S4)
+                        .children(self.model_buttons(&viewport, colors, cx)),
                 )
-                .h(metrics::QUICK_LOOK_FORK_HEIGHT)
-                .px(space::S8)
-                .text_size(text::SMALL.size)
-                .child(label),
-            );
-        }
-        let reset_target = viewport.clone();
-        let reset = Self::button(
-            "quick-look-model-reset",
-            &self.remote_focus,
-            false,
-            colors.hover,
-            colors,
-            move |_, _, cx| reset_target.update(cx, |view, cx| view.reset(cx)),
-            cx,
-        )
-        .h(metrics::QUICK_LOOK_FORK_HEIGHT)
-        .px(space::S8)
-        .text_size(text::SMALL.size)
-        .child("Reset view");
-        let bar = div()
-            .flex_none()
-            .flex()
-            .flex_row()
-            .justify_end()
-            .px(space::S16)
-            .py(space::S4)
-            .border_b_1()
-            .border_color(colors.line)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(space::S4)
-                    .child(reset)
-                    .children(buttons),
-            );
+        });
         let f = &model.facts;
         let [w, h, d] = f.size();
         let unit = if model.format.millimetres() {
@@ -1264,7 +1434,7 @@ impl QuickLookPanel {
             .size_full()
             .flex()
             .flex_col()
-            .child(bar)
+            .children(bar)
             .child(div().flex_1().min_h_0().child(viewport))
             .child(
                 div()
@@ -1289,77 +1459,26 @@ impl QuickLookPanel {
         colors: &Colors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let views = [(true, "Rendered"), (false, "Source")];
-        let buttons = views
-            .into_iter()
-            .enumerate()
-            .map(|(index, (rendered, label))| {
-                Self::button(
-                    ("quick-look-view", index),
-                    &self.view_focus[index],
-                    self.rendered == rendered,
-                    colors.hover,
-                    colors,
-                    move |this, _, cx| {
-                        this.rendered = rendered;
-                        cx.notify();
-                    },
-                    cx,
-                )
-                .debug_selector(|| format!("quick-look-view-{index}"))
-                .h(metrics::QUICK_LOOK_FORK_HEIGHT)
-                .px(space::S8)
-                .text_size(text::SMALL.size)
-                .child(label)
-            })
-            .collect::<Vec<_>>();
-        let is_html = self
-            .quick_look
-            .read(cx)
-            .subject()
-            .is_some_and(|subject| html_rules::is_html_name(&subject.name));
+        let is_html = self.subject_is_html(cx);
         let broken = is_html.then(|| self.html.read(cx).failure()).flatten();
-        let remote_button = (is_html && self.rendered && broken.is_none()).then(|| {
-            let loaded = self.html.read(cx).remote();
-            let label = if loaded {
-                "Remote content loaded"
-            } else {
-                "Load remote content"
-            };
-            Self::button(
-                "quick-look-remote",
-                &self.remote_focus,
-                loaded,
-                colors.hover,
-                colors,
-                |this, _, cx| {
-                    this.html.update(cx, |pane, _| pane.load_remote());
-                    cx.notify();
-                },
-                cx,
-            )
-            .h(metrics::QUICK_LOOK_FORK_HEIGHT)
-            .px(space::S8)
-            .text_size(text::SMALL.size)
-            .child(label)
+        let bar = (!self.fullscreen).then(|| {
+            div()
+                .flex_none()
+                .flex()
+                .flex_row()
+                .justify_end()
+                .px(space::S16)
+                .py(space::S4)
+                .border_b_1()
+                .border_color(colors.line)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(space::S4)
+                        .children(self.markdown_buttons(colors, cx)),
+                )
         });
-        let bar = div()
-            .flex_none()
-            .flex()
-            .flex_row()
-            .justify_end()
-            .px(space::S16)
-            .py(space::S4)
-            .border_b_1()
-            .border_color(colors.line)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(space::S4)
-                    .children(remote_button)
-                    .children(buttons),
-            );
         let body = if is_html && self.rendered && broken.is_none() {
             self.html
                 .update(cx, |pane, _| pane.set_page(generation, text.text()));
@@ -1420,7 +1539,7 @@ impl QuickLookPanel {
             .size_full()
             .flex()
             .flex_col()
-            .child(bar)
+            .children(bar)
             .child(body)
             .into_any_element()
     }
@@ -1766,6 +1885,7 @@ impl Render for QuickLookPanel {
         }
         let tab = quick_look.tab();
         let fullscreen = window.is_fullscreen();
+        self.fullscreen = fullscreen;
         if !self.shows_html(cx) {
             self.html.update(cx, |pane, _| pane.hide());
         }
@@ -1932,17 +2052,29 @@ impl Render for QuickLookPanel {
             .text_size(text::BODY.size)
             .relative();
         self.bar.narrow_rows = false;
+        // A webview or a preview handler is a window of its own over the body: it would hide
+        // the top bar (and take the pointer that shows it), so it starts below the bar.
+        let own_window = fullscreen
+            && (self.shows_html(cx)
+                || (self.shows_office(cx)
+                    && self
+                        .office
+                        .as_ref()
+                        .is_some_and(|view| view.read(cx).covered(cx))));
         let panel = if fullscreen {
+            if self.pdf_find_open(cx) && !self.bar.shown {
+                // Ctrl+F with the bar away: Find's box is in it.
+                self.bar.shown = true;
+                self.bar.exiting = false;
+                self.bar.cycle += 1;
+                self.bar.generation += 1;
+            }
             // Full screen (W10): the content fills the window on black, the top bar overlays it.
             let view = cx.entity();
             // The Details glass floats over the picture, so its text is light whatever the theme.
             self.bar.narrow_rows = true;
-            let mut glass = colors;
-            glass.ink = colors.on_mark;
-            glass.ink2 = colors.on_mark.alpha(0.78);
-            glass.ink3 = colors.on_mark.alpha(0.6);
+            let mut glass = on_scrim(colors);
             glass.sheet = transparent_black();
-            glass.well = colors.on_mark.alpha(0.14);
             let details = self.bar.details.then(|| self.details_tab(&glass, cx));
             // Video controls run the full width at the bottom; the glass stops above them.
             let controls_clear = if self.shows_media(cx) {
@@ -1952,8 +2084,8 @@ impl Render for QuickLookPanel {
             };
             let cycle = self.bar.details_cycle;
             let reduced = self.reduced_motion;
-            let bar =
-                (self.bar.shown || self.bar.exiting).then(|| self.full_bar(name, &colors, cx));
+            let bar = (self.bar.shown || self.bar.exiting)
+                .then(|| self.full_bar(name, &colors, window, cx));
             panel
                 .bg(colors.stage())
                 .child(
@@ -1962,6 +2094,7 @@ impl Render for QuickLookPanel {
                         .min_h_0()
                         .overflow_hidden()
                         .bg(colors.stage())
+                        .when(own_window, |well| well.pt(metrics::QUICK_LOOK_BAR_HEIGHT))
                         .child(body),
                 )
                 // The pointer is followed over everything, the player's occluding bar included.

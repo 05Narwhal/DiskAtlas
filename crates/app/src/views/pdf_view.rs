@@ -1046,11 +1046,65 @@ impl PdfView {
             })
     }
 
-    fn toolbar(&self, window: &Window, colors: &Colors, cx: &mut Context<Self>) -> gpui::Div {
-        let page = (self.current_page() + 1).min(self.pages.len().max(1));
-        let zoom = format!("{:.0}%", self.zoom_now() * 100.0);
-        let find_open = self.find.is_some();
-        let _ = window;
+    /// Whether the Find row is up, so the full screen bar must stay while it is typed in.
+    pub fn find_open(&self) -> bool {
+        self.find.is_some()
+    }
+
+    /// The toolbar's controls (and Find's, while it is open) for the full screen top bar, which
+    /// takes the toolbar's place there. `None` until the document is open. The bar is outside
+    /// this view's element, so the Find box's keys are handled on the row itself.
+    pub fn bar_controls(
+        &mut self,
+        window: &Window,
+        colors: &Colors,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        if !matches!(self.state, State::Ready) {
+            return None;
+        }
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(space::S4)
+            .text_size(text::SMALL.size)
+            .whitespace_nowrap()
+            .children(self.page_controls(colors, cx))
+            .child(div().w(space::S8).flex_none())
+            .children(self.zoom_controls(colors, cx));
+        if self.find.is_some() {
+            let (field, status, steps) = self.find_controls(window, colors, cx);
+            row = row
+                .child(div().w(space::S8).flex_none())
+                .child(field)
+                .child(status)
+                .children(steps);
+        }
+        Some(Self::input_handlers(row, cx))
+    }
+
+    /// The keys of the Find and password boxes, on an ancestor of the box.
+    fn input_handlers(element: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        element
+            .on_action(cx.listener(|this, _: &actions::Confirm, _, cx| this.confirm(cx)))
+            .on_action(cx.listener(|this, _: &actions::Previous, _, cx| {
+                this.step_match(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::Close, window, cx| {
+                if this.locked() {
+                    window.focus(&this.restore);
+                } else {
+                    this.close_find(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|_, _: &actions::Ignore, _, _| {}))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                this.key_down(event, cx);
+            }))
+    }
+
+    fn toolbar(&self, colors: &Colors, cx: &mut Context<Self>) -> gpui::Div {
         div()
             .flex_none()
             .h(metrics::PDF_TOOLBAR_HEIGHT)
@@ -1061,57 +1115,91 @@ impl PdfView {
             .border_b_1()
             .border_color(colors.line)
             .text_size(text::SMALL.size)
-            .child(
-                Self::glyph_button("pdf-sidebar", icon::PDF_SIDEBAR, self.side_open, colors)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
-            )
-            .child(
-                div()
-                    .text_color(colors.ink2)
-                    .child(SharedString::from(format!(
-                        "Page {} of {}",
-                        grouped(page as u64),
-                        grouped(self.total_pages.max(self.pages.len()) as u64)
-                    ))),
-            )
+            .children(self.page_controls(colors, cx))
             .child(div().flex_1())
-            .child(
-                Self::button("pdf-zoom-out", "\u{2212}", false, colors)
-                    .on_click(cx.listener(|this, _, _, cx| this.zoom_by(1.0 / ZOOM_STEP, cx))),
-            )
-            .child(
-                div()
-                    .w(px(44.))
-                    .text_center()
-                    .text_color(colors.ink2)
-                    .child(SharedString::from(zoom)),
-            )
-            .child(
-                Self::button("pdf-zoom-in", "+", false, colors)
-                    .on_click(cx.listener(|this, _, _, cx| this.zoom_by(ZOOM_STEP, cx))),
-            )
-            .child(
-                Self::button("pdf-fit-width", "Width", self.fit == Fit::Width, colors)
-                    .on_click(cx.listener(|this, _, _, cx| this.fit_width(cx))),
-            )
-            .child(
-                Self::button("pdf-fit-page", "Page", self.fit == Fit::Page, colors)
-                    .on_click(cx.listener(|this, _, _, cx| this.fit_page(cx))),
-            )
-            .child(
-                Self::button("pdf-find", "Find", find_open, colors).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        if this.find.is_some() {
-                            this.close_find(window, cx);
-                        } else {
-                            this.open_find(window, cx);
-                        }
-                    },
-                )),
-            )
+            .children(self.zoom_controls(colors, cx))
+    }
+
+    /// The sidebar button and "Page N of M".
+    fn page_controls(&self, colors: &Colors, cx: &mut Context<Self>) -> [gpui::AnyElement; 2] {
+        let page = (self.current_page() + 1).min(self.pages.len().max(1));
+        [
+            Self::glyph_button("pdf-sidebar", icon::PDF_SIDEBAR, self.side_open, colors)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
+                .into_any_element(),
+            div()
+                .flex_none()
+                .text_color(colors.ink2)
+                .child(SharedString::from(format!(
+                    "Page {} of {}",
+                    grouped(page as u64),
+                    grouped(self.total_pages.max(self.pages.len()) as u64)
+                )))
+                .into_any_element(),
+        ]
+    }
+
+    /// Zoom out, the zoom, zoom in, Width, Page and Find.
+    fn zoom_controls(&self, colors: &Colors, cx: &mut Context<Self>) -> [gpui::AnyElement; 6] {
+        let zoom = format!("{:.0}%", self.zoom_now() * 100.0);
+        let find_open = self.find.is_some();
+        [
+            Self::button("pdf-zoom-out", "\u{2212}", false, colors)
+                .on_click(cx.listener(|this, _, _, cx| this.zoom_by(1.0 / ZOOM_STEP, cx)))
+                .into_any_element(),
+            div()
+                .flex_none()
+                .w(px(44.))
+                .text_center()
+                .text_color(colors.ink2)
+                .child(SharedString::from(zoom))
+                .into_any_element(),
+            Self::button("pdf-zoom-in", "+", false, colors)
+                .on_click(cx.listener(|this, _, _, cx| this.zoom_by(ZOOM_STEP, cx)))
+                .into_any_element(),
+            Self::button("pdf-fit-width", "Width", self.fit == Fit::Width, colors)
+                .on_click(cx.listener(|this, _, _, cx| this.fit_width(cx)))
+                .into_any_element(),
+            Self::button("pdf-fit-page", "Page", self.fit == Fit::Page, colors)
+                .on_click(cx.listener(|this, _, _, cx| this.fit_page(cx)))
+                .into_any_element(),
+            Self::button("pdf-find", "Find", find_open, colors)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if this.find.is_some() {
+                        this.close_find(window, cx);
+                    } else {
+                        this.open_find(window, cx);
+                    }
+                }))
+                .into_any_element(),
+        ]
     }
 
     fn find_bar(&self, window: &Window, colors: &Colors, cx: &mut Context<Self>) -> gpui::Div {
+        let (field, status, steps) = self.find_controls(window, colors, cx);
+        div()
+            .flex_none()
+            .h(metrics::PDF_TOOLBAR_HEIGHT)
+            .px(space::S12)
+            .flex()
+            .items_center()
+            .gap(space::S8)
+            .border_b_1()
+            .border_color(colors.line)
+            .text_size(text::SMALL.size)
+            .child(field)
+            .child(status)
+            .child(div().flex_1())
+            .children(steps)
+    }
+
+    /// Find's box, its "N of M", and Previous and Next.
+    fn find_controls(
+        &self,
+        window: &Window,
+        colors: &Colors,
+        cx: &mut Context<Self>,
+    ) -> (gpui::AnyElement, gpui::AnyElement, [gpui::AnyElement; 2]) {
         let find = self.find.as_ref();
         let text = find.map(|find| find.text.clone()).unwrap_or_default();
         let count = find.map_or(0, |find| find.matches.len());
@@ -1127,31 +1215,23 @@ impl PdfView {
             ),
             None => String::new(),
         };
-        div()
-            .flex_none()
-            .h(metrics::PDF_TOOLBAR_HEIGHT)
-            .px(space::S12)
-            .flex()
-            .items_center()
-            .gap(space::S8)
-            .border_b_1()
-            .border_color(colors.line)
-            .text_size(text::SMALL.size)
-            .child(self.field("pdf-find-field", text, "Find in this PDF", window, colors))
-            .child(
-                div()
-                    .text_color(colors.ink3)
-                    .child(SharedString::from(status)),
-            )
-            .child(div().flex_1())
-            .child(
+        (
+            self.field("pdf-find-field", text, "Find in this PDF", window, colors)
+                .into_any_element(),
+            div()
+                .flex_none()
+                .text_color(colors.ink3)
+                .child(SharedString::from(status))
+                .into_any_element(),
+            [
                 Self::button("pdf-find-prev", "Previous", false, colors)
-                    .on_click(cx.listener(|this, _, _, cx| this.step_match(-1, cx))),
-            )
-            .child(
+                    .on_click(cx.listener(|this, _, _, cx| this.step_match(-1, cx)))
+                    .into_any_element(),
                 Self::button("pdf-find-next", "Next", false, colors)
-                    .on_click(cx.listener(|this, _, _, cx| this.step_match(1, cx))),
-            )
+                    .on_click(cx.listener(|this, _, _, cx| this.step_match(1, cx)))
+                    .into_any_element(),
+            ],
+        )
     }
 
     fn password_form(
@@ -1620,29 +1700,16 @@ impl Render for PdfView {
         )
         .absolute()
         .size_full();
-        div()
+        // In full screen the top bar holds the toolbar ([`Self::bar_controls`]).
+        let rows = ready && !window.is_fullscreen();
+        Self::input_handlers(div(), cx)
             .relative()
             .size_full()
             .flex()
             .flex_col()
             .child(follow)
-            .on_action(cx.listener(|this, _: &actions::Confirm, _, cx| this.confirm(cx)))
-            .on_action(cx.listener(|this, _: &actions::Previous, _, cx| {
-                this.step_match(-1, cx);
-            }))
-            .on_action(cx.listener(|this, _: &actions::Close, window, cx| {
-                if this.locked() {
-                    window.focus(&this.restore);
-                } else {
-                    this.close_find(window, cx);
-                }
-            }))
-            .on_action(cx.listener(|_, _: &actions::Ignore, _, _| {}))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                this.key_down(event, cx);
-            }))
-            .when(ready, |view| view.child(self.toolbar(window, &colors, cx)))
-            .when(ready && self.find.is_some(), |view| {
+            .when(rows, |view| view.child(self.toolbar(&colors, cx)))
+            .when(rows && self.find.is_some(), |view| {
                 view.child(self.find_bar(window, &colors, cx))
             })
             .child(div().flex_1().min_h_0().child(body))

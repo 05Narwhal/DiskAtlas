@@ -426,8 +426,13 @@ pub mod metrics {
     pub const QUICK_LOOK_FULL_DETAILS_GLASS: f32 = 0.78;
     /// Top alpha of the top bar's scrim.
     pub const QUICK_LOOK_BAR_SCRIM: f32 = 0.72;
+    /// How far down the bar its scrim holds full strength before fading out: past its controls,
+    /// so they read over a white page.
+    pub const QUICK_LOOK_BAR_SOLID: f32 = 0.6;
     /// Side of the kind tile in the Quick Look header.
     pub const QUICK_LOOK_KIND_TILE: Pixels = px(32.);
+    /// The narrowest the full screen bar's title gets before the format controls give way.
+    pub const QUICK_LOOK_FULL_TITLE_MIN: Pixels = px(160.);
     /// Side of the file icon drawn on the kind tile.
     pub const QUICK_LOOK_KIND_ICON: Pixels = px(18.);
     /// Height of a segment of the Quick Look tabs.
