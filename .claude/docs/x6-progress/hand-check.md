@@ -57,3 +57,7 @@ The workspace test run hung for 1.5 hours on `the_arrow_keys_work_in_the_quick_l
 ## Cleanup waiting for you
 
 The X6 worktrees `.worktrees/x6-l`, `x6-p`, `x6-s` and their branches are still there; I remove them when you say so. `Cargo.toml`, `Cargo.lock` and `.claude/CLAUDE.md` have uncommitted changes of yours (the atlas crate versions and rule 10); I left them alone.
+
+## Julian's result (2026-11-25)
+
+Almost every item checks out. Item 8 (S2) is **reopened** and carried into X7 with three new findings: the one-pixel strip at the bottom of full screen shows the wallpaper; video in Quick Look is choppy and tears in horizontal bands, windowed and full screen (`X:\Documents\Videos\Video tekmovanje konec 1.mp4`); the skip graphic should lose its circle for bigger animated chevrons; Details text runs past the panel in full screen. Spec: `design/x7-fixes-and-release.md`, plan: `x7-lanes.md`. The X5 and X6 worktrees and branches are removed (his go-ahead); `lumen-select` is kept, it is not merged.
