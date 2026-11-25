@@ -69,3 +69,6 @@ As X5's: full fmt, clippy `-D warnings` and `cargo test --workspace` once; light
 (Each lane records causes found, small decisions and deviations here, with the unit id.)
 
 - Lead (2026-11-24), item 10 *R*, cause: see Z10. No current ffmpeg on this PC; dev runs used the 2013 build from Python's `Scripts`.
+- P1, item 10 *R*: no change to the cause above. `tools/dev-setup.ps1` installs the pinned 9.1; the pin and verified download moved to `tools/dependencies.ps1`, shared with `package-windows.ps1`.
+- P1, item 3 *R*, cause: `gain_for` was a 60 dB curve (halfway = -30 dB), so most of the slider was near silence. The gain is applied once, in the audio callback. Now `p^(5/3)`.
+- P1, item 5: GPUI's `truncate` only cuts the end, so the name is its own small element (`components/middle_text.rs`) that measures at layout. The header tabs and bar buttons were already `flex_none`.

@@ -68,13 +68,14 @@ pub fn set_volume(volume: f32) {
     VOLUME.store(volume.to_bits(), Ordering::Relaxed);
 }
 
-/// The gain for slider position `p` (0 to 1): a 60 dB range, so equal slider moves sound like
-/// equal loudness steps. Zero is mute; one is full volume.
+/// The gain for slider position `p` (0 to 1): `p^(5/3)`. Perceived loudness goes with
+/// amplitude^0.6 (Stevens), so loudness is linear in `p`: halfway sounds half as loud (-10 dB).
+/// Zero is mute; one is full volume.
 pub fn gain_for(p: f32) -> f32 {
     if !p.is_finite() || p <= 0.0 {
         return 0.0;
     }
-    10f32.powf(3.0 * (p.min(1.0) - 1.0))
+    p.min(1.0).powf(5.0 / 3.0)
 }
 
 /// Whether sound is muted.
@@ -777,13 +778,12 @@ mod tests {
     }
 
     #[test]
-    fn the_volume_curve_is_sixty_decibels_and_mute_at_zero() {
+    fn the_volume_curve_is_linear_in_loudness_and_mute_at_zero() {
         assert_eq!(gain_for(0.0), 0.0);
         assert_eq!(gain_for(f32::NAN), 0.0);
         assert!((gain_for(1.0) - 1.0).abs() < 1e-6);
-        assert!((gain_for(0.0001) - 0.001).abs() < 1e-5);
-        // Halving the slider from the top is 30 dB down.
-        assert!((gain_for(0.5) - 10f32.powf(-1.5)).abs() < 1e-6);
+        // Halving the slider from the top is 10 dB down: half as loud.
+        assert!((20.0 * gain_for(0.5).log10() + 10.0).abs() < 0.05);
         assert_eq!(gain_for(9.0), 1.0);
     }
 

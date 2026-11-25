@@ -336,6 +336,60 @@ pub fn owner(owner: &Owner) -> String {
 /// The ellipsis that stands for the components `elide_path_middle` removes.
 const ELLIPSIS: &str = "\u{2026}";
 
+/// Fewest characters kept before the extension when a file name is cut in the middle, so the end
+/// still tells two names apart.
+const NAME_TAIL_BEFORE_EXTENSION: usize = 4;
+
+/// The longest extension kept whole; a longer "extension" is just more of the name.
+const NAME_EXTENSION_MAX: usize = 8;
+
+/// Cuts characters from the middle of a file name until it fits `available`: the start and the
+/// end with the extension stay, around `…` (X6 Z5). `measure` is as for [`elide_path_middle`];
+/// widths are taken to grow with the number of characters kept.
+pub fn elide_name_middle<'a>(
+    name: &'a str,
+    available: f32,
+    mut measure: impl FnMut(&str) -> f32,
+) -> Cow<'a, str> {
+    if name.is_empty() || measure(name) <= available {
+        return Cow::Borrowed(name);
+    }
+    // Byte offset of every character boundary, the end included.
+    let cuts: Vec<usize> = name
+        .char_indices()
+        .map(|(at, _)| at)
+        .chain([name.len()])
+        .collect();
+    let count = cuts.len() - 1;
+    let extension = name
+        .rfind('.')
+        .map(|at| name[at..].chars().count())
+        .filter(|length| *length <= NAME_EXTENSION_MAX)
+        .unwrap_or(0);
+    let build = |keep: usize| {
+        let tail = (keep / 2)
+            .max(extension + NAME_TAIL_BEFORE_EXTENSION)
+            .min(keep);
+        let head = keep - tail;
+        format!(
+            "{}{ELLIPSIS}{}",
+            &name[..cuts[head]],
+            &name[cuts[count - tail]..]
+        )
+    };
+    // Most characters that fit.
+    let (mut low, mut high) = (0, count.saturating_sub(1));
+    while low < high {
+        let middle = (low + high).div_ceil(2);
+        if measure(&build(middle)) <= available {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    Cow::Owned(build(low))
+}
+
 /// Cuts whole components from the middle of `path` until it fits `available`, putting `…`
 /// where they were: `Disk/Users/ann/Documents/Taxes/2024` becomes `Disk/…/Taxes/2024`.
 ///
@@ -657,6 +711,22 @@ mod tests {
         assert_eq!(elide(DEEP, 31.0), "Disk/\u{2026}/ann/Documents/Taxes/2024");
         assert_eq!(elide(DEEP, 30.0), "Disk/\u{2026}/Documents/Taxes/2024");
         assert_eq!(elide(DEEP, 27.0), "Disk/\u{2026}/Documents/Taxes/2024");
+    }
+
+    #[test]
+    fn a_file_name_is_cut_in_the_middle_and_keeps_its_extension() {
+        let elide = |name: &str, width: f32| elide_name_middle(name, width, chars).into_owned();
+        assert_eq!(elide("short.pdf", 20.0), "short.pdf");
+        assert_eq!(
+            elide("account-statement_2026-10-05.pdf", 21.0),
+            "account-st\u{2026}-10-05.pdf"
+        );
+        assert_eq!(elide("account-statement.pdf", 9.0), "\u{2026}ment.pdf");
+        assert_eq!(
+            elide("\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}", 3.0),
+            "\u{2026}\u{e9}\u{e9}"
+        );
+        assert_eq!(elide("abc.pdf", 0.0), "\u{2026}");
     }
 
     #[test]

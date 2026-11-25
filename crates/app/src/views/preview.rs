@@ -47,6 +47,7 @@ use crate::assets::icon;
 use crate::components::details::code_line;
 use crate::components::html_pane::{HtmlPane, html_view};
 use crate::components::markdown as markdown_view;
+use crate::components::middle_text::file_name;
 use crate::format;
 use crate::keymap::{self, QUICK_LOOK, QUICK_LOOK_BUTTON, controls, quick_look as actions};
 use crate::platform::keep_on_top;
@@ -585,10 +586,9 @@ impl QuickLookPanel {
                     .flex_col()
                     .child(
                         div()
-                            .truncate()
                             .text_size(text::HEADING.size)
                             .font_weight(FontWeight::BOLD)
-                            .child(name),
+                            .child(file_name("ql-full-name", name)),
                     )
                     .child(
                         div()
@@ -812,10 +812,9 @@ impl QuickLookPanel {
             .flex_col()
             .child(
                 div()
-                    .truncate()
                     .text_size(text::HEADING.size)
                     .font_weight(FontWeight::BOLD)
-                    .child(name),
+                    .child(file_name("ql-name", name)),
             )
             .child(
                 div()
