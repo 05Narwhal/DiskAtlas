@@ -1,0 +1,10 @@
+refresh(EnumDisplaySettings)=60
+desktop-idle: n=300 mean=16.67 p5=15.83 p50=16.65 p95=17.39 max=23.66 | 10ms:1 12ms:1 14ms:2 16ms:244 18ms:49 20ms:2 24ms:1
+windows: 58069188|Quick Look|438,256,1294,825 ;; 85201030|Disk Atlas|362,188,1558,957
+fg-is-app=True
+windowed-playing: n=600 mean=16.67 p5=15.08 p50=16.68 p95=18.20 max=25.65 | 8ms:1 10ms:1 12ms:1 14ms:23 16ms:365 18ms:201 20ms:6 22ms:1 26ms:1
+windows: 58069188|Quick Look|0,0,1920,1080 ;; 85201030|Disk Atlas|362,188,1558,957
+fg-is-app=True
+fullscreen-playing: n=600 mean=16.67 p5=15.44 p50=16.64 p95=17.86 max=18.55 | 14ms:8 16ms:410 18ms:182
+fullscreen-paused: n=300 mean=16.67 p5=16.02 p50=16.69 p95=17.32 max=20.87 | 12ms:1 14ms:2 16ms:223 18ms:73 20ms:1
+windowed-paused: n=300 mean=16.67 p5=16.09 p50=16.67 p95=17.26 max=19.66 | 14ms:1 16ms:257 18ms:41 20ms:1
