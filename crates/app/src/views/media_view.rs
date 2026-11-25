@@ -63,13 +63,82 @@ const TICK_IDLE: Duration = Duration::from_millis(60);
 /// How often it runs while the controls fade.
 const TICK_FADE: Duration = Duration::from_millis(16);
 
-/// How lit a chevron of the skip ripple is when it is not its turn.
+/// How lit a skip chevron is when it is not its turn.
 const CHEVRON_DIM: f32 = 0.35;
 
-/// The skip ripple's opacity `elapsed` after the last skip: full while it holds, then fading.
+/// The skip chevrons' opacity `elapsed` after the last skip: full while they hold, then fading.
 fn skip_opacity(elapsed: Duration) -> f32 {
     let fading = elapsed.saturating_sub(motion::MEDIA_SKIP_HOLD);
     (1.0 - fading.as_secs_f32() / motion::MEDIA_SKIP_FADE.as_secs_f32()).max(0.0)
+}
+
+/// The skip chevrons since the last skip (X7 item 1).
+#[derive(Clone, Copy)]
+struct Skip {
+    /// When the last skip was.
+    at: Instant,
+    forward: bool,
+    /// The seconds skipped so far in this run.
+    total: f64,
+    /// When the run before it started, when it went the same way while the chevrons were up:
+    /// its chevrons dim out under the new run instead of dropping.
+    before: Option<Instant>,
+    /// The chevrons' opacity at the press, which rises from there.
+    from: f32,
+}
+
+impl Skip {
+    /// The skip after a press of `seconds` (negative is back) at `now`, following `last`.
+    fn press(last: Option<Skip>, seconds: f64, now: Instant, reduced: bool) -> Skip {
+        let forward = seconds >= 0.0;
+        let up = last
+            .filter(|l| l.forward == forward)
+            .map(|l| (l, l.opacity(now, reduced)))
+            .filter(|(_, o)| *o > 0.0);
+        match up {
+            Some((l, opacity)) => Skip {
+                at: now,
+                forward,
+                total: l.total + seconds.abs(),
+                before: Some(l.at),
+                from: opacity,
+            },
+            None => Skip {
+                at: now,
+                forward,
+                total: seconds.abs(),
+                before: None,
+                from: if reduced { 1.0 } else { 0.0 },
+            },
+        }
+    }
+
+    /// The chevrons' opacity at `now`: rising from `from`, holding, then fading.
+    fn opacity(&self, now: Instant, reduced: bool) -> f32 {
+        let elapsed = now.saturating_duration_since(self.at);
+        let rise = if reduced {
+            1.0
+        } else {
+            (elapsed.as_secs_f32() / motion::MEDIA_SKIP_RISE.as_secs_f32()).min(1.0)
+        };
+        motion::lerp(self.from, 1.0, rise).min(skip_opacity(elapsed))
+    }
+
+    /// How lit chevron `index` (0 is the first in the skip direction) is at `now`, from
+    /// `CHEVRON_DIM` to 1: the brighter of this run and the one before.
+    fn light(&self, index: usize, now: Instant, reduced: bool) -> f32 {
+        let run = |at: Instant| chevron_light(index, now.saturating_duration_since(at), reduced);
+        let before = self.before.map(run).unwrap_or(CHEVRON_DIM);
+        run(self.at).max(before)
+    }
+}
+
+/// How far in pixels a chevron lit at `light` has travelled in the skip direction.
+fn chevron_travel(light: f32, reduced: bool) -> f32 {
+    if reduced {
+        return 0.0;
+    }
+    metrics::MEDIA_SKIP_TRAVEL * ((light - CHEVRON_DIM) / (1.0 - CHEVRON_DIM)).clamp(0.0, 1.0)
 }
 
 /// How lit chevron `index` (0 is the first in the skip direction) is `elapsed` after a skip.
@@ -170,8 +239,8 @@ pub struct MediaView {
     since_log: Instant,
     /// The centre glyph after a play or pause: when it started and whether it shows play.
     flash: Option<(Instant, bool)>,
-    /// The skip ripple: when the last skip was, which way, and the seconds so far in the run.
-    skip: Option<(Instant, bool, f64)>,
+    /// The skip chevrons, while they are up.
+    skip: Option<Skip>,
     /// The frame number chip after a frame step: when it was set and the number.
     stepped: Option<(Instant, u64)>,
     subs: Subs,
@@ -473,15 +542,13 @@ impl MediaView {
         if let Some(player) = &self.player {
             player.seek_by(seconds);
             self.ended = false;
-            // A skip in the same direction while the ripple is up adds to its count.
-            let forward = seconds >= 0.0;
-            let run = match self.skip {
-                Some((at, dir, total)) if dir == forward && skip_opacity(at.elapsed()) > 0.0 => {
-                    total + seconds.abs()
-                }
-                _ => seconds.abs(),
-            };
-            self.skip = Some((Instant::now(), forward, run));
+            // A skip in the same direction while the chevrons are up adds to their count.
+            self.skip = Some(Skip::press(
+                self.skip,
+                seconds,
+                Instant::now(),
+                self.reduced_motion,
+            ));
             self.stepped = None;
             self.wake();
             cx.notify();
@@ -619,10 +686,10 @@ impl MediaView {
             }
             None => false,
         };
-        // The skip ripple and the frame number move by repainting, then are dropped.
+        // The skip chevrons and the frame number move by repainting, then are dropped.
         let mut badge = false;
-        if let Some((at, ..)) = self.skip {
-            if skip_opacity(at.elapsed()) > 0.0 {
+        if let Some(skip) = self.skip {
+            if skip_opacity(skip.at.elapsed()) > 0.0 {
                 badge = true;
             } else {
                 self.skip = None;
@@ -1071,58 +1138,77 @@ impl MediaView {
         )
     }
 
-    /// The skip ripple: on the side skipped toward, a glass circle with three chevrons that
-    /// light one after another and the seconds of the run under them. Not hit-tested.
+    /// The skip chevrons (X7 item 1): on the third of the picture skipped toward, three
+    /// chevrons with no shape behind that light one after another and step a few pixels the
+    /// way of the skip, and the seconds of the run small under them. A soft shadow of offset
+    /// copies keeps them readable on any picture. Not hit-tested.
     fn skip_ripple(&self, colors: &Colors) -> Option<gpui::Div> {
-        let (at, forward, total) = self.skip?;
-        let elapsed = at.elapsed();
-        let turn = if forward { 0.0 } else { std::f32::consts::PI };
-        let chevrons = (0..3).map(|place| {
-            // Back runs right to left, so its first chevron is the rightmost.
-            let index = if forward { place } else { 2 - place };
-            let light = chevron_light(index, elapsed, self.reduced_motion);
+        let skip = self.skip?;
+        let now = Instant::now();
+        let reduced = self.reduced_motion;
+        let turn = if skip.forward {
+            0.0
+        } else {
+            std::f32::consts::PI
+        };
+        let sign = if skip.forward { 1.0 } else { -1.0 };
+        let shadow = colors.media_shadow();
+        // Offsets of the shadow copies: below, a little to each side.
+        const SHADOW: [(f32, f32); 4] = [(0.0, 1.0), (0.0, 2.0), (-1.0, 1.5), (1.0, 1.5)];
+        let mark = |color: gpui::Hsla| {
             svg()
                 .path(icon::CHEVRON)
+                .absolute()
+                .w(metrics::MEDIA_SKIP_CHEVRON_WIDTH)
+                .h(metrics::MEDIA_SKIP_CHEVRON_HEIGHT)
+                .text_color(color)
+                .with_transformation(Transformation::rotate(radians(turn)))
+        };
+        let chevrons = (0..3).map(|place| {
+            // Back runs right to left, so its first chevron is the rightmost.
+            let index = if skip.forward { place } else { 2 - place };
+            let light = skip.light(index, now, reduced);
+            div()
+                .relative()
                 .flex_none()
                 .w(metrics::MEDIA_SKIP_CHEVRON_WIDTH)
                 .h(metrics::MEDIA_SKIP_CHEVRON_HEIGHT)
-                .text_color(colors.on_mark.alpha(light))
-                .with_transformation(Transformation::rotate(radians(turn)))
+                .left(px(sign * chevron_travel(light, reduced)))
+                .children(
+                    SHADOW
+                        .map(|(x, y)| mark(shadow.alpha(shadow.a * light)).left(px(x)).top(px(y))),
+                )
+                .child(mark(colors.on_mark.alpha(light)).left_0().top_0())
         });
-        let circle = div()
-            .flex_none()
-            .size(metrics::MEDIA_SKIP_SIZE)
+        let seconds = SharedString::from(format!("{} s", skip.total.round() as u64));
+        let label = |color: gpui::Hsla| {
+            div()
+                .text_size(text::SMALL.size)
+                .text_color(color)
+                .child(seconds.clone())
+        };
+        let count = div()
+            .relative()
+            .children(SHADOW.map(|(x, y)| label(shadow).absolute().left(px(x)).top(px(y))))
+            .child(label(colors.on_mark.alpha(0.8)));
+        let group = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .w(relative(1.0 / 3.0))
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
             .gap(space::S8)
-            .rounded_full()
-            .bg(colors.scrim(metrics::QUICK_LOOK_BAR_SCRIM))
-            .border_1()
-            .border_color(colors.on_mark.alpha(0.14))
+            .opacity(skip.opacity(now, reduced))
             .child(div().flex().flex_row().gap(space::S4).children(chevrons))
-            .child(
-                div()
-                    .text_size(text::BODY.size)
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(colors.on_mark)
-                    .child(SharedString::from(format!("{} s", total.round() as u64))),
-            );
-        let side = div()
-            .absolute()
-            .size_full()
-            .flex()
-            .flex_row()
-            .items_center()
-            .px(metrics::MEDIA_SKIP_INSET)
-            .opacity(skip_opacity(elapsed));
-        let side = if forward {
-            side.justify_end()
+            .child(count);
+        Some(if skip.forward {
+            group.right_0()
         } else {
-            side.justify_start()
-        };
-        Some(side.child(circle))
+            group.left_0()
+        })
     }
 
     /// The number of the picture after a frame step: a glass chip in the centre that fades out.
@@ -1733,7 +1819,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_skip_ripple_holds_then_fades() {
+    fn the_skip_chevrons_hold_then_fade() {
         let ms = Duration::from_millis;
         assert_eq!(skip_opacity(ms(0)), 1.0);
         assert_eq!(skip_opacity(motion::MEDIA_SKIP_HOLD), 1.0);
@@ -1744,10 +1830,16 @@ mod tests {
             0.0
         );
         assert_eq!(skip_opacity(ms(60_000)), 0.0);
+        // About half a second after the last press they are going.
+        assert!(motion::MEDIA_SKIP_HOLD + motion::MEDIA_SKIP_FADE <= ms(700));
     }
 
     #[test]
     fn the_chevrons_light_one_after_another() {
+        // About 120 ms each, the next starting before the last ends.
+        let ms = Duration::from_millis;
+        assert!(motion::MEDIA_SKIP_PULSE.abs_diff(ms(120)) <= ms(20));
+        assert!(motion::MEDIA_SKIP_STAGGER < motion::MEDIA_SKIP_PULSE);
         let peak =
             |index: usize| motion::MEDIA_SKIP_STAGGER * index as u32 + motion::MEDIA_SKIP_PULSE / 3;
         for lit in 0..3 {
@@ -1759,18 +1851,54 @@ mod tests {
                         (level - 1.0).abs() < 0.01,
                         "chevron {lit} at its peak: {level}"
                     );
+                    let travel = chevron_travel(level, false);
+                    assert!((travel - metrics::MEDIA_SKIP_TRAVEL).abs() < 0.1);
                 } else {
                     assert!(level < 0.99, "chevron {other} while {lit} peaks: {level}");
                 }
             }
         }
-        // Before its turn and after the run, a chevron is dim.
+        // Before its turn and after the run, a chevron is dim and has not moved.
         assert_eq!(chevron_light(2, Duration::ZERO, false), CHEVRON_DIM);
         assert_eq!(chevron_light(0, Duration::from_secs(1), false), CHEVRON_DIM);
-        // Reduced motion: all three stand still, fully lit.
+        assert_eq!(chevron_travel(CHEVRON_DIM, false), 0.0);
+        // Reduced motion: all three at full strength together, no travel.
         for index in 0..3 {
             assert_eq!(chevron_light(index, Duration::ZERO, true), 1.0);
         }
+        assert_eq!(chevron_travel(1.0, true), 0.0);
+    }
+
+    #[test]
+    fn a_repeated_skip_adds_up_and_restarts_without_a_jump() {
+        let ms = Duration::from_millis;
+        let t0 = Instant::now();
+        let first = Skip::press(None, 10.0, t0, false);
+        assert_eq!(first.total, 10.0);
+        // A fresh run rises from nothing.
+        assert_eq!(first.opacity(t0, false), 0.0);
+        assert_eq!(first.opacity(t0 + motion::MEDIA_SKIP_RISE, false), 1.0);
+        // A second press mid-run, the third chevron lit: it stays as lit, and the count adds.
+        let t1 = t0 + motion::MEDIA_SKIP_STAGGER * 2 + motion::MEDIA_SKIP_PULSE / 3;
+        let lit = first.light(2, t1, false);
+        let second = Skip::press(Some(first), 10.0, t1, false);
+        assert_eq!(second.total, 20.0);
+        assert!((second.light(2, t1, false) - lit).abs() < 1e-6);
+        assert_eq!(second.opacity(t1, false), 1.0);
+        // A press while they fade comes up from where they were.
+        let t2 = t1 + motion::MEDIA_SKIP_HOLD + motion::MEDIA_SKIP_FADE / 2;
+        let fading = second.opacity(t2, false);
+        let third = Skip::press(Some(second), 10.0, t2, false);
+        assert_eq!(third.total, 30.0);
+        assert!((third.opacity(t2, false) - fading).abs() < 1e-6);
+        // The other way starts a new count; so does a press after they have gone.
+        assert_eq!(Skip::press(Some(third), -10.0, t2, false).total, 10.0);
+        assert_eq!(
+            Skip::press(Some(third), 10.0, t2 + ms(5_000), false).total,
+            10.0
+        );
+        // Reduced motion: no rise.
+        assert_eq!(Skip::press(None, 10.0, t0, true).opacity(t0, true), 1.0);
     }
 
     fn cue(align: u8, pos: Option<(f32, f32)>) -> Cue {

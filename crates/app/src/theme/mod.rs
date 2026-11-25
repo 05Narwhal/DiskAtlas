@@ -410,6 +410,8 @@ pub mod metrics {
     pub const QUICK_LOOK_LINE_HEIGHT: Pixels = px(18.);
     /// Height of one row of the Quick Look Details tab.
     pub const QUICK_LOOK_ROW_HEIGHT: Pixels = px(26.);
+    /// How far past the visible rows the Details list lays out, for smooth scrolling.
+    pub const QUICK_LOOK_DETAILS_OVERDRAW: Pixels = px(260.);
     /// Height of a Quick Look tab button.
     pub const QUICK_LOOK_TAB_HEIGHT: Pixels = px(28.);
     /// Height of the Quick Look header (`r1-redesign.md` 5.2).
@@ -494,11 +496,11 @@ pub mod metrics {
     pub const MEDIA_FLASH_SIZE: Pixels = px(88.);
     /// Height of the frame-number chip in the player.
     pub const MEDIA_BADGE_HEIGHT: Pixels = px(44.);
-    /// The skip ripple's circle, its distance from the picture's side edge, and its chevrons.
-    pub const MEDIA_SKIP_SIZE: Pixels = px(96.);
-    pub const MEDIA_SKIP_INSET: Pixels = px(48.);
-    pub const MEDIA_SKIP_CHEVRON_WIDTH: Pixels = px(10.);
-    pub const MEDIA_SKIP_CHEVRON_HEIGHT: Pixels = px(16.);
+    /// One skip chevron (X7 item 1: 1.5x the old 10 by 16), and how far a lit one travels in
+    /// the skip direction.
+    pub const MEDIA_SKIP_CHEVRON_WIDTH: Pixels = px(15.);
+    pub const MEDIA_SKIP_CHEVRON_HEIGHT: Pixels = px(24.);
+    pub const MEDIA_SKIP_TRAVEL: f32 = 4.;
     /// Side of a player button.
     pub const MEDIA_BUTTON: Pixels = px(28.);
     /// Side of a player button's icon.
@@ -652,7 +654,8 @@ pub mod metrics {
     pub const PROPERTIES_MIN_WIDTH: Pixels = px(360.);
     /// or shorter than this.
     pub const PROPERTIES_MIN_HEIGHT: Pixels = px(400.);
-    /// Height of the header: the kind tile, the name and the line under it.
+    /// Least height of the header: the kind tile, the name and the line under it. A long name
+    /// wraps and the header grows (X7 item 2).
     pub const PROPERTIES_HEADER_HEIGHT: Pixels = px(96.);
     /// Width of the label column of a Properties row.
     pub const PROPERTIES_LABEL_WIDTH: Pixels = px(120.);

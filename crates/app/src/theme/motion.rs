@@ -49,18 +49,22 @@ pub const MEDIA_FLASH: Duration = Duration::from_millis(450);
 /// How long the frame number chip takes to fade out after a frame step.
 pub const MEDIA_SKIP: Duration = Duration::from_millis(600);
 
-/// How long the skip ripple stays at full strength after the last skip, before it fades.
+/// How long the skip chevrons stay at full strength after the last skip, before they fade.
 pub const MEDIA_SKIP_HOLD: Duration = Duration::from_millis(500);
 
-/// How long the skip ripple takes to fade out. A repeated skip while the ripple is up adds to
-/// its count and starts the chevrons again.
+/// How long the skip chevrons take to fade out. A repeated skip while they are up adds to the
+/// count and starts the run again.
 pub const MEDIA_SKIP_FADE: Duration = Duration::from_millis(160);
 
-/// The delay between one chevron of the skip ripple lighting and the next.
+/// The delay between one skip chevron starting to light and the next: shorter than a pulse,
+/// so the next starts before the last ends.
 pub const MEDIA_SKIP_STAGGER: Duration = Duration::from_millis(80);
 
-/// How long one chevron of the skip ripple takes to light and dim again.
-pub const MEDIA_SKIP_PULSE: Duration = Duration::from_millis(240);
+/// How long one skip chevron takes to light and dim again (X7 item 1).
+pub const MEDIA_SKIP_PULSE: Duration = Duration::from_millis(120);
+
+/// How long the skip chevrons take to come up from where they were at a press.
+pub const MEDIA_SKIP_RISE: Duration = Duration::from_millis(80);
 
 /// How long the pointer rests on a menu's submenu row before the submenu opens.
 pub const SUBMENU_REST: Duration = Duration::from_millis(150);

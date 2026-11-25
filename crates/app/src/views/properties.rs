@@ -243,8 +243,8 @@ impl PropertiesView {
             .flex_none()
             .items_center()
             .gap(space::S16)
-            .h(metrics::PROPERTIES_HEADER_HEIGHT)
-            .px(space::S16)
+            .min_h(metrics::PROPERTIES_HEADER_HEIGHT)
+            .p(space::S16)
             .child(
                 div()
                     .flex_none()
@@ -269,9 +269,11 @@ impl PropertiesView {
                     .flex()
                     .flex_col()
                     .gap(space::S4)
+                    // A long name wraps, breaking anywhere a word does not fit, and the header
+                    // grows with it (X7 item 2). Not `truncate()`: GPUI 0.2.2 keeps a no-wrap
+                    // text's first, unconstrained measure, so it is clipped with no ellipsis.
                     .child(
                         div()
-                            .truncate()
                             .text_size(text::HEADING.size)
                             .font_weight(FontWeight::BOLD)
                             .text_color(colors.ink)

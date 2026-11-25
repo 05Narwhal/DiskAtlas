@@ -36,10 +36,10 @@ use disk_atlas_lib::search::kind::classify_entry;
 use gpui::{
     Animation, AnimationExt, AnyElement, AnyWindowHandle, App, ClickEvent, Context, DispatchPhase,
     Div, ElementId, Empty, Entity, FocusHandle, Focusable, FontWeight, Hsla, ImageSource,
-    IntoElement, ListHorizontalSizingBehavior, MouseButton, MouseMoveEvent, ObjectFit, Pixels,
-    Render, SharedString, Stateful, StyledImage, Subscription, UniformListScrollHandle, Window,
-    canvas, div, ease_out_quint, img, linear_color_stop, linear_gradient, point, prelude::*, px,
-    size, svg, transparent_black, uniform_list,
+    IntoElement, ListAlignment, ListHorizontalSizingBehavior, ListState, MouseButton,
+    MouseMoveEvent, ObjectFit, Pixels, Render, SharedString, Stateful, StyledImage, Subscription,
+    UniformListScrollHandle, Window, canvas, div, ease_out_quint, img, linear_color_stop,
+    linear_gradient, list, point, prelude::*, px, size, svg, transparent_black, uniform_list,
 };
 
 use crate::assets::icon;
@@ -222,7 +222,8 @@ pub struct QuickLookPanel {
     /// The keep-on-top state last given to the window.
     on_top: bool,
     text_scroll: UniformListScrollHandle,
-    details_scroll: UniformListScrollHandle,
+    /// The Details tab's list: rows of their own heights, as a value wraps (X7 item 2).
+    details_list: ListState,
     /// The text list's widest row, with the generation it was found for.
     widest: Option<(u64, usize)>,
     /// The generation whose text the scroll position belongs to.
@@ -268,7 +269,11 @@ impl QuickLookPanel {
             markdown: None,
             on_top: false,
             text_scroll: UniformListScrollHandle::new(),
-            details_scroll: UniformListScrollHandle::new(),
+            details_list: ListState::new(
+                0,
+                ListAlignment::Top,
+                metrics::QUICK_LOOK_DETAILS_OVERDRAW,
+            ),
             widest: None,
             scrolled_for: 0,
             detail_rows: None,
@@ -1101,72 +1106,6 @@ impl QuickLookPanel {
             .collect()
     }
 
-    /// The Details tab's rows, for the visible range.
-    fn render_detail_rows(
-        &mut self,
-        range: Range<usize>,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<Div> {
-        let colors = Theme::get(cx).colors;
-        let Some((_, rows)) = &self.detail_rows else {
-            return Vec::new();
-        };
-        let frame = || {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(space::S16)
-                .h(metrics::QUICK_LOOK_ROW_HEIGHT)
-                .px(space::S16)
-                .text_size(text::BODY.size)
-        };
-        let label_width = if self.bar.narrow_rows {
-            metrics::QUICK_LOOK_GLASS_LABEL_WIDTH
-        } else {
-            metrics::QUICK_LOOK_LABEL_WIDTH
-        };
-        let label = |text: &'static str| {
-            div()
-                .flex_none()
-                .w(label_width)
-                .truncate()
-                .text_color(colors.ink3)
-                .child(text)
-        };
-        range
-            .filter_map(|index| rows.get(index))
-            .map(|row| match row {
-                DetailRow::Heading(text) => frame()
-                    .items_end()
-                    .pb(space::S4)
-                    .font_weight(FontWeight::BOLD)
-                    .child(text.clone()),
-                DetailRow::Fact(name, value) => frame()
-                    .child(label(name))
-                    .child(div().flex_1().min_w_0().truncate().child(value.clone())),
-                DetailRow::Columns(left, right) => frame()
-                    .text_size(text::SMALL.size)
-                    .text_color(colors.ink3)
-                    .child(div().flex_1().min_w_0().truncate().child(*left))
-                    .child(div().flex_none().w(label_width).child(*right)),
-                DetailRow::Pair(left, right) => frame()
-                    .child(div().flex_1().min_w_0().truncate().child(left.clone()))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(label_width)
-                            .truncate()
-                            .child(right.clone()),
-                    ),
-                DetailRow::Note(text) => frame()
-                    .text_color(colors.ink3)
-                    .child(div().min_w_0().truncate().child(text.clone())),
-            })
-            .collect()
-    }
-
     /// The Preview tab.
     fn preview_tab(&mut self, colors: &Colors, cx: &mut Context<Self>) -> AnyElement {
         let quick_look = self.quick_look.read(cx);
@@ -1815,26 +1754,76 @@ impl QuickLookPanel {
                 message("The details could not be read.", Some(&text), colors).into_any_element()
             }
             LoadState::Ready(details) => {
-                let count = match &self.detail_rows {
-                    Some((held, rows)) if *held == generation => rows.len(),
+                let rows = match &self.detail_rows {
+                    Some((held, rows)) if *held == generation => rows.clone(),
                     _ => {
                         let rows: Arc<[DetailRow]> = tab_rows(&name, &details).into();
-                        let count = rows.len();
-                        self.detail_rows = Some((generation, rows));
-                        count
+                        self.details_list.reset(rows.len());
+                        self.detail_rows = Some((generation, rows.clone()));
+                        rows
                     }
                 };
-                uniform_list(
-                    "quick-look-details",
-                    count,
-                    cx.processor(Self::render_detail_rows),
-                )
-                .track_scroll(self.details_scroll.clone())
+                let label_width = if self.bar.narrow_rows {
+                    metrics::QUICK_LOOK_GLASS_LABEL_WIDTH
+                } else {
+                    metrics::QUICK_LOOK_LABEL_WIDTH
+                };
+                let colors = *colors;
+                list(self.details_list.clone(), move |index, _, _| {
+                    rows.get(index)
+                        .map(|row| detail_row(row, label_width, &colors).into_any_element())
+                        .unwrap_or_else(|| div().into_any_element())
+                })
                 .size_full()
                 .py(space::S4)
                 .into_any_element()
             }
         }
+    }
+}
+
+/// One row of the Details tab (X7 item 2). The row takes the list's width; a value takes the
+/// rest of it after its label and wraps, breaking a name or path anywhere a word does not
+/// fit. Labels keep one line and their width.
+fn detail_row(row: &DetailRow, label_width: Pixels, colors: &Colors) -> Div {
+    let frame = || {
+        div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(space::S16)
+            .min_h(metrics::QUICK_LOOK_ROW_HEIGHT)
+            .px(space::S16)
+            .py((metrics::QUICK_LOOK_ROW_HEIGHT - metrics::QUICK_LOOK_LINE_HEIGHT) / 2.)
+            .text_size(text::BODY.size)
+            .line_height(metrics::QUICK_LOOK_LINE_HEIGHT)
+    };
+    let value = |text: SharedString| div().flex_1().min_w_0().child(text);
+    match row {
+        DetailRow::Heading(text) => frame()
+            .pt(space::S8)
+            .font_weight(FontWeight::BOLD)
+            .child(value(text.clone())),
+        DetailRow::Fact(name, text) => frame()
+            .child(
+                div()
+                    .flex_none()
+                    .w(label_width)
+                    .truncate()
+                    .text_color(colors.ink3)
+                    .child(*name),
+            )
+            .child(value(text.clone())),
+        DetailRow::Columns(left, right) => frame()
+            .text_size(text::SMALL.size)
+            .text_color(colors.ink3)
+            .child(div().flex_1().min_w_0().truncate().child(*left))
+            .child(div().flex_none().w(label_width).truncate().child(*right)),
+        DetailRow::Pair(left, right) => frame()
+            .child(value(left.clone()))
+            .child(div().flex_none().w(label_width).child(right.clone())),
+        DetailRow::Note(text) => frame().text_color(colors.ink3).child(value(text.clone())),
     }
 }
 

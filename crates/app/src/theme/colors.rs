@@ -380,6 +380,12 @@ impl Colors {
     pub fn scrim(&self, alpha: f32) -> Hsla {
         self.stage().alpha(alpha)
     }
+
+    /// One layer of the soft shadow under light marks drawn straight on a picture with no
+    /// shape behind them (the skip chevrons): a few offset copies of the mark in this colour.
+    pub fn media_shadow(&self) -> Hsla {
+        self.stage().alpha(0.22)
+    }
 }
 
 #[cfg(test)]
