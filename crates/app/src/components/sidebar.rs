@@ -1862,23 +1862,30 @@ impl Sidebar {
         let is_open = self.open.get(&disk.id).copied().unwrap_or(holds_current);
         let disk_fold = self.fold_frame(Fold::Disk(disk.id));
 
+        // System partitions stay out of the list until the user asks for them, and a bare
+        // volume (`Sources::is_bare`) stays out: both show while browsed.
+        let show_system = Settings::get(cx).bool_of("show_system_volumes");
+        let volumes: Vec<&Source> = volumes
+            .into_iter()
+            .filter(|source| {
+                current == Some(source.id)
+                    || ((source.system.is_none() || show_system) && !sources.is_bare(source.id))
+            })
+            .collect();
+
         *next_index += 1;
+        let fold = (!volumes.is_empty()).then_some(is_open);
         let heading = self
-            .disk_heading(disk, sources, live, is_open, *next_index, colors, cx)
+            .disk_heading(disk, sources, live, fold, *next_index, colors, cx)
             .into_any_element();
         // Closing, the volumes stay drawn until they have folded away.
-        if !is_open && disk_fold.is_none() {
+        if volumes.is_empty() || (!is_open && disk_fold.is_none()) {
             return vec![heading];
         }
         let mut rows = Vec::new();
 
         let mut others: Vec<(&Source, SharedString)> = Vec::new();
-        let show_system = Settings::get(cx).bool_of("show_system_volumes");
         for source in volumes {
-            // System partitions stay out of the list until the user asks for them.
-            if source.system.is_some() && !show_system && current != Some(source.id) {
-                continue;
-            }
             match placement(source.system, &source.availability) {
                 Placement::Listed => {
                     *next_index += 1;
@@ -2159,12 +2166,14 @@ impl Sidebar {
         disk: &Disk,
         sources: &Sources,
         current: Option<SourceId>,
-        is_open: bool,
+        // `None` when the disk has no rows to fold.
+        fold: Option<bool>,
         index: usize,
         colors: &Colors,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let id = disk.id;
+        let is_open = fold.unwrap_or(false);
         // One part per partition: the volumes of a container share theirs.
         let parts: Vec<(u64, u64, bool)> = sources
             .spans(disk)
@@ -2218,6 +2227,8 @@ impl Sidebar {
                             .flex_none()
                             .mt(space::S4)
                             .cursor_pointer()
+                            // Kept for its width, so the disk glyphs stay in one column.
+                            .when(fold.is_none(), |chevron| chevron.invisible())
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let now = this.open.get(&id).copied().unwrap_or(is_open);

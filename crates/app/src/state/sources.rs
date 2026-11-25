@@ -50,7 +50,7 @@ use disk_atlas_lib::io::device::{self, Bus, DeviceInfo, HostVolume};
 use disk_atlas_lib::io::file::FileSource;
 use disk_atlas_lib::ipc::{Device, HelperSession};
 use disk_atlas_lib::mac::sidecar_fs::SidecarFs;
-use disk_atlas_lib::mac::trash::{TrashFolder, find_trash};
+use disk_atlas_lib::mac::trash::{TrashFolder, TrashKind, find_trash};
 use disk_atlas_lib::partition::{self, Guid, Partition, PartitionType, Scheme, TypeHint};
 use gpui::{
     AnyWindowHandle, App, Context, Entity, EventEmitter, SharedString, Subscription, Task,
@@ -985,6 +985,18 @@ struct PreparedVolume {
     role: Option<VolumeRole>,
     /// Set when `availability` is [`Availability::Locked`]: what unlocks the volume.
     locked: Option<Arc<dyn LockedVolume>>,
+    /// A volume with no name that Windows mounts as a drive: its sidebar row would only repeat
+    /// the disk row and the drive under "This computer" (`x6` Z12).
+    bare: bool,
+}
+
+/// The rows found under a volume: [`find_trash`] without the Windows Recycle Bin, whose per-user
+/// folders are system internals (the Recycle Bin has its own pin, `x6` Z12). The ids belong to
+/// `fs`, so the rows must come from the filesystem the source goes on to read.
+fn sidebar_trash(fs: &dyn FileSystem) -> Vec<TrashFolder> {
+    let mut rows = find_trash(fs);
+    rows.retain(|row| row.kind != TrashKind::Windows);
+    rows
 }
 
 /// The words for a volume that failed to mount.
@@ -1008,7 +1020,7 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
             if !name.trim().is_empty() {
                 plan.label = name;
             }
-            let trash = find_trash(fs.as_ref());
+            let trash = sidebar_trash(fs.as_ref());
             PreparedVolume {
                 plan,
                 fs: Some(fs),
@@ -1016,6 +1028,7 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
                 trash,
                 role: None,
                 locked: None,
+                bare: false,
             }
         }
         Ok(Some(Mount::Container(volumes))) => return container_volumes(&plan, volumes),
@@ -1029,6 +1042,7 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
             trash: Vec::new(),
             role: None,
             locked: None,
+            bare: false,
         },
         Err(error) => PreparedVolume {
             availability: mount_failure(&error),
@@ -1037,6 +1051,7 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
             trash: Vec::new(),
             role: None,
             locked: None,
+            bare: false,
         },
     };
     vec![one]
@@ -1054,6 +1069,7 @@ fn container_volumes(plan: &VolumePlan, volumes: Vec<ContainerVolume>) -> Vec<Pr
             trash: Vec::new(),
             role: None,
             locked: None,
+            bare: false,
         }];
     }
     let mut prepared: Vec<PreparedVolume> = volumes
@@ -1081,7 +1097,7 @@ fn container_volumes(plan: &VolumePlan, volumes: Vec<ContainerVolume>) -> Vec<Pr
             };
             let trash = fs
                 .as_ref()
-                .map(|fs| find_trash(fs.as_ref()))
+                .map(|fs| sidebar_trash(fs.as_ref()))
                 .unwrap_or_default();
             PreparedVolume {
                 plan,
@@ -1090,6 +1106,7 @@ fn container_volumes(plan: &VolumePlan, volumes: Vec<ContainerVolume>) -> Vec<Pr
                 trash,
                 role: volume.role,
                 locked,
+                bare: false,
             }
         })
         .collect();
@@ -1348,12 +1365,28 @@ fn through_windows(
         );
         return volume;
     }
-    let name = if entry.label.trim().is_empty() {
+    read_through(volume, &entry.guid_path, &entry.mounts, &entry.label)
+}
+
+/// `volume` read through the Windows volume at `guid_path`, mounted at `mounts` and labelled
+/// `label`. Unchanged when Windows cannot open it.
+fn read_through(
+    mut volume: PreparedVolume,
+    guid_path: &Path,
+    mounts: &[PathBuf],
+    label: &str,
+) -> PreparedVolume {
+    let unnamed = label.trim().is_empty();
+    let name = if unnamed {
         volume.plan.label.clone()
     } else {
-        entry.label.clone()
+        label.to_owned()
     };
-    if let Ok(fs) = NativeFs::new(entry.guid_path.clone(), name.clone()) {
+    if let Ok(fs) = NativeFs::new(guid_path, name.clone()) {
+        // The reader's row ids mean nothing to Windows' filesystem: look again.
+        volume.trash = sidebar_trash(&fs);
+        // Only a drive letter (a mount with no parent) is listed under "This computer".
+        volume.bare = unnamed && mounts.iter().any(|mount| mount.parent().is_none());
         volume.plan.label = name;
         volume.fs = Some(Arc::new(fs));
         volume.availability = Availability::Browsable;
@@ -1689,6 +1722,8 @@ pub struct Sources {
     host_volumes: Vec<HostVolume>,
     /// The Trash and Desktop rows of each volume that has any.
     trash: Vec<(SourceId, Vec<TrashFolder>)>,
+    /// The volumes the sidebar does not list: see [`PreparedVolume::bare`].
+    bare: Vec<SourceId>,
     next_id: u32,
     next_disk: u32,
     /// The one chunk cache every device and image reads through.
@@ -1982,6 +2017,7 @@ impl Sources {
             host_roots: Vec::new(),
             host_volumes: Vec::new(),
             trash: Vec::new(),
+            bare: Vec::new(),
             next_id: 0,
             next_disk: 0,
             cache,
@@ -2529,6 +2565,11 @@ impl Sources {
             .map(str::to_owned)
     }
 
+    /// True for a volume the sidebar leaves out of its disk's rows.
+    pub fn is_bare(&self, id: SourceId) -> bool {
+        self.bare.contains(&id)
+    }
+
     /// The Trash and Desktop folders of volume `id` that hold something.
     pub fn trash(&self, id: SourceId) -> &[TrashFolder] {
         self.trash
@@ -3012,6 +3053,7 @@ impl Sources {
             .retain(|_, source| !ids.contains(source));
         self.items.retain(|source| !ids.contains(&source.id));
         self.trash.retain(|(id, _)| !ids.contains(id));
+        self.bare.retain(|id| !ids.contains(id));
         self.snapshots.retain(|id, _| !ids.contains(id));
         ids
     }
@@ -3203,7 +3245,7 @@ impl Sources {
                 let merge_sidecars = cx
                     .try_global::<crate::state::settings::Settings>()
                     .is_none_or(|settings| settings.bool_of("merge_sidecars"));
-                let trash = find_trash(fs.as_ref());
+                let trash = sidebar_trash(fs.as_ref());
                 let name = fs.info().name;
                 if let Some(source) = self.items.iter_mut().find(|source| source.id == id) {
                     source.fs = if merge_sidecars {
@@ -3512,6 +3554,7 @@ impl Sources {
             trash,
             role,
             locked,
+            bare,
         } in volumes
         {
             let id = self.next_source_id();
@@ -3521,6 +3564,9 @@ impl Sources {
             }
             if !trash.is_empty() {
                 self.trash.push((id, trash));
+            }
+            if bare {
+                self.bare.push(id);
             }
             self.items.push(Source {
                 id,
@@ -4341,6 +4387,70 @@ mod tests {
         }
     }
 
+    /// An NTFS partition the engine read (with a stale Recycle Bin row) that Windows has mounted
+    /// as a volume labelled `label` at `mounts`, standing in for a temporary folder.
+    fn swapped_to_windows(label: &str, mounts: Vec<PathBuf>) -> (PreparedVolume, TempTree) {
+        let root = std::env::temp_dir().join(format!(
+            "disk-atlas-x6-{}-{label}-{}",
+            std::process::id(),
+            mounts.len()
+        ));
+        for dir in [".Trashes/501", "$RECYCLE.BIN/S-1-5-21-1"] {
+            std::fs::create_dir_all(root.join(dir)).expect("temp folders");
+            std::fs::write(root.join(dir).join("old.txt"), b"x").expect("temp file");
+        }
+        let volume = PreparedVolume {
+            plan: VolumePlan {
+                label: "NTFS volume".into(),
+                start: 4096,
+                len: 1 << 20,
+                format: "NTFS",
+                content: Content::Unknown,
+                system: None,
+            },
+            fs: Some(Unavailable::arc("reader")),
+            availability: Availability::Browsable,
+            trash: vec![TrashFolder {
+                label: "User S-1-5-21-1".into(),
+                node: NodeId(987_654),
+                kind: TrashKind::Windows,
+            }],
+            role: None,
+            locked: None,
+            bare: false,
+        };
+        let volume = read_through(volume, &root, &mounts, label);
+        (volume, TempTree(root))
+    }
+
+    struct TempTree(PathBuf);
+
+    impl Drop for TempTree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn trash_rows_of_a_windows_volume_open_and_leave_out_the_recycle_bin() {
+        let (volume, _tree) = swapped_to_windows("Data", vec![PathBuf::from("/")]);
+        let fs = volume.fs.expect("read through Windows");
+        let labels: Vec<_> = volume.trash.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(labels, ["Trash"]);
+        for row in &volume.trash {
+            assert!(fs.read_dir(row.node).is_ok(), "{} does not open", row.label);
+        }
+    }
+
+    #[test]
+    fn only_an_unnamed_volume_with_a_drive_letter_is_bare() {
+        let drive = || vec![PathBuf::from("/")];
+        assert!(swapped_to_windows("", drive()).0.bare);
+        assert!(!swapped_to_windows("Server", drive()).0.bare);
+        // No drive letter: nothing else in the sidebar opens it.
+        assert!(!swapped_to_windows("", Vec::new()).0.bare);
+    }
+
     #[test]
     fn a_container_gives_one_volume_each_data_first() {
         let ready = |name: &str, role| {
@@ -4527,6 +4637,7 @@ mod tests {
                             trash: Vec::new(),
                             role: Some(VolumeRole::Data),
                             locked: None,
+                            bare: false,
                         }],
                         whole: None,
                     },
