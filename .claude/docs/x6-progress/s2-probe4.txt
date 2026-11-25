@@ -1,0 +1,20 @@
+S2 session 4 (2026-11-25), release build, tools/frame-probe/present.ps1 -Ffmpeg, no PresentMon running.
+On-screen distinct frames of a 320x240 patch at the Quick Look centre (ddagrab 60/s + mpdecimate), in vblanks (16.7 ms).
+
+Clip flash24.mp4: whole frame changes grey level every frame (geq lum=mod(N*53,256)), 24 fps, 40 s.
+  windowed            n=240 fps=23.8 maxgap=5v   1v:18 2v:82 3v:125 4v:12 5v:2
+  fullscreen          n=242 fps=24.1 maxgap=3v   1v:5 2v:111 3v:125            <- clean 3:2 cadence
+  fullscreen-shrunk   (clip ended during this phase; not usable)
+
+Clip a24.mp4: testsrc2 1080p 24 fps (the clip of sessions 2 and 3), same pipeline, run right after.
+  windowed            n=241 fps=23.9 maxgap=5v
+  fullscreen          n=85  fps=8.4  maxgap=85v  23v..85v gaps x7             <- the "freezes" of sessions 2-3
+
+=> The full-screen freezes were mpdecimate on testsrc2: at native size the centre patch changes too little
+   between some frames to count as new. Not a defect. With content that changes every frame, full screen is a
+   steady 24/s with no gap over 3 vblanks.
+
+Shell state (SHQueryUserNotificationState) with -Shrink (SetWindowPos of the Quick Look window, bottom edge -1 px):
+  windowed                              5 (QUNS_ACCEPTS_NOTIFICATIONS)
+  full screen (0,0,1920,1080)           2 (QUNS_BUSY: a full-screen app is running)
+  full screen shrunk (0,0,1920,1079)    5

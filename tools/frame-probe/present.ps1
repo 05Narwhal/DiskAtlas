@@ -1,7 +1,7 @@
 # S2 measurement: a PresentMon trace of the Quick Look window, windowed vs full screen, with phase marks.
 # PresentMon (Intel, MIT) is not shipped or downloaded by this script: pass the path of PresentMon-2.x-x64.exe.
 # Keys and mouse are sent only after 4 s with no user input. Writes <Out>.csv (PresentMon) and <Out>.phases.txt.
-param([string]$Exe, [string]$Folder, [string]$PresentMon, [string]$Out, [int]$Seconds = 10, [switch]$Orbit, [string]$Ffmpeg)
+param([string]$Exe, [string]$Folder, [string]$PresentMon, [string]$Out, [int]$Seconds = 10, [switch]$Orbit, [string]$Ffmpeg, [switch]$Shrink)
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System;
@@ -21,6 +21,12 @@ public static class PProbe {
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    // The shell's view: 2 = busy (a full-screen app), 3 = D3D full screen, 5 = accepts notifications.
+    [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int s);
+    public static int Shell() { int s; SHQueryUserNotificationState(out s); return s; }
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int ht, uint f);
+    // -Shrink: the window one pixel short of its rectangle at the bottom (SWP_NOZORDER | SWP_NOACTIVATE).
+    public static bool Resize(IntPtr h, int dh) { RECT r; GetWindowRect(h, out r); return SetWindowPos(h, IntPtr.Zero, r.L, r.T, r.R - r.L, r.B - r.T + dh, 0x14); }
     delegate bool EnumProc(IntPtr h, IntPtr l);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
@@ -73,21 +79,30 @@ try {
     $main = $null
     for ($i = 0; $i -lt 100 -and -not $main; $i++) { Start-Sleep -Milliseconds 200; $w = [PProbe]::Windows([uint32]$app.Id); if ($w.Count) { $main = $w[0] } }
     if (-not $main) { throw 'no window' }
-    $pm = Start-Process -FilePath $PresentMon -PassThru -WindowStyle Hidden -ArgumentList @(
+    if ($PresentMon) { $pm = Start-Process -FilePath $PresentMon -PassThru -WindowStyle Hidden -ArgumentList @(
         '--process_id', $app.Id, '--output_file', "`"$Out.csv`"", '--qpc_time_ms', '--write_display_metadata',
-        '--session_name', 'DiskAtlasS2', '--stop_existing_session', '--no_console_stats', '--terminate_on_proc_exit')
+        '--session_name', 'DiskAtlasS2', '--stop_existing_session', '--no_console_stats', '--terminate_on_proc_exit') }
     Start-Sleep 3
     Wait-Idle
     [PProbe]::Focus([IntPtr][long]($main.Split('|')[0])); Start-Sleep -Milliseconds 400
     [PProbe]::Key(0x24, $true); Start-Sleep -Milliseconds 300   # Home: first item
     [PProbe]::Key(0x20, $false); Start-Sleep 4                  # Space: Quick Look (media plays on open)
     $phases.Add("windows: " + ([PProbe]::Windows([uint32]$app.Id) -join ' ;; '))
+    $phases.Add("windowed shell-state=$([PProbe]::Shell())")
     Mark 'windowed'; Hold $Seconds 'windowed'
     Wait-Idle
     [PProbe]::Key(0x7A, $false); Mark 'to-fullscreen'; Start-Sleep 3   # F11
     $phases.Add("windows: " + ([PProbe]::Windows([uint32]$app.Id) -join ' ;; '))
-    $phases.Add("fg-is-app=$([PProbe]::ForegroundPid() -eq $app.Id)")
+    $phases.Add("fg-is-app=$([PProbe]::ForegroundPid() -eq $app.Id) shell-state=$([PProbe]::Shell())")
     Mark 'fullscreen'; Hold $Seconds 'fullscreen'
+    if ($Shrink) {
+        $ql = [IntPtr][long](([PProbe]::Windows([uint32]$app.Id) | Where-Object { $_ -match '\|Quick Look\|' } | Select-Object -First 1).Split('|')[0])
+        $phases.Add("shrink=$([PProbe]::Resize($ql, -1)) " + ([PProbe]::Windows([uint32]$app.Id) -join ' ;; ')); Start-Sleep 2
+        $phases.Add("shrunk shell-state=$([PProbe]::Shell())")
+        Mark 'fullscreen-shrunk'; Hold $Seconds 'fullscreen-shrunk'
+        $phases.Add("grow=$([PProbe]::Resize($ql, 1))"); Start-Sleep 2
+        Mark 'fullscreen-again'; Hold $Seconds 'fullscreen-again'
+    }
     Wait-Idle
     # Pointer wakes the controls, then they fade and the cursor hides.
     Mark 'fullscreen-pointer'; [PProbe]::Move(900, 500); Start-Sleep -Milliseconds 200; [PProbe]::Move(960, 540); Start-Sleep 6

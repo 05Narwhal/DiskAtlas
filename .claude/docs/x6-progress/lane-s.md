@@ -76,3 +76,22 @@ Next S2 session (session 4), all without a rebuild where possible (a release bui
 2. If not: check ddagrab itself is honest in full screen (capture the clip played full screen in another player, e.g. ffplay `-fs`, same clip).
 3. Ask Julian (notification) to switch the NVIDIA overlay off once and say whether full-screen playback is smooth then: separates overlay from G-SYNC.
 4. Then the cause line, the fix, GLB orbit, 60 fps clip, the eye steps for Julian (list in session 2's notes).
+
+## S2 session 4 (2026-11-25): the freezes were a measuring error; the window counts as a full-screen app
+
+`unsafe` asks: none new.
+
+**Measured** (release build, `present.ps1 -Ffmpeg`, no PresentMon; `s2-probe4.txt`):
+- **Full screen is smooth up to the screen.** A clip whose whole picture changes every frame (`geq` grey flash, 24 fps): windowed 23.8/s, full screen **24.1/s with a clean 3:2 cadence, no gap over 3 vblanks**. The old `testsrc2` clip in the same pipeline straight after: full screen 8.4/s with 23–85 vblank gaps. So the "freezes" of sessions 2–3 were `mpdecimate` on a centre patch that hardly changes at native size. Use the flash clip from now on (ffmpeg line in `s2-probe4.txt`).
+- **Windows counts the full-screen Quick Look as a full-screen app**: `SHQueryUserNotificationState` 5 windowed, **2 (busy) in full screen**, back to 5 with the window one pixel short (`present.ps1 -Shrink`). Overlays and G-SYNC's windowed mode use this kind of check. That fits the overlay's notices; the flicker and judder would be after composition, which no capture here can see.
+- Cause line written in the spec (S2, "as far as software can see it").
+
+Not done: the fix, GLB orbit, 60 fps clip, Julian's eye steps.
+
+Next S2 session (session 5):
+1. Screenshot (dark) of full screen with the window one pixel short (`-Shrink`, then `shot.ps1 -ProcId`, before the app quits): does the Windows taskbar or Seelen's bar now sit over it, and does the 1 px strip show? If the bar shows, try one pixel short on the top edge or the window one pixel larger than the monitor in width (check `shell-state` again for each).
+2. Build the fix: after GPUI's `toggle_fullscreen` into full screen, `SetWindowPos` of the Quick Look window to the chosen rectangle (`unsafe` Win32 in our code, reviewed in-session; no GPUI patch). Find the call site with `grep toggle_fullscreen crates/app`; if it is in `views/preview.rs`, keep it to one call and note it in `lane-p.md`. Check `shell-state` = 5 in full screen, the flash clip still 24/s, a dark screenshot.
+3. GLB orbit (`-Orbit`) and a 60 fps flash clip, screen capture only.
+4. Eye steps for Julian (G-SYNC on, overlay on), before and after the fix: 24, 30, 60 fps clips windowed and full screen; pause and resume in full screen; moving the mouse to show the controls; GLB orbit; whether the overlay's Instant Replay and mic notices still pop up. If the fix does not settle it by eye: once with the NVIDIA overlay off, once with G-SYNC set to "full screen only", to separate the two.
+
+Ask for Julian (still open): the display reports 60 Hz. If the G-SYNC panel is meant to run faster, set it in Windows display settings.
