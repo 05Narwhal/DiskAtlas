@@ -562,6 +562,8 @@ pub fn window_control(
 
     let mut button = div()
         .id(spec.id)
+        .group(spec.id)
+        .relative()
         .flex()
         .flex_none()
         .items_center()
@@ -569,30 +571,36 @@ pub fn window_control(
         .w(metrics::CAPTION_BUTTON_WIDTH)
         .h(metrics::CAPTION_BUTTON_HEIGHT)
         .occlude()
-        .on_hover(on_hover)
-        .child(glyph);
+        .on_hover(on_hover);
     if let Some(area) = spec.area {
         button = button.window_control_area(area);
     }
+    // Elsewhere than Windows the button takes the click itself and darkens while pressed.
+    let pressable = on_click.is_some() && !close;
     if let Some(on_click) = on_click {
         button = button.cursor_pointer().on_click(on_click);
-        if !close {
+        if pressable {
             button = button.active(|style| style.bg(colors.field));
         }
     }
-    match spec.hover {
-        None => button.into_any_element(),
-        Some(over) => button
-            .with_animation(
-                (
-                    SharedString::from(format!("{}-fill", spec.id)),
-                    usize::from(over),
-                ),
-                animation,
-                move |button, t| button.bg(fill.opacity(if over { t } else { 1.0 - t })),
-            )
-            .into_any_element(),
+    // The hover fill is a layer of its own. An animation wrapper's key is part of the element ids
+    // under it, so wrapping the button gave it fresh state at every hover change, and a pointer
+    // that left before moving again never got `on_hover(false)` (X6 Z2).
+    if let Some(over) = spec.hover {
+        let mut layer = div().id("fill").absolute().top_0().left_0().size_full();
+        if pressable {
+            layer = layer.group_active(spec.id, |style| style.bg(colors.field));
+        }
+        button = button.child(layer.with_animation(
+            (
+                SharedString::from(format!("{}-fill", spec.id)),
+                usize::from(over),
+            ),
+            animation,
+            move |layer, t| layer.bg(fill.opacity(if over { t } else { 1.0 - t })),
+        ));
     }
+    button.child(glyph).into_any_element()
 }
 
 /// The hairline between the app's controls and the caption buttons.
@@ -718,5 +726,58 @@ impl Render for TitleBar {
             // Out of the row's flow, so the gap does not open while the menu is shown.
             .children(self.menu.entity().map(|menu| div().absolute().child(menu)))
             .child(self.window_cluster(colors, reduced, window, cx))
+    }
+}
+
+#[cfg(test)]
+mod window_control_hover {
+    use gpui::{Modifiers, TestAppContext, point, px};
+
+    use super::*;
+    use crate::theme::{self, Theme};
+
+    /// One window control at the window's top-left, remembering its hover as the bar does.
+    struct Probe {
+        hover: Option<bool>,
+    }
+
+    impl Render for Probe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let colors = Theme::get(cx).colors;
+            let spec = ControlSpec {
+                id: "minimize",
+                glyph: icon::MINIMIZE,
+                previous: None,
+                swap: false,
+                state: false,
+                tone: Tone::Rest,
+                area: None,
+                hover: self.hover,
+            };
+            let on_hover = cx.listener(|this: &mut Self, over: &bool, _, cx| {
+                this.hover = Some(*over);
+                cx.notify();
+            });
+            div()
+                .flex()
+                .items_start()
+                .size_full()
+                .child(window_control(spec, colors, false, on_hover, None))
+        }
+    }
+
+    /// X6 Z2: a fast exit is one move onto the button and the next one already outside.
+    #[gpui::test]
+    fn one_move_in_and_one_out_leaves_no_hover(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            // Fonts may not load in a test; the palette is installed first.
+            theme::init(cx).ok();
+        });
+        let (probe, cx) = cx.add_window_view(|_, _| Probe { hover: None });
+        cx.run_until_parked();
+        cx.simulate_mouse_move(point(px(10.), px(10.)), None, Modifiers::default());
+        assert_eq!(probe.read_with(cx, |probe, _| probe.hover), Some(true));
+        cx.simulate_mouse_move(point(px(300.), px(300.)), None, Modifiers::default());
+        assert_eq!(probe.read_with(cx, |probe, _| probe.hover), Some(false));
     }
 }

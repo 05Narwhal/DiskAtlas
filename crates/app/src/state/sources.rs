@@ -571,10 +571,9 @@ fn wpd_twin(wpd_id: &str, ready: &[&str], apple_wpd: usize) -> bool {
         || (is_apple_wpd(wpd_id) && apple_wpd == 1 && ready.len() == 1)
 }
 
-/// What the sidebar calls one volume of an iPhone: the names Windows gives, and "Photos".
+/// What the sidebar calls one volume of an iPhone: the names Windows gives.
 fn ios_volume_name(object_id: &str) -> &'static str {
     match object_id {
-        "photos" => "Photos",
         "media" => "Internal Storage",
         _ => "Apps",
     }
@@ -646,23 +645,20 @@ fn ios_poll(
             let cache = cache
                 .get_or_insert_with(|| shared_cache(cell, dir.clone(), cache_bytes))
                 .clone();
-            // Windows names the two volumes "Internal Storage" and "Apps"; "Photos" opens `/DCIM`
-            // as a volume of its own (x5 Y9).
+            // The two volumes Windows shows too (x6 Z6: the photos are in Internal Storage's
+            // `DCIM`, so they get no entry of their own).
             let open = |object_id: &str| -> Result<Arc<ios::IosFs>, String> {
                 let cache = cache
                     .clone()
                     .ok_or_else(|| String::from("no cache folder"))?;
                 let label = String::from(ios_volume_name(object_id));
                 match object_id {
-                    "photos" => ios::open_photos(&device.udid, label, cache)
-                        .map_err(|_| ios::PHOTOS_MISSING.to_owned()),
-                    "media" => ios::open_media(&device.udid, label, cache)
-                        .map_err(|error| error.to_string()),
-                    _ => ios::open_apps(&device.udid, label, cache)
-                        .map_err(|error| error.to_string()),
+                    "media" => ios::open_media(&device.udid, label, cache),
+                    _ => ios::open_apps(&device.udid, label, cache),
                 }
+                .map_err(|error| error.to_string())
             };
-            for object_id in ["photos", "media", "apps"] {
+            for object_id in ["media", "apps"] {
                 let opened = open(object_id);
                 // Writes go through AFC, behind the app's own action and confirmation (3.7).
                 let writer = opened.as_ref().ok().cloned().map(PortableWriter::ios);

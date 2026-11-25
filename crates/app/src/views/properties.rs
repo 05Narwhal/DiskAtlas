@@ -839,7 +839,6 @@ impl PropertiesView {
                 .px(space::S2)
                 .text_size(text::HEADING.size)
                 .cursor_pointer()
-                .child("\u{2605}")
                 .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                     if *over {
                         this.star_hover = Some(n);
@@ -856,11 +855,13 @@ impl PropertiesView {
                         this.change_labels(LabelChange::Rating(next), cx);
                     }
                 }));
-            stars = stars.child(star.with_animation(
+            // The colour animates on the glyph inside: a wrapper around the star would give it
+            // fresh state at every hover change and lose the exit (X6 Z2).
+            stars = stars.child(star.child(div().child("\u{2605}").with_animation(
                 ("properties-star-fade", usize::from(n) * 2 + usize::from(on)),
                 animation.clone(),
-                move |star, t| star.text_color(mix(from, to, t)),
-            ));
+                move |glyph, t| glyph.text_color(mix(from, to, t)),
+            )));
         }
         stars
     }

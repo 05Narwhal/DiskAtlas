@@ -903,8 +903,6 @@ impl FolderCache {
 enum Mode {
     /// The media partition over AFC.
     Media,
-    /// The photos folder (`/DCIM`) of the media partition, as a volume of its own.
-    Photos,
     /// A folder per File Sharing app, each over house_arrest.
     Apps,
 }
@@ -1073,14 +1071,9 @@ impl Worker {
             apps: Vec::new(),
         };
         match mode {
-            Mode::Media | Mode::Photos => {
+            Mode::Media => {
                 let mut afc =
                     idev(limited(REQUEST_TIMEOUT, AfcClient::connect(&worker.provider)).await)?;
-                // A locked or untrusting phone connects to AFC and then shows no DCIM; say what to
-                // do instead of opening an empty folder.
-                if mode == Mode::Photos && !afc_exists(&mut afc, PHOTOS_ROOT).await? {
-                    return Err(IosFail::new(Fail::NotFound, PHOTOS_MISSING));
-                }
                 let storage = match lockdown_storage(&mut mux, &device).await {
                     Some(storage) => Some(storage),
                     None => limited(REQUEST_TIMEOUT, afc.get_device_info_raw())
@@ -1645,19 +1638,6 @@ fn open_with(
 /// and deleted when the returned source is dropped.
 pub fn open_media(udid: &str, label: String, cache: Arc<ExtractionCache>) -> Result<Arc<IosFs>> {
     open_with(udid, label, cache, Mode::Media)
-}
-
-/// The photos folder of an iPhone, which `Mode::Photos` shows as its root.
-const PHOTOS_ROOT: &str = "/DCIM";
-
-/// What a phone with no `/DCIM` says: locked, not trusting this computer, or no photos yet.
-pub const PHOTOS_MISSING: &str =
-    "Unlock your iPhone and tap Trust. (A phone with no photos has no photo folder yet.)";
-
-/// Opens the photos of device `udid` (its `/DCIM` folder, as the root of a volume) over AFC.
-/// Blocking, like [`open_media`].
-pub fn open_photos(udid: &str, label: String, cache: Arc<ExtractionCache>) -> Result<Arc<IosFs>> {
-    open_with(udid, label, cache, Mode::Photos)
 }
 
 /// Opens the File Sharing apps of device `udid` as a folder per app; entering one opens its
