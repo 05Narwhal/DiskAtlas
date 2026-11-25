@@ -367,7 +367,13 @@ impl Thumbnails {
     /// Starts or ends the batch after the queue changed.
     fn note_batch(&mut self, cx: &mut Context<Self>) {
         let left = self.pictures_left();
-        let was_running = self.batch.since.is_some();
+        // Only a batch old enough to have been on the status line needs it repainted away. A
+        // batch that ends at once (a render pass asking for nothing, between two that ask for
+        // pictures) must not notify: the repaint asks again, and the two would never stop.
+        let was_shown = self
+            .batch
+            .since
+            .is_some_and(|since| since.elapsed() >= motion::THUMB_SPINNER_DELAY);
         if self.batch.note(left, Instant::now()) {
             self.announce = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor()
@@ -375,10 +381,12 @@ impl Thumbnails {
                     .await;
                 this.update(cx, |_, cx| cx.notify()).ok();
             }));
-        } else if left == 0 && was_running {
+        } else if left == 0 {
             self.announce = None;
             self.asked.clear();
-            cx.notify();
+            if was_shown {
+                cx.notify();
+            }
         }
     }
 
