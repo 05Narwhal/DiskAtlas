@@ -17,3 +17,13 @@ Runs in order (tools/frame-probe/runs.py), full screen: the 1s and 3s sit in the
   112322222212222222232222122222223222221222222222222222222222322122222222222222222223222221222321222222222222222222222222222222222222...
 Windowed: isolated 3-1 / 1-3 pairs all through (one in ~15 pictures). Not yet told apart: a choice off by a vblank, or a present
 that missed DWM's composition (the new 1080p texture is uploaded inside the draw). Next: log Cadence margins and draw times.
+
+Session 5 (release, clip2, windowed; beat trace on the media_cadence target):
+tear7.windowed: {1: 31, 2: 146, 3: 12} (the 1-runs of 6 to 12 are the controls fading over the strip)
+  app side: frames taken 2 beats apart throughout; margin 7-9 ms; image paint 1-2 ms; beat -> end of paint 1-4 ms.
+tear8.windowed, motion = reduced (no storage glow on the main window): {1: 13, 2: 156, 3: 11}; app side all 2s.
+vlc1 (VLC 3, same clip, windowed, near-maximized, ddagrab strip): {1: 26, 2: 77, 3: 32, 4: 6, 9: 1}
+  1221222223123222212222322321222122222231322221321231231222231231231321321312222312223122
+Main window idle 60 s, DISK_ATLAS_FRAME_TRACE=1: 1439 frames, 1265 storage-glow (scan of X: never ends in 60 s; a pass
+  every 5 s = ~53 frames, then 4-5 frames/s of scan updates).
+tear6 beat trace: callback gaps of 113, 82, 142, 39 ms in 6 s (UI thread busy elsewhere); tear8: 34, 44 ms.

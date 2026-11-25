@@ -707,12 +707,28 @@ impl MediaView {
         }
         let picked = match frame {
             Some(at) => {
+                let interval = self
+                    .cadence
+                    .last
+                    .map(|last| at.saturating_duration_since(last).as_micros() as u64);
                 self.cadence.beat(at);
                 let lead = self.cadence.lead;
                 let picked = player.take_frame_for(lead);
+                let position = player.position();
                 if let Some(frame) = &picked {
-                    self.cadence.settle(player.position() + lead - frame.pts);
+                    self.cadence.settle(position + lead - frame.pts);
                 }
+                tracing::trace!(
+                    target: "media_cadence",
+                    interval_us = interval.unwrap_or(0),
+                    new = picked.is_some(),
+                    margin_us = picked
+                        .as_ref()
+                        .map_or(0, |f| ((position + lead - f.pts) * 1e6) as i64),
+                    lead_us = (lead * 1e6) as i64,
+                    pos_us = (position * 1e6) as i64,
+                    "beat"
+                );
                 picked
             }
             None => player.take_frame(),
