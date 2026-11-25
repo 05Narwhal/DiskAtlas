@@ -38,8 +38,23 @@ Next: S2.
 
 **Blocked on a tool.** I tried to download PresentMon 2.6.0 (Intel, MIT, a console exe, not a dependency) into the scratchpad. The session's permission check refused it. Julian is in Performance Log Users, so PresentMon needs no admin. Its `PresentMode` column (Composed Flip vs Hardware: Independent Flip) and display times answer the open question directly. The built-in fallback is `logman` with Microsoft-Windows-DxgKrnl plus `tracerpt`: no download, but slower to decode.
 
-Next S2 session:
-1. Julian allows PresentMon, or downloads it himself to a path he gives. Without it, the `logman` route.
-2. Trace windowed vs full screen, video and a GLB (orbit by drag): present mode, the intervals between presents and between displayed frames, mode changes over time.
-3. Write the cause line in the spec, then fix. Candidates, best first: (a) while full-screen media plays, present on a steady cadence aligned to video frames, with no off-beat repaints (the progress mark and clock repaint only on a video-frame tick); (b) keep the window from being promoted (e.g. one pixel short of the monitor rectangle) if (a) does not stop the overlay popping. Both stay in our code. A fix inside GPUI means stop and ask.
-4. Steps for Julian by eye (G-SYNC on, overlay on): 24, 30 and 60 fps clips windowed and full screen; full-screen pause and resume; moving the mouse to show the controls; GLB orbit.
+## S2 session 2 (2026-11-25): measured, cause not yet found
+
+Julian allowed PresentMon (2.6.0, Intel-signed, `gh release download` into the session scratchpad; not in the repo). Tools: `tools/frame-probe/present.ps1` (starts the app, PresentMon on its pid, phases windowed / full screen / pointer / paused with QPC marks; `-Ffmpeg` adds a `ddagrab` screen capture of the Quick Look centre with `mpdecimate`, `-Orbit` drags instead of holding still for a GLB) and `analyze.ps1` (per swap chain and phase; on-screen distinct frames in vblanks). Results: `s2-probe2.txt`. Clips: 1080p `testsrc2` H.264 at 24 and 60 fps, 60 s, made with the dev ffmpeg (regenerate; scratchpad is per session).
+
+**Measured** (release build unless said):
+- **No promotion, ever.** Every present of both windows, windowed and full screen, debug and release, is `Composed: Flip`, zero mode changes. The independent-flip hypothesis of Z8 is **ruled out** as far as PresentMon sees.
+- **The main window presents 60/s nonstop** from launch to quit: while Quick Look plays in front of it, in full screen over it, and with everything paused (`…9640` in `s2-probe2.txt`). Something animates there continuously. Not yet found what (indexing glow? hover guard? a fade that never settles?).
+- **Quick Look presents too few and uneven frames:** windowed 32.9/s, full screen **22.9/s, below the clip's 24 fps**; intervals sit on vsync multiples (16/33/50 ms), GPU 2–3.5 ms a frame, `Present` call 0.1 ms. So frames go missing before `Present`, in the app or GPUI, not in the GPU.
+- **On screen** (ddagrab): windowed 24.0 distinct frames/s (cadence 2v/3v with some 1v/4v); **full screen 8.7/s with freezes of 23–85 vblanks (0.4–1.4 s)**. The debug build: 8.1/s, same freezes. This is the choppiness, reproduced. Caveat: while ddagrab runs, PresentMon sees only 1–3 presents/s from either window, so capture and trace must be read from separate runs.
+- PresentMon reports Quick Look's presents as not displayed (`MsUntilDisplayed` NA for ~99 %) while the main window's are tracked. Unexplained; both windows use `theme::window_background` (`Blurred` with glass on).
+- Overlay icons and flicker: not yet observed or measured this session.
+
+Next S2 session (session 3):
+1. Find what keeps the main window presenting at 60/s (`RUST_LOG` or a temporary trace of `cx.notify` / animation sources in the main window); test full-screen Quick Look with the main window minimized: does the on-screen rate recover?
+2. Instrument `media_view.rs` `tick` (temporary): when each frame is taken vs its pts, and the real tick period (GPUI timers on Windows may run at the 15.6 ms system tick, not 8 ms). Find where full screen loses frames and makes the 0.4–1.4 s freezes. Same with glass off (`Opaque` background).
+3. Then write the cause line in the spec's "Changes during build" and fix. Candidate (a) still stands: while full-screen media plays, one present per video frame on a steady cadence, no off-beat repaints. Candidate (b) (one pixel short of the monitor) is now unlikely to matter, since nothing is promoted. A fix inside GPUI means stop and ask.
+4. GLB orbit trace (`-Orbit`), and the 60 fps clip.
+5. Steps for Julian by eye (G-SYNC on, overlay on): 24, 30 and 60 fps clips windowed and full screen; full-screen pause and resume; moving the mouse to show the controls; GLB orbit; whether the overlay's Instant Replay and mic icons still pop up.
+
+Ask for Julian: the display reports 60 Hz (`EnumDisplaySettings`). If the G-SYNC panel is meant to run faster, set it in Windows display settings; it changes what "smooth" can be.

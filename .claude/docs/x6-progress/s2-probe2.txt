@@ -1,0 +1,46 @@
+# S2 session 2: PresentMon 2.6.0 traces, release build, 24 fps 1080p clip. r24 = PresentMon only; rc24 = with ddagrab screen capture (capture disturbs the ETW trace: trust only its #### screen lines). Chain ...DC10/... first present at the Space press = Quick Look; the other = main window.
+######## r24
+#### swap chain 0x18EC1849640 (2924 presents)
+== windowed (10.0 s): presents/s=60.0 displayed/s=59.7 dropped=3 | modes: Composed: Flip=601 | mode changes=0
+   between presents: n=601 p5=12.3 p50=16.7 p95=21.5 max=39.2 | 8:3 12:131 16:254 20:199 24:13 40:1
+   between display changes: n=598 p5=16.6 p50=16.7 p95=16.7 max=33.3 | 16:594 32:4
+== to-fullscreen (3.0 s): presents/s=60.0 displayed/s=58.6 dropped=4 | modes: Composed: Flip=181 | mode changes=0
+   between presents: n=181 p5=11.6 p50=16.3 p95=21.6 max=29.7 | 4:1 8:3 12:29 16:84 20:56 24:5 28:3
+   between display changes: n=177 p5=16.6 p50=16.7 p95=16.8 max=33.4 | 16:173 32:4
+== fullscreen (10.0 s): presents/s=59.9 displayed/s=59.7 dropped=2 | modes: Composed: Flip=600 | mode changes=0
+   between presents: n=600 p5=12.4 p50=16.7 p95=21.0 max=24.1 | 8:2 12:113 16:275 20:204 24:6
+   between display changes: n=598 p5=16.6 p50=16.7 p95=16.8 max=33.4 | 12:1 16:593 20:2 32:2
+== fullscreen-pointer (6.2 s): presents/s=60.1 displayed/s=59.9 dropped=1 | modes: Composed: Flip=374 | mode changes=0
+   between presents: n=374 p5=12.4 p50=16.8 p95=21.1 max=24.2 | 8:2 12:66 16:189 20:107 24:10
+   between display changes: n=373 p5=16.6 p50=16.7 p95=16.7 max=33.4 | 16:372 32:1
+== fullscreen-paused (5.0 s): presents/s=59.9 displayed/s=59.7 dropped=1 | modes: Composed: Flip=300 | mode changes=0
+   between presents: n=300 p5=14.8 p50=16.7 p95=18.9 max=49.8 | 12:7 16:248 20:44 48:1
+   between display changes: n=299 p5=16.6 p50=16.7 p95=16.7 max=16.8 | 16:299
+== to-windowed (2.0 s): presents/s=59.7 displayed/s=59.7 dropped=0 | modes: Composed: Flip=120 | mode changes=0
+   between presents: n=120 p5=13.9 p50=16.3 p95=19.7 max=24.4 | 8:2 12:5 16:88 20:23 24:2
+   between display changes: n=120 p5=16.6 p50=16.7 p95=16.7 max=50.0 | 16:119 48:1
+== windowed-paused (4.0 s): presents/s=59.7 displayed/s=59.7 dropped=0 | modes: Composed: Flip=239 | mode changes=0
+   between presents: n=239 p5=14.5 p50=16.8 p95=18.6 max=23.7 | 12:6 16:186 20:46 24:1
+   between display changes: n=239 p5=16.6 p50=16.7 p95=16.7 max=16.7 | 16:239
+#### swap chain 0x18EC150DC10 (1156 presents)
+== windowed (10.0 s): presents/s=32.9 displayed/s=0.3 dropped=327 | modes: Composed: Flip=330 | mode changes=0
+   between presents: n=330 p5=13.5 p50=32.5 p95=50.9 max=57.7 | 8:1 12:20 16:59 20:41 24:2 28:6 32:80 36:56 40:1 44:2 48:28 52:31 56:3
+   between display changes: n=3 p5=300.0 p50=5,849.9 p95=5,849.9 max=5,849.9 | 300:1 3168:1 5848:1
+== to-fullscreen (3.0 s): presents/s=21.9 displayed/s=0.7 dropped=64 | modes: Composed: Flip=66 | mode changes=0
+   between presents: n=66 p5=11.5 p50=16.2 p95=36.0 max=208.4 | 0:2 8:1 12:8 16:30 20:20 24:2 36:1 44:1 208:1
+   between display changes: n=2 p5=100.0 p50=3,933.3 p95=3,933.3 max=3,933.3 | 100:1 3932:1
+== fullscreen (10.0 s): presents/s=22.9 displayed/s=0.0 dropped=229 | modes: Composed: Flip=229 | mode changes=0
+   between presents: n=229 p5=14.1 p50=32.4 p95=50.4 max=52.8 | 8:1 12:9 16:48 20:30 24:2 28:7 32:51 36:40 40:2 44:1 48:23 52:15
+   between display changes: n=0 | 
+== fullscreen-pointer (6.2 s): presents/s=37.6 displayed/s=0.0 dropped=234 | modes: Composed: Flip=234 | mode changes=0
+   between presents: n=234 p5=14.1 p50=19.9 p95=51.0 max=63.5 | 12:12 16:77 20:37 24:1 28:5 32:40 36:29 40:2 44:1 48:16 52:12 60:1 64:1
+   between display changes: n=0 | 
+== fullscreen-paused (5.0 s): presents/s=12.0 displayed/s=0.0 dropped=60 | modes: Composed: Flip=60 | mode changes=0
+   between presents: n=60 p5=14.8 p50=16.5 p95=19.1 max=4,057.4 | 12:2 16:51 20:6 4056:1
+   between display changes: n=0 | 
+== to-windowed (2.0 s): presents/s=37.3 displayed/s=0.0 dropped=75 | modes: Composed: Flip=75 | mode changes=0
+   between presents: n=75 p5=14.3 p50=16.8 p95=19.1 max=21.3 | 12:3 16:54 20:18
+   between display changes: n=0 | 
+######## rc24 (screen lines only)
+#### screen rc24.fullscreen.cap.txt: distinct frames/s=8.7 | intervals n=87 p5=31.2 p50=47.4 p95=841.6 max=1,413.7 | in vblanks 2v:40 3v:40 23v:1 32v:1 45v:1 50v:1 82v:1 83v:1 85v:1
+#### screen rc24.windowed.cap.txt: distinct frames/s=24.0 | intervals n=241 p5=19.5 p50=46.1 p95=62.8 max=66.8 | in vblanks 1v:14 2v:89 3v:110 4v:28
