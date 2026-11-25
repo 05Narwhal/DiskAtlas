@@ -6,7 +6,7 @@ One session at a time, units in order (`../x7-lanes.md`).
 |---|---|---|
 | U1 | done | session 1 (Opus), 2026-11-25 |
 | U2 | done | session 2 (Opus), 2026-11-25 |
-| U3 | in progress | sessions 3 to 5 (Opus): cadence fix in; windowed pairs and main window's frames measured (not ours / designed); UI-thread stalls during the scan, Julian's step 2 and the GPUI decision left |
+| U3 | done, waiting on Julian | sessions 3 to 6 (Opus): cadence fix in; the rest is at scan-out or in GPUI's present (stop-and-ask); Julian's step 2 and the GPUI decision in `hand-check.md` |
 | U4 | open | |
 | U5 | open | |
 | U6 | open | |
@@ -51,3 +51,11 @@ One session at a time, units in order (`../x7-lanes.md`).
 - Seen: UI-thread stalls of 40 to 140 ms while the scan runs (beat gaps; one picture held 5 to 9 vblanks). Not traced yet.
 - Checked: `cargo fmt`, clippy `-D warnings` on `disk-atlas`, tests `media` (36). Settings file backed up and restored after each run (one run added `motion = reduced`). No Disk Atlas or VLC left running. Numbers in `u3-probe.txt`; runs in `target/x7-probe/tear6..8`, `vlc1`.
 - **Next, in order:** (1) the UI-thread stalls: run `tear.ps1` with the beat trace and `DISK_ATLAS_FRAME_TRACE=1`, find which foreground task runs in a gap (likely the scan's batches into the sizes/storage model; a batch over a frame's budget gets split or moved off the UI thread, rule 4). (2) Julian's answers: step 2 (session 3) and the GPUI decision (notified this session). (3) `x7-progress/hand-check.md` lines for item 4, then U3 done and U4 (Sonnet).
+
+### U3 (session 6, Opus, 2026-11-25), done (Julian's answers outstanding)
+
+- The UI-thread stalls: not reproduced. `tear9` (fresh release launch, beat trace, frame trace) has no beat gap over 30 ms during play; only 34 and 52 ms at the F11 switch (swap-chain resize). A 9-vblank hold on screen had the app's frames even around it: present path, like the pairs. Spec line written; numbers in `u3-probe.txt`.
+- `x7-progress/hand-check.md` started with item 4's eye steps and the GPUI yes/no. Items 1 to 3 go in at U6.
+- Seen: Julian's `Cargo.toml` now takes the atlas crates from crates.io (`26.0.2-a`); the release build passed with them (one future-incompat note from a dependency). Not staged.
+- Settings file backed up and restored (the probe adds history lines). No Disk Atlas left running. `target/x7-probe/*.raw` hold about 4 GB of grabs; safe to delete once item 4 is closed.
+- **Next:** U4 (Sonnet). If Julian answers step 2 or the GPUI question first, record it under the spec's "Changes during build"; a yes to a patched GPUI is its own unit before U6.

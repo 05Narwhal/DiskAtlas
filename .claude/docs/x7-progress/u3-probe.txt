@@ -27,3 +27,8 @@ vlc1 (VLC 3, same clip, windowed, near-maximized, ddagrab strip): {1: 26, 2: 77,
 Main window idle 60 s, DISK_ATLAS_FRAME_TRACE=1: 1439 frames, 1265 storage-glow (scan of X: never ends in 60 s; a pass
   every 5 s = ~53 frames, then 4-5 frames/s of scan updates).
 tear6 beat trace: callback gaps of 113, 82, 142, 39 ms in 6 s (UI thread busy elsewhere); tear8: 34, 44 ms.
+
+Session 6 (release, clip2, fresh launch, beat trace + DISK_ATLAS_FRAME_TRACE; log target/x7-probe/tear9.run.log):
+tear9.windowed: {1: 8, 2: 148, 3: 4, 4: 2, 34: 1}; one 9-vblank hold mid-run with the app taking a new frame every 2 beats
+  around it (beat intervals 11.8-21.8 ms, N.N.N. throughout). Full-screen half not usable (the clip's motion had ended).
+  Beat gaps over 30 ms: only 34 and 52 ms at the F11 switch (swap-chain resize). No scan stalls.
