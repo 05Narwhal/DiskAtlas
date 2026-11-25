@@ -65,9 +65,23 @@ pub const MEDIA_SKIP_PULSE: Duration = Duration::from_millis(240);
 /// How long the pointer rests on a menu's submenu row before the submenu opens.
 pub const SUBMENU_REST: Duration = Duration::from_millis(150);
 
-/// One pass of the measuring sweep over a storage bar (`r1-redesign.md` 2: 1.2 s). Reduced
-/// motion draws a static stripe.
+/// One pass of the sweep of an indeterminate bar (the archive password strip,
+/// `r1-redesign.md` 2: 1.2 s). Reduced motion draws a static stripe.
 pub const SWEEP_PASS: Duration = Duration::from_millis(1200);
+
+/// While a drive is indexed, one highlight crosses the uncounted part of the storage bar this
+/// often (X6 Z11). Reduced motion: none.
+pub const GLOW_PERIOD: Duration = Duration::from_millis(2500);
+
+/// How long that highlight takes to cross.
+pub const GLOW_PASS: Duration = Duration::from_millis(900);
+
+/// How long a thumbnail has to be on its way before the spinner and the status line show it
+/// (X6 Z7), so a cache hit never flashes.
+pub const THUMB_SPINNER_DELAY: Duration = Duration::from_millis(150);
+
+/// One turn of the thumbnail spinner. Reduced motion draws it still.
+pub const SPINNER_TURN: Duration = Duration::from_millis(900);
 
 /// One pass of the indeterminate bar shown while a preview loads. Reduced motion draws the bar
 /// still, half filled.

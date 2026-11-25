@@ -27,8 +27,10 @@ use gpui::{
     svg,
 };
 
+use crate::components::thumb_spinner::thumb_spinner;
 use crate::state::icon_grid::LABEL_HEIGHT;
 use crate::state::listing::Row;
+use crate::state::thumbnails::Wait;
 use crate::theme::{
     Glyph, Theme, metrics,
     scale::{radius, space},
@@ -48,6 +50,9 @@ pub struct IconTile {
     thumbnail: Option<Arc<RenderImage>>,
     /// The thumbnail just arrived: it fades in.
     fresh: bool,
+    /// The thumbnail is still being made, or has just arrived after a spinner.
+    wait: Wait,
+    node: u64,
     link: bool,
     editing: Option<crate::state::rename::RenameEdit>,
     /// Disk Atlas's colour label, 1 to 7; 0 for none.
@@ -74,6 +79,8 @@ impl IconTile {
             folder_icon: None,
             thumbnail: None,
             fresh: false,
+            wait: Wait::None,
+            node: entry.node.0,
             link: entry.kind == NodeKind::Symlink,
             editing: None,
             label: 0,
@@ -104,6 +111,12 @@ impl IconTile {
     /// Fades the thumbnail in (it arrived a moment ago).
     pub fn fresh(mut self, fresh: bool) -> Self {
         self.fresh = fresh;
+        self
+    }
+
+    /// Shows the spinner of a thumbnail on its way.
+    pub fn wait(mut self, wait: Wait) -> Self {
+        self.wait = wait;
         self
     }
 
@@ -184,6 +197,12 @@ impl RenderOnce for IconTile {
         // The picture's box: the tile less the padding, square.
         let well = self.side - space::S16;
         let glyph_side = (well * 0.5).max(px(16.));
+        let spinner = thumb_spinner(
+            self.wait,
+            self.node,
+            crate::theme::motion::reduced(cx),
+            &colors,
+        );
 
         let picture = match self.thumbnail {
             Some(image) => div()
@@ -230,6 +249,7 @@ impl RenderOnce for IconTile {
                         .text_color(icon_color),
                 ),
         };
+        let picture = picture.relative().children(spinner);
 
         let label_name = self.name.clone();
         let mut label = div()

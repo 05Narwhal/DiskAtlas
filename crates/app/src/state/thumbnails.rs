@@ -44,6 +44,7 @@ use super::thumb_cache;
 use crate::media::{extract, ffmpeg};
 use crate::preview::media::MediaKind;
 use crate::preview::{MAX_IMAGE_FILE, exif, read_prefix};
+use crate::theme::motion;
 
 /// Pictures decoded at the same time.
 pub const THUMB_JOBS: usize = 4;
@@ -242,6 +243,46 @@ fn format_of(extension: &str) -> Option<ImageFormat> {
     }
 }
 
+/// What a thumbnail that is not simply "there" looks like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Wait {
+    /// Nothing to show: made long ago, a cache hit, or not coming.
+    #[default]
+    None,
+    /// Being made: the spinner, after [`motion::THUMB_SPINNER_DELAY`].
+    Making,
+    /// Just arrived after the spinner was up: it fades out as the picture fades in.
+    Arrived,
+}
+
+/// The thumbnails of one batch of work, for the status line: from the first wanted picture to
+/// the moment nothing is waiting or running.
+#[derive(Debug, Default)]
+struct Batch {
+    done: usize,
+    since: Option<Instant>,
+}
+
+impl Batch {
+    /// Takes in the pictures now waiting or running. An idle batch ends.
+    fn note(&mut self, left: usize, now: Instant) -> bool {
+        if left == 0 {
+            *self = Self::default();
+            return false;
+        }
+        let began = self.since.is_none();
+        self.since.get_or_insert(now);
+        began
+    }
+
+    /// `(done, total)` once the batch has lasted long enough to be worth saying.
+    fn progress(&self, left: usize, now: Instant) -> Option<(usize, usize)> {
+        let since = self.since?;
+        (left > 0 && now.saturating_duration_since(since) >= motion::THUMB_SPINNER_DELAY)
+            .then_some((self.done, self.done + left))
+    }
+}
+
 enum Slot {
     /// A decode is queued or running.
     Pending,
@@ -252,6 +293,8 @@ enum Slot {
         bytes: u64,
         used: u64,
         since: Instant,
+        /// The spinner was up while it was made.
+        spun: bool,
     },
 }
 
@@ -269,6 +312,13 @@ pub struct Thumbnails {
     /// something new) restarts the wait. Two render passes a frame ask for different sets, and
     /// restarting on each call kept the timer from ever firing.
     armed_for: HashSet<Key>,
+    /// Pictures (not icons) being decoded now.
+    pictures_running: usize,
+    /// When each picture still to come was first asked for.
+    asked: HashMap<Key, Instant>,
+    batch: Batch,
+    /// Repaints the status line once the batch is old enough to show.
+    announce: Option<Task<()>>,
 }
 
 impl Thumbnails {
@@ -281,6 +331,54 @@ impl Thumbnails {
             running: 0,
             settle: None,
             armed_for: HashSet::new(),
+            pictures_running: 0,
+            asked: HashMap::new(),
+            batch: Batch::default(),
+            announce: None,
+        }
+    }
+
+    /// What to draw for a picture's thumbnail besides the picture itself.
+    pub fn wait(&self, key: &Key) -> Wait {
+        match self.slots.get(key) {
+            Some(Slot::Ready { since, spun, .. }) if *spun && since.elapsed() < FRESH => {
+                Wait::Arrived
+            }
+            Some(Slot::Ready { .. } | Slot::Absent) => Wait::None,
+            Some(Slot::Pending) | None => Wait::Making,
+        }
+    }
+
+    /// `(done, total)` of the batch of pictures being made, once it has run for a moment.
+    pub fn progress(&self) -> Option<(usize, usize)> {
+        self.batch.progress(self.pictures_left(), Instant::now())
+    }
+
+    /// Pictures waiting or being decoded.
+    fn pictures_left(&self) -> usize {
+        self.pictures_running
+            + self
+                .queue
+                .iter()
+                .filter(|want| want.origin == Origin::Picture)
+                .count()
+    }
+
+    /// Starts or ends the batch after the queue changed.
+    fn note_batch(&mut self, cx: &mut Context<Self>) {
+        let left = self.pictures_left();
+        let was_running = self.batch.since.is_some();
+        if self.batch.note(left, Instant::now()) {
+            self.announce = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(motion::THUMB_SPINNER_DELAY)
+                    .await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            }));
+        } else if left == 0 && was_running {
+            self.announce = None;
+            self.asked.clear();
+            cx.notify();
         }
     }
 
@@ -316,10 +414,14 @@ impl Thumbnails {
                 None => {
                     self.slots.insert(want.key, Slot::Pending);
                     fresh |= self.armed_for.insert(want.key);
+                    if want.origin == Origin::Picture {
+                        self.asked.entry(want.key).or_insert_with(Instant::now);
+                    }
                     self.queue.push_back(want);
                 }
             }
         }
+        self.note_batch(cx);
         if self.queue.is_empty() {
             self.settle = None;
             self.armed_for.clear();
@@ -347,19 +449,36 @@ impl Thumbnails {
             };
             self.running += 1;
             let key = want.key;
+            let is_picture = want.origin == Origin::Picture;
+            self.pictures_running += usize::from(is_picture);
             cx.spawn(async move |this, cx| {
                 let made = cx
                     .background_executor()
                     .spawn(async move { make(&want) })
                     .await;
-                this.update(cx, |this, cx| this.finish(key, made, cx)).ok();
+                this.update(cx, |this, cx| this.finish(key, is_picture, made, cx))
+                    .ok();
             })
             .detach();
         }
     }
 
-    fn finish(&mut self, key: Key, made: Option<(Arc<RenderImage>, u64)>, cx: &mut Context<Self>) {
+    fn finish(
+        &mut self,
+        key: Key,
+        is_picture: bool,
+        made: Option<(Arc<RenderImage>, u64)>,
+        cx: &mut Context<Self>,
+    ) {
         self.running = self.running.saturating_sub(1);
+        if is_picture {
+            self.pictures_running = self.pictures_running.saturating_sub(1);
+            self.batch.done += 1;
+        }
+        let spun = self
+            .asked
+            .remove(&key)
+            .is_some_and(|asked| asked.elapsed() >= motion::THUMB_SPINNER_DELAY);
         match made {
             Some((image, bytes)) => {
                 self.clock += 1;
@@ -371,6 +490,7 @@ impl Thumbnails {
                         bytes,
                         used: self.clock,
                         since: Instant::now(),
+                        spun,
                     },
                 );
                 self.evict(cx);
@@ -378,9 +498,14 @@ impl Thumbnails {
             }
             None => {
                 self.slots.insert(key, Slot::Absent);
+                // The spinner and the count go on without it.
+                if is_picture {
+                    cx.notify();
+                }
             }
         }
         self.pump(cx);
+        self.note_batch(cx);
     }
 
     /// Drops least recently used thumbnails until the cache is inside its limits, and their
@@ -1073,6 +1198,22 @@ mod tests {
             // The corner above the pivot stays clear.
             assert_eq!(tile.get_pixel(0, 0).0[3], 0);
         }
+    }
+
+    #[test]
+    fn a_batch_is_counted_only_after_a_moment_and_ends_when_idle() {
+        let start = Instant::now();
+        let later = start + motion::THUMB_SPINNER_DELAY;
+        let mut batch = Batch::default();
+        assert!(batch.note(40, start));
+        assert!(!batch.note(40, later), "one batch, begun once");
+        assert_eq!(batch.progress(40, start), None);
+        batch.done = 12;
+        assert_eq!(batch.progress(28, later), Some((12, 40)));
+        assert_eq!(batch.progress(0, later), None);
+        assert!(!batch.note(0, later));
+        assert_eq!(batch.done, 0);
+        assert!(batch.note(3, later), "the next one starts from nothing");
     }
 
     #[test]

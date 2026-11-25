@@ -251,11 +251,12 @@ impl Workspace {
             )
         });
         let filter_row = cx.new(|cx| FilterRow::new(search.clone(), window, cx));
+        let thumbnails = cx.new(|_| crate::state::thumbnails::Thumbnails::new());
         let explorer = cx.new(|cx| {
             Explorer::new(
                 listing.clone(),
                 view_state.clone(),
-                cx.new(|_| crate::state::thumbnails::Thumbnails::new()),
+                thumbnails.clone(),
                 search.clone(),
                 filter_row.clone(),
                 transfers.clone(),
@@ -268,6 +269,7 @@ impl Workspace {
                 listing.clone(),
                 search.clone(),
                 transfers.clone(),
+                thumbnails.clone(),
                 window,
                 cx,
             )

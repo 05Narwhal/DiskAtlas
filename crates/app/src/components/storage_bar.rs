@@ -25,10 +25,10 @@ use std::time::{Duration, Instant};
 use disk_atlas_lib::search::kind::{KindClass, KindSet, classify};
 use disk_atlas_lib::sizes::ClassBytes;
 use gpui::{
-    Animation, AnimationExt, AnyElement, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight,
-    Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Point, Render, SharedString, Stateful, Styled, Subscription, Window,
-    div, pattern_slash, prelude::*, px, relative, svg,
+    AnyElement, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, Hsla,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
+    Pixels, Point, Render, SharedString, Stateful, Styled, Subscription, Window, div,
+    linear_color_stop, linear_gradient, pattern_slash, prelude::*, px, svg,
 };
 
 use super::menu::{CloseReason, MenuItem, MenuSlot};
@@ -666,6 +666,8 @@ pub struct StorageBar {
     ease: Option<(Instant, Shown)>,
     /// What was drawn last, to see what changed.
     prev: Option<Prev>,
+    /// The highlight of a drive being indexed, while it runs or fades out.
+    glow: Option<Glow>,
     /// The legend as last shown while measuring, so its numbers move four times a second at most.
     legend_shown: Option<(Instant, Vec<(Piece, u64)>)>,
     legend_timer: Option<gpui::Task<()>>,
@@ -682,6 +684,73 @@ struct KindsCache {
     /// The address of the index it was cut from: a new index is a new cut.
     key: usize,
     classes: ClassBytes,
+}
+
+/// The indexing highlight (X6 Z11): where it runs and since when.
+#[derive(Debug, Clone, Copy)]
+struct Glow {
+    source: Option<SourceId>,
+    since: Instant,
+    /// The uncounted part it crosses, from the bar's left edge.
+    x: f32,
+    w: f32,
+    /// Width of the whole partition, which sizes the highlight.
+    bar: f32,
+    /// When indexing finished: the highlight fades from here.
+    ended: Option<Instant>,
+}
+
+/// Where the highlight is, `0.0..=1.0` from before the uncounted part to past it; `None` during
+/// the pause between passes.
+fn glow_position(elapsed: Duration) -> Option<f32> {
+    let into = elapsed.as_millis() % motion::GLOW_PERIOD.as_millis().max(1);
+    let t = into as f32 / motion::GLOW_PASS.as_millis().max(1) as f32;
+    // Ease in and out: it should drift across, not jump.
+    (t < 1.0).then_some(t * t * (3.0 - 2.0 * t))
+}
+
+/// The highlight over the uncounted part: transparent, the accent, transparent.
+fn glow_element(glow: &Glow, now: Instant, colors: &Colors) -> Option<AnyElement> {
+    let position = glow_position(now.saturating_duration_since(glow.since))?;
+    let fade = glow.ended.map_or(1.0, |ended| {
+        let t = now.saturating_duration_since(ended).as_secs_f32()
+            / motion::STANDARD.duration.as_secs_f32();
+        1.0 - t.clamp(0.0, 1.0)
+    });
+    // Whole pixels, so the two halves meet without a seam or an overlap.
+    let half_w = (glow.bar * metrics::STORAGE_GLOW_BAND / 2.0).round();
+    let band = half_w * 2.0;
+    let peak = colors.pin.opacity(metrics::STORAGE_GLOW_OPACITY);
+    let half = |from: Hsla, to: Hsla| {
+        div().flex_none().w(px(half_w)).h_full().bg(linear_gradient(
+            90.,
+            linear_color_stop(from, 0.),
+            linear_color_stop(to, 1.),
+        ))
+    };
+    Some(
+        div()
+            .absolute()
+            .top_0()
+            .h_full()
+            .left(px(glow.x))
+            .w(px(glow.w))
+            .overflow_hidden()
+            .opacity(fade)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .h_full()
+                    .left(px((-band + position * (glow.w + band)).round()))
+                    .w(px(band))
+                    .flex()
+                    .flex_row()
+                    .child(half(colors.pin.opacity(0.), peak))
+                    .child(half(peak, colors.pin.opacity(0.))),
+            )
+            .into_any_element(),
+    )
 }
 
 /// What the current partition looked like in the last frame.
@@ -745,6 +814,7 @@ impl StorageBar {
             grow: None,
             ease: None,
             prev: None,
+            glow: None,
             legend_shown: None,
             legend_timer: None,
             collapse_motion: None,
@@ -1442,7 +1512,10 @@ impl Render for StorageBar {
             cx,
         );
 
-        let bar_row = self.bar_row(&model, &laid, reduced, cursor_at, &colors, cx);
+        let glow = self.step_glow(&model, &laid, reduced, window);
+        let bar_row = self
+            .bar_row(&model, &laid, cursor_at, &colors, cx)
+            .children(glow.and_then(|glow| glow_element(&glow, Instant::now(), &colors)));
         let bracket = selection.and_then(|(_, bytes)| {
             let (_, bar, _, laid) = current?;
             let scaled = (bytes as f64 / bar.bytes.max(1) as f64 * f64::from(laid.w)) as f32;
@@ -1792,6 +1865,57 @@ impl StorageBar {
         moving
     }
 
+    /// Starts, moves or fades the indexing highlight for this frame (X6 Z11). The bar itself
+    /// holds still; only the highlight moves, over the part not yet counted.
+    fn step_glow(
+        &mut self,
+        model: &Model,
+        laid: &[Laid],
+        reduced: bool,
+        window: &mut Window,
+    ) -> Option<Glow> {
+        let current = model.current.and_then(|index| {
+            let source = model.parts.get(index)?.source;
+            Some((source, laid.get(index)?))
+        });
+        let Some((source, laid)) = current.filter(|_| !reduced) else {
+            self.glow = None;
+            return None;
+        };
+        let now = Instant::now();
+        let indexing = matches!(model.status, Status::Reading(..) | Status::Measuring);
+        let uncounted = laid
+            .pieces
+            .iter()
+            .find(|r| r.piece == Piece::NotMeasured)
+            .filter(|_| indexing);
+        let running = self.glow.filter(|glow| glow.source == source);
+        self.glow = match (uncounted, running) {
+            (Some(rect), running) => Some(Glow {
+                source,
+                since: running
+                    .filter(|glow| glow.ended.is_none())
+                    .map_or(now, |glow| glow.since),
+                x: rect.x,
+                w: rect.w,
+                bar: laid.w,
+                ended: None,
+            }),
+            (None, Some(glow)) => {
+                let ended = glow.ended.unwrap_or(now);
+                (now.saturating_duration_since(ended) < motion::STANDARD.duration).then_some(Glow {
+                    ended: Some(ended),
+                    ..glow
+                })
+            }
+            (None, None) => None,
+        };
+        if self.glow.is_some() {
+            window.request_animation_frame();
+        }
+        self.glow
+    }
+
     /// The "Contents | Layout" switch of a disk view (`r10-everyday.md` 4, `r1-redesign.md` 3.4).
     fn mode_switch(&self, colors: &Colors, cx: &mut Context<Self>) -> Div {
         let layout_mode = self.view.read(cx).layout_mode();
@@ -1908,7 +2032,6 @@ impl StorageBar {
         &self,
         model: &Model,
         laid: &[Laid],
-        reduced: bool,
         cursor_at: Option<(usize, Option<Piece>)>,
         colors: &Colors,
         cx: &mut Context<Self>,
@@ -1982,7 +2105,6 @@ impl StorageBar {
                             rect,
                             laid.x,
                             hover,
-                            reduced,
                             cursor_at,
                             colors,
                             cx,
@@ -2006,7 +2128,6 @@ impl StorageBar {
         rect: &Rect1,
         origin: f32,
         hover: Option<Piece>,
-        reduced: bool,
         cursor_at: Option<(usize, Option<Piece>)>,
         colors: &Colors,
         cx: &mut Context<Self>,
@@ -2062,15 +2183,7 @@ impl StorageBar {
                     .border_dashed()
                     .border_color(colors.line);
             }
-            Piece::NotMeasured => {
-                // Reduced motion: no sweep, the label says so (X5 Y8).
-                element = element.overflow_hidden();
-                if !reduced {
-                    crate::frame_trace::note(cx, "storage-sweep");
-                    element = element.child(sweep(colors));
-                }
-            }
-            Piece::Kind(_) | Piece::System | Piece::Used => {}
+            Piece::Kind(_) | Piece::System | Piece::Used | Piece::NotMeasured => {}
         }
         if matches!(cursor_at, Some((i, Some(p))) if i == pi && p == piece) {
             element = element.border_2().border_color(colors.ink);
@@ -2265,29 +2378,20 @@ fn legend_bytes(classes: &ClassBytes, used: u64, width_px: f32, piece: Piece) ->
         .map_or(0, |(_, bytes)| bytes)
 }
 
-/// The measuring sweep: a lighter band that crosses the part not yet counted once per
-/// `SWEEP_PASS`. The caller leaves it out under reduced motion.
-fn sweep(colors: &Colors) -> AnyElement {
-    let band = div()
-        .absolute()
-        .top_0()
-        .h_full()
-        .w(relative(metrics::STORAGE_SWEEP_BAND))
-        .bg(colors.relief.opacity(metrics::STORAGE_SWEEP_OPACITY));
-    band.with_animation(
-        "storage-sweep",
-        Animation::new(motion::SWEEP_PASS).repeat(),
-        |band, t| {
-            let travel = 1.0 + metrics::STORAGE_SWEEP_BAND;
-            band.left(relative(-metrics::STORAGE_SWEEP_BAND + t * travel))
-        },
-    )
-    .into_any_element()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_glow_crosses_once_a_period_then_pauses() {
+        let ms = Duration::from_millis;
+        assert_eq!(glow_position(ms(0)), Some(0.0));
+        let middle = glow_position(ms(450)).expect("passing");
+        assert!((middle - 0.5).abs() < 1e-3);
+        assert_eq!(glow_position(ms(900)), None);
+        assert_eq!(glow_position(ms(2400)), None);
+        assert_eq!(glow_position(ms(2500)), Some(0.0));
+    }
 
     fn classes(of: &[(KindClass, u64)], system: u64) -> ClassBytes {
         let mut classes = ClassBytes::default();

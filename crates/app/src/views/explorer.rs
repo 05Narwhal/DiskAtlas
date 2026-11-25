@@ -70,7 +70,7 @@ use crate::state::portable;
 use crate::state::rename::RenameEdit;
 use crate::state::search::{Search, SearchEvent};
 use crate::state::sources::{Availability, ExtractRequest, SourceId};
-use crate::state::thumbnails::{self, Key, Origin, Thumbnails, Want};
+use crate::state::thumbnails::{self, Key, Origin, Thumbnails, Wait, Want};
 use crate::state::transfers::{self, Finished, Spec, Transfers, TransfersEvent, Work};
 use crate::state::view::{ViewEvent, ViewMode, ViewState};
 use crate::theme::Glyph;
@@ -390,10 +390,10 @@ fn thumbnail_of(
     (position, edge, fan): (usize, u32, bool),
     wants: &mut Vec<Want>,
     cx: &App,
-) -> (Option<std::sync::Arc<gpui::RenderImage>>, bool) {
+) -> (Option<std::sync::Arc<gpui::RenderImage>>, bool, Wait) {
     let entry = &row.entry;
     if listing.in_results() {
-        return (None, false);
+        return (None, false, Wait::None);
     }
     let shell = thumbnails::shell_eligible(entry.name, entry.kind);
     let origin = if shell
@@ -411,10 +411,10 @@ fn thumbnail_of(
     } else if thumbnails::shell_icon_eligible(entry.name, entry.kind) {
         Origin::ShellIcon
     } else {
-        return (None, false);
+        return (None, false, Wait::None);
     };
     let Some(location) = listing.location() else {
-        return (None, false);
+        return (None, false, Wait::None);
     };
     let key = Key {
         source: location.source(),
@@ -440,7 +440,13 @@ fn thumbnail_of(
         size: entry.size.unwrap_or(0),
     });
     let fresh = found.is_some() && thumbnails.is_fresh(&key);
-    (found, fresh)
+    // Only a file that can get a picture of its own shows that one is coming.
+    let wait = if origin == Origin::Picture {
+        thumbnails.wait(&key)
+    } else {
+        Wait::None
+    };
+    (found, fresh, wait)
 }
 
 fn row_text(listing: &Listing, position: usize, kind: CopyKind, cx: &App) -> Option<String> {
@@ -2020,7 +2026,7 @@ impl Explorer {
                         .hover_paint
                         .and_then(|(at, amount)| (at == position).then_some(amount));
                     let under_plate = self.glide_paint.is_some_and(|(to, _)| to == position);
-                    let (picture, fresh) = thumbnail_of(
+                    let (picture, fresh, wait) = thumbnail_of(
                         listing,
                         thumbs,
                         &row,
@@ -2053,6 +2059,7 @@ impl Explorer {
                         })
                         .thumbnail(picture)
                         .fresh(fresh)
+                        .wait(wait)
                         .hover(hover)
                         .under_plate(under_plate)
                         .editing(self.edit_of(position));
@@ -3457,7 +3464,7 @@ impl Explorer {
                 let tiles = icon_grid::positions(grid_row, columns, len)
                     .filter_map(|position| {
                         let row = listing.row(position)?;
-                        let (picture, fresh) = thumbnail_of(
+                        let (picture, fresh, wait) = thumbnail_of(
                             listing,
                             thumbs,
                             &row,
@@ -3489,6 +3496,7 @@ impl Explorer {
                                 })
                                 .thumbnail(picture)
                                 .fresh(fresh)
+                                .wait(wait)
                                 .system(listing.system_of(&row))
                                 .dimmed(picker_dims(&row))
                                 .editing(self.edit_of(position))

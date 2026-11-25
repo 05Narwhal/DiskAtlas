@@ -32,11 +32,13 @@ use gpui::{
 };
 
 use crate::components::sidebar::tooltip;
+use crate::components::thumb_spinner::thumb_spinner;
 use crate::format;
 use crate::state::columns::{Col, ListKind, Widths};
 use crate::state::listing::Row;
 use crate::state::settings::Settings;
 use crate::state::sizes::{LOWER_BOUND_TIP, SizeState, size_text};
+use crate::state::thumbnails::Wait;
 use crate::theme::colors::label_colour;
 use crate::theme::{
     Glyph, Theme, metrics,
@@ -411,6 +413,9 @@ pub struct FileRow {
     thumbnail: Option<std::sync::Arc<gpui::RenderImage>>,
     /// The thumbnail just arrived: it fades in.
     fresh: bool,
+    /// The thumbnail is still being made, or has just arrived after a spinner.
+    wait: Wait,
+    node: u64,
     /// The entry is a package: drawn as one item unless `packages_as_folders` is on.
     package: Option<&'static str>,
     /// The Finder label, 0 to 7.
@@ -475,6 +480,8 @@ impl FileRow {
             folder_icon: None,
             thumbnail: None,
             fresh: false,
+            wait: Wait::None,
+            node: entry.node.0,
             package: bundle::is_package(entry.name, entry.kind, entry.flags)
                 .then(|| bundle::package_kind(entry.name)),
             label: entry.flags.label(),
@@ -542,6 +549,12 @@ impl FileRow {
     /// Fades the thumbnail in (it arrived a moment ago).
     pub fn fresh(mut self, fresh: bool) -> Self {
         self.fresh = fresh;
+        self
+    }
+
+    /// Shows the spinner of a thumbnail on its way.
+    pub fn wait(mut self, wait: Wait) -> Self {
+        self.wait = wait;
         self
     }
 
@@ -727,6 +740,12 @@ impl RenderOnce for FileRow {
             None => (self.name.clone(), self.highlights.clone()),
         };
         let position = self.position;
+        let spinner = thumb_spinner(
+            self.wait,
+            self.node,
+            crate::theme::motion::reduced(cx),
+            &colors,
+        );
         let mut name = div()
             .id(("row-name", position))
             .flex_1()
@@ -766,6 +785,7 @@ impl RenderOnce for FileRow {
                     .child(
                         div()
                             .flex_none()
+                            .relative()
                             .size(icon_size)
                             .flex()
                             .items_center()
@@ -805,7 +825,9 @@ impl RenderOnce for FileRow {
                                     .size(glyph_size)
                                     .text_color(icon_color)
                                     .into_any_element(),
-                            }),
+                            })
+                            // Last, so that it is painted over the icon.
+                            .children(spinner),
                     )
                     .children(label_dot)
                     .child(name),

@@ -37,6 +37,7 @@ use crate::keymap::{BUTTON, controls, transfers as actions};
 use crate::state::listing::Listing;
 use crate::state::search::{IndexState, Search, SearchEvent};
 use crate::state::sources::Sources;
+use crate::state::thumbnails::Thumbnails;
 use crate::state::transfers::{Notice, NoticeKind, Transfers};
 use crate::state::visibility::HIDDEN_TIP;
 use crate::theme::{
@@ -58,6 +59,8 @@ pub struct StatusBar {
     listing: Entity<Listing>,
     search: Entity<Search>,
     transfers: Entity<Transfers>,
+    /// For "Generating thumbnails… 12 of 40".
+    thumbnails: Entity<Thumbnails>,
     /// The fork question above the footer.
     strip: Entity<ForkStrip>,
     /// The password question of an encrypted archive above the footer.
@@ -89,6 +92,7 @@ impl StatusBar {
         listing: Entity<Listing>,
         search: Entity<Search>,
         transfers: Entity<Transfers>,
+        thumbnails: Entity<Thumbnails>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -98,6 +102,7 @@ impl StatusBar {
             cx.observe(&listing, |_, _, cx| cx.notify()),
             cx.subscribe(&search, |_, _, _: &SearchEvent, cx| cx.notify()),
             cx.observe(&transfers, |_, _, cx| cx.notify()),
+            cx.observe(&thumbnails, |_, _, cx| cx.notify()),
         ];
         let details_at = Rc::new(Cell::new(Bounds::default()));
         let strip = cx.new(|cx| ForkStrip::new(transfers.clone(), window, cx));
@@ -108,6 +113,7 @@ impl StatusBar {
             listing,
             search,
             transfers,
+            thumbnails,
             strip,
             password,
             sources,
@@ -427,6 +433,15 @@ fn parts(
     parts
 }
 
+/// "Generating thumbnails… 12 of 40".
+fn thumbnails_text(done: usize, total: usize) -> String {
+    format!(
+        "Generating thumbnails\u{2026} {} of {}",
+        format::grouped(done as u64),
+        format::grouped(total as u64)
+    )
+}
+
 /// The words of the "hidden" button: how many items the two switches leave out of this folder,
 /// or, while the folder shows them anyway, how many it is showing. `None` when there are none.
 fn hidden_text(hidden: usize, revealed: bool) -> Option<String> {
@@ -554,6 +569,13 @@ impl Render for StatusBar {
                 out
             })
             .collect::<Vec<_>>();
+        if let Some((done, total)) = self.thumbnails.read(cx).progress() {
+            children.push(
+                div()
+                    .child(SharedString::from(thumbnails_text(done, total)))
+                    .into_any_element(),
+            );
+        }
         // What a copy to this computer includes: only where a copy can start.
         if copy_offered {
             children.push(div().flex_1().into_any_element());

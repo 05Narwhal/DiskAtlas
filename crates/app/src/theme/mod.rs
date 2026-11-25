@@ -632,10 +632,14 @@ pub mod metrics {
     pub const STORAGE_USED_OPACITY: f32 = 0.30;
     /// Stroke and gap of the hatching of free and unreadable space, in pixels.
     pub const STORAGE_HATCH: (f32, f32) = (1.0, 6.0);
-    /// Share of the bar the sweep band covers while measuring.
-    pub const STORAGE_SWEEP_BAND: f32 = 0.25;
-    /// Opacity of `relief` in the sweep band.
-    pub const STORAGE_SWEEP_OPACITY: f32 = 0.18;
+    /// Share of the bar the highlight covers while indexing (X6 Z11).
+    pub const STORAGE_GLOW_BAND: f32 = 0.15;
+    /// Opacity of the accent at the highlight's middle.
+    pub const STORAGE_GLOW_OPACITY: f32 = 0.35;
+    /// The spinner of a thumbnail being made, and the disc under it (X6 Z7).
+    pub const THUMB_SPINNER: Pixels = px(10.);
+    /// Space between that spinner and the edge of its disc.
+    pub const THUMB_SPINNER_PAD: Pixels = px(2.);
     /// The legend holds at most this many lines.
     pub const STORAGE_LEGEND_LINES: usize = 2;
     /// Average width of a character as a share of the font size, to guess how many chips fit.
