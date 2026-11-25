@@ -20,6 +20,7 @@ pub mod com_thread;
 pub mod console;
 pub mod device_helper;
 pub mod file_meta;
+pub mod fullscreen;
 #[allow(dead_code)] // Agent entry points: some are used on some systems only.
 pub mod global_shortcut;
 #[allow(dead_code)]

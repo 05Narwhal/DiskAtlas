@@ -1,0 +1,18 @@
+S2 session 5 (2026-11-25), release build before the fix, scratch script (rect.ps1, not kept): Quick Look on the
+flash clip, F11, then SetWindowPos of the Quick Look window to each rectangle (monitor 0,0,1920,1080, 60 Hz).
+shell-state = SHQueryUserNotificationState (2 = busy, a full-screen app; 5 = accepts notifications).
+
+  exact     rect=0,0,1920,1080    shell-state=2
+  bottom-1  rect=0,0,1920,1079    shell-state=5   bottom row shows the window behind (1 px)
+  top-1     rect=0,1,1920,1080    shell-state=5   top row shows a blue line (1 px)
+  right-1   rect=0,0,1919,1080    shell-state=5
+  wider+1   rect=0,0,1921,1080    shell-state=2   larger than the monitor still counts as full screen
+  all+1     rect=-1,-1,1921,1081  shell-state=2
+
+No Windows taskbar and no Seelen bar came over the window in any variant (full-screen captures).
+Chosen: bottom-1 (the Quick Look bar is at the top; the bottom row sits under the video's black).
+
+After the fix (platform/fullscreen.rs), release build, present.ps1 -Ffmpeg (Quick Look focused before F11), flash clip:
+  windowed     shell-state=5  on screen n=238 fps=23.8 maxgap=5v
+  fullscreen   rect=0,0,1920,1079  shell-state=5 (was 2)  on screen n=239 fps=23.9 maxgap=5v
+Screenshot: shots/x6/s2-fullscreen-short.png (main checkout, untracked): no taskbar or Seelen bar, 1 px strip at the bottom.

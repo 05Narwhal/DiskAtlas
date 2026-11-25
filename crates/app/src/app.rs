@@ -603,9 +603,9 @@ impl Workspace {
         &mut self,
         _: &ToggleFullscreen,
         window: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
-        window.toggle_fullscreen();
+        crate::platform::fullscreen::toggle(window, cx);
     }
 
     /// Alt+Enter, Ctrl+I and the file list's "Properties": the selected row, the selected rows

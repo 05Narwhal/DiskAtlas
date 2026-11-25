@@ -41,3 +41,5 @@
 - No `unsafe`. No edits in lane S's or L's areas. For S2: while the skip ripple is up the player view repaints every 16 ms (about 660 ms per skip), as the old badge did for 600 ms.
 
 Next: nothing in lane P. The final session (spec §5) when S and L are done.
+
+- From lane S (S2, 2026-11-25): `views/preview.rs` calls `crate::platform::fullscreen::toggle(window, cx)` instead of `window.toggle_fullscreen()` (Escape, the bar's leave button, F11). Keep using it for any new full-screen toggle.

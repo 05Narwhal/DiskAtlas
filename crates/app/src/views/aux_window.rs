@@ -630,7 +630,9 @@ impl<V: Render + Focusable> AuxFrame<V> {
                 colors,
                 reduced,
                 self.hover_of(3, cx),
-                Some(Box::new(|_, window, _| window.toggle_fullscreen())),
+                Some(Box::new(|_, window, cx| {
+                    crate::platform::fullscreen::toggle(window, cx);
+                })),
             ));
         }
         if self.minimizable {

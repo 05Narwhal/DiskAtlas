@@ -414,7 +414,7 @@ impl QuickLookPanel {
     /// Escape: leaves full screen when it is on, else closes the window.
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.is_fullscreen() {
-            window.toggle_fullscreen();
+            crate::platform::fullscreen::toggle(window, cx);
         } else {
             self.close(window, cx);
         }
@@ -824,7 +824,7 @@ impl QuickLookPanel {
                 (Some(icon::CONTRACT), ""),
                 false,
                 colors,
-                |_, window, _| window.toggle_fullscreen(),
+                |_, window, cx| crate::platform::fullscreen::toggle(window, cx),
                 cx,
             ))
             .child(Self::bar_button(
@@ -1954,8 +1954,8 @@ impl Render for QuickLookPanel {
             .on_action(cx.listener(|this, _: &actions::LastFile, _, cx| {
                 this.move_selection(Motion::Last, cx);
             }))
-            .on_action(cx.listener(|_, _: &actions::ToggleFullscreen, window, _| {
-                window.toggle_fullscreen();
+            .on_action(cx.listener(|_, _: &actions::ToggleFullscreen, window, cx| {
+                crate::platform::fullscreen::toggle(window, cx);
             }))
             .on_action(cx.listener(|this, _: &actions::NextTab, _, cx| this.cycle_tab(true, cx)))
             .on_action(cx.listener(|this, _: &actions::PreviousTab, _, cx| {

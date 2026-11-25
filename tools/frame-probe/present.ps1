@@ -91,6 +91,9 @@ try {
     $phases.Add("windowed shell-state=$([PProbe]::Shell())")
     Mark 'windowed'; Hold $Seconds 'windowed'
     Wait-Idle
+    # The user may have clicked elsewhere meanwhile: F11 must reach Quick Look.
+    $ql = [IntPtr][long](([PProbe]::Windows([uint32]$app.Id) | Where-Object { $_ -match '\|Quick Look\|' } | Select-Object -First 1).Split('|')[0])
+    [PProbe]::Focus($ql); Start-Sleep -Milliseconds 400
     [PProbe]::Key(0x7A, $false); Mark 'to-fullscreen'; Start-Sleep 3   # F11
     $phases.Add("windows: " + ([PProbe]::Windows([uint32]$app.Id) -join ' ;; '))
     $phases.Add("fg-is-app=$([PProbe]::ForegroundPid() -eq $app.Id) shell-state=$([PProbe]::Shell())")

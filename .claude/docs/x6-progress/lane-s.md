@@ -95,3 +95,24 @@ Next S2 session (session 5):
 4. Eye steps for Julian (G-SYNC on, overlay on), before and after the fix: 24, 30, 60 fps clips windowed and full screen; pause and resume in full screen; moving the mouse to show the controls; GLB orbit; whether the overlay's Instant Replay and mic notices still pop up. If the fix does not settle it by eye: once with the NVIDIA overlay off, once with G-SYNC set to "full screen only", to separate the two.
 
 Ask for Julian (still open): the display reports 60 Hz. If the G-SYNC panel is meant to run faster, set it in Windows display settings.
+
+## S2 session 5 (2026-11-25): fix built and measured; waits for Julian's eyes
+
+`unsafe` asks: none new from P or L. Own `unsafe` (`platform/fullscreen.rs`: `GetWindowRect`, `MonitorFromWindow`, `GetMonitorInfoW`, `SetWindowPos` on the window's own handle inside `cx.update`): reviewed in-session, accepted.
+
+- Rectangles tried (`s2-probe5.txt`): one pixel short on any edge makes `shell-state` 5; equal to or larger than the monitor is 2. No taskbar or Seelen bar over the window in any of them; a short edge shows a 1 px row of what is behind. Bottom chosen.
+- Fix: `platform::fullscreen::toggle` for all five full-screen call sites. After the fix, release build: full screen 0,0,1920,1079, `shell-state` 5, flash clip 23.9/s on screen (windowed 23.8/s). Screenshot `shots/x6/s2-fullscreen-short.png` (main checkout).
+- `present.ps1` now focuses Quick Look before F11 (Julian was typing; the key went elsewhere twice).
+- Not done: GLB orbit trace and the 60 fps clip (screen capture cannot see the flicker anyway; Julian's eyes decide).
+
+For Julian (G-SYNC on, NVIDIA overlay on; the dev build: `cargo run --release -p disk-atlas`, or the installed build after the merge). Open a video in Quick Look, F11:
+1. 24, 30 and 60 fps videos, full screen: smooth? Any flicker (brightness pumping)? Do the overlay's Instant Replay or mic notices appear?
+2. Pause and resume in full screen; move the mouse to show the controls and let them fade: any flicker or notice?
+3. A GLB model in full screen, drag to orbit: smooth?
+4. The very bottom row of the screen: is the 1 px line noticeable?
+5. Compare with the old behaviour: start with `DISK_ATLAS_FULLSCREEN_EXACT=1` set (PowerShell: `$env:DISK_ATLAS_FULLSCREEN_EXACT=1; cargo run --release -p disk-atlas`) and repeat 1 to 3.
+6. If it still flickers: once with the NVIDIA overlay off, once with G-SYNC on "full screen only", to tell the two apart.
+
+Still open for Julian: the display reports 60 Hz. If the G-SYNC panel can run faster, set it in Windows display settings.
+
+S2 status: code done; the unit closes when Julian reports on the steps above (a bad report reopens it). Lane S has no unit left.
