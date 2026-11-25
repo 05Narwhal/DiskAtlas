@@ -1,0 +1,20 @@
+U2 (2026-11-25), dev build, tools/frame-probe/backdrop.ps1 (keys after 4 s idle), 30 s 1080p testsrc2 clip,
+Quick Look by Home + Space, F11. Monitor 0,0,1920,1080. shell-state = SHQueryUserNotificationState (2 busy, 5 accepts).
+bottom-row-lit = pixels of row 1079 brighter than near-black in a GDI capture of the whole screen.
+
+Try 1, backdrop = whole monitor (0,0,1920,1080):
+  fullscreen        shell-state=2  bottom-row-lit=0
+  after Alt+Tab     shell-state=2  (main window in front)
+  after Win+D       shell-state=2  (Progman in front)
+  -> the backdrop itself counts as a full-screen app.
+
+Try 2, backdrop = bottom row only (0,1079,1920,1080), kept:
+  fullscreen        shell-state=5  bottom-row-lit=0   row-above-lit=1920   backdrop directly below Quick Look
+  after Alt+Tab     shell-state=5  backdrop still directly below Quick Look
+  back to QL        shell-state=5  bottom-row-lit=0
+  after Win+D       shell-state=5  desktop over both, bottom-row-lit=1920 (wallpaper; no black left behind)
+  after Win+D again shell-state=5  Quick Look back, backdrop below it
+  after Escape      no backdrop window left
+  F11 again, Ctrl+W no backdrop window left
+Screenshot: shots/x7/u2-fullscreen-dark.png (whole-screen capture: no Windows taskbar, no Seelen bar, black bottom row).
+Not seen by the probe: the NVIDIA overlay notices (Julian's eye, hand-check).

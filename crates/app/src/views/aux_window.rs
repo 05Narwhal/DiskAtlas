@@ -214,6 +214,7 @@ pub fn close_window(window: &mut Window, cx: &mut App) {
     if let Some(key) = key {
         remember(cx, key, window.window_bounds().get_bounds());
     }
+    crate::platform::fullscreen::closing(window);
     remove(window, cx);
 }
 
