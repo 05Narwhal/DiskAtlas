@@ -76,6 +76,10 @@ fn bind() -> Result<Pdfium, String> {
     {
         dirs.push(dir);
     }
+    #[cfg(unix)]
+    if let Some(dir) = crate::media::ffmpeg::packaged_lib_dir() {
+        dirs.push(dir);
+    }
     for dir in &dirs {
         let path = Pdfium::pdfium_platform_library_name_at_path(dir);
         if path.is_file()

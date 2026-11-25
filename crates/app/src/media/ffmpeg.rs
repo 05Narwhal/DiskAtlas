@@ -86,6 +86,11 @@ fn locate() -> Option<Ffmpeg> {
     {
         dirs.push(dir);
     }
+    // A Linux package keeps what it bundles in `/usr/lib/disk-atlas`, beside `/usr/bin`.
+    #[cfg(unix)]
+    if let Some(dir) = packaged_lib_dir() {
+        dirs.push(dir);
+    }
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     if let Some(local) = &local {
         dirs.push(local.join("DiskAtlas").join("ffmpeg"));
@@ -112,6 +117,14 @@ fn locate() -> Option<Ffmpeg> {
         );
     }
     Some(recent.unwrap_or(first))
+}
+
+/// `<prefix>/lib/disk-atlas` for an executable in `<prefix>/bin`: where the Linux packages
+/// put `ffmpeg`, `ffprobe` and `libpdfium.so` so `/usr/bin` holds only Disk Atlas's own programs.
+#[cfg(unix)]
+pub fn packaged_lib_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.parent()?.parent()?.join("lib").join("disk-atlas"))
 }
 
 /// Most package folders and version folders looked into under one package manager.

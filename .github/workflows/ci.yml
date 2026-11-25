@@ -18,6 +18,9 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # The compiler CI and releases use. Keep it equal to RUST_TOOLCHAIN in release.yml. Raise it
+  # on purpose, in its own commit, so a new compiler's lints never break an unrelated change.
+  RUST_TOOLCHAIN: "1.98.0"
 
 jobs:
   fmt:
@@ -26,12 +29,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt
       - run: cargo fmt --all -- --check
 
-  # Every push compiles on all three systems. Only Windows is released.
+  # Every push compiles on all three systems.
   check:
     name: check (${{ matrix.os }})
     if: github.event_name != 'schedule'
@@ -64,16 +68,28 @@ jobs:
       - name: Check
         run: cargo check --workspace --all-targets --locked
 
-  # Lints and tests on the released platform.
+  # Lints and tests on all three systems (the engine's tests also run against the disk-image
+  # fixtures the tests generate; nothing here needs a display or a real disk).
   test:
-    name: clippy + test (windows)
+    name: clippy + test (${{ matrix.os }})
     if: github.event_name != 'schedule'
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install system packages (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends             libxkbcommon-dev             libxkbcommon-x11-dev             libxcb1-dev             libasound2-dev             pkg-config
+
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
 
       - uses: Swatinem/rust-cache@v2

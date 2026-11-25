@@ -7,7 +7,7 @@ One session at a time, units in order (`../x7-lanes.md`).
 | U1 | done | session 1 (Opus), 2026-11-25 |
 | U2 | done | session 2 (Opus), 2026-11-25 |
 | U3 | done, waiting on Julian | sessions 3 to 6 (Opus): cadence fix in; the rest is at scan-out or in GPUI's present (stop-and-ask); Julian's step 2 and the GPUI decision in `hand-check.md` |
-| U4 | open | |
+| U4 | in progress | session 7 (Sonnet): workflows, packaging scripts, CI written; Linux trial in WSL under way (see log) |
 | U5 | open | |
 | U6 | open | |
 
@@ -59,3 +59,12 @@ One session at a time, units in order (`../x7-lanes.md`).
 - Seen: Julian's `Cargo.toml` now takes the atlas crates from crates.io (`26.0.2-a`); the release build passed with them (one future-incompat note from a dependency). Not staged.
 - Settings file backed up and restored (the probe adds history lines). No Disk Atlas left running. `target/x7-probe/*.raw` hold about 4 GB of grabs; safe to delete once item 4 is closed.
 - **Next:** U4 (Sonnet). If Julian answers step 2 or the GPUI question first, record it under the spec's "Changes during build"; a yes to a patched GPUI is its own unit before U6.
+
+### U4 (session 7, Sonnet, 2026-11-25), in progress
+
+- Written: `tools/package-linux.sh` (+ `linux-install.sh`, `packaging/linux/diskatlas.desktop`): tar.gz, .deb, AppImage; `tools/package-macos.sh <arm64|x86_64>`: ad-hoc signed .app in a .dmg; `tools/dependencies.sh`: pinned URLs and SHA-256 for PDFium (Linux, macOS universal), ffmpeg (Linux 7.0.2 static, macOS 9.1 x64 and arm64) and appimagetool 1.9.1; `tools/changelog-notes.sh` (release notes from `CHANGELOG.md`, tested on a sample; lives in `tools/`, not `tools/release/`, because the export leaves that folder out); the Windows script now also writes the portable zip (run: 97.6 MB, `dist/` is ignored). `THIRD-PARTY.md` lists what ships per platform.
+- `release.yml`: verify tag against `Cargo.toml` and build notes; Windows x64, Linux (ubuntu-22.04), macOS arm64 (`macos-latest`) and x86_64 (`macos-15-intel`) jobs; one draft release with `SHA256SUMS.txt`. `ci.yml`: clippy and tests on all three OSes; the compiler pinned to 1.98.0 through `RUST_TOOLCHAIN` (kept equal in both files, no `rust-toolchain.toml`, so Julian's rustup is not asked for a second toolchain). `actionlint` passes on both.
+- Code: the Linux packages keep ffmpeg, ffprobe and `libpdfium.so` in `/usr/lib/disk-atlas`; `media/ffmpeg.rs` (`packaged_lib_dir`) and `preview/pdf.rs` look there on unix.
+- **Found by the WSL build:** the app did not compile on Linux (`forget_wpd_twins` used a Windows-only field). Cause and fix line in the spec; the fix is in `state/sources.rs`. A full `cargo clippy --workspace --all-targets --all-features -- -D warnings` on Linux runs in WSL (`~/da-x7`, target `~/da-x7-target`, log `~/da-x7-clippy.log`); more Linux-only failures may show.
+- **Next, in order:** (1) the WSL toolchain is nightly with no clippy (the first run failed on that): `wsl -d kali-linux -- bash -lc 'rustup component add clippy'`, rerun the clippy line in the background (it takes a while), read `~/da-x7-clippy.log`; fix what is Linux-only (one spec line each), re-sync with `tar --force-local -cf - crates | wsl -d kali-linux -- bash -lc 'tar -xf - -C ~/da-x7'`; (2) `cargo test --workspace` in WSL, same way (tests failing only on Linux are CI failures to fix or gate); (3) build release there (`~/da-x7-target/release` has the binaries once the fix compiles) and run `PACKAGE_DIST=~/da-x7-dist tools/package-linux.sh` in `~/da-x7`: check the tar.gz, `dpkg-deb -c`, `./*.AppImage --appimage-extract-and-run --version` or a launch under WSLg, and `install.sh` into a scratch root; (4) macOS cannot run here: say so in U5's docs; (5) then U4 is done; U5.
+- Not checked yet: the Linux packages end to end, the macOS script (CI only), Windows on Arm (not built: no pinned ffmpeg for it).

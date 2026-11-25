@@ -105,6 +105,18 @@ $out = Join-Path $dist 'disk-atlas-setup.exe'
 if ($LASTEXITCODE -ne 0) { throw 'packing failed' }
 Remove-Item $work -Recurse -Force
 
+# The portable zip: the same payload, unpacked, in one folder (no installer, no registry entries).
+$version = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+$zipRoot = Join-Path $dist "zip-work\DiskAtlas-$version"
+if (Test-Path (Join-Path $dist 'zip-work')) { Remove-Item (Join-Path $dist 'zip-work') -Recurse -Force }
+New-Item -ItemType Directory -Force $zipRoot | Out-Null
+Copy-Item (Join-Path $stage '*') $zipRoot -Recurse
+$zipOut = Join-Path $dist "disk-atlas-$version-windows-x64-portable.zip"
+if (Test-Path $zipOut) { Remove-Item $zipOut }
+Compress-Archive -Path $zipRoot -DestinationPath $zipOut -CompressionLevel Optimal
+Remove-Item (Join-Path $dist 'zip-work') -Recurse -Force
+Write-Host "wrote $zipOut ($([math]::Round((Get-Item $zipOut).Length / 1MB, 1)) MB)"
+
 $size = [math]::Round((Get-Item $out).Length / 1MB, 1)
 Write-Host "wrote $out ($size MB)"
 Write-Host 'The installer is unsigned: Windows SmartScreen will warn ("Windows protected your PC": More info, Run anyway).'

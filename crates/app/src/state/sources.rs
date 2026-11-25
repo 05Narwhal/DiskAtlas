@@ -2134,6 +2134,7 @@ impl Sources {
     /// Forgets the WPD devices that were hidden as the same phone as the iPhones `udids`, which
     /// are going away: the next WPD poll sees them as new and shows them (photos only, with the
     /// hint), so a phone whose iPhone row goes is not lost while WPD still reaches it.
+    #[cfg(windows)]
     fn forget_wpd_twins(&mut self, udids: &[&str]) {
         if udids.is_empty() {
             return;
@@ -2147,6 +2148,10 @@ impl Sources {
             !wpd_twin(&d.id, udids, apple) || self.disks.iter().any(|k| k.path == Path::new(&d.id))
         });
     }
+
+    /// Windows Portable Devices exist only on Windows; nothing to forget elsewhere.
+    #[cfg(not(windows))]
+    fn forget_wpd_twins(&mut self, _udids: &[&str]) {}
 
     /// Starts a poll of the iPhones and iPads: `None` while the first scan or an earlier poll
     /// still runs, else what the last poll saw, the names it learned and the cache size.
