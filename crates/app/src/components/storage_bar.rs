@@ -668,6 +668,8 @@ pub struct StorageBar {
     prev: Option<Prev>,
     /// The highlight of a drive being indexed, while it runs or fades out.
     glow: Option<Glow>,
+    /// Wakes the bar when the highlight's pause ends.
+    glow_timer: Option<gpui::Task<()>>,
     /// The legend as last shown while measuring, so its numbers move four times a second at most.
     legend_shown: Option<(Instant, Vec<(Piece, u64)>)>,
     legend_timer: Option<gpui::Task<()>>,
@@ -707,6 +709,13 @@ fn glow_position(elapsed: Duration) -> Option<f32> {
     let t = into as f32 / motion::GLOW_PASS.as_millis().max(1) as f32;
     // Ease in and out: it should drift across, not jump.
     (t < 1.0).then_some(t * t * (3.0 - 2.0 * t))
+}
+
+/// How long the pause has left, from `elapsed` since the first pass began.
+fn glow_wait(elapsed: Duration) -> Duration {
+    let period = motion::GLOW_PERIOD.as_millis().max(1);
+    let left = period - elapsed.as_millis() % period;
+    Duration::from_millis(u64::try_from(left).unwrap_or(u64::MAX))
 }
 
 /// The highlight over the uncounted part: transparent, the accent, transparent.
@@ -815,6 +824,7 @@ impl StorageBar {
             ease: None,
             prev: None,
             glow: None,
+            glow_timer: None,
             legend_shown: None,
             legend_timer: None,
             collapse_motion: None,
@@ -1512,7 +1522,7 @@ impl Render for StorageBar {
             cx,
         );
 
-        let glow = self.step_glow(&model, &laid, reduced, window);
+        let glow = self.step_glow(&model, &laid, reduced, window, cx);
         let bar_row = self
             .bar_row(&model, &laid, cursor_at, &colors, cx)
             .children(glow.and_then(|glow| glow_element(&glow, Instant::now(), &colors)));
@@ -1873,11 +1883,13 @@ impl StorageBar {
         laid: &[Laid],
         reduced: bool,
         window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Option<Glow> {
         let current = model.current.and_then(|index| {
             let source = model.parts.get(index)?.source;
             Some((source, laid.get(index)?))
         });
+        self.glow_timer = None;
         let Some((source, laid)) = current.filter(|_| !reduced) else {
             self.glow = None;
             return None;
@@ -1910,8 +1922,22 @@ impl StorageBar {
             }
             (None, None) => None,
         };
-        if self.glow.is_some() {
-            window.request_animation_frame();
+        if let Some(glow) = self.glow {
+            // Frames only while the highlight is on screen: the pause between passes is a
+            // timer, and a bar that finishes during it has nothing left to fade.
+            let elapsed = now.saturating_duration_since(glow.since);
+            if glow_position(elapsed).is_some() {
+                crate::frame_trace::note(cx, "storage-glow");
+                window.request_animation_frame();
+            } else if glow.ended.is_some() {
+                self.glow = None;
+            } else {
+                let wait = glow_wait(elapsed);
+                self.glow_timer = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(wait).await;
+                    this.update(cx, |_, cx| cx.notify()).ok();
+                }));
+            }
         }
         self.glow
     }
@@ -2391,6 +2417,8 @@ mod tests {
         assert_eq!(glow_position(ms(900)), None);
         assert_eq!(glow_position(ms(2400)), None);
         assert_eq!(glow_position(ms(2500)), Some(0.0));
+        assert_eq!(glow_wait(ms(900)), ms(1600));
+        assert_eq!(glow_wait(ms(2400)), ms(100));
     }
 
     fn classes(of: &[(KindClass, u64)], system: u64) -> ClassBytes {
