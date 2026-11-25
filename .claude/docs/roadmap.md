@@ -240,4 +240,4 @@ Julian's 12 items after testing X5: sidebar rows under a disk that open to "does
 
 ## X7. Last fixes and the open-source release (2026-11-25)
 
-Julian's four findings after X6 (skip chevrons without a circle, Details text past the panel in full screen, the one-pixel strip at the bottom of full screen, choppy and tearing video windowed and full screen) and the open-source release for Windows, macOS and Linux. Spec: `design/x7-fixes-and-release.md`. Plan, lanes S (Opus), P (Sonnet), R (Sonnet): `x7-lanes.md`. The code is v26.0.1-alpha; it becomes v26.1.0-beta, the first public release, when Julian confirms the bugs are gone.
+Julian's four findings after X6 (skip chevrons without a circle, Details text past the panel in full screen, the one-pixel strip at the bottom of full screen, choppy and tearing video windowed and full screen) and the open-source release for Windows, macOS and Linux. Spec: `design/x7-fixes-and-release.md`. Plan: `x7-lanes.md`, one session in units U1 to U6 on `dev` (Julian's call, no lanes). The code is v26.0.1-alpha; it becomes v26.1.0-beta, the first public release, when Julian confirms the bugs are gone.

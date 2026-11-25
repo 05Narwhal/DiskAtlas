@@ -1,6 +1,6 @@
 # X7: the last fixes before the beta, and the open-source release
 
-Written by the Opus lead on 2026-11-25 from Julian's hand-check of X6. Lanes, rules and start prompts: `../x7-lanes.md`.
+Written by the Opus lead on 2026-11-25 from Julian's hand-check of X6. Plan, rules and the start prompt: `../x7-lanes.md` (one session, units U1 to U6; the lane labels below only group the sections).
 
 Versions: the code is **v26.0.1-alpha** now. When Julian confirms every bug below is gone, it becomes **v26.1.0-beta**, the first public open-source release. No session bumps the version, tags or pushes before he says so.
 
