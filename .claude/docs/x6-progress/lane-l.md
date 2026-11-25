@@ -1,5 +1,22 @@
 # Lane L progress (X6)
 
+## L2 (2026-11-25): done; `dev` fast-forward pending (stacked on L1's unreviewed commit)
+
+Items 7 (thumbnail loading feedback) and 11 (indexing glow). `x6-l-chrome` is rebased on `dev` (with P2), so one `merge --ff-only` brings L1's guard and L2 together once lane S accepts the L1 `unsafe` below. L2 adds no `unsafe`.
+
+Done:
+- Spinner in the icon corner after 150 ms (`components/thumb_spinner.rs`, `state/thumbnails.rs` `Wait`), crossfading out; status bar "Generating thumbnails… 12 of 40". Reduced motion: still ring (not screenshotted).
+- The bar holds still; a 15 % accent highlight crosses the uncounted part in 900 ms every 2.5 s, fading out over `STANDARD` when indexing ends.
+- Seen on the running build, dark: list (`shots/x6/l2-list.png`) and icon view (`l2-icons.png`), scratch `APPDATA`/`LOCALAPPDATA`, so the real settings were not touched. Not seen: the fade at the end of indexing.
+- Focused tests and `clippy -p disk-atlas` after the rebase: pass.
+
+Surprises:
+- A child added to an icon box before the icon is painted under it: the list spinner had to be the last child.
+- Noticed, not fixed (not in X6): the "View" setting (list or icons) has no reader; `ViewState::new` always starts as a list. A settings file with `view = icons` opened as a list.
+- Ctrl+2 sent by `shot.ps1 key` did not switch the view, before or after a click in the list; the View menu did. Cause not looked into: worth one real-keyboard press.
+
+Next: L3.
+
 ## L1 (2026-11-25): done; item 2's guard half waits for lane S before `dev`
 
 Items: 2 (stuck hover, *R*), 6 (iPhone without "Photos").
