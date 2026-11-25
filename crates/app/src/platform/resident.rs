@@ -30,6 +30,12 @@
 //! (X5 S1, Y4; the PowerToys and AutoHotkey "menu mask"). One batch keeps the order: the mask key
 //! is always seen before the Windows key goes up.
 //!
+//! A swallowed key still goes down the rest of the hook chain (X6 Z1): the hooks installed before
+//! this one see the real chord, and only Explorer and the focused program miss the key. Seelen UI
+//! opens its start menu on a Windows key release with nothing else pressed since it went down, and
+//! it skips the mask key (`0xE8`, which it injects itself), so without the chord key it read
+//! Win+E as a lone Win tap.
+//!
 //! The window also takes [`RESIDENT_QUIT`], which the installer posts before it replaces the
 //! program. Nothing here sends a message to another window, and nothing broadcasts.
 //!
@@ -503,6 +509,19 @@ mod imp {
         }
     }
 
+    /// Keeps a chord key from Explorer and the focused program while the hooks after this one
+    /// still see it (X6 Z1), so a hook that waits for a lone Windows key tap, like Seelen UI's
+    /// start menu, sees a chord. What those hooks return is ignored: the key is swallowed anyway.
+    ///
+    /// # Safety
+    ///
+    /// The arguments are the ones the system passed to [`hook_proc`] for this event.
+    unsafe fn swallow(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        // SAFETY: the caller passes the system's own arguments on, unchanged.
+        unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) };
+        1
+    }
+
     /// The low-level keyboard hook. It runs on the resident thread inside the system's input
     /// path, so it takes no lock, allocates nothing and logs nothing: atomics, one `PostMessageW`
     /// per chord, and one `SendInput` per masked Windows key release.
@@ -529,7 +548,8 @@ mod imp {
                         // SAFETY: a stale or null handle only makes the post fail.
                         unsafe { PostMessageW(window, message, 0, 0) };
                     }
-                    return 1;
+                    // SAFETY: the system's own arguments, as this procedure got them.
+                    return unsafe { swallow(code, wparam, lparam) };
                 }
                 if matches!(message, WM_KEYUP | WM_SYSKEYUP)
                     && vk != 0
@@ -537,7 +557,8 @@ mod imp {
                         .compare_exchange(u32::from(vk), 0, Ordering::AcqRel, Ordering::Acquire)
                         .is_ok()
                 {
-                    return 1;
+                    // SAFETY: as above.
+                    return unsafe { swallow(code, wparam, lparam) };
                 }
                 if matches!(message, WM_KEYUP | WM_SYSKEYUP)
                     && (vk == VK_LWIN || vk == VK_RWIN)
