@@ -664,7 +664,11 @@ impl MediaView {
     /// GPUI's frame clock is wanted: a video playing, or something fading over one.
     fn wants_frames(&self) -> bool {
         self.is_video()
-            && (self.fading || self.player.as_ref().is_some_and(|player| player.is_playing()))
+            && (self.fading
+                || self
+                    .player
+                    .as_ref()
+                    .is_some_and(|player| player.is_playing()))
     }
 
     /// Runs [`Self::tick`] at each of `window`'s frames, before it draws, until the view no
