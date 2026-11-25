@@ -6,7 +6,7 @@ One session at a time, units in order (`../x7-lanes.md`).
 |---|---|---|
 | U1 | done | session 1 (Opus), 2026-11-25 |
 | U2 | done | session 2 (Opus), 2026-11-25 |
-| U3 | open | |
+| U3 | in progress | session 3 (Opus): steps 1 and 3 measured; step 2 asked of Julian; cadence fix not built |
 | U4 | open | |
 | U5 | open | |
 | U6 | open | |
@@ -28,3 +28,11 @@ One session at a time, units in order (`../x7-lanes.md`).
 - Checked: clippy `-D warnings` on `disk-atlas`; test `the_backdrop_is_the_monitors_bottom_row_only`; `tools/frame-probe/backdrop.ps1` on the dev build (shell state 5 throughout, bottom row black, Alt+Tab, Win+D, Escape, Ctrl+W). Screenshot `shots/x7/u2-fullscreen-dark.png`. Settings file backed up and restored.
 - Not checked: the NVIDIA overlay notices, a second monitor, Keep on top turned off while in full screen (the watch clears the backdrop's topmost; not run).
 - For Julian, by hand: full screen on a video, look at the bottom edge (black, no wallpaper) and whether the NVIDIA overlay shows a notice.
+
+### U3 (session 3, Opus, 2026-11-25), in progress
+
+- Step 1 done: the tearing band is not in the composed picture (ddagrab strips, `tools/frame-probe/tear.ps1` + `tear.py`, numbers in `u3-probe.txt`, cause line in the spec). So it is at scan-out.
+- Step 3 measured: the shown cadence is uneven (`{1: 38, 2: 104, 3: 37}` vblanks per picture windowed, `{1: 22, 2: 134, 3: 22}` full screen; even would be all 2). Cause line in the spec: `MediaView::tick` (`views/media_view.rs:288`, `:607`) runs on a free `background_executor().timer`, not GPUI's frame clock.
+- **Next:** build the cadence fix (tick on GPUI's frame while playing, choose the frame for the coming vblank; read gpui-0.2.2's `request_animation_frame` / `on_next_frame` first), rerun `tear.ps1` on `target/x7-probe/clip2` (expect all 2s), then the main window's nonstop 60/s presents (step 3's second half). The clip cut is in `target/x7-probe/clip2/`; recreate with the ffmpeg line in `u3-probe.txt` if gone.
+- **Asked of Julian (step 2), waiting:** play `X:\Documents\Videos\Video tekmovanje konec 1.mp4` from about 2:38 windowed in another player (ffplay: `%LOCALAPPDATA%\DiskAtlasfmpeg` has none, so Films & TV or VLC) and say if it tears there; then set G-SYNC to "full screen only" once and say if Disk Atlas still tears windowed. Tearing only in Disk Atlas under G-SYNC windowed points at GPUI's sync interval 0, which is stop-and-ask (vendored, patched GPUI).
+- Settings file backed up and restored. No Disk Atlas left running.

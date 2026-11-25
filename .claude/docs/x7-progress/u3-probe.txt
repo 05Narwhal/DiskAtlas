@@ -1,0 +1,11 @@
+X7 U3 probe, 2026-11-25, release build, Julian's PC (60 Hz, G-SYNC on). tools/frame-probe/tear.ps1 + tear.py.
+Clip: target/x7-probe/clip2/tekmovanje-155s.mp4 (ffmpeg -ss 155 -map 0:v -map 0:a -c copy of "Video tekmovanje konec 1.mp4").
+Source motion per second: still for most of 0-150 s; steady motion 158-168 s.
+
+tear2.windowed (Quick Look 938x569 at 547,239; strip 256x568):
+  grabs=360 pictures=179 (29.8/s) vblanks_per_picture={1: 38, 2: 104, 3: 37}
+  flagged 24, clean horizontal split 0, all 24 inside 1-vblank pictures
+tear3.fullscreen (Quick Look 1920x1079; strip 256x1078):
+  grabs=360 pictures=178 (29.7/s) vblanks_per_picture={1: 22, 2: 134, 3: 22}
+  flagged 22, clean horizontal split 0, all 22 inside 1-vblank pictures
+First 6 s of the full file (tear1): still picture, no motion (not usable).
