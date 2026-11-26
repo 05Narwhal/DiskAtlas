@@ -240,4 +240,8 @@ Julian's 12 items after testing X5: sidebar rows under a disk that open to "does
 
 ## X7. Last fixes and the open-source release (2026-11-25)
 
-Julian's four findings after X6 (skip chevrons without a circle, Details text past the panel in full screen, the one-pixel strip at the bottom of full screen, choppy and tearing video windowed and full screen) and the open-source release for Windows, macOS and Linux. Spec: `design/x7-fixes-and-release.md`. Plan: `x7-lanes.md`, one session in units U1 to U6 on `dev` (Julian's call, no lanes). The code is v26.0.1-alpha; it becomes v26.1.0-beta, the first public release, when Julian confirms the bugs are gone.
+Julian's four findings after X6 (skip chevrons without a circle, Details text past the panel in full screen, the one-pixel strip at the bottom of full screen, choppy and tearing video windowed and full screen) and the open-source release for Windows, macOS and Linux. Spec: `design/x7-fixes-and-release.md`. Plan: `x7-lanes.md`, one session in units U1 to U6 on `dev` (Julian's call, no lanes). The code is v26.0.1-alpha; it becomes v26.1.0-beta, the first public release, when Julian confirms the bugs are gone. Built 2026-11-25 to 2026-11-26 (U1 to U6 done). The bump waits for X8.
+
+## X8. Fixes after X7 (2026-11-26)
+
+Julian's five findings on the X7 dev build: double-click to open, drag out to other windows and the desktop, a disk section that shows the wrong disks or partitions, indexing that sits at 0 after launch, and a `RefCell already borrowed` crash that hung Seelen UI, CPM and the terminal with it. Spec: `design/x8-fixes-after-x7.md`. Plan: `x8-lanes.md`, two sessions in parallel: lane A (Opus) for the crash and the drag-out, lane B (Sonnet) for double-click, disks and indexing, then unit F. The v26.1.0-beta bump follows Julian's check of X7 and X8 together.

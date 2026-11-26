@@ -1,0 +1,95 @@
+# X8: fixes after X7
+
+Julian's findings on 2026-11-26, testing the X7 dev build (`cargo run`, v26.0.1-alpha). Written by the Opus lead on 2026-11-26. Plan and lanes: `../x8-lanes.md`. X8 goes in before the v26.1.0-beta bump: X7's `bump.ps1` and release checklist (`x7-progress/lane-r.md`) wait until Julian has checked X8 too.
+
+Items marked *R* are bugs: cause first, one line under "Changes during build" before the fix (X6 rules).
+
+## §0 What Julian saw
+
+1. Double-click should open items.
+2. Files and folders should drag between Disk Atlas windows, and from a window to the desktop, Explorer and other apps.
+3. *R* The disk section of the sidebar is "a bit broken": it does not show the right disks, or does not let him open the right partitions (screenshot below).
+4. *R* Indexing shows "Indexing 0" for a long time after launch before it starts counting.
+5. *R* **The crash.** The app logged three `ERROR : RefCell already borrowed` (09:56:21, 09:57:01, 09:57:23) and then stopped responding. Seelen UI, CPM (Julian's own Tauri app) and the terminal that ran it stopped responding with it. Log:
+
+```
+09:54:59 INFO disk_atlas::logging: Disk Atlas starting version="26.0.1-alpha"
+09:54:59 INFO disk_atlas::platform::resident::imp: resident: running
+09:56:21 ERROR : RefCell already borrowed
+09:57:01 ERROR : RefCell already borrowed
+09:57:23 ERROR : RefCell already borrowed
+10:00:04 INFO disk_atlas::state::index_store: search index dropped to stay within its memory budget victim=SourceId(10)
+```
+
+The sidebar as Julian saw it: `Lexar SSD NM790 4TB · C:` (3.7 TB, bar) with `> 1 other partition` under it, then `Lexar SSD NM790 4TB · X:` (3.7 TB, bar) with the row `Server & Data  NTFS` under it. The C: disk has no volume row of its own, and the X: disk does.
+
+**What the disks really are** (Get-Disk / Get-Partition, read-only, 2026-11-26). Two identical models, told apart by serial number only:
+
+| Disk | Serial ends | Partitions (GPT) |
+|---|---|---|
+| 0 | `…5000_0579` | 1 EFI System 100 MiB · 2 MSR 16 MiB · 3 **C:** NTFS 3.05 TB (no label) · 4 Recovery 931 MB · about **1 TB not in any partition** Windows lists (unallocated, or a partition type Windows hides: check the GPT itself) |
+| 1 | `…5000_0589` | 1 MSR 16 MiB · 2 **X:** NTFS "Server & Data" 4.10 TB |
+
+## §1 The crash and the system-wide hang (item 5, *R*)
+
+**Leads, not a cause yet:**
+
+- GPUI on Windows keeps its window state in a `RefCell` and borrows it inside its window procedure. A **nested message loop entered from inside a GPUI event handler** re-enters that procedure while the borrow is held. Our modal calls are: the shell context menu, `SHOpenWithDialog`, `IFileOperation` with its progress dialog, any `MessageBox`, and `SHDoDragDrop` (`platform/shell.rs` `drag_out`, written but **never called**). A `SendMessage` into one of our own windows from inside a handler does the same. Find the line that logs this text in the pinned `gpui-*` source (`try_borrow`/`try_borrow_mut` with `.log_err()` or `?`) to see which procedure is re-entered.
+- The other programs probably froze because our UI thread hung: Seelen UI calls our windows synchronously (thumbnails, the window list, its hooks), and a busy or deadlocked owner of a window stalls the caller. A mouse capture held by a modal loop that never ends does the same to input. CPM and the terminal may have hung through Seelen.
+- The resident keyboard hook (`platform/resident.rs` `hook_proc`) runs on its own thread, takes no lock and does not allocate, and Windows skips a hook that passes `LowLevelHooksTimeout`. It is the last suspect, but rule it out with evidence, not by reading the code.
+- The 10:00:04 index drop is the memory budget doing its job. It is unrelated unless the trace says otherwise.
+
+**Steps.** (1) Check the app's own log file for lines the terminal did not show (`logging.rs` says where it writes), and find in GPUI's source which call logs the text. (2) List every modal or re-entrant call the app makes from a GPUI handler, and map Julian's actions around 09:56 to them; if the log cannot tell, ask Julian what he clicked (notify, record the question, go on). (3) Reproduce the `RefCell` error only, with a kill timer running (a background `Stop-Process` on the pid after 60 s). **Never reproduce the freeze itself while Seelen UI is running**, without Julian's go ahead. (4) Fix at the cause: every modal call moves out of GPUI's dispatch, onto a dedicated STA thread with its own owner window (the pattern of `platform/com_thread.rs`), or to a point the GPUI source shows runs after the borrow ends. The result comes back to the UI as a message. (5) If the hang turns out to need more than the re-entrancy fix, measure it first (UI-thread stall trace, `DISK_ATLAS_FRAME_TRACE=1`), then fix it.
+
+**Checks:** one test for each modal call path that can be unit-tested (that it is posted off the dispatch, not called inline); every new `unsafe` has `// SAFETY:` and is reviewed by lane A's lead; by hand, the step that caused it, run 10 times without an error line.
+
+**Stop and ask** if the only fix needs GPUI patched.
+
+## §2 Double-click to open (item 1)
+
+The list already opens on a second press: `views/explorer.rs` `press_row`, `click_count >= 2`. Julian still finds double-click missing, so find **where it fails** first. Candidates: the icon grid, the gallery, search results, the All-disks results, the drag start or rename-on-slow-click eating the second press, and a selection collapse on the first release.
+
+Behaviour, the same in every view that shows items: a double-click on a folder opens it in place, and on a file it does what Enter does (default app, or Quick Look's open for a file the host cannot open). Shift and Ctrl with a double-click keep their selection meaning. Sidebar rows keep single-click navigation. The file picker keeps "double-click a file picks it".
+
+**Checks:** a unit test on the shared helper, if one comes out of the fix; by hand, a double-click in list, icons and search results, with a dark screenshot only if something visible changed.
+
+## §3 Drag out: across windows and to the desktop (item 2)
+
+**What exists:** in-window drags with a ghost, folder targets and drop styles (`state/dnd.rs`, `components/drag_ghost.rs`); drops from outside arrive as `gpui::ExternalPaths` (`state/dnd.rs:160–175`); `platform/shell.rs` `drag_out` builds a shell data object and runs `SHDoDragDrop`, but nothing calls it.
+
+**Design:**
+
+- Inside the window nothing changes: GPUI's drag, ghost and targets stay as they are.
+- **When the pointer leaves the window during an item drag**, the drag hands over to the OS drag: end the GPUI drag (clear the pressed and drag state) and start `drag_out` with the dragged paths. Another Disk Atlas window then receives the drop as `ExternalPaths` through the existing drop handler; the desktop, Explorer and other apps receive a normal shell drag.
+- **`drag_out` never runs inside GPUI's dispatch** (§1): it runs on the STA thread from §1, or at the point the GPUI source shows is safe. Prove the threading with a small probe first. `DoDragDrop` polls the mouse button and takes capture on the thread that calls it, so a drag started from a thread that did not get the press must still see the button and end on release. If neither placement works without patching GPUI, **stop and ask**.
+- Copy or move follows the shell: same volume moves, another volume copies, and Ctrl, Shift and Alt change it. The outcome comes back (`DragOutcome`): on `Moved`, the source folder refreshes. Undo does not cover drops outside the app; record that as a decision line.
+- **Host paths only in X8.** Items on a volume the host cannot read (disk images, HFS+, APFS) have no host path. Their drag ends at the window edge with a toast saying so and pointing at Copy to…, unless the session finds an existing copy-out path that can give the shell files cheaply (then a decision line, no new design).
+- Windows only. On macOS and Linux the drag stays inside the window; record it.
+
+**Checks:** a test on the hand-over decision (pointer outside, item drag, host paths, so OS drag starts once); by hand: to the desktop (move and Ctrl copy), to Explorer, to a second Disk Atlas window, Escape during the drag, and one drag of 1,000 files. No `RefCell` line in the log after any of them.
+
+## §4 The disk section (item 3, *R*)
+
+**Cause first:** compare what the sidebar shows for both disks with the table in §0, row by row, and write down every mismatch. Candidates from the screenshot: disk 0 has no C: volume row while disk 1 has its X: row; "1 other partition" where disk 0 has three non-volume partitions (EFI, MSR, Recovery) and about 1 TB more; the disk headers named by drive letter, where two identical models need telling apart; partitions behind "other partitions" that cannot be opened (EFI is FAT32 and Recovery is NTFS, both readable by the engine, through the device helper where elevation is needed). Code: `state/sources.rs` (disk and volume mapping, `forget_wpd_twins`), `components/sidebar.rs` (the disk, volume and "other partitions" rows), and the `Open other partitions` setting (`state/settings.rs`).
+
+**Target, within the existing sidebar design** (no new row kinds):
+
+- Every physical disk appears once, with each of its partitions either as a volume row or behind "N other partitions", with the reason.
+- The two disks are consistent: both show their main volume the same way.
+- Every partition with a filesystem the engine reads can be opened. One it cannot read gives its reason.
+- Space that belongs to no partition shows in "other partitions" as "Unallocated, 1.0 TB", not as a row that opens.
+- If what "correct" means stays unclear after the comparison, ask Julian with the mismatch list in hand.
+
+**Checks:** a unit test on the mapping with this machine's two disks as a fixture; a dark screenshot of the sidebar after the fix.
+
+## §5 Indexing starts late (item 4, *R*)
+
+**Cause first:** time each step from launch to the first indexed count shown: resident start, the index service or in-process indexer start, loading the saved index (`state/index_store.rs`), the folder-size walk running at the same time, any deliberate start delay, and when the status counter first updates. Use traced timings (rule 5), not guesses.
+
+**Target:** check `performance.md` for an index-start budget. Without one: the count moves within 2 s of launch, or a saved index shows its count at once and the refresh counts on top of it. "Indexing 0" never stays for more than a second while work is going on. If the cause is a deliberate delay (for example, waiting for the window to settle), keep it under a second, or show the real state ("Loading saved index", "Waiting for X:") instead of 0.
+
+**Checks:** the traced timing before and after, in the lane's progress file; the existing index tests.
+
+## Changes during build
+
+(Cause lines and decisions go here, one line each, with the unit.)
