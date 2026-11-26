@@ -101,6 +101,7 @@ impl Shared {
             .detach();
             Transfers::new()
         });
+        crate::views::transfers_window::watch(&transfers, cx);
         let shared = Self {
             index_store: cx.new(|cx| IndexStore::new(sources.clone(), cx)),
             host_trees: cx.new(|cx| HostTrees::new(sources.clone(), cx)),

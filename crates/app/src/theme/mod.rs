@@ -679,6 +679,18 @@ pub mod metrics {
     pub const PROPERTIES_LABEL_WIDTH: Pixels = px(120.);
     /// Height of the strip that shows a file's pieces, and of a volume's used-space bar.
     pub const PROPERTIES_STRIP_HEIGHT: Pixels = px(12.);
+    /// The Transfers window opens this wide (`x9-transfers-write-polish.md` 2.2)...
+    pub const TRANSFERS_WIDTH: Pixels = px(460.);
+    /// ... and cannot be made narrower than this.
+    pub const TRANSFERS_MIN_WIDTH: Pixels = px(360.);
+    /// Height of one row of that window.
+    pub const TRANSFERS_ROW_HEIGHT: Pixels = px(120.);
+    /// Rows it grows to before its list scrolls.
+    pub const TRANSFERS_MAX_ROWS: usize = 5;
+    /// Height of a row's details when they are open; longer ones scroll.
+    pub const TRANSFERS_DETAILS_HEIGHT: Pixels = px(200.);
+    /// Thickness of a row's progress bar.
+    pub const TRANSFERS_BAR_HEIGHT: Pixels = px(4.);
 }
 
 /// Whether the last input was the keyboard. GPUI 0.2.2 has no `:focus-visible`, so a focus ring

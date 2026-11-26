@@ -714,6 +714,7 @@ pub static SETTINGS: &[SettingDef] = &[
     hidden("window.settings", Section::Advanced),
     hidden("window.properties", Section::Advanced),
     hidden("window.log_console", Section::Advanced),
+    hidden("window.transfers", Section::Advanced),
     hidden("properties.collapsed", Section::Advanced),
 ];
 

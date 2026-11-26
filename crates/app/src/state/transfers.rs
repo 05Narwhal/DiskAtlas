@@ -656,6 +656,9 @@ const SHOW_AFTER_TICKS: u32 = 10;
 /// Drain ticks a row of a job that ended cleanly (or was stopped) stays: 2 s.
 const LINGER_TICKS: u32 = 40;
 
+/// Drain ticks before such a row leaves at which it says so, for the window to fade it: 200 ms.
+const LEAVING_TICKS: u32 = 4;
+
 /// How often a paused job looks whether it may go on.
 const PAUSE_POLL: Duration = Duration::from_millis(50);
 
@@ -939,6 +942,7 @@ impl Job {
             status,
             fraction,
             details: None,
+            leaving: false,
         }
     }
 }
@@ -1313,7 +1317,6 @@ pub enum RowState {
 }
 
 /// One row of the Transfers window.
-#[allow(dead_code)] // Read by the Transfers window (x9 A2, the next task).
 #[derive(Debug, Clone)]
 pub struct Row {
     pub id: JobId,
@@ -1328,6 +1331,8 @@ pub struct Row {
     /// The bar, `0.0..=1.0`; `None` when the total is not known.
     pub fraction: Option<f32>,
     pub details: Option<Details>,
+    /// The job ended and its row is about to be removed.
+    pub leaving: bool,
 }
 
 /// The queue of jobs and the session's copy choices.
@@ -1436,7 +1441,6 @@ impl Transfers {
 
     /// The rows of the Transfers window, in the order the jobs were added: running, waiting and
     /// those that ended and have not left yet.
-    #[allow(dead_code)] // Read by the Transfers window (x9 A2, the next task).
     pub fn rows(&self) -> Vec<Row> {
         let running = self.running.iter().map(|running| {
             let job = &running.job;
@@ -1697,6 +1701,10 @@ impl Transfers {
             fraction(job.progress.bytes, job.progress.total_bytes)
         };
         let mut row = job.row(state, notice.text.clone(), bar);
+        // An ended copy is no longer "Copying": the words of what was done.
+        if matches!(state, RowState::Done | RowState::Problems) && kind != Kind::Compress {
+            row.title = row.title.replacen(kind.doing(), kind.done(), 1);
+        }
         row.details = notice.details.clone();
         self.ended.push(Ended { row, ticks_left });
         if !quiet {
@@ -1709,9 +1717,14 @@ impl Transfers {
     /// reads the channels, measures the speeds and counts how long each job has run.
     fn tick(&mut self, elapsed: Duration) -> Ticked {
         let rows = self.ended.len();
+        let mut leaving = false;
         self.ended.retain_mut(|ended| match &mut ended.ticks_left {
             Some(left) => {
                 *left = left.saturating_sub(1);
+                if *left == LEAVING_TICKS {
+                    ended.row.leaving = true;
+                    leaving = true;
+                }
                 *left > 0
             }
             None => true,
@@ -1720,7 +1733,7 @@ impl Transfers {
             drained: self.drain_messages(),
             show: 0,
         };
-        ticked.drained.changed |= rows != self.ended.len();
+        ticked.drained.changed |= leaving || rows != self.ended.len();
         for running in &mut self.running {
             running.ticks = running.ticks.saturating_add(1);
             if running.ticks == SHOW_AFTER_TICKS {
@@ -1819,7 +1832,6 @@ impl Transfers {
     // ---- entry points that need the app ----------------------------------------------------
 
     /// Holds the running job `id` at its next step.
-    #[allow(dead_code)] // The Transfers window (x9 A2, the next task) calls it.
     pub fn pause(&mut self, id: JobId, cx: &mut Context<Self>) {
         if self.set_paused(id, true) {
             cx.notify();
@@ -1827,7 +1839,6 @@ impl Transfers {
     }
 
     /// Lets the paused job `id` go on.
-    #[allow(dead_code)] // The Transfers window (x9 A2, the next task) calls it.
     pub fn resume(&mut self, id: JobId, cx: &mut Context<Self>) {
         if self.set_paused(id, false) {
             cx.notify();
@@ -1835,7 +1846,6 @@ impl Transfers {
     }
 
     /// Stops the job `id`, running or waiting.
-    #[allow(dead_code)] // The Transfers window (x9 A2, the next task) calls it.
     pub fn cancel_job(&mut self, id: JobId, cx: &mut Context<Self>) {
         self.cancel_now(id);
         // A job that left the queue no longer holds its devices against those behind it.
@@ -1844,7 +1854,6 @@ impl Transfers {
     }
 
     /// Dismisses the row of the ended job `id`, and its footer notice.
-    #[allow(dead_code)] // The Transfers window (x9 A2, the next task) calls it.
     pub fn dismiss_row(&mut self, id: JobId, cx: &mut Context<Self>) {
         self.dismiss_row_now(id);
         cx.notify();
@@ -2681,7 +2690,7 @@ mod tests {
         );
         let row = &transfers.rows()[0];
         assert_eq!((row.state, row.fraction), (RowState::Done, Some(1.0)));
-        assert!(row.title.starts_with("Copying 2 items"), "{}", row.title);
+        assert!(row.title.starts_with("Copied 2 items"), "{}", row.title);
         assert!(transfers.notice().is_none());
         let done = transfers.finished.pop().expect("the window is told");
         assert_eq!(done.text.as_deref(), Some("Copy"));

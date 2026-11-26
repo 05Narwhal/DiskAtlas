@@ -32,7 +32,7 @@ use gpui::{
 
 use crate::components::sidebar::tooltip;
 use crate::keymap::{BUTTON, COPY_DETAILS, COPY_STRIP, controls, transfers as actions};
-use crate::state::transfers::Transfers;
+use crate::state::transfers::{Details, Transfers};
 use crate::theme::{
     Colors, Theme, metrics, motion,
     scale::{elevation, radius, space, text},
@@ -298,53 +298,14 @@ impl Render for DetailsPanel {
         let close_focus = self.focus.clone();
         let at = self.anchor.get();
 
-        let mut body = div()
+        let body = div()
             .id("copy-details-body")
             .flex()
             .flex_col()
             .gap(space::S8)
             .max_h(metrics::PROPERTIES_MIN_HEIGHT)
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(text::BODY.size)
-                    .child(SharedString::from(details.heading)),
-            )
-            .children(details.lines.into_iter().map(|line| {
-                div()
-                    .text_color(colors.ink2)
-                    .child(SharedString::from(line))
-            }));
-        if !details.failures.is_empty() {
-            body = body.child(
-                div()
-                    .mt(space::S4)
-                    .font_weight(FontWeight::BOLD)
-                    .child("Could not be read"),
-            );
-            body = body.children(details.failures.into_iter().map(|(path, error)| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(div().child(SharedString::from(path)))
-                    .child(
-                        div()
-                            .text_color(colors.ink3)
-                            .child(SharedString::from(error)),
-                    )
-            }));
-        }
-        if details.more > 0 {
-            body = body.child(
-                div()
-                    .text_color(colors.ink3)
-                    .child(SharedString::from(format!(
-                        "and {} more",
-                        crate::format::grouped(details.more)
-                    ))),
-            );
-        }
+            .overflow_y_scroll();
+        let body = details_body(body, details, &colors);
 
         let panel = div()
             .id("copy-details")
@@ -405,6 +366,48 @@ impl Render for DetailsPanel {
                 .with_priority(2),
             )
     }
+}
+
+/// Fills `body` with what `details` says: the heading, a line per kind of problem and the first
+/// failures. The footer's panel and the rows of the Transfers window draw the same thing.
+pub fn details_body(mut body: Stateful<Div>, details: Details, colors: &Colors) -> Stateful<Div> {
+    let ink3 = colors.ink3;
+    let ink2 = colors.ink2;
+    body = body
+        .child(
+            div()
+                .font_weight(FontWeight::BOLD)
+                .text_size(text::BODY.size)
+                .child(SharedString::from(details.heading)),
+        )
+        .children(
+            details
+                .lines
+                .into_iter()
+                .map(|line| div().text_color(ink2).child(SharedString::from(line))),
+        );
+    if !details.failures.is_empty() {
+        body = body.child(
+            div()
+                .mt(space::S4)
+                .font_weight(FontWeight::BOLD)
+                .child("Could not be read"),
+        );
+        body = body.children(details.failures.into_iter().map(|(path, error)| {
+            div()
+                .flex()
+                .flex_col()
+                .child(div().child(SharedString::from(path)))
+                .child(div().text_color(ink3).child(SharedString::from(error)))
+        }));
+    }
+    if details.more > 0 {
+        body = body.child(div().text_color(ink3).child(SharedString::from(format!(
+            "and {} more",
+            crate::format::grouped(details.more)
+        ))));
+    }
+    body
 }
 
 /// Records where an element is drawn into `cell`: a zero-size-cost canvas that fills its parent.
