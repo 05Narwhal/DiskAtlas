@@ -82,3 +82,5 @@ Verify A1c by hand or with `own-a1c.ps1` when the PC is idle (record the file co
 ## Next
 
 A3 (copy and paste everywhere, spec §2.3). Lane C: accept A1c and A2 `unsafe`.
+
+A3 start: rebase on `dev` first. It has 6 commits this branch does not (B6, B7, C3a) touching `views/explorer.rs`, `state/listing.rs`, `state/settings.rs`, `theme/mod.rs`, `main.rs`; not rebased in session 5, since the fast-forward is blocked anyway. Check there whether lane C recorded A1c and A2 as accepted.
