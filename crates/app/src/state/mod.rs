@@ -55,6 +55,7 @@ pub mod recycle;
 pub mod rename;
 pub mod saved_sizes;
 pub mod scoped_search;
+pub mod scroll_memory;
 pub mod search;
 pub mod search_tags;
 pub mod selection;

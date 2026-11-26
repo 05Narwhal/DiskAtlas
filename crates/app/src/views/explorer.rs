@@ -605,6 +605,10 @@ pub struct Explorer {
     focus: FocusHandle,
     /// The folder the scroll position belongs to.
     shown: Option<(SourceId, NodeId)>,
+    /// Where the folders left lately were scrolled to (x9 item 20).
+    scroll_memory: crate::state::scroll_memory::ScrollMemory<(SourceId, NodeId), gpui::Point<Pixels>>,
+    /// A remembered offset to put back once the folder shown is listed.
+    scroll_restore: Option<gpui::Point<Pixels>>,
     /// The folder the label pass ran over (S8 part c), and the pass while it runs.
     label_pass: Option<(SourceId, NodeId)>,
     label_task: Option<gpui::Task<()>>,
@@ -726,6 +730,12 @@ impl Explorer {
                 }
                 this.start_label_pass(&listing, cx);
                 this.apply_pending_select(&listing, window, cx);
+                if this.scroll_restore.is_some()
+                    && matches!(listing.read(cx).state(), LoadState::Ready)
+                    && let Some(offset) = this.scroll_restore.take()
+                {
+                    this.scroll.0.borrow().base_handle.set_offset(offset);
+                }
                 cx.notify();
             }),
             cx.subscribe(
@@ -775,6 +785,8 @@ impl Explorer {
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             shown: None,
+            scroll_memory: Default::default(),
+            scroll_restore: None,
             typed: TypeBuffer::default(),
             allow_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             menu: MenuSlot::default(),
@@ -805,6 +817,12 @@ impl Explorer {
             self.slide = self.shown.and(shown).map(|_| Slide::Waiting {
                 offset: slide_offset(self.shown_depth, depth),
             });
+            let now = Instant::now();
+            let left = self.scroll.0.borrow().base_handle.offset();
+            if let Some(old) = self.shown {
+                self.scroll_memory.leave(old, left, now);
+            }
+            self.scroll_restore = shown.and_then(|key| self.scroll_memory.arrive(&key, now));
             self.shown = shown;
             self.shown_depth = depth;
             self.hover = None;
@@ -2183,9 +2201,16 @@ impl Explorer {
         };
         let this = cx.entity();
         if HostPath::of(listing, position, cx).is_none() {
+            // The release of a press inside a selection (x9 item 11) must reach every row, drag
+            // source or not: without it a plain click after Ctrl+A never narrows the selection.
+            let on_release_only = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                this.release_row(position, cx);
+            });
             // Not the host's: only a plain row of a disk, image or archive drags out.
             if listing.in_results() || listing.source_facts(cx).is_none_or(|facts| facts.host) {
-                return None;
+                return Some(Box::new(move |element: Stateful<Div>| {
+                    element.on_click(on_release_only)
+                }));
             }
             // A writable folder of a phone or camera also takes host files dropped on it.
             let takes_files = listing
@@ -2208,6 +2233,7 @@ impl Explorer {
                     }
                 });
             return Some(Box::new(move |element: Stateful<Div>| {
+                let element = element.on_click(on_release_only);
                 let element = element.on_drag(DragEntries::default(), move |dragged, _, _, cx| {
                     let selection =
                         this.update(cx, |this, cx| this.drag_start_entries(position, cx));

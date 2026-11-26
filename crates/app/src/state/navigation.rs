@@ -327,6 +327,17 @@ impl History {
     }
 }
 
+impl Arrival {
+    /// The same arrival without a row to select: going up lands on the folder as it is, with
+    /// nothing selected (x9 item 12).
+    fn unfocused(self) -> Self {
+        Self {
+            focus: None,
+            ..self
+        }
+    }
+}
+
 /// The current folder changed.
 pub enum NavigationEvent {
     /// A move happened. `focus` is the row name the list should put its cursor on.
@@ -407,19 +418,19 @@ impl Navigation {
     /// Goes to the parent folder.
     pub fn go_up(&mut self, cx: &mut Context<Self>) {
         let arrival = self.history.go_up();
-        Self::arrived(arrival, cx);
+        Self::arrived(arrival.map(Arrival::unfocused), cx);
     }
 
     /// Goes to the crumb at `depth` of the current path.
     pub fn go_to_crumb(&mut self, depth: usize, cx: &mut Context<Self>) {
         let arrival = self.history.go_to_crumb(depth);
-        Self::arrived(arrival, cx);
+        Self::arrived(arrival.map(Arrival::unfocused), cx);
     }
 
     /// Goes to the segment at `depth` of the whole breadcrumb, archive path included.
     pub fn go_to_flat_crumb(&mut self, depth: usize, cx: &mut Context<Self>) {
         let arrival = self.history.go_to_flat(depth);
-        Self::arrived(arrival, cx);
+        Self::arrived(arrival.map(Arrival::unfocused), cx);
     }
 
     /// Steps back in history.

@@ -29,3 +29,11 @@
 - Checks: `cargo test -p disk-atlas columns` 8 pass (new `fitting_an_empty_column_restores_its_default`); clippy `-D warnings` clean.
 - Not done: dark screenshot (input injection still does not reach the window from this session). Do by eye in unit F: click right of the crumbs; open the HFS+ image page.
 - B7a still waits on screenshots; B7b on Julian's pick.
+
+## B3: selection, return, scroll (items 11, 12, 20)
+- Item 11 cause: a press inside a multi-selection waits for the release (`collapse_on_release`), but the release is the row's `on_click`, hung only by `dnd_decorate`. Rows of a disk, image or archive (the HFS+ repro) and result rows got no `on_click`, so the plain click never narrowed the selection. Fixed in `dnd_decorate`: those rows now get the release handler (disk rows) or a release-only decorate (results, host-less).
+- Item 12: `Navigation::go_up`, `go_to_crumb`, `go_to_flat_crumb` drop the focus (`Arrival::unfocused`); Back/Forward and opening a child already had none. `navigate_focus` (reveal a search result) still selects, on purpose.
+- Item 20: `state/scroll_memory.rs` (10 min, cap 64, oldest out, key = source + node); `Explorer::follow_folder` stores the offset on leaving and `scroll_restore` puts it back when the listing is Ready. No selection restored.
+- Checks: `cargo test -p disk-atlas scroll_memory` 2 pass, `navigation` 10 pass; clippy `-D warnings` clean.
+- Not done: by-eye checks (Ctrl+A then click on the HFS+ image; go up; back within 10 min restores scroll) and screenshots: the window was not driven. Unit F. If the scroll is not restored on a big folder, the offset is probably clamped before the rows are measured: restore a frame later.
+- Unsafe asks: none.
