@@ -49,7 +49,8 @@ Lane B of .claude/docs/x8-lanes.md. Do unit B<n> only. Read the Rules there, the
 |---|---|---|---|---|
 | A1 ◆ | The `RefCell already borrowed` crash and the system-wide hang (*R*). | §1 | Opus / **high** | Kill timer on every repro run; never reproduce the freeze with Seelen UI up |
 | A2 ◆ | Drag out to other windows, the desktop and other apps. | §3 | Opus / **high** | After A1 (uses its off-dispatch thread); probe the threading first; rebase on B1 first. A2b (stall) and A2c (own-window drop crash) done |
-| A3 | **The drag image outside the window** (Julian, 2026-11-26): the dragged items visible under the pointer everywhere, like Explorer, in our own clean design, not the shell's blank box. Then the unchecked drops. | §3, "Changes during build" A2c lines | Opus / **high** | See the A3 brief in `x8-progress/lane-a.md` |
+| A3 | **The drag image outside the window** (Julian, 2026-11-26): the dragged items visible under the pointer everywhere, like Explorer, in our own clean design, not the shell's blank box. Then the unchecked drops. | §3, "Changes during build" A2c lines | Opus / **high** | See the A3 brief in `x8-progress/lane-a.md`. Image done; "+ Copy" a known limit |
+| A3b | The unchecked drops with the image on (desktop, Explorer, browser, Ctrl, Escape, no-host toast, 1,000 files traced); the second-window `RefCell` lines seen once. | §3 | Opus / high | List in `x8-progress/lane-a.md` under A3 |
 
 At the start of every A session, review any `unsafe` that lane B left as an ask in `lane-b.md`, and record "accepted" or the fixes.
 

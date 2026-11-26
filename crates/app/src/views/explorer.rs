@@ -40,7 +40,7 @@ use crate::components::bar_items;
 use crate::components::command_bar::{self, BarFacts, Cmd, Press};
 use crate::components::compress_sheet::{self, CompressSheet, CompressSheetEvent};
 use crate::components::customize;
-use crate::components::drag_ghost::DragGhost;
+use crate::components::drag_ghost::{DragGhost, Look as DragLook};
 use crate::components::file_row::{
     FileRow, FolderCache, columns, fit_width, folder_cell, kind_cell, modified_cell, name_cell,
     resizable, resource_cell, row_frame, size_cell,
@@ -2273,7 +2273,7 @@ impl Explorer {
                     .on_drag(dragged.clone(), move |dragged, _, _, cx| {
                         let paths = this.update(cx, |this, cx| this.drag_start(position, cx));
                         let count = paths.len().max(1);
-                        dragged.set(paths);
+                        dragged.set(paths, name.clone(), glyph);
                         cx.new(|_| DragGhost {
                             name: name.clone(),
                             glyph,
@@ -2441,7 +2441,7 @@ impl Explorer {
     fn leave_window(
         &mut self,
         at: gpui::Point<Pixels>,
-        paths: Option<Vec<std::path::PathBuf>>,
+        paths: Option<(Vec<std::path::PathBuf>, Option<DragLook>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2459,12 +2459,12 @@ impl Explorer {
         cx.stop_active_drag(window);
         self.collapse_on_release = None;
         self.spring = None;
-        let Some(paths) = paths else {
+        let Some((paths, look)) = paths else {
             self.ops_notice = Some(dnd::NO_HOST_DRAG.into());
             cx.notify();
             return;
         };
-        let Some(drag) = crate::platform::shell::DragOut::new(window, paths) else {
+        let Some(drag) = crate::platform::shell::DragOut::new(window, paths, look) else {
             return;
         };
         // Never inside this handler (spec x8 §1): the task runs from GPUI's posted message,
@@ -4268,9 +4268,14 @@ impl Render for Explorer {
                 this.edge_scroll(event, cx);
                 let at = event.event.position;
                 if dnd::outside(at, window.viewport_size()) {
-                    let paths = event.drag(cx).get();
-                    let paths = paths.iter().map(|item| item.path().to_path_buf());
-                    this.leave_window(at, Some(paths.collect()), window, cx);
+                    let drag = event.drag(cx);
+                    let (items, face) = (drag.get(), drag.face());
+                    let paths: Vec<_> =
+                        items.iter().map(|item| item.path().to_path_buf()).collect();
+                    let look = face.map(|(name, glyph)| {
+                        DragLook::new(&name, glyph, paths.len().max(1), window, cx)
+                    });
+                    this.leave_window(at, Some((paths, look)), window, cx);
                 }
             }),
         )

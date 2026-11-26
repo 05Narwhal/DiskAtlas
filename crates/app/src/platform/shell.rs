@@ -303,11 +303,22 @@ pub struct DragOut {
     /// The shell's item IDs for `paths`, from `prepare`; `None` until then or when it failed.
     #[cfg(windows)]
     ids: Option<win::ItemIds>,
+    /// The ghost to paint as the drag image, until `prepare` paints it into `picture`.
+    #[cfg(windows)]
+    look: Option<crate::components::drag_ghost::Look>,
+    /// The drag image; without one the shell shows a blank box (A2c).
+    #[cfg(windows)]
+    picture: Option<crate::components::drag_ghost::Picture>,
 }
 
 impl DragOut {
-    /// `None` off Windows, with no paths, or when the window has no Win32 handle.
-    pub fn new(window: &Window, paths: Vec<PathBuf>) -> Option<DragOut> {
+    /// `None` off Windows, with no paths, or when the window has no Win32 handle. `look` is the
+    /// ghost the OS shows under the pointer (spec x8 §3, A3).
+    pub fn new(
+        window: &Window,
+        paths: Vec<PathBuf>,
+        look: Option<crate::components::drag_ghost::Look>,
+    ) -> Option<DragOut> {
         #[cfg(windows)]
         {
             let hwnd = win::hwnd(window)?;
@@ -319,11 +330,13 @@ impl DragOut {
                 hwnd,
                 paths,
                 ids: None,
+                look,
+                picture: None,
             })
         }
         #[cfg(not(windows))]
         {
-            let _ = (window, paths);
+            let _ = (window, paths, look);
             None
         }
     }
@@ -345,6 +358,18 @@ impl DragOut {
                 took = ?started.elapsed(),
                 "drag out: item ids"
             );
+            if this.ids.is_some() {
+                let started = std::time::Instant::now();
+                this.picture = this
+                    .look
+                    .take()
+                    .and_then(|look| crate::components::drag_ghost::picture(&look));
+                tracing::debug!(
+                    painted = this.picture.is_some(),
+                    took = ?started.elapsed(),
+                    "drag out: image"
+                );
+            }
             this
         }
         #[cfg(not(windows))]
@@ -367,7 +392,7 @@ impl DragOut {
             let Some(ids) = &self.ids else {
                 return DragOutcome::Cancelled;
             };
-            win::drag_out(self.hwnd, ids)
+            win::drag_out(self.hwnd, ids, self.picture.as_ref())
         }
         #[cfg(not(windows))]
         DragOutcome::Cancelled
@@ -509,11 +534,11 @@ mod win {
     use windows::Foundation::TypedEventHandler;
     use windows::Storage::{IStorageItem, StorageFile, StorageFolder};
     use windows::Win32::Foundation::GENERIC_READ;
+    use windows::Win32::Foundation::{COLORREF, POINT, PROPERTYKEY, RPC_E_CHANGED_MODE, SIZE};
     use windows::Win32::Foundation::{E_FAIL, ERROR_CANCELLED, HWND};
-    use windows::Win32::Foundation::{PROPERTYKEY, RPC_E_CHANGED_MODE, SIZE};
     use windows::Win32::Graphics::Gdi::{
-        BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
-        GetObjectW, HBITMAP, HGDIOBJ, ReleaseDC,
+        BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateDIBSection, DIB_RGB_COLORS, DeleteObject,
+        GetDC, GetDIBits, GetObjectW, HBITMAP, HGDIOBJ, ReleaseDC,
     };
     use windows::Win32::Graphics::Imaging::{
         CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICBitmapSource,
@@ -542,11 +567,16 @@ mod win {
         SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY,
     };
     use windows::Win32::UI::Shell::{
+        CLSID_DragDropHelper, DSH_ALLOWDROPDESCRIPTIONTEXT, IDragSourceHelper2, SHDRAGIMAGE,
+    };
+    use windows::Win32::UI::Shell::{
         DesktopWallpaper, IDataTransferManagerInterop, IDesktopWallpaper, ILCombine, IShellFolder,
         OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OAIF_REGISTER_EXT, OPENASINFO, SHBindToObject,
         SHCreateDataObject, SHCreateMemStream, SHDoDragDrop, SHGetDesktopFolder, SHOpenWithDialog,
         SHParseDisplayName,
     };
+
+    use crate::components::drag_ghost::Picture;
     use windows::Win32::UI::Shell::{
         SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHGetImageList,
         SHIL_EXTRALARGE, SHIL_JUMBO, SHIL_LARGE, SHIL_SMALL,
@@ -1396,7 +1426,93 @@ mod win {
         .map(crate::platform::drop_data::movable_hdrop)
     }
 
-    pub(super) fn drag_out(hwnd: isize, ids: &ItemIds) -> DragOutcome {
+    /// Gives `data` our ghost as its drag image (A3), so `SHDoDragDrop` does not ask the window
+    /// for one (GPUI never answers, and the shell then draws a blank box). The shell still draws
+    /// a target's drop description ("Move to Desktop") under it. False when the shell refused;
+    /// the drag then goes on with the blank box.
+    fn set_drag_image(data: &IDataObject, picture: &Picture) -> bool {
+        let (Ok(width), Ok(height)) = (i32::try_from(picture.width), i32::try_from(picture.height))
+        else {
+            return false;
+        };
+        let Some(len) = (picture.width as usize)
+            .checked_mul(picture.height as usize)
+            .and_then(|n| n.checked_mul(4))
+        else {
+            return false;
+        };
+        if width == 0 || height == 0 || picture.bgra.len() != len {
+            return false;
+        }
+        // SAFETY: plain COM creation on this thread, where OLE is initialised (`drag_out`).
+        let Ok(helper) = (unsafe {
+            CoCreateInstance::<_, IDragSourceHelper2>(
+                &CLSID_DragDropHelper,
+                None,
+                CLSCTX_INPROC_SERVER,
+            )
+        }) else {
+            return false;
+        };
+        // SAFETY: plain call on a live helper. Without this flag the shell leaves out the
+        // target's drop description under a custom image.
+        let _ = unsafe { helper.SetFlags(DSH_ALLOWDROPDESCRIPTIONTEXT.0 as u32) };
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                // Negative height: top-down rows, as `Picture` holds them.
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: 0, // BI_RGB
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `info` describes a 32-bit top-down DIB and outlives the call; `bits` is a live
+        // local that receives the section's memory. No DC is needed for DIB_RGB_COLORS.
+        let Ok(bitmap) =
+            (unsafe { CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) })
+        else {
+            return false;
+        };
+        if bits.is_null() {
+            // SAFETY: a bitmap this function created and nobody else holds.
+            let _ = unsafe { DeleteObject(HGDIOBJ(bitmap.0)) };
+            return false;
+        }
+        // SAFETY: the section holds `width * height * 4` bytes (32 bpp, rows of `width * 4`
+        // bytes, no padding at 32 bpp), which is `len`, checked equal to the source's length.
+        unsafe { std::ptr::copy_nonoverlapping(picture.bgra.as_ptr(), bits.cast::<u8>(), len) };
+        let image = SHDRAGIMAGE {
+            sizeDragImage: SIZE {
+                cx: width,
+                cy: height,
+            },
+            ptOffset: POINT {
+                x: picture.pointer.0,
+                y: picture.pointer.1,
+            },
+            hbmpDragImage: bitmap,
+            // CLR_NONE: per-pixel alpha, no colour key.
+            crColorKey: COLORREF(0xFFFF_FFFF),
+        };
+        // SAFETY: `image` and `data` are live for the call. On success the helper owns the
+        // bitmap; on failure it is still ours, so it is deleted here.
+        match unsafe { helper.InitializeFromBitmap(&image, data) } {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::debug!(%error, "drag out: image refused");
+                // SAFETY: the helper did not take the bitmap; nobody else holds it.
+                let _ = unsafe { DeleteObject(HGDIOBJ(bitmap.0)) };
+                false
+            }
+        }
+    }
+
+    pub(super) fn drag_out(hwnd: isize, ids: &ItemIds, picture: Option<&Picture>) -> DragOutcome {
         ensure_com();
         let Some(_ole) = OleGuard::new() else {
             return DragOutcome::Cancelled;
@@ -1405,7 +1521,13 @@ mod win {
         let Some(data) = data_object_for(ids) else {
             return DragOutcome::Cancelled;
         };
-        tracing::debug!(items = ids.0.len(), took = ?started.elapsed(), "drag out: data object");
+        let imaged = picture.is_some_and(|picture| set_drag_image(&data, picture));
+        tracing::debug!(
+            items = ids.0.len(),
+            imaged,
+            took = ?started.elapsed(),
+            "drag out: data object"
+        );
         let allowed = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
         // SAFETY: `data` is a live data object and OLE is initialised on this thread; a null drop
         // source selects the shell's default. The call runs the modal loop and returns the effect.
@@ -1519,6 +1641,34 @@ mod win {
             assert_eq!(seen, paths);
             // A normal target (GlobalLock on the handle) still reads the same list.
             assert_eq!(dropped_files(&data), paths);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        /// A3: the shell takes our painted ghost as the drag image of the wrapped data object
+        /// (its `SetData` reaches the shell's object), and refuses nothing it should keep; a
+        /// picture whose bytes do not match its size is not handed over.
+        #[test]
+        fn the_shell_takes_our_ghost_as_the_drag_image() {
+            let root =
+                std::env::temp_dir().join(format!("da-drag-image-test-{}", std::process::id()));
+            std::fs::create_dir_all(&root).unwrap();
+            let path = root.join("a.txt");
+            std::fs::write(&path, b"x").unwrap();
+            let paths = vec![path];
+            let ids = crate::platform::com_thread::run(|| item_ids(&paths)).expect("item ids");
+            ensure_com();
+            let _ole = OleGuard::new().expect("ole");
+            let data = data_object_for(&ids).expect("data object");
+            let mut picture = Picture {
+                width: 40,
+                height: 20,
+                bgra: vec![200; 40 * 20 * 4],
+                pointer: (2, 10),
+            };
+            assert!(set_drag_image(&data, &picture));
+            assert_eq!(dropped_files(&data), paths);
+            picture.bgra.pop();
+            assert!(!set_drag_image(&data, &picture));
             let _ = std::fs::remove_dir_all(&root);
         }
     }

@@ -22,18 +22,33 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Default)]
 pub struct DragPaths {
     paths: std::sync::Arc<std::sync::Mutex<Vec<crate::ops::HostPath>>>,
+    /// The ghost's name and glyph, for the OS drag image when the drag leaves the window.
+    face: std::sync::Arc<std::sync::Mutex<Option<(gpui::SharedString, crate::theme::Glyph)>>>,
 }
 
 impl DragPaths {
     /// Filled when the drag starts, once the selection that travels is known.
-    pub fn set(&self, paths: Vec<crate::ops::HostPath>) {
+    pub fn set(
+        &self,
+        paths: Vec<crate::ops::HostPath>,
+        name: gpui::SharedString,
+        glyph: crate::theme::Glyph,
+    ) {
         if let Ok(mut held) = self.paths.lock() {
             *held = paths;
+        }
+        if let Ok(mut face) = self.face.lock() {
+            *face = Some((name, glyph));
         }
     }
 
     pub fn get(&self) -> Vec<crate::ops::HostPath> {
         self.paths.lock().map(|p| p.clone()).unwrap_or_default()
+    }
+
+    /// The ghost's name and glyph, once the drag has started.
+    pub fn face(&self) -> Option<(gpui::SharedString, crate::theme::Glyph)> {
+        self.face.lock().ok().and_then(|face| face.clone())
     }
 }
 

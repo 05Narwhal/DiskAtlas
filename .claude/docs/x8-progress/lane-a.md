@@ -10,6 +10,16 @@ The committed `Cargo.toml` points at atlas crates `0.1` by path; the local crate
 
 None asked yet.
 
+## A3 (session 6, 2026-11-26): drag image built; the unchecked drops left for A3b
+
+- Unsafe from lane B: none asked. A3 adds `shell::win::set_drag_image` (COM helper, DIB section, copy, `InitializeFromBitmap`, `DeleteObject` on refusal), each block with `// SAFETY:`; accepted by the lane A lead.
+- **Built** (spec "Changes during build", A3 lines): `drag_ghost::Look` + `drag_ghost::picture` (resvg, no new dependency), `DragPaths` carries the ghost's name and glyph, `DragOut::new(window, paths, look)` paints in `prepare`, `win::drag_out` sets the image. Tests: `the_drag_image_is_the_ghost_not_a_blank_box`, `a_hostile_name_is_escaped_and_cut_to_the_width`, `the_shell_takes_our_ghost_as_the_drag_image`, plus the A2 tests; clippy `-D warnings` and fmt clean.
+- **By hand** (debug, kill timer 120 s, scratch files, settings backed up and restored; `theme = light` for the light run): 3 files over a second window, dark and light, captured mid-drag (`shots/x8/a3-drag-image-{dark,light}.png`): icon, name, badge "3", shell's "+ Copy" under it. A drop into the second window moved all 3, app alive, no `RefCell` line. Paint 4–6 ms off the UI thread, data object + image 2.0–2.5 ms on it.
+- "+ Copy" over our own window: known limit, needs a GPUI patch (spec line); not asked.
+- Seen in the log, **not from this session**: three `RefCell already borrowed` at `gpui-0.2.2/src/window.rs:1034/1053/1065`, 14:18:18 UTC, 0.4 s after the A2c session's `--new-window` second window opened. None in this session's five runs. If it repeats, it is an A1-type re-entrancy on opening a second window: worth one look in A3b.
+- **A3b, next (Opus or Sonnet, high):** the unchecked drops, with the image on: the desktop (move and Ctrl copy), Explorer, a browser drop zone (scratch file only), Escape, the no-host-path toast (open a .zip in the app, drag a row out), and one 1,000-file drag traced (UI-thread time with the image must stay within a few ms of 18–21 ms). Then the second-window `RefCell` lines above.
+- Helpers in this session's scratchpad (may be gone): `a3.ps1` (two windows, `-Escape`, `-One`, `-Probe` captures the source window first; rows start at screen y 414 with the window at 0,100 1100×800, since the storage bar), `a2probe.ps1`. A `disk-atlas` process with no readable path (pid 61648, not lane A's) was running; left alone.
+
 ## A2c (session 5, 2026-11-26): own-window drop crash fixed; drag image found blank (A3)
 
 - Unsafe from lane B: none asked. A2c adds `platform/drop_data.rs` (COM `IDataObject` wrapper and a `GlobalAlloc` copy, module-wide `#![allow(unsafe_code)]`, every block with `// SAFETY:`); accepted by the lane A lead.

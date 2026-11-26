@@ -72,6 +72,11 @@ pub fn ui_family() -> SharedString {
         .unwrap_or_else(|| SharedString::new_static(UI_FONT))
 }
 
+/// The bundled interface face's regular file, for painting outside GPUI (the drag image).
+pub fn ui_regular() -> &'static [u8] {
+    REGULAR
+}
+
 /// The monospaced family now.
 pub fn mono_family() -> SharedString {
     ACTIVE
