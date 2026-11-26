@@ -160,6 +160,9 @@ pub struct IndexStore {
     service: HashMap<SourceId, ServiceLive>,
     /// Sources the service failed for: they use the scan, the cache and the watcher.
     no_service: HashSet<SourceId>,
+    /// The saved entry count of each build that has counted nothing yet: its saved index is
+    /// loading (X8 B3).
+    loading: HashMap<SourceId, u64>,
     /// The tasks that cut the views of each drive's index.
     view_tasks: HashMap<SourceId, Task<()>>,
     /// The windows, by the id of their `Search`.
@@ -243,6 +246,7 @@ impl IndexStore {
             views: HashMap::new(),
             service: HashMap::new(),
             no_service: HashSet::new(),
+            loading: HashMap::new(),
             view_tasks: HashMap::new(),
             windows: HashMap::new(),
             kinds: HashMap::new(),
@@ -316,6 +320,20 @@ impl IndexStore {
             IndexState::Building { .. } => self.fractions.get(&id).copied(),
             _ => None,
         }
+    }
+
+    /// The entry count of the saved index being loaded for `source` (or its drive), while
+    /// its build has counted nothing yet (X8 B3).
+    pub fn loading_saved(&self, source: SourceId) -> Option<u64> {
+        let id = self.covers.get(&source).copied().unwrap_or(source);
+        self.loading.get(&id).copied()
+    }
+
+    /// True while the ready index of `source` (or its drive) is a saved one that has not been
+    /// brought up to date yet (X8 B3).
+    pub fn catching_up(&self, source: SourceId) -> bool {
+        let id = self.covers.get(&source).copied().unwrap_or(source);
+        self.live.get(&id).is_some_and(|live| live.catching_up)
     }
 
     /// Where the index of `source` (or of the drive holding it) stands, and the volume's
@@ -721,6 +739,7 @@ impl IndexStore {
             self.kinds.remove(&id);
             self.kind_tasks.remove(&id);
             self.used.remove(&id);
+            self.loading.remove(&id);
             self.queue.remove(id);
             // Dropping the job sets its cancel flag.
             self.build_tasks.remove(&id);
@@ -980,6 +999,10 @@ impl IndexStore {
         let why = self.why.remove(&id).unwrap_or("queued");
         index_trace::line(|| format!("source {id:?}: build starts ({why})"));
         self.fractions.remove(&id);
+        self.loading.remove(&id);
+        // A drive that will be watched takes its saved index at once and catches up behind it.
+        let defer = self.sources.read(cx).is_local_host(id) && !self.covers.contains_key(&id);
+        let stale = Arc::new(AtomicBool::new(false));
         self.next_serial += 1;
         let serial = self.next_serial;
 
@@ -987,7 +1010,9 @@ impl IndexStore {
             let cancel = Arc::clone(&cancel);
             let progress = Arc::clone(&progress);
             let expected = Arc::clone(&expected);
+            let stale = Arc::clone(&stale);
             cx.spawn(async move |this, cx| {
+                let flag = Arc::clone(&stale);
                 let result = cx
                     .background_executor()
                     .spawn(async move {
@@ -1006,13 +1031,15 @@ impl IndexStore {
                                     &cancel,
                                     &progress,
                                     &expected,
+                                    defer.then_some(&*flag),
                                 )
                             },
                         )
                     })
                     .await;
                 this.update(cx, |this, cx| {
-                    this.finish_build(id, serial, result.result, result.mirror, cx);
+                    let stale = stale.load(Ordering::Relaxed);
+                    this.finish_build(id, serial, result.result, result.mirror, stale, cx);
                 })
                 .ok();
             })
@@ -1061,9 +1088,17 @@ impl IndexStore {
         if self.build_tasks.get(&id).map(|job| job.serial) != Some(serial) {
             return false;
         }
+        if entries > 0 {
+            self.loading.remove(&id);
+        } else if expected > 0 && self.loading.insert(id, expected) != Some(expected) {
+            cx.emit(IndexEvent::Changed);
+        }
         if let Some(IndexState::Building { entries: shown }) = self.indexes.get_mut(&id)
             && *shown != entries
         {
+            if *shown == 0 {
+                index_trace::line(|| format!("source {id:?}: first count shown, {entries}"));
+            }
             *shown = entries;
             if let Some(next) = fraction(entries, expected, self.fractions.get(&id).copied()) {
                 self.fractions.insert(id, next);
@@ -1091,7 +1126,10 @@ impl IndexStore {
     /// drive: a whole drive, or Home, which is indexed on its own when it is searched. The
     /// watcher starts on the background executor; the foreground then looks at what it
     /// collected every [`POLL`].
-    fn start_live(&mut self, source: SourceId, cx: &mut Context<Self>) {
+    ///
+    /// With `catching_up`, the index is a saved one: a compare of the whole drive runs as soon
+    /// as the watcher is up, so no change falls between the two.
+    fn start_live(&mut self, source: SourceId, catching_up: bool, cx: &mut Context<Self>) {
         self.stop_live(source, cx);
         let sources = self.sources.read(cx);
         // A source inside a drive is followed by the drive's watcher.
@@ -1107,6 +1145,7 @@ impl IndexStore {
         self.next_live += 1;
         let token = self.next_live;
         let mut live = Live::new(token, name, root.clone());
+        live.catching_up = catching_up;
         if let Some(IndexState::Ready(index)) = self.indexes.get(&source) {
             live.every = index_watch::refresh_every(index.len());
         }
@@ -1150,6 +1189,7 @@ impl IndexStore {
                 if let Some(live) = self.live.get_mut(&source) {
                     live.watcher = Some(watcher);
                 }
+                self.start_catch_up(source, cx);
                 true
             }
             Ok(watcher) => {
@@ -1161,10 +1201,27 @@ impl IndexStore {
             Err(error) => {
                 if current {
                     tracing::warn!(%error, "changes on this drive are not followed for search");
-                    self.live.remove(&source);
+                    // A saved index still gets its catch-up; the entry holds that job.
+                    if self.live.get(&source).is_some_and(|live| live.catching_up) {
+                        self.start_catch_up(source, cx);
+                    } else {
+                        self.live.remove(&source);
+                    }
                 }
                 false
             }
+        }
+    }
+
+    /// Starts the first compare of a saved index with its drive, if one is owed.
+    fn start_catch_up(&mut self, source: SourceId, cx: &mut Context<Self>) {
+        if self
+            .live
+            .get(&source)
+            .is_some_and(|live| live.catching_up && live.job.is_none())
+        {
+            let now = std::time::Instant::now();
+            self.start_live_refresh(source, Plan::CatchUp, now, cx);
         }
     }
 
@@ -1184,21 +1241,29 @@ impl IndexStore {
             return true;
         }
         if live.job.is_none() && index_watch::save_due(live.unsaved, live.last_save, now) {
-            live.unsaved = false;
-            live.last_save = now;
-            if let (Some(IndexState::Ready(index)), Some(dicts)) =
-                (self.indexes.get(&source), self.dicts.get(&source))
-            {
-                let (index, dicts) = (Arc::clone(index), Arc::clone(dicts));
-                cx.background_executor()
-                    .spawn(async move {
-                        let _background = Background::enter();
-                        save_live_index(&index, &dicts);
-                    })
-                    .detach();
-            }
+            self.save_now(source, cx);
         }
         true
+    }
+
+    /// Saves the ready index of the watched `source` on the background executor.
+    fn save_now(&mut self, source: SourceId, cx: &mut Context<Self>) {
+        let Some(live) = self.live.get_mut(&source) else {
+            return;
+        };
+        live.unsaved = false;
+        live.last_save = std::time::Instant::now();
+        if let (Some(IndexState::Ready(index)), Some(dicts)) =
+            (self.indexes.get(&source), self.dicts.get(&source))
+        {
+            let (index, dicts) = (Arc::clone(index), Arc::clone(dicts));
+            cx.background_executor()
+                .spawn(async move {
+                    let _background = Background::enter();
+                    save_live_index(&index, &dicts);
+                })
+                .detach();
+        }
     }
 
     /// Refreshes the ready index of `source` on the background executor, as `plan` says.
@@ -1255,6 +1320,11 @@ impl IndexStore {
             return;
         };
         live.job = None;
+        // The footer stops saying "updating" however the first compare ended.
+        let caught_up = std::mem::take(&mut live.catching_up);
+        if caught_up {
+            cx.emit(IndexEvent::Changed);
+        }
         let (index, dicts) = match result {
             Ok(Some(done)) => done,
             Ok(None) => return,
@@ -1272,6 +1342,12 @@ impl IndexStore {
         live.unsaved = true;
         live.every = index_watch::refresh_every(index.len());
         self.install_refreshed(source, index, dicts, cx);
+        // The cache gets a caught-up index now, not at the next periodic save; the index is
+        // searchable while it is written.
+        if caught_up {
+            index_trace::line(|| format!("source {source:?}: caught-up index in place"));
+            self.save_now(source, cx);
+        }
     }
 
     /// A refreshed index replaces the ready one of `source`; the windows searching it run
@@ -1446,6 +1522,7 @@ impl IndexStore {
         serial: u64,
         result: Result<Option<(Index, Dictionaries)>, Error>,
         mirror: Option<Mirror>,
+        stale: bool,
         cx: &mut Context<Self>,
     ) {
         if self.build_tasks.get(&id).map(|job| job.serial) != Some(serial) {
@@ -1453,6 +1530,7 @@ impl IndexStore {
         }
         self.build_tasks.remove(&id);
         self.fractions.remove(&id);
+        self.loading.remove(&id);
         if self.running == Some(id) {
             self.running = None;
         }
@@ -1481,7 +1559,7 @@ impl IndexStore {
                     match mirror {
                         // Built from the service: its journal changes keep it current.
                         Some(mirror) => self.start_service_live(id, mirror, cx),
-                        None => self.start_live(id, cx),
+                        None => self.start_live(id, stale, cx),
                     }
                     self.refresh_views(id, cx);
                     self.refresh_pictures(id, cx);
@@ -1631,6 +1709,33 @@ mod tests {
                         .volume_progress(id(7))
                         .is_some_and(|p| p.phase == VolumePhase::Waiting)
                 );
+            });
+        });
+    }
+
+    /// X8 B3: while a saved index loads, nothing is counted yet; its saved count is known.
+    #[gpui::test]
+    fn a_loading_saved_index_reports_its_saved_count(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        cx.update(|cx| cx.set_global(Settings::defaults()));
+        let sources = cx.new(Sources::new);
+        let store = cx.new(|cx| IndexStore::new(sources, cx));
+        cx.update(|cx| {
+            store.update(cx, |store, cx| {
+                store
+                    .indexes
+                    .insert(id(7), IndexState::Building { entries: 0 });
+                let job = BuildJob {
+                    serial: 1,
+                    cancel: Arc::default(),
+                    _build: Task::ready(()),
+                    _progress: Task::ready(()),
+                };
+                store.build_tasks.insert(id(7), job);
+                store.apply_progress(id(7), 1, 0, 500, cx);
+                assert_eq!(store.loading_saved(id(7)), Some(500));
+                store.apply_progress(id(7), 1, 10, 500, cx);
+                assert_eq!(store.loading_saved(id(7)), None);
             });
         });
     }

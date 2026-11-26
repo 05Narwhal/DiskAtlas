@@ -15,3 +15,22 @@
 - Screenshot (dark, elevated, disk rows forced open by a temporary one-line change, since reverted): C: and "Server & Data" rows, "3 other partitions" + "Unallocated, 976.6 GB" on disk 0, "1 other partition" on disk 1. The EFI rename ("Basic data partition" to "EFI System") came after the shot and is covered by a test only.
 - For Julian's hand check (elevated run): open EFI and Recovery from "other partitions".
 - Seen in passing, not touched: the status bar read "indexing... 0 items" 25 s after launch (B3).
+
+## B3 indexing starts late: done (2026-11-26)
+- Cause, decisions and result: spec "Changes during build". Code: `state/search.rs` `run_job` (`catch_up` flag), `state/index_store.rs` (`start_catch_up`, `loading_saved`, `catching_up`, `save_now`), `state/index_watch.rs` `Plan::CatchUp`, footer in `components/statusbar.rs`, field in `components/search_field.rs`.
+- Traced timings (`DISK_ATLAS_TRACE_INDEX=1`, debug build, C: 7.8M and X: 5.3M saved entries):
+
+| Step | Before | After |
+|---|---|---|
+| Window made | +1.07 s | +0.86 to 1.07 s |
+| C: saved index loaded | +4.75 s | +4.08 to 4.09 s |
+| C: count in the footer | 0, still 0 at +240 s | saved count by +2.2 s |
+| C: searchable | not within 240 s | +4.1 to 4.4 s |
+| X: searchable | queued behind C: | +7.0 s |
+| X: compared and swapped | n/a | +76 to 84 s |
+| C: compared and swapped | 93 to 180 s compare in the app log | +163 s |
+
+- Checked: clippy `-D warnings` on `disk-atlas`, fmt, and the `state::index_`, `state::search`, statusbar and search_field tests. Screenshots (dark): `shots/x8/b3-loading-dark.png`, `b3-updating-dark.png`, `b3-done-dark.png`. Settings backed up and restored; no Disk Atlas left running.
+- Open for Julian: both drives now compare at once (2.3 GB peak working set). One at a time would hold less and leave X: out of date for about two minutes longer.
+- Not tried by hand: typing a search while "updating". Not covered by a test: the store's start of the catch-up (tests do not index real drives); the live trace shows it running.
+- No `unsafe` added. Nothing for lane A to review.

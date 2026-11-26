@@ -27,11 +27,12 @@ use std::time::{Duration, Instant};
 
 use disk_atlas_lib::error::Error;
 use disk_atlas_lib::search::dict::Dictionaries;
-use disk_atlas_lib::search::{Index, refresh, refresh_dirty};
+use disk_atlas_lib::search::{Index, Refreshed, refresh, refresh_checked, refresh_dirty};
 use disk_atlas_lib::sizes::watch::{MAX_BATCH_DIRS, WatchBatch, Watcher};
 use disk_atlas_lib::sys::Background;
 use gpui::Task;
 
+use super::index_trace;
 use super::search::cache_sibling;
 
 /// A refresh starts at most this often per source; changes arriving meanwhile are collected.
@@ -97,6 +98,9 @@ pub enum Plan {
     Dirty(HashSet<PathBuf>),
     /// Compare every saved folder's time.
     Full,
+    /// The first pass over an index just loaded from the cache (X8 B3): as `Full`, but when
+    /// nothing changed the loaded index stays.
+    CatchUp,
 }
 
 /// Takes what was collected as a plan when a refresh may start now: something changed, none is
@@ -175,6 +179,8 @@ pub struct Live {
     pub last_save: Instant,
     /// The ready index changed since it was saved.
     pub unsaved: bool,
+    /// The ready index is a saved one whose first catch-up has not ended (X8 B3).
+    pub catching_up: bool,
     pub _poll: Option<Task<()>>,
 }
 
@@ -191,6 +197,7 @@ impl Live {
             every: REFRESH_EVERY,
             last_save: Instant::now(),
             unsaved: false,
+            catching_up: false,
             _poll: None,
         }
     }
@@ -238,10 +245,25 @@ pub fn run_refresh(
 ) -> Result<Option<(Index, Dictionaries)>, Error> {
     let _background = Background::enter();
     let mut ignore = |_| {};
+    let started = Instant::now();
     let built = match plan {
         Plan::Dirty(dirty) => refresh_dirty(root, name, old, dirty, cancel, &mut ignore)?,
         Plan::Full => refresh(root, name, old, cancel, &mut ignore)?,
+        Plan::CatchUp => match refresh_checked(root, name, old, cancel, &mut ignore)? {
+            Some(Refreshed::Changed(index, listed)) => Some((index, listed)),
+            Some(Refreshed::Unchanged) | None => None,
+        },
     };
+    let catch_up = *plan == Plan::CatchUp;
+    if catch_up {
+        index_trace::line(|| {
+            format!(
+                "{name}: catch-up listed {} folders in {} ms",
+                built.as_ref().map_or(0, |(_, listed)| *listed),
+                started.elapsed().as_millis()
+            )
+        });
+    }
     let Some((index, listed)) = built else {
         return Ok(None);
     };
@@ -267,6 +289,27 @@ mod tests {
 
     fn dirs(names: &[&str]) -> WatchBatch {
         WatchBatch::Dirs(names.iter().map(PathBuf::from).collect())
+    }
+
+    #[test]
+    fn a_catch_up_gives_an_index_only_when_the_folder_changed() {
+        use disk_atlas_lib::fs::native::NativeFs;
+        let dir = std::env::temp_dir().join(format!("disk-atlas-x8-b3-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::write(dir.join("a").join("one.txt"), b"1").unwrap();
+        let fs = NativeFs::new(dir.clone(), "T").unwrap();
+        let cancel = AtomicBool::new(false);
+        let old = disk_atlas_lib::search::build(&fs, &cancel, &mut |_| {})
+            .unwrap()
+            .unwrap();
+        let same = run_refresh(&dir, "T", &old, &Plan::CatchUp, &cancel).unwrap();
+        assert!(same.is_none(), "the saved index stays as it is");
+        std::fs::write(dir.join("a").join("two.txt"), b"2").unwrap();
+        let (new, _) = run_refresh(&dir, "T", &old, &Plan::CatchUp, &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(new.len(), old.len() + 1);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

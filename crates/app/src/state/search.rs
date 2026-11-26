@@ -508,6 +508,18 @@ impl Search {
         self.store.read(cx).state(source)
     }
 
+    /// The entry count of the saved index being loaded for the current source (X8 B3).
+    pub fn loading_saved(&self, cx: &App) -> Option<u64> {
+        let source = self.current_source(cx)?;
+        self.store.read(cx).loading_saved(source)
+    }
+
+    /// True while the current source's ready index is a saved one being brought up to date.
+    pub fn catching_up(&self, cx: &App) -> bool {
+        self.current_source(cx)
+            .is_some_and(|source| self.store.read(cx).catching_up(source))
+    }
+
     /// How far the build of `source`'s index is (0 to 0.99), when its total is known.
     pub fn index_progress(&self, source: SourceId, cx: &App) -> Option<f32> {
         self.store.read(cx).progress(source)
@@ -1606,6 +1618,9 @@ fn load_saved_by_id(path: &Path, id: [u8; 16]) -> Option<Index> {
 /// with a saved one loads it and brings it up to date by folder times ([`refresh`]); anything
 /// else is scanned. The result is saved (a volume with an identity, any host folder). `Ok(None)`:
 /// cancelled. Runs on the background executor.
+///
+/// With `catch_up`, a saved host index is returned as soon as it is loaded and the flag is set:
+/// the caller brings it up to date while it is already searchable (X8 B3).
 pub(super) fn run_job(
     fs: &dyn FileSystem,
     volume: bool,
@@ -1613,6 +1628,7 @@ pub(super) fn run_job(
     cancel: &AtomicBool,
     progress: &AtomicU64,
     expected: &AtomicU64,
+    catch_up: Option<&AtomicBool>,
 ) -> Result<Option<(Index, Dictionaries)>, Error> {
     let identity = if volume {
         fs.identity()
@@ -1653,7 +1669,23 @@ pub(super) fn run_job(
                 }
             }
             Some(root) => {
+                let loading = std::time::Instant::now();
                 if let Some(saved) = load_saved_by_id(&path, identity.id) {
+                    super::index_trace::line(|| {
+                        format!(
+                            "{}: saved index loaded, {} entries in {} ms",
+                            fs.info().name,
+                            saved.len(),
+                            loading.elapsed().as_millis()
+                        )
+                    });
+                    if let Some(catch_up) = catch_up {
+                        catch_up.store(true, Ordering::Relaxed);
+                        let saved = saved.with_identity(*identity);
+                        let dicts = load_dicts(&dir.join(dict_file_name(name)))
+                            .unwrap_or_else(|| Dictionaries::of(&saved));
+                        return Ok(Some((saved, dicts)));
+                    }
                     let started = std::time::Instant::now();
                     // The survey compares every folder's time on the bounded pool; a drive
                     // that did not change keeps its saved index with nothing built (X4 S2).

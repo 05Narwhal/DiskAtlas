@@ -347,6 +347,8 @@ impl LineBuffer {
 enum Status {
     /// The index of the current source is being built.
     Indexing { entries: u64 },
+    /// A saved index of this many entries is being loaded (X8 B3).
+    Loading { entries: u64 },
     /// Results are shown.
     Results { count: usize, elapsed: Duration },
     /// The hits of the folder the search started in stand in for the volume's, whose index is
@@ -382,6 +384,9 @@ fn elapsed_text(elapsed: Duration) -> String {
 fn status_text(status: Status) -> String {
     match status {
         Status::Indexing { entries } => format!("Indexing… {}", items_text(entries)),
+        Status::Loading { entries } => {
+            format!("Loading saved index… {}", items_text(entries))
+        }
         Status::Results { count, elapsed } => {
             let results = if count == 1 {
                 "1 result".to_string()
@@ -777,7 +782,10 @@ impl SearchField {
             }
         }
         if active && let Some(IndexState::Building { entries }) = search.current_index_state(cx) {
-            return Some(Status::Indexing { entries: *entries });
+            return Some(match search.loading_saved(cx) {
+                Some(entries) => Status::Loading { entries },
+                None => Status::Indexing { entries: *entries },
+            });
         }
         if let Some(hits) = self.listing.read(cx).hits() {
             return Some(Status::Results {

@@ -375,16 +375,28 @@ enum IndexNote {
     Ready { skipped: u64 },
     /// Being built; this many entries scanned so far.
     Building { entries: u64 },
+    /// A saved index is being loaded; it holds this many entries.
+    Loading { entries: u64 },
+    /// The saved index is searchable and is being brought up to date.
+    Updating { entries: u64 },
     /// Could not be built. The text is a full sentence for the user.
     Failed(String),
 }
 
 impl IndexNote {
-    /// The note for an index state; `None` while the source is only queued.
-    fn of(state: &IndexState) -> Option<Self> {
+    /// The note for an index state; `None` while the source is only queued. `saved` is the
+    /// entry count of a saved index still loading, `catching_up` says a ready one is not
+    /// current yet (X8 B3).
+    fn of(state: &IndexState, saved: Option<u64>, catching_up: bool) -> Option<Self> {
         match state {
             IndexState::Absent => None,
-            IndexState::Building { entries } => Some(Self::Building { entries: *entries }),
+            IndexState::Building { entries } => Some(match saved {
+                Some(saved) => Self::Loading { entries: saved },
+                None => Self::Building { entries: *entries },
+            }),
+            IndexState::Ready(index) if catching_up => Some(Self::Updating {
+                entries: u64::from(index.len()),
+            }),
             IndexState::Ready(index) => Some(Self::Ready {
                 skipped: index.summary().skipped,
             }),
@@ -404,13 +416,18 @@ impl IndexNote {
                     format::grouped(*skipped)
                 )
             }
-            Self::Building { entries } => {
-                let items = format::items(usize::try_from(*entries).unwrap_or(usize::MAX));
-                format!("indexing\u{2026} {items}")
-            }
+            Self::Building { entries } => counted("indexing", *entries),
+            Self::Loading { entries } => counted("loading saved index", *entries),
+            Self::Updating { entries } => counted("updating index", *entries),
             Self::Failed(reason) => reason.clone(),
         }
     }
+}
+
+/// "indexing… 312,000 items".
+fn counted(doing: &str, entries: u64) -> String {
+    let items = format::items(usize::try_from(entries).unwrap_or(usize::MAX));
+    format!("{doing}\u{2026} {items}")
 }
 
 /// The pieces of the footer, left to right: "1,204 items", then "3 selected" when any row is
@@ -539,11 +556,11 @@ impl Render for StatusBar {
         let hidden = listing.hidden_count();
         let revealed = listing.revealed();
         let parts = if listing.location().is_some() {
-            let note = self
-                .search
-                .read(cx)
+            let search = self.search.read(cx);
+            let (saved, catching_up) = (search.loading_saved(cx), search.catching_up(cx));
+            let note = search
                 .current_index_state(cx)
-                .and_then(IndexNote::of);
+                .and_then(|state| IndexNote::of(state, saved, catching_up));
             let selected = listing.selected_count();
             let total = if selected > 0 {
                 listing.selection_total()
@@ -732,14 +749,24 @@ mod tests {
 
     #[test]
     fn the_states_map_to_notes() {
-        assert_eq!(IndexNote::of(&IndexState::Absent), None);
+        assert_eq!(IndexNote::of(&IndexState::Absent, None, false), None);
         assert_eq!(
-            IndexNote::of(&IndexState::Building { entries: 5 }),
+            IndexNote::of(&IndexState::Building { entries: 5 }, None, false),
             Some(IndexNote::Building { entries: 5 })
         );
         assert_eq!(
-            IndexNote::of(&IndexState::Failed("nope".into())),
+            IndexNote::of(&IndexState::Failed("nope".into()), None, false),
             Some(IndexNote::Failed("nope".to_owned()))
+        );
+        // X8 B3: a saved index being loaded shows its count, not "indexing… 0 items".
+        let loading = IndexNote::of(&IndexState::Building { entries: 0 }, Some(312_000), false);
+        assert_eq!(
+            loading.map(|note| note.text()).as_deref(),
+            Some("loading saved index\u{2026} 312,000 items")
+        );
+        assert_eq!(
+            IndexNote::Updating { entries: 312_000 }.text(),
+            "updating index\u{2026} 312,000 items"
         );
     }
 }
