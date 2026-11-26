@@ -371,7 +371,7 @@ impl Render for PathField {
             .text_size(text::BODY.size)
             .when(fills, |field| field.justify_end())
             .child(
-                rename_text(edit, &colors, reduced)
+                rename_text(edit, &colors, reduced, false)
                     .w_full()
                     .h_full()
                     .when(fills, |text| text.justify_end()),

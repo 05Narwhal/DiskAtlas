@@ -173,9 +173,10 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Counts a visit to the host folder `path`. A drive root is not counted.
+/// Counts a visit to the host folder `path`. A drive root is not counted, nor is a visit in the
+/// file picker.
 pub fn note_folder(cx: &mut App, path: &Path) {
-    if path.parent().is_none() {
+    if path.parent().is_none() || crate::picker::active().is_some() {
         return;
     }
     let list = record_folder(
@@ -188,6 +189,9 @@ pub fn note_folder(cx: &mut App, path: &Path) {
 
 /// Notes that the file `path` was opened.
 pub fn note_file(cx: &mut App, path: &Path) {
+    if crate::picker::active().is_some() {
+        return;
+    }
     let list = record_file(
         Settings::get(cx).list_of(FILES_KEY),
         &path.display().to_string(),

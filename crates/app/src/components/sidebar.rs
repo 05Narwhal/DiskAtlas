@@ -2720,7 +2720,8 @@ impl Render for Sidebar {
             } else {
                 0
             };
-            if locked > 0 {
+            // The file picker only picks: no way to give permission there.
+            if locked > 0 && crate::picker::active().is_none() {
                 rows.push(
                     self.permission_notice(locked, &colors, cx)
                         .into_any_element(),

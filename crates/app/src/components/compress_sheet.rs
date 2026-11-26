@@ -367,7 +367,7 @@ impl Render for CompressSheet {
         // The name, with the ending the format adds.
         let name_focused = self.name_focus.is_focused(window);
         let field = if name_focused {
-            rename_text(&self.name, &colors, reduced)
+            rename_text(&self.name, &colors, reduced, false)
                 .flex_1()
                 .min_w_0()
                 .into_any_element()

@@ -2076,8 +2076,8 @@ impl Listing {
     }
 
     /// The path on this computer of the file or folder at `position`, when the folder shown is on
-    /// the host. Not in search results, whose rows are not children of the folder. Only reads
-    /// memory.
+    /// the host. Not in search results, whose rows are not children of the folder (the host
+    /// operations rely on that: see [`Self::pick_path_of`] for the picker). Only reads memory.
     pub fn host_path_of(&self, position: usize, cx: &App) -> Option<std::path::PathBuf> {
         if self.results.is_some() {
             return None;
@@ -2085,6 +2085,31 @@ impl Listing {
         let row = self.row(position)?;
         let mut path = self.host_folder_path(cx)?;
         path.push(row.entry.name);
+        Some(path)
+    }
+
+    /// [`Self::host_path_of`], and for a search hit on the host the path the index holds (the host
+    /// root, then the names below the index's root), so the file picker can return a result
+    /// (X9 B6). Only reads memory.
+    pub fn pick_path_of(&self, position: usize, cx: &App) -> Option<std::path::PathBuf> {
+        if self.results.is_none() {
+            return self.host_path_of(position, cx);
+        }
+        if !self.host {
+            return None;
+        }
+        let RowSource::Index(index) = &self.shown.rows else {
+            return None;
+        };
+        let entry = *self.shown.order.get(position)?;
+        let mut path = self
+            .sources
+            .read(cx)
+            .host_root(self.location.as_ref()?.source())?
+            .to_path_buf();
+        for (_, name) in index.crumbs(entry).iter().skip(1) {
+            path.push(name);
+        }
         Some(path)
     }
 

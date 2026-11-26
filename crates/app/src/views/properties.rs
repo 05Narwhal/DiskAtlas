@@ -884,7 +884,7 @@ impl PropertiesView {
             .get(&Stop::Comment)
             .is_some_and(|handle| handle.is_focused(window));
         let field: AnyElement = if focused {
-            rename_text(&self.comment, colors, reduced)
+            rename_text(&self.comment, colors, reduced, false)
                 .flex_1()
                 .into_any_element()
         } else if self.comment.text().is_empty() {

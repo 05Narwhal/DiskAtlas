@@ -285,6 +285,10 @@ impl Workspace {
 
         // The last folder shown on the host is what "Last location" opens at (X3 Z13).
         subscriptions.push(cx.observe(&navigation, |this, navigation, cx| {
+            // A file dialog opened by another program is not where the user last was.
+            if crate::picker::active().is_some() {
+                return;
+            }
             let here = navigation.read(cx).current().cloned();
             let path = here.and_then(|here| this.sources.read(cx).host_path_of(&here));
             if let Some(path) = path.and_then(|path| path.to_str().map(str::to_owned))
@@ -477,8 +481,9 @@ impl Workspace {
             Mode::Normal
         };
         // The picker's bar takes the focus itself when it starts in a name field.
-        let picker_bar = (mode == Mode::Picker)
-            .then(|| cx.new(|cx| PickerBar::new(listing.clone(), window, cx)));
+        let picker_bar = (mode == Mode::Picker).then(|| {
+            cx.new(|cx| PickerBar::new(listing.clone(), explorer.downgrade(), window, cx))
+        });
 
         // Debug builds: DISK_ATLAS_OPEN_IMAGE=<path> opens a disk image at start, so a screenshot
         // run needs no file dialog.

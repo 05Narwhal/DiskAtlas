@@ -391,6 +391,40 @@ fn picker_dims(row: &crate::state::listing::Row<'_>) -> bool {
     !row.entry.is_browsable() && crate::picker::dims_file(row.entry.name)
 }
 
+/// A picker row or tile whose dimming just changed (the filter changed) fades between the two
+/// opacities; anything else is returned as it is. `set` puts the opacity on the element.
+fn fade_dim<T: IntoElement + 'static>(
+    element: T,
+    position: usize,
+    name: &str,
+    set: fn(T, f32) -> T,
+    cx: &App,
+) -> AnyElement {
+    let reduced = crate::theme::motion::reduced(cx);
+    let timing = crate::theme::motion::timing_for(crate::theme::motion::QUICK, reduced);
+    let Some((change, was, now)) = crate::picker::dim_change(name, timing.duration * 2) else {
+        return element.into_any_element();
+    };
+    if timing.duration.is_zero() {
+        return element.into_any_element();
+    }
+    let level = |dimmed: bool| {
+        if dimmed {
+            crate::theme::metrics::SYSTEM_ITEM_OPACITY
+        } else {
+            1.0
+        }
+    };
+    let (from, to) = (level(was), level(now));
+    element
+        .with_animation(
+            ("dim-fade", position * 65_536 + change % 65_536),
+            timing.animation(),
+            move |element, t| set(element, crate::theme::motion::lerp(from, to, t)),
+        )
+        .into_any_element()
+}
+
 /// The tile side, in pixels, from which a folder tile fans its pictures (spec 4.4).
 const FAN_FROM: f32 = 96.0;
 
@@ -2200,7 +2234,7 @@ impl Explorer {
                     if let Some(drag) = self.drag_source(position, cx) {
                         file_row = file_row.drag_source(drag);
                     }
-                    file_row
+                    let file_row = file_row
                         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                             this.hover_row(position, *hovered, cx);
                         }))
@@ -2211,8 +2245,8 @@ impl Explorer {
                             move |this, event: &MouseDownEvent, window, cx| {
                                 this.right_press_row(position, event, window, cx);
                             },
-                        ))
-                        .into_any_element()
+                        ));
+                    fade_dim(file_row, position, row.entry.name, FileRow::dim_level, cx)
                 }
                 None => row_frame().into_any_element(),
             })
@@ -3352,6 +3386,11 @@ impl Explorer {
         });
     }
 
+    /// The file picker's "New folder" button: the same as Ctrl+Shift+N.
+    pub fn new_folder_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_folder(&host_ops::NewFolder, window, cx);
+    }
+
     /// New folder in a folder of a phone or camera: "New folder" or the first free "New folder
     /// (2)", made on the device, then selected once the listing is read again. Not named in
     /// place: renaming on a device is not built.
@@ -4211,7 +4250,7 @@ impl Explorer {
                             cx,
                         );
                         let decorate = self.tile_decorate(position, cx);
-                        Some(
+                        Some(fade_dim(
                             IconTile::new(&row, position, px(side))
                                 .folder_icon(
                                     (row.entry.kind == NodeKind::Directory)
@@ -4250,9 +4289,12 @@ impl Explorer {
                                     move |this, event: &MouseDownEvent, window, cx| {
                                         this.right_press_row(position, event, window, cx);
                                     },
-                                ))
-                                .into_any_element(),
-                        )
+                                )),
+                            position,
+                            row.entry.name,
+                            IconTile::dim_level,
+                            cx,
+                        ))
                     })
                     .collect::<Vec<_>>();
                 div()

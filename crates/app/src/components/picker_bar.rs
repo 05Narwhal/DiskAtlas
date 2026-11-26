@@ -31,7 +31,7 @@ use disk_atlas_lib::extract::{CopyOptions, copy_out};
 use gpui::{
     Action, AnimationExt, App, Bounds, ClipboardItem, Context, Div, Entity, FocusHandle,
     FontWeight, IntoElement, KeyDownEvent, Pixels, PromptLevel, Render, SharedString, Stateful,
-    Subscription, Window, div, point, prelude::*, svg,
+    Subscription, WeakEntity, Window, div, point, prelude::*, svg,
 };
 
 use crate::assets::icon;
@@ -48,6 +48,7 @@ use crate::theme::{
     motion::{self, QUICK},
     scale::{radius, size, space, text},
 };
+use crate::views::explorer::Explorer;
 
 /// Most rows one pick looks at.
 const MAX_PICK: usize = 10_000;
@@ -85,7 +86,10 @@ impl Plan {
 /// The picker's bottom bar.
 pub struct PickerBar {
     listing: Entity<Listing>,
+    /// The list above, which makes and names a new folder.
+    explorer: WeakEntity<Explorer>,
     name_focus: FocusHandle,
+    new_folder_focus: FocusHandle,
     filter_focus: FocusHandle,
     cancel_focus: FocusHandle,
     primary_focus: FocusHandle,
@@ -108,7 +112,12 @@ pub struct PickerBar {
 }
 
 impl PickerBar {
-    pub fn new(listing: Entity<Listing>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        listing: Entity<Listing>,
+        explorer: WeakEntity<Explorer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let args = picker::active();
         let name = args.and_then(|args| args.name.as_deref()).unwrap_or("");
         let subscription = cx.observe(&listing, |this, _, cx| {
@@ -117,7 +126,9 @@ impl PickerBar {
         });
         let bar = Self {
             listing,
+            explorer,
             name_focus: cx.focus_handle(),
+            new_folder_focus: cx.focus_handle(),
             filter_focus: cx.focus_handle(),
             cancel_focus: cx.focus_handle(),
             primary_focus: cx.focus_handle(),
@@ -161,6 +172,28 @@ impl PickerBar {
             }
             self.last_selected = selected;
         }
+    }
+
+    /// True when a new folder can be made here: save and folder modes, in a folder of this
+    /// computer and not in search results.
+    fn can_make_folder(&self, cx: &App) -> bool {
+        let listing = self.listing.read(cx);
+        picker::active().is_some_and(|args| matches!(args.mode, PickMode::Save | PickMode::Folder))
+            && !listing.in_results()
+            && listing.host_folder_path(cx).is_some()
+    }
+
+    /// The "New folder" button: the list makes the folder and names it in place.
+    fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_make_folder(cx) {
+            return;
+        }
+        self.note = None;
+        let explorer = self.explorer.clone();
+        explorer
+            .update(cx, |explorer, cx| explorer.new_folder_here(window, cx))
+            .ok();
+        cx.notify();
     }
 
     /// The name to save under now.
@@ -264,7 +297,7 @@ impl PickerBar {
                 let path = {
                     let listing = self.listing.read(cx);
                     position
-                        .and_then(|position| listing.host_path_of(position, cx))
+                        .and_then(|position| listing.pick_path_of(position, cx))
                         .or_else(|| listing.host_folder_path(cx))
                 };
                 match path {
@@ -282,7 +315,7 @@ impl PickerBar {
             let listing = self.listing.read(cx);
             let paths: Vec<PathBuf> = positions
                 .iter()
-                .filter_map(|&position| listing.host_path_of(position, cx))
+                .filter_map(|&position| listing.pick_path_of(position, cx))
                 .collect();
             let on_host = listing.source_facts(cx).is_none_or(|facts| facts.host);
             (paths, on_host)
@@ -291,7 +324,7 @@ impl PickerBar {
             picker::finish(&paths);
         }
         if on_host {
-            // Search results of this computer carry no folder to build a path from.
+            // A hit whose path the index cannot give.
             return self.say("Open the file's folder first, then pick it.", cx);
         }
         if !picker::active().is_some_and(|args| args.allow_disks) {
@@ -587,10 +620,29 @@ impl Render for PickerBar {
             .text_size(text::BODY.size)
             .text_color(colors.ink);
 
+        if matches!(args.mode, PickMode::Save | PickMode::Folder) {
+            let usable = self.can_make_folder(cx);
+            let button = outline_button(
+                "picker-new-folder",
+                "New folder",
+                &self.new_folder_focus,
+                &colors,
+            )
+            .when(usable, |button| {
+                button
+                    .on_action(cx.listener(|this, _: &controls::Press, window, cx| {
+                        this.new_folder(window, cx);
+                    }))
+                    .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx)))
+            })
+            .when(!usable, |button| button.cursor_default().opacity(0.4));
+            bar = bar.child(button);
+        }
+
         if args.mode == PickMode::Save {
             let focused = self.name_focus.is_focused(window);
             let field = if focused {
-                rename_text(&self.edit, &colors, reduced)
+                rename_text(&self.edit, &colors, reduced, false)
                     .w_full()
                     .into_any_element()
             } else {
@@ -679,7 +731,8 @@ impl Render for PickerBar {
                 .child(
                     svg()
                         .path(icon::CHEVRON)
-                        .size(metrics::ICON_CAPTION)
+                        .w(metrics::CHEVRON_WIDTH)
+                        .h(metrics::CHEVRON_HEIGHT)
                         .text_color(colors.ink3)
                         // The menu opens above the button.
                         .with_transformation(gpui::Transformation::rotate(gpui::radians(

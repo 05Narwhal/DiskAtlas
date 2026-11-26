@@ -55,3 +55,15 @@
 - Also: removed a `eprintln!` from B4's marquee timing test (clippy `print_stderr`).
 - Checks: `cargo test -p disk-atlas spring` 5 pass, `settings` 41, `marquee` 10; clippy `-D warnings` clean.
 - Unsafe asks: none.
+
+## B6: the file picker (item 2)
+- `lumen-select` merged (`--select`, `Request::Select`). New folder button (save and folder modes), search hits can be picked, `--filter-index` and the portal's `current_filter`, the dim fades on a filter change, no permission box in the picker. `docs/file-picker.md` updated.
+- Found and fixed: picker runs wrote `start.last` and `history.folders` into the user's settings.
+- Found by eye and fixed: B1's rename field was invisible on the selected row (`mark` on `mark`); the filter button's chevron was stretched to a square.
+- Checked in the window (dark, `shots/x9/b6-*.png`, not committed): save, folder, open-multiple, open with a search; New folder named `my set` (so Space types, B1) and Enter did not accept the dialog; a picked search hit printed its full path.
+- **How to drive the window while Julian is at the PC:** `PostMessage` WM_MOUSEMOVE / LBUTTONDOWN / LBUTTONUP (client = capture pixels) and WM_KEYDOWN / KEYUP to the process's main window. The real cursor does not move. Clicks, typing and Enter work. This unblocks most by-eye checks left from B1 to B5 (not drags).
+- Checks: `cargo test -p disk-atlas picker` and `portal` pass; clippy `-D warnings` clean. Not checked by eye: the dim animation (a still cannot show it), the filter menu.
+- **Seen once, not reproduced:** an open picker stopped responding (about 500 s CPU, 1.9 GB) after a search for `x9-lanes` while it was still updating the 7.8 M item index and being captured. Two repeats with the same input stayed responsive. Unit F: watch for it.
+- Not changed: every picker launch updates the whole search index (7.8 M items, several cores, 1.5 GB in a debug build). Worth a decision whether a picker should only read the saved index.
+- Left: B7a screenshots (now possible, see above), B7b after Julian's pick.
+- Unsafe asks: none.

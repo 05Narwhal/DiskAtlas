@@ -16,7 +16,7 @@
 //! The name being edited in place, drawn where the name was: its text, the selected part on the
 //! selection colour, and a caret when nothing is selected.
 
-use gpui::{AnimationExt, Context, Div, InteractiveElement, div, prelude::*, relative};
+use gpui::{AnimationExt, Context, Div, Hsla, InteractiveElement, div, prelude::*, relative};
 
 use crate::keymap::host_ops;
 use crate::state::rename::RenameEdit;
@@ -24,8 +24,11 @@ use crate::theme::{Colors, metrics, motion};
 
 /// `edit` as a field: the text where the name was, on the row's own background, with a line
 /// under it that grows in from the left (X9 item 21). `full_width` stretches it (list rows);
-/// tiles keep it to the width of the label. `reduced` draws the line at once.
-pub fn rename_text(edit: &RenameEdit, colors: &Colors, reduced: bool) -> Div {
+/// tiles keep it to the width of the label. `reduced` draws the line at once. `on_fill` says the
+/// field sits on the selection's `mark` fill (the row or tile being renamed), where the line and
+/// the selected text take the `on_mark` color: `mark` on `mark` does not show.
+pub fn rename_text(edit: &RenameEdit, colors: &Colors, reduced: bool, on_fill: bool) -> Div {
+    let (ink, accent, on_accent) = field_colors(colors, on_fill);
     let text = edit.text();
     let selection = edit.selection();
     let before = &text[..selection.start];
@@ -39,16 +42,16 @@ pub fn rename_text(edit: &RenameEdit, colors: &Colors, reduced: bool) -> Div {
         .max_w_full()
         .overflow_hidden()
         .px(metrics::HAIRLINE * 2.0)
-        .text_color(colors.ink)
+        .text_color(ink)
         .child(div().flex_none().child(before.to_owned()));
     if selected.is_empty() {
-        field = field.child(div().flex_none().w(metrics::HAIRLINE).h_4().bg(colors.ink));
+        field = field.child(div().flex_none().w(metrics::HAIRLINE).h_4().bg(ink));
     } else {
         field = field.child(
             div()
                 .flex_none()
-                .bg(colors.mark)
-                .text_color(colors.on_mark)
+                .bg(accent)
+                .text_color(on_accent)
                 .child(selected.to_owned()),
         );
     }
@@ -59,7 +62,7 @@ pub fn rename_text(edit: &RenameEdit, colors: &Colors, reduced: bool) -> Div {
         .left_0()
         .bottom_0()
         .h(metrics::HAIRLINE * 2.0)
-        .bg(colors.mark);
+        .bg(accent);
     let line = if reduced || timing.duration.is_zero() {
         line.w_full().into_any_element()
     } else {
@@ -71,6 +74,15 @@ pub fn rename_text(edit: &RenameEdit, colors: &Colors, reduced: bool) -> Div {
     field
         .child(div().flex_none().child(after.to_owned()))
         .child(line)
+}
+
+/// The field's text, its line and selection fill, and the text inside that fill.
+fn field_colors(colors: &Colors, on_fill: bool) -> (Hsla, Hsla, Hsla) {
+    if on_fill {
+        (colors.on_mark, colors.on_mark, colors.mark)
+    } else {
+        (colors.ink, colors.mark, colors.on_mark)
+    }
 }
 
 /// The word-jump actions of a text field (X9 item 5), registered on `element` for the edit that

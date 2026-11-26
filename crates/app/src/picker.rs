@@ -22,8 +22,9 @@
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Most filters one launch may name.
 const MAX_FILTERS: usize = 32;
@@ -133,6 +134,8 @@ pub struct PickArgs {
     pub name: Option<String>,
     /// The filter choice, in order; empty for none.
     pub filters: Vec<Filter>,
+    /// The filter chosen at start (`--filter-index`); 0 when not given or past the end.
+    pub filter_index: usize,
     /// The window to be modal to and centred over.
     pub parent: Option<u64>,
     /// Files inside disks and images may be picked.
@@ -147,6 +150,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<PickArgs, String> {
     let mut start = None;
     let mut name = None;
     let mut filters = Vec::new();
+    let mut filter_index = 0_usize;
     let mut parent = None;
     let mut allow_disks = false;
     while let Some(arg) = args.next() {
@@ -191,6 +195,12 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<PickArgs, String> {
                 }
                 filters.push(parse_filter(&value("--filter")?)?);
             }
+            "--filter-index" => {
+                let given = value("--filter-index")?;
+                filter_index = given
+                    .parse()
+                    .map_err(|_| format!("--filter-index \"{given}\" is not a number"))?;
+            }
             "--parent" => parent = Some(parse_window_id(&value("--parent")?)?),
             "--allow-disks" => allow_disks = true,
             other => return Err(format!("unknown argument \"{other}\"")),
@@ -202,6 +212,11 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<PickArgs, String> {
         mode,
         start,
         name,
+        filter_index: if filter_index < filters.len() {
+            filter_index
+        } else {
+            0
+        },
         filters,
         parent,
         allow_disks,
@@ -321,9 +336,14 @@ pub fn valid_file_name(name: &str) -> bool {
 
 static SESSION: OnceLock<PickArgs> = OnceLock::new();
 static FILTER: AtomicUsize = AtomicUsize::new(0);
+/// The filter before the last change, how many changes there were and when the last was.
+static PREVIOUS: AtomicUsize = AtomicUsize::new(0);
+static CHANGES: AtomicUsize = AtomicUsize::new(0);
+static CHANGED_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Records this launch as a picker. Called once, before the window opens.
 pub fn install(args: PickArgs) {
+    FILTER.store(args.filter_index, Ordering::Relaxed);
     let _ = SESSION.set(args);
 }
 
@@ -340,8 +360,30 @@ pub fn filter_index() -> usize {
 /// Chooses a filter. An index past the end is ignored.
 pub fn set_filter_index(index: usize) {
     if active().is_some_and(|args| index < args.filters.len()) {
-        FILTER.store(index, Ordering::Relaxed);
+        let before = FILTER.swap(index, Ordering::Relaxed);
+        if before != index {
+            PREVIOUS.store(before, Ordering::Relaxed);
+            CHANGES.fetch_add(1, Ordering::Relaxed);
+            if let Ok(mut at) = CHANGED_AT.lock() {
+                *at = Some(Instant::now());
+            }
+        }
     }
+}
+
+/// How a file's dimming changes now that the filter changed (X9 B6: the dim animates): the
+/// change's number (it keys the animation), whether the file was dimmed before and whether it is
+/// now. `None` when the filter did not change within `window`, or the file's state did not.
+pub fn dim_change(name: &str, window: Duration) -> Option<(usize, bool, bool)> {
+    let at = (*CHANGED_AT.lock().ok()?)?;
+    if at.elapsed() > window {
+        return None;
+    }
+    let args = active()?;
+    let dims = |index: usize| args.filters.get(index).is_some_and(|f| !f.matches(name));
+    let before = dims(PREVIOUS.load(Ordering::Relaxed));
+    let now = dims(filter_index());
+    (before != now).then(|| (CHANGES.load(Ordering::Relaxed), before, now))
 }
 
 /// The chosen filter.
@@ -390,6 +432,25 @@ mod tests {
             .map(OsString::from)
             .collect::<Vec<_>>()
             .into_iter()
+    }
+
+    #[test]
+    fn the_starting_filter_is_honoured_and_a_bad_index_falls_back() {
+        let with = |index: &str| {
+            parse(args(&[
+                "--pick",
+                "open",
+                "--filter",
+                "A|*.a",
+                "--filter",
+                "B|*.b",
+                "--filter-index",
+                index,
+            ]))
+        };
+        assert_eq!(with("1").unwrap().filter_index, 1);
+        assert_eq!(with("9").unwrap().filter_index, 0);
+        assert!(with("x").is_err());
     }
 
     #[test]

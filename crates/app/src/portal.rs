@@ -61,6 +61,8 @@ pub struct Options {
     pub multiple: bool,
     pub directory: bool,
     pub filters: Vec<PortalFilter>,
+    /// The filter the caller wants chosen at start.
+    pub current_filter: Option<PortalFilter>,
     pub current_folder: Option<Vec<u8>>,
     pub current_name: Option<String>,
     pub current_file: Option<Vec<u8>>,
@@ -208,8 +210,7 @@ pub fn prepare(
     if let Some(name) = name {
         args.extend(["--name".into(), name.into()]);
     }
-    // The picker has no way to choose the starting filter, so `current_filter` is ignored. A
-    // folder choice has no use for filters.
+    // A folder choice has no use for filters.
     let filters = if mode == "folder" {
         Vec::new()
     } else {
@@ -221,6 +222,17 @@ pub fn prepare(
             "--filter".into(),
             format!("{label}|{}", list.join(";")).into(),
         ]);
+    }
+    // The starting filter: the one the caller names, by its label and globs among those kept.
+    if let Some((label, entries)) = &options.current_filter {
+        let wanted = pick_filters(std::slice::from_ref(&(label.clone(), entries.clone())));
+        if let Some(index) = wanted
+            .first()
+            .and_then(|wanted| filters.iter().position(|kept| kept == wanted))
+            .filter(|index| *index > 0)
+        {
+            args.extend(["--filter-index".into(), index.to_string().into()]);
+        }
     }
     if let Some(id) = x11_parent(parent_window) {
         args.extend(["--parent".into(), id.to_string().into()]);
@@ -495,6 +507,7 @@ mod service {
             multiple: get(options, "multiple").unwrap_or(false),
             directory: get(options, "directory").unwrap_or(false),
             filters: get::<Vec<PortalFilter>>(options, "filters").unwrap_or_default(),
+            current_filter: get::<PortalFilter>(options, "current_filter"),
             current_folder: get::<Vec<u8>>(options, "current_folder").map(trim),
             current_name: get(options, "current_name"),
             current_file: get::<Vec<u8>>(options, "current_file").map(trim),
@@ -714,6 +727,28 @@ mod tests {
         args.iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
+    }
+
+    #[test]
+    fn the_callers_current_filter_becomes_the_starting_filter() {
+        let all = glob_filter("All files", &["*"]);
+        let images = glob_filter("Images", &["*.png"]);
+        let options = Options {
+            filters: vec![all.clone(), images.clone()],
+            current_filter: Some(images),
+            ..Options::default()
+        };
+        let prepared = prepare(Kind::OpenFile, "", "", &options).unwrap();
+        let args = strings(&prepared.args);
+        assert!(args.windows(2).any(|pair| pair == ["--filter-index", "1"]));
+        // The first filter is the default: nothing to say.
+        let options = Options {
+            current_filter: Some(all.clone()),
+            filters: vec![all],
+            ..Options::default()
+        };
+        let prepared = prepare(Kind::OpenFile, "", "", &options).unwrap();
+        assert!(!strings(&prepared.args).contains(&"--filter-index".to_owned()));
     }
 
     #[test]

@@ -431,6 +431,8 @@ pub struct FileRow {
     system: bool,
     /// Drawn at the housekeeping opacity: a file the picker's chosen filter leaves out.
     dimmed: bool,
+    /// Opacity while the dim animates after a filter change (overrides `dimmed`).
+    dim_level: Option<f32>,
     /// The list position, which keys the row's element (its hover state).
     position: usize,
     /// How much of the hover fill to draw, `0.0..=1.0`; `None` for a row not under the pointer.
@@ -495,6 +497,7 @@ impl FileRow {
             cursor: row.cursor,
             system: false,
             dimmed: false,
+            dim_level: None,
             position,
             hover: None,
             under_plate: false,
@@ -604,6 +607,12 @@ impl FileRow {
     /// Draws the row at the housekeeping opacity without changing its kind (the picker's filter).
     pub fn dimmed(mut self, dimmed: bool) -> Self {
         self.dimmed = dimmed;
+        self
+    }
+
+    /// An opacity that replaces the dimmed state's, for the fade after a filter change.
+    pub fn dim_level(mut self, level: f32) -> Self {
+        self.dim_level = Some(level);
         self
     }
 
@@ -805,6 +814,7 @@ impl RenderOnce for FileRow {
                     edit,
                     &colors,
                     crate::theme::motion::reduced(cx),
+                    self.selected,
                 ));
         }
 
@@ -975,9 +985,11 @@ impl RenderOnce for FileRow {
                 }
             });
 
-        let inner = inner.when(self.system || self.dimmed, |inner| {
-            inner.opacity(metrics::SYSTEM_ITEM_OPACITY)
-        });
+        let inner = match self.dim_level {
+            Some(level) => inner.opacity(level),
+            None if self.system || self.dimmed => inner.opacity(metrics::SYSTEM_ITEM_OPACITY),
+            None => inner,
+        };
         let mut frame = row_frame().id(("file-row", self.position)).child(inner);
         if let Some(handler) = self.on_hover {
             frame = frame.on_hover(handler);

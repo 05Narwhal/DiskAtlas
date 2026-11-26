@@ -63,6 +63,8 @@ pub struct IconTile {
     cursor: bool,
     system: bool,
     dimmed: bool,
+    /// Opacity while the dim animates after a filter change (overrides `dimmed`).
+    dim_level: Option<f32>,
     position: usize,
     side: Pixels,
     on_mouse_down: Option<MouseDownHandler>,
@@ -91,6 +93,7 @@ impl IconTile {
             cursor: row.cursor,
             system: false,
             dimmed: false,
+            dim_level: None,
             position,
             side,
             on_mouse_down: None,
@@ -147,6 +150,12 @@ impl IconTile {
     /// Drawn quieter without being a housekeeping item (the picker's filter).
     pub fn dimmed(mut self, dimmed: bool) -> Self {
         self.dimmed = dimmed;
+        self
+    }
+
+    /// An opacity that replaces the dimmed state's, for the fade after a filter change.
+    pub fn dim_level(mut self, level: f32) -> Self {
+        self.dim_level = Some(level);
         self
     }
 
@@ -329,6 +338,7 @@ impl RenderOnce for IconTile {
                             edit,
                             &colors,
                             crate::theme::motion::reduced(cx),
+                            self.selected,
                         )),
                 );
         }
@@ -355,7 +365,9 @@ impl RenderOnce for IconTile {
         if outlined {
             tile = tile.border(metrics::HAIRLINE).border_color(colors.ink3);
         }
-        if self.system || self.dimmed {
+        if let Some(level) = self.dim_level {
+            tile = tile.opacity(level);
+        } else if self.system || self.dimmed {
             tile = tile.opacity(metrics::SYSTEM_ITEM_OPACITY);
         }
         if let Some(handler) = self.on_mouse_down {

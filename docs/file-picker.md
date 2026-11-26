@@ -22,11 +22,20 @@ disk-atlas --pick <mode> [options]
 | `--title <text>` | Window title. Default: "Open", "Save as" or "Select folder". |
 | `--start <dir>` | Folder to start in. Ignored when it does not exist. |
 | `--name <name>` | Suggested file name (`save`). A name, not a path. |
-| `--filter "Label\|*.a;*.b"` | A file filter; repeat for several. Patterns are separated by `;` and use `*` and `?`, matched without regard to case. The first filter is chosen at start. Files that do not match are dimmed and cannot be picked; folders always show. |
+| `--filter "Label\|*.a;*.b"` | A file filter; repeat for several. Patterns are separated by `;` and use `*` and `?`, matched without regard to case. The first filter is chosen at start, unless `--filter-index` names another. Files that do not match are dimmed and cannot be picked; folders always show. |
+| `--filter-index <n>` | The filter chosen at start, counting from 0. A number past the end means 0; anything but a number is a bad argument. |
 | `--parent <id>` | The caller's window, decimal or `0x` hex. See below. |
 | `--allow-disks` | Let the user pick files inside disks and disk images (see below). |
 
 Every option takes its value as the next argument. Options may come in any order.
+
+## In the window
+
+- **New folder** (`save` and `folder`, and Ctrl+Shift+N) makes a folder in the folder shown and
+  names it in place. It is greyed out in search results and outside this computer's folders.
+- **Search results can be picked.** A hit on this computer returns its full path. A hit inside a
+  disk or image needs `--allow-disks`, like any file there.
+- The picker never asks for permission to open locked disks.
 
 ## Output
 
@@ -62,7 +71,8 @@ before reading its exit code. Read standard output to the end; the answer is one
 
 A picker launch never joins a running Disk Atlas window and never hands its request on: it is
 always a window and a process of its own, so a caller may have several open at once and the
-user's explorer window is untouched. The picker does not save a window position of its own
+user's explorer window is untouched. The picker does not save a window position of its own,
+and its visits do not count as the last location or toward the often-used folders
 (a view or sort the user changes in it is remembered like anywhere else).
 
 ## `--parent`
@@ -94,8 +104,9 @@ paths are returned. The caller owns the copies and should delete them when done.
 `disk-atlas --portal` serves `org.freedesktop.impl.portal.FileChooser` on the session bus, so
 other programs' Open and Save dialogs (through xdg-desktop-portal) can use this picker. Each
 request starts one `disk-atlas --pick ...` and turns its answer into the portal's reply; the
-service leaves after five idle minutes and D-Bus starts it again when needed. The picker cannot
-choose the starting filter, so `current_filter` is ignored; MIME-type filters are dropped.
+service leaves after five idle minutes and D-Bus starts it again when needed. `current_filter`
+chooses the starting filter when it matches one of the offered filters; MIME-type filters are
+dropped.
 
 Install, with the package or by hand:
 
