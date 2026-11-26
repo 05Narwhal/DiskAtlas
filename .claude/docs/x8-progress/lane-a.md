@@ -10,6 +10,20 @@ The committed `Cargo.toml` points at atlas crates `0.1` by path; the local crate
 
 None asked yet.
 
+## A3b (session 8, 2026-11-26): the drops checked by hand; one bug fixed (a move into Explorer read as cancelled). A3b done
+
+- Unsafe from lane B: none asked (`lane-b.md`). New `unsafe` this session: `shell::win::effect_in_format` (`RegisterClipboardFormatW`, `GetData`, a lock-checked unaligned read of a block of at least 4 bytes, `ReleaseStgMedium`) and the test helper `store`, each with `// SAFETY:`; accepted by the lane A lead.
+- **Bug, fixed** (spec "Changes during build", A3b move line): Explorer's optimised move ends `SHDoDragDrop` with `DROPEFFECT_NONE` and reports the move only on the data object, so a move showed `outcome=Cancelled` and the source folder did not list again. `drag_out` now reads "Logical Performed DropEffect", then "Performed DropEffect", when the loop gives none. Test `an_optimised_move_into_explorer_counts_as_moved` (plus the three A2/A3 drag-out tests) pass; clippy `-D warnings` and fmt clean. Feature `Win32_System_DataExchange` added to `windows` in `crates/app/Cargo.toml` (an existing dependency).
+- **By hand** (debug, kill timer on every run, scratch files only, settings backed up and restored, `RefCell` count in the log stays 8 throughout, none new):
+  - Edge drop zone (isolated profile): 3 files arrive with names and sizes, ghost over the page with "+ Copy", `Copied`. `shots/x8/a3b-edge-drop-dark.png`.
+  - Explorer, move: "Move to exp" under the ghost, files moved, `Moved` after the fix, source lists again (0 entries). `shots/x8/a3b-explorer-move-dark.png`.
+  - Explorer, Ctrl: "Copy to exp", files in both folders, `Copied`. `shots/x8/a3b-explorer-copy-dark.png`.
+  - Escape: `Cancelled`, nothing moved (the new fallback does not turn a cancel into a move).
+  - No host path (a row inside an opened .zip): the drag ends at the edge, toast "Items on this disk can only be dragged within Disk Atlas. Use Copy to… to put them elsewhere.", nothing reaches Explorer, app alive. `shots/x8/a3b-no-host-toast-dark.png`.
+  - 1,000 files into Explorer, three runs: all moved, `Moved`, source re-listed. Off the UI thread: item IDs 360–480 ms, image paint 5.3–5.6 ms. On the UI thread: data object 33–35 ms, of which **the image is 1.1–1.3 ms** (new `built=` field in the `drag out: data object` line). The build without the image was 18–21 ms in A2b; today it is 33–35 ms, measured with C: indexing at the same time in a debug build. Not the image. Worth a release-build trace in unit F if it stays above a frame. The drop loop lasts about 8 s for 1,000 files while Explorer moves them inside its `Drop`.
+- **Not done:** the real desktop surface (one screen covered by Julian's windows; needs them minimised, not done without his yes). Explorer's folder view is the same shell `DefView` drop target, so it stands in. The startup `RefCell` pump (session 7 line) is still unfound: harmless, one skipped frame. A cdb breakpoint on `log::error` at launch would give the stack, if wanted.
+- Helper notes: the session-7 helpers are now in this session's scratchpad (`a3b.ps1` gained `-Ry` for rows inside an opened zip (screen y 228), `-PreShot`, `-AppShot`; `a2probe.ps1` `DragShot` can no longer skip the release when the capture throws). A run that threw mid-drag in this session left the left button down for a moment; it was released by `mouse_event` straight away. Wait for no `disk-atlas` process between runs: a second launch with the same `DISK_ATLAS_INSTANCE` hands over to the first and exits.
+
 ## A3b (session 7, 2026-11-26): the RefCell lines traced; the hand checks not run yet (A3b continues)
 
 - Unsafe from lane B: none asked (`lane-b.md`: no `unsafe` in B1–B3). No code changed this session.

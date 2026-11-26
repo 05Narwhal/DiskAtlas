@@ -553,9 +553,12 @@ mod win {
         CLSIDFromString, COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
         IBindCtx,
     };
+    use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
+    use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
     use windows::Win32::System::Ole::{
         DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, IDropSource, OleInitialize,
-        OleUninitialize,
+        OleUninitialize, ReleaseStgMedium,
     };
     use windows::Win32::System::SystemServices::{SFGAO_FILESYSTEM, SFGAO_FOLDER};
     use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
@@ -566,6 +569,7 @@ mod win {
         SIGDN, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY, SIIGBF, SIIGBF_BIGGERSIZEOK,
         SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY,
     };
+    use windows::Win32::UI::Shell::{CFSTR_LOGICALPERFORMEDDROPEFFECT, CFSTR_PERFORMEDDROPEFFECT};
     use windows::Win32::UI::Shell::{
         CLSID_DragDropHelper, DSH_ALLOWDROPDESCRIPTIONTEXT, IDragSourceHelper2, SHDRAGIMAGE,
     };
@@ -1521,11 +1525,13 @@ mod win {
         let Some(data) = data_object_for(ids) else {
             return DragOutcome::Cancelled;
         };
+        let built = started.elapsed();
         let imaged = picture.is_some_and(|picture| set_drag_image(&data, picture));
         tracing::debug!(
             items = ids.0.len(),
             imaged,
             took = ?started.elapsed(),
+            ?built,
             "drag out: data object"
         );
         let allowed = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
@@ -1535,9 +1541,61 @@ mod win {
             unsafe { SHDoDragDrop(Some(hwnd_of(hwnd)), &data, None::<&IDropSource>, allowed) };
         tracing::debug!(?result, "drag out: loop ended");
         match result {
-            Ok(effect) => outcome_from_effect(effect.0),
+            Ok(effect) if effect.0 & 7 != 0 => outcome_from_effect(effect.0),
+            // An optimised move (Explorer on the same volume) moves the files itself and ends
+            // the loop with no effect; the move is reported on the data object (x8 A3b).
+            Ok(_) => outcome_from_effect(stored_effect(&data)),
             Err(_) => DragOutcome::Cancelled,
         }
+    }
+
+    /// The effect a target stored on `data` once the loop ended: "Logical Performed DropEffect"
+    /// when it is set to an effect, else "Performed DropEffect", else none (0).
+    fn stored_effect(data: &IDataObject) -> u32 {
+        let logical = effect_in_format(data, CFSTR_LOGICALPERFORMEDDROPEFFECT).unwrap_or(0);
+        if logical & 7 != 0 {
+            return logical;
+        }
+        effect_in_format(data, CFSTR_PERFORMEDDROPEFFECT).unwrap_or(0)
+    }
+
+    /// The DWORD stored on `data` under the clipboard format `name`, if there is one. The block
+    /// is the target's, possibly another process's: only one of at least 4 bytes is read.
+    fn effect_in_format(data: &IDataObject, name: PCWSTR) -> Option<u32> {
+        // SAFETY: `name` is one of the shell's constant, NUL-terminated format names.
+        let format = unsafe { RegisterClipboardFormatW(name) };
+        let format = u16::try_from(format).ok().filter(|format| *format != 0)?;
+        let etc = FORMATETC {
+            cfFormat: format,
+            ptd: std::ptr::null_mut(),
+            dwAspect: DVASPECT_CONTENT.0,
+            lindex: -1,
+            tymed: TYMED_HGLOBAL.0 as u32,
+        };
+        // SAFETY: `data` is a live data object and `etc` lives for the call.
+        let mut medium = unsafe { data.GetData(&etc) }.ok()?;
+        let value = if medium.tymed == TYMED_HGLOBAL.0 as u32 {
+            // SAFETY: the medium holds an HGLOBAL (its tymed says so). The read happens only
+            // under a successful lock, of a block `GlobalSize` reports at least 4 bytes long,
+            // unaligned; the lock is matched by one unlock.
+            unsafe {
+                let block = medium.u.hGlobal;
+                let bytes = GlobalLock(block);
+                if bytes.is_null() {
+                    None
+                } else {
+                    let value =
+                        (GlobalSize(block) >= 4).then(|| bytes.cast::<u32>().read_unaligned());
+                    let _ = GlobalUnlock(block);
+                    value
+                }
+            }
+        } else {
+            None
+        };
+        // SAFETY: `medium` came from `GetData` above and is released exactly once.
+        unsafe { ReleaseStgMedium(&mut medium) };
+        value
     }
 
     #[cfg(test)]
@@ -1641,6 +1699,62 @@ mod win {
             assert_eq!(seen, paths);
             // A normal target (GlobalLock on the handle) still reads the same list.
             assert_eq!(dropped_files(&data), paths);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        /// Stores `bytes` on `data` under the format `name`, the way a drop target does.
+        fn store(data: &IDataObject, name: PCWSTR, bytes: &[u8]) {
+            use windows::Win32::System::Com::{STGMEDIUM, STGMEDIUM_0};
+            use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc};
+            // SAFETY: test-only; a fresh block of `bytes.len()` bytes is filled under its lock,
+            // and `SetData` with release takes it over.
+            unsafe {
+                let block = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).expect("block");
+                let to = GlobalLock(block);
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), to.cast::<u8>(), bytes.len());
+                let _ = GlobalUnlock(block);
+                let format = FORMATETC {
+                    cfFormat: RegisterClipboardFormatW(name) as u16,
+                    ptd: std::ptr::null_mut(),
+                    dwAspect: DVASPECT_CONTENT.0,
+                    lindex: -1,
+                    tymed: TYMED_HGLOBAL.0 as u32,
+                };
+                let medium = STGMEDIUM {
+                    tymed: TYMED_HGLOBAL.0 as u32,
+                    u: STGMEDIUM_0 { hGlobal: block },
+                    pUnkForRelease: std::mem::ManuallyDrop::new(None),
+                };
+                data.SetData(&format, &medium, true).expect("SetData");
+            }
+        }
+
+        /// A3b: Explorer's optimised move (same volume) moves the files itself, ends the loop
+        /// with no effect, and stores "performed: none, logical: move" on the data object. That
+        /// reads as Moved, so the source folder lists again; with nothing stored it stays
+        /// Cancelled.
+        #[test]
+        fn an_optimised_move_into_explorer_counts_as_moved() {
+            let root =
+                std::env::temp_dir().join(format!("da-drag-move-test-{}", std::process::id()));
+            std::fs::create_dir_all(&root).unwrap();
+            let path = root.join("m.txt");
+            std::fs::write(&path, b"x").unwrap();
+            let paths = vec![path];
+            let ids = crate::platform::com_thread::run(|| item_ids(&paths)).expect("item ids");
+            ensure_com();
+            let data = data_object_for(&ids).expect("data object");
+            assert_eq!(
+                outcome_from_effect(stored_effect(&data)),
+                DragOutcome::Cancelled
+            );
+
+            store(&data, CFSTR_PERFORMEDDROPEFFECT, &0u32.to_le_bytes());
+            store(&data, CFSTR_LOGICALPERFORMEDDROPEFFECT, &2u32.to_le_bytes());
+            assert_eq!(
+                outcome_from_effect(stored_effect(&data)),
+                DragOutcome::Moved
+            );
             let _ = std::fs::remove_dir_all(&root);
         }
 
