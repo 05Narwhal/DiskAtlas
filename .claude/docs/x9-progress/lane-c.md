@@ -11,8 +11,11 @@
 ## Unsafe asks reviewed
 
 - C1: no `lane-a.md` or `lane-b.md` yet, so nothing to review.
+- C2 (2026-11-26): **lane A, A1 (`x9-a-transfers` at `4ccb438`): accepted.** `platform/drop_data.rs` `moveable_block` (alloc, lock, null-lock frees, exact-length copy, unlock), `set_hdrop` (block freed only when `SetData` fails, as the COM contract says), `pump` (`PeekMessageW` / `TranslateMessage` / `DispatchMessageW` on a live `MSG`, WM_QUIT re-posted, bounded at 256 per round), and the test-only `SHCreateDataObject` / `QueryContinueDrag` calls are sound. Not a soundness question but still open on lane A's side: the re-entrancy of the nested pump (A1 risks 2 and 3, `RefCell already borrowed`) is A1b's hand check. A panic there crosses an `extern "system"` COM boundary and aborts the app, so A1b must run those checks before A2 builds on it. **Lane B: no asks** (B1).
 
 ## Units
 
 - **C1 done (2026-11-26):** `design/x9-hfs-write.md`. No code. Flagged for Julian: the elevated helper gains a bounded write path (design §7).
-- Next: **C2** (interface, allocator, B-tree writer, classic order table, fork writer core), `opus-engineer` builds, lead reviews.
+- **C2 split in two** (the lead's context): C2a and C2b, one `opus-engineer` brief each.
+- **C2a done (2026-11-26):** `atlas-fs-core` write interface (`BlockTarget`, `WritableSlice`, `MemTarget`, `FileTarget`, `FileSystem::writer`, `FileSystemWrite`, `NewTimes`, `WriteSupport`, `Allowed`, error variants), `atlas-hfsplus::alloc` (`Allocator`, `Run`, `Checkpoint`), `atlas-hfs::order` (measured from `fsck.hfs`: design "Changes during build"). Reviewed by the lead. Checks run by the builder: `cargo test` passes in fs-core (40), hfsplus (287) and hfs (112); clippy `-D warnings` and fmt clean in those three; atlas-dmg and atlas-ntfs still check. Shared crate target dir: `CARGO_TARGET_DIR=X:/Documents/Coding/Projects/Libraries/Rust/x9/.target`.
+- Next: **C2b**: §3.2 B-tree writer (`atlas-hfsplus::btree_write`, the test builders in `btree.rs` become real encoders), the classic HFS fork writer core (§3.6: allocate up front, stream in 1 MiB pieces, cancel frees; extents-overflow records past 3 extents), and the `hfs_write` fuzz target in `atlas-hfs/fuzz` (WSL kali has nightly and cargo-fuzz; run 60 s on the seeds). Tests per §8.3 (a split at every record position, a delete that empties the first and last leaf, root growth and collapse, index key = first child key; a cancel leaves the image byte-equal except the data blocks). The `atlas-hfs::order` comparator is the classic key order for the catalog.
