@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
+use crate::components::disk_strip::{self, SegmentKind};
 use crate::platform::ios::{IosDevice, IosNames, IosState};
 use crate::state::archives::{ExtractMode, archive_stem, eviction_choice, open_failure_text};
 use crate::state::device_access::DeviceAccess;
@@ -397,6 +398,15 @@ fn group_spans(volumes: &[(SourceId, u64, u64)]) -> Vec<Span> {
     spans
 }
 
+/// The bytes of a disk of `size` that lie in no partition `(start, len)`: the gaps the disk
+/// strip draws as unallocated (0.1 percent of the disk or more; smaller ones are alignment).
+fn unallocated(parts: &[(u64, u64)], size: u64) -> u64 {
+    disk_strip::layout(size, parts)
+        .iter()
+        .filter(|segment| segment.kind == SegmentKind::Unallocated)
+        .fold(0, |free, segment| free.saturating_add(segment.len))
+}
+
 /// A physical disk or an opened disk image, and the sources it holds.
 pub struct Disk {
     /// Identifies the disk.
@@ -421,6 +431,8 @@ pub struct Disk {
     pub scheme: Option<Scheme>,
     /// The volumes, in map order.
     pub volumes: Vec<SourceId>,
+    /// Bytes that lie in no partition of the map; 0 without a map.
+    pub unallocated: u64,
     /// The source that stands for the whole disk when it could not be opened or its map could
     /// not be read. Then `volumes` is empty.
     pub whole: Option<SourceId>,
@@ -985,9 +997,6 @@ struct PreparedVolume {
     role: Option<VolumeRole>,
     /// Set when `availability` is [`Availability::Locked`]: what unlocks the volume.
     locked: Option<Arc<dyn LockedVolume>>,
-    /// A volume with no name that Windows mounts as a drive: its sidebar row would only repeat
-    /// the disk row and the drive under "This computer" (`x6` Z12).
-    bare: bool,
 }
 
 /// The rows found under a volume: [`find_trash`] without the Windows Recycle Bin, whose per-user
@@ -1017,7 +1026,9 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
     let one = match volume.and_then(|volume| mount_content(volume, plan.content)) {
         Ok(Some(Mount::Volume(fs))) => {
             let name = fs.info().name;
-            if !name.trim().is_empty() {
+            // A system partition keeps the map's name: an unlabelled one would take the
+            // reader's stand-in ("FAT volume").
+            if plan.system.is_none() && !name.trim().is_empty() {
                 plan.label = name;
             }
             let trash = sidebar_trash(fs.as_ref());
@@ -1028,7 +1039,6 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
                 trash,
                 role: None,
                 locked: None,
-                bare: false,
             }
         }
         Ok(Some(Mount::Container(volumes))) => return container_volumes(&plan, volumes),
@@ -1042,7 +1052,6 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
             trash: Vec::new(),
             role: None,
             locked: None,
-            bare: false,
         },
         Err(error) => PreparedVolume {
             availability: mount_failure(&error),
@@ -1051,7 +1060,6 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
             trash: Vec::new(),
             role: None,
             locked: None,
-            bare: false,
         },
     };
     vec![one]
@@ -1069,7 +1077,6 @@ fn container_volumes(plan: &VolumePlan, volumes: Vec<ContainerVolume>) -> Vec<Pr
             trash: Vec::new(),
             role: None,
             locked: None,
-            bare: false,
         }];
     }
     let mut prepared: Vec<PreparedVolume> = volumes
@@ -1106,7 +1113,6 @@ fn container_volumes(plan: &VolumePlan, volumes: Vec<ContainerVolume>) -> Vec<Pr
                 trash,
                 role: volume.role,
                 locked,
-                bare: false,
             }
         })
         .collect();
@@ -1145,7 +1151,12 @@ fn lay_out(source: &Arc<dyn BlockSource>, disk_label: &str) -> Layout {
                         .name
                         .as_deref()
                         .map(str::trim)
-                        .filter(|name| !name.is_empty())
+                        // A system partition can carry the data partitions' default name
+                        // (an EFI partition does on this author's disk): it says nothing.
+                        .filter(|name| {
+                            !name.is_empty()
+                                && !(system.is_some() && *name == "Basic data partition")
+                        })
                         .map_or_else(
                             || {
                                 system.map_or_else(
@@ -1377,16 +1388,21 @@ fn read_through(
     label: &str,
 ) -> PreparedVolume {
     let unnamed = label.trim().is_empty();
+    // An unlabelled volume is called by its drive letter ("C:"), as "This computer" calls it; a
+    // system partition keeps its own name.
+    let letter = mounts
+        .iter()
+        .find(|mount| mount.parent().is_none() && volume.plan.system.is_none())
+        .map(|mount| trim_root(mount))
+        .filter(|letter| !letter.is_empty());
     let name = if unnamed {
-        volume.plan.label.clone()
+        letter.unwrap_or_else(|| volume.plan.label.clone())
     } else {
         label.to_owned()
     };
     if let Ok(fs) = NativeFs::new(guid_path, name.clone()) {
         // The reader's row ids mean nothing to Windows' filesystem: look again.
         volume.trash = sidebar_trash(&fs);
-        // Only a drive letter (a mount with no parent) is listed under "This computer".
-        volume.bare = unnamed && mounts.iter().any(|mount| mount.parent().is_none());
         volume.plan.label = name;
         volume.fs = Some(Arc::new(fs));
         volume.availability = Availability::Browsable;
@@ -1722,8 +1738,6 @@ pub struct Sources {
     host_volumes: Vec<HostVolume>,
     /// The Trash and Desktop rows of each volume that has any.
     trash: Vec<(SourceId, Vec<TrashFolder>)>,
-    /// The volumes the sidebar does not list: see [`PreparedVolume::bare`].
-    bare: Vec<SourceId>,
     next_id: u32,
     next_disk: u32,
     /// The one chunk cache every device and image reads through.
@@ -2017,7 +2031,6 @@ impl Sources {
             host_roots: Vec::new(),
             host_volumes: Vec::new(),
             trash: Vec::new(),
-            bare: Vec::new(),
             next_id: 0,
             next_disk: 0,
             cache,
@@ -2374,6 +2387,7 @@ impl Sources {
             optical: false,
             media_present: true,
             scheme: None,
+            unallocated: 0,
             volumes,
             whole,
             portable: Some(Portable { kind, device_id }),
@@ -2568,11 +2582,6 @@ impl Sources {
         full.strip_prefix(disk.label.as_ref())
             .and_then(|rest| rest.strip_prefix(" \u{00b7} "))
             .map(str::to_owned)
-    }
-
-    /// True for a volume the sidebar leaves out of its disk's rows.
-    pub fn is_bare(&self, id: SourceId) -> bool {
-        self.bare.contains(&id)
     }
 
     /// The Trash and Desktop folders of volume `id` that hold something.
@@ -3058,7 +3067,6 @@ impl Sources {
             .retain(|_, source| !ids.contains(source));
         self.items.retain(|source| !ids.contains(&source.id));
         self.trash.retain(|(id, _)| !ids.contains(id));
-        self.bare.retain(|id| !ids.contains(id));
         self.snapshots.retain(|id, _| !ids.contains(id));
         ids
     }
@@ -3551,6 +3559,13 @@ impl Sources {
         let merge_sidecars = cx
             .try_global::<crate::state::settings::Settings>()
             .is_none_or(|settings| settings.bool_of("merge_sidecars"));
+        let unallocated = scheme.map_or(0, |_| {
+            let parts: Vec<(u64, u64)> = volumes
+                .iter()
+                .map(|volume| (volume.plan.start, volume.plan.len))
+                .collect();
+            unallocated(&parts, found.size)
+        });
         let mut volume_ids = Vec::with_capacity(volumes.len());
         for PreparedVolume {
             plan,
@@ -3559,7 +3574,6 @@ impl Sources {
             trash,
             role,
             locked,
-            bare,
         } in volumes
         {
             let id = self.next_source_id();
@@ -3569,9 +3583,6 @@ impl Sources {
             }
             if !trash.is_empty() {
                 self.trash.push((id, trash));
-            }
-            if bare {
-                self.bare.push(id);
             }
             self.items.push(Source {
                 id,
@@ -3627,6 +3638,7 @@ impl Sources {
             media_present: found.media_present,
             scheme,
             volumes: volume_ids,
+            unallocated,
             whole,
             portable: None,
         });
@@ -4422,7 +4434,6 @@ mod tests {
             }],
             role: None,
             locked: None,
-            bare: false,
         };
         let volume = read_through(volume, &root, &mounts, label);
         (volume, TempTree(root))
@@ -4447,13 +4458,55 @@ mod tests {
         }
     }
 
+    /// Windows only: elsewhere `C:\` is not a root.
+    #[cfg(windows)]
     #[test]
-    fn only_an_unnamed_volume_with_a_drive_letter_is_bare() {
-        let drive = || vec![PathBuf::from("/")];
-        assert!(swapped_to_windows("", drive()).0.bare);
-        assert!(!swapped_to_windows("Server", drive()).0.bare);
-        // No drive letter: nothing else in the sidebar opens it.
-        assert!(!swapped_to_windows("", Vec::new()).0.bare);
+    fn an_unlabelled_volume_is_called_by_its_drive_letter() {
+        let drive = || vec![PathBuf::from(r"C:\")];
+        assert_eq!(swapped_to_windows("", drive()).0.plan.label, "C:");
+        assert_eq!(swapped_to_windows("Server", drive()).0.plan.label, "Server");
+        // No drive letter: the map's name stays.
+        assert_eq!(
+            swapped_to_windows("", Vec::new()).0.plan.label,
+            "NTFS volume"
+        );
+    }
+
+    #[test]
+    fn a_system_partition_ignores_the_data_partitions_default_name() {
+        let disk = gpt_disk(
+            4096,
+            &[
+                entry(Guid::EFI_SYSTEM, 64, 99, "Basic data partition"),
+                entry(Guid::MICROSOFT_BASIC_DATA, 100, 199, "Basic data partition"),
+            ],
+        );
+        let layout = lay_out(&mem(disk), "Disk");
+        let labels: Vec<&str> = layout.volumes.iter().map(|v| v.label.as_str()).collect();
+        assert_eq!(labels, ["EFI System", "Basic data partition"]);
+    }
+
+    #[test]
+    fn unallocated_space_is_what_no_partition_covers() {
+        // This machine's two disks (X8 spec §0).
+        let size = 4_096_805_658_624;
+        let disk0 = [
+            (1_048_576, 104_857_600),
+            (105_906_176, 16_777_216),
+            (1_048_698_683_392, 3_047_174_438_912),
+            (4_095_873_122_304, 931_135_488),
+        ];
+        let disk1 = [(17_408, 16_759_808), (16_777_216, 4_096_787_480_576)];
+        assert_eq!(unallocated(&disk0, size), 1_048_576_000_000);
+        assert_eq!(unallocated(&disk1, size), 0);
+        // No partitions at all, and a gap at the end.
+        assert_eq!(unallocated(&[], size), size);
+        assert_eq!(unallocated(&[(0, 1 << 30)], 3 << 30), 2 << 30);
+        // Hostile extents: past the end, overflowing, overlapping and out of order.
+        assert_eq!(unallocated(&[(u64::MAX, u64::MAX)], 2 << 30), 2 << 30);
+        assert_eq!(unallocated(&[], 0), 0);
+        assert_eq!(unallocated(&[(1, u64::MAX), (0, 1)], size), 0);
+        assert_eq!(unallocated(&[(0, 10 << 30), (1 << 30, 1)], 10 << 30), 0);
     }
 
     #[test]
@@ -4642,7 +4695,6 @@ mod tests {
                             trash: Vec::new(),
                             role: Some(VolumeRole::Data),
                             locked: None,
-                            bare: false,
                         }],
                         whole: None,
                     },

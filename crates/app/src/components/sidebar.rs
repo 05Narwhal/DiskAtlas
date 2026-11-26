@@ -165,6 +165,30 @@ fn other_title(count: usize) -> String {
     }
 }
 
+/// The line for the space of a disk that no partition covers.
+fn unallocated_title(bytes: u64) -> String {
+    format!("Unallocated, {}", format::size(bytes))
+}
+
+/// The space no partition covers, listed with the other partitions. It holds nothing to open, so
+/// it takes no hover and no click.
+fn unallocated_item(title: SharedString, colors: &Colors) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .py(space::S4)
+        .pl(metrics::ROW_PADDING + space::S8 + space::S16)
+        .pr(space::S8)
+        .child(div().text_color(colors.ink2).child(title))
+        .child(
+            div()
+                .text_size(text::SMALL.size)
+                .text_color(colors.ink3)
+                .child("No partition uses this space."),
+        )
+}
+
 /// The notice under Disks when `count` disks cannot be read without permission.
 fn permission_notice(count: usize) -> String {
     if count == 1 {
@@ -255,7 +279,7 @@ pub struct Sidebar {
     /// Disks the user opened or closed by hand. Any other disk is open when it holds the
     /// current source.
     open: HashMap<DiskId, bool>,
-    /// Disks whose "other partitions" row is open.
+    /// Disks whose "other partitions" row the user has clicked.
     others_open: HashSet<DiskId>,
     /// The disks drawn so far, so one that appears later (a plug-in) fades in.
     seen_disks: HashSet<DiskId>,
@@ -1862,24 +1886,16 @@ impl Sidebar {
         let is_open = self.open.get(&disk.id).copied().unwrap_or(holds_current);
         let disk_fold = self.fold_frame(Fold::Disk(disk.id));
 
-        // System partitions stay out of the list until the user asks for them, and a bare
-        // volume (`Sources::is_bare`) stays out: both show while browsed.
-        let show_system = Settings::get(cx).bool_of("show_system_volumes");
-        let volumes: Vec<&Source> = volumes
-            .into_iter()
-            .filter(|source| {
-                current == Some(source.id)
-                    || ((source.system.is_none() || show_system) && !sources.is_bare(source.id))
-            })
-            .collect();
+        // Every partition has a row or sits behind "other partitions" (X8 §4).
+        let empty = volumes.is_empty() && disk.unallocated == 0;
 
         *next_index += 1;
-        let fold = (!volumes.is_empty()).then_some(is_open);
+        let fold = (!empty).then_some(is_open);
         let heading = self
             .disk_heading(disk, sources, live, fold, *next_index, colors, cx)
             .into_any_element();
         // Closing, the volumes stay drawn until they have folded away.
-        if volumes.is_empty() || (!is_open && disk_fold.is_none()) {
+        if empty || (!is_open && disk_fold.is_none()) {
             return vec![heading];
         }
         let mut rows = Vec::new();
@@ -1923,13 +1939,24 @@ impl Sidebar {
                 Placement::Other(reason) => others.push((source, reason)),
             }
         }
-        if !others.is_empty() {
-            let others_open = self.others_open.contains(&disk.id);
+        if !others.is_empty() || disk.unallocated > 0 {
+            let free = (disk.unallocated > 0).then(|| unallocated_title(disk.unallocated));
+            // The set holds the rows the user has clicked: each flips the setting's default.
+            let others_open = self.others_open.contains(&disk.id)
+                != Settings::get(cx).bool_of("other_partitions_open");
             let others_fold = self.fold_frame(Fold::Others(disk.id));
             *next_index += 1;
             rows.push(
-                self.others_row(disk.id, &others, others_open, *next_index, colors, cx)
-                    .into_any_element(),
+                self.others_row(
+                    disk.id,
+                    &others,
+                    free.as_deref(),
+                    others_open,
+                    *next_index,
+                    colors,
+                    cx,
+                )
+                .into_any_element(),
             );
             if others_open || others_fold.is_some() {
                 let mut items = Vec::new();
@@ -1939,6 +1966,9 @@ impl Sidebar {
                         self.other_item(*next_index, source, reason, current, colors, cx)
                             .into_any_element(),
                     );
+                }
+                if let Some(free) = free {
+                    items.push(unallocated_item(free.into(), colors).into_any_element());
                 }
                 rows.push(self.fold(Fold::Others(disk.id), items, others_fold));
             }
@@ -2280,10 +2310,15 @@ impl Sidebar {
     }
 
     /// The quiet "N other partitions" row. Closed, hovering it lists the reasons.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the row is built from exactly these parts"
+    )]
     fn others_row(
         &self,
         disk: DiskId,
         others: &[(&Source, SharedString)],
+        unallocated: Option<&str>,
         is_open: bool,
         index: usize,
         colors: &Colors,
@@ -2292,6 +2327,7 @@ impl Sidebar {
         let reasons: SharedString = others
             .iter()
             .map(|(source, reason)| format!("{}: {reason}", source.label))
+            .chain(unallocated.map(str::to_owned))
             .collect::<Vec<_>>()
             .join("\n")
             .into();
@@ -2312,15 +2348,18 @@ impl Sidebar {
             .text_color(colors.ink3)
             .hover(move |style| style.bg(hover))
             .on_click(cx.listener(move |this, _, _, cx| {
-                let opening = !this.others_open.remove(&disk);
-                if opening {
+                if !this.others_open.remove(&disk) {
                     this.others_open.insert(disk);
                 }
-                this.start_fold(Fold::Others(disk), opening, cx);
+                this.start_fold(Fold::Others(disk), !is_open, cx);
                 cx.notify();
             }))
             .child(chevron(is_open, colors))
-            .child(other_title(others.len()));
+            .child(if others.is_empty() {
+                "Unallocated space".to_owned()
+            } else {
+                other_title(others.len())
+            });
         if is_open {
             row
         } else {
@@ -3093,6 +3132,35 @@ mod tests {
         assert_eq!(placement(None, &Availability::Browsable), Placement::Listed);
     }
 
+    /// This machine's two disks (X8 spec §0): each shows its one volume as a row and the rest
+    /// behind "other partitions".
+    #[test]
+    fn this_machines_two_disks_each_list_their_one_volume() {
+        let read = Availability::Browsable;
+        let empty = Availability::Unsupported {
+            format: "Empty".into(),
+        };
+        let listed = |disk: &[(Option<SystemKind>, &Availability)]| {
+            let rows: Vec<bool> = disk
+                .iter()
+                .map(|&(system, availability)| placement(system, availability) == Placement::Listed)
+                .collect();
+            rows
+        };
+        let disk0 = [
+            (Some(SystemKind::Efi), &read),
+            (Some(SystemKind::MicrosoftReserved), &empty),
+            (None, &read), // C:
+            (Some(SystemKind::Recovery), &read),
+        ];
+        let disk1 = [
+            (Some(SystemKind::MicrosoftReserved), &empty),
+            (None, &read), // X:
+        ];
+        assert_eq!(listed(&disk0), [false, false, true, false]);
+        assert_eq!(listed(&disk1), [false, true]);
+    }
+
     #[test]
     fn a_system_partition_is_behind_other_even_when_readable() {
         let Placement::Other(reason) =
@@ -3148,6 +3216,10 @@ mod tests {
     fn titles_and_notices_follow_the_count() {
         assert_eq!(other_title(1), "1 other partition");
         assert_eq!(other_title(3), "3 other partitions");
+        assert_eq!(
+            unallocated_title(1_048_576_000_000),
+            "Unallocated, 976.6 GB"
+        );
         assert_eq!(
             permission_notice(2),
             "2 disks need permission before Disk Atlas can read them."

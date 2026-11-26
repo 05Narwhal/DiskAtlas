@@ -446,7 +446,7 @@ pub static SETTINGS: &[SettingDef] = &[
         "show_system_volumes",
         Section::Disks,
         "Show system volumes",
-        "List EFI, recovery, reserved and maker's partitions under \"other partitions\"",
+        "List the volumes Windows keeps without a drive letter (EFI, recovery) under This computer",
         false,
     ),
     boolean(
