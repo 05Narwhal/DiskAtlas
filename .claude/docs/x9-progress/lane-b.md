@@ -12,23 +12,22 @@
 - Item 21: `rename_text(edit, colors, reduced)` has no box: text on the row background, 2 px accent (`mark`) line that grows in from the left with `QUICK`.
 - Checks: `cargo test -p disk-atlas rename` 13 pass (word helper, word edits); clippy `-D warnings` clean.
 - **Not done: the dark screenshot of the new field and a by-eye check of click-outside and Space.** The window was not driven in this session (Julian's PC). Do it in B7a's session or unit F.
-- B7a not started.
 
-## B7a: accent candidates (item 22), partial
+## B7a: accent candidates (item 22), done; waiting for Julian's pick
 - Accent = `mark` (selection, fill) and `pin` (accent text/marks) in `assets/themes/{day,night}/theme.toml`, mirrored in `theme/colors.rs` `DAY`/`NIGHT` palettes (and `crates/installer/src/ui.rs`). Tests in `colors.rs` pin `on_mark/mark` contrast 6.6 day / 5.3 night: update them in B7b.
 - Candidates (contrast checked: white on mark >= 4.5, mark vs sheet/chrome/desk >= 3, pin vs surfaces >= 4.5). Day mark = day pin.
   - **Blue**: day `#2456B8`; night mark `#3468CE`, night pin `#7FA6F0`
   - **Teal**: day `#0B6B6B`; night mark `#118080`, night pin `#4FD1C5`
   - **Indigo**: day `#4338B5`; night mark `#6A5CE0`, night pin `#A39CF7`
-- **Screenshots NOT taken.** `shot.ps1` input (click/key) does not reach the window from this session (Windows Terminal keeps the foreground, idle counter unchanged); `capture -Print` works but shows no selection, so no accent is visible. Needs a session where input injection works, or Julian running with a temporary override. The temp env override (`DA_MARK`/`DA_PIN` in `ThemeData::builtin`) was reverted.
-- Not sent to Julian. B7b waits for his pick.
+- Screenshots (2026-11-26): `shots/x9/accent/{blue,teal,indigo}-{light,dark}.png` (not committed), one row selected, sent to Julian with `SendUserFile` and a notification. B7b waits for the pick.
+- How: temporary env override in `ThemeData::builtin` (reverted), a copy of the settings under a scratch `APPDATA` (real file untouched), `DISK_ATLAS_INSTANCE=lane-b`, a `PostMessage` click on the row, `PrintWindow`.
+- Found, not fixed (B6): `--select <file>` on a cold start (no running instance) opened the folder with **no row selected** (6 of 6 launches, debug build). Forwarding to a running instance not tried. Cause not investigated; fix before or in unit F.
 
 ## B2: breadcrumb and columns (items 8, 7)
 - Item 8 cause: `Breadcrumb`'s bar div had `.on_click(handler)` (X3 item 21 design: "empty part edits the path"), so any click right of the crumbs began the path edit. Now `on_empty_click` is `window_drag()`: the bar still drags the window, a click does nothing. Path editor stays on Ctrl+L / Alt+D / F4 (titlebar.rs).
 - Item 7 cause (from the real settings file, `columns.disk.kind = 48` = MIN_WIDTH): double-click on a divider fits the column to its widest drawn value; Kind is empty on Mac disk rows, so it fit to 0 + 2 and was clamped and saved at 48 for good. `columns::fit_target`: no text means the default width (the saved key is removed). Cannot prove a drag did not also write 48; Julian's existing `columns.disk.kind = 48` stays until he double-clicks that divider once (or deletes the line). Not changed: drag seeding from squeezed widths.
 - Checks: `cargo test -p disk-atlas columns` 8 pass (new `fitting_an_empty_column_restores_its_default`); clippy `-D warnings` clean.
 - Not done: dark screenshot (input injection still does not reach the window from this session). Do by eye in unit F: click right of the crumbs; open the HFS+ image page.
-- B7a still waits on screenshots; B7b on Julian's pick.
 
 ## B3: selection, return, scroll (items 11, 12, 20)
 - Item 11 cause: a press inside a multi-selection waits for the release (`collapse_on_release`), but the release is the row's `on_click`, hung only by `dnd_decorate`. Rows of a disk, image or archive (the HFS+ repro) and result rows got no `on_click`, so the plain click never narrowed the selection. Fixed in `dnd_decorate`: those rows now get the release handler (disk rows) or a release-only decorate (results, host-less).
@@ -65,5 +64,5 @@
 - Checks: `cargo test -p disk-atlas picker` and `portal` pass; clippy `-D warnings` clean. Not checked by eye: the dim animation (a still cannot show it), the filter menu.
 - **Seen once, not reproduced:** an open picker stopped responding (about 500 s CPU, 1.9 GB) after a search for `x9-lanes` while it was still updating the 7.8 M item index and being captured. Two repeats with the same input stayed responsive. Unit F: watch for it.
 - Not changed: every picker launch updates the whole search index (7.8 M items, several cores, 1.5 GB in a debug build). Worth a decision whether a picker should only read the saved index.
-- Left: B7a screenshots (now possible, see above), B7b after Julian's pick.
+- Left: B7b after Julian's pick.
 - Unsafe asks: none.
