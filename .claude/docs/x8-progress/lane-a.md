@@ -10,6 +10,15 @@ The committed `Cargo.toml` points at atlas crates `0.1` by path; the local crate
 
 None asked yet.
 
+## A2: drag out (session 3, 2026-11-26), working; 1,000-item stall open (A2b)
+
+- Unsafe from lane B: none asked (B1 added none). A2 adds **no new `unsafe`** (the probe's `GetAsyncKeyState` was removed); `DragOut` reuses the existing `win::drag_out`.
+- Built: `state/dnd.rs` `Departure`/`HandOver`/`outside`/`NO_HOST_DRAG` (+ test `an_item_drag_hands_over_once_when_it_leaves_the_window`); `platform/shell.rs` `DragOut` (replaces the never-called `drag_out(&Window, ..)`) and `dragging_out()`; `platform/hover_guard.rs` holds off during an OS drag; `views/explorer.rs` `leave_window`, `dragged_out`, two `on_drag_move` on the list. Cause and decisions: spec "Changes during build", A2 lines.
+- By hand (debug build, kill timer 300 s, settings backed up and restored, scratch files only): the drop target was a topmost WinForms window in its own process (Explorer's window stayed behind a maximised Opera even when set topmost; Julian's windows were not touched). **Move** of 1 file: `Moved`, source re-listed. **Ctrl**: `Copied`, source kept. **Escape** before release: `Cancelled`, nothing dropped. **1,000 files**: all moved, folder re-listed empty, but 4.28 s on the UI thread building the data object (spec, A2 open). **No `RefCell` line** in any run. Screenshot after the move: `shots/x8/a2-after-move-dark.png` (no ghost or stuck row).
+- **Not yet checked by hand:** drop on the desktop, on Explorer, on a second Disk Atlas window; the toast for rows with no host path (open a .zip in the app, drag a row out). Do these in A2b.
+- **A2b, next:** (1) fix the 1,000-item stall (spec, A2 open line), measured before and after; (2) the unchecked drops above; (3) commit, fast-forward.
+- Probe helpers for A2b, in this session's scratchpad (may be gone): `a2probe.ps1` (idle wait, `ByPid`/`ByTitle`, `Drag` with a held key or Escape), `droptarget.ps1` (the WinForms target, logs enter/leave/drop), `a2launch.ps1`. Pressing at screen (367, 393) hits the first file row when the app is placed at 0,100 1100×800.
+
 ## A1: the crash and the hang (sessions 1–2, 2026-11-26), done (hang: question open)
 
 Done:

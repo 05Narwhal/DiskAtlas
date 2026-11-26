@@ -13,8 +13,6 @@
 //
 // See the LICENSE file for the full license text.
 
-//! What the path field accepts (`x1-explorer-parity.md` 3.4), as pure functions: text in, a
-
 //! Drag and drop (`x1-explorer-parity.md` 3.7): what a drop means. Pure; the views carry the
 //! values and call these.
 
@@ -177,6 +175,55 @@ pub fn accept_drops(
         })
 }
 
+/// What an item drag does on a move (spec x8 §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandOver {
+    /// Still inside the window, or already handed over: nothing changes.
+    Stay,
+    /// Host items left the window: end GPUI's drag and start the OS drag with them.
+    Os,
+    /// Items with no host path left the window: end the drag and say why.
+    Refuse,
+}
+
+/// One item drag leaving its window. It hands over once, on the first move outside.
+#[derive(Debug, Default)]
+pub struct Departure {
+    done: bool,
+}
+
+impl Departure {
+    /// A new item drag starts.
+    pub fn reset(&mut self) {
+        self.done = false;
+    }
+
+    /// A drag move at `at` (window coordinates) in a window of `size`; `host` when the items
+    /// have host paths.
+    pub fn step(
+        &mut self,
+        at: gpui::Point<gpui::Pixels>,
+        size: gpui::Size<gpui::Pixels>,
+        host: bool,
+    ) -> HandOver {
+        if self.done || !outside(at, size) {
+            return HandOver::Stay;
+        }
+        self.done = true;
+        if host { HandOver::Os } else { HandOver::Refuse }
+    }
+}
+
+/// Whether `at` lies outside a window of `size` whose origin is at 0, 0.
+pub fn outside(at: gpui::Point<gpui::Pixels>, size: gpui::Size<gpui::Pixels>) -> bool {
+    let zero = gpui::px(0.);
+    at.x < zero || at.y < zero || at.x >= size.width || at.y >= size.height
+}
+
+/// What the toast says when items with no host path reach the window's edge.
+pub const NO_HOST_DRAG: &str =
+    "Items on this disk can only be dragged within Disk Atlas. Use Copy to… to put them elsewhere.";
+
 /// A pinned sidebar row being dragged, for reordering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DragPin(pub usize);
@@ -284,6 +331,45 @@ mod tests {
         );
         // A sibling whose name only starts the same is not a descendant.
         assert!(decide(&a, &p("/a/bc"), true, false).is_ok());
+    }
+
+    #[test]
+    fn an_item_drag_hands_over_once_when_it_leaves_the_window() {
+        use gpui::{point, px, size};
+        let window = size(px(800.), px(600.));
+        let mut drag = Departure::default();
+        // Inside, and on the far edge's last pixel: GPUI's drag goes on.
+        assert_eq!(
+            drag.step(point(px(10.), px(10.)), window, true),
+            HandOver::Stay
+        );
+        assert_eq!(
+            drag.step(point(px(799.), px(599.)), window, true),
+            HandOver::Stay
+        );
+        // Out past any edge: the OS drag starts, once.
+        assert_eq!(
+            drag.step(point(px(800.), px(10.)), window, true),
+            HandOver::Os
+        );
+        assert_eq!(
+            drag.step(point(px(900.), px(10.)), window, true),
+            HandOver::Stay
+        );
+        assert_eq!(
+            drag.step(point(px(-1.), px(10.)), window, true),
+            HandOver::Stay
+        );
+        // The next drag starts fresh; one with no host paths is refused, once.
+        drag.reset();
+        assert_eq!(
+            drag.step(point(px(10.), px(-0.5)), window, false),
+            HandOver::Refuse
+        );
+        assert_eq!(
+            drag.step(point(px(10.), px(-5.)), window, false),
+            HandOver::Stay
+        );
     }
 
     #[test]

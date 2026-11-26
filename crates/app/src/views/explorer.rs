@@ -627,6 +627,8 @@ pub struct Explorer {
     spring: Option<usize>,
     /// When the list last auto-scrolled under a drag.
     last_edge_scroll: Option<Instant>,
+    /// The item drag leaving the window, handed to the OS drag once (spec x8 §3).
+    departure: dnd::Departure,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -779,6 +781,7 @@ impl Explorer {
             slide: None,
             spring: None,
             last_edge_scroll: None,
+            departure: dnd::Departure::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -1947,9 +1950,10 @@ impl Explorer {
     fn open_row(&mut self, position: usize, cx: &mut Context<Self>) {
         let (file, path) = {
             let listing = self.listing.read(cx);
-            let file = listing.row(position).is_some_and(|row| {
-                !row.entry.is_browsable() && !listing.is_archive_row(position)
-            }) || listing.is_package_row(position, cx);
+            let file = listing
+                .row(position)
+                .is_some_and(|row| !row.entry.is_browsable() && !listing.is_archive_row(position))
+                || listing.is_package_row(position, cx);
             let path = if file && !listing.is_package_row(position, cx) {
                 listing.host_path_of(position, cx)
             } else {
@@ -1966,8 +1970,9 @@ impl Explorer {
             // Enter's route: the list's `open` hands a file to the window, which opens Quick Look
             // on the cursor row.
             if self.listing.read(cx).cursor() != Some(position) {
-                self.listing
-                    .update(cx, |listing, cx| listing.click(position, Click::Replace, cx));
+                self.listing.update(cx, |listing, cx| {
+                    listing.click(position, Click::Replace, cx)
+                });
             }
             cx.dispatch_action(&file_list::Open);
         }
@@ -2303,6 +2308,7 @@ impl Explorer {
         position: usize,
         cx: &mut Context<Self>,
     ) -> Option<transfers::Selection> {
+        self.departure.reset();
         let selected = self.listing.read(cx).selected_positions(MAX_OP_ITEMS);
         if !selected.contains(&position) {
             self.listing.update(cx, |listing, cx| {
@@ -2418,6 +2424,7 @@ impl Explorer {
 
     /// A drag starts on `position`: the selection travels, or the row alone when it is not in it.
     fn drag_start(&mut self, position: usize, cx: &mut Context<Self>) -> Vec<HostPath> {
+        self.departure.reset();
         let selected = self.listing.read(cx).selected_positions(MAX_OP_ITEMS);
         if !selected.contains(&position) {
             self.listing.update(cx, |listing, cx| {
@@ -2425,6 +2432,62 @@ impl Explorer {
             });
         }
         self.selected_host_paths(cx)
+    }
+
+    /// An item drag moved: when it has left the window it hands over to the OS drag, so it can
+    /// land in another Disk Atlas window, on the desktop or in another app (spec x8 §3). Rows
+    /// with no host path end at the edge with a toast. Windows only; elsewhere the drag stays
+    /// inside the window.
+    fn leave_window(
+        &mut self,
+        at: gpui::Point<Pixels>,
+        paths: Option<Vec<std::path::PathBuf>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !cfg!(windows) {
+            return;
+        }
+        let step = self
+            .departure
+            .step(at, window.viewport_size(), paths.is_some());
+        if step == dnd::HandOver::Stay {
+            return;
+        }
+        // GPUI's drag ends here: the OS drag loop takes the capture and GPUI never sees the
+        // release that would have ended it.
+        cx.stop_active_drag(window);
+        self.collapse_on_release = None;
+        self.spring = None;
+        let Some(paths) = paths else {
+            self.ops_notice = Some(dnd::NO_HOST_DRAG.into());
+            cx.notify();
+            return;
+        };
+        let Some(drag) = crate::platform::shell::DragOut::new(window, paths) else {
+            return;
+        };
+        // Never inside this handler (spec x8 §1): the task runs from GPUI's posted message,
+        // with nothing borrowed, so the drag loop's nested messages reach GPUI safely.
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = drag.run();
+            tracing::debug!(?outcome, "drag out ended");
+            this.update(cx, |this, cx| this.dragged_out(outcome, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// The OS drag ended. A move took the items out of the folder shown, so it lists again.
+    /// Undo does not cover drops outside the app.
+    fn dragged_out(
+        &mut self,
+        outcome: crate::platform::shell::DragOutcome,
+        cx: &mut Context<Self>,
+    ) {
+        if outcome == crate::platform::shell::DragOutcome::Moved {
+            self.listing.update(cx, |listing, cx| listing.refresh(cx));
+        }
     }
 
     /// Drop of `items` onto the folder `target`: move on one volume, copy across, Ctrl copies,
@@ -4196,10 +4259,21 @@ impl Render for Explorer {
         .track_scroll(self.scroll.clone())
         .size_full()
         .on_drag_move(
-            cx.listener(|this, event: &gpui::DragMoveEvent<DragPaths>, _, cx| {
+            cx.listener(|this, event: &gpui::DragMoveEvent<DragPaths>, window, cx| {
                 this.edge_scroll(event, cx);
+                let at = event.event.position;
+                if dnd::outside(at, window.viewport_size()) {
+                    let paths = event.drag(cx).get();
+                    let paths = paths.iter().map(|item| item.path().to_path_buf());
+                    this.leave_window(at, Some(paths.collect()), window, cx);
+                }
             }),
         )
+        .on_drag_move(cx.listener(
+            |this, event: &gpui::DragMoveEvent<DragEntries>, window, cx| {
+                this.leave_window(event.event.position, None, window, cx);
+            },
+        ))
         .on_drop(cx.listener(|this, dragged: &DragPaths, window, cx| {
             if let Some(dir) = HostPath::folder_of(this.listing.read(cx), cx) {
                 this.drop_into(dragged.get(), dir, window, cx);

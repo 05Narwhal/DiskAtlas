@@ -17,14 +17,14 @@
 //! live here; other modules call only these functions.
 //!
 //! Every function blocks. Callers run them on the background executor, except `share`,
-//! `open_with` and `drag_out`, which need the UI thread and return quickly. COM is initialised per
-//! thread inside the module. Off Windows each returns its empty value (`Vec::new()`, `None`,
-//! `false`, `DragOutcome::Cancelled`) unless noted.
+//! `open_with` and `DragOut`, which need the UI thread. COM is initialised per thread inside the
+//! module. Off Windows each returns its empty value (`Vec::new()`, `None`, `false`,
+//! `DragOutcome::Cancelled`) unless noted.
 //!
-//! The window-bound calls (`share`, `open_with`, `drag_out`) take the HWND from the GPUI window;
-//! `share` and `open_with` finish on their own threads and return at once, `drag_out` runs the
-//! OLE drag loop on the calling (UI) thread. `set_wallpaper` blocks and belongs on the
-//! background executor. The signatures are fixed (spec x1 §6.6).
+//! The window-bound calls (`share`, `open_with`, `DragOut`) take the HWND from the GPUI window;
+//! `share` and `open_with` finish on their own threads and return at once, `DragOut::run` runs
+//! the OLE drag loop on the UI thread, from a task, outside GPUI's dispatch (spec x8 §3).
+//! `set_wallpaper` blocks and belongs on the background executor.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -281,26 +281,71 @@ fn linux_set_wallpaper(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Starts an OLE drag of `paths` (at most 4096, all absolute and existing) to other apps and
-/// waits for the drop. Anything else, or no drop, is `Cancelled`.
-///
-/// This blocks in the OLE modal loop on the calling thread until the user drops or cancels. Call
-/// it from a mouse-move handler once the drag threshold has passed. The loop takes the mouse
-/// capture, so GPUI may never see the mouse-up: the caller should clear its own pressed and drag
-/// state when this returns. The shell cannot tell a cancelled drag from a refused drop, so both
-/// come back as `Cancelled`.
-pub fn drag_out(window: &Window, paths: &[PathBuf]) -> DragOutcome {
-    #[cfg(windows)]
-    {
-        let (Some(hwnd), Some(paths)) = (win::hwnd(window), checked_paths(paths, MAX_DRAG)) else {
-            return DragOutcome::Cancelled;
-        };
-        win::drag_out(hwnd, paths)
+/// Set from the hand-over to the end of an OLE drag out (one per app: there is one pointer).
+static DRAGGING_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether an OLE drag out of the app is pending or running. Nothing may post mouse messages to
+/// the app's windows meanwhile: the drag loop reads them from the thread's queue, and a move
+/// without the button ends the drag as a drop (spec x8 §3; `hover_guard` posts such moves).
+pub fn dragging_out() -> bool {
+    DRAGGING_OUT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// An OLE drag of host paths to other apps (spec x8 §3), made inside the GPUI handler that
+/// hands the drag over and run after that handler has returned. From [`DragOut::new`] until it
+/// is dropped, [`dragging_out`] is true.
+pub struct DragOut {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    hwnd: isize,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    paths: Vec<PathBuf>,
+}
+
+impl DragOut {
+    /// `None` off Windows, with no paths, or when the window has no Win32 handle.
+    pub fn new(window: &Window, paths: Vec<PathBuf>) -> Option<DragOut> {
+        #[cfg(windows)]
+        {
+            let hwnd = win::hwnd(window)?;
+            if paths.is_empty() {
+                return None;
+            }
+            DRAGGING_OUT.store(true, std::sync::atomic::Ordering::Relaxed);
+            Some(DragOut { hwnd, paths })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (window, paths);
+            None
+        }
     }
-    #[cfg(not(windows))]
-    {
-        let _ = (window, paths);
+
+    /// Runs the drag of the paths (at most 4096, all absolute and existing) and waits for the
+    /// drop. Anything else, or no drop, is `Cancelled`.
+    ///
+    /// This blocks in the OLE modal loop until the user drops or cancels, and that loop
+    /// dispatches messages to GPUI's windows. So it must run on the UI thread (the one that got
+    /// the press, so the loop sees the button) but **never inside a GPUI update or event
+    /// handler** (spec x8 §1): end GPUI's drag in the handler and call this from a foreground
+    /// task, outside any `update`. GPUI runs those tasks from a posted message with nothing
+    /// borrowed. The loop takes the mouse capture, so GPUI never sees the mouse-up. The shell
+    /// cannot tell a cancelled drag from a refused drop, so both come back as `Cancelled`.
+    pub fn run(self) -> DragOutcome {
+        #[cfg(windows)]
+        {
+            let Some(paths) = checked_paths(&self.paths, MAX_DRAG) else {
+                return DragOutcome::Cancelled;
+            };
+            win::drag_out(self.hwnd, paths)
+        }
+        #[cfg(not(windows))]
         DragOutcome::Cancelled
+    }
+}
+
+impl Drop for DragOut {
+    fn drop(&mut self) {
+        DRAGGING_OUT.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -1240,14 +1285,17 @@ mod win {
         let Some(_ole) = OleGuard::new() else {
             return DragOutcome::Cancelled;
         };
+        let started = std::time::Instant::now();
         let Some((data, _pidls)) = data_object_for(paths) else {
             return DragOutcome::Cancelled;
         };
+        tracing::debug!(items = paths.len(), took = ?started.elapsed(), "drag out: data object");
         let allowed = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
         // SAFETY: `data` is a live data object and OLE is initialised on this thread; a null drop
         // source selects the shell's default. The call runs the modal loop and returns the effect.
         let result =
             unsafe { SHDoDragDrop(Some(hwnd_of(hwnd)), &data, None::<&IDropSource>, allowed) };
+        tracing::debug!(?result, "drag out: loop ended");
         match result {
             Ok(effect) => outcome_from_effect(effect.0),
             Err(_) => DragOutcome::Cancelled,

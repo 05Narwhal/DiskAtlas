@@ -56,7 +56,8 @@ fn wants_clearing(window: &Window, cx: &App) -> bool {
     needs_clearing(
         window.is_window_hovered(),
         f32::from(window.mouse_position().x),
-        cx.has_active_drag(),
+        // An OLE drag out reads this thread's mouse messages: the posted move would drop it.
+        cx.has_active_drag() || super::shell::dragging_out(),
     )
 }
 
