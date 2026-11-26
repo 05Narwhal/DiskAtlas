@@ -25,3 +25,19 @@ The committed `Cargo.toml` asks for atlas crates `0.1`, the local crates are `26
 ## Next
 
 A1b: the three checks above, the trace before (the old build is `dev` at a89b260) and after, then A2.
+
+## A1b (session 2, 2026-11-26): checks 1 and 2 pass; check 3 FAILS (own window as target); A2 not started
+
+Harness (scratchpad, may be gone): `a1b.ps1` (zip of 3,000 × 256 KB files = 750 MB, opened in the app, Ctrl+A = 31 rows, dragged to an Explorer window; holds the button until the log says `staged data object`, because `prepare` takes 1–10 s and the button was otherwise already up), `own.ps1` (check 3), `probe.ps1` (a2probe + `DragHold`). Measure: a poller thread sends `WM_NULL` to our window every 40 ms (`SendMessageTimeout`) and records the answer time. **The frame trace is no measure here**: GPUI draws only on change, so its `interval_ms` is just idle time (max 26 s in both builds). Debug builds, `DISK_ATLAS_INSTANCE=x9a`, settings restored (byte-identical), no Disk Atlas left running.
+
+- **Before** (`dev` at a89b260, D1's wait at the release): the window did not answer for **3,833 ms** after the release (one sample; Explorer then took the 3,000 files, `Copied`).
+- **After** (A1): worst answer **7 ms**, 0 samples over 50 ms; all 3,000 files arrived; `file list asked for after the drop waited=3.49 s` (the wait is in Explorer's call now, the pump keeps our window alive). 9 more runs: worst 5–31 ms, 0 over 50 ms, 3,000 files each time.
+- **Check 2 (re-entrancy), 10 runs:** 0 `RefCell already borrowed` lines (log total stays 8, all old).
+- **Check 1, Explorer:** completes and does not hang our window. Not measured: whether Explorer's own window ghosts while it waits for our `GetData` (it waited 3.5 s; Julian to look at it in unit F by eye).
+- **Check 3, our own second window as the target: BROKEN BY A1.** Same process, drop into window 1: the loop ended 1.25 s after the data object, the stage was still running (`staged ok` at 3.77 s), the folder got **1,009 of 3,000 files** and stayed so, no `file list asked for after the drop` line. Cause: GPUI reads CF_HDROP on drag **enter** and keeps that list for `Drop`, so it never calls `GetData` again; before A1 the release held the drop until the stage ended, so the predicted files existed. No crash, no `RefCell`, but a silent partial copy: worse than a pause.
+- **Fix to build next (A1c, small, before A2):** at the release, if the window under the cursor belongs to **this process** (`GetCursorPos`, `WindowFromPoint`, `GetAncestor(GA_ROOT)`, `GetWindowThreadProcessId` == `GetCurrentProcessId`), keep the old wait in `StagedSource::released` for that drop only (a UI-thread wait, but only for a drop onto our own window; Explorer and every other target keep the no-wait path). Adds one more `unsafe` call set, each with `// SAFETY:`, to the ask above. Better later: an in-process drop should not stage at all (a copy straight from the source through the transfer queue, A2/A3); then the wait goes away entirely. Test: a plain function `must_wait_at_release(target_is_ours, copy_running)`.
+- Seen, not touched: for a 31-row selection of 3,000 zip entries the drag does not start for 1–10 s after the press (`prepare`: it plans the whole selection before `SHDoDragDrop`; debug build, C: indexing in the background). A user who lets go earlier gets no drag. Worth a look in unit F with a release build.
+
+## Next
+
+A1c (the in-process fallback above, then re-run `own.ps1`: expect 3,000 files, 0 `RefCell`), then A2 if under 60k.
