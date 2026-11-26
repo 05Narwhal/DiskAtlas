@@ -406,10 +406,20 @@ fn main() {
             Some(main) => {
                 serve_requests(cx, first, incoming);
                 if let Some(parent) = parent {
-                    main.update(cx, |_, window, _| {
-                        platform::picker_parent::attach(window, parent);
+                    // From a task: the move must not run inside this callback, which holds the
+                    // app (spec x8 §1).
+                    cx.spawn(async move |cx| {
+                        let placement = main
+                            .update(cx, |_, window, _| {
+                                platform::picker_parent::attach(window, parent)
+                            })
+                            .ok()
+                            .flatten();
+                        if let Some(placement) = placement {
+                            placement.apply();
+                        }
                     })
-                    .ok();
+                    .detach();
                 }
                 if picker::active().is_none() {
                     // Debug builds: DISK_ATLAS_OPEN_SETTINGS=<section>[:<search>] opens

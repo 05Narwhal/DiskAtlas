@@ -23,19 +23,40 @@
 
 use gpui::Window;
 
-/// Owns `window` to the window `parent` (a window id of the caller) and centres it over it. A
-/// parent that is not a window is ignored; a failure is logged, never fatal.
-pub fn attach(window: &Window, parent: u64) {
+/// Owns `window` to the window `parent` (a window id of the caller) and works out where it goes
+/// to sit centred over it. A parent that is not a window is ignored; a failure is logged, never
+/// fatal.
+///
+/// The move itself is returned, not made: `SetWindowPos` sends `WM_MOVE` straight into GPUI's
+/// window procedure, whose callback needs the app this update holds, and fails with "RefCell
+/// already borrowed" (spec x8 §1). Call [`Placement::apply`] from a task, outside any update.
+pub fn attach(window: &Window, parent: u64) -> Option<Placement> {
     // GPUI's test windows panic when asked for a native handle.
     if cfg!(test) {
-        return;
+        return None;
     }
     #[cfg(windows)]
-    windows::attach(window, parent);
+    return windows::attach(window, parent).map(|inner| Placement { inner });
     #[cfg(not(windows))]
     {
         let _ = window;
         tracing::debug!(parent, "--parent is ignored on this platform");
+        None
+    }
+}
+
+/// The picker's move over its parent, made by [`Placement::apply`] once no update holds the app.
+#[must_use = "the move is made only by `apply`, outside any update"]
+pub struct Placement {
+    #[cfg(windows)]
+    inner: windows::Move,
+}
+
+impl Placement {
+    /// Moves the window. Call it outside any GPUI update (from a task, between updates).
+    pub fn apply(self) {
+        #[cfg(windows)]
+        self.inner.apply();
     }
 }
 
@@ -88,25 +109,56 @@ mod windows {
         }
     }
 
+    /// Where the picker goes; made by `apply`, outside any update.
+    pub(super) struct Move {
+        ours: HWND,
+        x: i32,
+        y: i32,
+    }
+
+    impl Move {
+        #[allow(unsafe_code)]
+        pub(super) fn apply(self) {
+            // SAFETY: a stale handle (the window closed since `attach`) makes the call fail, no
+            // more. SWP_NOSIZE and SWP_NOZORDER make the size and the order argument ignored,
+            // so the zeros and the null are unused; SWP_NOACTIVATE leaves focus alone. The call
+            // keeps no pointer after it returns. It runs outside any GPUI update, so the
+            // WM_MOVE it sends finds the app free.
+            let ok = unsafe {
+                IsWindow(self.ours) != 0
+                    && SetWindowPos(
+                        self.ours,
+                        std::ptr::null_mut(),
+                        self.x,
+                        self.y,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    ) != 0
+            };
+            if !ok {
+                tracing::warn!("SetWindowPos failed; the picker keeps its place");
+            }
+        }
+    }
+
     #[allow(unsafe_code)]
-    pub(super) fn attach(window: &Window, parent: u64) {
-        let Ok(handle) = HasWindowHandle::window_handle(window) else {
-            return;
-        };
+    pub(super) fn attach(window: &Window, parent: u64) -> Option<Move> {
+        let handle = HasWindowHandle::window_handle(window).ok()?;
         let RawWindowHandle::Win32(win32) = handle.as_raw() else {
-            return;
+            return None;
         };
         let ours: HWND = win32.hwnd.get() as HWND;
         let Ok(parent) = usize::try_from(parent) else {
             tracing::warn!("--parent is not a window id on this system");
-            return;
+            return None;
         };
         let parent: HWND = parent as HWND;
         // SAFETY: `IsWindow` takes any value and answers whether it names a window; it
         // dereferences nothing the caller owns and keeps no pointer.
         if unsafe { IsWindow(parent) } == 0 {
             tracing::warn!("--parent is not a window; the picker opens unowned");
-            return;
+            return None;
         }
         // SAFETY: `ours` is the live top-level window GPUI owns for `window`, read from its
         // window handle during this call on the UI thread that owns it. GWLP_HWNDPARENT is the
@@ -128,7 +180,7 @@ mod windows {
                 && GetWindowRect(parent, &raw mut parent_rect) != 0
         };
         if !read {
-            return;
+            return None;
         }
         // SAFETY: `parent` is a window; the call returns a monitor handle (never null with
         // MONITOR_DEFAULTTONEAREST) and takes no pointer.
@@ -149,23 +201,7 @@ mod windows {
             ours_rect.bottom.saturating_sub(ours_rect.top),
         );
         let (x, y) = centred(rect_of(parent_rect), width, height, rect_of(info.rcWork));
-        // SAFETY: `ours` is the live window from above. SWP_NOSIZE and SWP_NOZORDER make the
-        // size and the order argument ignored, so the zeros and the null are unused;
-        // SWP_NOACTIVATE leaves focus alone. The call keeps no pointer after it returns.
-        let ok = unsafe {
-            SetWindowPos(
-                ours,
-                std::ptr::null_mut(),
-                x,
-                y,
-                0,
-                0,
-                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-            )
-        };
-        if ok == 0 {
-            tracing::warn!("SetWindowPos failed; the picker keeps its place");
-        }
+        Some(Move { ours, x, y })
     }
 }
 

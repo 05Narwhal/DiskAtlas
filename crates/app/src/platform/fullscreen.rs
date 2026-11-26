@@ -133,9 +133,16 @@ mod windows {
                             if !window.is_fullscreen() {
                                 return Step::Done(None);
                             }
-                            shorten(window)
+                            look(window)
                         })
                         .unwrap_or(Step::Done(None));
+                    // The resize is made here, after the update has ended: SetWindowPos sends
+                    // WM_SIZE straight into GPUI's window procedure, whose resize callback needs
+                    // the app an update holds ("RefCell already borrowed", spec x8 §1).
+                    let step = match step {
+                        Step::Shorten(hwnd, to) => Step::Done(shorten(hwnd, to)),
+                        other => other,
+                    };
                     if let Step::Done(hwnd) = step {
                         short = hwnd;
                         break;
@@ -162,9 +169,11 @@ mod windows {
     }
 
     /// What one look at the window found.
-    enum Step {
+    pub(super) enum Step {
         /// GPUI's resize has not run yet.
         Wait,
+        /// The window covers its monitor exactly: make it this rectangle, outside the update.
+        Shorten(HWND, RECT),
         /// Nothing more to try; the window's handle when it is now one pixel short.
         Done(Option<HWND>),
     }
@@ -227,15 +236,20 @@ mod windows {
         (a.left, a.top, a.right, a.bottom) == (b.left, b.top, b.right, b.bottom)
     }
 
-    /// Takes one pixel off the bottom when the window covers its monitor exactly.
-    #[allow(unsafe_code)]
-    fn shorten(window: &Window) -> Step {
+    /// Looks at the window, inside an update: reads only, never resizes.
+    fn look(window: &Window) -> Step {
         let Some(hwnd) = hwnd_of(window) else {
             return Step::Done(None);
         };
         let (Some(rect), Some(m)) = (window_rect(hwnd), monitor_rect(hwnd)) else {
             return Step::Done(None);
         };
+        decide(hwnd, rect, m)
+    }
+
+    /// What to do with a window at `rect` on a monitor at `m`: one pixel off the bottom when it
+    /// covers the monitor exactly.
+    pub(super) fn decide(hwnd: HWND, rect: RECT, m: RECT) -> Step {
         if !same(rect, m) {
             // GPUI's resize has not run yet, or the window is already short.
             let already = rect.bottom == m.bottom.saturating_sub(1) && rect.top == m.top;
@@ -245,30 +259,40 @@ mod windows {
                 Step::Wait
             };
         }
-        let (width, height) = (
-            m.right.saturating_sub(m.left),
-            m.bottom.saturating_sub(m.top).saturating_sub(1),
-        );
-        // SAFETY: `hwnd` is the live top-level window GPUI owns for `window`, read from its
-        // handle during this call on the UI thread that owns it. SWP_NOZORDER makes the order
-        // argument ignored, so the null is unused; SWP_NOACTIVATE leaves focus alone. The call
-        // keeps no pointer after it returns.
+        Step::Shorten(
+            hwnd,
+            RECT {
+                bottom: m.bottom.saturating_sub(1),
+                ..m
+            },
+        )
+    }
+
+    /// Makes `hwnd` the rectangle `to`. Outside any GPUI update only: the WM_SIZE this sends
+    /// reaches GPUI's resize callback at once. The handle when it worked.
+    #[allow(unsafe_code)]
+    fn shorten(hwnd: HWND, to: RECT) -> Option<HWND> {
+        // SAFETY: `hwnd` was read from GPUI's window a moment ago on this UI thread; a window
+        // closed since makes the call fail, no more. SWP_NOZORDER makes the order argument
+        // ignored, so the null is unused; SWP_NOACTIVATE leaves focus alone. The call keeps no
+        // pointer after it returns.
         let ok = unsafe {
-            SetWindowPos(
-                hwnd,
-                null_mut(),
-                m.left,
-                m.top,
-                width,
-                height,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            )
+            IsWindow(hwnd) != 0
+                && SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    to.left,
+                    to.top,
+                    to.right.saturating_sub(to.left),
+                    to.bottom.saturating_sub(to.top),
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                ) != 0
         };
-        if ok == 0 {
+        if !ok {
             tracing::warn!("SetWindowPos failed; full screen keeps the monitor's exact rectangle");
-            return Step::Done(None);
+            return None;
         }
-        Step::Done(Some(hwnd))
+        Some(hwnd)
     }
 
     /// Registers the backdrop's window class once: a black class brush, the arrow cursor, the
@@ -436,5 +460,26 @@ mod tests {
             (row.left, row.top, row.right, row.bottom),
             (-1920, 1079, 0, 1080)
         );
+    }
+
+    /// Spec x8 §1: the look inside the update only plans the resize. A null handle would make
+    /// any SetWindowPos fail; the plan comes back to be made after the update ends.
+    #[test]
+    fn a_full_window_is_planned_short_not_resized_inside_the_look() {
+        use super::windows::{Step, decide};
+        let m = RECT {
+            left: 0,
+            top: 0,
+            right: 3840,
+            bottom: 2160,
+        };
+        let hwnd = std::ptr::null_mut();
+        let Step::Shorten(_, to) = decide(hwnd, m, m) else {
+            panic!("a window covering its monitor is planned one pixel short");
+        };
+        assert_eq!((to.left, to.top, to.right, to.bottom), (0, 0, 3840, 2159));
+        assert!(matches!(decide(hwnd, to, m), Step::Done(Some(_))));
+        let half = RECT { right: 1920, ..m };
+        assert!(matches!(decide(hwnd, half, m), Step::Wait));
     }
 }
