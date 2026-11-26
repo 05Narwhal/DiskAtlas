@@ -93,3 +93,4 @@ Behaviour, the same in every view that shows items: a double-click on a folder o
 ## Changes during build
 
 (Cause lines and decisions go here, one line each, with the unit.)
+- **B1 (item 1), cause:** every item view (list, icon grid, results) routes presses to `press_row`, which sent a double-click to `Listing::activate`; `activate` returns early for any file that is not an archive ("left to Quick Look"), so a double-click on a file did nothing and only folders opened. Fix: `Explorer::open_row` (host file: open in its own app; other file or package: Quick Look through `file_list::Open`, as Enter; folder or archive: `activate`). No unit test: the path needs a GPUI window.

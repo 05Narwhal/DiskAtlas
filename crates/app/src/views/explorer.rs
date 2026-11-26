@@ -1940,6 +1940,39 @@ impl Explorer {
         }
     }
 
+    /// A double-click on the row at `position`, the same in every view that shows items. A folder
+    /// (or an archive) opens in place. A file does what Enter does: a file of this computer opens
+    /// in its own app; any other goes to Quick Look through the window (X8 B1: the double-click
+    /// on a file used to do nothing).
+    fn open_row(&mut self, position: usize, cx: &mut Context<Self>) {
+        let (file, path) = {
+            let listing = self.listing.read(cx);
+            let file = listing.row(position).is_some_and(|row| {
+                !row.entry.is_browsable() && !listing.is_archive_row(position)
+            }) || listing.is_package_row(position, cx);
+            let path = if file && !listing.is_package_row(position, cx) {
+                listing.host_path_of(position, cx)
+            } else {
+                None
+            };
+            (file, path)
+        };
+        if !file {
+            self.listing
+                .update(cx, |listing, cx| listing.activate(position, cx));
+        } else if let Some(path) = path {
+            cx.open_with_system(&path);
+        } else {
+            // Enter's route: the list's `open` hands a file to the window, which opens Quick Look
+            // on the cursor row.
+            if self.listing.read(cx).cursor() != Some(position) {
+                self.listing
+                    .update(cx, |listing, cx| listing.click(position, Click::Replace, cx));
+            }
+            cx.dispatch_action(&file_list::Open);
+        }
+    }
+
     /// A left press on the row at `position`.
     fn press_row(&mut self, position: usize, event: &MouseDownEvent, cx: &mut Context<Self>) {
         // The empty area below the rows clears the selection; a row press must not reach it.
@@ -1957,8 +1990,7 @@ impl Explorer {
             if on_file {
                 cx.dispatch_action(&crate::keymap::pick::Accept);
             } else {
-                self.listing
-                    .update(cx, |listing, cx| listing.activate(position, cx));
+                self.open_row(position, cx);
             }
             return;
         }
