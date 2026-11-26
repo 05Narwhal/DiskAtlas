@@ -9,7 +9,7 @@ One session at a time, units in order (`../x7-lanes.md`).
 | U3 | done, waiting on Julian | sessions 3 to 6 (Opus): cadence fix in; the rest is at scan-out or in GPUI's present (stop-and-ask); Julian's step 2 and the GPUI decision in `hand-check.md` |
 | U4 | done | sessions 7 and 8 (Sonnet): workflows, packaging scripts, CI; Linux clippy, tests and packages checked in WSL; macOS only in CI |
 | U5 | done | session 9 (Sonnet): docs, export check, `bump.ps1`, Julian's checklist in `lane-r.md` |
-| U6 | open | |
+| U6 | done | session 10 (Sonnet): final checks green; `hand-check.md` for Julian |
 
 ## Log
 
@@ -86,3 +86,10 @@ One session at a time, units in order (`../x7-lanes.md`).
 - Not checked: `cargo check` inside the export (CI will); light/dark README shots show a "1 selected" row in an indexing X: drive (fine). macOS only in CI.
 - No Disk Atlas left running; real settings untouched (scratch APPDATA).
 - **Next:** U6 (final checks), Sonnet: fmt, clippy, `cargo test --workspace`, release build, dark and light shots, `hand-check.md` items 1 to 3 added.
+
+### U6 (session 10, Sonnet, 2026-11-26), done
+
+- `cargo fmt --all --check` clean; `cargo clippy --workspace --all-targets --all-features -- -D warnings` clean; `cargo test --workspace` all pass (1168 app, 611 lib, the rest small, 0 failed); `cargo build --release -p disk-atlas` built.
+- Dark and light shots of the release build on a scratch profile: `shots/x7/u6-main-night.png`, `u6-main-day.png` (both look right). Real settings untouched. No Disk Atlas left running.
+- `hand-check.md` has items 1 to 4 for Julian. Not checked here: the skip, Details and backdrop by eye on Julian's own files; macOS (CI only).
+- **Next:** Julian's hand check and the item 4 answers; then confirm, `bump.ps1 26.1.0-beta`, the release checklist.
