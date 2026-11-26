@@ -652,12 +652,6 @@ impl Render for TitleBar {
                 this.update(cx, |bar, cx| bar.open_crumb_menu(depth, at, window, cx));
             };
         let editing = self.path_field.read(cx).is_editing();
-        let on_empty = {
-            let field = self.path_field.clone();
-            move |window: &mut Window, cx: &mut App| {
-                field.update(cx, |field, cx| field.begin(window, cx));
-            }
-        };
         div()
             .id("titlebar")
             .track_focus(&self.focus)
@@ -712,7 +706,7 @@ impl Render for TitleBar {
                     .archive_at(archive_at)
                     .drop_targets(self.crumb_host_paths(cx))
                     .on_context_menu(on_crumb_menu)
-                    .on_empty_click(on_empty)
+                    .window_drag()
                     .into_any_element()
             })
             .child(

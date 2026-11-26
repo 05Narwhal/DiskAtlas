@@ -320,6 +320,17 @@ pub fn persist(cx: &mut App) {
     Settings::set_dynamic(cx, &key, value);
 }
 
+/// The width a double click fits `column` to, given the widest text drawn (0 when none was). A
+/// column with nothing in it (Kind on a Mac disk) goes back to its default instead of being saved
+/// at the minimum, where it stayed narrow for good (X9 item 7).
+pub fn fit_target(widest: f32, column: Col) -> f32 {
+    if widest > 0. {
+        widest.ceil() + 2.
+    } else {
+        column.default_width()
+    }
+}
+
 /// Sets and saves a width at once (the double click that fits a column).
 pub fn set_now(kind: ListKind, column: Col, width: f32, cx: &mut App) {
     set_live(kind, column, width, cx);
@@ -366,6 +377,12 @@ mod tests {
         };
         let shared = Widths::default().fitted(tiny);
         assert_eq!(shared.of(Col::Size), px(15.));
+    }
+
+    #[test]
+    fn fitting_an_empty_column_restores_its_default() {
+        assert_eq!(fit_target(0., Col::Kind), 180.);
+        assert_eq!(fit_target(40.2, Col::Kind), 43.);
     }
 
     #[test]

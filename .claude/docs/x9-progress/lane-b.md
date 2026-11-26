@@ -22,3 +22,10 @@
   - **Indigo**: day `#4338B5`; night mark `#6A5CE0`, night pin `#A39CF7`
 - **Screenshots NOT taken.** `shot.ps1` input (click/key) does not reach the window from this session (Windows Terminal keeps the foreground, idle counter unchanged); `capture -Print` works but shows no selection, so no accent is visible. Needs a session where input injection works, or Julian running with a temporary override. The temp env override (`DA_MARK`/`DA_PIN` in `ThemeData::builtin`) was reverted.
 - Not sent to Julian. B7b waits for his pick.
+
+## B2: breadcrumb and columns (items 8, 7)
+- Item 8 cause: `Breadcrumb`'s bar div had `.on_click(handler)` (X3 item 21 design: "empty part edits the path"), so any click right of the crumbs began the path edit. Now `on_empty_click` is `window_drag()`: the bar still drags the window, a click does nothing. Path editor stays on Ctrl+L / Alt+D / F4 (titlebar.rs).
+- Item 7 cause (from the real settings file, `columns.disk.kind = 48` = MIN_WIDTH): double-click on a divider fits the column to its widest drawn value; Kind is empty on Mac disk rows, so it fit to 0 + 2 and was clamped and saved at 48 for good. `columns::fit_target`: no text means the default width (the saved key is removed). Cannot prove a drag did not also write 48; Julian's existing `columns.disk.kind = 48` stays until he double-clicks that divider once (or deletes the line). Not changed: drag seeding from squeezed widths.
+- Checks: `cargo test -p disk-atlas columns` 8 pass (new `fitting_an_empty_column_restores_its_default`); clippy `-D warnings` clean.
+- Not done: dark screenshot (input injection still does not reach the window from this session). Do by eye in unit F: click right of the crumbs; open the HFS+ image page.
+- B7a still waits on screenshots; B7b on Julian's pick.

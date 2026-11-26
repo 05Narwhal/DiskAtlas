@@ -4104,7 +4104,7 @@ impl Explorer {
             }
         }
         // The text plus a hairline of slack, so the fit is not itself cut.
-        col_widths::set_now(kind, column, widest.ceil() + 2., cx);
+        col_widths::set_now(kind, column, col_widths::fit_target(widest, column), cx);
         cx.notify();
     }
 

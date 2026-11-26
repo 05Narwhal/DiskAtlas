@@ -16,7 +16,8 @@
 //! The path as clickable segments, as Explorer draws it: every folder above the current one is a
 //! link, the current folder is bold text. When the path is wider than the space, as many trailing
 //! segments as fit are shown and the earlier ones fold into a "…" button whose menu lists them.
-//! What is left of the bar after the last segment (at least `EDIT_ZONE`) opens the path field.
+//! What is left of the bar after the last segment (at least `EDIT_ZONE`) drags the window; a click
+//! there does nothing (X9 item 8). The path field opens from the keyboard and the context menu.
 //! Every segment has a hover fill, a pointer and a darker pressed fill.
 
 use std::rc::Rc;
@@ -44,16 +45,13 @@ type SelectHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 /// What a right press on a segment does: gets the segment's depth and the pointer's place.
 type ContextHandler = Rc<dyn Fn(usize, Point<Pixels>, &mut Window, &mut App)>;
 
-/// What a click beside the segments does.
-type EmptyHandler = Rc<dyn Fn(&mut Window, &mut App)>;
-
 /// The breadcrumb: one segment per folder of the path, root first.
 #[derive(IntoElement)]
 pub struct Breadcrumb {
     names: Vec<SharedString>,
     on_select: SelectHandler,
     on_context_menu: Option<ContextHandler>,
-    on_empty_click: Option<EmptyHandler>,
+    window_drag: bool,
     drop_targets: Vec<Option<std::path::PathBuf>>,
     /// The segment that is an archive: it shows the archive glyph before its name.
     archive_at: Option<usize>,
@@ -70,7 +68,7 @@ impl Breadcrumb {
             names,
             on_select: Rc::new(on_select),
             on_context_menu: None,
-            on_empty_click: None,
+            window_drag: false,
             drop_targets: Vec::new(),
             archive_at: None,
         }
@@ -88,9 +86,9 @@ impl Breadcrumb {
         self
     }
 
-    /// Called on a click on the bar between and beside the segments (the editable path).
-    pub fn on_empty_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.on_empty_click = Some(Rc::new(handler));
+    /// The empty part of the bar drags the window. A click there does nothing.
+    pub fn window_drag(mut self) -> Self {
+        self.window_drag = true;
         self
     }
 
@@ -154,7 +152,7 @@ impl RenderOnce for Breadcrumb {
 
         // Which segments fit: the room the bar was given last frame, less the edit zone.
         let room_now = *room.read(cx);
-        let editable = self.on_empty_click.is_some();
+        let editable = self.window_drag;
         let pad = space::S4 + space::S4;
         let glyph = metrics::ICON_CAPTION + space::S4;
         let widths: Vec<Pixels> = self
@@ -369,11 +367,11 @@ impl RenderOnce for Breadcrumb {
             .size_full()
         };
 
-        let on_empty = self.on_empty_click;
+        let window_drag = self.window_drag;
         div()
             .id("crumb-bar")
-            .when_some(on_empty, |bar, handler| {
-                // The empty part is a client area so a click edits the path; a press that moves
+            .when(window_drag, |bar| {
+                // The empty part is a client area; a press that moves
                 // past the drag threshold hands the window to the system (X3 items 6, 21).
                 let press = press.clone();
                 let start = press.clone();
@@ -394,7 +392,6 @@ impl RenderOnce for Breadcrumb {
                             crate::platform::window_drag::begin(window);
                         }
                     })
-                    .on_click(move |_, window, cx| handler(window, cx))
             })
             .flex_1()
             .min_w_0()
