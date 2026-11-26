@@ -1,6 +1,6 @@
 # Contributing to Disk Atlas
 
-Thanks for helping. Bug reports, disk images that break something, and pull requests are all welcome.
+Thanks for helping. Bug reports, disk images that break something, and pull requests are all welcome. Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Reporting a bug
 
@@ -9,7 +9,7 @@ Use the **Bug report** issue form. The most useful reports say:
 - the disk or image format (HFS+, APFS, NTFS, DMG, …) and where it came from (macOS version, camera,
   Linux distribution);
 - what you did, what you expected and what happened;
-- the Disk Atlas version (Settings › About) and your Windows version.
+- the Disk Atlas version (Settings › About) and your operating system and its version.
 
 Please do not attach images of real disks with personal files on them. If a format bug needs an
 image, a small one made for the purpose is ideal.
