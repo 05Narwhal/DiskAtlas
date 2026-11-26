@@ -19,6 +19,8 @@
 pub mod com_thread;
 pub mod console;
 pub mod device_helper;
+#[cfg(windows)]
+pub mod drop_data;
 pub mod file_meta;
 pub mod fullscreen;
 #[allow(dead_code)] // Agent entry points: some are used on some systems only.

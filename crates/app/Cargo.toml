@@ -46,7 +46,12 @@ plist.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
 win32job.workspace = true
-windows.workspace = true
+# Win32_System_Memory: the movable CF_HDROP block of the drag-out data object (x8 A2c).
+windows = { workspace = true, features = ["Win32_System_Memory"] }
+# The `#[implement]` macro's generated code names `::windows_core`, so it must be a direct
+# dependency: the drag-out `IDataObject` wrapper (x8 A2c). The copy `windows` 0.61 already
+# depends on (in the lock file). MIT OR Apache-2.0, 0.61.2.
+windows-core = "0.61"
 windows-collections.workspace = true
 # Start and query the device-helper service from `platform/device_helper.rs` (lane W, W5).
 windows-service.workspace = true

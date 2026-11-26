@@ -1377,7 +1377,8 @@ mod win {
     /// A shell data object for absolute item IDs. No disk access: it copies the IDs, and the
     /// file list (CF_HDROP) is made only when a drop target asks for it. Rooted at the desktop,
     /// so items from different folders (search results) travel together; a null root would
-    /// give no CF_HDROP.
+    /// give no CF_HDROP. Wrapped so its CF_HDROP comes back movable: GPUI reads the handle as a
+    /// pointer, and only a movable block survives that when we drop on our own window (A2c).
     fn data_object_for(ids: &ItemIds) -> Option<IDataObject> {
         // The desktop's own item ID is the empty list: a zero `cb`, two zero bytes (four here).
         let desktop = [0u16; 2];
@@ -1392,6 +1393,7 @@ mod win {
             )
         }
         .ok()
+        .map(crate::platform::drop_data::movable_hdrop)
     }
 
     pub(super) fn drag_out(hwnd: isize, ids: &ItemIds) -> DragOutcome {
@@ -1471,6 +1473,52 @@ mod win {
 
             paths.push(root.join("a").join("gone.txt"));
             assert!(crate::platform::com_thread::run(|| item_ids(&paths)).is_none());
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        /// A2c: GPUI's `DragEnter` reads CF_HDROP as `*(hGlobal as *mut HDROP)`. On the shell's
+        /// own fixed block that read crashed the app (a drop on a second Disk Atlas window); the
+        /// data object now hands out a movable block, where the read finds the file list.
+        #[test]
+        fn our_own_window_reads_the_drag_out_file_list_the_way_gpui_does() {
+            let root =
+                std::env::temp_dir().join(format!("da-drag-own-test-{}", std::process::id()));
+            std::fs::create_dir_all(&root).unwrap();
+            let paths: Vec<PathBuf> = (0..3)
+                .map(|n| {
+                    let path = root.join(format!("g{n}.txt"));
+                    std::fs::write(&path, b"x").unwrap();
+                    path
+                })
+                .collect();
+            let ids = crate::platform::com_thread::run(|| item_ids(&paths)).expect("item ids");
+            ensure_com();
+            let data = data_object_for(&ids).expect("data object");
+            let format = FORMATETC {
+                cfFormat: CF_HDROP.0,
+                ptd: std::ptr::null_mut(),
+                dwAspect: DVASPECT_CONTENT.0,
+                lindex: -1,
+                tymed: TYMED_HGLOBAL.0 as u32,
+            };
+            // SAFETY: test-only; the medium is released below. The deref is GPUI's own read
+            // (`window.rs` `DragEnter`), valid only on a movable block, which is the point.
+            let seen = unsafe {
+                let mut medium = data.GetData(&format).expect("CF_HDROP");
+                let hdrop = *(medium.u.hGlobal.0 as *mut HDROP);
+                let count = DragQueryFileW(hdrop, u32::MAX, None);
+                let mut files = Vec::new();
+                for index in 0..count {
+                    let mut name = [0u16; 1024];
+                    let len = DragQueryFileW(hdrop, index, Some(&mut name)) as usize;
+                    files.push(PathBuf::from(OsString::from_wide(&name[..len])));
+                }
+                ReleaseStgMedium(&mut medium);
+                files
+            };
+            assert_eq!(seen, paths);
+            // A normal target (GlobalLock on the handle) still reads the same list.
+            assert_eq!(dropped_files(&data), paths);
             let _ = std::fs::remove_dir_all(&root);
         }
     }

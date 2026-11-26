@@ -10,6 +10,22 @@ The committed `Cargo.toml` points at atlas crates `0.1` by path; the local crate
 
 None asked yet.
 
+## A2c (session 5, 2026-11-26): own-window drop crash fixed; drag image found blank (A3)
+
+- Unsafe from lane B: none asked. A2c adds `platform/drop_data.rs` (COM `IDataObject` wrapper and a `GlobalAlloc` copy, module-wide `#![allow(unsafe_code)]`, every block with `// SAFETY:`); accepted by the lane A lead.
+- **Crash fixed with option (b)** (Julian chose it this session; spec "Changes during build", A2c lines). Test `our_own_window_reads_the_drag_out_file_list_the_way_gpui_does` plus the A2b test pass; clippy `-D warnings` and fmt clean. By hand (debug, kill timer 120 s, scratch files, settings backed up and restored): drag from window 2 into window 1 of the same process, **alive, file moved** into the target folder.
+- New deps (rule 7): `windows-core = "0.61"` and the `windows` feature `Win32_System_Memory`, both in `crates/app/Cargo.toml` (not the workspace file). MIT OR Apache-2.0, already in the lock.
+- **Julian's ask (mid-session):** the dragged files must be visible outside the window and work with the OS like Explorer's (browser drop zones, desktop, other Disk Atlas windows), ideally in a custom, clean design. Capture mid-drag over window 1: **the shell's drag image is a blank white square** (`shots/x8/a2c-drag-image-blank-dark.png`). The OS side already works (a real OLE drag with CF_HDROP and shell IDs: browsers, desktop and Explorer take it); the image does not. → **A3**.
+- Still not checked by hand (A3, after the image, since it changes the drag): desktop, Explorer, a browser drop zone, Ctrl copy, Escape, the no-host-path toast.
+- Helpers in this session's scratchpad (may be gone): `a2probe.ps1` (now with `DragShot`, a 500×300 capture at the target before release), `twowin.ps1` (two windows, checks `WindowFromPoint` at the drop point first, `-Copy` holds Ctrl). Note: `%APPDATA%\DiskAtlas\settings` is one **file**; restore with `Copy-Item settings.bak settings`.
+
+### A3 brief (next session)
+
+1. **Our own drag image.** Before `SHDoDragDrop`, call `IDragSourceHelper::InitializeFromBitmap` (CLSID_DragDropHelper) on the wrapped data object with a `SHDRAGIMAGE`: a 32-bit premultiplied BGRA top-down `HBITMAP`, its size, and the pointer offset. Design: the in-app ghost (`components/drag_ghost.rs`): first item's icon and name, count badge when more than one, radius, colours and type from `theme` (dark and light follow the app's theme, no literals in the component). Draw it off the UI thread if it costs more than a few ms (render in `prepare` next to the item IDs): Direct2D + DirectWrite into a WIC bitmap is the likely route (`Win32_Graphics_Direct2D`, `Win32_Graphics_DirectWrite` features; icon pixels from `win::icon`). Read the `windows` 0.61 source for every signature. Check the drop description text ("Move to X", "Copy to X") that the shell draws under the image is kept: `DROPDESCRIPTION` is set by targets, and the image must allow it (`DSH_ALLOWDROPDESCRIPTIONTEXT` on `SetFlags`).
+2. **The "+ Copy" label over our own window** (GPUI always answers COPY): look for a fix that needs no GPUI patch; if none, record it as a known limit (stop-and-ask only if Julian wants it fixed).
+3. **By hand:** a mid-drag capture outside the window, dark and light, over the desktop, Explorer and a second window; then the unchecked drops above, plus one browser drop zone (any page with a file drop, scratch file only). 1,000 files: the image must not add to the 18–21 ms on the UI thread by more than a few ms (trace it).
+4. Commit, rebase on `dev`, fast-forward.
+
 ## A2b (session 4, 2026-11-26): stall fixed; in-process drop crash found, open (A2c)
 
 - Unsafe from lane B: none asked. A2b adds `unsafe impl Send for ItemIds` and the shell calls in `win::item_ids`/`data_object_for`, all with `// SAFETY:`; accepted by the lane A lead.
