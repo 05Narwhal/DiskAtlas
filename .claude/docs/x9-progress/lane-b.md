@@ -13,3 +13,12 @@
 - Checks: `cargo test -p disk-atlas rename` 13 pass (word helper, word edits); clippy `-D warnings` clean.
 - **Not done: the dark screenshot of the new field and a by-eye check of click-outside and Space.** The window was not driven in this session (Julian's PC). Do it in B7a's session or unit F.
 - B7a not started.
+
+## B7a: accent candidates (item 22), partial
+- Accent = `mark` (selection, fill) and `pin` (accent text/marks) in `assets/themes/{day,night}/theme.toml`, mirrored in `theme/colors.rs` `DAY`/`NIGHT` palettes (and `crates/installer/src/ui.rs`). Tests in `colors.rs` pin `on_mark/mark` contrast 6.6 day / 5.3 night: update them in B7b.
+- Candidates (contrast checked: white on mark >= 4.5, mark vs sheet/chrome/desk >= 3, pin vs surfaces >= 4.5). Day mark = day pin.
+  - **Blue**: day `#2456B8`; night mark `#3468CE`, night pin `#7FA6F0`
+  - **Teal**: day `#0B6B6B`; night mark `#118080`, night pin `#4FD1C5`
+  - **Indigo**: day `#4338B5`; night mark `#6A5CE0`, night pin `#A39CF7`
+- **Screenshots NOT taken.** `shot.ps1` input (click/key) does not reach the window from this session (Windows Terminal keeps the foreground, idle counter unchanged); `capture -Print` works but shows no selection, so no accent is visible. Needs a session where input injection works, or Julian running with a temporary override. The temp env override (`DA_MARK`/`DA_PIN` in `ThemeData::builtin`) was reverted.
+- Not sent to Julian. B7b waits for his pick.
