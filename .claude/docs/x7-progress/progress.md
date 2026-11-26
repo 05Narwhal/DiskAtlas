@@ -8,7 +8,7 @@ One session at a time, units in order (`../x7-lanes.md`).
 | U2 | done | session 2 (Opus), 2026-11-25 |
 | U3 | done, waiting on Julian | sessions 3 to 6 (Opus): cadence fix in; the rest is at scan-out or in GPUI's present (stop-and-ask); Julian's step 2 and the GPUI decision in `hand-check.md` |
 | U4 | done | sessions 7 and 8 (Sonnet): workflows, packaging scripts, CI; Linux clippy, tests and packages checked in WSL; macOS only in CI |
-| U5 | open | |
+| U5 | done | session 9 (Sonnet): docs, export check, `bump.ps1`, Julian's checklist in `lane-r.md` |
 | U6 | open | |
 
 ## Log
@@ -76,3 +76,13 @@ One session at a time, units in order (`../x7-lanes.md`).
 - Windows after the edits: `cargo clippy -p disk-atlas --all-targets --all-features -- -D warnings` 0 errors; `search::refresh` and `settings` tests pass; `cargo fmt --all --check` clean. Not run on Windows: the full workspace tests (U6).
 - WSL copies (`~/da-x7`, `~/da-x7-target*`, `~/da-x7-dist`) can be deleted when U4 is no longer needed; they hold several GB. The WSL copy uses Julian's uncommitted `Cargo.toml` (crates.io atlas crates); the committed one points at sibling path crates, which a CI runner will not have: **U5 must check what `Cargo.toml` the release tag will carry** (path deps would fail CI on all three systems).
 - **Next:** U5 (spec §3.3 to §3.6), Sonnet.
+
+### U5 (session 9, Sonnet, 2026-11-26), done
+
+- Docs: `CHANGELOG.md` (`26.1.0-beta`, unreleased), `CODE_OF_CONDUCT.md`, `.github/pull_request_template.md`, `CONTRIBUTING.md` checked (commands match; points at the code of conduct). README: two neutral screenshots in `docs/screenshots/` (`main-dark.png`, `main-light.png`, taken from the release build on a scratch profile and a made-up sample folder, sidebar cropped out because it shows account and user names; sample folder deleted), a formats table with read/write status, the write-safety paragraph, Linux build packages, Beta wording. These README edits sit on top of Julian's own uncommitted README changes and are **not committed**.
+- `tools/release/bump.ps1`: dry run clean; a real run on a scratch copy moved Cargo.toml, 6 lock entries and the changelog date. Refuses a bad version, a missing changelog section, or the same version.
+- Export (`tools/release/export.ps1` into the scratchpad): 889 files, 29 MB, scan all zero, no `.claude`/`shots`/`graphify-out`, no file over 5 MB. `denylist.txt` needed no change. The atlas crates resolve from crates.io, so the Cargo.toml question from U4 is settled: the export strips the path keys, CI gets crates.io versions.
+- Checklist for Julian: `x7-progress/lane-r.md`.
+- Not checked: `cargo check` inside the export (CI will); light/dark README shots show a "1 selected" row in an indexing X: drive (fine). macOS only in CI.
+- No Disk Atlas left running; real settings untouched (scratch APPDATA).
+- **Next:** U6 (final checks), Sonnet: fmt, clippy, `cargo test --workspace`, release build, dark and light shots, `hand-check.md` items 1 to 3 added.
