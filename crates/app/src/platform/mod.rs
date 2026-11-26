@@ -18,6 +18,7 @@
 
 pub mod com_thread;
 pub mod console;
+pub mod copy_file;
 pub mod device_helper;
 #[cfg(windows)]
 pub mod drop_data;

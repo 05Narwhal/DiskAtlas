@@ -35,7 +35,8 @@ use crate::state::archives::{ExtractMode, archive_stem, eviction_choice, open_fa
 use crate::state::device_access::DeviceAccess;
 use crate::state::navigation::{Location, Navigation};
 use crate::state::portable::PortableWriter;
-use crate::state::transfers::{Spec, Transfers, Work};
+use crate::state::transfer_queue::device_key;
+use crate::state::transfers::{Place, Spec, Transfers, Work};
 use disk_atlas_lib::archive::{ArchiveFs, ArchiveOptions, ExtractionCache};
 use disk_atlas_lib::error::{Error, Result as EngineResult};
 use disk_atlas_lib::fs::native::{self, NativeFs};
@@ -925,6 +926,10 @@ fn start_extract(path: &Path, fs: Arc<dyn FileSystem>, request: &ExtractRequest,
         total_bytes: None,
         resource_forks: false,
         origin: request.origin,
+        place: Some(Place {
+            device: device_key(path),
+            label: name,
+        }),
     };
     request
         .transfers
@@ -2410,6 +2415,21 @@ impl Sources {
     /// The disk called `id`.
     pub fn disk(&self, id: DiskId) -> Option<&Disk> {
         self.disks.iter().find(|disk| disk.id == id)
+    }
+
+    /// The device the source `id` is read from or written to, for the transfer queue: the drive
+    /// of its image or archive file, its raw disk, or its own key for a phone or camera (one for
+    /// all of its storages). Only reads memory and the text of paths.
+    pub fn device_of(&self, id: SourceId) -> String {
+        let device = self.source(id).and_then(|source| match &source.kind {
+            SourceKind::Archive { path } => Some(device_key(path)),
+            SourceKind::Volume { disk, .. } | SourceKind::WholeDisk { disk } => {
+                self.disk(*disk).map(|disk| device_key(&disk.path))
+            }
+            SourceKind::Portable { disk, .. } => Some(format!("portable:{}", disk.0)),
+            SourceKind::Host => None,
+        });
+        device.unwrap_or_else(|| format!("source:{}", id.0))
     }
 
     /// The volumes of `disk` by the bytes they lie on, in map order: the volumes of a container

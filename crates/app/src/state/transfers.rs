@@ -13,25 +13,29 @@
 //
 // See the LICENSE file for the full license text.
 
-//! Jobs on the host: the queue, the progress and the results (`m5-quicklook-copy.md` 6).
+//! Jobs: the queue, the progress and the results (`m5-quicklook-copy.md` 6,
+//! `x9-transfers-write-polish.md` 2.2).
 //!
-//! [`Transfers`] holds a queue of jobs and runs one at a time. There are three kinds of work
-//! ([`Work`]): copying rows of a disk out, extracting an archive (a copy-out of its top level),
-//! and compressing host files into a new archive. A copying job owns the `Arc<dyn FileSystem>`
-//! it reads, so it outlives navigation. It runs on the background executor; the events go
-//! through a channel, and the entity empties the channel on a 50 ms timer while a job runs and
-//! notifies at most once per drain, never from the callback itself. Every message belongs to the
-//! job whose channel it came from, so a result for a job that is gone cannot land on another one.
+//! [`Transfers`] holds a queue of jobs. Jobs that read or write the same device run one after
+//! another, others at the same time ([`startable`]). There are five kinds of work ([`Work`]):
+//! copying rows of a disk out, extracting an archive (a copy-out of its top level), compressing
+//! host files into a new archive, copying host files onto a phone, and copying, moving or
+//! duplicating host files. A copying job owns the `Arc<dyn FileSystem>` it reads, so it outlives
+//! navigation. Each runs on the background executor; the events go through a channel, and the
+//! entity empties the channels on a 50 ms timer and notifies at most once per drain, never from
+//! a callback itself. Every message belongs to the job whose channel it came from, so a result
+//! for a job that is gone cannot land on another one. A job is paused by holding its thread
+//! inside the callback it already calls.
 //!
-//! The words (the footer's progress line, the notices, the details) and the arithmetic behind
-//! them are plain functions above the entity, tested without a window.
+//! The words (the footer's progress line, the rows, the notices, the details) and the arithmetic
+//! behind them are plain functions above the entity, tested without a window.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use disk_atlas_lib::archive::{CreateOptions, CreateResult, ProgressFn, WriteFormat, create};
 use disk_atlas_lib::error::Error as EngineError;
@@ -40,10 +44,14 @@ use disk_atlas_lib::fs::{DirBatch, DirProgress, FileSystem, NodeId, NodeKind};
 use gpui::{AnyWindowHandle, App, Context, EventEmitter, PathPromptOptions, Task};
 
 use super::archives::{ExtractMode, ExtractPlan, extract_plan};
+use super::history::History;
 use super::listing::Listing;
 use super::portable::{CopiedIn, CopyingIn, PortableWriter};
 use super::sources::SourceId;
+use super::transfer_queue::{Speed, device_key, speed_text, startable, time_left_text};
 use crate::format;
+use crate::ops::host_job::{self, HostOp};
+use crate::ops::{Conflict, HostPath, Step};
 
 /// How often the entity empties the event channel while a job runs.
 pub const DRAIN_INTERVAL: Duration = Duration::from_millis(50);
@@ -77,8 +85,10 @@ fn counted(count: u64, one: &str, many: &str) -> String {
 /// What a job does, for its words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// Rows of a disk copied to a folder of this computer.
+    /// Rows of a disk, or files of this computer, copied to a folder.
     Copy,
+    /// Files of this computer moved to a folder.
+    Move,
     /// An archive's contents copied out of it.
     Extract,
     /// Host files made into a new archive.
@@ -92,6 +102,7 @@ impl Kind {
     fn done(self) -> &'static str {
         match self {
             Self::Copy | Self::CopyIn => "Copied",
+            Self::Move => "Moved",
             Self::Extract => "Extracted",
             Self::Compress => "Created",
         }
@@ -101,8 +112,29 @@ impl Kind {
     fn stopped(self) -> &'static str {
         match self {
             Self::Copy | Self::CopyIn => "Copy stopped",
+            Self::Move => "Move stopped",
             Self::Extract => "Extract stopped",
             Self::Compress => "Compress stopped",
+        }
+    }
+
+    /// "Copying".
+    fn doing(self) -> &'static str {
+        match self {
+            Self::Copy | Self::CopyIn => "Copying",
+            Self::Move => "Moving",
+            Self::Extract => "Extracting",
+            Self::Compress => "Compressing",
+        }
+    }
+
+    /// What is said before there is anything to count.
+    fn starting(self) -> &'static str {
+        match self {
+            Self::Copy | Self::CopyIn => "Starting the copy\u{2026}",
+            Self::Move => "Starting the move\u{2026}",
+            Self::Extract => "Starting the extract\u{2026}",
+            Self::Compress => "Starting to compress\u{2026}",
         }
     }
 }
@@ -119,12 +151,7 @@ pub fn progress_text(
     waiting: usize,
 ) -> String {
     let mut line = if items == 0 && bytes == 0 {
-        match kind {
-            Kind::Copy | Kind::CopyIn => "Starting the copy\u{2026}",
-            Kind::Extract => "Starting the extract\u{2026}",
-            Kind::Compress => "Starting to compress\u{2026}",
-        }
-        .to_owned()
+        kind.starting().to_owned()
     } else if kind == Kind::Compress {
         match total {
             Some(total) => format!(
@@ -137,22 +164,100 @@ pub fn progress_text(
     } else {
         format!(
             "{} {} \u{b7} {}",
-            if matches!(kind, Kind::Copy | Kind::CopyIn) {
-                "Copying"
-            } else {
-                "Extracting"
-            },
+            kind.doing(),
             items_text(items),
             format::size(bytes)
         )
     };
+    push_waiting(&mut line, waiting);
+    line
+}
+
+/// "\u{b7} 2 more waiting", when there are.
+fn push_waiting(line: &mut String, waiting: usize) {
     if waiting > 0 {
         line.push_str(&format!(
             " \u{b7} {} more waiting",
             format::grouped(waiting as u64)
         ));
     }
+}
+
+/// The footer's line while more than one job runs: "3 transfers running \u{b7} 1.2 GB".
+pub fn several_text(running: usize, bytes: u64, waiting: usize) -> String {
+    let mut line = format!("{} transfers running", format::grouped(running as u64));
+    if bytes > 0 {
+        line.push_str(&format!(" \u{b7} {}", format::size(bytes)));
+    }
+    push_waiting(&mut line, waiting);
     line
+}
+
+/// A row's title: "Copying 1,204 items to minecraftWorlds". A count of 0 is not known.
+pub fn title_text(kind: Kind, items: u64, dest: &Path) -> String {
+    let place = destination_label(dest);
+    if items == 0 {
+        format!("{} to {place}", kind.doing())
+    } else {
+        format!("{} {} to {place}", kind.doing(), items_text(items))
+    }
+}
+
+/// "1.2 GB of 3.1 GB", or what is written when there is no total.
+fn bytes_part(progress: Progress) -> Option<String> {
+    match progress.total_bytes {
+        Some(total) if total > 0 => Some(format!(
+            "{} of {}",
+            format::size(progress.bytes),
+            format::size(total)
+        )),
+        _ => (progress.bytes > 0).then(|| format::size(progress.bytes)),
+    }
+}
+
+/// A running row's line: "1.2 GB of 3.1 GB \u{b7} 214 of 1,204 items \u{b7} 45 MB/s \u{b7}
+/// About 2 min left", with the unknown parts left out.
+pub fn running_status(
+    kind: Kind,
+    progress: Progress,
+    per_second: Option<f64>,
+    left: Option<Duration>,
+) -> String {
+    let items = match progress.total_items {
+        Some(total) if total > 0 => Some(format!(
+            "{} of {}",
+            format::grouped(progress.items),
+            items_text(total)
+        )),
+        _ => (progress.items > 0).then(|| items_text(progress.items)),
+    };
+    let parts: Vec<String> = [
+        bytes_part(progress),
+        items,
+        per_second.map(speed_text),
+        left.map(time_left_text),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if parts.is_empty() {
+        kind.starting().to_owned()
+    } else {
+        parts.join(" \u{b7} ")
+    }
+}
+
+/// A paused row's line: "Paused \u{b7} 1.2 GB of 3.1 GB".
+pub fn paused_status(progress: Progress) -> String {
+    match bytes_part(progress) {
+        Some(bytes) => format!("Paused \u{b7} {bytes}"),
+        None => "Paused".to_owned(),
+    }
+}
+
+/// A queued row's line: "Waiting (2)".
+pub fn waiting_status(place: usize) -> String {
+    format!("Waiting ({})", format::grouped(place as u64))
 }
 
 /// How much of a job of known size is written: `0.0..=1.0`. `None` when the total is not known
@@ -366,12 +471,51 @@ pub fn failure_notice(kind: Kind, job: JobId, dest: &Path, error: &str) -> Notic
         ),
         Kind::Compress => format!("Could not compress: {error}."),
         Kind::CopyIn => format!("Could not copy to {}: {error}.", destination_label(dest)),
+        Kind::Move => format!("Could not move to {}: {error}.", destination_label(dest)),
     };
     Notice {
         job,
         kind: NoticeKind::Failed,
         text,
         reveal: None,
+        details: None,
+    }
+}
+
+/// The notice for a copy, move or duplicate between files of this computer. A copy counts the
+/// files and folders it wrote, a move the items it took.
+pub fn host_notice(kind: Kind, job: JobId, dest: &Path, done: &host_job::Done) -> Notice {
+    let count = if kind == Kind::Move {
+        done.moved.len() as u64
+    } else {
+        done.entries
+    };
+    let place = destination_label(dest);
+    let (ended, text) = if done.cancelled {
+        let text = format!(
+            "{}. {} {} {}.",
+            kind.stopped(),
+            items_text(count),
+            if count == 1 { "was" } else { "were" },
+            kind.done().to_lowercase()
+        );
+        (NoticeKind::Stopped, text)
+    } else if let Some(error) = &done.error {
+        let verb = if kind == Kind::Move { "move" } else { "copy" };
+        let text = format!(
+            "Could not {verb} to {place}: {}.",
+            error.trim_end_matches('.')
+        );
+        (NoticeKind::Failed, text)
+    } else {
+        let text = format!("{} {} to {place}.", kind.done(), items_text(count));
+        (NoticeKind::Done, text)
+    };
+    Notice {
+        job,
+        kind: ended,
+        text,
+        reveal: done.made.first().cloned(),
         details: None,
     }
 }
@@ -459,6 +603,8 @@ pub struct Selection {
     pub total_bytes: Option<u64>,
     /// The volume has resource forks (the fork question applies).
     pub resource_forks: bool,
+    /// The disk or archive read, for the queue rule and the row's route.
+    pub from: Place,
 }
 
 impl Selection {
@@ -466,6 +612,7 @@ impl Selection {
     /// nothing is selected. Only reads memory.
     pub fn from_listing(listing: &Listing, cx: &App) -> Option<Self> {
         let location = listing.location()?;
+        let source = location.source();
         if listing.source_facts(cx)?.host {
             return None;
         }
@@ -485,30 +632,47 @@ impl Selection {
             return None;
         }
         let fs = Arc::clone(location.fs());
-        let resource_forks = fs.info().resource_forks;
+        let info = fs.info();
+        let from = Place {
+            device: listing.sources().read(cx).device_of(source),
+            label: info.name.to_string(),
+        };
         Some(Self {
             fs,
             items,
             total_bytes,
-            resource_forks,
+            resource_forks: info.resource_forks,
+            from,
         })
     }
 }
 
 // ---- jobs ----------------------------------------------------------------------------------
 
+/// Drain ticks a job runs before the Transfers window is asked for: 0.5 s, so a short copy
+/// never flashes it.
+const SHOW_AFTER_TICKS: u32 = 10;
+
+/// Drain ticks a row of a job that ended cleanly (or was stopped) stays: 2 s.
+const LINGER_TICKS: u32 = 40;
+
+/// How often a paused job looks whether it may go on.
+const PAUSE_POLL: Duration = Duration::from_millis(50);
+
 /// Which job something belongs to. Never reused in a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct JobId(pub u64);
 
-/// What the footer counts while a job runs.
+/// What the footer and the rows count while a job runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Progress {
     /// Files started.
     pub items: u64,
+    /// Files there are to copy, when the job counted them.
+    pub total_items: Option<u64>,
     /// Bytes written so far.
     pub bytes: u64,
-    /// The job's byte total, when only files are copied.
+    /// The job's byte total, when it is known.
     pub total_bytes: Option<u64>,
 }
 
@@ -543,6 +707,13 @@ pub enum Work {
         dir: NodeId,
         sources: Vec<PathBuf>,
     },
+    /// Copy, move or duplicate host items; the destination is the folder they go into (for a
+    /// duplicate, the folder they are in).
+    Host {
+        items: Vec<HostPath>,
+        op: HostOp,
+        conflict: Conflict,
+    },
 }
 
 impl Work {
@@ -553,8 +724,44 @@ impl Work {
             Self::Extract { .. } => Kind::Extract,
             Self::Compress { .. } => Kind::Compress,
             Self::CopyIn { .. } => Kind::CopyIn,
+            Self::Host {
+                op: HostOp::Move, ..
+            } => Kind::Move,
+            Self::Host { .. } => Kind::Copy,
         }
     }
+
+    /// How many items the user asked for; 0 when that is not known (an archive).
+    fn asked(&self) -> u64 {
+        let count = match self {
+            Self::Copy { items, .. } => items.len(),
+            Self::Extract { .. } => 0,
+            Self::Compress { sources, .. } | Self::CopyIn { sources, .. } => sources.len(),
+            Self::Host { items, .. } => items.len(),
+        };
+        count as u64
+    }
+
+    /// The first file of this computer the job reads.
+    fn first_host_source(&self) -> Option<&Path> {
+        match self {
+            Self::Copy { .. } | Self::Extract { .. } => None,
+            Self::Compress { sources, .. } | Self::CopyIn { sources, .. } => {
+                sources.first().map(PathBuf::as_path)
+            }
+            Self::Host { items, .. } => items.first().map(HostPath::path),
+        }
+    }
+}
+
+/// The end of a job that the paths cannot name: the disk or archive it reads, or the phone it
+/// writes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// Its device, for the queue rule ([`Sources::device_of`](super::sources::Sources)).
+    pub device: String,
+    /// Its name, for the row's route.
+    pub label: String,
 }
 
 /// A job to queue: the work, where it goes, and who asked.
@@ -568,9 +775,41 @@ pub struct Spec {
     pub resource_forks: bool,
     /// The window to tell when the job is over (its toast); `None` for none.
     pub origin: Option<AnyWindowHandle>,
+    /// The disk, archive or phone end; `None` for a job between files of this computer.
+    pub place: Option<Place>,
 }
 
-/// What the window that asked is told when an extract or a compress ends well.
+/// The devices `work` reads or writes. Reads only the text of the paths.
+fn devices_of(work: &Work, dest: &Path, place: Option<&Place>) -> Vec<String> {
+    let mut devices: Vec<String> = place
+        .map(|place| place.device.clone())
+        .into_iter()
+        .collect();
+    devices.extend(work.first_host_source().map(device_key));
+    // A copy onto a phone has no destination path: `place` is its destination.
+    if !matches!(work, Work::CopyIn { .. }) {
+        devices.push(device_key(dest));
+    }
+    devices
+}
+
+/// "Photos \u{2192} Downloads".
+fn route_of(work: &Work, dest: &Path, place: Option<&Place>) -> String {
+    let host = || {
+        work.first_host_source()
+            .and_then(Path::parent)
+            .map_or_else(String::new, destination_label)
+    };
+    let (from, to) = match (work, place) {
+        (Work::CopyIn { .. }, _) => (host(), destination_label(dest)),
+        (_, Some(place)) => (place.label.clone(), destination_label(dest)),
+        (_, None) => (host(), destination_label(dest)),
+    };
+    format!("{from} \u{2192} {to}")
+}
+
+/// What the window that asked is told when an extract, a compress or a copy onto a device ends
+/// well.
 fn finished_of(kind: Kind, job: &Job, notice: &Notice, created: Vec<PathBuf>) -> Finished {
     let reveal = notice.reveal.clone();
     let name = destination_label(reveal.as_deref().unwrap_or(&job.dest));
@@ -591,18 +830,76 @@ fn finished_of(kind: Kind, job: &Job, notice: &Notice, created: Vec<PathBuf>) ->
     } else {
         format!("{} {name}", kind.done())
     };
+    let label = if kind == Kind::Compress {
+        "Compress"
+    } else {
+        "Extract"
+    };
+    let steps = if created.is_empty() {
+        Vec::new()
+    } else {
+        vec![Step::Copied { created, label }]
+    };
     Finished {
-        created,
-        label: if kind == Kind::Compress {
-            "Compress"
-        } else {
-            "Extract"
-        },
-        text,
+        steps,
+        text: Some(text),
         reveal,
-        folder,
+        folders: vec![folder],
         device,
         origin: job.origin,
+        host: None,
+    }
+}
+
+/// What the windows are told when a job between files of this computer ends, however it ends.
+fn host_finished(job: &Job, items: &[HostPath], op: HostOp, done: &host_job::Done) -> Finished {
+    let mut steps = Vec::new();
+    // One step for the whole paste or drop, with the names the items really got.
+    if !done.moved.is_empty() {
+        steps.push(Step::Moved {
+            pairs: done.moved.clone(),
+        });
+    }
+    if !done.copied.is_empty() {
+        steps.push(Step::Copied {
+            created: done.copied.clone(),
+            label: if op == HostOp::Duplicate {
+                "Duplicate"
+            } else {
+                "Copy"
+            },
+        });
+    }
+    let mut folders = vec![job.dest.clone()];
+    // A move changes where the items were too; a duplicate is made beside each item.
+    if op != HostOp::Copy {
+        for parent in items.iter().filter_map(|item| item.path().parent()) {
+            if !folders.iter().any(|folder| folder == parent) {
+                folders.push(parent.to_path_buf());
+            }
+        }
+    }
+    let select = (op != HostOp::Duplicate)
+        .then(|| done.made.first().and_then(|path| path.file_name()))
+        .flatten()
+        .map(|name| name.to_string_lossy().into_owned());
+    let spent = if op == HostOp::Move {
+        items.iter().map(|item| item.path().to_path_buf()).collect()
+    } else {
+        Vec::new()
+    };
+    Finished {
+        text: steps.last().map(|step| step.label().to_owned()),
+        steps,
+        reveal: None,
+        folders,
+        device: None,
+        origin: job.origin,
+        host: Some(HostEnd {
+            select,
+            dest: job.dest.clone(),
+            spent,
+        }),
     }
 }
 
@@ -613,10 +910,37 @@ struct Job {
     dest: PathBuf,
     options: CopyOptions,
     cancel: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
     progress: Progress,
     origin: Option<AnyWindowHandle>,
     /// The folder an extract made for itself, once it has.
     made: Option<PathBuf>,
+    /// What it reads and writes, for the queue rule.
+    devices: Vec<String>,
+    /// "source \u{2192} destination".
+    route: String,
+}
+
+impl Job {
+    /// The row of the transfer window, with what its state adds.
+    fn row(&self, state: RowState, status: String, fraction: Option<f32>) -> Row {
+        let kind = self.work.kind();
+        let count = self
+            .progress
+            .total_items
+            .filter(|&files| files > 0)
+            .unwrap_or_else(|| self.work.asked());
+        Row {
+            id: self.id,
+            kind,
+            state,
+            title: title_text(kind, count, &self.dest),
+            route: self.route.clone(),
+            status,
+            fraction,
+            details: None,
+        }
+    }
 }
 
 /// How a job that ran ended.
@@ -627,6 +951,8 @@ enum Outcome {
     Created(CreateResult),
     /// A compress was cancelled; nothing was left behind.
     CompressStopped,
+    /// A job between files of this computer ended, however it ended.
+    Host(host_job::Done),
 }
 
 /// What the job thread sends back.
@@ -635,20 +961,40 @@ enum Msg {
     Item,
     /// Cumulative bytes written (or read, for a compress).
     Bytes(u64),
-    /// The byte total of a compress, once the writer has walked the files.
+    /// The byte total, once it is known.
     Total(u64),
+    /// How many files there are to copy.
+    Files(u64),
     /// An extract made this folder for its files.
     Made(PathBuf),
     /// The job is over: its outcome, or the words for why it could not run.
     Done(Result<Outcome, String>),
 }
 
-/// The job being run and the channel its events arrive on.
+/// A job being run and the channel its events arrive on.
 struct Running {
     job: Job,
     rx: Receiver<Msg>,
     /// The work itself on the background executor. Held so that it lives as long as the job.
     task: Option<Task<()>>,
+    /// Drain ticks since it started.
+    ticks: u32,
+    speed: Speed,
+}
+
+/// A row of a job that is over.
+struct Ended {
+    row: Row,
+    /// Drain ticks until it leaves; `None` stays until dismissed.
+    ticks_left: Option<u32>,
+}
+
+/// Holds the calling job thread while it is paused. False once the job is cancelled.
+fn gate(cancel: &AtomicBool, pause: &AtomicBool) -> bool {
+    while pause.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
+        std::thread::sleep(PAUSE_POLL);
+    }
+    !cancel.load(Ordering::Relaxed)
 }
 
 /// A job ready to run on a background thread. Owns everything it needs.
@@ -657,7 +1003,10 @@ pub struct Launch {
     dest: PathBuf,
     options: CopyOptions,
     cancel: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
     tx: Sender<Msg>,
+    /// The disks and images open when the job started: a move never touches one.
+    open: Vec<PathBuf>,
 }
 
 /// Most top-level entries of an archive an extract reads before it gives up.
@@ -721,18 +1070,60 @@ impl Launch {
                 sources,
                 ..
             } => self.copy_in(writer, *dir, sources),
+            Work::Host {
+                items,
+                op,
+                conflict,
+            } => Ok(Outcome::Host(self.host(items, *op, *conflict))),
         };
         self.tx.send(Msg::Done(result)).ok();
     }
 
+    fn host(&self, items: &[HostPath], op: HostOp, conflict: Conflict) -> host_job::Done {
+        // The windows ask before queueing; a disk may have been opened while the job waited.
+        if op == HostOp::Move
+            && let Some(item) = crate::ops::open_conflict(items, &self.open)
+        {
+            return host_job::Done {
+                error: Some(format!(
+                    "\u{201c}{}\u{201d} is open in Disk Atlas. Close it first.",
+                    destination_label(item.path())
+                )),
+                ..host_job::Done::default()
+            };
+        }
+        let dir = HostPath::external(self.dest.clone());
+        host_job::run(items, &dir, op, conflict, &mut |event| {
+            if !gate(&self.cancel, &self.pause) {
+                return false;
+            }
+            match event {
+                host_job::Event::Total { files, bytes } => {
+                    self.tx.send(Msg::Files(files)).ok();
+                    self.tx.send(Msg::Total(bytes)).ok();
+                }
+                host_job::Event::File => {
+                    self.tx.send(Msg::Item).ok();
+                }
+                host_job::Event::Bytes(bytes) => {
+                    self.tx.send(Msg::Bytes(bytes)).ok();
+                }
+                host_job::Event::Check => {}
+            }
+            true
+        })
+    }
+
     fn copy(&self, fs: &dyn FileSystem, items: &[Item], dest: &Path) -> Result<Outcome, String> {
-        let tx = self.tx.clone();
+        // A pause holds the engine inside the event; it looks at `cancel` itself afterwards.
         let mut on_event = |event: CopyEvent<'_>| match event {
             CopyEvent::Started { .. } => {
-                tx.send(Msg::Item).ok();
+                gate(&self.cancel, &self.pause);
+                self.tx.send(Msg::Item).ok();
             }
             CopyEvent::Bytes { total_bytes } => {
-                tx.send(Msg::Bytes(total_bytes)).ok();
+                self.tx.send(Msg::Bytes(total_bytes)).ok();
+                gate(&self.cancel, &self.pause);
             }
             // Failures and skips are in the summary, with their text.
             _ => {}
@@ -760,7 +1151,7 @@ impl Launch {
                 self.tx.send(Msg::Item).ok();
             }
             self.tx.send(Msg::Bytes(p.bytes_done)).ok();
-            !self.cancel.load(Ordering::Relaxed)
+            gate(&self.cancel, &self.pause)
         };
         match writer.copy_in(dir, sources, &progress) {
             Ok(report) => Ok(Outcome::Copied(summary_of(report))),
@@ -800,7 +1191,7 @@ impl Launch {
         password: Option<String>,
     ) -> Result<Outcome, String> {
         let tx = self.tx.clone();
-        let cancel = Arc::clone(&self.cancel);
+        let (cancel, pause) = (Arc::clone(&self.cancel), Arc::clone(&self.pause));
         let sent_total = AtomicU64::new(0);
         let progress: ProgressFn = Arc::new(move |done, total| {
             tx.send(Msg::Bytes(done)).ok();
@@ -809,7 +1200,7 @@ impl Launch {
             {
                 tx.send(Msg::Total(total)).ok();
             }
-            !cancel.load(Ordering::Relaxed)
+            gate(&cancel, &pause)
         });
         let mut options = CreateOptions::default();
         options.level = level;
@@ -834,13 +1225,21 @@ fn summary_of(report: CopiedIn) -> CopySummary {
     summary
 }
 
-/// What one drain of the channel changed.
+/// What one drain of the channels changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Drained {
-    /// A counter moved or the job ended: the views repaint, once.
+    /// A counter moved or a job ended: the views repaint, once.
     pub changed: bool,
-    /// The running job ended.
+    /// A running job ended.
     pub finished: bool,
+}
+
+/// What one tick of the timer changed.
+#[derive(Debug, Clone, Copy, Default)]
+struct Ticked {
+    drained: Drained,
+    /// Jobs that have now run long enough to be shown.
+    show: usize,
 }
 
 /// The fork question, asked once per session before the first copy from a volume that has
@@ -853,40 +1252,89 @@ pub struct Pending {
     pub keep_forks: bool,
 }
 
-/// A job of extract or compress that ended well enough to say so: the explorer that started it
-/// shows a toast with "Show".
+/// What a job between files of this computer leaves for the window that asked to do.
+#[derive(Debug, Clone)]
+pub struct HostEnd {
+    /// The name to select in `dest` once it is read again.
+    pub select: Option<String>,
+    /// The folder written into.
+    pub dest: PathBuf,
+    /// The items a move was asked to take: a cut clipboard holding one of them is used up.
+    pub spent: Vec<PathBuf>,
+}
+
+/// A job that ended and that the windows act on: an extract or compress that ended well enough
+/// to say so, a copy onto a device, or any job between files of this computer.
 #[derive(Clone)]
 pub struct Finished {
-    /// What the job made on this computer, for the undo history: the folder an extract made for
-    /// itself, else what it wrote in the destination, or the archive.
-    pub created: Vec<PathBuf>,
-    /// "Extract" or "Compress", the action's name in the history.
-    pub label: &'static str,
-    /// "Extracted photos" or "Created photos.zip".
-    pub text: String,
+    /// What can be undone. [`Transfers`] records it once, before it tells the windows.
+    pub steps: Vec<Step>,
+    /// The toast of the window that asked: "Extracted photos", "Move". `None`: nothing was done.
+    pub text: Option<String>,
     /// What "Show" selects: the folder an extract made, or the first thing it wrote, or the
     /// archive.
     pub reveal: Option<PathBuf>,
-    /// The folder the job wrote into, so a window showing it can read it again.
-    pub folder: PathBuf,
-    /// For a copy to a device: its source and folder, which `folder` cannot name.
+    /// The folders the job changed, so a window showing one can read it again.
+    pub folders: Vec<PathBuf>,
+    /// For a copy to a device: its source and folder, which `folders` cannot name.
     pub device: Option<(SourceId, NodeId)>,
     /// The window that asked.
     pub origin: Option<AnyWindowHandle>,
+    /// Set for a copy, move or duplicate between files of this computer.
+    pub host: Option<HostEnd>,
 }
 
 /// What [`Transfers`] tells the windows.
+#[allow(clippy::large_enum_variant)] // One event per job's end, moved once.
 pub enum TransfersEvent {
-    /// An extract or compress ended (see [`Finished`]).
+    /// A job ended (see [`Finished`]).
     Finished(Finished),
+    /// The Transfers window should be shown: a job has run for half a second, or the user asked.
+    Show,
+    /// A job was queued.
+    Joined,
 }
 
 impl EventEmitter<TransfersEvent> for Transfers {}
 
+/// The state of one row of the Transfers window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowState {
+    Running,
+    Paused,
+    /// Its place among the waiting jobs, from 1.
+    Waiting(usize),
+    Done,
+    Stopped,
+    /// Ended with things left out; stays until dismissed.
+    Problems,
+    /// Could not go on; stays until dismissed.
+    Failed,
+}
+
+/// One row of the Transfers window.
+#[allow(dead_code)] // Read by the Transfers window (x9 A2, the next task).
+#[derive(Debug, Clone)]
+pub struct Row {
+    pub id: JobId,
+    pub kind: Kind,
+    pub state: RowState,
+    /// "Copying 1,204 items to minecraftWorlds".
+    pub title: String,
+    /// "source \u{2192} destination".
+    pub route: String,
+    /// Bytes, items, speed and time left; "Waiting (2)"; or how it ended.
+    pub status: String,
+    /// The bar, `0.0..=1.0`; `None` when the total is not known.
+    pub fraction: Option<f32>,
+    pub details: Option<Details>,
+}
+
 /// The queue of jobs and the session's copy choices.
 pub struct Transfers {
     waiting: VecDeque<Job>,
-    running: Option<Running>,
+    running: Vec<Running>,
+    ended: Vec<Ended>,
     next_id: u64,
     notice: Option<Notice>,
     pending: Option<Pending>,
@@ -900,8 +1348,12 @@ pub struct Transfers {
     /// The drain timer. Replaced, never dropped from inside itself.
     ticker: Option<Task<()>>,
     ticking: bool,
-    /// The last extract or compress that ended, until `drain` has told the windows.
-    finished: Option<Finished>,
+    /// When the timer last ran, by the executor's clock, for the speeds.
+    last_tick: Option<Instant>,
+    /// Jobs that ended, until `drain` has told the windows.
+    finished: Vec<Finished>,
+    /// The disk and image files open in the app.
+    open: Vec<PathBuf>,
 }
 
 impl Default for Transfers {
@@ -921,7 +1373,8 @@ impl Transfers {
     pub fn new() -> Self {
         Self {
             waiting: VecDeque::new(),
-            running: None,
+            running: Vec::new(),
+            ended: Vec::new(),
             next_id: 1,
             notice: None,
             pending: None,
@@ -931,31 +1384,87 @@ impl Transfers {
             details_open: false,
             ticker: None,
             ticking: false,
-            finished: None,
+            last_tick: None,
+            finished: Vec::new(),
+            open: Vec::new(),
         }
+    }
+
+    /// Tells the queue which disks and images are open (rule 1: a host operation never targets
+    /// one).
+    pub fn set_open_paths(&mut self, open: Vec<PathBuf>) {
+        self.open = open;
     }
 
     // ---- what the views read ---------------------------------------------------------------
 
     /// A job is running or waiting.
     pub fn busy(&self) -> bool {
-        self.running.is_some() || !self.waiting.is_empty()
+        !self.running.is_empty() || !self.waiting.is_empty()
     }
 
-    /// The footer's progress line and bar while a job runs.
+    /// How many jobs run now.
+    pub fn running_count(&self) -> usize {
+        self.running.len()
+    }
+
+    /// The footer's progress line and bar while jobs run.
     pub fn running_view(&self) -> Option<(String, Option<f32>)> {
-        let running = self.running.as_ref()?;
-        let progress = running.job.progress;
-        Some((
-            progress_text(
-                running.job.work.kind(),
-                progress.items,
-                progress.bytes,
-                progress.total_bytes,
-                self.waiting.len(),
-            ),
-            fraction(progress.bytes, progress.total_bytes),
-        ))
+        match self.running.as_slice() {
+            [] => None,
+            [one] => {
+                let progress = one.job.progress;
+                Some((
+                    progress_text(
+                        one.job.work.kind(),
+                        progress.items,
+                        progress.bytes,
+                        progress.total_bytes,
+                        self.waiting.len(),
+                    ),
+                    fraction(progress.bytes, progress.total_bytes),
+                ))
+            }
+            several => {
+                let bytes = several.iter().fold(0u64, |sum, running| {
+                    sum.saturating_add(running.job.progress.bytes)
+                });
+                Some((several_text(several.len(), bytes, self.waiting.len()), None))
+            }
+        }
+    }
+
+    /// The rows of the Transfers window, in the order the jobs were added: running, waiting and
+    /// those that ended and have not left yet.
+    #[allow(dead_code)] // Read by the Transfers window (x9 A2, the next task).
+    pub fn rows(&self) -> Vec<Row> {
+        let running = self.running.iter().map(|running| {
+            let job = &running.job;
+            let progress = job.progress;
+            let bar = fraction(progress.bytes, progress.total_bytes);
+            if job.pause.load(Ordering::Relaxed) {
+                job.row(RowState::Paused, paused_status(progress), bar)
+            } else {
+                let status = running_status(
+                    job.work.kind(),
+                    progress,
+                    running.speed.per_second(),
+                    running
+                        .speed
+                        .time_left(progress.bytes, progress.total_bytes),
+                );
+                job.row(RowState::Running, status, bar)
+            }
+        });
+        let waiting = self
+            .waiting
+            .iter()
+            .zip(1..)
+            .map(|(job, place)| job.row(RowState::Waiting(place), waiting_status(place), None));
+        let ended = self.ended.iter().map(|ended| ended.row.clone());
+        let mut rows: Vec<Row> = running.chain(waiting).chain(ended).collect();
+        rows.sort_by_key(|row| row.id.0);
+        rows
     }
 
     /// The account of the last job, until the next navigation or job.
@@ -985,7 +1494,7 @@ impl Transfers {
 
     // ---- state changes that need no window -------------------------------------------------
 
-    /// Adds a copy to the queue and returns its id. A new job clears the last notice.
+    /// Adds a copy to the queue and returns its id.
     pub fn push(&mut self, selection: Selection, dest: PathBuf) -> JobId {
         self.push_spec(Spec {
             work: Work::Copy {
@@ -996,141 +1505,287 @@ impl Transfers {
             total_bytes: selection.total_bytes,
             resource_forks: selection.resource_forks,
             origin: None,
+            place: Some(selection.from),
         })
     }
 
-    /// Adds a job to the queue and returns its id.
+    /// Adds a job to the queue and returns its id. A new job clears the last notice.
     pub fn push_spec(&mut self, spec: Spec) -> JobId {
         let id = JobId(self.next_id);
         self.next_id += 1;
+        self.notice = None;
+        self.details_open = false;
         let forks = spec.resource_forks && self.forks_on();
+        let devices = devices_of(&spec.work, &spec.dest, spec.place.as_ref());
+        let route = route_of(&spec.work, &spec.dest, spec.place.as_ref());
         self.waiting.push_back(Job {
             id,
             work: spec.work,
             dest: spec.dest,
             options: options_for(forks, self.copy_system_items),
             cancel: Arc::new(AtomicBool::new(false)),
+            pause: Arc::new(AtomicBool::new(false)),
             progress: Progress {
                 total_bytes: spec.total_bytes,
                 ..Progress::default()
             },
             origin: spec.origin,
             made: None,
+            devices,
+            route,
         });
         id
     }
 
-    /// Moves the next waiting job to running when none is, and hands back what to run. The notice
-    /// of the job before goes.
+    /// Moves the first waiting job that may start to running, and hands back what to run: a job
+    /// waits while one before it uses a device it needs. Call until `None`.
     pub fn take_next(&mut self) -> Option<Launch> {
-        if self.running.is_some() {
-            return None;
+        let at = {
+            let running: Vec<&[String]> = self
+                .running
+                .iter()
+                .map(|running| running.job.devices.as_slice())
+                .collect();
+            let waiting: Vec<&[String]> = self
+                .waiting
+                .iter()
+                .map(|job| job.devices.as_slice())
+                .collect();
+            startable(&running, &waiting).first().copied()?
+        };
+        let job = self.waiting.remove(at)?;
+        // The account of a job that went well goes; a problem stays until it is seen.
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|notice| matches!(notice.kind, NoticeKind::Done | NoticeKind::Stopped))
+        {
+            self.notice = None;
+            self.details_open = false;
         }
-        let job = self.waiting.pop_front()?;
-        self.notice = None;
-        self.details_open = false;
         let (tx, rx) = mpsc::channel();
         let launch = Launch {
             work: job.work.clone(),
             dest: job.dest.clone(),
             options: job.options,
             cancel: Arc::clone(&job.cancel),
+            pause: Arc::clone(&job.pause),
             tx,
+            open: self.open.clone(),
         };
-        self.running = Some(Running {
+        self.running.push(Running {
             job,
             rx,
             task: None,
+            ticks: 0,
+            speed: Speed::default(),
         });
         Some(launch)
     }
 
-    /// Reads everything the job thread has sent. When it sent the end, the job becomes the
-    /// notice and the next one may start.
+    /// Reads everything the job threads have sent. A job whose thread sent the end becomes a
+    /// notice and a row, and the next one may start.
     pub fn drain_messages(&mut self) -> Drained {
-        let Some(running) = self.running.as_mut() else {
-            return Drained::default();
-        };
-        let mut changed = false;
-        let mut end: Option<Result<Outcome, String>> = None;
-        loop {
-            match running.rx.try_recv() {
-                Ok(Msg::Item) => {
-                    running.job.progress.items = running.job.progress.items.saturating_add(1);
-                    changed = true;
+        let mut drained = Drained::default();
+        let mut at = 0;
+        while let Some(running) = self.running.get_mut(at) {
+            let mut end: Option<Result<Outcome, String>> = None;
+            loop {
+                match running.rx.try_recv() {
+                    Ok(Msg::Item) => {
+                        running.job.progress.items = running.job.progress.items.saturating_add(1);
+                        drained.changed = true;
+                    }
+                    Ok(Msg::Bytes(bytes)) => {
+                        running.job.progress.bytes = bytes;
+                        drained.changed = true;
+                    }
+                    Ok(Msg::Total(total)) => {
+                        running.job.progress.total_bytes = Some(total);
+                        drained.changed = true;
+                    }
+                    Ok(Msg::Files(files)) => {
+                        running.job.progress.total_items = Some(files);
+                        drained.changed = true;
+                    }
+                    Ok(Msg::Made(folder)) => running.job.made = Some(folder),
+                    Ok(Msg::Done(result)) => {
+                        end = Some(result);
+                        break;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    // The thread died without a word (a panic): the job is over.
+                    Err(TryRecvError::Disconnected) => {
+                        end = Some(Err("the job stopped unexpectedly".to_owned()));
+                        break;
+                    }
                 }
-                Ok(Msg::Bytes(bytes)) => {
-                    running.job.progress.bytes = bytes;
-                    changed = true;
+            }
+            match end {
+                Some(result) => {
+                    let Running { job, .. } = self.running.remove(at);
+                    self.end(job, result);
+                    drained = Drained {
+                        changed: true,
+                        finished: true,
+                    };
                 }
-                Ok(Msg::Total(total)) => {
-                    running.job.progress.total_bytes = Some(total);
-                    changed = true;
-                }
-                Ok(Msg::Made(folder)) => running.job.made = Some(folder),
-                Ok(Msg::Done(result)) => {
-                    end = Some(result);
-                    break;
-                }
-                Err(TryRecvError::Empty) => break,
-                // The thread died without a word (a panic): the job is over.
-                Err(TryRecvError::Disconnected) => {
-                    end = Some(Err("the job stopped unexpectedly".to_owned()));
-                    break;
-                }
+                None => at += 1,
             }
         }
-        let Some(result) = end else {
-            return Drained {
-                changed,
-                finished: false,
-            };
-        };
-        if let Some(Running { job, .. }) = self.running.take() {
-            let kind = job.work.kind();
-            let mut created = Vec::new();
-            let notice = match result {
-                Ok(Outcome::Copied(summary)) => {
-                    let mut notice = notice_for(kind, job.id, &job.dest, &summary);
-                    if let Some(made) = &job.made {
-                        notice.reveal = Some(made.clone());
-                    }
-                    // Only paths on this computer: a copy onto a device made none.
-                    if kind == Kind::Extract {
-                        created = match &job.made {
-                            Some(made) => vec![made.clone()],
-                            None => summary.created.clone(),
-                        };
-                    }
-                    notice
-                }
-                Ok(Outcome::Created(made)) => {
-                    created = vec![made.path.clone()];
-                    created_notice(job.id, &made)
-                }
-                Ok(Outcome::CompressStopped) => compress_stopped_notice(job.id),
-                Err(error) => failure_notice(kind, job.id, &job.dest, &error),
-            };
-            if kind != Kind::Copy && matches!(notice.kind, NoticeKind::Done | NoticeKind::Problems)
-            {
-                self.finished = Some(finished_of(kind, &job, &notice, created));
+        drained
+    }
+
+    /// Turns a job that ended into its notice, its row and what the windows are told.
+    fn end(&mut self, job: Job, result: Result<Outcome, String>) {
+        let kind = job.work.kind();
+        let mut created = Vec::new();
+        // A clean job between files of this computer needs no footer line: its toast says it.
+        let mut quiet = false;
+        let notice = match (&job.work, result) {
+            (Work::Host { items, op, .. }, result) => {
+                let done = match result {
+                    Ok(Outcome::Host(done)) => done,
+                    other => host_job::Done {
+                        error: other.err(),
+                        ..host_job::Done::default()
+                    },
+                };
+                let notice = host_notice(kind, job.id, &job.dest, &done);
+                quiet = notice.kind == NoticeKind::Done;
+                self.finished.push(host_finished(&job, items, *op, &done));
+                notice
             }
+            (_, Ok(Outcome::Copied(summary))) => {
+                let mut notice = notice_for(kind, job.id, &job.dest, &summary);
+                if let Some(made) = &job.made {
+                    notice.reveal = Some(made.clone());
+                }
+                // Only paths on this computer: a copy onto a device made none.
+                if kind == Kind::Extract {
+                    created = match &job.made {
+                        Some(made) => vec![made.clone()],
+                        None => summary.created.clone(),
+                    };
+                }
+                notice
+            }
+            (_, Ok(Outcome::Created(made))) => {
+                created = vec![made.path.clone()];
+                created_notice(job.id, &made)
+            }
+            (_, Ok(Outcome::CompressStopped)) => compress_stopped_notice(job.id),
+            // Only a host job has a host outcome, and it is handled above.
+            (_, Ok(Outcome::Host(done))) => host_notice(kind, job.id, &job.dest, &done),
+            (_, Err(error)) => failure_notice(kind, job.id, &job.dest, &error),
+        };
+        if matches!(kind, Kind::Extract | Kind::Compress | Kind::CopyIn)
+            && matches!(notice.kind, NoticeKind::Done | NoticeKind::Problems)
+        {
+            self.finished
+                .push(finished_of(kind, &job, &notice, created));
+        }
+        let (state, ticks_left) = match notice.kind {
+            NoticeKind::Done => (RowState::Done, Some(LINGER_TICKS)),
+            NoticeKind::Stopped => (RowState::Stopped, Some(LINGER_TICKS)),
+            NoticeKind::Problems => (RowState::Problems, None),
+            NoticeKind::Failed => (RowState::Failed, None),
+        };
+        let bar = if state == RowState::Done {
+            Some(1.0)
+        } else {
+            fraction(job.progress.bytes, job.progress.total_bytes)
+        };
+        let mut row = job.row(state, notice.text.clone(), bar);
+        row.details = notice.details.clone();
+        self.ended.push(Ended { row, ticks_left });
+        if !quiet {
             self.notice = Some(notice);
-        }
-        Drained {
-            changed: true,
-            finished: true,
+            self.details_open = false;
         }
     }
 
-    /// Stops the running job. It ends with a "stopped" notice; the next one waiting starts.
+    /// One tick of the timer, `elapsed` after the one before: ages the rows that are leaving,
+    /// reads the channels, measures the speeds and counts how long each job has run.
+    fn tick(&mut self, elapsed: Duration) -> Ticked {
+        let rows = self.ended.len();
+        self.ended.retain_mut(|ended| match &mut ended.ticks_left {
+            Some(left) => {
+                *left = left.saturating_sub(1);
+                *left > 0
+            }
+            None => true,
+        });
+        let mut ticked = Ticked {
+            drained: self.drain_messages(),
+            show: 0,
+        };
+        ticked.drained.changed |= rows != self.ended.len();
+        for running in &mut self.running {
+            running.ticks = running.ticks.saturating_add(1);
+            if running.ticks == SHOW_AFTER_TICKS {
+                ticked.show += 1;
+            }
+            // Not before the first byte: a long count of files would read as a slow copy.
+            if !running.job.pause.load(Ordering::Relaxed) && running.job.progress.bytes > 0 {
+                let before = running.speed.per_second();
+                running.speed.sample(running.job.progress.bytes, elapsed);
+                ticked.drained.changed |= before != running.speed.per_second();
+            }
+        }
+        ticked
+    }
+
+    /// The timer is wanted: a job runs or waits, or a row is about to leave.
+    fn needs_ticks(&self) -> bool {
+        self.busy() || self.ended.iter().any(|ended| ended.ticks_left.is_some())
+    }
+
+    /// Pauses or resumes the running job `id`. True when there is one.
+    fn set_paused(&mut self, id: JobId, paused: bool) -> bool {
+        let Some(running) = self.running.iter().find(|running| running.job.id == id) else {
+            return false;
+        };
+        running.job.pause.store(paused, Ordering::Relaxed);
+        true
+    }
+
+    /// Stops the job `id`: a running one ends as "stopped"; a waiting one leaves the queue and
+    /// keeps a "stopped" row for a moment.
+    fn cancel_now(&mut self, id: JobId) {
+        if let Some(running) = self.running.iter().find(|running| running.job.id == id) {
+            running.job.cancel.store(true, Ordering::Relaxed);
+            running.job.pause.store(false, Ordering::Relaxed);
+        } else if let Some(job) = self
+            .waiting
+            .iter()
+            .position(|job| job.id == id)
+            .and_then(|at| self.waiting.remove(at))
+        {
+            let status = format!("{}.", job.work.kind().stopped());
+            self.ended.push(Ended {
+                row: job.row(RowState::Stopped, status, None),
+                ticks_left: Some(LINGER_TICKS),
+            });
+        }
+    }
+
+    /// Removes the row of the ended job `id`, and its footer notice.
+    fn dismiss_row_now(&mut self, id: JobId) {
+        self.ended.retain(|ended| ended.row.id != id);
+        if self.notice.as_ref().is_some_and(|notice| notice.job == id) {
+            self.dismiss_notice_now();
+        }
+    }
+
+    /// Stops every running job. Each ends with a "stopped" notice.
     pub fn cancel_running(&mut self) {
-        if let Some(running) = &self.running {
+        for running in &self.running {
             running.job.cancel.store(true, Ordering::Relaxed);
         }
     }
 
-    /// Stops the running job and forgets the waiting ones (the app is quitting).
+    /// Stops the running jobs and forgets the waiting ones (the app is quitting).
     pub fn cancel_all(&mut self) {
         for job in self.waiting.drain(..) {
             job.cancel.store(true, Ordering::Relaxed);
@@ -1162,6 +1817,43 @@ impl Transfers {
     }
 
     // ---- entry points that need the app ----------------------------------------------------
+
+    /// Holds the running job `id` at its next step.
+    #[allow(dead_code)] // The Transfers window (x9 A2, the next task) calls it.
+    pub fn pause(&mut self, id: JobId, cx: &mut Context<Self>) {
+        if self.set_paused(id, true) {
+            cx.notify();
+        }
+    }
+
+    /// Lets the paused job `id` go on.
+    #[allow(dead_code)] // The Transfers window (x9 A2, the next task) calls it.
+    pub fn resume(&mut self, id: JobId, cx: &mut Context<Self>) {
+        if self.set_paused(id, false) {
+            cx.notify();
+        }
+    }
+
+    /// Stops the job `id`, running or waiting.
+    #[allow(dead_code)] // The Transfers window (x9 A2, the next task) calls it.
+    pub fn cancel_job(&mut self, id: JobId, cx: &mut Context<Self>) {
+        self.cancel_now(id);
+        // A job that left the queue no longer holds its devices against those behind it.
+        self.start_next(cx);
+        cx.notify();
+    }
+
+    /// Dismisses the row of the ended job `id`, and its footer notice.
+    #[allow(dead_code)] // The Transfers window (x9 A2, the next task) calls it.
+    pub fn dismiss_row(&mut self, id: JobId, cx: &mut Context<Self>) {
+        self.dismiss_row_now(id);
+        cx.notify();
+    }
+
+    /// Asks for the Transfers window.
+    pub fn show_window(&mut self, cx: &mut Context<Self>) {
+        cx.emit(TransfersEvent::Show);
+    }
 
     /// "Copy to this computer": asks the fork question first when it applies, then for the
     /// folder, then queues the job.
@@ -1238,10 +1930,14 @@ impl Transfers {
         }
     }
 
-    /// The footer's "Cancel".
+    /// The footer's "Cancel", offered only while exactly one job runs.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
-        self.cancel_running();
-        cx.notify();
+        // A second job may have started since the button was drawn: then it names neither.
+        if let [one] = self.running.as_slice() {
+            let id = one.job.id;
+            self.cancel_now(id);
+            cx.notify();
+        }
     }
 
     /// Shows the platform's folder prompt, then queues the job. The prompt takes no starting
@@ -1299,32 +1995,36 @@ impl Transfers {
         .detach();
     }
 
-    /// Queues a copy into `dest` and starts it when nothing runs.
+    /// Queues a copy into `dest` and starts it when its devices are free.
     pub fn enqueue(&mut self, selection: Selection, dest: PathBuf, cx: &mut Context<Self>) {
         self.push(selection, dest);
-        self.start_next(cx);
-        cx.notify();
+        self.joined(cx);
     }
 
-    /// Queues any job and starts it when nothing runs.
+    /// Queues any job and starts it when its devices are free.
     pub fn enqueue_spec(&mut self, spec: Spec, cx: &mut Context<Self>) {
         self.push_spec(spec);
+        self.joined(cx);
+    }
+
+    fn joined(&mut self, cx: &mut Context<Self>) {
+        cx.emit(TransfersEvent::Joined);
         self.start_next(cx);
         cx.notify();
     }
 
-    /// Starts the next waiting job on the background executor and the drain timer if it is not
-    /// ticking.
+    /// Starts every waiting job that may start on the background executor, and the drain timer
+    /// if it is wanted and not ticking.
     fn start_next(&mut self, cx: &mut Context<Self>) {
-        let Some(launch) = self.take_next() else {
-            return;
-        };
-        let task = cx.background_executor().spawn(async move { launch.run() });
-        if let Some(running) = &mut self.running {
-            running.task = Some(task);
+        while let Some(launch) = self.take_next() {
+            let task = cx.background_executor().spawn(async move { launch.run() });
+            if let Some(running) = self.running.last_mut() {
+                running.task = Some(task);
+            }
         }
-        if !self.ticking {
+        if !self.ticking && self.needs_ticks() {
             self.ticking = true;
+            self.last_tick = Some(cx.background_executor().now());
             self.ticker = Some(cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor().timer(DRAIN_INTERVAL).await;
@@ -1337,31 +2037,32 @@ impl Transfers {
         }
     }
 
-    /// One tick: empties the channel, notifies once if anything changed, and starts the next job
-    /// after one that ended. False when there is nothing left to wait for.
+    /// One tick: empties the channels, notifies once if anything changed, and starts what may
+    /// start after a job that ended. False when there is nothing left to wait for.
     fn drain(&mut self, cx: &mut Context<Self>) -> bool {
-        let drained = self.drain_messages();
-        if let Some(done) = self.finished.take() {
-            // Once, here, however many windows hear of it: what the job made can be undone.
-            if !done.created.is_empty() {
-                let label = done.label;
-                crate::state::history::History::record(
-                    cx,
-                    crate::ops::Step::Copied {
-                        created: done.created.clone(),
-                        label,
-                    },
-                );
+        let now = cx.background_executor().now();
+        let elapsed = self
+            .last_tick
+            .replace(now)
+            .map_or(DRAIN_INTERVAL, |then| now.saturating_duration_since(then));
+        let ticked = self.tick(elapsed);
+        for done in std::mem::take(&mut self.finished) {
+            // Once, here, however many windows hear of it: what the job did can be undone.
+            for step in &done.steps {
+                History::record(cx, step.clone());
             }
             cx.emit(TransfersEvent::Finished(done));
         }
-        if drained.finished {
+        for _ in 0..ticked.show {
+            cx.emit(TransfersEvent::Show);
+        }
+        if ticked.drained.finished {
             self.start_next(cx);
         }
-        if drained.changed {
+        if ticked.drained.changed {
             cx.notify();
         }
-        let again = self.busy();
+        let again = self.needs_ticks();
         if !again {
             self.ticking = false;
         }
@@ -1618,6 +2319,10 @@ mod tests {
             items,
             total_bytes: Some(11),
             resource_forks: false,
+            from: Place {
+                device: device_key(&dir.0),
+                label: "Source".to_owned(),
+            },
         };
         (dir, selection)
     }
@@ -1680,6 +2385,7 @@ mod tests {
             total_bytes: None,
             resource_forks: false,
             origin: None,
+            place: Some(selection.from),
         });
         let launch = transfers.take_next().expect("starts");
         let view = transfers.running_view().expect("a job runs");
@@ -1697,9 +2403,9 @@ mod tests {
             format!("Extracted 2 items to {}.", destination_label(&dest.0))
         );
         assert_eq!(notice.reveal, Some(dest.0.join("photos")));
-        let done = transfers.finished.take().expect("the window is told");
-        assert_eq!(done.text, "Extracted photos");
-        assert_eq!(done.folder, dest.0);
+        let done = transfers.finished.pop().expect("the window is told");
+        assert_eq!(done.text.as_deref(), Some("Extracted photos"));
+        assert_eq!(done.folders, std::slice::from_ref(&dest.0));
         // The other kinds' words.
         assert_eq!(compress_stopped_notice(JobId(2)).text, "Compress stopped.");
         let failed = failure_notice(Kind::Compress, JobId(2), Path::new("/d/a.zip"), "no room.");
@@ -1765,7 +2471,7 @@ mod tests {
         );
         let progress = transfers
             .running
-            .as_ref()
+            .first()
             .expect("still running")
             .job
             .progress;
@@ -1808,6 +2514,246 @@ mod tests {
         assert!(transfers.dismiss_notice_now());
         assert!(transfers.notice().is_none());
         assert!(!transfers.details_open());
+    }
+
+    // ---- several jobs, pause, rows ------------------------------------------------------------
+
+    /// A copy from a disk of its own named `device`.
+    fn copy_spec(selection: &Selection, device: &str, dest: &Path) -> Spec {
+        Spec {
+            work: Work::Copy {
+                fs: Arc::clone(&selection.fs),
+                items: selection.items.clone(),
+            },
+            dest: dest.to_path_buf(),
+            total_bytes: selection.total_bytes,
+            resource_forks: false,
+            origin: None,
+            place: Some(Place {
+                device: device.to_owned(),
+                label: device.to_owned(),
+            }),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn jobs_on_one_device_wait_while_jobs_on_others_start() {
+        let (_source, selection) = source("devices");
+        let mut transfers = Transfers::new();
+        // Nothing is run, so nothing is written to these drives.
+        let one = transfers.push_spec(copy_spec(&selection, "usb", Path::new(r"Q:\a")));
+        let two = transfers.push_spec(copy_spec(&selection, "usb", Path::new(r"R:\b")));
+        let three = transfers.push_spec(copy_spec(&selection, "cd", Path::new(r"S:\c")));
+        let four = transfers.push_spec(copy_spec(&selection, "sd", Path::new(r"R:\d")));
+        let _first = transfers.take_next().expect("the first starts");
+        let _other = transfers.take_next().expect("another device starts too");
+        assert!(transfers.take_next().is_none());
+        let states: Vec<_> = transfers.rows().iter().map(|r| (r.id, r.state)).collect();
+        assert_eq!(
+            states,
+            [
+                (one, RowState::Running),
+                (two, RowState::Waiting(1)),
+                (three, RowState::Running),
+                // Behind the second on R:, so it may not overtake it.
+                (four, RowState::Waiting(2)),
+            ]
+        );
+        let (words, bar) = transfers.running_view().expect("jobs run");
+        assert_eq!(words, "2 transfers running \u{b7} 2 more waiting");
+        assert_eq!(bar, None);
+        // A waiting job that is cancelled leaves a "stopped" row and frees the one behind it.
+        transfers.cancel_now(two);
+        let _unblocked = transfers.take_next().expect("the fourth starts");
+        let row = transfers.rows().into_iter().find(|row| row.id == two);
+        let row = row.expect("a row for the cancelled job");
+        assert_eq!(
+            (row.state, row.status.as_str()),
+            (RowState::Stopped, "Copy stopped.")
+        );
+        assert!(transfers.notice().is_none());
+    }
+
+    #[test]
+    fn a_pause_holds_the_job_and_a_cancel_releases_it() {
+        let (_source, selection) = source("pause");
+        let dest = TempDir::new("pause-dest");
+        let mut transfers = Transfers::new();
+        let id = transfers.push(selection, dest.0.clone());
+        let launch = transfers.take_next().expect("starts");
+        assert!(transfers.set_paused(id, true));
+        let thread = std::thread::spawn(move || launch.run());
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!thread.is_finished(), "a paused job goes nowhere");
+        assert!(!dest.0.join("a.txt").exists());
+        let row = &transfers.rows()[0];
+        assert_eq!(row.state, RowState::Paused);
+        assert!(row.status.starts_with("Paused"), "{}", row.status);
+        transfers.cancel_now(id);
+        thread.join().expect("the thread ends");
+        transfers.drain_messages();
+        assert_eq!(transfers.rows()[0].state, RowState::Stopped);
+        assert!(!transfers.busy());
+    }
+
+    #[test]
+    fn a_done_row_leaves_after_two_seconds_and_a_failed_one_stays() {
+        let (_source, selection) = source("linger");
+        let dest = TempDir::new("linger-dest");
+        let mut transfers = Transfers::new();
+        let done = transfers.push(selection.clone(), dest.0.clone());
+        let failed = transfers.push(selection, dest.0.join("not-there"));
+        while let Some(launch) = transfers.take_next() {
+            run_to_end(&mut transfers, launch);
+        }
+        assert_eq!(
+            transfers.rows().iter().map(|r| r.state).collect::<Vec<_>>(),
+            [RowState::Done, RowState::Failed]
+        );
+        for _ in 1..LINGER_TICKS {
+            transfers.tick(DRAIN_INTERVAL);
+        }
+        assert_eq!(transfers.rows().len(), 2);
+        assert!(transfers.tick(DRAIN_INTERVAL).drained.changed);
+        assert_eq!(transfers.rows().len(), 1);
+        assert_eq!(transfers.rows()[0].id, failed);
+        assert_ne!(done, failed);
+        assert!(!transfers.needs_ticks(), "a row that stays needs no timer");
+        // Dismissing the row takes the footer's account of it too.
+        assert_eq!(transfers.notice().map(|n| n.job), Some(failed));
+        transfers.dismiss_row_now(failed);
+        assert!(transfers.rows().is_empty() && transfers.notice().is_none());
+    }
+
+    #[test]
+    fn a_job_is_shown_once_after_half_a_second() {
+        let (_source, selection) = source("show");
+        let dest = TempDir::new("show-dest");
+        let mut transfers = Transfers::new();
+        transfers.push(selection, dest.0.clone());
+        let _launch = transfers.take_next().expect("starts");
+        let shown: Vec<usize> = (0..30)
+            .map(|_| transfers.tick(DRAIN_INTERVAL).show)
+            .collect();
+        assert_eq!(shown.iter().sum::<usize>(), 1);
+        assert_eq!(shown.iter().position(|&n| n == 1), Some(9));
+    }
+
+    /// A job between files of this computer.
+    fn host_spec(items: &[&Path], dest: &Path, op: HostOp) -> Spec {
+        Spec {
+            work: Work::Host {
+                items: items
+                    .iter()
+                    .map(|path| HostPath::for_test(path.to_path_buf()))
+                    .collect(),
+                op,
+                conflict: Conflict::KeepBoth,
+            },
+            dest: dest.to_path_buf(),
+            total_bytes: None,
+            resource_forks: false,
+            origin: None,
+            place: None,
+        }
+    }
+
+    #[test]
+    fn a_host_copy_counts_its_tree_and_leaves_one_undo_step_and_no_footer_line() {
+        let from = TempDir::new("host-from");
+        let dest = TempDir::new("host-dest");
+        let tree = from.0.join("tree");
+        std::fs::create_dir_all(tree.join("inner")).unwrap();
+        std::fs::write(tree.join("a.txt"), b"alpha").unwrap();
+        std::fs::write(tree.join("inner/b.txt"), b"bravo!").unwrap();
+        let mut transfers = Transfers::new();
+        transfers.push_spec(host_spec(&[&tree], &dest.0, HostOp::Copy));
+        let launch = transfers.take_next().expect("starts");
+        assert_eq!(
+            transfers.rows()[0].title,
+            format!("Copying 1 item to {}", destination_label(&dest.0))
+        );
+        run_to_end(&mut transfers, launch);
+        assert_eq!(
+            std::fs::read(dest.0.join("tree/inner/b.txt")).unwrap(),
+            b"bravo!"
+        );
+        let row = &transfers.rows()[0];
+        assert_eq!((row.state, row.fraction), (RowState::Done, Some(1.0)));
+        assert!(row.title.starts_with("Copying 2 items"), "{}", row.title);
+        assert!(transfers.notice().is_none());
+        let done = transfers.finished.pop().expect("the window is told");
+        assert_eq!(done.text.as_deref(), Some("Copy"));
+        assert_eq!(
+            done.steps,
+            [Step::Copied {
+                created: vec![dest.0.join("tree")],
+                label: "Copy"
+            }]
+        );
+        assert_eq!(done.host.and_then(|h| h.select).as_deref(), Some("tree"));
+    }
+
+    #[test]
+    fn a_queued_move_of_a_disk_opened_meanwhile_is_refused() {
+        let from = TempDir::new("open-from");
+        let dest = TempDir::new("open-dest");
+        let image = from.0.join("disk.img");
+        std::fs::write(&image, b"x").unwrap();
+        let mut transfers = Transfers::new();
+        transfers.push_spec(host_spec(&[&image], &dest.0, HostOp::Move));
+        transfers.set_open_paths(vec![image.clone()]);
+        let launch = transfers.take_next().expect("starts");
+        run_to_end(&mut transfers, launch);
+        assert!(image.exists() && !dest.0.join("disk.img").exists());
+        let notice = transfers.notice().expect("a notice");
+        assert_eq!(notice.kind, NoticeKind::Failed);
+        assert!(
+            notice.text.contains("is open in Disk Atlas"),
+            "{}",
+            notice.text
+        );
+        let done = transfers.finished.pop().expect("the window is still told");
+        assert!(done.steps.is_empty() && done.text.is_none());
+    }
+
+    #[test]
+    fn a_row_says_only_what_it_knows() {
+        let progress = Progress {
+            items: 214,
+            total_items: Some(1_204),
+            bytes: 1_288_490_189,
+            total_bytes: Some(3_328_599_654),
+        };
+        assert_eq!(
+            running_status(
+                Kind::Copy,
+                progress,
+                Some(47_185_920.0),
+                Some(Duration::from_secs(90))
+            ),
+            "1.2 GB of 3.1 GB \u{b7} 214 of 1,204 items \u{b7} 45.0 MB/s \u{b7} About 2 min left"
+        );
+        let unknown = Progress {
+            items: 1,
+            bytes: 512,
+            ..Progress::default()
+        };
+        assert_eq!(
+            running_status(Kind::Copy, unknown, None, None),
+            "512 bytes \u{b7} 1 item"
+        );
+        assert_eq!(
+            running_status(Kind::Move, Progress::default(), None, None),
+            "Starting the move\u{2026}"
+        );
+        assert_eq!(paused_status(progress), "Paused \u{b7} 1.2 GB of 3.1 GB");
+        assert_eq!(waiting_status(2), "Waiting (2)");
+        assert_eq!(
+            title_text(Kind::Extract, 0, Path::new("/d/Out")),
+            "Extracting to Out"
+        );
     }
 
     // ---- with the app -----------------------------------------------------------------------

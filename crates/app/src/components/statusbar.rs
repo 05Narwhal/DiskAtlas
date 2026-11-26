@@ -71,7 +71,9 @@ pub struct StatusBar {
     panel: Entity<DetailsPanel>,
     /// The "hidden" button.
     focus: FocusHandle,
-    /// The footer's "Cancel", "Show", "Details" and "Dismiss", and the options button.
+    /// The words of the running line, "Cancel", "Show", "Details" and "Dismiss", and the options
+    /// button.
+    words_focus: FocusHandle,
     cancel_focus: FocusHandle,
     show_focus: FocusHandle,
     details_focus: FocusHandle,
@@ -119,6 +121,7 @@ impl StatusBar {
             sources,
             panel,
             focus: cx.focus_handle().tab_stop(true),
+            words_focus: cx.focus_handle().tab_stop(true),
             cancel_focus: cx.focus_handle().tab_stop(true),
             show_focus: cx.focus_handle().tab_stop(true),
             details_focus: cx.focus_handle().tab_stop(true),
@@ -186,6 +189,11 @@ impl StatusBar {
     fn cancel_copy(&mut self, cx: &mut Context<Self>) {
         self.transfers
             .update(cx, |transfers, cx| transfers.cancel(cx));
+    }
+
+    fn show_transfers(&mut self, cx: &mut Context<Self>) {
+        self.transfers
+            .update(cx, |transfers, cx| transfers.show_window(cx));
     }
 
     /// The notice of the last copy, with its buttons.
@@ -476,9 +484,13 @@ impl Render for StatusBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = Theme::get(cx).colors;
         // A running copy takes the line over, then the notice of the last one.
-        let (running, notice) = {
+        let (running, alone, notice) = {
             let transfers = self.transfers.read(cx);
-            (transfers.running_view(), transfers.notice().cloned())
+            (
+                transfers.running_view(),
+                transfers.running_count() == 1,
+                transfers.notice().cloned(),
+            )
         };
         let frame = |row: Div| {
             div()
@@ -509,15 +521,20 @@ impl Render for StatusBar {
                 .overflow_hidden()
         };
         if let Some((words, fraction)) = running {
+            // The words are a button: they bring the Transfers window up.
+            let words = text_button("status-transfers", &self.words_focus, &colors)
+                .on_action(cx.listener(|this, _: &controls::Press, _, cx| this.show_transfers(cx)))
+                .on_click(cx.listener(|this, _, _, cx| this.show_transfers(cx)))
+                .tooltip(|_, cx| tooltip(SharedString::new_static("Show transfers"), cx))
+                .flex_shrink()
+                .min_w_0()
+                .truncate()
+                .text_color(colors.ink2)
+                .child(SharedString::from(words));
+            // With several running, one "Cancel" would not say which: each has its own row.
             let mut row = line()
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(colors.ink2)
-                        .child(SharedString::from(words)),
-                )
-                .child(self.cancel_button(&colors, cx));
+                .child(words)
+                .when(alone, |row| row.child(self.cancel_button(&colors, cx)));
             if let Some(fraction) = fraction {
                 // Ink on the footer's edge, never the accent; it overlays the line, so the line
                 // keeps its height when the bar comes and goes.

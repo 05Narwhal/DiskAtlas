@@ -92,11 +92,20 @@ impl Shared {
             return shared.clone();
         }
         let sources = cx.new(Sources::new);
+        let transfers = cx.new(|cx: &mut Context<Transfers>| {
+            // A queued move looks again at what is open when it starts.
+            cx.observe(&sources, |transfers, sources, cx| {
+                let disks = sources.read(cx).disks();
+                transfers.set_open_paths(disks.iter().map(|disk| disk.path.clone()).collect());
+            })
+            .detach();
+            Transfers::new()
+        });
         let shared = Self {
             index_store: cx.new(|cx| IndexStore::new(sources.clone(), cx)),
             host_trees: cx.new(|cx| HostTrees::new(sources.clone(), cx)),
             sources,
-            transfers: cx.new(|_| Transfers::new()),
+            transfers,
         };
         cx.set_global(shared.clone());
         shared
@@ -138,7 +147,7 @@ pub struct Workspace {
     disk_view: Entity<DiskView>,
     recycle_view: Entity<crate::views::recycle_bin::RecycleBinView>,
     statusbar: Entity<StatusBar>,
-    /// The copies out of disks (M5): one runs at a time, the footer reports them.
+    /// The transfer queue every window shares: copies, moves, extracts and compresses.
     transfers: Entity<Transfers>,
     details: Entity<Details>,
     details_visible: bool,

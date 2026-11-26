@@ -27,6 +27,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub mod host_job;
 pub mod launch;
 pub mod rotate;
 pub mod undo;
@@ -314,12 +315,46 @@ fn name_of(path: &Path) -> String {
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
 }
 
+/// What a copy or a move tells whoever watches it. Each call is also a place to wait; returning
+/// false where something is about to be written stops the work.
+#[derive(Debug, Clone, Copy)]
+pub enum Copying<'a> {
+    /// The place the item goes to is settled; nothing is written there yet.
+    Target(&'a Path),
+    /// A move cannot be a rename (another volume): it is about to be copied.
+    Across,
+    /// Between two entries, and before the first and the last change.
+    Between,
+    /// A folder was made.
+    Folder,
+    /// A file starts.
+    File,
+    /// Bytes of the current file written so far.
+    Bytes(u64),
+    /// A file is written whole; its length.
+    Written(u64),
+}
+
+/// Whoever watches a copy.
+pub type Watch<'w> = dyn FnMut(Copying<'_>) -> bool + 'w;
+
+/// The error of work its watcher stopped.
+fn stopped() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "stopped")
+}
+
+/// Tells `watch` and ends the work when it says so.
+fn ask(watch: &mut Watch<'_>, what: Copying<'_>) -> io::Result<()> {
+    if watch(what) { Ok(()) } else { Err(stopped()) }
+}
+
 /// Copies the file or folder `from` into the folder `dir`, applying `conflict` when the name is
 /// taken. Links are not followed and not copied. Returns the new path, or `None` when skipped.
 pub fn copy_into(
     from: &HostPath,
     dir: &HostPath,
     conflict: Conflict,
+    watch: &mut Watch<'_>,
 ) -> io::Result<Option<PathBuf>> {
     let (from, dir) = (from.path(), dir.path());
     let name = from
@@ -333,10 +368,13 @@ pub fn copy_into(
             "A folder cannot be copied into itself.",
         ));
     }
+    // Before `settle_target`, which may put the namesake in the bin.
+    ask(watch, Copying::Between)?;
     let Some(target) = settle_target(dir, &name, conflict)? else {
         return Ok(None);
     };
-    copy_tree(from, &target)?;
+    watch(Copying::Target(&target));
+    copy_tree_watched(from, &target, watch)?;
     Ok(Some(target))
 }
 
@@ -346,6 +384,7 @@ pub fn move_into(
     from: &HostPath,
     dir: &HostPath,
     conflict: Conflict,
+    watch: &mut Watch<'_>,
 ) -> io::Result<Option<PathBuf>> {
     let (source, folder) = (from.path(), dir.path());
     let name = source
@@ -363,30 +402,41 @@ pub fn move_into(
             "A folder cannot be moved into itself.",
         ));
     }
+    ask(watch, Copying::Between)?;
     let Some(target) = settle_target(folder, &name, conflict)? else {
         return Ok(None);
     };
+    watch(Copying::Target(&target));
     match std::fs::rename(source, &target) {
         Ok(()) => {
             crate::state::labels::moved(source, &target);
             Ok(Some(target))
         }
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
-            copy_tree(source, &target)?;
-            if tree_size(source)? != tree_size(&target)? {
-                return Err(io::Error::other(
-                    "The copy is not the same size as the original, which was left in place.",
-                ));
-            }
-            if source.is_dir() {
-                std::fs::remove_dir_all(source)?;
-            } else {
-                std::fs::remove_file(source)?;
-            }
+            ask(watch, Copying::Across)?;
+            move_across(source, &target, watch)?;
             crate::state::labels::moved(source, &target);
             Ok(Some(target))
         }
         Err(error) => Err(error),
+    }
+}
+
+/// The move between volumes: copy, check the size, then delete the source. A stop or a failure
+/// at any point before the delete leaves the source whole.
+fn move_across(source: &Path, target: &Path, watch: &mut Watch<'_>) -> io::Result<()> {
+    copy_tree_watched(source, target, watch)?;
+    // The last chance to stop: after this the original goes.
+    ask(watch, Copying::Between)?;
+    if tree_size(source)? != tree_size(target)? {
+        return Err(io::Error::other(
+            "The copy is not the same size as the original, which was left in place.",
+        ));
+    }
+    if source.is_dir() {
+        std::fs::remove_dir_all(source)
+    } else {
+        std::fs::remove_file(source)
     }
 }
 
@@ -409,16 +459,28 @@ fn settle_target(dir: &Path, name: &str, conflict: Conflict) -> io::Result<Optio
 
 /// Copies a file or a folder tree. Links inside are left out.
 fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+    copy_tree_watched(from, to, &mut |_| true)
+}
+
+/// [`copy_tree`], telling `watch` how far it is. A stopped copy leaves no half-written file.
+fn copy_tree_watched(from: &Path, to: &Path, watch: &mut Watch<'_>) -> io::Result<()> {
+    ask(watch, Copying::Between)?;
     let metadata = from.symlink_metadata()?;
     if metadata.is_dir() {
         std::fs::create_dir(to)?;
+        watch(Copying::Folder);
         for entry in std::fs::read_dir(from)? {
             let entry = entry?;
-            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+            copy_tree_watched(&entry.path(), &to.join(entry.file_name()), watch)?;
         }
         Ok(())
     } else if metadata.is_file() {
-        std::fs::copy(from, to).map(|_| ())
+        ask(watch, Copying::File)?;
+        crate::platform::copy_file::copy_with_progress(from, to, &mut |bytes| {
+            watch(Copying::Bytes(bytes))
+        })?;
+        watch(Copying::Written(metadata.len()));
+        Ok(())
     } else {
         Ok(())
     }
@@ -616,16 +678,17 @@ pub(crate) mod tests {
         let dst_host = HostPath::for_test(dst.clone());
 
         let a = HostPath::for_test(src.join("a.txt"));
-        assert_eq!(copy_into(&a, &dst_host, Conflict::Skip).unwrap(), None);
+        let go: &mut Watch<'_> = &mut |_| true;
+        assert_eq!(copy_into(&a, &dst_host, Conflict::Skip, go).unwrap(), None);
         assert_eq!(std::fs::read(dst.join("a.txt")).unwrap(), b"old");
-        let kept = copy_into(&a, &dst_host, Conflict::KeepBoth)
+        let kept = copy_into(&a, &dst_host, Conflict::KeepBoth, go)
             .unwrap()
             .unwrap();
         assert_eq!(kept.file_name().unwrap(), "a (2).txt");
         assert_eq!(std::fs::read(&kept).unwrap(), b"new");
 
         let tree = HostPath::for_test(src.join("tree"));
-        let copied = copy_into(&tree, &dst_host, Conflict::Skip)
+        let copied = copy_into(&tree, &dst_host, Conflict::Skip, go)
             .unwrap()
             .unwrap();
         assert_eq!(std::fs::read(copied.join("inner/f.txt")).unwrap(), b"data");
@@ -635,15 +698,47 @@ pub(crate) mod tests {
             &a,
             &HostPath::for_test(dir.0.join("elsewhere")),
             Conflict::Skip,
+            go,
         );
         assert!(moved.is_err(), "the target folder does not exist");
         // Moving into its own folder changes nothing; into itself is refused.
         assert_eq!(
-            move_into(&a, &HostPath::for_test(src.clone()), Conflict::Skip).unwrap(),
+            move_into(&a, &HostPath::for_test(src.clone()), Conflict::Skip, go).unwrap(),
             None
         );
         let inside = HostPath::for_test(src.join("tree/inner"));
-        assert!(move_into(&tree, &inside, Conflict::Skip).is_err());
-        assert!(copy_into(&tree, &inside, Conflict::Skip).is_err());
+        assert!(move_into(&tree, &inside, Conflict::Skip, go).is_err());
+        assert!(copy_into(&tree, &inside, Conflict::Skip, go).is_err());
+    }
+
+    #[test]
+    fn a_stopped_move_across_volumes_keeps_the_source() {
+        const LEN: u64 = 2 * 1024 * 1024;
+        let temp = Temp::new("across");
+        let source = temp.0.join("tree");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("a.bin"), vec![1u8; LEN as usize]).unwrap();
+        // Stopped while a file is being written (where the system can stop one), and stopped
+        // when everything is written but nothing is deleted yet.
+        for (name, at_the_end) in [("mid", false), ("end", true)] {
+            let target = temp.0.join(name);
+            let mut written = false;
+            let error = move_across(&source, &target, &mut |what| match what {
+                Copying::Bytes(_) => at_the_end || !cfg!(windows),
+                Copying::Written(_) => {
+                    written = true;
+                    true
+                }
+                Copying::Between => !written,
+                _ => true,
+            })
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+            assert_eq!(std::fs::metadata(source.join("a.bin")).unwrap().len(), LEN);
+            // No half file: it is whole or it is not there.
+            let copy = std::fs::metadata(target.join("a.bin"));
+            assert_eq!(copy.is_ok(), at_the_end || !cfg!(windows));
+            assert!(copy.map_or(true, |copy| copy.len() == LEN));
+        }
     }
 }

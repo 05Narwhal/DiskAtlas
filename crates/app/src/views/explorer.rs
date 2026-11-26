@@ -65,6 +65,7 @@ use crate::keymap::{
     BUTTON, FILE_LIST, RENAMING, context, controls, file_list, host_ops, menu as menu_keys,
     quick_look,
 };
+use crate::ops::host_job::HostOp;
 use crate::ops::{self, Conflict, DeletePlan, HostPath, Step};
 use crate::state::archives::{self, ExtractMode};
 use crate::state::columns::{self as col_widths, Col, ListKind};
@@ -84,7 +85,7 @@ use crate::state::selection::Selection;
 use crate::state::sources::{Availability, ExtractRequest, SourceId};
 use crate::state::spring::{self, Key as SpringKey, SpringState};
 use crate::state::thumbnails::{self, Key, Origin, Thumbnails, Wait, Want};
-use crate::state::transfers::{self, Finished, Spec, Transfers, TransfersEvent, Work};
+use crate::state::transfers::{self, Finished, Place, Spec, Transfers, TransfersEvent, Work};
 use crate::state::view::{ViewEvent, ViewMode, ViewState};
 use crate::theme::Glyph;
 use crate::theme::{
@@ -337,54 +338,6 @@ fn is_disk_image(name: &str, folder: bool) -> bool {
     }
 }
 
-/// The text a "Copy as" puts on the clipboard for the row at `position`. On the host a path is
-/// the real one; elsewhere it starts with the volume's name, `/` between names (`:` for the Mac
-/// form), as the breadcrumb and the Folder column of results show it.
-/// Copies or moves `items` into `dir`, one by one; the first failure stops the rest.
-fn paste_job(items: &[HostPath], dir: &HostPath, cut: bool, conflict: Conflict) -> OpOutcome {
-    let mut outcome = OpOutcome {
-        spent_clipboard: cut,
-        ..OpOutcome::default()
-    };
-    let mut created = Vec::new();
-    let mut moved = Vec::new();
-    for item in items {
-        let done = if cut {
-            ops::move_into(item, dir, conflict)
-        } else {
-            ops::copy_into(item, dir, conflict)
-        };
-        match done {
-            Ok(Some(to)) => {
-                if cut {
-                    moved.push((item.path().to_path_buf(), to.clone()));
-                }
-                created.push(to);
-            }
-            Ok(None) => {}
-            Err(error) => {
-                outcome.error = Some(error.to_string());
-                break;
-            }
-        }
-    }
-    // One step for the whole paste or drop, with the names the items really got.
-    if !moved.is_empty() {
-        outcome.steps.push(Step::Moved { pairs: moved });
-    }
-    if !cut && !created.is_empty() {
-        outcome.steps.push(Step::Copied {
-            created: created.clone(),
-            label: "Copy",
-        });
-    }
-    outcome.select = created
-        .first()
-        .and_then(|path| path.file_name())
-        .map(|name| (name.to_string_lossy().into_owned(), false));
-    outcome
-}
-
 /// Whether the listing that has just loaded (`shown`, its host folder) is the one a pending
 /// selection waits for. `None` for `wanted` means the folder already shown.
 fn select_is_due(wanted: Option<&std::path::Path>, shown: Option<&std::path::Path>) -> bool {
@@ -502,6 +455,9 @@ fn thumbnail_of(
     (found, fresh, wait)
 }
 
+/// The text a "Copy as" puts on the clipboard for the row at `position`. On the host a path is
+/// the real one; elsewhere it starts with the volume's name, `/` between names (`:` for the Mac
+/// form), as the breadcrumb and the Folder column of results show it.
 fn row_text(listing: &Listing, position: usize, kind: CopyKind, cx: &App) -> Option<String> {
     let row = listing.row(position)?;
     if matches!(kind, CopyKind::PathQuoted) {
@@ -564,8 +520,6 @@ struct OpOutcome {
     error: Option<String>,
     /// A name to select once the folder is read again, and whether to start renaming it.
     select: Option<(String, bool)>,
-    /// Paste: the items were moved, so the remembered ones are used up.
-    spent_clipboard: bool,
     /// A toast to show: what happened, with Undo.
     toast: Option<String>,
     /// The step an undo (`false`) or a redo (`true`) just did: once it worked it goes to the
@@ -600,7 +554,7 @@ pub struct Explorer {
     /// The host folder `pending_select` is in, when the window may still be on its way there:
     /// another folder that finishes loading first must not use the selection up.
     pending_folder: Option<std::path::PathBuf>,
-    /// The jobs of the app: extracts and compresses are queued here.
+    /// The jobs of the app: every copy, move, extract and compress is queued here.
     transfers: Entity<Transfers>,
     /// The Compress sheet.
     compress_sheet: Entity<CompressSheet>,
@@ -740,7 +694,7 @@ const EDGE_STEP: Duration = Duration::from_millis(70);
 
 impl Explorer {
     /// Shows the rows of `listing`, with the filter controls of `filter_row` above them while
-    /// `search` is active. `transfers` takes the extracts and compresses it starts.
+    /// `search` is active. `transfers` takes the jobs it starts.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         listing: Entity<Listing>,
@@ -759,6 +713,8 @@ impl Explorer {
                 window,
                 |this, _, event: &TransfersEvent, window, cx| match event {
                     TransfersEvent::Finished(done) => this.job_finished(done, window, cx),
+                    // The Transfers window follows these.
+                    TransfersEvent::Show | TransfersEvent::Joined => {}
                 },
             ),
             cx.subscribe_in(
@@ -1627,31 +1583,50 @@ impl Explorer {
         if items.is_empty() || !self.guard_open(&items, cx) {
             return;
         }
-        self.run_op(window, cx, move || {
-            let mut outcome = OpOutcome::default();
-            let mut created = Vec::new();
-            for item in &items {
-                let Some(parent) = item.path().parent() else {
-                    continue;
-                };
-                let dir = HostPath::external(parent.to_path_buf());
-                match ops::copy_into(item, &dir, Conflict::KeepBoth) {
-                    Ok(Some(to)) => created.push(to),
-                    Ok(None) => {}
-                    Err(error) => {
-                        outcome.error = Some(error.to_string());
-                        break;
-                    }
-                }
-            }
-            if !created.is_empty() {
-                outcome.steps.push(Step::Copied {
-                    created,
-                    label: "Duplicate",
-                });
-            }
-            outcome
-        });
+        let Some(parent) = items
+            .iter()
+            .find_map(|item| item.path().parent())
+            .map(std::path::Path::to_path_buf)
+        else {
+            return;
+        };
+        self.queue_host(
+            items,
+            parent,
+            HostOp::Duplicate,
+            Conflict::KeepBoth,
+            window,
+            cx,
+        );
+    }
+
+    /// Queues a copy, move or duplicate of files of this computer. How it ends comes back to
+    /// [`Self::job_finished`].
+    fn queue_host(
+        &mut self,
+        items: Vec<HostPath>,
+        dest: std::path::PathBuf,
+        op: HostOp,
+        conflict: Conflict,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ops_notice = None;
+        let spec = Spec {
+            work: Work::Host {
+                items,
+                op,
+                conflict,
+            },
+            dest,
+            total_bytes: None,
+            resource_forks: false,
+            origin: Some(window.window_handle()),
+            place: None,
+        };
+        self.transfers
+            .update(cx, |transfers, cx| transfers.enqueue_spec(spec, cx));
+        cx.notify();
     }
 
     /// "Open in terminal": in the selected folder, else the folder shown.
@@ -1970,6 +1945,7 @@ impl Explorer {
             total_bytes: None,
             resource_forks: false,
             origin: Some(window.window_handle()),
+            place: None,
         };
         self.transfers
             .update(cx, |transfers, cx| transfers.enqueue_spec(spec, cx));
@@ -2024,27 +2000,55 @@ impl Explorer {
         }
     }
 
-    /// An extract or a compress ended: a window showing the folder it wrote into reads it again,
-    /// and the window that asked says so, with "Show".
+    /// A job ended: a window showing a folder it changed reads it again, and the window that
+    /// asked says so, with "Show" for an extract or a compress and "Undo" for a copy or a move.
     fn job_finished(&mut self, done: &Finished, window: &mut Window, cx: &mut Context<Self>) {
+        let listing = self.listing.read(cx);
         let on_device = done.device.is_some_and(|(source, dir)| {
-            self.listing
-                .read(cx)
+            listing
                 .location()
                 .is_some_and(|location| location.source() == source && location.node() == dir)
         });
-        if on_device || self.listing.read(cx).shows_host_folder(&done.folder, cx) {
+        let changed = on_device
+            || done
+                .folders
+                .iter()
+                .any(|folder| listing.shows_host_folder(folder, cx));
+        let ours = done.origin == Some(window.window_handle());
+        let host = done.host.as_ref().filter(|_| ours);
+        if let Some(host) = host {
+            // A cut clipboard holding what was moved is used up. One cut since then stays.
+            if self.ops_clipboard.as_ref().is_some_and(|clipboard| {
+                clipboard.cut
+                    && clipboard
+                        .items
+                        .iter()
+                        .any(|item| host.spent.iter().any(|path| path == item.path()))
+            }) {
+                self.ops_clipboard = None;
+            }
+            // Only where it can be seen: the window may have moved on while the job ran.
+            if self.listing.read(cx).shows_host_folder(&host.dest, cx) {
+                self.pending_select = host.select.clone().map(|name| (name, false));
+            }
+        }
+        if changed || host.is_some() {
             self.listing.update(cx, |listing, cx| listing.refresh(cx));
         }
-        if done.origin != Some(window.window_handle()) {
+        if !ours {
             return;
         }
-        self.show_toast_with(
-            done.text.clone(),
-            done.reveal.as_ref().map(|_| "Show"),
-            done.reveal.clone(),
-            cx,
-        );
+        match &done.text {
+            Some(text) if done.host.is_some() => self.show_toast(text.clone(), cx),
+            Some(text) => self.show_toast_with(
+                text.clone(),
+                done.reveal.as_ref().map(|_| "Show"),
+                done.reveal.clone(),
+                cx,
+            ),
+            None => self.dismiss_toast(cx),
+        }
+        cx.notify();
     }
 
     /// The toast's "Show": selects `path` in its folder, going there first when this window shows
@@ -3254,9 +3258,6 @@ impl Explorer {
         {
             History::finished(cx, step, redo);
         }
-        if outcome.spent_clipboard {
-            self.ops_clipboard = None;
-        }
         self.ops_notice = outcome.error.map(SharedString::from);
         self.pending_select = outcome.select;
         self.pending_folder = None;
@@ -3495,6 +3496,11 @@ impl Explorer {
             return;
         }
         self.ops_notice = None;
+        let sources = self.listing.read(cx).sources().clone();
+        let place = Place {
+            device: sources.read(cx).device_of(target.source),
+            label: target.label.to_string(),
+        };
         let spec = Spec {
             work: Work::CopyIn {
                 writer: target.writer,
@@ -3506,6 +3512,7 @@ impl Explorer {
             total_bytes: None,
             resource_forks: false,
             origin: Some(window.window_handle()),
+            place: Some(place),
         };
         self.transfers
             .update(cx, |transfers, cx| transfers.enqueue_spec(spec, cx));
@@ -4223,7 +4230,9 @@ impl Explorer {
                 }
             };
             this.update_in(cx, |this, window, cx| {
-                this.run_op(window, cx, move || paste_job(&items, &dir, cut, conflict));
+                let op = if cut { HostOp::Move } else { HostOp::Copy };
+                let dest = dir.path().to_path_buf();
+                this.queue_host(items, dest, op, conflict, window, cx);
             })
             .ok();
         })

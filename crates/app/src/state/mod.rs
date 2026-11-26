@@ -70,6 +70,7 @@ pub mod spring;
 pub mod strip;
 pub mod thumb_cache;
 pub mod thumbnails;
+pub mod transfer_queue;
 pub mod transfers;
 pub mod view;
 pub mod visibility;
