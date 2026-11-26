@@ -397,6 +397,18 @@ pub mod host_ops {
             EditDelete,
             /// Name editor: select the whole name.
             EditSelectAll,
+            /// Name editor: caret to the start of the previous word (Ctrl+Left).
+            EditWordLeft,
+            /// Name editor: caret to the end of the next word (Ctrl+Right).
+            EditWordRight,
+            /// Name editor: extend the selection by a word to the left.
+            EditSelectWordLeft,
+            /// Name editor: extend the selection by a word to the right.
+            EditSelectWordRight,
+            /// Name editor: delete the word before the caret (Ctrl+Backspace).
+            EditDeleteWordBack,
+            /// Name editor: delete the word after the caret (Ctrl+Delete).
+            EditDeleteWordForward,
             /// Name editor: keep the new name.
             EditCommit,
             /// Name editor: leave the name as it was.
@@ -751,6 +763,24 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("backspace", host_ops::EditBackspace, editing),
         KeyBinding::new("delete", host_ops::EditDelete, editing),
         KeyBinding::new("secondary-a", host_ops::EditSelectAll, editing),
+        // Word jumps. Alt+Left/Right are Back/Forward elsewhere; in a field they jump words too
+        // on every platform, which is what macOS expects.
+        KeyBinding::new("ctrl-left", host_ops::EditWordLeft, editing),
+        KeyBinding::new("ctrl-right", host_ops::EditWordRight, editing),
+        KeyBinding::new("ctrl-shift-left", host_ops::EditSelectWordLeft, editing),
+        KeyBinding::new("ctrl-shift-right", host_ops::EditSelectWordRight, editing),
+        KeyBinding::new("ctrl-backspace", host_ops::EditDeleteWordBack, editing),
+        KeyBinding::new("ctrl-delete", host_ops::EditDeleteWordForward, editing),
+        KeyBinding::new("alt-left", host_ops::EditWordLeft, editing),
+        KeyBinding::new("alt-right", host_ops::EditWordRight, editing),
+        KeyBinding::new("alt-shift-left", host_ops::EditSelectWordLeft, editing),
+        KeyBinding::new("alt-shift-right", host_ops::EditSelectWordRight, editing),
+        KeyBinding::new("alt-backspace", host_ops::EditDeleteWordBack, editing),
+        KeyBinding::new("alt-delete", host_ops::EditDeleteWordForward, editing),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-left", host_ops::EditHome, editing),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-right", host_ops::EditEnd, editing),
         KeyBinding::new("enter", host_ops::EditCommit, editing),
         KeyBinding::new("escape", host_ops::EditCancel, editing),
     ]);

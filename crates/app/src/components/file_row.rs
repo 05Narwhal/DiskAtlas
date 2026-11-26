@@ -423,6 +423,8 @@ pub struct FileRow {
     link: bool,
     /// The name as it is being edited in place.
     editing: Option<crate::state::rename::RenameEdit>,
+    /// A press anywhere outside the name field while it is open (X9 item 3).
+    on_rename_outside: Option<MouseDownHandler>,
     selected: bool,
     cursor: bool,
     /// True for a housekeeping item: drawn quieter.
@@ -487,6 +489,7 @@ impl FileRow {
             label: entry.flags.label(),
             link: entry.kind == NodeKind::Symlink,
             editing: None,
+            on_rename_outside: None,
             selected: row.selected,
             cursor: row.cursor,
             system: false,
@@ -644,6 +647,15 @@ impl FileRow {
         self
     }
 
+    /// Called on a press outside the name field while the name is being edited.
+    pub fn on_rename_outside(
+        mut self,
+        handler: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_rename_outside = Some(Box::new(handler));
+        self
+    }
+
     /// Called on a left press on the row, inset included.
     pub fn on_mouse_down(
         mut self,
@@ -771,11 +783,17 @@ impl RenderOnce for FileRow {
             name = name.italic();
         }
         if let Some(edit) = &self.editing {
+            let outside = self.on_rename_outside.take();
             name = div()
                 .id(("row-name", position))
                 .flex_1()
                 .min_w_0()
-                .child(crate::components::rename_text::rename_text(edit, &colors));
+                .when_some(outside, |name, handler| name.on_mouse_down_out(handler))
+                .child(crate::components::rename_text::rename_text(
+                    edit,
+                    &colors,
+                    crate::theme::motion::reduced(cx),
+                ));
         }
 
         let inner = inner

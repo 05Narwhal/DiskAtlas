@@ -55,6 +55,8 @@ pub struct IconTile {
     node: u64,
     link: bool,
     editing: Option<crate::state::rename::RenameEdit>,
+    /// A press anywhere outside the name field while it is open (X9 item 3).
+    on_rename_outside: Option<MouseDownHandler>,
     /// Disk Atlas's colour label, 1 to 7; 0 for none.
     label: u8,
     selected: bool,
@@ -83,6 +85,7 @@ impl IconTile {
             node: entry.node.0,
             link: entry.kind == NodeKind::Symlink,
             editing: None,
+            on_rename_outside: None,
             label: 0,
             selected: row.selected,
             cursor: row.cursor,
@@ -123,6 +126,15 @@ impl IconTile {
     /// The colour label (1 to 7) drawn as a dot before the name; 0 draws none.
     pub fn label(mut self, colour: u8) -> Self {
         self.label = colour;
+        self
+    }
+
+    /// Called on a press outside the name field while the name is being edited.
+    pub fn on_rename_outside(
+        mut self,
+        handler: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_rename_outside = Some(Box::new(handler));
         self
     }
 
@@ -186,7 +198,7 @@ impl IconTile {
 }
 
 impl RenderOnce for IconTile {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = Theme::get(cx).colors;
         let (name_color, icon_color) = if self.selected {
             (colors.on_mark, colors.on_mark)
@@ -302,12 +314,23 @@ impl RenderOnce for IconTile {
                 );
         }
         if let Some(edit) = &self.editing {
+            let outside = self.on_rename_outside.take();
             label = div()
                 .w_full()
                 .h(px(LABEL_HEIGHT))
                 .flex()
                 .justify_center()
-                .child(crate::components::rename_text::rename_text(edit, &colors));
+                .child(
+                    div()
+                        .id(("tile-name", self.position))
+                        .max_w_full()
+                        .when_some(outside, |name, handler| name.on_mouse_down_out(handler))
+                        .child(crate::components::rename_text::rename_text(
+                            edit,
+                            &colors,
+                            crate::theme::motion::reduced(cx),
+                        )),
+                );
         }
 
         let mut tile = div()

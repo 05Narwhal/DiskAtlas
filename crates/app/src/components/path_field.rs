@@ -255,6 +255,10 @@ impl PathField {
         match keystroke.key.as_str() {
             "enter" => return self.submit(window, cx),
             "escape" => return self.close(cx),
+            "left" if modifiers.control || modifiers.alt => edit.word_left(shift),
+            "right" if modifiers.control || modifiers.alt => edit.word_right(shift),
+            "backspace" if modifiers.control || modifiers.alt => edit.delete_word_back(),
+            "delete" if modifiers.control || modifiers.alt => edit.delete_word_forward(),
             "left" => edit.left(shift),
             "right" => edit.right(shift),
             "home" => edit.home(shift),
@@ -278,7 +282,7 @@ impl PathField {
                 }
             }
             _ if modifiers.control || modifiers.alt || modifiers.platform => return,
-            _ => match keystroke.key_char.as_deref() {
+            _ => match crate::state::rename::typed(keystroke) {
                 Some(typed) => edit.insert(typed),
                 None => return,
             },
@@ -367,7 +371,7 @@ impl Render for PathField {
             .text_size(text::BODY.size)
             .when(fills, |field| field.justify_end())
             .child(
-                rename_text(edit, &colors)
+                rename_text(edit, &colors, reduced)
                     .w_full()
                     .h_full()
                     .when(fills, |text| text.justify_end()),

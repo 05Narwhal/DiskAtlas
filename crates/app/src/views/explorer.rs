@@ -1208,9 +1208,8 @@ impl Explorer {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
         if self.renaming.is_some() {
-            if !(modifiers.control || modifiers.alt || modifiers.platform)
-                && let Some(text) = keystroke.key_char.as_deref()
-            {
+            // Space has no `key_char` on Windows; `typed` reads it by name (X9 item 4).
+            if let Some(text) = crate::state::rename::typed(keystroke) {
                 self.edit(cx, |edit| edit.insert(text));
             }
             cx.stop_propagation();
@@ -2108,7 +2107,10 @@ impl Explorer {
                         .wait(wait)
                         .hover(hover)
                         .under_plate(under_plate)
-                        .editing(self.edit_of(position));
+                        .editing(self.edit_of(position))
+                        .on_rename_outside(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                            this.cancel_rename(cx);
+                        }));
                     if in_results {
                         match_ranges(row.entry.name, listing.terms(), &mut self.ranges);
                         let folder = listing.folder_of(position).unwrap_or_default();
@@ -2708,6 +2710,13 @@ impl Explorer {
     fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut RenameEdit)) {
         if let Some(renaming) = &mut self.renaming {
             change(&mut renaming.edit);
+            cx.notify();
+        }
+    }
+
+    /// A press outside the field, Escape and a lost focus cancel; Enter commits (X9 item 3).
+    fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+        if self.renaming.take().is_some() {
             cx.notify();
         }
     }
@@ -3653,6 +3662,9 @@ impl Explorer {
                                 .system(listing.system_of(&row))
                                 .dimmed(picker_dims(&row))
                                 .editing(self.edit_of(position))
+                                .on_rename_outside(cx.listener(
+                                    |this, _: &MouseDownEvent, _, cx| this.cancel_rename(cx),
+                                ))
                                 .on_mouse_down(cx.listener(
                                     move |this, event: &MouseDownEvent, _, cx| {
                                         this.press_row(position, event, cx);
@@ -4518,12 +4530,37 @@ impl Render for Explorer {
             .on_action(cx.listener(|this, _: &host_ops::EditSelectAll, _, cx| {
                 this.edit(cx, |e| e.select_all());
             }))
+            .on_action(cx.listener(|this, _: &host_ops::EditWordLeft, _, cx| {
+                this.edit(cx, |e| e.word_left(false));
+            }))
+            .on_action(cx.listener(|this, _: &host_ops::EditWordRight, _, cx| {
+                this.edit(cx, |e| e.word_right(false));
+            }))
+            .on_action(
+                cx.listener(|this, _: &host_ops::EditSelectWordLeft, _, cx| {
+                    this.edit(cx, |e| e.word_left(true));
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &host_ops::EditSelectWordRight, _, cx| {
+                    this.edit(cx, |e| e.word_right(true));
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &host_ops::EditDeleteWordBack, _, cx| {
+                    this.edit(cx, |e| e.delete_word_back());
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &host_ops::EditDeleteWordForward, _, cx| {
+                    this.edit(cx, |e| e.delete_word_forward());
+                }),
+            )
             .on_action(cx.listener(|this, _: &host_ops::EditCommit, window, cx| {
                 this.commit_rename(window, cx);
             }))
             .on_action(cx.listener(|this, _: &host_ops::EditCancel, _, cx| {
-                this.renaming = None;
-                cx.notify();
+                this.cancel_rename(cx);
             }))
             .on_action(cx.listener(Self::show_in_folder))
             .on_action(cx.listener(Self::show_package_contents))

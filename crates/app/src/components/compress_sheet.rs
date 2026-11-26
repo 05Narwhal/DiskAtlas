@@ -217,7 +217,7 @@ impl CompressSheet {
             }
         } else if modifiers.control || modifiers.platform || modifiers.alt {
             return;
-        } else if let Some(typed) = &keystroke.key_char {
+        } else if let Some(typed) = crate::state::rename::typed(keystroke) {
             self.name.insert(typed);
         } else {
             return;
@@ -367,7 +367,7 @@ impl Render for CompressSheet {
         // The name, with the ending the format adds.
         let name_focused = self.name_focus.is_focused(window);
         let field = if name_focused {
-            rename_text(&self.name, &colors)
+            rename_text(&self.name, &colors, reduced)
                 .flex_1()
                 .min_w_0()
                 .into_any_element()
@@ -385,69 +385,73 @@ impl Render for CompressSheet {
                 .into_any_element()
         };
         let name = row("Name", &colors).child(
-            div()
-                .id("compress-name")
-                .key_context(RENAMING)
-                .track_focus(&self.name_focus)
-                .on_action(cx.listener(|this, _: &host_ops::EditLeft, _, cx| {
-                    this.name.left(false);
-                    cx.notify();
-                }))
-                .on_action(cx.listener(|this, _: &host_ops::EditRight, _, cx| {
-                    this.name.right(false);
-                    cx.notify();
-                }))
-                .on_action(cx.listener(|this, _: &host_ops::EditSelectLeft, _, cx| {
-                    this.name.left(true);
-                    cx.notify();
-                }))
-                .on_action(cx.listener(|this, _: &host_ops::EditSelectRight, _, cx| {
-                    this.name.right(true);
-                    cx.notify();
-                }))
-                .on_action(cx.listener(|this, _: &host_ops::EditHome, _, cx| {
-                    this.name.home(false);
-                    cx.notify();
-                }))
-                .on_action(cx.listener(|this, _: &host_ops::EditEnd, _, cx| {
-                    this.name.end(false);
-                    cx.notify();
-                }))
-                .on_action(cx.listener(|this, _: &host_ops::EditBackspace, _, cx| {
-                    this.name.backspace();
-                    cx.notify();
-                }))
-                .on_action(cx.listener(|this, _: &host_ops::EditDelete, _, cx| {
-                    this.name.delete();
-                    cx.notify();
-                }))
-                .on_action(cx.listener(|this, _: &host_ops::EditSelectAll, _, cx| {
-                    this.name.select_all();
-                    cx.notify();
-                }))
-                .on_action(cx.listener(|this, _: &host_ops::EditCommit, window, cx| {
-                    this.submit(window, cx);
-                }))
-                .on_action(cx.listener(|this, _: &host_ops::EditCancel, window, cx| {
-                    this.close(window, cx);
-                }))
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                    this.name_key(event, cx);
-                }))
-                .flex_1()
-                .min_w_0()
-                .h(metrics::QUICK_LOOK_FORK_HEIGHT + space::S4)
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(space::S4)
-                .child(field)
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(colors.ink3)
-                        .child(SharedString::from(format!(".{}", format.extension()))),
-                ),
+            crate::components::rename_text::word_actions(
+                div()
+                    .id("compress-name")
+                    .key_context(RENAMING)
+                    .track_focus(&self.name_focus)
+                    .on_action(cx.listener(|this, _: &host_ops::EditLeft, _, cx| {
+                        this.name.left(false);
+                        cx.notify();
+                    }))
+                    .on_action(cx.listener(|this, _: &host_ops::EditRight, _, cx| {
+                        this.name.right(false);
+                        cx.notify();
+                    }))
+                    .on_action(cx.listener(|this, _: &host_ops::EditSelectLeft, _, cx| {
+                        this.name.left(true);
+                        cx.notify();
+                    }))
+                    .on_action(cx.listener(|this, _: &host_ops::EditSelectRight, _, cx| {
+                        this.name.right(true);
+                        cx.notify();
+                    }))
+                    .on_action(cx.listener(|this, _: &host_ops::EditHome, _, cx| {
+                        this.name.home(false);
+                        cx.notify();
+                    }))
+                    .on_action(cx.listener(|this, _: &host_ops::EditEnd, _, cx| {
+                        this.name.end(false);
+                        cx.notify();
+                    }))
+                    .on_action(cx.listener(|this, _: &host_ops::EditBackspace, _, cx| {
+                        this.name.backspace();
+                        cx.notify();
+                    }))
+                    .on_action(cx.listener(|this, _: &host_ops::EditDelete, _, cx| {
+                        this.name.delete();
+                        cx.notify();
+                    }))
+                    .on_action(cx.listener(|this, _: &host_ops::EditSelectAll, _, cx| {
+                        this.name.select_all();
+                        cx.notify();
+                    }))
+                    .on_action(cx.listener(|this, _: &host_ops::EditCommit, window, cx| {
+                        this.submit(window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &host_ops::EditCancel, window, cx| {
+                        this.close(window, cx);
+                    }))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        this.name_key(event, cx);
+                    })),
+                cx,
+                |this: &mut Self| Some(&mut this.name),
+            )
+            .flex_1()
+            .min_w_0()
+            .h(metrics::QUICK_LOOK_FORK_HEIGHT + space::S4)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(space::S4)
+            .child(field)
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(colors.ink3)
+                    .child(SharedString::from(format!(".{}", format.extension()))),
+            ),
         );
 
         let mut formats = row("Format", &colors).gap(space::S4);

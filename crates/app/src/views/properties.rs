@@ -884,7 +884,7 @@ impl PropertiesView {
             .get(&Stop::Comment)
             .is_some_and(|handle| handle.is_focused(window));
         let field: AnyElement = if focused {
-            rename_text(&self.comment, colors)
+            rename_text(&self.comment, colors, reduced)
                 .flex_1()
                 .into_any_element()
         } else if self.comment.text().is_empty() {
@@ -953,6 +953,9 @@ impl PropertiesView {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 this.comment_key(event, cx);
             }));
+        comment = crate::components::rename_text::word_actions(comment, cx, |this: &mut Self| {
+            Some(&mut this.comment)
+        });
         if let Some(handle) = self.stops.get(&Stop::Comment) {
             comment = comment.track_focus(handle);
         }

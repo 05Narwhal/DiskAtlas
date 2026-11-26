@@ -465,6 +465,10 @@ impl PickerBar {
                 return self.accept(window, cx);
             }
             "escape" => return self.cancel(),
+            "left" if modifiers.control || modifiers.alt => self.edit.word_left(shift),
+            "right" if modifiers.control || modifiers.alt => self.edit.word_right(shift),
+            "backspace" if modifiers.control || modifiers.alt => self.edit.delete_word_back(),
+            "delete" if modifiers.control || modifiers.alt => self.edit.delete_word_forward(),
             "left" => self.edit.left(shift),
             "right" => self.edit.right(shift),
             "home" => self.edit.home(shift),
@@ -489,7 +493,7 @@ impl PickerBar {
                 }
             }
             _ if modifiers.control || modifiers.alt || modifiers.platform => return,
-            _ => match keystroke.key_char.as_deref() {
+            _ => match crate::state::rename::typed(keystroke) {
                 Some(typed) => self.edit.insert(typed),
                 None => return,
             },
@@ -586,7 +590,9 @@ impl Render for PickerBar {
         if args.mode == PickMode::Save {
             let focused = self.name_focus.is_focused(window);
             let field = if focused {
-                rename_text(&self.edit, &colors).w_full().into_any_element()
+                rename_text(&self.edit, &colors, reduced)
+                    .w_full()
+                    .into_any_element()
             } else {
                 div()
                     .w_full()

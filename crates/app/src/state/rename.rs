@@ -109,6 +109,42 @@ impl RenameEdit {
         self.place(to, extend);
     }
 
+    /// Ctrl+Left: the caret to the start of the word before it (`word_before`).
+    pub fn word_left(&mut self, extend: bool) {
+        let to = if !extend && !self.selection().is_empty() {
+            self.selection().start
+        } else {
+            word_before(&self.text, self.cursor)
+        };
+        self.place(to, extend);
+    }
+
+    /// Ctrl+Right: the caret to the end of the word after it (`word_after`).
+    pub fn word_right(&mut self, extend: bool) {
+        let to = if !extend && !self.selection().is_empty() {
+            self.selection().end
+        } else {
+            word_after(&self.text, self.cursor)
+        };
+        self.place(to, extend);
+    }
+
+    /// Ctrl+Backspace: the selection, or back to the start of the word before the caret.
+    pub fn delete_word_back(&mut self) {
+        if self.selection().is_empty() {
+            self.anchor = word_before(&self.text, self.cursor);
+        }
+        self.remove_selection();
+    }
+
+    /// Ctrl+Delete: the selection, or on to the end of the word after the caret.
+    pub fn delete_word_forward(&mut self) {
+        if self.selection().is_empty() {
+            self.cursor = word_after(&self.text, self.cursor);
+        }
+        self.remove_selection();
+    }
+
     pub fn home(&mut self, extend: bool) {
         self.place(0, extend);
     }
@@ -142,6 +178,66 @@ impl RenameEdit {
             .next()
             .map_or(from, |c| from + c.len_utf8())
     }
+}
+
+/// A character's part in word jumps: spaces and punctuation (`.`, `-`, `_` included) are stops
+/// between words, everything else (letters, digits, marks) is inside one.
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || (!c.is_whitespace() && !c.is_ascii_punctuation() && !c.is_control())
+}
+
+/// The start of the word before `from`: skips stops backward, then the word's characters.
+/// `from` is a character boundary of `text`; so is the result.
+pub fn word_before(text: &str, from: usize) -> usize {
+    let mut at = from;
+    let mut chars = text[..from].char_indices().rev().peekable();
+    while let Some(&(i, c)) = chars.peek() {
+        if is_word(c) {
+            break;
+        }
+        at = i;
+        chars.next();
+    }
+    for (i, c) in chars {
+        if !is_word(c) {
+            break;
+        }
+        at = i;
+    }
+    at
+}
+
+/// The end of the word after `from`: skips stops forward, then the word's characters.
+pub fn word_after(text: &str, from: usize) -> usize {
+    let mut at = from;
+    let mut chars = text[from..].char_indices().peekable();
+    while let Some(&(i, c)) = chars.peek() {
+        if is_word(c) {
+            break;
+        }
+        at = from + i + c.len_utf8();
+        chars.next();
+    }
+    for (i, c) in chars {
+        if !is_word(c) {
+            break;
+        }
+        at = from + i + c.len_utf8();
+    }
+    at
+}
+
+/// The text a keystroke types, if any. GPUI 0.2.2 on Windows gives Space no `key_char`
+/// (`parse_immutable`), so the named key is read as a space (X9 item 4). A shortcut types nothing.
+pub fn typed(keystroke: &gpui::Keystroke) -> Option<&str> {
+    let m = keystroke.modifiers;
+    if m.control || m.alt || m.platform {
+        return None;
+    }
+    if keystroke.key == "space" {
+        return Some(" ");
+    }
+    keystroke.key_char.as_deref()
 }
 
 #[cfg(test)]
@@ -192,5 +288,37 @@ mod tests {
         assert_eq!(edit.selection(), 0..2);
         edit.right(false);
         assert_eq!((edit.caret(), edit.selection()), (2, 2..2));
+    }
+
+    #[test]
+    fn word_jumps_stop_at_spaces_dots_dashes_and_underscores() {
+        let text = "my_file-name v2.final.txt";
+        assert_eq!(word_before(text, text.len()), text.len() - 3);
+        assert_eq!(word_before(text, text.len() - 3), text.len() - 9);
+        assert_eq!(word_before(text, 0), 0);
+        assert_eq!(word_after(text, 0), 2);
+        assert_eq!(word_after(text, 2), 7);
+        assert_eq!(word_after(text, text.len()), text.len());
+        // Multibyte text stays on boundaries.
+        let wide = "é\u{1F600} x";
+        assert!(wide.is_char_boundary(word_after(wide, 0)));
+        assert!(wide.is_char_boundary(word_before(wide, wide.len())));
+    }
+
+    #[test]
+    fn word_edits_move_and_delete_by_word() {
+        let mut edit = RenameEdit::new("one two three.txt");
+        edit.end(false);
+        edit.word_left(false);
+        assert_eq!(edit.caret(), "one two three.".len());
+        edit.word_left(true);
+        assert_eq!(edit.selection(), "one two ".len().."one two three.".len());
+        edit.delete_word_back();
+        assert_eq!(edit.text(), "one two txt");
+        edit.home(false);
+        edit.delete_word_forward();
+        assert_eq!(edit.text(), " two txt");
+        edit.word_right(false);
+        assert_eq!(edit.caret(), 4);
     }
 }

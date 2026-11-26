@@ -16,30 +16,29 @@
 //! The name being edited in place, drawn where the name was: its text, the selected part on the
 //! selection colour, and a caret when nothing is selected.
 
-use gpui::{Div, div, prelude::*};
+use gpui::{AnimationExt, Context, Div, InteractiveElement, div, prelude::*, relative};
 
+use crate::keymap::host_ops;
 use crate::state::rename::RenameEdit;
-use crate::theme::{Colors, metrics, scale::radius};
+use crate::theme::{Colors, metrics, motion};
 
-/// `edit` as a field: a plain box with the name inside. `full_width` stretches it (list rows);
-/// tiles keep it to the width of the label.
-pub fn rename_text(edit: &RenameEdit, colors: &Colors) -> Div {
+/// `edit` as a field: the text where the name was, on the row's own background, with a line
+/// under it that grows in from the left (X9 item 21). `full_width` stretches it (list rows);
+/// tiles keep it to the width of the label. `reduced` draws the line at once.
+pub fn rename_text(edit: &RenameEdit, colors: &Colors, reduced: bool) -> Div {
     let text = edit.text();
     let selection = edit.selection();
     let before = &text[..selection.start];
     let selected = &text[selection.clone()];
     let after = &text[selection.end..];
     let mut field = div()
+        .relative()
         .flex()
         .flex_row()
         .items_center()
         .max_w_full()
         .overflow_hidden()
-        .px(metrics::HAIRLINE * 4.0)
-        .rounded(radius::mark())
-        .bg(colors.field)
-        .border(metrics::HAIRLINE)
-        .border_color(colors.ink3)
+        .px(metrics::HAIRLINE * 2.0)
         .text_color(colors.ink)
         .child(div().flex_none().child(before.to_owned()));
     if selected.is_empty() {
@@ -53,5 +52,51 @@ pub fn rename_text(edit: &RenameEdit, colors: &Colors) -> Div {
                 .child(selected.to_owned()),
         );
     }
-    field.child(div().flex_none().child(after.to_owned()))
+    let timing = motion::timing_for(motion::QUICK, reduced);
+    let line = div()
+        .id("rename-line")
+        .absolute()
+        .left_0()
+        .bottom_0()
+        .h(metrics::HAIRLINE * 2.0)
+        .bg(colors.mark);
+    let line = if reduced || timing.duration.is_zero() {
+        line.w_full().into_any_element()
+    } else {
+        line.with_animation("rename-line-grow", timing.animation(), |line, t| {
+            line.w(relative(t))
+        })
+        .into_any_element()
+    };
+    field
+        .child(div().flex_none().child(after.to_owned()))
+        .child(line)
+}
+
+/// The word-jump actions of a text field (X9 item 5), registered on `element` for the edit that
+/// `edit_of` finds in the view. Every field with the `Renaming` key context calls this once, so
+/// they all jump, select and delete by word the same way.
+pub fn word_actions<V: 'static, E: InteractiveElement>(
+    element: E,
+    cx: &Context<V>,
+    edit_of: fn(&mut V) -> Option<&mut RenameEdit>,
+) -> E {
+    macro_rules! on {
+        ($element:expr, $action:ident, |$edit:ident| $change:expr) => {
+            $element.on_action(
+                cx.listener(move |view: &mut V, _: &host_ops::$action, _, cx| {
+                    if let Some($edit) = edit_of(view) {
+                        $change;
+                        cx.notify();
+                    }
+                }),
+            )
+        };
+    }
+    let element = on!(element, EditWordLeft, |e| e.word_left(false));
+    let element = on!(element, EditWordRight, |e| e.word_right(false));
+    let element = on!(element, EditSelectWordLeft, |e| e.word_left(true));
+    let element = on!(element, EditSelectWordRight, |e| e.word_right(true));
+    let element = on!(element, EditDeleteWordBack, |e| e.delete_word_back());
+    on!(element, EditDeleteWordForward, |e| e.delete_word_forward())
 }
