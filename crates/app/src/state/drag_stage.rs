@@ -85,6 +85,18 @@ impl Staging {
         staging
     }
 
+    /// A copy that has not ended and ends when the test calls [`Staging::finish`].
+    #[cfg(test)]
+    pub(crate) fn pending(dir: PathBuf) -> Arc<Staging> {
+        Arc::new(Staging {
+            dir,
+            state: Mutex::new(State::Running),
+            ready: Condvar::new(),
+            cancel: AtomicBool::new(false),
+            discard: AtomicBool::new(false),
+        })
+    }
+
     fn run(&self, selection: &Selection) {
         let started = std::time::Instant::now();
         let mut ignore = |_: disk_atlas_lib::extract::CopyEvent<'_>| {};
@@ -112,7 +124,7 @@ impl Staging {
         self.finish(result);
     }
 
-    fn finish(&self, result: Result<Staged, String>) {
+    pub(crate) fn finish(&self, result: Result<Staged, String>) {
         let Ok(mut state) = self.state.lock() else {
             return;
         };

@@ -1667,7 +1667,7 @@ mod win {
         staging: &std::sync::Arc<crate::state::drag_stage::Staging>,
         picture: Option<&Picture>,
     ) -> (DragOutcome, Option<String>) {
-        use crate::platform::drop_data::{StagedSource, movable_hdrop, set_hdrop};
+        use crate::platform::drop_data::{Handover, StagedSource, set_hdrop, staged_hdrop};
         ensure_com();
         let Some(_ole) = OleGuard::new() else {
             staging.discard();
@@ -1680,18 +1680,16 @@ mod win {
             staging.discard();
             return (DragOutcome::Cancelled, None);
         };
-        let data: IDataObject = movable_hdrop(inner);
+        let handover = std::sync::Arc::new(Handover::new(std::sync::Arc::clone(staging)));
+        let data: IDataObject = staged_hdrop(inner, std::sync::Arc::clone(&handover));
         if let Err(error) = set_hdrop(&data, predicted) {
             tracing::debug!(%error, "drag out: file list refused");
             staging.discard();
             return (DragOutcome::Cancelled, None);
         }
         let imaged = picture.is_some_and(|picture| set_drag_image(&data, picture));
-        let notice = std::sync::Arc::new(std::sync::Mutex::new(None));
         let source: IDropSource = StagedSource {
-            staging: std::sync::Arc::clone(staging),
-            data: data.clone(),
-            notice: std::sync::Arc::clone(&notice),
+            handover: std::sync::Arc::clone(&handover),
         }
         .into();
         tracing::debug!(
@@ -1711,8 +1709,7 @@ mod win {
         if outcome == DragOutcome::Cancelled {
             staging.discard();
         }
-        let notice = notice.lock().ok().and_then(|mut held| held.take());
-        (outcome, notice)
+        (outcome, handover.take_notice())
     }
 
     /// The effect a target stored on `data` once the loop ended: "Logical Performed DropEffect"
@@ -1905,6 +1902,68 @@ mod win {
                 count
             };
             assert_eq!(count, 3);
+        }
+
+        /// x9 A1: a drop of staged rows is handed over at the release, whatever the copy's
+        /// state. Before it the data object gives the predicted list; after it, a request for
+        /// the files waits (on the target's call) for the copy and gets the real list.
+        #[test]
+        fn a_staged_drop_is_not_held_at_the_release_and_the_request_waits_for_the_files() {
+            use crate::platform::drop_data::{Handover, StagedSource, set_hdrop, staged_hdrop};
+            use crate::state::drag_stage::{Staged, Staging};
+            use std::time::{Duration, Instant};
+            use windows::Win32::Foundation::DRAGDROP_S_DROP;
+            use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
+            ensure_com();
+            let staging = Staging::pending(PathBuf::from(r"C:\stage"));
+            let handover = std::sync::Arc::new(Handover::new(std::sync::Arc::clone(&staging)));
+            // SAFETY: test-only; an empty shell data object.
+            let inner = unsafe { SHCreateDataObject(None, None, None::<&IDataObject>) }
+                .expect("empty data object");
+            let data = staged_hdrop(inner, std::sync::Arc::clone(&handover));
+            let predicted = vec![PathBuf::from(r"C:\stage.txt")];
+            set_hdrop(&data, &predicted).expect("predicted list");
+            assert_eq!(dropped_files(&data), predicted);
+            let source: IDropSource = StagedSource {
+                handover: std::sync::Arc::clone(&handover),
+            }
+            .into();
+            let started = Instant::now();
+            // SAFETY: test-only; a plain call on a live drop source.
+            let verdict = unsafe { source.QueryContinueDrag(false, MODIFIERKEYS_FLAGS(0)) };
+            assert_eq!(verdict, DRAGDROP_S_DROP);
+            assert!(
+                started.elapsed() < Duration::from_millis(50),
+                "{:?}",
+                started.elapsed()
+            );
+            let real = vec![
+                PathBuf::from(r"C:\stage.txt"),
+                PathBuf::from(r"C:\stage\._a.txt"),
+            ];
+            let finisher = {
+                let staging = std::sync::Arc::clone(&staging);
+                let real = real.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(300));
+                    staging.finish(Ok(Staged {
+                        paths: real,
+                        failed: 2,
+                    }));
+                })
+            };
+            let asked = Instant::now();
+            assert_eq!(dropped_files(&data), real);
+            assert!(
+                asked.elapsed() >= Duration::from_millis(250),
+                "{:?}",
+                asked.elapsed()
+            );
+            finisher.join().expect("finisher");
+            assert_eq!(
+                handover.take_notice().as_deref(),
+                Some("2 items could not be read and were left out.")
+            );
         }
 
         /// Stores `bytes` on `data` under the format `name`, the way a drop target does.

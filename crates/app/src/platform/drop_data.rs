@@ -31,7 +31,7 @@
 
 use std::mem::ManuallyDrop;
 
-use windows::Win32::Foundation::{E_OUTOFMEMORY, E_UNEXPECTED, GlobalFree, HGLOBAL};
+use windows::Win32::Foundation::{E_FAIL, E_OUTOFMEMORY, E_UNEXPECTED, GlobalFree, HGLOBAL};
 use windows::Win32::System::Com::{
     FORMATETC, IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA,
     STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
@@ -44,12 +44,25 @@ use windows::core::{BOOL, HRESULT, Ref, Result, implement};
 
 /// `inner` with its CF_HDROP handed out in a movable block.
 pub fn movable_hdrop(inner: IDataObject) -> IDataObject {
-    MovableHdrop { inner }.into()
+    MovableHdrop { inner, late: None }.into()
+}
+
+/// Like [`movable_hdrop`], for a drag of staged rows: once the drop has been handed over
+/// (`late.released()`), the CF_HDROP is the real file list, and a request for it waits for the
+/// copy into the stage folder to end (x9 A1). The wait is the target's own call, not the drop
+/// source's, so the drop is never held at the release.
+pub(crate) fn staged_hdrop(inner: IDataObject, late: std::sync::Arc<Handover>) -> IDataObject {
+    MovableHdrop {
+        inner,
+        late: Some(late),
+    }
+    .into()
 }
 
 #[implement(IDataObject)]
 struct MovableHdrop {
     inner: IDataObject,
+    late: Option<std::sync::Arc<Handover>>,
 }
 
 /// True for a request for the file list in global memory.
@@ -101,6 +114,20 @@ unsafe fn movable_copy(source: HGLOBAL) -> Result<HGLOBAL> {
 
 impl IDataObject_Impl for MovableHdrop_Impl {
     fn GetData(&self, format: *const FORMATETC) -> Result<STGMEDIUM> {
+        if let Some(late) = self.late.as_ref().filter(|late| late.released())
+            && asks_for_hdrop(format)
+        {
+            let paths = late
+                .paths()
+                .map_err(|()| windows::core::Error::from(E_FAIL))?;
+            return Ok(STGMEDIUM {
+                tymed: TYMED_HGLOBAL.0 as u32,
+                u: STGMEDIUM_0 {
+                    hGlobal: moveable_block(&dropfiles(&paths))?,
+                },
+                pUnkForRelease: ManuallyDrop::new(None),
+            });
+        }
         // SAFETY: forwards OLE's own argument to the wrapped object.
         let mut medium = unsafe { self.inner.GetData(format) }?;
         if !asks_for_hdrop(format) || medium.tymed != TYMED_HGLOBAL.0 as u32 {
@@ -194,13 +221,10 @@ pub fn dropfiles(paths: &[std::path::PathBuf]) -> Vec<u8> {
     bytes
 }
 
-/// Puts `paths` on `data` as its CF_HDROP, replacing any list it held.
-pub fn set_hdrop(data: &IDataObject, paths: &[std::path::PathBuf]) -> Result<()> {
-    use windows::Win32::System::Com::DVASPECT_CONTENT;
-    let bytes = dropfiles(paths);
-    // SAFETY: a new movable block of `bytes.len()` bytes; it is locked once, filled with
-    // exactly that many bytes, and unlocked. On success `SetData` (release = true) owns it;
-    // on any failure it is still ours and is freed here.
+/// A new `GMEM_MOVEABLE` block holding `bytes`; the caller owns it.
+fn moveable_block(bytes: &[u8]) -> Result<HGLOBAL> {
+    // SAFETY: a new movable block of `bytes.len()` bytes, locked once, filled with exactly that
+    // many bytes and unlocked; on a failed lock it is freed here.
     unsafe {
         let block = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
         let to = GlobalLock(block);
@@ -210,18 +234,29 @@ pub fn set_hdrop(data: &IDataObject, paths: &[std::path::PathBuf]) -> Result<()>
         }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), to.cast::<u8>(), bytes.len());
         let _ = GlobalUnlock(block);
-        let format = FORMATETC {
-            cfFormat: CF_HDROP.0,
-            ptd: std::ptr::null_mut(),
-            dwAspect: DVASPECT_CONTENT.0,
-            lindex: -1,
-            tymed: TYMED_HGLOBAL.0 as u32,
-        };
-        let medium = STGMEDIUM {
-            tymed: TYMED_HGLOBAL.0 as u32,
-            u: STGMEDIUM_0 { hGlobal: block },
-            pUnkForRelease: ManuallyDrop::new(None),
-        };
+        Ok(block)
+    }
+}
+
+/// Puts `paths` on `data` as its CF_HDROP, replacing any list it held.
+pub fn set_hdrop(data: &IDataObject, paths: &[std::path::PathBuf]) -> Result<()> {
+    use windows::Win32::System::Com::DVASPECT_CONTENT;
+    let block = moveable_block(&dropfiles(paths))?;
+    let format = FORMATETC {
+        cfFormat: CF_HDROP.0,
+        ptd: std::ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+    };
+    let medium = STGMEDIUM {
+        tymed: TYMED_HGLOBAL.0 as u32,
+        u: STGMEDIUM_0 { hGlobal: block },
+        pUnkForRelease: ManuallyDrop::new(None),
+    };
+    // SAFETY: `format` and `medium` live for the call; on success `SetData` (release = true)
+    // owns the block, on failure it is still ours and is freed here.
+    unsafe {
         let set = data.SetData(&format, &medium, true);
         if set.is_err() {
             let _ = GlobalFree(Some(block));
@@ -230,67 +265,119 @@ pub fn set_hdrop(data: &IDataObject, paths: &[std::path::PathBuf]) -> Result<()>
     }
 }
 
-/// The drop source of a drag of staged rows: on release it waits for the copy into the stage
-/// folder to end, puts the real paths on the data object, and only then lets the drop happen.
-/// Escape (also while it waits) cancels.
-#[implement(windows::Win32::System::Ole::IDropSource)]
-pub(crate) struct StagedSource {
-    pub(crate) staging: std::sync::Arc<crate::state::drag_stage::Staging>,
-    pub(crate) data: IDataObject,
+/// What the drop source and the data object of a staged drag share (x9 A1).
+pub(crate) struct Handover {
+    staging: std::sync::Arc<crate::state::drag_stage::Staging>,
+    /// Set by the drop source when the button goes up: from then on the file list is the real one.
+    released: std::sync::atomic::AtomicBool,
     /// Why the drop did not happen, or what was left out; read once the drag has ended.
-    pub(crate) notice: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    notice: std::sync::Mutex<Option<String>>,
 }
 
-impl StagedSource {
+impl Handover {
+    pub(crate) fn new(staging: std::sync::Arc<crate::state::drag_stage::Staging>) -> Self {
+        Handover {
+            staging,
+            released: std::sync::atomic::AtomicBool::new(false),
+            notice: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn released(&self) -> bool {
+        self.released.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     fn say(&self, text: String) {
         if let Ok(mut notice) = self.notice.lock() {
             *notice = Some(text);
         }
     }
 
-    /// The button is up: wait for the copy, then drop or cancel.
-    fn released(&self) -> HRESULT {
-        use windows::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP};
-        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
-        use windows::Win32::UI::WindowsAndMessaging::{IDC_APPSTARTING, LoadCursorW, SetCursor};
+    /// The words for the user, once, after the drag has ended.
+    pub(crate) fn take_notice(&self) -> Option<String> {
+        self.notice.lock().ok().and_then(|mut held| held.take())
+    }
+
+    /// The real paths, waiting for the copy to end. The wait keeps this thread's messages
+    /// flowing ([`pump`]), so the window stays alive while a target waits for its files.
+    fn paths(&self) -> std::result::Result<Vec<std::path::PathBuf>, ()> {
         let started = std::time::Instant::now();
-        let mut cursor_set = false;
-        loop {
-            match self.staging.wait(std::time::Duration::from_millis(30)) {
-                Some(Ok(staged)) => {
-                    tracing::debug!(waited = ?started.elapsed(), "drag out: drop after staging");
-                    if let Err(error) = set_hdrop(&self.data, &staged.paths) {
-                        self.say(format!("The files could not be handed over ({error})."));
-                        return DRAGDROP_S_CANCEL;
-                    }
-                    if staged.failed > 0 {
-                        self.say(left_out(staged.failed));
-                    }
-                    return DRAGDROP_S_DROP;
+        let result = loop {
+            if let Some(result) = self.staging.wait(std::time::Duration::from_millis(15)) {
+                break result;
+            }
+            if !pump() {
+                self.staging.discard();
+                return Err(());
+            }
+        };
+        tracing::debug!(waited = ?started.elapsed(), "drag out: file list asked for after the drop");
+        match result {
+            Ok(staged) => {
+                if staged.failed > 0 {
+                    self.say(left_out(staged.failed));
                 }
-                Some(Err(error)) => {
-                    if error != "cancelled" {
-                        self.say(format!("The items could not be read: {error}."));
-                    }
-                    return DRAGDROP_S_CANCEL;
+                Ok(staged.paths)
+            }
+            Err(error) => {
+                if error != "cancelled" {
+                    self.say(format!("The items could not be read: {error}."));
                 }
-                None => {
-                    if !cursor_set {
-                        // SAFETY: a system cursor; no window or module handle is involved.
-                        if let Ok(cursor) = unsafe { LoadCursorW(None, IDC_APPSTARTING) } {
-                            // SAFETY: plain call with a live system cursor.
-                            unsafe { SetCursor(Some(cursor)) };
-                        }
-                        cursor_set = true;
-                    }
-                    // SAFETY: plain call; the high bit says the key is down now.
-                    if unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) } < 0 {
-                        self.staging.discard();
-                        return DRAGDROP_S_CANCEL;
-                    }
-                }
+                Err(())
             }
         }
+    }
+}
+
+/// Dispatches the messages waiting for this thread. `false` when the app is quitting.
+fn pump() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, TranslateMessage, WM_QUIT,
+    };
+    let mut message = MSG::default();
+    // At most this many per round, so a flood of input cannot starve the wait's own check.
+    for _ in 0..256 {
+        // SAFETY: `message` is a live MSG; a null window takes every window of this thread.
+        if !unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+            return true;
+        }
+        if message.message == WM_QUIT {
+            // SAFETY: plain call; hands the quit on to the loop that owns this thread.
+            unsafe { PostQuitMessage(message.wParam.0 as i32) };
+            return false;
+        }
+        // SAFETY: `message` came from `PeekMessageW` just now.
+        unsafe {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    true
+}
+
+/// The drop source of a drag of staged rows. On release it hands the drop over at once: the
+/// target's request for the files waits for the copy (see [`Handover::paths`]), never this
+/// thread's drag loop. Escape cancels.
+#[implement(windows::Win32::System::Ole::IDropSource)]
+pub(crate) struct StagedSource {
+    pub(crate) handover: std::sync::Arc<Handover>,
+}
+
+impl StagedSource {
+    /// The button is up: drop, unless the copy has already failed.
+    fn released(&self) -> HRESULT {
+        use windows::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP};
+        if let Some(Err(error)) = self.handover.staging.wait(std::time::Duration::ZERO) {
+            if error != "cancelled" {
+                self.handover
+                    .say(format!("The items could not be read: {error}."));
+            }
+            return DRAGDROP_S_CANCEL;
+        }
+        self.handover
+            .released
+            .store(true, std::sync::atomic::Ordering::Release);
+        DRAGDROP_S_DROP
     }
 }
 
@@ -312,7 +399,7 @@ impl windows::Win32::System::Ole::IDropSource_Impl for StagedSource_Impl {
         use windows::Win32::Foundation::{DRAGDROP_S_CANCEL, S_OK};
         use windows::Win32::System::SystemServices::MK_LBUTTON;
         if escape.as_bool() {
-            self.staging.discard();
+            self.handover.staging.discard();
             return DRAGDROP_S_CANCEL;
         }
         if keys.0 & MK_LBUTTON.0 != 0 {
