@@ -180,6 +180,24 @@ fn chosen(slot: Appearance, cx: &App) -> Arc<ThemeData> {
         })
 }
 
+/// `data` in the colour of the Accent colour setting. Only the built-in themes follow it; a
+/// theme from the themes folder keeps its own.
+fn with_accent(data: Arc<ThemeData>, cx: &App) -> Arc<ThemeData> {
+    let settings = cx.try_global::<crate::state::settings::Settings>();
+    let Some(settings) = settings.filter(|_| data.meta.builtin) else {
+        return data;
+    };
+    let night = data.meta.appearance == Appearance::Night;
+    let mut colors = data.colors;
+    colors.set_accent(settings.choice_of("accent"), night);
+    if colors == data.colors {
+        return data;
+    }
+    let mut data = (*data).clone();
+    data.colors = colors;
+    Arc::new(data)
+}
+
 /// Applies the `theme` setting (when the settings are loaded) over `system`, picks the theme of
 /// that slot, and installs it. A theme that differs from the current one fades in.
 pub fn apply_setting(system: Appearance, cx: &mut App) {
@@ -189,7 +207,7 @@ pub fn apply_setting(system: Appearance, cx: &mut App) {
             (s.choice_of("theme"), s.bool_of("window_material"))
         });
     let slot = resolve(mode, system);
-    let data = chosen(slot, cx);
+    let data = with_accent(chosen(slot, cx), cx);
     install(data, transparency, cx);
 }
 

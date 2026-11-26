@@ -66,3 +66,11 @@
 - Not changed: every picker launch updates the whole search index (7.8 M items, several cores, 1.5 GB in a debug build). Worth a decision whether a picker should only read the saved index.
 - Left: B7b after Julian's pick.
 - Unsafe asks: none.
+
+## B7b: accent setting (item 22) and the `--select` cold start. Lane B is done.
+- Julian: "Do all 3, let me choose in settings, blue by default". Setting `accent` (blue / teal / indigo), `theme::with_accent` over the built-in themes only; palettes, `assets/themes/*`, installer `ui.rs` and `ui-design.md` are blue.
+- `--select` cause and fix: see the spec's "Changes during build".
+- Checks: `cargo test -p disk-atlas -- theme settings pending_selection` (accent contrast for all three, both appearances); clippy `-D warnings` clean.
+- Seen in the window (`shots/x9/b7b/`, not committed): cold `--select` selects the row; blue dark and light, teal dark, indigo light; Settings → Appearance. Real settings file unchanged (scratch `APPDATA`).
+- Not checked by eye: switching the accent live (it goes through the same fade as a theme change), Quick Look and the storage bar marks in each accent, the installer window, `--select` to a resident process with no window. Unit F.
+- Unsafe asks: none.

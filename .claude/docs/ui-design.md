@@ -16,8 +16,8 @@ Reference mockups: https://claude.ai/artifact/Bo2fhD1PjQeq3qdjjtAW59 (three scre
 Disk Atlas draws a disk the way a survey chart draws ground: to scale, in layers, with a legend. Four ideas come from that and nothing else is decoration:
 
 1. **Chart paper and deep water.** By day the surfaces are a cool, slightly green paper. By night they are deep blue-green water. No neutral grays; the hue is what makes it this product and not every dark app.
-2. **The overprint.** On nautical and aeronautical charts, magenta is the overprint: the navigator's own marks on top of the printed chart. Disk Atlas keeps magenta for exactly that: what the user selected and where it lives on the disk. It is never a button, a hover or a decoration. This keeps the existing rule and gives it a reason.
-3. **A legend of kinds.** Every file kind has one glyph and one muted tint, like land-use classes on a map. They tint list icons, icon tiles and the space map. None is pink, so the overprint stays unique.
+2. **The overprint.** On nautical and aeronautical charts, the overprint is the navigator's own marks on top of the printed chart. Disk Atlas keeps one accent colour for exactly that: what the user selected and where it lives on the disk. It is never a button, a hover or a decoration. The user picks it in Settings (Blue by default, Teal, Indigo; X9 item 22).
+3. **A legend of kinds.** Every file kind has one glyph and one muted tint, like land-use classes on a map. They tint list icons, icon tiles and the space map. None is as strong as the accent, so the overprint stays unique.
 4. **Scale and borders.** The disk strip becomes a scale bar with real ticks. The space map draws folders as regions, with higher-level borders drawn thicker, as country borders are. Free space is drawn as water, hatched, its label in italic (the cartographic convention for water names).
 
 What stays from `ui-design.md`: one accent with one meaning, Atkinson Hyperlegible (chosen for look-alike characters in old names), italic for aliases, tabular figures, plain-word copy, the keyboard map.
@@ -46,8 +46,8 @@ Contrast is computed (WCAG relative luminance), against `sheet` unless noted.
 | `ink` | `#15201D` (16.1:1) | `#E4ECE9` (13.7:1) | Text, filled button |
 | `ink2` | `#46534F` (7.8:1) | `#AEBBB7` (8.3:1) | Secondary text |
 | `ink3` | `#5E6B67` (5.4:1; 4.6:1 on `chrome`) | `#8D9C98` (5.7:1; 4.6:1 on `hover`) | Labels, hints |
-| `mark` | `#B0166C` (white on it 6.6:1) | `#C8207F` (white 5.3:1; 3.1:1 against `sheet`) | Selected row fill |
-| `pin` | `#B0166C` | `#F25CA2` (5.3:1) | Overprint lines and dots: file pieces, current volume, the selected region |
+| `mark` | `#2456B8` (white on it 6.8:1) | `#3468CE` (white 5.2:1; 3.1:1 against `sheet`) | Selected row fill |
+| `pin` | `#2456B8` | `#7FA6F0` (6.7:1) | Overprint lines and dots: file pieces, current volume, the selected region |
 | `relief` | `#2B3532` | `#C9D6D2` | Disk strip occupancy shading, drawn at 4 to 80 percent |
 | `water` / `water_line` | `#DCEAEF` / `#A9C7D3` | `#183039` / `#26495A` | Free space hatching |
 

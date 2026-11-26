@@ -119,8 +119,8 @@ const DAY: Palette = Palette {
     ink: 0x15201D,
     ink2: 0x46534F,
     ink3: 0x5E6B67,
-    mark: 0xB0166C,
-    pin: 0xB0166C,
+    mark: 0x2456B8,
+    pin: 0x2456B8,
     relief: 0x2B3532,
     water: 0xDCEAEF,
     water_line: 0xA9C7D3,
@@ -152,8 +152,8 @@ const NIGHT: Palette = Palette {
     ink: 0xE4ECE9,
     ink2: 0xAEBBB7,
     ink3: 0x8D9C98,
-    mark: 0xC8207F,
-    pin: 0xF25CA2,
+    mark: 0x3468CE,
+    pin: 0x7FA6F0,
     relief: 0xC9D6D2,
     water: 0x183039,
     water_line: 0x26495A,
@@ -169,6 +169,37 @@ const NIGHT: Palette = Palette {
     ],
     wash_alpha: 0.13,
 };
+
+/// One choice of the Accent colour setting: `mark` and `pin` of the built-in themes. By day the
+/// two are the same colour.
+struct Accent {
+    id: &'static str,
+    day: u32,
+    night_mark: u32,
+    night_pin: u32,
+}
+
+/// The first is the default and the colour the palettes hold.
+const ACCENTS: [Accent; 3] = [
+    Accent {
+        id: "blue",
+        day: 0x2456B8,
+        night_mark: 0x3468CE,
+        night_pin: 0x7FA6F0,
+    },
+    Accent {
+        id: "teal",
+        day: 0x0B6B6B,
+        night_mark: 0x118080,
+        night_pin: 0x4FD1C5,
+    },
+    Accent {
+        id: "indigo",
+        day: 0x4338B5,
+        night_mark: 0x6A5CE0,
+        night_pin: 0xA39CF7,
+    },
+];
 
 /// Relative luminance of a colour (WCAG), alpha ignored.
 fn luminance(hsla: Hsla) -> f32 {
@@ -205,7 +236,7 @@ pub fn mix(from: Hsla, to: Hsla, t: f32) -> Hsla {
 
 /// The colour of a Finder label, 1 to 7 (`r10-everyday.md` 5.4). Fixed data colours, the same in
 /// both themes: a label means a colour, not a surface. Violet is `#8E5BD9` so it reads apart
-/// from the overprint magenta. `None` for 0 and for anything above 7.
+/// from the overprint accent. `None` for 0 and for anything above 7.
 pub fn label_colour(label: u8) -> Option<Hsla> {
     let hex = match label {
         1 => 0x9A9A9A, // Gray
@@ -354,6 +385,19 @@ impl Colors {
         }
     }
 
+    /// Puts the accent `id` (`blue`, `teal`, `indigo`) in `mark` and `pin`, in the form for a
+    /// dark or a light surface. An unknown id gives the default.
+    pub fn set_accent(&mut self, id: &str, night: bool) {
+        let accent = ACCENTS.iter().find(|a| a.id == id).unwrap_or(&ACCENTS[0]);
+        let (mark, pin) = if night {
+            (accent.night_mark, accent.night_pin)
+        } else {
+            (accent.day, accent.day)
+        };
+        self.mark = rgb(mark).into();
+        self.pin = rgb(pin).into();
+    }
+
     /// Sets the alpha of a kind's wash (`wash_alpha`), clamped to 0 to 1.
     pub fn set_wash_alpha(&mut self, alpha: f32) {
         self.wash_alpha = alpha.clamp(0., 1.);
@@ -412,9 +456,9 @@ mod tests {
         near(contrast(night.ink3, night.sheet), 5.7);
         near(contrast(day.ink3, day.chrome), 4.6);
         near(contrast(night.ink3, night.hover), 4.6);
-        near(contrast(day.on_mark, day.mark), 6.6);
-        near(contrast(night.on_mark, night.mark), 5.3);
-        near(contrast(night.pin, night.sheet), 5.3);
+        near(contrast(day.on_mark, day.mark), 6.8);
+        near(contrast(night.on_mark, night.mark), 5.2);
+        near(contrast(night.pin, night.sheet), 6.7);
     }
 
     #[test]
@@ -433,6 +477,29 @@ mod tests {
             for (label, fg, bg) in pairs {
                 let ratio = contrast(fg, bg);
                 assert!(ratio >= 4.5, "{name}: {label} is {ratio:.2}:1");
+            }
+        }
+    }
+
+    #[test]
+    fn every_accent_is_readable_and_blue_is_the_default() {
+        for (night, base) in [(false, Colors::day()), (true, Colors::night())] {
+            let mut unknown = base;
+            unknown.set_accent("no such accent", night);
+            assert_eq!(unknown, base);
+            for accent in &ACCENTS {
+                let mut c = base;
+                c.set_accent(accent.id, night);
+                let text = contrast(c.on_mark, c.mark);
+                assert!(text >= 4.5, "{} on_mark: {text:.2}", accent.id);
+                for ground in [c.sheet, c.chrome, c.desk] {
+                    let ratio = contrast(c.mark, ground);
+                    assert!(ratio >= 3.0, "{} mark: {ratio:.2}", accent.id);
+                }
+                for ground in [c.sheet, c.chrome] {
+                    let ratio = contrast(c.pin, ground);
+                    assert!(ratio >= 4.5, "{} pin: {ratio:.2}", accent.id);
+                }
             }
         }
     }

@@ -245,6 +245,10 @@ fn serve(cx: &mut App, request: Request) {
             .detach();
         }
         Request::Select(path) => {
+            // A resident process with no window: open one on the folder that holds the item.
+            if active_workspace(cx).is_none() {
+                open_main_window(cx, path.parent().map(Path::to_path_buf));
+            }
             cx.spawn(async move |cx| {
                 let path = cx
                     .background_executor()
@@ -434,7 +438,13 @@ fn main() {
             return;
         }
 
-        match open_main_window(cx, None) {
+        // `--select`: the window opens on the item's folder, not on the start place, whose walk
+        // could finish last and leave the window there.
+        let start = match &first {
+            Request::Select(path) => path.parent().map(Path::to_path_buf),
+            _ => None,
+        };
+        match open_main_window(cx, start) {
             Some(main) => {
                 serve_requests(cx, first, incoming);
                 if let Some(parent) = parent {

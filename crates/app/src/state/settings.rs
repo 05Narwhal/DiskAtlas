@@ -284,6 +284,14 @@ pub static SETTINGS: &[SettingDef] = &[
         "system",
     ),
     choice(
+        "accent",
+        Section::Appearance,
+        "Accent colour",
+        "The colour of the selection in the built-in light and dark themes",
+        &[("blue", "Blue"), ("teal", "Teal"), ("indigo", "Indigo")],
+        "blue",
+    ),
+    choice(
         "density",
         Section::Appearance,
         "Row height",

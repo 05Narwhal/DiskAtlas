@@ -385,6 +385,12 @@ fn paste_job(items: &[HostPath], dir: &HostPath, cut: bool, conflict: Conflict) 
     outcome
 }
 
+/// Whether the listing that has just loaded (`shown`, its host folder) is the one a pending
+/// selection waits for. `None` for `wanted` means the folder already shown.
+fn select_is_due(wanted: Option<&std::path::Path>, shown: Option<&std::path::Path>) -> bool {
+    wanted.is_none() || wanted == shown
+}
+
 /// In the file picker: true for a file the chosen filter leaves out (drawn dimmed, cannot be
 /// picked). Folders always fit.
 fn picker_dims(row: &crate::state::listing::Row<'_>) -> bool {
@@ -591,6 +597,9 @@ pub struct Explorer {
     toast_show: Option<std::path::PathBuf>,
     /// A name to select (and start renaming) when the folder has been read again.
     pending_select: Option<(String, bool)>,
+    /// The host folder `pending_select` is in, when the window may still be on its way there:
+    /// another folder that finishes loading first must not use the selection up.
+    pending_folder: Option<std::path::PathBuf>,
     /// The jobs of the app: extracts and compresses are queued here.
     transfers: Entity<Transfers>,
     /// The Compress sheet.
@@ -840,6 +849,7 @@ impl Explorer {
             toast: None,
             toast_show: None,
             pending_select: None,
+            pending_folder: None,
             transfers,
             compress_sheet,
             compress_drop: None,
@@ -2044,6 +2054,7 @@ impl Explorer {
             return;
         };
         self.pending_select = Some((name.to_string_lossy().into_owned(), false));
+        self.pending_folder = Some(parent.to_path_buf());
         if self.listing.read(cx).shows_host_folder(parent, cx) {
             self.listing.update(cx, |listing, cx| listing.refresh(cx));
         } else {
@@ -3248,6 +3259,7 @@ impl Explorer {
         }
         self.ops_notice = outcome.error.map(SharedString::from);
         self.pending_select = outcome.select;
+        self.pending_folder = None;
         match outcome.toast.or(announce) {
             Some(text) => self.show_toast(text, cx),
             None => self.dismiss_toast(cx),
@@ -3270,7 +3282,12 @@ impl Explorer {
         if !matches!(listing.read(cx).state(), LoadState::Ready) {
             return;
         }
+        let shown = listing.read(cx).host_folder_path(cx);
+        if !select_is_due(self.pending_folder.as_deref(), shown.as_deref()) {
+            return;
+        }
         self.pending_select = None;
+        self.pending_folder = None;
         let selected = listing.update(cx, |listing, cx| listing.select_name(&name, cx));
         if selected && rename {
             self.start_rename(window, cx);
@@ -5334,6 +5351,16 @@ impl Render for Explorer {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pending_selection_waits_for_its_own_folder() {
+        use std::path::Path;
+        let (home, wanted) = (Path::new("/home/a"), Path::new("/data/photos"));
+        assert!(!super::select_is_due(Some(wanted), Some(home)));
+        assert!(!super::select_is_due(Some(wanted), None));
+        assert!(super::select_is_due(Some(wanted), Some(wanted)));
+        assert!(super::select_is_due(None, Some(home)));
+    }
+
     use super::*;
 
     /// A buffer and a clock to step by hand.

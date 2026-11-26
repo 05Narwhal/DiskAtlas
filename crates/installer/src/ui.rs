@@ -116,7 +116,7 @@ impl Colors {
                 ink: c(0xE4ECE9),
                 ink2: c(0xAEBBB7),
                 ink3: c(0x8D9C98),
-                pin: c(0xF25CA2),
+                pin: c(0x7FA6F0),
                 close_hover: c(0xC42B1C),
                 night,
             }
@@ -131,7 +131,7 @@ impl Colors {
                 ink: c(0x15201D),
                 ink2: c(0x46534F),
                 ink3: c(0x5E6B67),
-                pin: c(0xB0166C),
+                pin: c(0x2456B8),
                 close_hover: c(0xC42B1C),
                 night,
             }
