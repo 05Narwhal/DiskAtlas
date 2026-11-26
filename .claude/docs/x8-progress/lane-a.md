@@ -97,3 +97,6 @@ Done:
 Session 1's list, as it stood (item 1 done above; item 2 answered above):
 1. By hand: enter and leave full screen in a media preview 10 times, with a kill timer, and check the log for no `RefCell` line. Back up settings first. Screenshot one dark full-screen frame.
 2. The hang: not explained by the error lines (the app kept working for 7 minutes after them). **Question for Julian** (sent by notification): what did you do just before everything froze (about 10:04–10:05; the log ends at 10:04:46), and did Disk Atlas freeze first or the whole desktop at once? Was a video playing in full screen, a context menu or a dialog open, or a drag in progress? Leads to check with evidence: the full-screen backdrop watch (`fullscreen::watch`, a `SetWindowPos` every 50 ms against our window), a hung UI thread stalling Seelen's synchronous calls, the resident hook. Never reproduce the freeze with Seelen UI running.
+
+## Unit F (2026-11-26): done
+fmt, workspace clippy `-D warnings` and `cargo test --workspace` (1824 passed) clean on `dev`. Release trace of the 1,000-file drag out: data object 21.2 ms on the UI thread (image ~1.2 ms), item IDs 206 ms and image 3.3 ms off it, all moved. Details and the hand-check list: `hand-check.md`.
