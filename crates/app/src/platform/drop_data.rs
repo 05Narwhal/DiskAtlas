@@ -374,10 +374,71 @@ impl StagedSource {
             }
             return DRAGDROP_S_CANCEL;
         }
+        // GPUI reads CF_HDROP on drag enter and never asks again, so a drop onto one of our own
+        // windows needs the real files at the release: hold it for that target only (x9 A1c).
+        let copy_running = self
+            .handover
+            .staging
+            .wait(std::time::Duration::ZERO)
+            .is_none();
+        if must_wait_at_release(cursor_over_own_window(), copy_running) {
+            let result = loop {
+                if let Some(result) = self
+                    .handover
+                    .staging
+                    .wait(std::time::Duration::from_millis(15))
+                {
+                    break result;
+                }
+            };
+            if let Err(error) = result {
+                if error != "cancelled" {
+                    self.handover
+                        .say(format!("The items could not be read: {error}."));
+                }
+                return DRAGDROP_S_CANCEL;
+            }
+        }
         self.handover
             .released
             .store(true, std::sync::atomic::Ordering::Release);
         DRAGDROP_S_DROP
+    }
+}
+
+/// Whether the release must wait for the stage: only for a drop onto a window of this process
+/// (it reads the list at drag enter, so the predicted files must exist) while the copy runs.
+/// Explorer and every other target ask for the files after the drop and wait in their own call.
+pub(crate) fn must_wait_at_release(target_is_ours: bool, copy_running: bool) -> bool {
+    target_is_ours && copy_running
+}
+
+/// Whether the window under the cursor belongs to this process.
+fn cursor_over_own_window() -> bool {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GA_ROOT, GetAncestor, GetCursorPos, GetWindowThreadProcessId, WindowFromPoint,
+    };
+    let mut point = POINT::default();
+    // SAFETY: `point` is a live POINT for the call.
+    if unsafe { GetCursorPos(&mut point) }.is_err() {
+        return false;
+    }
+    // SAFETY: plain calls with a point and the window handle they return; a null or foreign
+    // handle only yields a zero or foreign process id.
+    unsafe {
+        let window = WindowFromPoint(point);
+        if window.0.is_null() {
+            return false;
+        }
+        let root = GetAncestor(window, GA_ROOT);
+        let mut process = 0u32;
+        GetWindowThreadProcessId(
+            if root.0.is_null() { window } else { root },
+            Some(&mut process),
+        );
+        process != 0 && process == GetCurrentProcessId()
     }
 }
 
@@ -416,6 +477,14 @@ impl windows::Win32::System::Ole::IDropSource_Impl for StagedSource_Impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_running_copy_and_our_own_window_hold_the_release() {
+        assert!(must_wait_at_release(true, true));
+        assert!(!must_wait_at_release(true, false));
+        assert!(!must_wait_at_release(false, true));
+        assert!(!must_wait_at_release(false, false));
+    }
 
     #[test]
     fn a_file_list_block_has_the_header_wide_names_and_two_nuls_at_the_end() {

@@ -9,6 +9,7 @@ The committed `Cargo.toml` asks for atlas crates `0.1`, the local crates are `26
 ## Unsafe asks (for lane C's lead)
 
 - A1: `platform/drop_data.rs` `pump` (`PeekMessageW`, `TranslateMessage`, `DispatchMessageW`, `PostQuitMessage`) and `moveable_block` (the old `set_hdrop` allocation, moved). Each block has `// SAFETY:`. **Not yet accepted.** Do not fast-forward to `dev` until lane C records "accepted".
+- A1c: `platform/drop_data.rs` `cursor_over_own_window` (`GetCursorPos`, `WindowFromPoint`, `GetAncestor`, `GetWindowThreadProcessId`, `GetCurrentProcessId`), read-only queries with out-pointers to locals; `// SAFETY:` on both blocks. **Not yet accepted.**
 
 ## A1 (session 1, 2026-11-26): built, hand check not done (A1b)
 
@@ -38,6 +39,13 @@ Harness (scratchpad, may be gone): `a1b.ps1` (zip of 3,000 × 256 KB files = 750
 - **Fix to build next (A1c, small, before A2):** at the release, if the window under the cursor belongs to **this process** (`GetCursorPos`, `WindowFromPoint`, `GetAncestor(GA_ROOT)`, `GetWindowThreadProcessId` == `GetCurrentProcessId`), keep the old wait in `StagedSource::released` for that drop only (a UI-thread wait, but only for a drop onto our own window; Explorer and every other target keep the no-wait path). Adds one more `unsafe` call set, each with `// SAFETY:`, to the ask above. Better later: an in-process drop should not stage at all (a copy straight from the source through the transfer queue, A2/A3); then the wait goes away entirely. Test: a plain function `must_wait_at_release(target_is_ours, copy_running)`.
 - Seen, not touched: for a 31-row selection of 3,000 zip entries the drag does not start for 1–10 s after the press (`prepare`: it plans the whole selection before `SHDoDragDrop`; debug build, C: indexing in the background). A user who lets go earlier gets no drag. Worth a look in unit F with a release build.
 
+## A1c (session 3, 2026-11-26): built and unit-tested; the own-window run is NOT verified; A2 not started
+
+- **Built:** `StagedSource::released` now holds the release (a plain wait on the stage, no pump) only when `must_wait_at_release(cursor_over_own_window(), copy_running)`: the window under the cursor belongs to this process and the copy still runs. Explorer and every other target keep the no-wait path. New `unsafe`: `cursor_over_own_window` (see the asks above).
+- **Checks run:** test `only_a_running_copy_and_our_own_window_hold_the_release` and the A1 test `a_staged_drop_is_not_held_at_the_release_and_the_request_waits_for_the_files` pass; clippy `-D warnings` and fmt clean.
+- **NOT verified:** `own.ps1` (expect 3,000 files, 0 `RefCell`) could not be run. Four attempts (Bash and PowerShell tools, sandbox on and off, idle wait 4 s and 15 s): the injected click on `big.zip` in window 2 never reached the app (screenshots show no hover or selection, 0 files dropped, 0 `RefCell`), so no drag started. A probe showed `SetCursorPos(367,309)` reading back as (320,413): the cursor is not where the harness puts it, probably because Julian was using the PC. Scripts in the scratchpad of the earlier session (`own-a1c.ps1` uses `a1c.exe`, built from this commit's code). **To do by hand or in an idle session:** two windows, W1 on an empty folder, W2 on a folder with the 3,000-file `big.zip`, open it, Ctrl+A, drag onto W1: expect the window to wait about 1 to 4 s at the release and 3,000 files in the folder, no `RefCell` in the log.
+- Not fast-forwarded to `dev` (unsafe asks A1 and A1c not accepted yet).
+
 ## Next
 
-A1c (the in-process fallback above, then re-run `own.ps1`: expect 3,000 files, 0 `RefCell`), then A2 if under 60k.
+Verify A1c by hand or with `own-a1c.ps1` when the PC is idle (record the file count and RefCell count here), then A2.
