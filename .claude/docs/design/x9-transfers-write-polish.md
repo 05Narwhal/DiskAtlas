@@ -175,3 +175,4 @@ Stop and ask Julian if: a real disk or image contradicts the format notes in a w
 ## Changes during build
 
 (Cause lines and decisions, one line each, with the unit.)
+- **B4 (3.4, item 19), decision:** the name-column rule is `state::marquee::in_name_column(x, left, width)`, with `left` = list left + `ROW_INSET` + `ROW_PADDING` and `width` = the Name column's measured width (`Explorer::in_name_column`). B5 uses the same function for drop targets. To make "a press outside the name column marquees" true, the list row's `on_drag` moved from the whole row to its Name cell (`FileRow::drag_source`, `Explorer::drag_source`); tiles keep it on the whole tile (`tile_decorate`). GPUI starts a drag on any move after a press on the element, with no way to veto it, so the drag source cannot stay on the frame.

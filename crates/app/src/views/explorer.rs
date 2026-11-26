@@ -29,10 +29,11 @@ use disk_atlas_lib::fs::{NodeId, NodeKind};
 use disk_atlas_lib::mac::bundle;
 use disk_atlas_lib::search::match_ranges;
 use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollStrategy,
-    SharedString, Subscription, Transformation, UniformListScrollHandle, Window, canvas, div,
-    point, prelude::*, px, radians, svg, uniform_list,
+    AnyElement, App, Bounds, ClipboardItem, Context, DispatchPhase, Div, Entity, FocusHandle,
+    Focusable, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Render, ScrollStrategy, SharedString, Subscription,
+    Transformation, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, radians,
+    svg, uniform_list,
 };
 
 use crate::assets::icon;
@@ -73,11 +74,13 @@ use crate::state::dnd::{self, DragEntries, DragPaths};
 use crate::state::history::History;
 use crate::state::icon_grid;
 use crate::state::listing::{Click, Listing, ListingEvent, LoadState, Motion, PortableTarget};
+use crate::state::marquee;
 use crate::state::menus::{BUILT, MAX_ROW_FACTS, MenuState, MenuTarget, RowFacts, build};
 use crate::state::order::{SortColumn, SortSpec};
 use crate::state::portable;
 use crate::state::rename::RenameEdit;
 use crate::state::search::{Search, SearchEvent};
+use crate::state::selection::Selection;
 use crate::state::sources::{Availability, ExtractRequest, SourceId};
 use crate::state::thumbnails::{self, Key, Origin, Thumbnails, Wait, Want};
 use crate::state::transfers::{self, Finished, Spec, Transfers, TransfersEvent, Work};
@@ -606,7 +609,8 @@ pub struct Explorer {
     /// The folder the scroll position belongs to.
     shown: Option<(SourceId, NodeId)>,
     /// Where the folders left lately were scrolled to (x9 item 20).
-    scroll_memory: crate::state::scroll_memory::ScrollMemory<(SourceId, NodeId), gpui::Point<Pixels>>,
+    scroll_memory:
+        crate::state::scroll_memory::ScrollMemory<(SourceId, NodeId), gpui::Point<Pixels>>,
     /// A remembered offset to put back once the folder shown is listed.
     scroll_restore: Option<gpui::Point<Pixels>>,
     /// The folder the label pass ran over (S8 part c), and the pass while it runs.
@@ -640,10 +644,37 @@ pub struct Explorer {
     spring: Option<usize>,
     /// When the list last auto-scrolled under a drag.
     last_edge_scroll: Option<Instant>,
+    /// The marquee, from the press that may start it to the release (x9 item 19).
+    marquee: Option<Marquee>,
     /// The item drag leaving the window, handed to the OS drag once (spec x8 §3).
     departure: dnd::Departure,
     _subscriptions: Vec<Subscription>,
 }
+
+/// A press that may turn into a marquee, and the marquee once the pointer has moved
+/// (x9 item 19; the maths is in `state::marquee`).
+struct Marquee {
+    /// Where the press landed, in window coordinates.
+    press: Point<Pixels>,
+    /// The press in content space: x from the list's left edge, y from the top of the first row,
+    /// so the rectangle keeps its corner while the list scrolls.
+    origin: (f32, f32),
+    /// The pointer now, in window coordinates.
+    pointer: Point<Pixels>,
+    /// The selection the marquee starts again from at every move: nothing for a plain marquee,
+    /// the selection at the press for Ctrl and Shift.
+    base: Selection,
+    mode: marquee::Mode,
+    /// The pointer has moved far enough: the rectangle is drawn and selects.
+    running: bool,
+    last_tick: Instant,
+    /// The grid rows and columns (the rows only, in the list) last selected, so a move that
+    /// changes nothing costs nothing.
+    last_hits: Option<(Range<usize>, Range<usize>)>,
+}
+
+/// How often the marquee scrolls the list while the pointer waits near an edge.
+const MARQUEE_TICK: Duration = Duration::from_millis(16);
 
 /// How long a drag hovers over a folder before it opens (spring-loading).
 const SPRING_DELAY: Duration = Duration::from_millis(700);
@@ -802,6 +833,7 @@ impl Explorer {
             slide: None,
             spring: None,
             last_edge_scroll: None,
+            marquee: None,
             departure: dnd::Departure::default(),
             _subscriptions: subscriptions,
         }
@@ -2026,6 +2058,11 @@ impl Explorer {
             return;
         }
         self.collapse_on_release = None;
+        // A press on the row outside its Name column can start a marquee; the selection it
+        // starts from is the one before this press changes it.
+        if !self.icons(cx) && !self.in_name_column(event.position.x) {
+            self.begin_marquee(event, cx);
+        }
         let in_selection = {
             let listing = self.listing.read(cx);
             listing.selected_count() > 1 && listing.row(position).is_some_and(|row| row.selected)
@@ -2142,6 +2179,9 @@ impl Explorer {
                     if let Some(decorate) = self.dnd_decorate(position, cx) {
                         file_row = file_row.decorate(decorate);
                     }
+                    if let Some(drag) = self.drag_source(position, cx) {
+                        file_row = file_row.drag_source(drag);
+                    }
                     file_row
                         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                             this.hover_row(position, *hovered, cx);
@@ -2193,13 +2233,6 @@ impl Explorer {
         let listing = self.listing.read(cx);
         let row = listing.row(position)?;
         let folder = row.entry.kind == NodeKind::Directory;
-        let name = SharedString::from(row.entry.name.to_owned());
-        let glyph = if folder {
-            Glyph::Folder
-        } else {
-            Glyph::from_class(classify_entry(row.entry.name, false, None))
-        };
-        let this = cx.entity();
         if HostPath::of(listing, position, cx).is_none() {
             // The release of a press inside a selection (x9 item 11) must reach every row, drag
             // source or not: without it a plain click after Ctrl+A never narrows the selection.
@@ -2234,17 +2267,6 @@ impl Explorer {
                 });
             return Some(Box::new(move |element: Stateful<Div>| {
                 let element = element.on_click(on_release_only);
-                let element = element.on_drag(DragEntries::default(), move |dragged, _, _, cx| {
-                    let selection =
-                        this.update(cx, |this, cx| this.drag_start_entries(position, cx));
-                    let count = selection.as_ref().map_or(1, |s| s.items.len().max(1));
-                    dragged.set(selection, name.clone(), glyph);
-                    cx.new(|_| DragGhost {
-                        name: name.clone(),
-                        glyph,
-                        count,
-                    })
-                });
                 if takes_files {
                     element
                         .drag_over::<DragPaths>(|style, _, _, cx| dnd::drop_style(style, cx))
@@ -2303,20 +2325,7 @@ impl Explorer {
             this.release_row(position, cx);
         });
         Some(Box::new(move |element: Stateful<Div>| {
-            let dragged = DragPaths::default();
-            let mut element =
-                element
-                    .on_click(on_release)
-                    .on_drag(dragged.clone(), move |dragged, _, _, cx| {
-                        let paths = this.update(cx, |this, cx| this.drag_start(position, cx));
-                        let count = paths.len().max(1);
-                        dragged.set(paths, name.clone(), glyph);
-                        cx.new(|_| DragGhost {
-                            name: name.clone(),
-                            glyph,
-                            count,
-                        })
-                    });
+            let mut element = element.on_click(on_release);
             if folder {
                 element = element
                     .drag_over::<DragPaths>(|style, _, _, cx| dnd::drop_style(style, cx))
@@ -2336,6 +2345,67 @@ impl Explorer {
             }
             element
         }))
+    }
+
+    /// The drag source of the row or tile at `position`: a host row drags the selection as
+    /// paths; a row of a disk, an image or an archive drags its selection out (copied, never
+    /// moved); a result row does not drag. A list row hangs it on its Name column only, so a
+    /// press on the rest of the row can start the marquee (x9 item 19); a tile hangs it on the
+    /// whole tile ([`Explorer::tile_decorate`]).
+    fn drag_source(&self, position: usize, cx: &Context<Self>) -> Option<Decorate> {
+        let listing = self.listing.read(cx);
+        let row = listing.row(position)?;
+        let name = SharedString::from(row.entry.name.to_owned());
+        let glyph = if row.entry.kind == NodeKind::Directory {
+            Glyph::Folder
+        } else {
+            Glyph::from_class(classify_entry(row.entry.name, false, None))
+        };
+        let this = cx.entity();
+        if HostPath::of(listing, position, cx).is_none() {
+            if listing.in_results() || listing.source_facts(cx).is_none_or(|facts| facts.host) {
+                return None;
+            }
+            return Some(Box::new(move |element: Stateful<Div>| {
+                element.on_drag(DragEntries::default(), move |dragged, _, _, cx| {
+                    let selection =
+                        this.update(cx, |this, cx| this.drag_start_entries(position, cx));
+                    let count = selection.as_ref().map_or(1, |s| s.items.len().max(1));
+                    dragged.set(selection, name.clone(), glyph);
+                    cx.new(|_| DragGhost {
+                        name: name.clone(),
+                        glyph,
+                        count,
+                    })
+                })
+            }));
+        }
+        Some(Box::new(move |element: Stateful<Div>| {
+            element.on_drag(DragPaths::default(), move |dragged, _, _, cx| {
+                let paths = this.update(cx, |this, cx| this.drag_start(position, cx));
+                let count = paths.len().max(1);
+                dragged.set(paths, name.clone(), glyph);
+                cx.new(|_| DragGhost {
+                    name: name.clone(),
+                    glyph,
+                    count,
+                })
+            })
+        }))
+    }
+
+    /// What a tile of the icon view hangs on itself: the row's decoration and its drag source.
+    fn tile_decorate(&self, position: usize, cx: &Context<Self>) -> Option<Decorate> {
+        match (
+            self.dnd_decorate(position, cx),
+            self.drag_source(position, cx),
+        ) {
+            (Some(frame), Some(drag)) => {
+                Some(Box::new(move |element: Stateful<Div>| drag(frame(element))))
+            }
+            (frame, None) => frame,
+            (None, drag) => drag,
+        }
     }
 
     /// A drag of disk, image or archive rows starts on row `position`: it carries the
@@ -2448,6 +2518,245 @@ impl Explorer {
         let target = if up { top.saturating_sub(1) } else { top + 1 };
         self.scroll.scroll_to_item(target, ScrollStrategy::Top);
         cx.notify();
+    }
+
+    /// The list's bounds on screen and how far it is scrolled (zero or negative).
+    fn list_frame(&self) -> (Bounds<Pixels>, Pixels) {
+        let state = self.scroll.0.borrow();
+        (state.base_handle.bounds(), state.base_handle.offset().y)
+    }
+
+    /// Whether a press at window `x` is in the Name column of a list row: the one rule that
+    /// splits a row between taking the item (drag, and the drop of unit B5) and the marquee.
+    fn in_name_column(&self, x: Pixels) -> bool {
+        let (bounds, _) = self.list_frame();
+        let left = bounds.left() + metrics::ROW_INSET + metrics::ROW_PADDING;
+        marquee::in_name_column(
+            f32::from(x),
+            f32::from(left),
+            f32::from(self.name_width.get()),
+        )
+    }
+
+    /// A window point in content space (see [`Marquee::origin`]).
+    fn content_point(&self, at: Point<Pixels>) -> (f32, f32) {
+        let (bounds, scroll_y) = self.list_frame();
+        (
+            f32::from(at.x - bounds.left()),
+            f32::from(at.y - bounds.top() - scroll_y),
+        )
+    }
+
+    /// A left press that may turn into a marquee: on empty space, or on a list row outside its
+    /// Name column. Nothing is drawn or selected until the pointer has moved
+    /// ([`marquee::THRESHOLD`]). The file picker allows it only when it takes many files.
+    fn begin_marquee(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.marquee = None;
+        let single_pick = crate::picker::active()
+            .is_some_and(|args| args.mode != crate::picker::PickMode::OpenMultiple);
+        if single_pick || self.listing.read(cx).is_empty() {
+            return;
+        }
+        let mode = marquee::Mode::of(event.modifiers.secondary(), event.modifiers.shift);
+        let base = match mode {
+            marquee::Mode::Replace => Selection::new(),
+            marquee::Mode::Toggle | marquee::Mode::Add => {
+                self.listing.read(cx).selection_snapshot()
+            }
+        };
+        self.marquee = Some(Marquee {
+            press: event.position,
+            origin: self.content_point(event.position),
+            pointer: event.position,
+            base,
+            mode,
+            running: false,
+            last_tick: Instant::now(),
+            last_hits: None,
+        });
+        // The next frame hangs the window-level listeners that follow the pointer.
+        cx.notify();
+    }
+
+    /// The pointer moved while a marquee is pressed for or running.
+    fn marquee_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(marquee) = self.marquee.as_mut() else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            // The release was missed (outside the window, or before the listeners were hung).
+            self.marquee = None;
+            cx.notify();
+            return;
+        }
+        marquee.pointer = event.position;
+        if !marquee.running {
+            let press = (f32::from(marquee.press.x), f32::from(marquee.press.y));
+            let now = (f32::from(event.position.x), f32::from(event.position.y));
+            if !marquee::started(press, now) {
+                return;
+            }
+            marquee.running = true;
+            marquee.last_tick = Instant::now();
+            // The press that waited for its release (a click inside a selection) is now a marquee.
+            self.collapse_on_release = None;
+            self.marquee_ticker(window, cx);
+        }
+        self.marquee_update(cx);
+    }
+
+    /// The button went up: the selection stays as the marquee left it.
+    fn marquee_end(&mut self, cx: &mut Context<Self>) {
+        if self.marquee.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Selects what the rectangle from the press to the pointer covers.
+    fn marquee_update(&mut self, cx: &mut Context<Self>) {
+        let Some(marquee) = self.marquee.as_ref().filter(|marquee| marquee.running) else {
+            return;
+        };
+        let rect = marquee::Rect::spanning(marquee.origin, self.content_point(marquee.pointer));
+        let count = self.listing.read(cx).len();
+        let icons = self.icons(cx);
+        let columns = self.grid_columns;
+        let hits = if icons {
+            marquee::tile_span(&rect, columns, Self::tile_side(), count)
+        } else {
+            let row = f32::from(Density::default().row_height());
+            (marquee::rows_in(&rect, row, count), 0..0)
+        };
+        cx.notify();
+        let Some(marquee) = self.marquee.as_mut() else {
+            return;
+        };
+        if marquee.last_hits.as_ref() == Some(&hits) {
+            return;
+        }
+        let toggle = marquee.mode == marquee::Mode::Toggle;
+        let base = std::mem::take(&mut marquee.base);
+        let (rows, across) = hits.clone();
+        let positions: Box<dyn Iterator<Item = usize>> = if icons {
+            Box::new(marquee::tile_positions(rows, across, columns, count))
+        } else {
+            Box::new(rows)
+        };
+        self.listing.update(cx, |listing, cx| {
+            listing.marquee_select(&base, positions, toggle, cx);
+        });
+        if let Some(marquee) = self.marquee.as_mut() {
+            marquee.base = base;
+            marquee.last_hits = Some(hits);
+        }
+    }
+
+    /// While the marquee runs: scrolls the list when the pointer waits near its top or bottom
+    /// edge, faster the further it is, and keeps the rectangle's selection current.
+    fn marquee_ticker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(MARQUEE_TICK).await;
+                let going = this
+                    .update(cx, |this, cx| this.marquee_tick(cx))
+                    .unwrap_or(false);
+                if !going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// One step of the auto-scroll. False once the marquee is over.
+    fn marquee_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(marquee) = self.marquee.as_mut().filter(|marquee| marquee.running) else {
+            return false;
+        };
+        let now = Instant::now();
+        let seconds = now
+            .duration_since(marquee.last_tick)
+            .as_secs_f32()
+            .min(0.05);
+        marquee.last_tick = now;
+        let pointer_y = f32::from(marquee.pointer.y);
+        let (bounds, scroll_y) = self.list_frame();
+        let speed = marquee::scroll_speed(
+            pointer_y,
+            f32::from(bounds.top()),
+            f32::from(bounds.bottom()),
+        );
+        if speed != 0.0 {
+            // The list clamps the far end itself when it paints.
+            let target = (scroll_y - px(speed * seconds)).min(Pixels::ZERO);
+            if target != scroll_y {
+                let handle = self.scroll.0.borrow().base_handle.clone();
+                handle.set_offset(point(handle.offset().x, target));
+                self.marquee_update(cx);
+            }
+        }
+        true
+    }
+
+    /// The elements of a pressed-for or running marquee: the window-level listeners that follow
+    /// the pointer, and the rectangle, clipped to the list.
+    fn marquee_overlay(&self, colors: &Colors, cx: &Context<Self>) -> Vec<AnyElement> {
+        let Some(marquee) = self.marquee.as_ref() else {
+            return Vec::new();
+        };
+        let view = cx.entity();
+        // Window-level listeners: the pointer is followed past the edge of the list, where the
+        // list itself is no longer hovered.
+        let follow = canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                let moved = view.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        moved.update(cx, |this, cx| this.marquee_move(event, window, cx));
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                        view.update(cx, |this, cx| this.marquee_end(cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full();
+        let mut out = vec![follow.into_any_element()];
+        if marquee.running {
+            let (bounds, scroll_y) = self.list_frame();
+            let (width, height) = (bounds.size.width, bounds.size.height);
+            let corner = |x: Pixels, y: Pixels| {
+                (x.clamp(Pixels::ZERO, width), y.clamp(Pixels::ZERO, height))
+            };
+            let (x0, y0) = corner(px(marquee.origin.0), px(marquee.origin.1) + scroll_y);
+            let (x1, y1) = corner(
+                marquee.pointer.x - bounds.left(),
+                marquee.pointer.y - bounds.top(),
+            );
+            out.push(
+                div()
+                    .absolute()
+                    .left(x0.min(x1))
+                    .top(y0.min(y1))
+                    .w((x0 - x1).abs())
+                    .h((y0 - y1).abs())
+                    .rounded(radius::mark() / 2.)
+                    .border_1()
+                    .border_color(colors.mark)
+                    .bg(colors.mark.opacity(0.12))
+                    .into_any_element(),
+            );
+        }
+        out
     }
 
     /// The release of a plain press that waited (see `collapse_on_release`).
@@ -3660,7 +3969,7 @@ impl Explorer {
                             &mut wants,
                             cx,
                         );
-                        let decorate = self.dnd_decorate(position, cx);
+                        let decorate = self.tile_decorate(position, cx);
                         Some(
                             IconTile::new(&row, position, px(side))
                                 .folder_icon(
@@ -4412,9 +4721,13 @@ impl Render for Explorer {
         }))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                this.listing
-                    .update(cx, |listing, cx| listing.clear_selection(cx));
+            cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                this.begin_marquee(event, cx);
+                // Ctrl and Shift keep the selection: the marquee adds to it.
+                if !(event.modifiers.secondary() || event.modifiers.shift) {
+                    this.listing
+                        .update(cx, |listing, cx| listing.clear_selection(cx));
+                }
             }),
         )
         .on_mouse_down(
@@ -4446,6 +4759,7 @@ impl Render for Explorer {
             })
             .children(plate)
             .child(list)
+            .children(self.marquee_overlay(&colors, cx))
             .children(toast_view)
             .child(self.compress_sheet.clone())
             .when(icons, |area| {

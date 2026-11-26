@@ -78,7 +78,10 @@ mod tests {
         assert_eq!(memory.arrive(&"a", t0 + Duration::from_secs(60)), Some(120));
         // An entry is used once: the folder is shown again, so it will be left again.
         assert_eq!(memory.arrive(&"a", t0 + Duration::from_secs(61)), None);
-        assert_eq!(memory.arrive(&"b", t0 + KEEP + Duration::from_secs(1)), None);
+        assert_eq!(
+            memory.arrive(&"b", t0 + KEEP + Duration::from_secs(1)),
+            None
+        );
         assert_eq!(memory.arrive(&"c", t0), None);
     }
 

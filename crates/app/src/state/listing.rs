@@ -1562,6 +1562,34 @@ impl Listing {
         matching.len()
     }
 
+    /// The selection as it is now, for the marquee to start again from at every move.
+    pub fn selection_snapshot(&self) -> Selection {
+        self.shown.selection.clone()
+    }
+
+    /// The marquee's selection: `base` (the selection at the press, or nothing for a plain
+    /// marquee) with the rows at `positions` added, or swapped when `toggle`. Positions past the
+    /// end are ignored.
+    pub fn marquee_select(
+        &mut self,
+        base: &Selection,
+        positions: impl Iterator<Item = usize>,
+        toggle: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let mut first = None;
+        let hits: Vec<u32> = positions
+            .filter_map(|position| {
+                let arrival = self.shown.order.get(position).copied()?;
+                first.get_or_insert(position);
+                Some(arrival)
+            })
+            .collect();
+        self.shown.selection.apply_marquee(base, &hits, toggle);
+        self.shown.cursor_position = first.or(self.shown.cursor_position);
+        self.user_moved(cx);
+    }
+
     /// Selects nothing; the cursor stays.
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
         if self.shown.selection.count() > 0 {

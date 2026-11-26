@@ -126,6 +126,40 @@ impl Selection {
         }
     }
 
+    /// The marquee's selection (x9 item 19): starts again from `base`, the selection at the
+    /// press, then `hits` are added (`toggle` false) or swap their state (`toggle` true). The
+    /// cursor and the anchor go to the first hit, so the keyboard carries on from there.
+    pub fn apply_marquee(&mut self, base: &Selection, hits: &[u32], toggle: bool) {
+        self.bits.clone_from(&base.bits);
+        self.count = base.count;
+        for &row in hits {
+            if !toggle {
+                self.set(row);
+                continue;
+            }
+            let (word, bit) = Self::locate(row);
+            self.grow(word);
+            if let Some(w) = self.bits.get_mut(word) {
+                *w ^= bit;
+                if *w & bit != 0 {
+                    self.count += 1;
+                } else {
+                    self.count = self.count.saturating_sub(1);
+                }
+            }
+        }
+        match hits.first() {
+            Some(&first) => {
+                self.cursor = Some(first);
+                self.anchor = Some(first);
+            }
+            None => {
+                self.cursor = base.cursor;
+                self.anchor = base.anchor;
+            }
+        }
+    }
+
     /// Selects nothing. The cursor stays, and becomes the anchor.
     pub fn clear(&mut self) {
         self.clear_bits();
@@ -180,6 +214,45 @@ mod tests {
 
     fn selected(selection: &Selection) -> Vec<u32> {
         (0..200).filter(|&a| selection.is_selected(a)).collect()
+    }
+
+    #[test]
+    fn marquee_restarts_from_the_selection_at_the_press() {
+        let mut base = Selection::new();
+        base.replace(1);
+        base.toggle(3);
+        let mut s = base.clone();
+        // Plain and Shift: the hits join the base; a second pass does not pile up.
+        s.apply_marquee(&base, &[0, 1, 2], false);
+        assert_eq!(selected(&s), [0, 1, 2, 3]);
+        s.apply_marquee(&base, &[2], false);
+        assert_eq!(selected(&s), [1, 2, 3]);
+        assert_eq!(s.count(), 3);
+        // Ctrl: the hits swap against the base, and moving back puts them back.
+        s.apply_marquee(&base, &[1, 2, 130], true);
+        assert_eq!(selected(&s), [2, 3, 130]);
+        assert_eq!(s.count(), 3);
+        s.apply_marquee(&base, &[], true);
+        assert_eq!(selected(&s), [1, 3]);
+        assert_eq!((s.cursor(), s.anchor), (base.cursor(), base.anchor));
+    }
+
+    /// Rule 5 (x9 item 19): one marquee step over a 100,000-row list is a bit pass, not a walk
+    /// over rows. Measured in a debug build, which is the slow case.
+    #[test]
+    fn a_marquee_step_over_a_huge_list_is_cheap() {
+        let hits: Vec<u32> = (0..100_000).collect();
+        let base = Selection::new();
+        let mut s = Selection::new();
+        let started = std::time::Instant::now();
+        for _ in 0..10 {
+            s.apply_marquee(&base, &hits, false);
+            s.apply_marquee(&base, &hits, true);
+        }
+        let each = started.elapsed() / 20;
+        eprintln!("marquee step over 100000 rows: {each:?}");
+        assert_eq!(s.count(), 100_000);
+        assert!(each < std::time::Duration::from_millis(8), "{each:?}");
     }
 
     #[test]

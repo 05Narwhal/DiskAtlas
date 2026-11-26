@@ -441,6 +441,7 @@ pub struct FileRow {
     on_mouse_down: Option<MouseDownHandler>,
     /// Last word on the element: the explorer hangs drag and drop on it.
     decorate: Option<Decorate>,
+    drag_source: Option<Decorate>,
     on_context_menu: Option<MouseDownHandler>,
     on_hover: Option<HoverHandler>,
 }
@@ -499,6 +500,7 @@ impl FileRow {
             under_plate: false,
             on_mouse_down: None,
             decorate: None,
+            drag_source: None,
             on_context_menu: None,
             on_hover: None,
         }
@@ -644,6 +646,16 @@ impl FileRow {
         decorate: impl FnOnce(gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> + 'static,
     ) -> Self {
         self.decorate = Some(Box::new(decorate));
+        self
+    }
+
+    /// Runs `decorate` on the Name column's cell: the drag source. A press on the rest of the row
+    /// is left to the marquee (x9 item 19); `state::marquee::in_name_column` is the one rule for the column.
+    pub fn drag_source(
+        mut self,
+        decorate: impl FnOnce(gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> + 'static,
+    ) -> Self {
+        self.drag_source = Some(Box::new(decorate));
         self
     }
 
@@ -796,9 +808,11 @@ impl RenderOnce for FileRow {
                 ));
         }
 
+        let drag_source = self.drag_source.take();
         let inner = inner
             .child(
                 name_cell()
+                    .id(("row-name-cell", position))
                     .gap(metrics::ICON_GAP)
                     .child(
                         div()
@@ -848,7 +862,11 @@ impl RenderOnce for FileRow {
                             .children(spinner),
                     )
                     .children(label_dot)
-                    .child(name),
+                    .child(name)
+                    .map(|cell| match drag_source {
+                        Some(decorate) => decorate(cell),
+                        None => cell,
+                    }),
             )
             .children(self.folder.map(|folder| {
                 let cell = folder_cell()

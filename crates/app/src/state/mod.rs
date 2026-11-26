@@ -41,6 +41,7 @@ pub mod label_sync;
 pub mod labels;
 pub mod listing;
 pub mod loader;
+pub mod marquee;
 pub mod menus;
 pub mod meta;
 pub mod navigation;
