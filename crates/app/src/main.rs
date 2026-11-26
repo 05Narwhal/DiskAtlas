@@ -201,6 +201,7 @@ fn serve(cx: &mut App, request: Request) {
         Request::Quit => "quit",
         Request::Show => "show",
         Request::Open(_) => "open",
+        Request::Select(_) => "select",
         Request::NewWindow { .. } => "new-window",
     });
     match request {
