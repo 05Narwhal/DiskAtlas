@@ -292,13 +292,17 @@ pub fn dragging_out() -> bool {
 }
 
 /// An OLE drag of host paths to other apps (spec x8 §3), made inside the GPUI handler that
-/// hands the drag over and run after that handler has returned. From [`DragOut::new`] until it
-/// is dropped, [`dragging_out`] is true.
+/// hands the drag over, prepared off the UI thread ([`DragOut::prepare`]) and run on it after
+/// that handler has returned ([`DragOut::run`]). From [`DragOut::new`] until it is dropped,
+/// [`dragging_out`] is true.
 pub struct DragOut {
     #[cfg_attr(not(windows), allow(dead_code))]
     hwnd: isize,
     #[cfg_attr(not(windows), allow(dead_code))]
     paths: Vec<PathBuf>,
+    /// The shell's item IDs for `paths`, from `prepare`; `None` until then or when it failed.
+    #[cfg(windows)]
+    ids: Option<win::ItemIds>,
 }
 
 impl DragOut {
@@ -311,7 +315,11 @@ impl DragOut {
                 return None;
             }
             DRAGGING_OUT.store(true, std::sync::atomic::Ordering::Relaxed);
-            Some(DragOut { hwnd, paths })
+            Some(DragOut {
+                hwnd,
+                paths,
+                ids: None,
+            })
         }
         #[cfg(not(windows))]
         {
@@ -320,8 +328,31 @@ impl DragOut {
         }
     }
 
-    /// Runs the drag of the paths (at most 4096, all absolute and existing) and waits for the
-    /// drop. Anything else, or no drop, is `Cancelled`.
+    /// Checks the paths (at most 4096, all absolute and existing) and makes the shell's item IDs
+    /// for them, on a short-lived COM thread. It touches the disk (about 0.1 ms a file), so call
+    /// it on the background executor, never on the UI thread (spec x8 §3, A2b: 1,000 files
+    /// took 4.3 s there before).
+    pub fn prepare(self) -> DragOut {
+        #[cfg(windows)]
+        {
+            let mut this = self;
+            let started = std::time::Instant::now();
+            this.ids = checked_paths(&this.paths, MAX_DRAG)
+                .and_then(|paths| super::com_thread::run(|| win::item_ids(paths)));
+            tracing::debug!(
+                items = this.paths.len(),
+                ready = this.ids.is_some(),
+                took = ?started.elapsed(),
+                "drag out: item ids"
+            );
+            this
+        }
+        #[cfg(not(windows))]
+        self
+    }
+
+    /// Runs the drag of the prepared paths and waits for the drop. Not prepared, or no drop, is
+    /// `Cancelled`.
     ///
     /// This blocks in the OLE modal loop until the user drops or cancels, and that loop
     /// dispatches messages to GPUI's windows. So it must run on the UI thread (the one that got
@@ -333,10 +364,10 @@ impl DragOut {
     pub fn run(self) -> DragOutcome {
         #[cfg(windows)]
         {
-            let Some(paths) = checked_paths(&self.paths, MAX_DRAG) else {
+            let Some(ids) = &self.ids else {
                 return DragOutcome::Cancelled;
             };
-            win::drag_out(self.hwnd, paths)
+            win::drag_out(self.hwnd, ids)
         }
         #[cfg(not(windows))]
         DragOutcome::Cancelled
@@ -505,16 +536,16 @@ mod win {
     use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::{
-        BHID_DataObject, DesktopWallpaper, IDataTransferManagerInterop, IDesktopWallpaper,
-        IShellItemArray, OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OAIF_REGISTER_EXT, OPENASINFO,
-        SHCreateMemStream, SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHOpenWithDialog,
-        SHParseDisplayName,
-    };
-    use windows::Win32::UI::Shell::{
         BHID_EnumItems, IEnumShellItems, IShellItem, IShellItem2, IShellItemImageFactory,
         KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHDefExtractIconW, SHGetKnownFolderPath,
         SIGDN, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY, SIIGBF, SIIGBF_BIGGERSIZEOK,
         SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY,
+    };
+    use windows::Win32::UI::Shell::{
+        DesktopWallpaper, IDataTransferManagerInterop, IDesktopWallpaper, ILCombine, IShellFolder,
+        OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OAIF_REGISTER_EXT, OPENASINFO, SHBindToObject,
+        SHCreateDataObject, SHCreateMemStream, SHDoDragDrop, SHGetDesktopFolder, SHOpenWithDialog,
+        SHParseDisplayName,
     };
     use windows::Win32::UI::Shell::{
         SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHGetImageList,
@@ -1222,17 +1253,106 @@ mod win {
         })
     }
 
-    /// PIDLs the shell allocated, each freed once on drop.
-    struct PidlList(Vec<*mut ITEMIDLIST>);
+    /// Item IDs (PIDLs) the shell allocated with `CoTaskMemAlloc`, none null, each freed once on
+    /// drop. They are plain memory blocks with no apartment, so they may cross threads.
+    pub(super) struct ItemIds(Vec<*mut ITEMIDLIST>);
 
-    impl Drop for PidlList {
+    // SAFETY: every pointer is a `CoTaskMemAlloc` block this list alone owns (it is never
+    // copied out except as a borrow for a call that copies it). An item ID is plain bytes with no
+    // thread or apartment affinity, and `CoTaskMemFree` may run on any thread.
+    unsafe impl Send for ItemIds {}
+
+    impl ItemIds {
+        /// Takes ownership of `id`; `None` (and nothing kept) when it is null.
+        fn push(&mut self, id: *mut ITEMIDLIST) -> Option<*const ITEMIDLIST> {
+            if id.is_null() {
+                return None;
+            }
+            self.0.push(id);
+            Some(id.cast_const())
+        }
+    }
+
+    impl Drop for ItemIds {
         fn drop(&mut self) {
             for pidl in self.0.drain(..) {
-                // SAFETY: each pointer came from `SHParseDisplayName`, which allocates with
+                // SAFETY: each pointer came from the shell (`SHParseDisplayName`,
+                // `IShellFolder::ParseDisplayName` or `ILCombine`), which allocate with
                 // `CoTaskMemAlloc`, and `drain` hands it out exactly once.
                 unsafe { CoTaskMemFree(Some(pidl as *const c_void)) };
             }
         }
+    }
+
+    /// Item IDs for `paths` (absolute, existing), all or nothing. Touches the disk: call it on a
+    /// COM worker thread (`com_thread::run`), never on the UI thread (spec x8 §3, A2b). Each
+    /// name is parsed relative to its folder, bound once per folder: a full-path parse costs
+    /// about 3 ms a file, a relative one about 0.1 ms.
+    pub(super) fn item_ids(paths: &[PathBuf]) -> Option<ItemIds> {
+        ensure_com();
+        // SAFETY: plain call; the desktop folder comes back as an owned interface.
+        let desktop: IShellFolder = unsafe { SHGetDesktopFolder() }.ok()?;
+        let mut parents = ItemIds(Vec::new());
+        // Folder path → (its item ID, owned by `parents`; its bound folder).
+        let mut folders: HashMap<&Path, (*const ITEMIDLIST, IShellFolder)> = HashMap::new();
+        let mut ids = ItemIds(Vec::with_capacity(paths.len()));
+        for path in paths {
+            let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+                // A drive root has no folder above it: parse it whole.
+                ids.push(parse_absolute(path)?)?;
+                continue;
+            };
+            if !folders.contains_key(parent) {
+                let parent_id = parents.push(parse_absolute(parent)?)?;
+                // SAFETY: `parent_id` is a live absolute item ID owned by `parents`, which
+                // outlives the call; no bind context is passed.
+                let folder: IShellFolder =
+                    unsafe { SHBindToObject(&desktop, parent_id, None::<&IBindCtx>) }.ok()?;
+                folders.insert(parent, (parent_id, folder));
+            }
+            let (parent_id, folder) = folders.get(parent)?;
+            let wide = wide_path(Path::new(name))?;
+            let mut child = ItemIds(Vec::with_capacity(1));
+            let mut relative: *mut ITEMIDLIST = std::ptr::null_mut();
+            let mut attributes = 0u32;
+            // SAFETY: `wide` is NUL-terminated and outlives the call; `relative` and
+            // `attributes` are live locals; `child` then owns the allocation.
+            let parsed = unsafe {
+                folder.ParseDisplayName(
+                    HWND::default(),
+                    None::<&IBindCtx>,
+                    PCWSTR(wide.as_ptr()),
+                    None,
+                    &mut relative,
+                    &mut attributes,
+                )
+            };
+            let relative = child.push(relative)?;
+            parsed.ok()?;
+            // SAFETY: both are live item IDs (the parent owned by `parents`, the child by
+            // `child`); `ILCombine` returns a new allocation that `ids` then owns.
+            ids.push(unsafe { ILCombine(Some(*parent_id), Some(relative)) })?;
+        }
+        Some(ids)
+    }
+
+    /// The absolute item ID of `path`, or null. The caller owns it.
+    fn parse_absolute(path: &Path) -> Option<*mut ITEMIDLIST> {
+        let wide = wide_path(path)?;
+        let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+        // SAFETY: `wide` is NUL-terminated and outlives the call; `pidl` is a live local that
+        // receives an allocation the caller then owns.
+        let parsed = unsafe {
+            SHParseDisplayName(PCWSTR(wide.as_ptr()), None::<&IBindCtx>, &mut pidl, 0, None)
+        };
+        if parsed.is_err() {
+            if !pidl.is_null() {
+                // SAFETY: a shell allocation nobody else holds.
+                unsafe { CoTaskMemFree(Some(pidl as *const c_void)) };
+            }
+            return None;
+        }
+        Some(pidl)
     }
 
     /// A successful `OleInitialize`, balanced on drop.
@@ -1254,42 +1374,36 @@ mod win {
         }
     }
 
-    fn data_object_for(paths: &[PathBuf]) -> Option<(IDataObject, PidlList)> {
-        let mut pidls = PidlList(Vec::with_capacity(paths.len()));
-        for path in paths {
-            let wide = wide_path(path)?;
-            let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
-            // SAFETY: `wide` is NUL-terminated and outlives the call; `pidl` is a live local that
-            // receives an allocation `PidlList` then owns.
-            let parsed = unsafe {
-                SHParseDisplayName(PCWSTR(wide.as_ptr()), None::<&IBindCtx>, &mut pidl, 0, None)
-            };
-            if parsed.is_err() || pidl.is_null() {
-                return None;
-            }
-            pidls.0.push(pidl);
+    /// A shell data object for absolute item IDs. No disk access: it copies the IDs, and the
+    /// file list (CF_HDROP) is made only when a drop target asks for it. Rooted at the desktop,
+    /// so items from different folders (search results) travel together; a null root would
+    /// give no CF_HDROP.
+    fn data_object_for(ids: &ItemIds) -> Option<IDataObject> {
+        // The desktop's own item ID is the empty list: a zero `cb`, two zero bytes (four here).
+        let desktop = [0u16; 2];
+        let raw: Vec<*const ITEMIDLIST> = ids.0.iter().map(|p| p.cast_const()).collect();
+        // SAFETY: `desktop` is a valid empty item ID list and every pointer in `raw` is a live
+        // absolute item ID owned by `ids`; both outlive the call, which copies them.
+        unsafe {
+            SHCreateDataObject(
+                Some(desktop.as_ptr().cast::<ITEMIDLIST>()),
+                Some(&raw),
+                None::<&IDataObject>,
+            )
         }
-        let raw: Vec<*const ITEMIDLIST> = pidls.0.iter().map(|p| p.cast_const()).collect();
-        // SAFETY: every pointer in `raw` is a live absolute PIDL owned by `pidls`, which outlives
-        // the call; the array it produces holds its own references.
-        let array: IShellItemArray = unsafe { SHCreateShellItemArrayFromIDLists(&raw) }.ok()?;
-        // SAFETY: plain COM call on a live array; the handler GUID is a constant and no bind
-        // context is passed.
-        let data =
-            unsafe { array.BindToHandler::<_, IDataObject>(None::<&IBindCtx>, &BHID_DataObject) };
-        Some((data.ok()?, pidls))
+        .ok()
     }
 
-    pub(super) fn drag_out(hwnd: isize, paths: &[PathBuf]) -> DragOutcome {
+    pub(super) fn drag_out(hwnd: isize, ids: &ItemIds) -> DragOutcome {
         ensure_com();
         let Some(_ole) = OleGuard::new() else {
             return DragOutcome::Cancelled;
         };
         let started = std::time::Instant::now();
-        let Some((data, _pidls)) = data_object_for(paths) else {
+        let Some(data) = data_object_for(ids) else {
             return DragOutcome::Cancelled;
         };
-        tracing::debug!(items = paths.len(), took = ?started.elapsed(), "drag out: data object");
+        tracing::debug!(items = ids.0.len(), took = ?started.elapsed(), "drag out: data object");
         let allowed = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
         // SAFETY: `data` is a live data object and OLE is initialised on this thread; a null drop
         // source selects the shell's default. The call runs the modal loop and returns the effect.
@@ -1299,6 +1413,65 @@ mod win {
         match result {
             Ok(effect) => outcome_from_effect(effect.0),
             Err(_) => DragOutcome::Cancelled,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
+        use windows::Win32::System::Ole::{CF_HDROP, ReleaseStgMedium};
+        use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+
+        /// The file list a drop target reads from the data object.
+        fn dropped_files(data: &IDataObject) -> Vec<PathBuf> {
+            let format = FORMATETC {
+                cfFormat: CF_HDROP.0,
+                ptd: std::ptr::null_mut(),
+                dwAspect: DVASPECT_CONTENT.0,
+                lindex: -1,
+                tymed: TYMED_HGLOBAL.0 as u32,
+            };
+            // SAFETY: test-only reads of a live data object; the medium is released below.
+            unsafe {
+                let mut medium = data.GetData(&format).expect("CF_HDROP");
+                let drop = HDROP(medium.u.hGlobal.0);
+                let count = DragQueryFileW(drop, u32::MAX, None);
+                let mut files = Vec::new();
+                for index in 0..count {
+                    let mut name = [0u16; 1024];
+                    let len = DragQueryFileW(drop, index, Some(&mut name)) as usize;
+                    files.push(PathBuf::from(OsString::from_wide(&name[..len])));
+                }
+                ReleaseStgMedium(&mut medium);
+                files
+            }
+        }
+
+        /// A2b: item IDs made on a COM worker thread, for files in two folders, give a data
+        /// object whose file list names every file in order; one missing file fails the lot.
+        #[test]
+        fn a_drag_of_many_files_from_two_folders_lists_them_all() {
+            let root =
+                std::env::temp_dir().join(format!("da-drag-out-test-{}", std::process::id()));
+            let mut paths = Vec::new();
+            for folder in ["a", "b"] {
+                let dir = root.join(folder);
+                std::fs::create_dir_all(&dir).unwrap();
+                for n in 0..150 {
+                    let path = dir.join(format!("f{n}.txt"));
+                    std::fs::write(&path, b"x").unwrap();
+                    paths.push(path);
+                }
+            }
+            let ids = crate::platform::com_thread::run(|| item_ids(&paths)).expect("item ids");
+            ensure_com();
+            let data = data_object_for(&ids).expect("data object");
+            assert_eq!(dropped_files(&data), paths);
+
+            paths.push(root.join("a").join("gone.txt"));
+            assert!(crate::platform::com_thread::run(|| item_ids(&paths)).is_none());
+            let _ = std::fs::remove_dir_all(&root);
         }
     }
 }

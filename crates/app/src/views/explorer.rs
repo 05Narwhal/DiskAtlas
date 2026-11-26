@@ -2468,8 +2468,13 @@ impl Explorer {
             return;
         };
         // Never inside this handler (spec x8 §1): the task runs from GPUI's posted message,
-        // with nothing borrowed, so the drag loop's nested messages reach GPUI safely.
+        // with nothing borrowed, so the drag loop's nested messages reach GPUI safely. The item
+        // IDs are made on the background executor first: they touch the disk (A2b).
         cx.spawn_in(window, async move |this, cx| {
+            let drag = cx
+                .background_executor()
+                .spawn(async move { drag.prepare() })
+                .await;
             let outcome = drag.run();
             tracing::debug!(?outcome, "drag out ended");
             this.update(cx, |this, cx| this.dragged_out(outcome, cx))

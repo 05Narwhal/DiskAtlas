@@ -10,6 +10,15 @@ The committed `Cargo.toml` points at atlas crates `0.1` by path; the local crate
 
 None asked yet.
 
+## A2b (session 4, 2026-11-26): stall fixed; in-process drop crash found, open (A2c)
+
+- Unsafe from lane B: none asked. A2b adds `unsafe impl Send for ItemIds` and the shell calls in `win::item_ids`/`data_object_for`, all with `// SAFETY:`; accepted by the lane A lead.
+- **Stall fixed** (spec "Changes during build", A2b lines, with the probe numbers): `DragOut::prepare` on the background executor (paths checked + item IDs on a `com_thread` worker), `SHCreateDataObject` on the UI thread. 1,000 files by hand: 157–217 ms off the UI thread, **18–21 ms on it** (was 4.28 s); moved, source re-listed empty. Test `a_drag_of_many_files_from_two_folders_lists_them_all` (300 files in two folders → CF_HDROP lists all in order; one missing file → no IDs). Focused tests, clippy `-D warnings`, fmt clean.
+- **Crash found:** dropping onto a second Disk Atlas window (same process, `--new-window`) kills the app, with the old data object too. Cause traced with cdb to GPUI's `DragEnter` dereferencing the HGLOBAL (spec, A2b crash line, options a–c). **Asked Julian** which fix (a: patch GPUI; b: our own `IDataObject` wrapper giving a movable CF_HDROP, recommended, no GPUI patch; c: no drops onto our own windows). Until fixed, a drag to a second window of the same instance crashes it.
+- Incident, no harm: the first 1,000-file drag landed in **lane B's** debug window (topmost over my target at that point; it ignored the drop, GPUI answers "copy" for any drop). Checked: nothing copied into `C:\Users\Julian` (depth 2). Next time, check `WindowFromPoint` at the drop point before dragging.
+- Not checked by hand (A2c): desktop, Explorer, Ctrl copy and Escape with the new data object, the no-host-path toast. Settings backed up and restored (only folder history had changed). No Disk Atlas of lane A left running.
+- Helpers in this session's scratchpad (may be gone): `a2probe.ps1`, `droptarget.ps1`, `a2launch.ps1` (instance `x8a`), `twowin.ps1` (`-Debug` attaches cdb from the WinDbg package: `C:\Program Files\WindowsApps\Microsoft.WinDbg_1.2611.4001.0_x64__8wekyb3d8bbwe\amd64\cdb.exe`). Launch with `DISK_ATLAS_INSTANCE=x8a`, or the launch goes to lane B's app.
+
 ## A2: drag out (session 3, 2026-11-26), working; 1,000-item stall open (A2b)
 
 - Unsafe from lane B: none asked (B1 added none). A2 adds **no new `unsafe`** (the probe's `GetAsyncKeyState` was removed); `DragOut` reuses the existing `win::drag_out`.
