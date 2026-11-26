@@ -41,6 +41,15 @@ use crate::components::command_bar::{self, BarFacts, Cmd, Press};
 use crate::components::compress_sheet::{self, CompressSheet, CompressSheetEvent};
 use crate::components::customize;
 use crate::components::drag_ghost::{DragGhost, Look as DragLook};
+
+/// What an item drag that reaches the window's edge carries.
+enum Leaving {
+    /// Rows of the computer's own filesystem: their paths, and the ghost for the OS drag.
+    Host(Vec<std::path::PathBuf>, Option<DragLook>),
+    /// Rows of a disk, an image or an archive (`None` when nothing could be read): staged
+    /// before the drop (x9 D1).
+    Volume(Option<transfers::Selection>, Option<DragLook>),
+}
 use crate::components::file_row::{
     FileRow, FolderCache, columns, fit_width, folder_cell, kind_cell, modified_cell, name_cell,
     resizable, resource_cell, row_frame, size_cell,
@@ -2201,7 +2210,7 @@ impl Explorer {
                     let selection =
                         this.update(cx, |this, cx| this.drag_start_entries(position, cx));
                     let count = selection.as_ref().map_or(1, |s| s.items.len().max(1));
-                    dragged.set(selection);
+                    dragged.set(selection, name.clone(), glyph);
                     cx.new(|_| DragGhost {
                         name: name.clone(),
                         glyph,
@@ -2436,21 +2445,26 @@ impl Explorer {
 
     /// An item drag moved: when it has left the window it hands over to the OS drag, so it can
     /// land in another Disk Atlas window, on the desktop or in another app (spec x8 §3). Rows
-    /// with no host path end at the edge with a toast. Windows only; elsewhere the drag stays
-    /// inside the window.
+    /// of a disk, an image or an archive are staged in the cache first (x9 D1); a drag with
+    /// nothing to hand over ends at the edge with a toast. Windows only; elsewhere the drag
+    /// stays inside the window.
     fn leave_window(
         &mut self,
         at: gpui::Point<Pixels>,
-        paths: Option<(Vec<std::path::PathBuf>, Option<DragLook>)>,
+        leaving: Leaving,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !cfg!(windows) {
             return;
         }
-        let step = self
-            .departure
-            .step(at, window.viewport_size(), paths.is_some());
+        let can_leave = match &leaving {
+            Leaving::Host(paths, _) => !paths.is_empty(),
+            Leaving::Volume(selection, _) => {
+                selection.is_some() && crate::state::drag_stage::root().is_some()
+            }
+        };
+        let step = self.departure.step(at, window.viewport_size(), can_leave);
         if step == dnd::HandOver::Stay {
             return;
         }
@@ -2459,10 +2473,18 @@ impl Explorer {
         cx.stop_active_drag(window);
         self.collapse_on_release = None;
         self.spring = None;
-        let Some((paths, look)) = paths else {
+        if step == dnd::HandOver::Refuse {
             self.ops_notice = Some(dnd::NO_HOST_DRAG.into());
             cx.notify();
             return;
+        }
+        let (paths, look) = match leaving {
+            Leaving::Host(paths, look) => (paths, look),
+            Leaving::Volume(Some(selection), look) => {
+                self.stage_out(selection, look, window, cx);
+                return;
+            }
+            Leaving::Volume(None, _) => return,
         };
         let Some(drag) = crate::platform::shell::DragOut::new(window, paths, look) else {
             return;
@@ -2479,6 +2501,37 @@ impl Explorer {
             tracing::debug!(?outcome, "drag out ended");
             this.update(cx, |this, cx| this.dragged_out(outcome, cx))
                 .ok();
+        })
+        .detach();
+    }
+
+    /// Rows of a disk, an image or an archive left the window (x9 D1): they are copied into a
+    /// stage folder while the OS drag runs, and the drop waits for that copy.
+    fn stage_out(
+        &mut self,
+        selection: transfers::Selection,
+        look: Option<DragLook>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = crate::platform::shell::StagedDragOut::new(window, selection, look) else {
+            return;
+        };
+        // As for host paths: never inside this handler (spec x8 §1).
+        cx.spawn_in(window, async move |this, cx| {
+            let drag = cx
+                .background_executor()
+                .spawn(async move { drag.prepare() })
+                .await;
+            let (outcome, notice) = drag.run();
+            tracing::debug!(?outcome, "staged drag out ended");
+            if let Some(notice) = notice {
+                this.update(cx, |this, cx| {
+                    this.ops_notice = Some(notice.into());
+                    cx.notify();
+                })
+                .ok();
+            }
         })
         .detach();
     }
@@ -4275,13 +4328,22 @@ impl Render for Explorer {
                     let look = face.map(|(name, glyph)| {
                         DragLook::new(&name, glyph, paths.len().max(1), window, cx)
                     });
-                    this.leave_window(at, Some((paths, look)), window, cx);
+                    this.leave_window(at, Leaving::Host(paths, look), window, cx);
                 }
             }),
         )
         .on_drag_move(cx.listener(
             |this, event: &gpui::DragMoveEvent<DragEntries>, window, cx| {
-                this.leave_window(event.event.position, None, window, cx);
+                let at = event.event.position;
+                if dnd::outside(at, window.viewport_size()) {
+                    let drag = event.drag(cx);
+                    let selection = drag.get();
+                    let count = selection.as_ref().map_or(1, |s| s.items.len().max(1));
+                    let look = drag
+                        .face()
+                        .map(|(name, glyph)| DragLook::new(&name, glyph, count, window, cx));
+                    this.leave_window(at, Leaving::Volume(selection, look), window, cx);
+                }
             },
         ))
         .on_drop(cx.listener(|this, dragged: &DragPaths, window, cx| {

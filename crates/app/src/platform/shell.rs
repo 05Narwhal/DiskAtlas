@@ -405,6 +405,113 @@ impl Drop for DragOut {
     }
 }
 
+/// An OLE drag of rows with no host path (a disk, an image, an archive) to other apps (x9 D1).
+/// Like [`DragOut`], but the rows are copied into a stage folder in the app's cache while the
+/// user drags (`state::drag_stage`), and the drop waits for that copy. Made in the handler,
+/// prepared on the background executor, run on the UI thread outside any update.
+pub struct StagedDragOut {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    hwnd: isize,
+    #[cfg(windows)]
+    selection: Option<crate::state::transfers::Selection>,
+    #[cfg(windows)]
+    look: Option<crate::components::drag_ghost::Look>,
+    #[cfg(windows)]
+    picture: Option<crate::components::drag_ghost::Picture>,
+    #[cfg(windows)]
+    staging: Option<std::sync::Arc<crate::state::drag_stage::Staging>>,
+    #[cfg(windows)]
+    predicted: Vec<PathBuf>,
+    /// Why the drag cannot start, from `prepare`.
+    #[cfg(windows)]
+    error: Option<String>,
+}
+
+impl StagedDragOut {
+    /// `None` off Windows or when the window has no Win32 handle.
+    pub fn new(
+        window: &Window,
+        selection: crate::state::transfers::Selection,
+        look: Option<crate::components::drag_ghost::Look>,
+    ) -> Option<StagedDragOut> {
+        #[cfg(windows)]
+        {
+            let hwnd = win::hwnd(window)?;
+            DRAGGING_OUT.store(true, std::sync::atomic::Ordering::Relaxed);
+            Some(StagedDragOut {
+                hwnd,
+                selection: Some(selection),
+                look,
+                picture: None,
+                staging: None,
+                predicted: Vec::new(),
+                error: None,
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (window, selection, look);
+            None
+        }
+    }
+
+    /// Makes the stage folder, starts the copy into it and paints the drag image. It touches
+    /// the disk: call it on the background executor.
+    pub fn prepare(self) -> StagedDragOut {
+        #[cfg(windows)]
+        {
+            use crate::state::drag_stage;
+            let mut this = self;
+            let Some(selection) = this.selection.take() else {
+                return this;
+            };
+            let folder = drag_stage::root()
+                .ok_or_else(|| "the app's cache folder is not known".to_owned())
+                .and_then(|root| drag_stage::new_folder(&root).map_err(|e| e.to_string()));
+            match folder {
+                Ok(dir) => {
+                    this.predicted = drag_stage::predicted(&dir, &selection.items);
+                    this.staging = Some(drag_stage::Staging::start(selection, dir));
+                    this.picture = this
+                        .look
+                        .take()
+                        .and_then(|look| crate::components::drag_ghost::picture(&look));
+                }
+                Err(error) => this.error = Some(error),
+            }
+            this
+        }
+        #[cfg(not(windows))]
+        self
+    }
+
+    /// Runs the drag and waits for the drop: what the target did, and words for the user when
+    /// something went wrong or was left out.
+    pub fn run(self) -> (DragOutcome, Option<String>) {
+        #[cfg(windows)]
+        {
+            if let Some(error) = &self.error {
+                return (
+                    DragOutcome::Cancelled,
+                    Some(format!("The items could not be prepared: {error}.")),
+                );
+            }
+            let Some(staging) = &self.staging else {
+                return (DragOutcome::Cancelled, None);
+            };
+            win::drag_out_staged(self.hwnd, &self.predicted, staging, self.picture.as_ref())
+        }
+        #[cfg(not(windows))]
+        (DragOutcome::Cancelled, None)
+    }
+}
+
+impl Drop for StagedDragOut {
+    fn drop(&mut self) {
+        DRAGGING_OUT.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Largest bitmap edge accepted from the shell.
 #[cfg_attr(not(windows), allow(dead_code))]
 const MAX_EDGE: i64 = 4096;
@@ -1549,6 +1656,65 @@ mod win {
         }
     }
 
+    /// The drag of staged rows (x9 D1): an empty shell data object holds the drag image and our
+    /// CF_HDROP (the predicted paths, then the real ones once the copy has ended), and our drop
+    /// source holds the drop until then. Copy only: the source volume is only read, and the
+    /// target's "Move" would read as moving off the disk. A drag that ends with no drop throws
+    /// the stage folder away.
+    pub(super) fn drag_out_staged(
+        hwnd: isize,
+        predicted: &[PathBuf],
+        staging: &std::sync::Arc<crate::state::drag_stage::Staging>,
+        picture: Option<&Picture>,
+    ) -> (DragOutcome, Option<String>) {
+        use crate::platform::drop_data::{StagedSource, movable_hdrop, set_hdrop};
+        ensure_com();
+        let Some(_ole) = OleGuard::new() else {
+            staging.discard();
+            return (DragOutcome::Cancelled, None);
+        };
+        // SAFETY: no folder and no items: the shell makes an empty data object, a store for
+        // the formats set on it. OLE is initialised on this thread.
+        let inner = unsafe { SHCreateDataObject(None, None, None::<&IDataObject>) };
+        let Ok(inner) = inner else {
+            staging.discard();
+            return (DragOutcome::Cancelled, None);
+        };
+        let data: IDataObject = movable_hdrop(inner);
+        if let Err(error) = set_hdrop(&data, predicted) {
+            tracing::debug!(%error, "drag out: file list refused");
+            staging.discard();
+            return (DragOutcome::Cancelled, None);
+        }
+        let imaged = picture.is_some_and(|picture| set_drag_image(&data, picture));
+        let notice = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let source: IDropSource = StagedSource {
+            staging: std::sync::Arc::clone(staging),
+            data: data.clone(),
+            notice: std::sync::Arc::clone(&notice),
+        }
+        .into();
+        tracing::debug!(
+            items = predicted.len(),
+            imaged,
+            "drag out: staged data object"
+        );
+        // SAFETY: `data` and `source` are live COM objects and OLE is initialised on this
+        // thread. The call runs the modal loop and returns the effect.
+        let result = unsafe { SHDoDragDrop(Some(hwnd_of(hwnd)), &data, &source, DROPEFFECT_COPY) };
+        tracing::debug!(?result, "drag out: staged loop ended");
+        let outcome = match result {
+            Ok(effect) if effect.0 & 7 != 0 => outcome_from_effect(effect.0),
+            Ok(_) => outcome_from_effect(stored_effect(&data)),
+            Err(_) => DragOutcome::Cancelled,
+        };
+        if outcome == DragOutcome::Cancelled {
+            staging.discard();
+        }
+        let notice = notice.lock().ok().and_then(|mut held| held.take());
+        (outcome, notice)
+    }
+
     /// The effect a target stored on `data` once the loop ended: "Logical Performed DropEffect"
     /// when it is set to an effect, else "Performed DropEffect", else none (0).
     fn stored_effect(data: &IDataObject) -> u32 {
@@ -1700,6 +1866,45 @@ mod win {
             // A normal target (GlobalLock on the handle) still reads the same list.
             assert_eq!(dropped_files(&data), paths);
             let _ = std::fs::remove_dir_all(&root);
+        }
+
+        /// x9 D1: the staged drag's empty shell data object keeps the file list set on it, a
+        /// second list replaces the first (predicted, then real), and both readers see it, GPUI's
+        /// pointer read included. The paths need not exist.
+        #[test]
+        fn a_staged_drag_hands_out_the_file_list_set_on_it() {
+            use crate::platform::drop_data::{movable_hdrop, set_hdrop};
+            ensure_com();
+            // SAFETY: test-only; an empty shell data object.
+            let inner = unsafe { SHCreateDataObject(None, None, None::<&IDataObject>) }
+                .expect("empty data object");
+            let data = movable_hdrop(inner);
+            let first = vec![PathBuf::from(r"C:\stage\a.txt")];
+            set_hdrop(&data, &first).expect("first list");
+            assert_eq!(dropped_files(&data), first);
+            let real = vec![
+                PathBuf::from(r"C:\stage\a.txt"),
+                PathBuf::from(r"C:\stage\._a.txt"),
+                PathBuf::from(r"C:\stage\Folder"),
+            ];
+            set_hdrop(&data, &real).expect("real list");
+            assert_eq!(dropped_files(&data), real);
+            let format = FORMATETC {
+                cfFormat: CF_HDROP.0,
+                ptd: std::ptr::null_mut(),
+                dwAspect: DVASPECT_CONTENT.0,
+                lindex: -1,
+                tymed: TYMED_HGLOBAL.0 as u32,
+            };
+            // SAFETY: test-only, as in the test above: GPUI's own read on a movable block.
+            let count = unsafe {
+                let mut medium = data.GetData(&format).expect("CF_HDROP");
+                let hdrop = *(medium.u.hGlobal.0 as *mut HDROP);
+                let count = DragQueryFileW(hdrop, u32::MAX, None);
+                ReleaseStgMedium(&mut medium);
+                count
+            };
+            assert_eq!(count, 3);
         }
 
         /// Stores `bytes` on `data` under the format `name`, the way a drop target does.

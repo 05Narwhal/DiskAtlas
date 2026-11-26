@@ -57,13 +57,28 @@ impl DragPaths {
 #[derive(Clone, Default)]
 pub struct DragEntries {
     selection: std::sync::Arc<std::sync::Mutex<Option<crate::state::transfers::Selection>>>,
+    /// The ghost's name and glyph, for the OS drag image when the drag leaves the window.
+    face: std::sync::Arc<std::sync::Mutex<Option<(gpui::SharedString, crate::theme::Glyph)>>>,
 }
 
 impl DragEntries {
-    pub fn set(&self, selection: Option<crate::state::transfers::Selection>) {
+    pub fn set(
+        &self,
+        selection: Option<crate::state::transfers::Selection>,
+        name: gpui::SharedString,
+        glyph: crate::theme::Glyph,
+    ) {
         if let Ok(mut held) = self.selection.lock() {
             *held = selection;
         }
+        if let Ok(mut face) = self.face.lock() {
+            *face = Some((name, glyph));
+        }
+    }
+
+    /// The ghost's name and glyph, once the drag has started.
+    pub fn face(&self) -> Option<(gpui::SharedString, crate::theme::Glyph)> {
+        self.face.lock().ok().and_then(|face| face.clone())
     }
 
     pub fn get(&self) -> Option<crate::state::transfers::Selection> {
@@ -197,7 +212,8 @@ pub enum HandOver {
     Stay,
     /// Host items left the window: end GPUI's drag and start the OS drag with them.
     Os,
-    /// Items with no host path left the window: end the drag and say why.
+    /// Items that cannot leave left the window (nothing to hand over): end the drag and say
+    /// why.
     Refuse,
 }
 
@@ -214,7 +230,7 @@ impl Departure {
     }
 
     /// A drag move at `at` (window coordinates) in a window of `size`; `host` when the items
-    /// have host paths.
+    /// can be handed to the OS (host paths, or rows that can be staged, x9 D1).
     pub fn step(
         &mut self,
         at: gpui::Point<gpui::Pixels>,
@@ -235,9 +251,10 @@ pub fn outside(at: gpui::Point<gpui::Pixels>, size: gpui::Size<gpui::Pixels>) ->
     at.x < zero || at.y < zero || at.x >= size.width || at.y >= size.height
 }
 
-/// What the toast says when items with no host path reach the window's edge.
+/// What the toast says when items that cannot be handed over reach the window's edge: nothing
+/// readable is selected, or the cache folder that stages them is unknown.
 pub const NO_HOST_DRAG: &str =
-    "Items on this disk can only be dragged within Disk Atlas. Use Copy to… to put them elsewhere.";
+    "These items can only be dragged within Disk Atlas. Use Copy to… to put them elsewhere.";
 
 /// A pinned sidebar row being dragged, for reordering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

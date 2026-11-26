@@ -25,6 +25,7 @@ pub mod compress;
 pub mod device_access;
 pub mod device_sizes;
 pub mod dnd;
+pub mod drag_stage;
 pub mod extras;
 pub mod facts;
 pub mod goto;
