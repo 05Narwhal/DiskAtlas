@@ -167,26 +167,81 @@ impl DropRequests {
 
 /// A folder under a drag: the selection fill at low opacity and a 1 px outline (§9).
 pub fn drop_style(style: gpui::StyleRefinement, cx: &gpui::App) -> gpui::StyleRefinement {
+    drop_style_at(style, cx, 1.0)
+}
+
+/// [`drop_style`] at `strength` (`1.0` at rest, less while the outline flashes before a folder
+/// springs open, `x9` item 16).
+pub fn drop_style_at(
+    style: gpui::StyleRefinement,
+    cx: &gpui::App,
+    strength: f32,
+) -> gpui::StyleRefinement {
     use gpui::prelude::*;
     let colors = crate::theme::Theme::get(cx).colors;
     style
-        .bg(colors.mark.opacity(0.16))
+        .bg(colors.mark.opacity(0.16 * strength))
         .border_1()
-        .border_color(colors.mark)
+        .border_color(colors.mark.opacity(strength))
+}
+
+/// The outline of a drop target that springs open: flashes while the wait ends, and asks for
+/// frames while it does.
+fn spring_style(
+    style: gpui::StyleRefinement,
+    key: &super::spring::Key,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) -> gpui::StyleRefinement {
+    let reduced = crate::theme::motion::reduced(cx);
+    let (strength, animating) = super::spring::SpringState::strength(cx, key, reduced);
+    if animating {
+        window.request_animation_frame();
+    }
+    drop_style_at(style, cx, strength)
+}
+
+/// Draws `element` as a drop target at `strength`, as [`drop_style_at`] does for a style.
+pub fn mark<E: gpui::Styled>(element: E, colors: &crate::theme::Colors, strength: f32) -> E {
+    element
+        .bg(colors.mark.opacity(0.16 * strength))
+        .border_1()
+        .border_color(colors.mark.opacity(strength))
+}
+
+/// Tells the spring whether a drag of type `T` is over `key`'s element.
+fn spring_hover<T: 'static>(
+    key: super::spring::Key,
+) -> impl Fn(&gpui::DragMoveEvent<T>, &mut gpui::Window, &mut gpui::App) {
+    move |event, _, cx| {
+        if event.bounds.contains(&event.event.position) {
+            super::spring::SpringState::over(cx, Some(key.clone()));
+        } else {
+            super::spring::SpringState::leave(cx, &key);
+        }
+    }
 }
 
 /// Makes `element` take drops of rows and files from other programs into the host folder
-/// `target`, through [`DropRequests`].
+/// `target`, through [`DropRequests`]. Held over for a while, the folder opens (spring-loading).
 pub fn accept_drops(
     element: gpui::Stateful<gpui::Div>,
     target: PathBuf,
 ) -> gpui::Stateful<gpui::Div> {
+    use super::spring::Key;
     use gpui::prelude::*;
-    let (a, b, c) = (target.clone(), target.clone(), target);
+    let (a, b, c) = (target.clone(), target.clone(), target.clone());
+    let key = Key::Path(target);
+    let (k1, k2, k3) = (key.clone(), key.clone(), key.clone());
     element
-        .drag_over::<DragPaths>(|style, _, _, cx| drop_style(style, cx))
-        .drag_over::<gpui::ExternalPaths>(|style, _, _, cx| drop_style(style, cx))
-        .drag_over::<DragEntries>(|style, _, _, cx| drop_style(style, cx))
+        .drag_over::<DragPaths>(move |style, _, window, cx| spring_style(style, &k1, window, cx))
+        .drag_over::<gpui::ExternalPaths>(move |style, _, window, cx| {
+            spring_style(style, &k2, window, cx)
+        })
+        .drag_over::<DragEntries>(move |style, _, window, cx| spring_style(style, &k3, window, cx))
+        .on_drag_move(spring_hover::<DragPaths>(key.clone()))
+        .on_drag_move(spring_hover::<gpui::ExternalPaths>(key.clone()))
+        .on_drag_move(spring_hover::<DragEntries>(key))
         .on_drop(move |dragged: &DragEntries, _, cx| {
             if let Some(selection) = dragged.get() {
                 DropRequests::push_entries(cx, selection, c.clone());

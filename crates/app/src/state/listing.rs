@@ -1694,6 +1694,11 @@ impl Listing {
         &self.sources
     }
 
+    /// The navigation this listing follows (a spring-loaded folder steps it forward and back).
+    pub fn navigation(&self) -> &Entity<Navigation> {
+        &self.navigation
+    }
+
     /// Goes to the host folder `path` (the toast's "Show" after an extract or a compress).
     pub fn show_host_folder(&self, path: std::path::PathBuf, cx: &mut App) {
         super::goto::go_to_host(&self.sources, &self.navigation, path, cx);

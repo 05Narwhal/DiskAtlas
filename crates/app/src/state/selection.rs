@@ -250,7 +250,6 @@ mod tests {
             s.apply_marquee(&base, &hits, true);
         }
         let each = started.elapsed() / 20;
-        eprintln!("marquee step over 100000 rows: {each:?}");
         assert_eq!(s.count(), 100_000);
         assert!(each < std::time::Duration::from_millis(8), "{each:?}");
     }

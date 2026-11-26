@@ -66,6 +66,7 @@ pub mod size_fade;
 pub mod sizes;
 pub mod sources;
 pub mod space_map;
+pub mod spring;
 pub mod strip;
 pub mod thumb_cache;
 pub mod thumbnails;

@@ -221,6 +221,19 @@ pub static SETTINGS: &[SettingDef] = &[
         "home",
     ),
     choice(
+        "spring_delay",
+        Section::General,
+        "Open folders while dragging",
+        "Hold a dragged item over a folder and its outline flashes, then the folder opens",
+        &[
+            ("off", "Off"),
+            ("short", "Short"),
+            ("medium", "Medium"),
+            ("long", "Long"),
+        ],
+        "medium",
+    ),
+    choice(
         "size_units",
         Section::General,
         "Size units",

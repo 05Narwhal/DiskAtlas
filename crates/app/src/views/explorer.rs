@@ -82,6 +82,7 @@ use crate::state::rename::RenameEdit;
 use crate::state::search::{Search, SearchEvent};
 use crate::state::selection::Selection;
 use crate::state::sources::{Availability, ExtractRequest, SourceId};
+use crate::state::spring::{self, Key as SpringKey, SpringState};
 use crate::state::thumbnails::{self, Key, Origin, Thumbnails, Wait, Want};
 use crate::state::transfers::{self, Finished, Spec, Transfers, TransfersEvent, Work};
 use crate::state::view::{ViewEvent, ViewMode, ViewState};
@@ -92,7 +93,7 @@ use crate::theme::{
     scale::{Density, radius, size, space, text},
 };
 use disk_atlas_lib::search::kind::classify_entry;
-use gpui::{ExternalPaths, Stateful};
+use gpui::{AnimationExt as _, ExternalPaths, Stateful};
 
 /// What a row or tile is wrapped in for drag and drop.
 type Decorate = Box<dyn FnOnce(Stateful<Div>) -> Stateful<Div> + 'static>;
@@ -640,8 +641,13 @@ pub struct Explorer {
     shown_depth: usize,
     /// The new folder's listing coming in.
     slide: Option<Slide>,
-    /// The folder row a drag has hovered over, which opens after [`SPRING_DELAY`].
-    spring: Option<usize>,
+    /// What a drag over the list would drop on (x9 item 10), drawn while the drag lasts.
+    drop_target: Option<DropTarget>,
+    /// Folders a drag has sprung open since it started; the window steps back that many when it
+    /// ends (x9 item 16).
+    spring_opens: usize,
+    /// Whether a task waits for the drag to end to step back.
+    spring_watch: bool,
     /// When the list last auto-scrolled under a drag.
     last_edge_scroll: Option<Instant>,
     /// The marquee, from the press that may start it to the release (x9 item 19).
@@ -676,8 +682,13 @@ struct Marquee {
 /// How often the marquee scrolls the list while the pointer waits near an edge.
 const MARQUEE_TICK: Duration = Duration::from_millis(16);
 
-/// How long a drag hovers over a folder before it opens (spring-loading).
-const SPRING_DELAY: Duration = Duration::from_millis(700);
+/// What a drag held over the list would drop on (x9 item 10): the folder row or tile under the
+/// pointer (a row only in its Name column), or else the folder the list shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DropTarget {
+    Row(usize),
+    Here,
+}
 
 /// The band at the list's top and bottom edge where a drag scrolls it, and the pause between
 /// steps.
@@ -727,6 +738,11 @@ impl Explorer {
                 }
                 for (selection, target) in dnd::DropRequests::take_entries(cx) {
                     this.copy_out_to(selection, target, window, cx);
+                }
+            }),
+            cx.observe_global_in::<SpringState>(window, |this, window, cx| {
+                if let Some(key) = SpringState::take_fired(cx) {
+                    this.spring_open(key, window, cx);
                 }
             }),
             cx.observe_global::<DeviceAccess>(|_, cx| cx.notify()),
@@ -831,7 +847,9 @@ impl Explorer {
             label_task: None,
             mac_labels: std::collections::HashMap::new(),
             slide: None,
-            spring: None,
+            drop_target: None,
+            spring_opens: 0,
+            spring_watch: false,
             last_edge_scroll: None,
             marquee: None,
             departure: dnd::Departure::default(),
@@ -2250,7 +2268,10 @@ impl Explorer {
                 .portable_row_folder(position, cx)
                 .is_some_and(|target| target.writer.writable());
             let on_files = cx.listener(move |this, dragged: &DragPaths, window, cx| {
-                if let Some(target) = this.listing.read(cx).portable_row_folder(position, cx) {
+                if !this.drop_is_for_row(position, window, cx) {
+                    this.drop_paths_here(dragged, window, cx);
+                } else if let Some(target) = this.listing.read(cx).portable_row_folder(position, cx)
+                {
                     let paths = dragged
                         .get()
                         .iter()
@@ -2261,37 +2282,55 @@ impl Explorer {
             });
             let on_external_files =
                 cx.listener(move |this, dropped: &ExternalPaths, window, cx| {
-                    if let Some(target) = this.listing.read(cx).portable_row_folder(position, cx) {
+                    if !this.drop_is_for_row(position, window, cx) {
+                        this.drop_external_here(dropped, window, cx);
+                    } else if let Some(target) =
+                        this.listing.read(cx).portable_row_folder(position, cx)
+                    {
                         this.copy_to_device(dropped.paths().to_vec(), target, window, cx);
                     }
                 });
+            let (mark, colors) = (self.row_mark(position, cx), Theme::get(cx).colors);
             return Some(Box::new(move |element: Stateful<Div>| {
                 let element = element.on_click(on_release_only);
                 if takes_files {
-                    element
-                        .drag_over::<DragPaths>(|style, _, _, cx| dnd::drop_style(style, cx))
-                        .drag_over::<ExternalPaths>(|style, _, _, cx| dnd::drop_style(style, cx))
-                        .on_drop(on_files)
-                        .on_drop(on_external_files)
+                    let element = match mark {
+                        Some(strength) => dnd::mark(element, &colors, strength),
+                        None => element,
+                    };
+                    element.on_drop(on_files).on_drop(on_external_files)
                 } else {
                     element
                 }
             }));
         }
         let archive = listing.is_archive_row(position);
+        // A drop on the rest of the row, outside its Name column, is for the open folder.
         let on_entries = cx.listener(move |this, dragged: &DragEntries, window, cx| {
+            if !this.drop_is_for_row(position, window, cx) {
+                this.drop_entries_here(dragged, window, cx);
+                return;
+            }
             let target = HostPath::of(this.listing.read(cx), position, cx);
             if let (Some(target), Some(selection)) = (target, dragged.get()) {
                 this.copy_out_to(selection, target.path().to_path_buf(), window, cx);
             }
         });
         let on_archive = cx.listener(move |this, dragged: &DragPaths, window, cx| {
+            if !this.drop_is_for_row(position, window, cx) {
+                this.drop_paths_here(dragged, window, cx);
+                return;
+            }
             let target = HostPath::of(this.listing.read(cx), position, cx);
             if let Some(target) = target {
                 this.add_to_new_archive(dragged.get(), target, window, cx);
             }
         });
         let on_archive_external = cx.listener(move |this, dropped: &ExternalPaths, window, cx| {
+            if !this.drop_is_for_row(position, window, cx) {
+                this.drop_external_here(dropped, window, cx);
+                return;
+            }
             let target = HostPath::of(this.listing.read(cx), position, cx);
             if let Some(target) = target {
                 let items = dropped.paths().iter().cloned().map(HostPath::external);
@@ -2299,49 +2338,45 @@ impl Explorer {
             }
         });
         let on_drop = cx.listener(move |this, dragged: &DragPaths, window, cx| {
+            if !this.drop_is_for_row(position, window, cx) {
+                this.drop_paths_here(dragged, window, cx);
+                return;
+            }
             let target = HostPath::of(this.listing.read(cx), position, cx);
             if let Some(target) = target {
                 this.drop_into(dragged.get(), target, window, cx);
             }
         });
         let on_external = cx.listener(move |this, dropped: &ExternalPaths, window, cx| {
+            if !this.drop_is_for_row(position, window, cx) {
+                this.drop_external_here(dropped, window, cx);
+                return;
+            }
             let target = HostPath::of(this.listing.read(cx), position, cx);
             if let Some(target) = target {
                 let items = dropped.paths().iter().cloned().map(HostPath::external);
                 this.drop_into(items.collect(), target, window, cx);
             }
         });
-        let on_hover = cx.listener(
-            move |this, event: &gpui::DragMoveEvent<DragPaths>, window, cx| {
-                this.spring_hover(
-                    position,
-                    event.bounds.contains(&event.event.position),
-                    window,
-                    cx,
-                );
-            },
-        );
         let on_release = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
             this.release_row(position, cx);
         });
+        let (mark, colors) = (self.row_mark(position, cx), Theme::get(cx).colors);
         Some(Box::new(move |element: Stateful<Div>| {
             let mut element = element.on_click(on_release);
+            if (folder || archive)
+                && let Some(strength) = mark
+            {
+                element = dnd::mark(element, &colors, strength);
+            }
             if folder {
                 element = element
-                    .drag_over::<DragPaths>(|style, _, _, cx| dnd::drop_style(style, cx))
-                    .drag_over::<ExternalPaths>(|style, _, _, cx| dnd::drop_style(style, cx))
-                    .drag_over::<DragEntries>(|style, _, _, cx| dnd::drop_style(style, cx))
-                    .on_drag_move(on_hover)
                     .on_drop(on_drop)
                     .on_drop(on_external)
                     .on_drop(on_entries);
             } else if archive {
                 // Never into the archive itself: the drop makes a new one beside it.
-                element = element
-                    .drag_over::<DragPaths>(|style, _, _, cx| dnd::drop_style(style, cx))
-                    .drag_over::<ExternalPaths>(|style, _, _, cx| dnd::drop_style(style, cx))
-                    .on_drop(on_archive)
-                    .on_drop(on_archive_external);
+                element = element.on_drop(on_archive).on_drop(on_archive_external);
             }
             element
         }))
@@ -2467,37 +2502,243 @@ impl Explorer {
         });
     }
 
-    /// A drag is over (or has left) the folder row `position`: after [`SPRING_DELAY`] over it
-    /// the folder opens.
-    fn spring_hover(
+    /// Whether the row at `position` takes a drop on itself: a folder or an archive of the host
+    /// (a drop on an archive makes a new one beside it), or a writable folder of a phone or
+    /// camera.
+    fn row_takes_drop(&self, position: usize, cx: &App) -> bool {
+        let listing = self.listing.read(cx);
+        let Some(row) = listing.row(position) else {
+            return false;
+        };
+        if HostPath::of(listing, position, cx).is_some() {
+            return row.entry.kind == NodeKind::Directory || listing.is_archive_row(position);
+        }
+        !listing.in_results()
+            && listing.source_facts(cx).is_some_and(|facts| !facts.host)
+            && listing
+                .portable_row_folder(position, cx)
+                .is_some_and(|target| target.writer.writable())
+    }
+
+    /// Whether a drop on the list's empty space (or anywhere that is not a target row) goes into
+    /// the open folder.
+    fn here_takes_drop(&self, cx: &App) -> bool {
+        let listing = self.listing.read(cx);
+        HostPath::folder_of(listing, cx).is_some() || listing.portable_here(cx).is_some()
+    }
+
+    /// What a drop at window point `at` would land on (x9 item 10): a folder row only under the
+    /// pointer inside its Name column (an icon tile: its picture and label), and the open folder
+    /// everywhere else.
+    fn target_at(&self, at: Point<Pixels>, cx: &App) -> DropTarget {
+        let (bounds, scroll_y) = self.list_frame();
+        let count = self.listing.read(cx).len();
+        let icons = self.icons(cx);
+        let position = if icons {
+            let point = self.content_point(at);
+            let rect = marquee::Rect::spanning(point, point);
+            let columns = self.grid_columns;
+            let (rows, across) = marquee::tile_span(&rect, columns, Self::tile_side(), count);
+            marquee::tile_positions(rows, across, columns, count).next()
+        } else {
+            row_under(at, bounds, scroll_y, Density::default().row_height(), count)
+        };
+        let Some(position) = position else {
+            return DropTarget::Here;
+        };
+        // A tile is a target all over its picture and label; a list row only in its Name column.
+        let in_column = icons || self.in_name_column(at.x);
+        if spring::row_is_target(self.row_takes_drop(position, cx), in_column) {
+            DropTarget::Row(position)
+        } else {
+            DropTarget::Here
+        }
+    }
+
+    /// Whether a drop that a row's handler received is for that row: the pointer is where
+    /// [`Self::target_at`] says the row is the target.
+    fn drop_is_for_row(&self, position: usize, window: &Window, cx: &App) -> bool {
+        self.target_at(window.mouse_position(), cx) == DropTarget::Row(position)
+    }
+
+    /// The outline strength of row `position` while a drag is held over it as a target, `None`
+    /// when it is not the target. It dips while the folder is about to spring open.
+    fn row_mark(&self, position: usize, cx: &App) -> Option<f32> {
+        (self.drop_target == Some(DropTarget::Row(position)) && cx.has_active_drag())
+            .then(|| SpringState::strength(cx, &SpringKey::Row(position), motion::reduced(cx)).0)
+    }
+
+    /// A drag moves over (or off) the list at `at`: updates what a drop would land on, and the
+    /// spring-loaded folder under the pointer.
+    fn drag_over_list(
         &mut self,
-        position: usize,
-        inside: bool,
+        bounds: Bounds<Pixels>,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.watch_drag(cx);
+        let target = bounds
+            .contains(&at)
+            .then(|| self.target_at(at, cx))
+            .filter(|target| match target {
+                DropTarget::Row(_) => true,
+                DropTarget::Here => self.here_takes_drop(cx),
+            });
+        if self.drop_target != target {
+            self.drop_target = target;
+            cx.notify();
+        }
+        match target {
+            Some(DropTarget::Row(position)) if self.is_folder_row(position, cx) => {
+                SpringState::over(cx, Some(SpringKey::Row(position)));
+            }
+            _ => SpringState::leave_rows(cx),
+        }
+    }
+
+    fn is_folder_row(&self, position: usize, cx: &App) -> bool {
+        self.listing
+            .read(cx)
+            .row(position)
+            .is_some_and(|row| row.entry.kind == NodeKind::Directory)
+    }
+
+    /// Runs while a drag is held over this window's list: when the drag ends (dropped, escaped
+    /// or handed to the OS) the spring and the target are forgotten, and the folders the drag
+    /// opened are closed again by stepping back, as Finder returns to where the drag began.
+    fn watch_drag(&mut self, cx: &mut Context<Self>) {
+        if self.spring_watch {
+            return;
+        }
+        self.spring_watch = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let ended = this
+                    .update(cx, |this, cx| {
+                        if cx.has_active_drag() {
+                            return false;
+                        }
+                        this.spring_watch = false;
+                        this.drop_target = None;
+                        SpringState::over(cx, None);
+                        let opened = std::mem::take(&mut this.spring_opens);
+                        if opened > 0 {
+                            let navigation = this.listing.read(cx).navigation().clone();
+                            for _ in 0..opened {
+                                navigation.update(cx, |navigation, cx| navigation.go_back(cx));
+                            }
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(true);
+                if ended {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// A spring-loaded target waited long enough: opens its folder while the drag goes on.
+    fn spring_open(&mut self, key: SpringKey, window: &mut Window, cx: &mut Context<Self>) {
+        if !(window.is_window_active() && cx.has_active_drag()) {
+            return;
+        }
+        match key {
+            SpringKey::Row(position) => {
+                if !self.is_folder_row(position, cx) {
+                    return;
+                }
+                self.listing
+                    .update(cx, |listing, cx| listing.activate(position, cx));
+            }
+            SpringKey::Path(path) => {
+                let listing = self.listing.read(cx);
+                if listing.host_folder_path(cx).as_deref() == Some(path.as_path()) {
+                    return;
+                }
+                let sources = listing.sources().clone();
+                let navigation = listing.navigation().clone();
+                crate::state::goto::go_to_host(&sources, &navigation, path, cx);
+            }
+        }
+        self.spring_opens += 1;
+        self.drop_target = None;
+        cx.notify();
+    }
+
+    /// The paths of an item drag dropped in the open folder.
+    fn drop_paths_here(
+        &mut self,
+        dragged: &DragPaths,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !inside {
-            if self.spring == Some(position) {
-                self.spring = None;
-            }
-            return;
+        if let Some(dir) = HostPath::folder_of(self.listing.read(cx), cx) {
+            self.drop_into(dragged.get(), dir, window, cx);
+        } else if let Some(target) = self.listing.read(cx).portable_here(cx) {
+            let paths = dragged
+                .get()
+                .iter()
+                .map(|item| item.path().to_path_buf())
+                .collect();
+            self.copy_to_device(paths, target, window, cx);
         }
-        if self.spring == Some(position) {
-            return;
+    }
+
+    /// Files from another program dropped in the open folder.
+    fn drop_external_here(
+        &mut self,
+        dropped: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(dir) = HostPath::folder_of(self.listing.read(cx), cx) {
+            let items = dropped.paths().iter().cloned().map(HostPath::external);
+            self.drop_into(items.collect(), dir, window, cx);
+        } else if let Some(target) = self.listing.read(cx).portable_here(cx) {
+            self.copy_to_device(dropped.paths().to_vec(), target, window, cx);
         }
-        self.spring = Some(position);
-        cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(SPRING_DELAY).await;
-            this.update(cx, |this, cx| {
-                if this.spring == Some(position) && cx.has_active_drag() {
-                    this.spring = None;
-                    this.listing
-                        .update(cx, |listing, cx| listing.activate(position, cx));
-                }
-            })
-            .ok();
+    }
+
+    /// Rows of a disk, image or archive dropped in the open folder.
+    fn drop_entries_here(
+        &mut self,
+        dragged: &DragEntries,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = HostPath::folder_of(self.listing.read(cx), cx);
+        if let (Some(dir), Some(selection)) = (dir, dragged.get()) {
+            self.copy_out_to(selection, dir.path().to_path_buf(), window, cx);
+        }
+    }
+
+    /// The outline round the whole list while a drop would go into the folder it shows.
+    fn drop_here_overlay(&self, colors: &Colors, cx: &App) -> Option<AnyElement> {
+        if self.drop_target != Some(DropTarget::Here) || !cx.has_active_drag() {
+            return None;
+        }
+        let outline = div()
+            .id("drop-here")
+            .absolute()
+            .inset_0()
+            .border_1()
+            .border_color(colors.mark)
+            .bg(colors.mark.opacity(0.06));
+        Some(if motion::reduced(cx) {
+            outline.into_any_element()
+        } else {
+            outline
+                .with_animation("drop-here", motion::QUICK.animation(), |outline, t| {
+                    outline.opacity(t)
+                })
+                .into_any_element()
         })
-        .detach();
     }
 
     /// A drag moves over the list: near its top or bottom edge the list scrolls.
@@ -2809,7 +3050,7 @@ impl Explorer {
         // release that would have ended it.
         cx.stop_active_drag(window);
         self.collapse_on_release = None;
-        self.spring = None;
+        self.drop_target = None;
         if step == dnd::HandOver::Refuse {
             self.ops_notice = Some(dnd::NO_HOST_DRAG.into());
             cx.notify();
@@ -4667,6 +4908,7 @@ impl Render for Explorer {
             cx.listener(|this, event: &gpui::DragMoveEvent<DragPaths>, window, cx| {
                 this.edge_scroll(event, cx);
                 let at = event.event.position;
+                this.drag_over_list(event.bounds, at, cx);
                 if dnd::outside(at, window.viewport_size()) {
                     let drag = event.drag(cx);
                     let (items, face) = (drag.get(), drag.face());
@@ -4682,6 +4924,7 @@ impl Render for Explorer {
         .on_drag_move(cx.listener(
             |this, event: &gpui::DragMoveEvent<DragEntries>, window, cx| {
                 let at = event.event.position;
+                this.drag_over_list(event.bounds, at, cx);
                 if dnd::outside(at, window.viewport_size()) {
                     let drag = event.drag(cx);
                     let selection = drag.get();
@@ -4693,31 +4936,19 @@ impl Render for Explorer {
                 }
             },
         ))
+        .on_drag_move(
+            cx.listener(|this, event: &gpui::DragMoveEvent<ExternalPaths>, _, cx| {
+                this.drag_over_list(event.bounds, event.event.position, cx);
+            }),
+        )
         .on_drop(cx.listener(|this, dragged: &DragPaths, window, cx| {
-            if let Some(dir) = HostPath::folder_of(this.listing.read(cx), cx) {
-                this.drop_into(dragged.get(), dir, window, cx);
-            } else if let Some(target) = this.listing.read(cx).portable_here(cx) {
-                let paths = dragged
-                    .get()
-                    .iter()
-                    .map(|item| item.path().to_path_buf())
-                    .collect();
-                this.copy_to_device(paths, target, window, cx);
-            }
+            this.drop_paths_here(dragged, window, cx);
         }))
         .on_drop(cx.listener(|this, dropped: &ExternalPaths, window, cx| {
-            if let Some(dir) = HostPath::folder_of(this.listing.read(cx), cx) {
-                let items = dropped.paths().iter().cloned().map(HostPath::external);
-                this.drop_into(items.collect(), dir, window, cx);
-            } else if let Some(target) = this.listing.read(cx).portable_here(cx) {
-                this.copy_to_device(dropped.paths().to_vec(), target, window, cx);
-            }
+            this.drop_external_here(dropped, window, cx);
         }))
         .on_drop(cx.listener(|this, dragged: &DragEntries, window, cx| {
-            let dir = HostPath::folder_of(this.listing.read(cx), cx);
-            if let (Some(dir), Some(selection)) = (dir, dragged.get()) {
-                this.copy_out_to(selection, dir.path().to_path_buf(), window, cx);
-            }
+            this.drop_entries_here(dragged, window, cx);
         }))
         .on_mouse_down(
             MouseButton::Left,
@@ -4750,6 +4981,14 @@ impl Render for Explorer {
                 cx,
             )
         });
+        // The target's outline dips while its folder is about to spring open: one frame after
+        // another until it has.
+        if let Some(DropTarget::Row(position)) = self.drop_target
+            && cx.has_active_drag()
+            && SpringState::strength(cx, &SpringKey::Row(position), motion::reduced(cx)).1
+        {
+            window.request_animation_frame();
+        }
         let list_area = div()
             .relative()
             .flex_1()
@@ -4760,6 +4999,7 @@ impl Render for Explorer {
             .children(plate)
             .child(list)
             .children(self.marquee_overlay(&colors, cx))
+            .children(self.drop_here_overlay(&colors, cx))
             .children(toast_view)
             .child(self.compress_sheet.clone())
             .when(icons, |area| {
