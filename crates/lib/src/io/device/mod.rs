@@ -26,7 +26,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::error::Result;
-use crate::io::block::BlockSource;
+use crate::io::block::{BlockSource, BlockTarget};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -36,6 +36,7 @@ mod macos;
 mod windows;
 
 mod volumes;
+pub mod write_guard;
 pub use volumes::{BitLockerState, VolumeEntry, unlock_bitlocker, volume_for_extent, volumes};
 
 /// A physical disk the system reports.
@@ -221,6 +222,109 @@ impl BlockSource for DeviceSource {
         #[cfg(not(target_os = "windows"))]
         {
             let _ = (offset, buf);
+            match self.inner {}
+        }
+    }
+}
+
+/// Opens `len` bytes at `start` of the disk at `path` for reading and
+/// writing, after the guard in [`write_guard`] has accepted the range: it
+/// must be exactly one Apple HFS partition of the disk's own partition map
+/// (or the whole disk, when it has no map and an HFS signature), and no
+/// Windows volume may have an extent on the disk. The refusal is
+/// [`Error::ReadOnly`](crate::error::Error::ReadOnly) with the reason.
+///
+/// The handle is opened with write-through caching. Windows only; elsewhere
+/// this is unsupported. Offsets of the returned target start at 0 at `start`.
+pub fn open_writable(path: &Path, start: u64, len: u64) -> Result<WritableDevice> {
+    #[cfg(target_os = "windows")]
+    {
+        let source = open(path)?;
+        let volumes = volumes()?;
+        write_guard::check_writable(&source, path, &volumes, start, len)?;
+        windows::open_writable(path, start, len, source.sector_size())
+            .map(|inner| WritableDevice { inner })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (path, start, len);
+        Err(crate::error::Error::unsupported(
+            "writing to physical disks on this platform",
+        ))
+    }
+}
+
+/// A byte range of a physical disk opened for reading and writing, as a
+/// [`BlockTarget`]. Writes must be sector-aligned in offset and length.
+#[derive(Debug)]
+pub struct WritableDevice {
+    inner: WritableInner,
+}
+
+#[cfg(target_os = "windows")]
+type WritableInner = windows::WritableDevice;
+
+/// No device can be opened for writing on this platform, so no value exists.
+#[cfg(not(target_os = "windows"))]
+#[derive(Debug)]
+enum WritableInner {}
+
+impl BlockSource for WritableDevice {
+    fn len(&self) -> u64 {
+        #[cfg(target_os = "windows")]
+        {
+            self.inner.len()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            match self.inner {}
+        }
+    }
+
+    fn sector_size(&self) -> u32 {
+        #[cfg(target_os = "windows")]
+        {
+            self.inner.sector_size()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            match self.inner {}
+        }
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        #[cfg(target_os = "windows")]
+        {
+            self.inner.read_at(offset, buf)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (offset, buf);
+            match self.inner {}
+        }
+    }
+}
+
+impl BlockTarget for WritableDevice {
+    fn write_at(&self, offset: u64, buf: &[u8]) -> Result<()> {
+        #[cfg(target_os = "windows")]
+        {
+            self.inner.write_at(offset, buf)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (offset, buf);
+            match self.inner {}
+        }
+    }
+
+    fn flush(&self) -> Result<()> {
+        #[cfg(target_os = "windows")]
+        {
+            self.inner.flush()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
             match self.inner {}
         }
     }

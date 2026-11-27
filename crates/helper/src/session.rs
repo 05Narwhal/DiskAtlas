@@ -15,24 +15,31 @@
 
 //! One helper session over any duplex byte stream: the handshake, then
 //! `ListDevices`, `OpenDevice`, `ReadDevice` and `CloseDevice`, answered one
-//! at a time. There is no write operation and none may be added.
+//! at a time, and (X9 C6) `OpenDeviceWritable`, `WriteDevice` and
+//! `FlushDevice`. A write handle exists only for a range the engine's write
+//! guard accepted (`io::device::write_guard`): one Apple HFS partition, or a
+//! whole HFS disk with no partition map, with no Windows volume on the disk.
+//! `WriteDevice` is refused on a read handle.
 //!
 //! The host is hostile: every field is validated, and a protocol error ends
-//! the session. `OpenDevice` opens only a path the helper itself listed in
-//! its most recent `ListDevices` reply on this session.
+//! the session. `OpenDevice` and `OpenDeviceWritable` open only a path the
+//! helper itself listed in its most recent `ListDevices` reply on this
+//! session.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
 
 use disk_atlas_lib::error::Error;
-use disk_atlas_lib::io::block::BlockSource;
+use disk_atlas_lib::io::block::{BlockSource, BlockTarget};
 use disk_atlas_lib::io::device;
 use disk_atlas_lib::ipc::{
-    self, CloseDeviceRequest, Device, ErrorCode, ErrorPayload, FLAG_ERROR, FLAG_REPLY, Frame,
-    Hello, KIND_CLOSE_DEVICE, KIND_HELLO, KIND_LIST_DEVICES, KIND_LOG, KIND_OPEN_DEVICE,
-    KIND_READ_DEVICE, MAX_DEVICES, MAX_HANDLES, OpenDeviceReply, OpenDeviceRequest, ProtocolError,
-    ROLE_HELPER, ROLE_HOST, ReadDeviceRequest,
+    self, CloseDeviceRequest, Device, ErrorCode, ErrorPayload, FLAG_ERROR, FLAG_REPLY,
+    FlushDeviceRequest, Frame, Hello, KIND_CLOSE_DEVICE, KIND_FLUSH_DEVICE, KIND_HELLO,
+    KIND_LIST_DEVICES, KIND_LOG, KIND_OPEN_DEVICE, KIND_OPEN_DEVICE_WRITABLE, KIND_READ_DEVICE,
+    KIND_WRITE_DEVICE, MAX_DEVICES, MAX_HANDLES, OpenDeviceReply, OpenDeviceRequest,
+    OpenDeviceWritableRequest, ProtocolError, ROLE_HELPER, ROLE_HOST, ReadDeviceRequest,
+    WriteDeviceRequest,
 };
 
 /// Where the session gets its disks. The real one is [`SystemDevices`];
@@ -42,6 +49,19 @@ pub trait Devices {
     fn list(&self) -> Result<Vec<Device>, Error>;
     /// Opens one disk read-only.
     fn open(&self, path: &str) -> Result<Box<dyn BlockSource + Send>, Error>;
+    /// Opens `len` bytes at `start` of one disk for reading and writing, when
+    /// the write guard accepts the range (`Error::ReadOnly` with the reason
+    /// when it does not). Offsets of the result start at 0 at `start`, and its
+    /// length is `len`.
+    fn open_writable(
+        &self,
+        path: &str,
+        start: u64,
+        len: u64,
+    ) -> Result<Box<dyn BlockTarget + Send>, Error> {
+        let _ = (path, start, len);
+        Err(Error::unsupported("this source cannot be written"))
+    }
 }
 
 /// The real disks, through `io::device`.
@@ -71,6 +91,41 @@ impl Devices for SystemDevices {
     fn open(&self, path: &str) -> Result<Box<dyn BlockSource + Send>, Error> {
         Ok(Box::new(device::open(Path::new(path))?))
     }
+
+    fn open_writable(
+        &self,
+        path: &str,
+        start: u64,
+        len: u64,
+    ) -> Result<Box<dyn BlockTarget + Send>, Error> {
+        Ok(Box::new(device::open_writable(
+            Path::new(path),
+            start,
+            len,
+        )?))
+    }
+}
+
+/// One open handle: a read-only disk, or a range opened for writing.
+enum Handle {
+    Read(Box<dyn BlockSource + Send>),
+    Write(Box<dyn BlockTarget + Send>),
+}
+
+impl Handle {
+    fn len(&self) -> u64 {
+        match self {
+            Self::Read(s) => s.len(),
+            Self::Write(t) => t.len(),
+        }
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), Error> {
+        match self {
+            Self::Read(s) => s.read_at(offset, buf),
+            Self::Write(t) => t.read_at(offset, buf),
+        }
+    }
 }
 
 type Reply = Result<Vec<u8>, (ErrorCode, String)>;
@@ -80,6 +135,10 @@ fn fail<T>(code: ErrorCode, text: &str) -> Result<T, (ErrorCode, String)> {
 }
 
 fn from_engine(e: &Error) -> (ErrorCode, String) {
+    // A refusal to write carries its reason for the user, as it is.
+    if let Error::ReadOnly { reason } = e {
+        return (ErrorCode::Unsupported, reason.to_string());
+    }
     let code = match e {
         Error::AccessDenied { .. } => ErrorCode::AccessDenied,
         Error::OutOfBounds { .. } => ErrorCode::OutOfBounds,
@@ -93,7 +152,7 @@ struct State<'d> {
     devices: &'d dyn Devices,
     /// Paths of the latest `ListDevices` reply; `None` before the first.
     listed: Option<Vec<String>>,
-    handles: HashMap<u32, Box<dyn BlockSource + Send>>,
+    handles: HashMap<u32, Handle>,
     /// The next handle number; `None` once the counter is exhausted.
     next: Option<u32>,
 }
@@ -138,8 +197,87 @@ impl State<'_> {
             sector_size: source.sector_size(),
         };
         self.next = handle.checked_add(1);
-        self.handles.insert(handle, source);
+        self.handles.insert(handle, Handle::Read(source));
         Ok(reply.encode())
+    }
+
+    fn open_writable(&mut self, payload: &[u8]) -> Reply {
+        let Ok(req) = OpenDeviceWritableRequest::decode(payload) else {
+            return fail(ErrorCode::Malformed, "bad OpenDeviceWritable request");
+        };
+        let listed = self
+            .listed
+            .as_ref()
+            .is_some_and(|paths| paths.iter().any(|p| p == &req.path));
+        if !listed {
+            return fail(
+                ErrorCode::Malformed,
+                "path was not in the latest device list",
+            );
+        }
+        if self.handles.len() >= MAX_HANDLES {
+            return fail(ErrorCode::TooManyHandles, "too many open devices");
+        }
+        let Some(handle) = self.next else {
+            return fail(ErrorCode::TooManyHandles, "handle numbers exhausted");
+        };
+        let target = self
+            .devices
+            .open_writable(&req.path, req.start, req.len)
+            .map_err(|e| from_engine(&e))?;
+        // The reply says what the host gets: exactly the range it asked for.
+        if target.len() != req.len {
+            return fail(ErrorCode::Io, "the opened range has the wrong length");
+        }
+        let reply = OpenDeviceReply {
+            device: handle,
+            size: target.len(),
+            sector_size: target.sector_size(),
+        };
+        self.next = handle.checked_add(1);
+        self.handles.insert(handle, Handle::Write(target));
+        Ok(reply.encode())
+    }
+
+    fn write(&mut self, payload: &[u8]) -> Reply {
+        let Ok(req) = WriteDeviceRequest::decode(payload) else {
+            return fail(ErrorCode::Malformed, "bad WriteDevice request");
+        };
+        let Some(handle) = self.handles.get(&req.device) else {
+            return fail(ErrorCode::Malformed, "unknown device handle");
+        };
+        let Handle::Write(target) = handle else {
+            return fail(ErrorCode::Malformed, "the device is not open for writing");
+        };
+        let sector = u64::from(target.sector_size());
+        let len = u64::try_from(req.bytes.len()).unwrap_or(u64::MAX);
+        if sector == 0 || req.offset % sector != 0 || len % sector != 0 {
+            return fail(ErrorCode::Malformed, "write is not sector-aligned");
+        }
+        match req.offset.checked_add(len) {
+            Some(end) if end <= target.len() => {}
+            _ => return fail(ErrorCode::OutOfBounds, "write outside the device range"),
+        }
+        target
+            .write_at(req.offset, &req.bytes)
+            .map_err(|e| from_engine(&e))?;
+        Ok(Vec::new())
+    }
+
+    fn flush(&mut self, payload: &[u8]) -> Reply {
+        let Ok(req) = FlushDeviceRequest::decode(payload) else {
+            return fail(ErrorCode::Malformed, "bad FlushDevice request");
+        };
+        match self.handles.get(&req.device) {
+            Some(Handle::Write(target)) => {
+                target.flush().map_err(|e| from_engine(&e))?;
+                Ok(Vec::new())
+            }
+            Some(Handle::Read(_)) => {
+                fail(ErrorCode::Malformed, "the device is not open for writing")
+            }
+            None => fail(ErrorCode::Malformed, "unknown device handle"),
+        }
     }
 
     fn read(&mut self, payload: &[u8]) -> Reply {
@@ -224,6 +362,9 @@ pub fn serve<S: Read + Write>(
             KIND_OPEN_DEVICE => state.open(&frame.payload),
             KIND_READ_DEVICE => state.read(&frame.payload),
             KIND_CLOSE_DEVICE => state.close(&frame.payload),
+            KIND_OPEN_DEVICE_WRITABLE => state.open_writable(&frame.payload),
+            KIND_WRITE_DEVICE => state.write(&frame.payload),
+            KIND_FLUSH_DEVICE => state.flush(&frame.payload),
             KIND_HELLO => return Err(ProtocolError::Unexpected("second Hello")),
             _ => fail(ErrorCode::UnknownKind, "unknown message kind"),
         };
@@ -271,6 +412,55 @@ mod tests {
         fn open(&self, path: &str) -> Result<Box<dyn BlockSource + Send>, Error> {
             assert_eq!(path, "disk0", "the guard let an unlisted path through");
             Ok(Box::new(Mem((0..1024u32).map(|i| i as u8).collect())))
+        }
+        fn open_writable(
+            &self,
+            path: &str,
+            start: u64,
+            len: u64,
+        ) -> Result<Box<dyn BlockTarget + Send>, Error> {
+            assert_eq!(path, "disk0", "the guard let an unlisted path through");
+            if start != 512 {
+                // The engine's guard said no.
+                return Err(Error::ReadOnly {
+                    reason: "not an Apple partition".into(),
+                });
+            }
+            Ok(Box::new(MemW(std::sync::Mutex::new(vec![
+                0u8;
+                usize::try_from(
+                    len
+                )
+                .unwrap()
+            ]))))
+        }
+    }
+
+    /// A writable range of `len` zero bytes, sector size 512.
+    struct MemW(std::sync::Mutex<Vec<u8>>);
+
+    impl BlockSource for MemW {
+        fn len(&self) -> u64 {
+            self.0.lock().unwrap().len() as u64
+        }
+        fn sector_size(&self) -> u32 {
+            512
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), Error> {
+            let start = usize::try_from(offset).unwrap();
+            buf.copy_from_slice(&self.0.lock().unwrap()[start..start + buf.len()]);
+            Ok(())
+        }
+    }
+
+    impl BlockTarget for MemW {
+        fn write_at(&self, offset: u64, buf: &[u8]) -> Result<(), Error> {
+            let start = usize::try_from(offset).unwrap();
+            self.0.lock().unwrap()[start..start + buf.len()].copy_from_slice(buf);
+            Ok(())
+        }
+        fn flush(&self) -> Result<(), Error> {
+            Ok(())
         }
     }
 
@@ -379,6 +569,115 @@ mod tests {
         assert_eq!(r[5].payload, vec![4, 5, 6]);
         assert!(!r[6].is_error());
         assert_eq!(code(&r[7]), ErrorCode::Malformed);
+    }
+
+    fn open_w(path: &str, start: u64, len: u64) -> (u16, Vec<u8>) {
+        (
+            KIND_OPEN_DEVICE_WRITABLE,
+            OpenDeviceWritableRequest {
+                path: path.into(),
+                start,
+                len,
+            }
+            .encode()
+            .unwrap(),
+        )
+    }
+
+    fn write_req(device: u32, offset: u64, bytes: Vec<u8>) -> (u16, Vec<u8>) {
+        (
+            KIND_WRITE_DEVICE,
+            WriteDeviceRequest {
+                device,
+                offset,
+                bytes,
+            }
+            .encode()
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn writable_open_needs_a_listing_and_the_engine_guard() {
+        let (res, r) = run(script(&[
+            open_w("disk0", 512, 2048), // before any list
+            (KIND_LIST_DEVICES, vec![]),
+            open_w("disk1", 512, 2048), // not listed
+            open_w("disk0", 0, 2048),   // the guard refuses
+            open_w("disk0", 512, 2048),
+        ]));
+        assert!(res.is_ok());
+        assert_eq!(code(&r[0]), ErrorCode::Malformed);
+        assert_eq!(code(&r[2]), ErrorCode::Malformed);
+        assert_eq!(code(&r[3]), ErrorCode::Unsupported);
+        assert_eq!(
+            ErrorPayload::decode(&r[3].payload).unwrap().message,
+            "not an Apple partition"
+        );
+        let ok = OpenDeviceReply::decode(&r[4].payload).unwrap();
+        assert_eq!((ok.device, ok.size, ok.sector_size), (1, 2048, 512));
+    }
+
+    #[test]
+    fn writes_are_aligned_bounded_and_only_on_a_write_handle() {
+        let flush = |device| (KIND_FLUSH_DEVICE, FlushDeviceRequest { device }.encode());
+        let (res, r) = run(script(&[
+            (KIND_LIST_DEVICES, vec![]),
+            open_w("disk0", 512, 2048),            // handle 1, writable
+            (KIND_OPEN_DEVICE, open_req("disk0")), // handle 2, read-only
+            write_req(2, 0, vec![1; 512]),         // on a read handle
+            flush(2),                              // flush of a read handle
+            write_req(1, 1, vec![1; 512]),         // unaligned offset
+            write_req(1, 0, vec![1; 100]),         // unaligned length
+            write_req(1, 1536, vec![1; 1024]),     // past the range
+            write_req(1, u64::MAX - 511, vec![1; 512]), // overflow
+            write_req(1, 0, vec![1; 4 * 1024 * 1024]), // over the range (and a full MAX_WRITE)
+            write_req(9, 0, vec![1; 512]),         // unknown handle
+            write_req(1, 512, vec![7; 512]),       // fine
+            flush(1),
+            (
+                KIND_READ_DEVICE,
+                ReadDeviceRequest {
+                    device: 1,
+                    offset: 512,
+                    len: 2,
+                }
+                .encode()
+                .unwrap(),
+            ),
+        ]));
+        assert!(res.is_ok());
+        assert_eq!(code(&r[3]), ErrorCode::Malformed);
+        assert_eq!(code(&r[4]), ErrorCode::Malformed);
+        assert_eq!(code(&r[5]), ErrorCode::Malformed);
+        assert_eq!(code(&r[6]), ErrorCode::Malformed);
+        assert_eq!(code(&r[7]), ErrorCode::OutOfBounds);
+        assert_eq!(code(&r[8]), ErrorCode::OutOfBounds);
+        assert_eq!(code(&r[9]), ErrorCode::OutOfBounds);
+        assert_eq!(code(&r[10]), ErrorCode::Malformed);
+        assert!(!r[11].is_error() && r[11].payload.is_empty());
+        assert!(!r[12].is_error() && r[12].payload.is_empty());
+        assert_eq!(r[13].payload, vec![7, 7]);
+    }
+
+    #[test]
+    fn an_oversized_write_is_malformed_and_ends_nothing() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.extend_from_slice(&0u64.to_le_bytes());
+        raw.extend_from_slice(&(4u32 * 1024 * 1024 + 512).to_le_bytes());
+        raw.extend_from_slice(&vec![0u8; 4 * 1024 * 1024 + 512]);
+        let (res, r) = run(script(&[
+            (KIND_LIST_DEVICES, vec![]),
+            open_w("disk0", 512, 2048),
+            (KIND_WRITE_DEVICE, raw),
+            (KIND_WRITE_DEVICE, vec![1, 2, 3]), // truncated
+            (KIND_FLUSH_DEVICE, vec![]),        // truncated
+        ]));
+        assert!(res.is_ok());
+        assert_eq!(code(&r[2]), ErrorCode::Malformed);
+        assert_eq!(code(&r[3]), ErrorCode::Malformed);
+        assert_eq!(code(&r[4]), ErrorCode::Malformed);
     }
 
     #[test]

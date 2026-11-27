@@ -47,8 +47,8 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BusTypeAta, BusTypeAtapi, BusTypeMmc, BusTypeNvme, BusTypeSas, BusTypeSata, BusTypeScsi,
-    BusTypeSd, BusTypeUsb, FILE_DEVICE_CD_ROM, FILE_DEVICE_DISK, FILE_DEVICE_DVD, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, STORAGE_BUS_TYPE,
+    BusTypeSd, BusTypeUsb, FILE_DEVICE_CD_ROM, FILE_DEVICE_DISK, FILE_DEVICE_DVD,
+    FILE_FLAG_WRITE_THROUGH, FILE_SHARE_READ, FILE_SHARE_WRITE, STORAGE_BUS_TYPE,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{
@@ -294,6 +294,171 @@ impl Device {
         })
         .map_err(|e| Error::io(IoContext::Read { offset, len }, e))
     }
+}
+
+/// Opens `len` bytes at `start` of a drive for reading and writing. The caller
+/// has already passed the range through the write guard; this only checks
+/// that it is sector-aligned and inside the drive. Write-through, so a write
+/// that returns is on the medium (or in the drive cache).
+pub(super) fn open_writable(
+    path: &Path,
+    start: u64,
+    len: u64,
+    sector_size: u32,
+) -> Result<WritableDevice> {
+    let context = || IoContext::Path {
+        op: "opening for writing",
+        path: path.to_path_buf(),
+    };
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_WRITE_THROUGH)
+        .open(path)
+        .map_err(|e| Error::io(context(), e))?;
+    let geometry = geometry(&file)
+        .map_err(|e| Error::io(context(), e))?
+        .ok_or_else(|| {
+            Error::io(
+                context(),
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the sector size of the drive is unusable",
+                ),
+            )
+        })?;
+    let sector = u64::from(geometry.sector_size);
+    let inside = start
+        .checked_add(len)
+        .is_some_and(|end| end <= geometry.size);
+    if geometry.sector_size != sector_size
+        || !start.is_multiple_of(sector)
+        || !len.is_multiple_of(sector)
+        || !inside
+    {
+        return Err(Error::io(
+            context(),
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the range does not fit the drive",
+            ),
+        ));
+    }
+    Ok(WritableDevice {
+        file,
+        start,
+        len,
+        sector_size: geometry.sector_size,
+    })
+}
+
+/// A range of a physical drive opened for reading and writing.
+#[derive(Debug)]
+pub(super) struct WritableDevice {
+    file: File,
+    start: u64,
+    len: u64,
+    sector_size: u32,
+}
+
+impl WritableDevice {
+    pub(super) fn len(&self) -> u64 {
+        self.len
+    }
+
+    pub(super) fn sector_size(&self) -> u32 {
+        self.sector_size
+    }
+
+    /// `offset` relative to the range, as an offset on the drive.
+    fn absolute(&self, offset: u64) -> Result<u64> {
+        self.start.checked_add(offset).ok_or(Error::OutOfBounds {
+            offset,
+            len: 0,
+            size: self.len,
+        })
+    }
+
+    pub(super) fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        check_range(offset, buf.len(), self.len)?;
+        if buf.is_empty() {
+            return Ok(());
+        }
+        let len = u64::try_from(buf.len()).unwrap_or(u64::MAX);
+        let base = self.absolute(offset)?;
+        read_aligned(base, buf, self.sector_size, |at, chunk| {
+            read_exact_at(&self.file, chunk, at)
+        })
+        .map_err(|e| Error::io(IoContext::Read { offset, len }, e))
+    }
+
+    /// Writes `buf` at `offset` (relative to the range). Both the offset and
+    /// the length must be multiples of the sector size.
+    pub(super) fn write_at(&self, offset: u64, buf: &[u8]) -> Result<()> {
+        check_range(offset, buf.len(), self.len)?;
+        if buf.is_empty() {
+            return Ok(());
+        }
+        let len = u64::try_from(buf.len()).unwrap_or(u64::MAX);
+        let sector = u64::from(self.sector_size);
+        let write_error = |e| Error::io(IoContext::Write { offset, len }, e);
+        if !offset.is_multiple_of(sector) || !len.is_multiple_of(sector) {
+            return Err(write_error(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a write to a drive must be sector-aligned",
+            )));
+        }
+        let base = self.absolute(offset)?;
+        write_exact_at(&self.file, buf, base).map_err(write_error)
+    }
+
+    /// `FlushFileBuffers` on the handle.
+    pub(super) fn flush(&self) -> Result<()> {
+        self.file.sync_all().map_err(|e| {
+            Error::io(
+                IoContext::Path {
+                    op: "flushing",
+                    path: PathBuf::from("the drive"),
+                },
+                e,
+            )
+        })
+    }
+}
+
+/// Writes all of `buf` at `offset`. Each pass writes at most [`MAX_READ`]
+/// bytes (a multiple of every sector size, so each stays aligned); a pass that
+/// writes nothing is an error, so the loop ends.
+fn write_exact_at(file: &File, mut buf: &[u8], mut offset: u64) -> io::Result<()> {
+    while !buf.is_empty() {
+        let want = buf.len().min(MAX_READ);
+        let attempt = match buf.get(..want) {
+            Some(part) => file.seek_write(part, offset),
+            None => return Err(io::Error::other("write length out of range")),
+        };
+        match attempt {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "the drive accepted no bytes",
+                ));
+            }
+            Ok(n) => {
+                let advanced = u64::try_from(n).ok();
+                match (buf.get(n..), advanced.and_then(|a| offset.checked_add(a))) {
+                    (Some(rest), Some(next)) => {
+                        buf = rest;
+                        offset = next;
+                    }
+                    _ => return Err(io::Error::other("write accepted more bytes than given")),
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// Fills `buf` from `offset`, or fails. A device that ends early fails with

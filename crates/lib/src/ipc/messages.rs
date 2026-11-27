@@ -16,7 +16,9 @@
 //! The messages of the handshake, errors and the device-helper requests.
 
 use super::codec::{Decoder, Encoder};
-use super::{ErrorCode, MAGIC, MAX_DEVICES, MAX_READ, MAX_STRING, ProtocolError, VERSION};
+use super::{
+    ErrorCode, MAGIC, MAX_DEVICES, MAX_READ, MAX_STRING, MAX_WRITE, ProtocolError, VERSION,
+};
 
 fn bad(what: &'static str) -> ProtocolError {
     ProtocolError::Malformed(what)
@@ -326,6 +328,97 @@ pub struct CloseDeviceRequest {
 }
 
 impl CloseDeviceRequest {
+    /// Encodes the payload.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut e = Encoder::new();
+        e.u32(self.device);
+        e.finish()
+    }
+
+    /// Decodes the payload.
+    pub fn decode(payload: &[u8]) -> Result<Self, ProtocolError> {
+        let mut d = Decoder::new(payload);
+        let device = d.u32()?;
+        d.finish()?;
+        Ok(Self { device })
+    }
+}
+
+/// `OpenDeviceWritable` request: a writable handle on a byte range of a disk.
+/// The reply is an [`OpenDeviceReply`] whose `size` is `len`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenDeviceWritableRequest {
+    /// A path from the helper's latest device list, at most 1024 bytes.
+    pub path: String,
+    /// First byte of the range on the disk.
+    pub start: u64,
+    /// Length of the range in bytes.
+    pub len: u64,
+}
+
+impl OpenDeviceWritableRequest {
+    /// Encodes the payload.
+    pub fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
+        let mut e = Encoder::new();
+        e.string(&self.path, 1024)?;
+        e.u64(self.start).u64(self.len);
+        Ok(e.finish())
+    }
+
+    /// Decodes the payload.
+    pub fn decode(payload: &[u8]) -> Result<Self, ProtocolError> {
+        let mut d = Decoder::new(payload);
+        let path = d.string(1024)?.to_owned();
+        let start = d.u64()?;
+        let len = d.u64()?;
+        d.finish()?;
+        Ok(Self { path, start, len })
+    }
+}
+
+/// `WriteDevice` request. The reply is empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteDeviceRequest {
+    /// The handle from `OpenDeviceWritable`.
+    pub device: u32,
+    /// Byte offset, relative to the start of the handle's range.
+    pub offset: u64,
+    /// The bytes, at most `MAX_WRITE`.
+    pub bytes: Vec<u8>,
+}
+
+impl WriteDeviceRequest {
+    /// Encodes the payload; more than `MAX_WRITE` bytes is refused.
+    pub fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
+        let mut e = Encoder::new();
+        e.u32(self.device).u64(self.offset);
+        e.bytes(&self.bytes, MAX_WRITE)?;
+        Ok(e.finish())
+    }
+
+    /// Decodes the payload; a length over `MAX_WRITE` is malformed.
+    pub fn decode(payload: &[u8]) -> Result<Self, ProtocolError> {
+        let mut d = Decoder::new(payload);
+        let device = d.u32()?;
+        let offset = d.u64()?;
+        let bytes = d.bytes(MAX_WRITE)?.to_vec();
+        d.finish()?;
+        Ok(Self {
+            device,
+            offset,
+            bytes,
+        })
+    }
+}
+
+/// `FlushDevice` request. The reply is empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlushDeviceRequest {
+    /// The handle to flush.
+    pub device: u32,
+}
+
+impl FlushDeviceRequest {
     /// Encodes the payload.
     pub fn encode(&self) -> Vec<u8> {
         let mut e = Encoder::new();

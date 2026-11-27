@@ -13,12 +13,14 @@
 //
 // See the LICENSE file for the full license text.
 
-//! The Disk Atlas device helper: read-only raw disk access for the app.
+//! The Disk Atlas device helper: raw disk access for the app, read-only except for
+//! Apple partitions the user enabled writing for (X9 C6).
 //!
 //! It runs as a demand-start Windows service (`--service`, installed with
 //! `--install`), or once per app launch with elevation (`--device-helper`).
-//! It runs with high rights, so it is small: three requests, listed devices
-//! only, and no write operation anywhere. Wire format:
+//! It runs with high rights, so it is small: listed devices only, and writing
+//! only to a range the engine's write guard accepts (one Apple HFS partition,
+//! no Windows volume on the disk). Wire format:
 //! `provider-protocol.md`.
 
 mod guards;

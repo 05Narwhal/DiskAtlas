@@ -175,3 +175,65 @@ fn frame_header_bounds_and_flag_rules() {
     // a claimed 16 MiB frame with no bytes behind it fails without panic
     assert!(read_frame(&mut &raw(MAX_FRAME, 0, &[1])[..]).is_err());
 }
+
+#[test]
+fn write_messages_round_trip_and_bound_every_length() {
+    let open = OpenDeviceWritableRequest {
+        path: r"\.\PhysicalDrive3".into(),
+        start: 1 << 20,
+        len: 1 << 30,
+    };
+    check(
+        open.encode().unwrap(),
+        open,
+        OpenDeviceWritableRequest::decode,
+    );
+    let write = WriteDeviceRequest {
+        device: 7,
+        offset: 4096,
+        bytes: vec![0xAB; 1024],
+    };
+    check(write.encode().unwrap(), write, WriteDeviceRequest::decode);
+    let flush = FlushDeviceRequest { device: 9 };
+    check(flush.encode(), flush, FlushDeviceRequest::decode);
+
+    // A path over 1024 bytes does not encode and does not decode.
+    let long = OpenDeviceWritableRequest {
+        path: "x".repeat(1025),
+        start: 0,
+        len: 512,
+    };
+    assert!(long.encode().is_err());
+    let mut raw = Vec::new();
+    raw.extend_from_slice(&1025u32.to_le_bytes());
+    raw.extend_from_slice(&[b'x'; 1025]);
+    raw.extend_from_slice(&[0; 16]);
+    assert!(OpenDeviceWritableRequest::decode(&raw).is_err());
+
+    // The write payload: exactly MAX_WRITE is fine, one more is not (encode
+    // and decode), and a length that claims more than the frame holds fails.
+    let max = WriteDeviceRequest {
+        device: 1,
+        offset: 0,
+        bytes: vec![0; MAX_WRITE],
+    };
+    let wire = max.encode().unwrap();
+    assert_eq!(WriteDeviceRequest::decode(&wire).unwrap(), max);
+    let over = WriteDeviceRequest {
+        bytes: vec![0; MAX_WRITE + 1],
+        ..max
+    };
+    assert!(over.encode().is_err());
+    let mut raw = Vec::new();
+    raw.extend_from_slice(&1u32.to_le_bytes());
+    raw.extend_from_slice(&0u64.to_le_bytes());
+    raw.extend_from_slice(&u32::try_from(MAX_WRITE + 1).unwrap().to_le_bytes());
+    raw.extend_from_slice(&vec![0; MAX_WRITE + 1]);
+    assert!(WriteDeviceRequest::decode(&raw).is_err());
+    let mut raw = Vec::new();
+    raw.extend_from_slice(&1u32.to_le_bytes());
+    raw.extend_from_slice(&0u64.to_le_bytes());
+    raw.extend_from_slice(&u32::MAX.to_le_bytes());
+    raw.extend_from_slice(&[0; 8]);
+    assert!(WriteDeviceRequest::decode(&raw).is_err());
+}

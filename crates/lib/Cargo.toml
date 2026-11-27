@@ -80,11 +80,12 @@ atlas-bitlocker = { workspace = true, features = ["test-util"] }
 # Devices_DeviceAndDriverInstallation for CM_Request_Device_EjectW and the
 # interface list, Devices_Properties for DEVPKEY_Device_InstanceId (gates
 # CM_Get_Device_Interface_PropertyW), System_RestartManager for naming the processes that hold a
-# volume.
+# volume, System_Time for GetTimeZoneInformation (classic HFS stores local time, X9 C6).
 windows-sys = { workspace = true, features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Properties",
     "Win32_System_RestartManager",
+    "Win32_System_Time",
 ] }
 
 [lints]

@@ -33,13 +33,16 @@ use std::thread;
 use std::time::Instant;
 
 use crate::error::{Error, IoContext, Result};
-use crate::io::block::{BlockSource, check_range};
+use crate::io::block::{BlockSource, BlockTarget, check_range};
 
 use super::{
-    CloseDeviceRequest, Device, ErrorCode, ErrorPayload, HELLO_TIMEOUT, Hello, KIND_CLOSE_DEVICE,
-    KIND_HELLO, KIND_LIST_DEVICES, KIND_LOG, KIND_OPEN_DEVICE, KIND_READ_DEVICE, MAX_IN_FLIGHT,
-    MAX_READ, OpenDeviceReply, OpenDeviceRequest, ProtocolError, REQUEST_TIMEOUT, ROLE_HELPER,
-    ROLE_HOST, ReadDeviceRequest, decode_device_list, read_frame, write_frame,
+    CloseDeviceRequest, Device, ErrorCode, ErrorPayload, FlushDeviceRequest, HELLO_TIMEOUT, Hello,
+    KIND_CLOSE_DEVICE, KIND_FLUSH_DEVICE, KIND_HELLO, KIND_LIST_DEVICES, KIND_LOG,
+    KIND_OPEN_DEVICE, KIND_OPEN_DEVICE_WRITABLE, KIND_READ_DEVICE, KIND_WRITE_DEVICE,
+    MAX_IN_FLIGHT, MAX_READ, MAX_WRITE, OpenDeviceReply, OpenDeviceRequest,
+    OpenDeviceWritableRequest, ProtocolError, REQUEST_TIMEOUT, ROLE_HELPER, ROLE_HOST,
+    ReadDeviceRequest, WriteDeviceRequest, decode_device_list, decode_empty, read_frame,
+    write_frame,
 };
 
 /// Timed-out ids remembered so a late reply is discarded rather than fatal.
@@ -418,6 +421,67 @@ impl HelperSession {
             sector_size: open.sector_size,
         })
     }
+
+    /// Opens `len` bytes at `start` of a disk for reading and writing, by a
+    /// path from the latest [`list_devices`](Self::list_devices). The helper
+    /// decides whether the range may be written (it must be one Apple HFS
+    /// partition, or a whole HFS disk, with no Windows volume on the disk); a
+    /// refusal is [`Error::ReadOnly`] with its reason. A helper installed
+    /// before writing existed answers "unknown kind", which is
+    /// [`Error::Unsupported`]. Offsets of the returned target start at 0 at
+    /// `start`.
+    pub fn open_device_writable(
+        self: &Arc<Self>,
+        path: &str,
+        start: u64,
+        len: u64,
+    ) -> Result<RemoteTarget> {
+        let payload = OpenDeviceWritableRequest {
+            path: path.to_owned(),
+            start,
+            len,
+        }
+        .encode()
+        .map_err(|e| io_error(e.to_string()))?;
+        let reply = self
+            .shared
+            .request(KIND_OPEN_DEVICE_WRITABLE, &payload)
+            .map_err(failure_error)?;
+        if reply.error
+            && let Ok(p) = ErrorPayload::decode(&reply.payload)
+        {
+            match p.code {
+                ErrorCode::UnknownKind => {
+                    return Err(Error::unsupported(
+                        "the disk helper needs updating to write",
+                    ));
+                }
+                ErrorCode::Unsupported => {
+                    return Err(Error::ReadOnly {
+                        reason: p.message.into(),
+                    });
+                }
+                _ => {}
+            }
+        }
+        let payload = self.ok_payload(reply, None)?;
+        let open =
+            OpenDeviceReply::decode(&payload).map_err(|e| self.protocol_error(&e.to_string()))?;
+        let sector_ok =
+            (512..=65536).contains(&open.sector_size) && open.sector_size.is_power_of_two();
+        if !sector_ok || open.size != len || !open.size.is_multiple_of(u64::from(open.sector_size))
+        {
+            return Err(self.protocol_error("writable device reply is out of range"));
+        }
+        Ok(RemoteTarget {
+            device: RemoteDevice {
+                session: Arc::clone(self),
+                handle: open.device,
+                size: open.size,
+                sector_size: open.sector_size,
+            },
+        })
+    }
 }
 
 impl Drop for HelperSession {
@@ -521,5 +585,254 @@ impl Drop for RemoteDevice {
         }
         .encode();
         self.session.shared.post(KIND_CLOSE_DEVICE, &payload);
+    }
+}
+
+/// A block target over one range of a disk the helper opened for writing.
+///
+/// Reads go through `ReadDevice` on the writable handle. Writes are widened
+/// to whole sectors (read-modify-write at the ends) and sent in requests of
+/// at most `MAX_WRITE` bytes. Dropping it asks the helper to close the handle.
+/// It is not wrapped in a read cache: a cache would hide the writes.
+pub struct RemoteTarget {
+    device: RemoteDevice,
+}
+
+impl RemoteTarget {
+    /// One `WriteDevice` of `bytes` (sector-aligned offset and length, at most
+    /// `MAX_WRITE`).
+    fn write_one(&self, offset: u64, bytes: &[u8]) -> Result<()> {
+        let payload = WriteDeviceRequest {
+            device: self.device.handle,
+            offset,
+            bytes: bytes.to_vec(),
+        }
+        .encode()
+        .map_err(|e| io_error(e.to_string()))?;
+        let reply = self
+            .device
+            .session
+            .shared
+            .request(KIND_WRITE_DEVICE, &payload)
+            .map_err(failure_error)?;
+        let answer = self.device.session.ok_payload(reply, None)?;
+        decode_empty(&answer).map_err(|e| self.device.session.protocol_error(&e.to_string()))
+    }
+}
+
+impl BlockSource for RemoteTarget {
+    fn len(&self) -> u64 {
+        self.device.len()
+    }
+
+    fn sector_size(&self) -> u32 {
+        self.device.sector_size()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        self.device.read_at(offset, buf)
+    }
+}
+
+impl BlockTarget for RemoteTarget {
+    fn write_at(&self, offset: u64, buf: &[u8]) -> Result<()> {
+        write_aligned(
+            offset,
+            buf,
+            self.device.sector_size,
+            self.device.size,
+            |at, out| self.device.read_one(at, out),
+            |at, bytes| self.write_one(at, bytes),
+        )
+    }
+
+    fn flush(&self) -> Result<()> {
+        let payload = FlushDeviceRequest {
+            device: self.device.handle,
+        }
+        .encode();
+        let reply = self
+            .device
+            .session
+            .shared
+            .request(KIND_FLUSH_DEVICE, &payload)
+            .map_err(failure_error)?;
+        let answer = self.device.session.ok_payload(reply, None)?;
+        decode_empty(&answer).map_err(|e| self.device.session.protocol_error(&e.to_string()))
+    }
+}
+
+/// Reads the sector at `start`, puts `data` at `inside` in it, writes it back.
+fn patch_sector<R, W>(
+    start: u64,
+    inside: usize,
+    data: &[u8],
+    sector: usize,
+    read: &mut R,
+    write: &mut W,
+) -> Result<()>
+where
+    R: FnMut(u64, &mut [u8]) -> Result<()>,
+    W: FnMut(u64, &[u8]) -> Result<()>,
+{
+    let mut bounce = vec![0u8; sector];
+    read(start, &mut bounce)?;
+    let end = inside
+        .checked_add(data.len())
+        .ok_or_else(|| io_error("write range overflows"))?;
+    bounce
+        .get_mut(inside..end)
+        .ok_or_else(|| io_error("write range leaves its sector"))?
+        .copy_from_slice(data);
+    write(start, &bounce)
+}
+
+/// Writes `buf` at `offset` through `write`, which only takes sector-aligned
+/// offsets and lengths of at most `MAX_WRITE`. A partial sector at the start
+/// or the end is read with `read`, patched and written back; the aligned
+/// middle goes out in chunks. The range must lie within `size`, which must be
+/// a multiple of `sector_size`; both are checked here.
+fn write_aligned<R, W>(
+    offset: u64,
+    buf: &[u8],
+    sector_size: u32,
+    size: u64,
+    mut read: R,
+    mut write: W,
+) -> Result<()>
+where
+    R: FnMut(u64, &mut [u8]) -> Result<()>,
+    W: FnMut(u64, &[u8]) -> Result<()>,
+{
+    check_range(offset, buf.len(), size)?;
+    let sector = usize::try_from(sector_size).map_err(|_| io_error("sector size out of range"))?;
+    let sector_wide = u64::from(sector_size);
+    if sector == 0 || !size.is_multiple_of(sector_wide) {
+        return Err(io_error("sector size out of range"));
+    }
+    let wide = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+    let overflow = || io_error("write range overflows");
+    let mut pos = offset;
+    let mut rest = buf;
+
+    let head = pos.checked_rem(sector_wide).ok_or_else(overflow)?;
+    let head = usize::try_from(head).map_err(|_| overflow())?;
+    if head != 0 && !rest.is_empty() {
+        let take = sector.saturating_sub(head).min(rest.len());
+        let (now, later) = rest.split_at(take);
+        let start = pos.checked_sub(wide(head)).ok_or_else(overflow)?;
+        patch_sector(start, head, now, sector, &mut read, &mut write)?;
+        pos = pos.checked_add(wide(take)).ok_or_else(overflow)?;
+        rest = later;
+    }
+    let tail_len = rest.len().checked_rem(sector).ok_or_else(overflow)?;
+    let whole = rest.len().saturating_sub(tail_len);
+    let (middle, tail) = rest.split_at(whole);
+    for chunk in middle.chunks(MAX_WRITE) {
+        write(pos, chunk)?;
+        pos = pos.checked_add(wide(chunk.len())).ok_or_else(overflow)?;
+    }
+    if !tail.is_empty() {
+        patch_sector(pos, 0, tail, sector, &mut read, &mut write)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod write_tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    fn pattern(size: usize) -> Vec<u8> {
+        (0..size).map(|i| (i % 251) as u8).collect()
+    }
+
+    /// A fake medium of `size` bytes with a pattern; returns it and the writes made.
+    fn run(offset: u64, data: &[u8], sector: u32, size: usize) -> (Vec<u8>, Vec<(u64, usize)>) {
+        let medium = RefCell::new(pattern(size));
+        let writes = RefCell::new(Vec::new());
+        write_aligned(
+            offset,
+            data,
+            sector,
+            size as u64,
+            |at, out| {
+                let m = medium.borrow();
+                out.copy_from_slice(&m[at as usize..at as usize + out.len()]);
+                Ok(())
+            },
+            |at, bytes| {
+                assert_eq!(at % u64::from(sector), 0, "unaligned write offset");
+                assert_eq!(bytes.len() % sector as usize, 0, "unaligned write length");
+                assert!(bytes.len() <= MAX_WRITE);
+                writes.borrow_mut().push((at, bytes.len()));
+                medium.borrow_mut()[at as usize..at as usize + bytes.len()].copy_from_slice(bytes);
+                Ok(())
+            },
+        )
+        .unwrap();
+        (medium.into_inner(), writes.into_inner())
+    }
+
+    fn expected(offset: usize, data: &[u8], size: usize) -> Vec<u8> {
+        let mut m = pattern(size);
+        m[offset..offset + data.len()].copy_from_slice(data);
+        m
+    }
+
+    #[test]
+    fn unaligned_writes_patch_only_their_bytes() {
+        let size = 8 * 512;
+        // Inside one sector, across two, aligned start with a short tail,
+        // unaligned both ends over several sectors, and one that ends at the end.
+        let cases = [
+            (10usize, 20usize),
+            (500, 30),
+            (512, 700),
+            (100, 2000),
+            (3584, 512),
+        ];
+        for (offset, len) in cases {
+            let data: Vec<u8> = (0..len).map(|i| 0xF0 ^ (i as u8)).collect();
+            let (got, _) = run(offset as u64, &data, 512, size);
+            assert_eq!(
+                got,
+                expected(offset, &data, size),
+                "offset {offset} len {len}"
+            );
+        }
+        // An empty write writes nothing.
+        let (got, writes) = run(77, &[], 512, size);
+        assert!(writes.is_empty());
+        assert_eq!(got, pattern(size));
+    }
+
+    #[test]
+    fn aligned_writes_are_split_at_four_mib() {
+        let size = 10 * 1024 * 1024;
+        let data = vec![7u8; 9 * 1024 * 1024];
+        let (got, writes) = run(512, &data, 512, size);
+        assert_eq!(got, expected(512, &data, size));
+        assert_eq!(writes.len(), 3);
+        assert_eq!(writes[0], (512, MAX_WRITE));
+    }
+
+    #[test]
+    fn writes_past_the_range_fail_before_any_write() {
+        let mut wrote = false;
+        let r = write_aligned(
+            4000,
+            &[0; 200],
+            512,
+            4096,
+            |_, _| Ok(()),
+            |_, _| {
+                wrote = true;
+                Ok(())
+            },
+        );
+        assert!(matches!(r, Err(Error::OutOfBounds { .. })));
+        assert!(!wrote);
     }
 }

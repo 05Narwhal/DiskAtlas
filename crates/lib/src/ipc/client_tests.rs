@@ -80,11 +80,17 @@ enum Mode {
     Good,
     ShortRead,
     WrongRole,
+    /// A helper that predates writing: every unknown kind is `UnknownKind`.
+    OldHelper,
+    /// The helper's guard refuses every writable open.
+    RefuseWrite,
 }
 
 struct Fake {
     reads: Arc<AtomicUsize>,
     closes: Arc<AtomicUsize>,
+    writes: Arc<AtomicUsize>,
+    flushes: Arc<AtomicUsize>,
 }
 
 const DEV_SIZE: u64 = 20 * 1024 * 1024;
@@ -100,8 +106,11 @@ fn spawn_fake(mode: Mode) -> (ChanReader, ChanWriter, Fake) {
     let fake = Fake {
         reads: Arc::new(AtomicUsize::new(0)),
         closes: Arc::new(AtomicUsize::new(0)),
+        writes: Arc::new(AtomicUsize::new(0)),
+        flushes: Arc::new(AtomicUsize::new(0)),
     };
     let (reads, closes) = (Arc::clone(&fake.reads), Arc::clone(&fake.closes));
+    let (writes, flushes) = (Arc::clone(&fake.writes), Arc::clone(&fake.flushes));
     thread::spawn(move || {
         let role = if mode == Mode::WrongRole {
             ROLE_EXTENSION
@@ -144,6 +153,48 @@ fn spawn_fake(mode: Mode) -> (ChanReader, ChanWriter, Fake) {
                 KIND_CLOSE_DEVICE => {
                     closes.fetch_add(1, Ordering::SeqCst);
                     (f.kind, Vec::new())
+                }
+                KIND_OPEN_DEVICE_WRITABLE if mode != Mode::OldHelper => {
+                    let req = OpenDeviceWritableRequest::decode(&f.payload).unwrap();
+                    if mode == Mode::RefuseWrite {
+                        let e = ErrorPayload {
+                            code: ErrorCode::Unsupported,
+                            message: "not an Apple partition".into(),
+                        };
+                        let flags = FLAG_REPLY | FLAG_ERROR;
+                        write_frame(&mut helper_w, f.id, f.kind, flags, &e.encode()).unwrap();
+                        continue;
+                    }
+                    let r = OpenDeviceReply {
+                        device: 8,
+                        size: req.len,
+                        sector_size: 512,
+                    };
+                    (f.kind, r.encode())
+                }
+                KIND_WRITE_DEVICE => {
+                    let r = WriteDeviceRequest::decode(&f.payload).unwrap();
+                    assert_eq!(r.offset % 512, 0, "unaligned offset reached the helper");
+                    assert_eq!(
+                        r.bytes.len() % 512,
+                        0,
+                        "unaligned length reached the helper"
+                    );
+                    writes.fetch_add(1, Ordering::SeqCst);
+                    (f.kind, Vec::new())
+                }
+                KIND_FLUSH_DEVICE => {
+                    flushes.fetch_add(1, Ordering::SeqCst);
+                    (f.kind, Vec::new())
+                }
+                _ if mode == Mode::OldHelper => {
+                    let e = ErrorPayload {
+                        code: ErrorCode::UnknownKind,
+                        message: "unknown message kind".into(),
+                    };
+                    let flags = FLAG_REPLY | FLAG_ERROR;
+                    write_frame(&mut helper_w, f.id, f.kind, flags, &e.encode()).unwrap();
+                    continue;
                 }
                 _ => return,
             };
@@ -233,4 +284,60 @@ fn shutdown_runs_the_closer_exactly_once() {
     session.shutdown();
     drop(session);
     assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_writable_target_reads_writes_through_alignment_and_flushes() {
+    use crate::io::block::BlockTarget;
+    let (r, w, fake) = spawn_fake(Mode::Good);
+    let session = HelperSession::start(r, w, "test").unwrap();
+    let len = 4096 * 512;
+    let target = session.open_device_writable("/dev/x", 512, len).unwrap();
+    assert_eq!((target.len(), target.sector_size()), (len, 512));
+    // Reads are relative to the range, through ReadDevice.
+    let mut two = [0u8; 2];
+    target.read_at(10, &mut two).unwrap();
+    assert_eq!(two[0], pattern(10, 0));
+    // An unaligned write inside one sector: one read, one aligned write.
+    let reads_before = fake.reads.load(Ordering::SeqCst);
+    target.write_at(700, b"hello").unwrap();
+    assert_eq!(fake.reads.load(Ordering::SeqCst), reads_before + 1);
+    assert_eq!(fake.writes.load(Ordering::SeqCst), 1);
+    // Past the range fails locally, writing nothing.
+    assert!(matches!(
+        target.write_at(len - 1, &[0; 2]),
+        Err(Error::OutOfBounds { .. })
+    ));
+    assert_eq!(fake.writes.load(Ordering::SeqCst), 1);
+    target.flush().unwrap();
+    assert_eq!(fake.flushes.load(Ordering::SeqCst), 1);
+    assert!(session.is_alive());
+}
+
+#[test]
+fn an_old_helper_and_a_refusing_guard_map_to_engine_errors() {
+    let (r, w, _fake) = spawn_fake(Mode::OldHelper);
+    let session = HelperSession::start(r, w, "test").unwrap();
+    let Err(Error::Unsupported(what)) = session.open_device_writable("/dev/x", 0, 512) else {
+        panic!("an old helper was not Unsupported");
+    };
+    assert_eq!(what, "the disk helper needs updating to write");
+    assert!(session.is_alive());
+
+    let (r, w, _fake) = spawn_fake(Mode::RefuseWrite);
+    let session = HelperSession::start(r, w, "test").unwrap();
+    let Err(Error::ReadOnly { reason }) = session.open_device_writable("/dev/x", 0, 512) else {
+        panic!("a refusal was not ReadOnly");
+    };
+    assert_eq!(reason, "not an Apple partition");
+}
+
+#[test]
+fn a_writable_reply_for_the_wrong_range_kills_the_session() {
+    // The fake answers `len` as asked; ask for a length that is not a sector
+    // multiple and the host side refuses the reply.
+    let (r, w, _fake) = spawn_fake(Mode::Good);
+    let session = HelperSession::start(r, w, "test").unwrap();
+    assert!(session.open_device_writable("/dev/x", 0, 700).is_err());
+    assert!(!session.is_alive());
 }

@@ -38,6 +38,7 @@ pub use atlas_ntfs as ntfs;
 pub mod probe;
 pub use atlas_udf as udf;
 pub use atlas_xfs as xfs;
+pub mod writable;
 
 #[cfg(test)]
 mod apfs_tests;

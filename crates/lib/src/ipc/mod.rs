@@ -28,12 +28,13 @@ mod codec;
 mod frame;
 mod messages;
 
-pub use client::{Closer, HelperSession, RemoteDevice};
+pub use client::{Closer, HelperSession, RemoteDevice, RemoteTarget};
 pub use codec::{Decoder, Encoder};
 pub use frame::{Frame, read_frame, write_frame};
 pub use messages::{
-    CloseDeviceRequest, Device, ErrorPayload, Hello, OpenDeviceReply, OpenDeviceRequest,
-    ReadDeviceRequest, decode_device_list, decode_empty, encode_device_list,
+    CloseDeviceRequest, Device, ErrorPayload, FlushDeviceRequest, Hello, OpenDeviceReply,
+    OpenDeviceRequest, OpenDeviceWritableRequest, ReadDeviceRequest, WriteDeviceRequest,
+    decode_device_list, decode_empty, encode_device_list,
 };
 
 /// Largest `len` field of a frame: 16 MiB plus 64 bytes.
@@ -52,6 +53,8 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Times the host restarts a dead extension in one app session.
 pub const MAX_RESTARTS: u32 = 3;
+/// Most bytes in one `WriteDevice` request.
+pub const MAX_WRITE: usize = 4 * 1024 * 1024;
 /// Devices in one `ListDevices` reply.
 pub const MAX_DEVICES: usize = 256;
 /// Default limit of a string with no stated maximum.
@@ -90,6 +93,13 @@ pub const KIND_OPEN_DEVICE: u16 = 0x0201;
 pub const KIND_READ_DEVICE: u16 = 0x0202;
 /// Message kind: `CloseDevice`.
 pub const KIND_CLOSE_DEVICE: u16 = 0x0203;
+/// Message kind: `OpenDeviceWritable` (X9 C6: a helper built before it answers
+/// `UnknownKind`).
+pub const KIND_OPEN_DEVICE_WRITABLE: u16 = 0x0204;
+/// Message kind: `WriteDevice`.
+pub const KIND_WRITE_DEVICE: u16 = 0x0205;
+/// Message kind: `FlushDevice`.
+pub const KIND_FLUSH_DEVICE: u16 = 0x0206;
 
 /// Error codes of a `REPLY | ERROR` frame. Codes are stable; unknown ones
 /// read as [`ErrorCode::Io`].
