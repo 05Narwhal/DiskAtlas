@@ -218,6 +218,8 @@ enum Decoder {
     Icns,
     /// A camera RAW file (TIFF container): only its embedded JPEG is used.
     Raw,
+    /// HEIC, HEIF or AVIF, by the ffmpeg sidecar.
+    Heif,
 }
 
 fn decoder_of(extension: &str) -> Option<Decoder> {
@@ -225,6 +227,7 @@ fn decoder_of(extension: &str) -> Option<Decoder> {
     match lower.as_str() {
         "svg" => Some(Decoder::Svg),
         "icns" => Some(Decoder::Icns),
+        "heic" | "heif" | "avif" => ffmpeg::get().map(|_| Decoder::Heif),
         "cr2" | "nef" | "nrw" | "arw" | "dng" | "orf" | "pef" | "srw" => Some(Decoder::Raw),
         _ => format_of(&lower).map(Decoder::Raster),
     }
@@ -784,6 +787,10 @@ fn picture(fs: &dyn FileSystem, node: NodeId, name: &str, edge: u32) -> Option<i
             let small = shrink(exif::embedded_thumbnail(&head)?, ImageFormat::Jpeg, edge)?;
             Some(turn(small, exif::orientation(&head)))
         }
+        Decoder::Heif => {
+            let jpeg = ffmpeg::still_of(source.as_ref(), name, edge.max(64), &never).ok()??;
+            shrink(&jpeg, ImageFormat::Jpeg, edge)
+        }
         Decoder::Icns => {
             if source.len() > MAX_ICNS as u64 {
                 return None;
@@ -1239,7 +1246,8 @@ mod tests {
         for name in ["a.svg", "a.ICO", "a.icns", "a.CR2", "a.dng"] {
             assert!(eligible(name, file, Some(10)), "{name}");
         }
-        assert!(!eligible("a.heic", file, Some(10)));
+        // HEIC and AVIF go through the ffmpeg sidecar: asked for only where it is installed.
+        assert_eq!(eligible("a.heic", file, Some(10)), ffmpeg::get().is_some());
     }
 
     #[test]

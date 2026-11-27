@@ -112,3 +112,15 @@ Lane C accepted A1, A1c, A2 and A3 `unsafe` (lane-c.md C2a to C4b). A4 adds none
 ## Next
 
 A5 (HEIC, spec 2.5). Then unit F by the last lane.
+
+## A5 (session 8, 2026-11-27): built and checked on Julian's phone photos; no `unsafe`
+
+- **Cause (item 6):** HEIC was in no in-app decoder list. Thumbnails: `eligible`/`decoder_of` skipped it, so only `shell_eligible` (Windows **host** files, through a HEIF codec this PC may lack; the log shows none ever came) could make one, and a file inside a disk had no path for the shell. Quick Look: `pictures::kind_of` had no HEIF kind, and GPUI/`image` cannot decode it. Properties: `exif::is_picture` refused the container.
+- **Fix:** ffmpeg 9.1 sidecar, as the spec orders (no libheif). `Ffmpeg::still` (a tile grid, as iPhones write, goes through `-filter_complex [0:g:0]`, a single image falls back to `-map 0:v:0 -vf`; the longest side is capped; rotation is applied by ffmpeg) and `ffmpeg::still_of(source, ...)`, which stages the bytes (so HFS+ files work), runs it and removes the copy. `Decoder::Heif` in thumbnails (ahead of the shell), `Kind::Heif` in Quick Look, and `preview/heif.rs` (ISO box reader: brand, main image size with `irot`, Exif block) so Properties shows size and the Exif fields. HEIC, HEIF and AVIF; only where ffmpeg is installed.
+- **Checks:** 41 tests pass (`heif`: brand, size/turn/Exif of a built file, damaged and hostile boxes never panic; thumbnail eligibility); clippy `-D warnings` and fmt clean. Real files (Julian's Desktop phone photos, 3 HEIC): ~0.27 s per decode; portrait upright; Properties parse gives 3024 x 4032 and 36 Exif entries (Apple, iPhone 12 mini, ...). Screenshots (dark): `shots/x9/a5-heic-list-dark.png` (thumbnails), `a5-heic-quicklook-dark.png` (Quick Look, "3,024 x 4,032 pixels"), run from a scratch profile.
+- **Not checked:** a HEIC read from the HFS+ disk (the staging path is the one used for any disk file, but not run on it); the Details tab and Properties window by eye; AVIF and a non-grid HEIC (the fallback path has no sample); light theme; a 64 MB HEIC.
+- A process `disk-atlas.exe` (pid 69252, from the shared `target`) was left running by someone since last night and locked the exe, so I built in a throwaway target dir (removed).
+
+## Next
+
+Unit F by whichever lane finishes last (lane B and C status in their files). Lane A has no unit left.

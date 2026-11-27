@@ -194,6 +194,25 @@ fn libavcodec_major(version: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+/// A HEIC, HEIF or AVIF file read from `source` (a disk, an image or the host) as JPEG bytes, its
+/// longest side at most `edge` (X9 item 6). ffmpeg needs a seekable file, so the picture is
+/// copied to the extraction cache for the call and removed again. `Ok(None)`: cancelled, or
+/// ffmpeg is not installed.
+pub fn still_of(
+    source: &dyn disk_atlas_lib::io::block::BlockSource,
+    name: &str,
+    edge: u32,
+    cancel: &AtomicBool,
+) -> anyhow::Result<Option<Vec<u8>>> {
+    let Some(tools) = get() else { return Ok(None) };
+    let Some(staged) = super::extract::stage(source, name, cancel)? else {
+        return Ok(None);
+    };
+    let made = tools.still(&staged, edge, Some(cancel));
+    let _ = std::fs::remove_file(&staged);
+    made.map(Some)
+}
+
 /// Whether `tools` is a build that decodes current codecs. A build that will not say counts as
 /// recent: the check must never take away a working ffmpeg.
 fn is_recent(tools: &Ffmpeg) -> bool {
@@ -323,6 +342,55 @@ impl Ffmpeg {
             .args(["-map", &format!("0:{stream}"), "-vn", "-an", "-c:s", format])
             .args(["-f", format, "pipe:1"]);
         run_capped(command, subtitles::MAX_INPUT, SUBTITLE_TIMEOUT, cancel)
+    }
+
+    /// A still picture (HEIC, HEIF, AVIF) as JPEG bytes, its longest side at most `edge`, turned
+    /// as the file says. A tiled picture (an iPhone photo) is joined by ffmpeg's tile-grid
+    /// group; a single-image file has none, so it falls back to its first video stream.
+    pub fn still(
+        &self,
+        path: &Path,
+        edge: u32,
+        cancel: Option<&AtomicBool>,
+    ) -> anyhow::Result<Vec<u8>> {
+        ensure!(edge > 0, "bad picture size");
+        // The longest side shrinks to `edge`; a smaller picture is left alone.
+        let scale = format!(
+            "scale=w='if(gt(iw,ih),min(iw,{edge}),-2)':h='if(gt(iw,ih),-2,min(ih,{edge}))'"
+        );
+        let run = |grid: bool| {
+            let mut command = command(&self.ffmpeg);
+            command.args(["-v", "error", "-i"]).arg(path);
+            if grid {
+                // A tile grid is a stream group: it takes a complex filter graph, not `-vf`.
+                command.args([
+                    "-filter_complex",
+                    &format!("[0:g:0]{scale}[o]"),
+                    "-map",
+                    "[o]",
+                ]);
+            } else {
+                command.args(["-map", "0:v:0", "-vf", &scale]);
+            }
+            command.args([
+                "-frames:v",
+                "1",
+                "-q:v",
+                "3",
+                "-f",
+                "image2pipe",
+                "-c:v",
+                "mjpeg",
+            ]);
+            command.arg("pipe:1");
+            run_capped(command, POSTER_CAP, POSTER_TIMEOUT, cancel)
+        };
+        let bytes = match run(true) {
+            Ok(bytes) if !bytes.is_empty() => bytes,
+            _ => run(false)?,
+        };
+        ensure!(!bytes.is_empty(), "no picture");
+        Ok(bytes)
     }
 
     /// One frame at `at` seconds as JPEG bytes, scaled down to `max_width`.

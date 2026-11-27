@@ -141,6 +141,7 @@ pub fn is_picture(head: &[u8]) -> bool {
         || head.starts_with(b"II*\0")
         || head.starts_with(b"MM\0*")
         || (head.starts_with(b"II") && matches!(head.get(2), Some(0x55 | b'R')))
+        || super::heif::is_heif(head)
 }
 
 /// Reads whatever picture details `bytes` (the start of a file) hold. `None` for a file that is
@@ -151,7 +152,17 @@ pub fn parse(bytes: &[u8]) -> Option<Metadata> {
         return None;
     }
     let mut md = Metadata::default();
-    if bytes.starts_with(&[0xFF, 0xD8]) {
+    if super::heif::is_heif(bytes) {
+        // HEIC, HEIF, AVIF: the size from the boxes (already as shown, so no turn below), the
+        // fields from the Exif block when it lies in what was read.
+        let info = super::heif::info(bytes)?;
+        if let Some(range) = info.exif.and_then(|range| bytes.get(range)) {
+            tiff(range, &mut md);
+        }
+        md.width = Some(info.width);
+        md.height = Some(info.height);
+        return Some(md);
+    } else if bytes.starts_with(&[0xFF, 0xD8]) {
         jpeg(bytes, &mut md);
     } else if bytes.starts_with(b"\x89PNG") {
         png(bytes, &mut md);

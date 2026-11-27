@@ -19,8 +19,8 @@
 //! These come back already decoded (`Content::Pixels`). Every decode checks the size the header
 //! declares first (`MAX_IMAGE_PIXELS`, `MAX_DECODED_BYTES`), runs under `catch_unwind`, and a
 //! picture past `VIEW_EDGE` on its long side is scaled down before it becomes a texture, so a
-//! 64 MP file never holds a 256 MB texture. Codecs the app does not carry (HEIC, AVIF, JXL) are
-//! left to the shell fallback (`x2-look-reach-preview.md` 4.2).
+//! 64 MP file never holds a 256 MB texture. HEIC, HEIF and AVIF go through the ffmpeg sidecar (X9 item 6); the codecs the app does not
+//! carry (JXL) are left to the shell fallback (`x2-look-reach-preview.md` 4.2).
 
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -54,6 +54,8 @@ enum Kind {
     Svg,
     Icns,
     Raw,
+    /// HEIC, HEIF or AVIF: decoded by the ffmpeg sidecar.
+    Heif,
 }
 
 fn extension(name: &str) -> String {
@@ -89,6 +91,9 @@ fn kind_of(name: &str, head: &[u8]) -> Option<Kind> {
     }
     if ext == "tga" {
         return Some(Kind::Raster(ImageFormat::Tga));
+    }
+    if super::heif::is_heif(head) && crate::media::ffmpeg::get().is_some() {
+        return Some(Kind::Heif);
     }
     if head.starts_with(b"icns") {
         return Some(Kind::Icns);
@@ -147,6 +152,16 @@ impl PreviewProvider for PictureProvider {
         cancel: &AtomicBool,
     ) -> anyhow::Result<Option<Content>> {
         let kind = kind_of(&subject.name, &sniff.head).ok_or_else(|| anyhow!("Not a picture."))?;
+        if kind == Kind::Heif {
+            // The sidecar turns it as the file says and shrinks it to the view edge.
+            let jpeg = crate::media::ffmpeg::still_of(source, &subject.name, VIEW_EDGE, cancel)?
+                .context("This picture could not be read.")?;
+            let preview = catch_unwind(AssertUnwindSafe(|| still(&jpeg, ImageFormat::Jpeg, 0)))
+                .map_err(|_| {
+                anyhow!("This picture could not be decoded (the decoder failed).")
+            })??;
+            return Ok(Some(Content::Pixels(preview)));
+        }
         let limit = usize::try_from(sniff.len).unwrap_or(usize::MAX);
         let Some(bytes) = read_prefix(source, limit, cancel)? else {
             return Ok(None);
@@ -181,6 +196,7 @@ fn decode(kind: Kind, bytes: &[u8]) -> anyhow::Result<ImagePreview> {
                 }
             }
         }
+        Kind::Heif => Err(anyhow!("This picture needs the video tools.")),
         Kind::Raw => {
             let found = raw::find(bytes);
             ensure!(

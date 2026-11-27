@@ -51,6 +51,7 @@ use gpui::{App, ImageFormat, RenderImage, SharedString};
 
 pub mod archive;
 pub mod exif;
+pub mod heif;
 pub mod highlight;
 pub mod html;
 pub mod image;
