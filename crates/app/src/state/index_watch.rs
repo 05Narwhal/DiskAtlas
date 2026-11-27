@@ -299,9 +299,15 @@ mod tests {
         std::fs::write(dir.join("a").join("one.txt"), b"1").unwrap();
         let fs = NativeFs::new(dir.clone(), "T").unwrap();
         let cancel = AtomicBool::new(false);
-        let old = disk_atlas_lib::search::build(&fs, &cancel, &mut |_| {})
-            .unwrap()
-            .unwrap();
+        let build = || {
+            disk_atlas_lib::search::build(&fs, &cancel, &mut |_| {})
+                .unwrap()
+                .unwrap()
+        };
+        // NTFS reports a folder's own time late in its parent's listing, until the folder
+        // itself has been opened: the first build opens `a`, the second reads its real time.
+        build();
+        let old = build();
         let same = run_refresh(&dir, "T", &old, &Plan::CatchUp, &cancel).unwrap();
         assert!(same.is_none(), "the saved index stays as it is");
         std::fs::write(dir.join("a").join("two.txt"), b"2").unwrap();
