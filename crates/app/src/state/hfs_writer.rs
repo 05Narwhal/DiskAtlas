@@ -1,0 +1,756 @@
+// Disk Atlas - A cross-platform filesystem explorer.
+//
+// Copyright (C) 2026 Julian A. Loy.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//
+// See the LICENSE file for the full license text.
+
+//! Writing to an HFS, HFS+ or HFSX volume the app has mounted writable (X9 C6b,
+//! `x9-hfs-write.md` section 9): the third backend of [`PortableWriter`](super::portable), next to
+//! WPD and AFC. The volume's own `FileSystem` is both what the list reads and what writes go
+//! through, so a listing after an operation shows it.
+//!
+//! Every method blocks on the volume. None may run on the UI thread; the callers (the explorer's
+//! `run_op` and the transfer queue) already run them on the background executor.
+
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::BufReader;
+use std::ops::ControlFlow;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
+
+use disk_atlas_lib::error::{Error, Result};
+use disk_atlas_lib::fs::{
+    Allowed, DirBatch, DirProgress, FileSystem, FileSystemWrite, NewTimes, NodeId, NodeKind,
+    Timestamp, WriteSupport,
+};
+
+use crate::platform::upload::{
+    CopyInProgress, CopyInReport, MAX_NAME_TRIES, Plan, PlanLimits, fold, free_name, host_error,
+    limit_error, plan_sources,
+};
+
+/// Most entries of one folder the walk reads.
+const MAX_CHILDREN: usize = 1_000_000;
+/// Most entries one delete or one copy handles.
+const MAX_ENTRIES: usize = 2_000_000;
+/// Deepest host folder a copy walks.
+const MAX_DEPTH: usize = 128;
+/// Empty batches in a row that end a listing as stuck.
+const MAX_EMPTY_BATCHES: u32 = 1_000;
+/// Entries asked of a folder stream at a time.
+const BATCH: usize = 1024;
+
+/// The write side of one mounted HFS family volume.
+pub struct HfsWriter {
+    fs: Arc<dyn FileSystem>,
+    /// Set by every operation that may have written, cleared by [`HfsWriter::close`]: the last
+    /// line of defence in `Drop` closes only a volume that was written to.
+    dirty: AtomicBool,
+    /// Held shared by every operation for its whole run and exclusively by
+    /// [`HfsWriter::close`], so a close waits for the operations already running and none
+    /// starts after it. The engine's `close` is not final (a later operation would mark the
+    /// volume dirty again behind the read-only mount that replaces this one).
+    gate: RwLock<()>,
+    /// Set once the volume closed cleanly; every operation after that is refused. Read without
+    /// the gate, so the menus never wait on a running copy.
+    closed: AtomicBool,
+}
+
+impl HfsWriter {
+    /// The writer of `fs`, or `None` when it was not mounted for writing.
+    pub fn new(fs: Arc<dyn FileSystem>) -> Option<Self> {
+        fs.writer()?;
+        Some(Self {
+            fs,
+            dirty: AtomicBool::new(false),
+            gate: RwLock::new(()),
+            closed: AtomicBool::new(false),
+        })
+    }
+
+    /// The volume's write side, with the gate held shared for as long as the guard lives.
+    /// Refused once the volume has closed.
+    fn write(&self) -> Result<(RwLockReadGuard<'_, ()>, &dyn FileSystemWrite)> {
+        let guard = self.gate.read().unwrap_or_else(PoisonError::into_inner);
+        if self.closed.load(Ordering::Acquire) {
+            return Err(Error::ReadOnly {
+                reason: "writing was turned off for this volume".into(),
+            });
+        }
+        let writer = self.fs.writer().ok_or_else(|| Error::ReadOnly {
+            reason: "the volume is not open for writing".into(),
+        })?;
+        Ok((guard, writer))
+    }
+
+    /// New folders and files are taken. Never waits on the volume.
+    pub fn writable(&self) -> bool {
+        !self.closed.load(Ordering::Acquire) && self.fs.writer().is_some()
+    }
+
+    /// Items can be deleted.
+    pub fn can_delete(&self) -> bool {
+        self.writable()
+    }
+
+    /// `Err(ReadOnly)` with the volume's reason when `pick` of what is allowed at `node` is
+    /// refused (a hard link, a private folder, a locked file). May read the volume.
+    fn allowed(
+        writer: &dyn FileSystemWrite,
+        node: NodeId,
+        pick: impl Fn(&WriteSupport) -> &Allowed,
+    ) -> Result<()> {
+        match pick(&writer.write_support(node)) {
+            Allowed::Yes => Ok(()),
+            Allowed::No(reason) => Err(Error::ReadOnly {
+                reason: reason.clone(),
+            }),
+        }
+    }
+
+    /// Checks `name` as a new name in `parent` without writing.
+    pub fn check_name(&self, parent: NodeId, name: &str) -> Result<()> {
+        let (_gate, writer) = self.write()?;
+        writer.check_name(parent, name)
+    }
+
+    /// Makes the folder `name` in `dir`.
+    pub fn create_folder(&self, dir: NodeId, name: &str) -> Result<NodeId> {
+        let (_gate, writer) = self.write()?;
+        Self::allowed(writer, dir, |support| &support.create)?;
+        self.dirty.store(true, Ordering::Release);
+        writer.create_dir(dir, name, &NewTimes::default())
+    }
+
+    /// Renames `node` to `name` inside `new_parent` (a move when it is another folder).
+    pub fn rename(&self, node: NodeId, new_parent: NodeId, name: &str) -> Result<()> {
+        let (_gate, writer) = self.write()?;
+        Self::allowed(writer, node, |support| &support.rename)?;
+        self.dirty.store(true, Ordering::Release);
+        writer.rename(node, new_parent, name)
+    }
+
+    /// Deletes `nodes` and what is in them, children first. The walk is bounded; nothing is
+    /// removed when the tree is too large. Stops at the first refusal: what was removed stays
+    /// removed.
+    pub fn delete(&self, nodes: &[NodeId]) -> Result<()> {
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        let (_gate, writer) = self.write()?;
+        let root = self.fs.root();
+        if nodes.contains(&root) {
+            return Err(Error::ReadOnly {
+                reason: "the top folder of the volume cannot be deleted".into(),
+            });
+        }
+        // Every item picked is checked before the first is removed, so a refusal for the last
+        // one does not come after the others are gone.
+        for &node in nodes {
+            Self::allowed(writer, node, |support| &support.remove)?;
+        }
+        let order = delete_order(self.fs.as_ref(), nodes)?;
+        self.dirty.store(true, Ordering::Release);
+        // Discovery order has every folder before what is in it: backwards removes the contents
+        // first.
+        for node in order.iter().rev() {
+            writer.remove(*node)?;
+        }
+        Ok(())
+    }
+
+    /// Copies host files and folders into `dir`; `progress` returns false to cancel (the file
+    /// being written is removed again, finished items stay, the result is `Error::Cancelled`).
+    /// A top-level name already in `dir` gets a free "name (2)"; a name the volume cannot store
+    /// is left out with its contents and counted.
+    pub fn copy_in(
+        &self,
+        dir: NodeId,
+        sources: &[PathBuf],
+        progress: &dyn Fn(CopyInProgress<'_>) -> bool,
+    ) -> Result<CopyInReport> {
+        let (_gate, writer) = self.write()?;
+        Self::allowed(writer, dir, |support| &support.create)?;
+        let plan = plan_sources(
+            sources,
+            PlanLimits {
+                max_children: MAX_CHILDREN,
+                max_total: MAX_ENTRIES,
+                max_depth: MAX_DEPTH,
+            },
+        )?;
+        let mut taken = folded_names(self.fs.as_ref(), dir)?;
+        let names = final_names(&plan, &mut taken)?;
+        let skipped = unusable(&plan, &names, |name| {
+            match writer.check_name(dir, name) {
+                // A clash is for the top level to resolve (it did); below it the folder is new.
+                Ok(()) | Err(Error::AlreadyExists { .. }) => Ok(false),
+                Err(Error::InvalidName { .. }) => Ok(true),
+                Err(other) => Err(other),
+            }
+        })?;
+        let mut report = CopyInReport {
+            skipped_links: plan.skipped_links,
+            skipped_names: plan.skipped_names,
+            ..CopyInReport::default()
+        };
+        self.dirty.store(true, Ordering::Release);
+        let mut made: Vec<Option<NodeId>> = Vec::with_capacity(plan.items.len());
+        let mut done = 0u64;
+        for (index, item) in plan.items.iter().enumerate() {
+            let name = names.get(index).map_or("", String::as_str);
+            let parent = match item.parent {
+                None => Some(dir),
+                Some(p) => made.get(p).copied().flatten(),
+            };
+            let Some(parent) = parent.filter(|_| !skipped.get(index).copied().unwrap_or(true))
+            else {
+                report.skipped_names = report.skipped_names.saturating_add(1);
+                made.push(None);
+                continue;
+            };
+            let report_progress = |bytes: u64, files: u64| {
+                progress(CopyInProgress {
+                    bytes_done: bytes,
+                    total_bytes: plan.bytes,
+                    files_done: files,
+                    current: name,
+                })
+            };
+            if !report_progress(done, report.files) {
+                return Err(Error::Cancelled);
+            }
+            let node = if item.is_dir {
+                let node = writer.create_dir(parent, name, &NewTimes::default())?;
+                report.folders = report.folders.saturating_add(1);
+                node
+            } else {
+                let file =
+                    File::open(&item.path).map_err(|e| host_error("opening", &item.path, e))?;
+                let modified = file
+                    .metadata()
+                    .and_then(|md| md.modified())
+                    .ok()
+                    .map(Timestamp::from_system_time);
+                let times = NewTimes {
+                    created: None,
+                    modified,
+                };
+                let mut reader = BufReader::with_capacity(256 * 1024, file);
+                let (base, files) = (done, report.files);
+                let node = writer.create_file(
+                    parent,
+                    name,
+                    &mut reader,
+                    item.size,
+                    &times,
+                    &mut |sent| {
+                        if report_progress(base.saturating_add(sent), files) {
+                            ControlFlow::Continue(())
+                        } else {
+                            ControlFlow::Break(())
+                        }
+                    },
+                )?;
+                done = done.saturating_add(item.size);
+                report.files = report.files.saturating_add(1);
+                node
+            };
+            if item.parent.is_none() {
+                report.names.push(name.to_owned());
+            }
+            made.push(Some(node));
+        }
+        report.bytes = done;
+        Ok(report)
+    }
+
+    /// Writes everything out and marks the volume cleanly unmounted, after the operations
+    /// already running end. From then on every operation is refused. A failed close leaves
+    /// writing on. Closing twice is a no-op.
+    pub fn close(&self) -> Result<()> {
+        let _gate = self.gate.write().unwrap_or_else(PoisonError::into_inner);
+        if self.closed.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let writer = self.fs.writer().ok_or_else(|| Error::ReadOnly {
+            reason: "the volume is not open for writing".into(),
+        })?;
+        writer.close()?;
+        self.dirty.store(false, Ordering::Release);
+        self.closed.store(true, Ordering::Release);
+        Ok(())
+    }
+}
+
+impl Drop for HfsWriter {
+    /// The last line of defence: a volume that was written to and never closed is closed here.
+    /// The app closes explicitly, on the background executor, before this runs.
+    fn drop(&mut self) {
+        if self.dirty.swap(false, Ordering::AcqRel)
+            && let Some(writer) = self.fs.writer()
+            && let Err(error) = writer.close()
+        {
+            tracing::warn!(%error, "closing a written volume on drop failed");
+        }
+    }
+}
+
+/// The nodes to remove for a delete of `nodes`, every folder before what is in it. Bounded by
+/// [`MAX_ENTRIES`] and by a visited set, so a loop in a damaged folder tree ends.
+fn delete_order(fs: &dyn FileSystem, nodes: &[NodeId]) -> Result<Vec<NodeId>> {
+    let mut order: Vec<NodeId> = Vec::new();
+    let mut seen: HashSet<NodeId> = HashSet::new();
+    let mut folders: Vec<NodeId> = Vec::new();
+    for &node in nodes {
+        if !seen.insert(node) {
+            continue;
+        }
+        let kind = fs.metadata(node)?.kind;
+        order.push(node);
+        if kind == NodeKind::Directory {
+            folders.push(node);
+        }
+    }
+    let mut batch = DirBatch::new();
+    // Each folder is expanded once: it enters `folders` only when first seen.
+    while let Some(folder) = folders.pop() {
+        let mut stream = fs.read_dir(folder)?;
+        let mut empty = 0u32;
+        loop {
+            batch.clear();
+            let progress = stream.next_batch(&mut batch, BATCH)?;
+            if batch.is_empty() && progress == DirProgress::More {
+                empty += 1;
+                if empty > MAX_EMPTY_BATCHES {
+                    return Err(limit_error(
+                        "empty batches in one folder",
+                        u64::from(MAX_EMPTY_BATCHES),
+                    ));
+                }
+            } else {
+                empty = 0;
+            }
+            for entry in batch.iter() {
+                if order.len() >= MAX_ENTRIES {
+                    return Err(limit_error("items in one delete", MAX_ENTRIES as u64));
+                }
+                if seen.insert(entry.node) {
+                    order.push(entry.node);
+                    if entry.kind == NodeKind::Directory {
+                        folders.push(entry.node);
+                    }
+                }
+            }
+            if progress == DirProgress::Done {
+                break;
+            }
+        }
+    }
+    Ok(order)
+}
+
+/// The names in `dir`, folded for comparing without case. Bounded by [`MAX_CHILDREN`].
+fn folded_names(fs: &dyn FileSystem, dir: NodeId) -> Result<HashSet<String>> {
+    let mut names = HashSet::new();
+    let mut stream = fs.read_dir(dir)?;
+    let mut batch = DirBatch::new();
+    let mut empty = 0u32;
+    loop {
+        batch.clear();
+        let progress = stream.next_batch(&mut batch, BATCH)?;
+        if batch.is_empty() && progress == DirProgress::More {
+            empty += 1;
+            if empty > MAX_EMPTY_BATCHES {
+                return Err(limit_error(
+                    "empty batches in one folder",
+                    u64::from(MAX_EMPTY_BATCHES),
+                ));
+            }
+        } else {
+            empty = 0;
+        }
+        for entry in batch.iter() {
+            if names.len() >= MAX_CHILDREN {
+                return Err(limit_error("entries in one folder", MAX_CHILDREN as u64));
+            }
+            names.insert(fold(entry.name));
+        }
+        if progress == DirProgress::Done {
+            return Ok(names);
+        }
+    }
+}
+
+/// The name each planned item gets on the volume: a top-level name that is taken becomes
+/// "name (2)" and so on (and is then taken); the others keep theirs.
+fn final_names(plan: &Plan, taken: &mut HashSet<String>) -> Result<Vec<String>> {
+    let mut names = Vec::with_capacity(plan.items.len());
+    for item in &plan.items {
+        if item.parent.is_some() {
+            names.push(item.name.clone());
+            continue;
+        }
+        let name = free_name(taken, &item.name)
+            .ok_or_else(|| limit_error("tries for a free name", u64::from(MAX_NAME_TRIES)))?;
+        taken.insert(fold(&name));
+        names.push(name);
+    }
+    Ok(names)
+}
+
+/// For each planned item, true when it is left out: the volume cannot store its name
+/// (`name_refused` says so), or it lies inside an item that is left out.
+fn unusable(
+    plan: &Plan,
+    names: &[String],
+    mut name_refused: impl FnMut(&str) -> Result<bool>,
+) -> Result<Vec<bool>> {
+    let mut skipped: Vec<bool> = Vec::with_capacity(plan.items.len());
+    for (index, item) in plan.items.iter().enumerate() {
+        let inside = item
+            .parent
+            .is_some_and(|p| skipped.get(p).copied().unwrap_or(true));
+        let refused = !inside && name_refused(names.get(index).map_or("", String::as_str))?;
+        skipped.push(inside || refused);
+    }
+    Ok(skipped)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    use disk_atlas_lib::fs::{DirEntry, DirStream, EntryFlags, Metadata, WriteSupport};
+
+    use super::*;
+
+    /// A volume in memory: folders and files by id, with a record of what was done to it.
+    struct Mem {
+        /// id -> (parent, name, is_dir)
+        nodes: Mutex<HashMap<u64, (u64, String, bool)>>,
+        log: Mutex<Vec<String>>,
+        next: Mutex<u64>,
+        /// Names `check_name` refuses.
+        bad: &'static str,
+    }
+
+    impl Mem {
+        fn new(bad: &'static str) -> Arc<Self> {
+            let mem = Self {
+                nodes: Mutex::new(HashMap::new()),
+                log: Mutex::new(Vec::new()),
+                next: Mutex::new(100),
+                bad,
+            };
+            Arc::new(mem)
+        }
+
+        fn add(&self, parent: u64, name: &str, dir: bool) -> u64 {
+            let mut next = self.next.lock().unwrap();
+            *next += 1;
+            self.nodes
+                .lock()
+                .unwrap()
+                .insert(*next, (parent, name.to_owned(), dir));
+            *next
+        }
+
+        fn log(&self) -> Vec<String> {
+            self.log.lock().unwrap().clone()
+        }
+    }
+
+    struct Stream(Vec<(u64, String, bool)>);
+
+    impl DirStream for Stream {
+        fn next_batch(&mut self, out: &mut DirBatch, max: usize) -> Result<DirProgress> {
+            for (id, name, dir) in self.0.drain(..self.0.len().min(max)) {
+                out.push(DirEntry {
+                    node: NodeId(id),
+                    name: &name,
+                    kind: if dir {
+                        NodeKind::Directory
+                    } else {
+                        NodeKind::File
+                    },
+                    size: None,
+                    resource_size: None,
+                    modified: None,
+                    flags: EntryFlags::EMPTY,
+                });
+            }
+            Ok(if self.0.is_empty() {
+                DirProgress::Done
+            } else {
+                DirProgress::More
+            })
+        }
+    }
+
+    impl FileSystem for Mem {
+        fn info(&self) -> disk_atlas_lib::fs::VolumeInfo {
+            disk_atlas_lib::fs::VolumeInfo::new("mem")
+        }
+        fn root(&self) -> NodeId {
+            NodeId(2)
+        }
+        fn metadata(&self, node: NodeId) -> Result<Metadata> {
+            let nodes = self.nodes.lock().unwrap();
+            let (_, _, dir) = nodes.get(&node.0).ok_or(Error::NotFound { node: node.0 })?;
+            Ok(Metadata {
+                node,
+                kind: if *dir {
+                    NodeKind::Directory
+                } else {
+                    NodeKind::File
+                },
+                size: None,
+                resource_size: None,
+                created: None,
+                modified: None,
+                accessed: None,
+                flags: EntryFlags::EMPTY,
+                link_target: None,
+                finder_codes: None,
+                owner: None,
+                attributes: None,
+                finder_info: None,
+            })
+        }
+        fn lookup(&self, _dir: NodeId, _name: &str) -> Result<Option<NodeId>> {
+            Ok(None)
+        }
+        fn read_dir(&self, dir: NodeId) -> Result<Box<dyn DirStream>> {
+            let mut kids: Vec<(u64, String, bool)> = self
+                .nodes
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, (parent, _, _))| *parent == dir.0)
+                .map(|(id, (_, name, dir))| (*id, name.clone(), *dir))
+                .collect();
+            kids.sort();
+            Ok(Box::new(Stream(kids)))
+        }
+        fn writer(&self) -> Option<&dyn FileSystemWrite> {
+            Some(self)
+        }
+    }
+
+    impl FileSystemWrite for Mem {
+        fn write_support(&self, _node: NodeId) -> WriteSupport {
+            WriteSupport::all()
+        }
+        fn create_dir(&self, parent: NodeId, name: &str, _times: &NewTimes) -> Result<NodeId> {
+            self.log.lock().unwrap().push(format!("dir {name}"));
+            Ok(NodeId(self.add(parent.0, name, true)))
+        }
+        fn create_file(
+            &self,
+            parent: NodeId,
+            name: &str,
+            data: &mut dyn std::io::Read,
+            len: u64,
+            _times: &NewTimes,
+            progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
+        ) -> Result<NodeId> {
+            let mut sink = Vec::new();
+            data.read_to_end(&mut sink).map_err(|e| {
+                Error::io(disk_atlas_lib::error::IoContext::Read { offset: 0, len }, e)
+            })?;
+            if progress(sink.len() as u64).is_break() {
+                return Err(Error::Cancelled);
+            }
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("file {name} {}", sink.len()));
+            Ok(NodeId(self.add(parent.0, name, false)))
+        }
+        fn overwrite(
+            &self,
+            _node: NodeId,
+            _data: &mut dyn std::io::Read,
+            _len: u64,
+            _times: &NewTimes,
+            _progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
+        ) -> Result<()> {
+            Err(Error::unsupported("overwrite"))
+        }
+        fn rename(&self, node: NodeId, new_parent: NodeId, new_name: &str) -> Result<()> {
+            let mut nodes = self.nodes.lock().unwrap();
+            let entry = nodes
+                .get_mut(&node.0)
+                .ok_or(Error::NotFound { node: node.0 })?;
+            entry.0 = new_parent.0;
+            entry.1 = new_name.to_owned();
+            self.log.lock().unwrap().push(format!("rename {new_name}"));
+            Ok(())
+        }
+        fn remove(&self, node: NodeId) -> Result<()> {
+            let mut nodes = self.nodes.lock().unwrap();
+            if nodes.values().any(|(parent, _, _)| *parent == node.0) {
+                return Err(Error::NotEmpty);
+            }
+            let (_, name, _) = nodes
+                .remove(&node.0)
+                .ok_or(Error::NotFound { node: node.0 })?;
+            self.log.lock().unwrap().push(format!("remove {name}"));
+            Ok(())
+        }
+        fn check_name(&self, _parent: NodeId, name: &str) -> Result<()> {
+            if name.contains(self.bad) {
+                Err(Error::InvalidName {
+                    reason: "refused by the test volume".into(),
+                })
+            } else {
+                Ok(())
+            }
+        }
+        fn close(&self) -> Result<()> {
+            self.log.lock().unwrap().push("close".into());
+            Ok(())
+        }
+    }
+
+    fn writer(mem: &Arc<Mem>) -> HfsWriter {
+        HfsWriter::new(Arc::clone(mem) as Arc<dyn FileSystem>).unwrap()
+    }
+
+    #[test]
+    fn a_folder_tree_is_deleted_children_first_each_node_once() {
+        let mem = Mem::new("\u{0}");
+        let top = mem.add(2, "top", true);
+        let inner = mem.add(top, "inner", true);
+        mem.add(inner, "leaf.txt", false);
+        mem.add(top, "a.txt", false);
+        let order = delete_order(mem.as_ref(), &[NodeId(top), NodeId(top)]).unwrap();
+        assert_eq!(order.len(), 4);
+        assert_eq!(order[0], NodeId(top));
+        let position = |id: u64| order.iter().position(|n| n.0 == id).unwrap();
+        assert!(position(top) < position(inner));
+        let w = writer(&mem);
+        w.delete(&[NodeId(top)]).unwrap();
+        assert!(mem.nodes.lock().unwrap().is_empty());
+        let log = mem.log();
+        let at = |name: &str| {
+            log.iter()
+                .position(|l| l == &format!("remove {name}"))
+                .unwrap()
+        };
+        assert!(at("leaf.txt") < at("inner") && at("inner") < at("top"));
+    }
+
+    #[test]
+    fn delete_refuses_the_root_and_removes_nothing() {
+        let mem = Mem::new("\u{0}");
+        mem.add(2, "keep.txt", false);
+        let w = writer(&mem);
+        assert!(w.delete(&[NodeId(2)]).is_err());
+        assert!(mem.log().is_empty());
+    }
+
+    #[test]
+    fn after_close_every_operation_is_refused_and_nothing_is_written() {
+        let mem = Mem::new("\u{0}");
+        let keep = mem.add(2, "keep.txt", false);
+        let w = writer(&mem);
+        w.close().unwrap();
+        w.close().unwrap();
+        assert!(!w.writable());
+        let before = mem.log().len();
+        assert!(matches!(
+            w.create_folder(NodeId(2), "late"),
+            Err(Error::ReadOnly { .. })
+        ));
+        assert!(w.delete(&[NodeId(keep)]).is_err());
+        assert!(w.rename(NodeId(keep), NodeId(2), "x").is_err());
+        assert_eq!(mem.log().len(), before);
+    }
+
+    fn host_tree(name: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("atlas-hfs-writer-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("top").join("sub")).unwrap();
+        std::fs::write(root.join("top").join("a.txt"), b"hello").unwrap();
+        std::fs::write(root.join("top").join("sub").join("b.bin"), b"1234567").unwrap();
+        std::fs::write(root.join("top").join("bad#name.txt"), b"x").unwrap();
+        root
+    }
+
+    #[test]
+    fn a_copy_makes_free_names_skips_refused_names_and_reports() {
+        let mem = Mem::new("#");
+        mem.add(2, "top", true);
+        let root = host_tree("copy");
+        let w = writer(&mem);
+        let seen = Mutex::new(Vec::new());
+        let report = w
+            .copy_in(NodeId(2), &[root.join("top")], &|p: CopyInProgress<'_>| {
+                seen.lock().unwrap().push(p.bytes_done);
+                true
+            })
+            .unwrap();
+        assert_eq!(report.names, vec!["top (2)".to_owned()]);
+        assert_eq!(report.files, 2);
+        assert_eq!(report.folders, 2);
+        assert_eq!(report.bytes, 12);
+        assert_eq!(report.skipped_names, 1);
+        let log = mem.log();
+        assert_eq!(log.first().map(String::as_str), Some("dir top (2)"));
+        assert!(log.contains(&"file a.txt 5".to_owned()));
+        assert!(!log.iter().any(|line| line.contains('#')));
+        assert!(seen.lock().unwrap().contains(&12));
+        // Dropping a written volume closes it once.
+        drop(w);
+        assert_eq!(mem.log().last().map(String::as_str), Some("close"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cancelling_stops_the_copy_with_cancelled() {
+        let mem = Mem::new("\u{0}");
+        let root = host_tree("cancel");
+        let w = writer(&mem);
+        let result = w.copy_in(NodeId(2), &[root.join("top")], &|_| false);
+        assert!(matches!(result, Err(Error::Cancelled)));
+        assert!(mem.log().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rename_and_new_folder_go_to_the_volume_and_close_only_when_written() {
+        let mem = Mem::new("#");
+        let w = writer(&mem);
+        let dir = w.create_folder(NodeId(2), "New folder").unwrap();
+        w.rename(dir, NodeId(2), "Docs").unwrap();
+        assert!(w.check_name(NodeId(2), "a#b").is_err());
+        assert!(w.check_name(NodeId(2), "fine").is_ok());
+        assert_eq!(
+            mem.log(),
+            vec!["dir New folder".to_owned(), "rename Docs".to_owned()]
+        );
+        w.close().unwrap();
+        drop(w);
+        // Closed explicitly: the drop does not close again.
+        assert_eq!(mem.log().iter().filter(|line| *line == "close").count(), 1);
+        // A volume nothing was done to is not closed on drop.
+        let idle = Mem::new("#");
+        drop(writer(&idle));
+        assert!(idle.log().is_empty());
+    }
+}

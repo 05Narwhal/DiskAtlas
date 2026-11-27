@@ -173,6 +173,10 @@ pub mod context {
             Properties,
             /// Open a volume and start a search in it.
             SearchVolume,
+            /// Ask, then turn writing on for the volume the menu was opened on.
+            EnableWriting,
+            /// Close the writer of the volume the menu was opened on and mount it read-only.
+            TurnWritingOff,
             /// Restart with the rights to read whole disks.
             AllowReadingDisks,
             /// Eject the disk the menu was opened on.

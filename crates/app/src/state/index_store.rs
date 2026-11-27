@@ -214,6 +214,8 @@ impl IndexStore {
                 &sources,
                 |this, _sources, event: &SourcesEvent, cx| match event {
                     SourcesEvent::Changed => this.sync_sources(cx),
+                    // Writing was turned off: the volume changed under its index (X9 C6b).
+                    SourcesEvent::VolumeWritten(source) => this.rebuild(*source, cx),
                     SourcesEvent::Selected(_)
                     | SourcesEvent::Replaced { .. }
                     | SourcesEvent::Removed(_)

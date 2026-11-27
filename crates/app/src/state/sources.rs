@@ -60,6 +60,9 @@ use gpui::{
 };
 use std::sync::{Mutex, OnceLock};
 
+mod writing;
+pub use writing::{WriteOffer, confirm_text, write_error_text};
+
 /// Names a source for as long as the app runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SourceId(u32);
@@ -810,6 +813,9 @@ pub enum SourcesEvent {
     /// Disks or drive letters were unplugged: these sources are gone. A window showing one of
     /// them shows "Disconnected".
     Removed(Vec<SourceId>),
+    /// Writing was turned off for this volume: what its search index holds may no longer match
+    /// the disk, so the index is built again.
+    VolumeWritten(SourceId),
     /// A line for the footer about a device action (ejecting, a refusal).
     Notice {
         /// The sentence.
@@ -1785,6 +1791,13 @@ pub struct Sources {
     opening: Option<SharedString>,
     /// The navigation of every window, to tell which archives a window shows.
     navigations: Vec<WeakEntity<Navigation>>,
+    /// The volumes writing is on for, with their writers (X9 C6b). The source's filesystem of such
+    /// a volume is the writable mount.
+    writing: writing::Writers,
+    /// The volumes writing is being turned on or off for.
+    write_busy: writing::Busy,
+    /// Closes the writers when the app quits.
+    _quit: Subscription,
     _tasks: Vec<Task<()>>,
     _access: Subscription,
 }
@@ -2056,6 +2069,9 @@ impl Sources {
             unlock_request: 0,
             opening: None,
             navigations: Vec::new(),
+            writing: writing::Writers::new(),
+            write_busy: writing::Busy::new(),
+            _quit: cx.on_app_quit(|this, cx| this.close_on_quit(cx)),
             _tasks: {
                 #[allow(unused_mut)]
                 let mut tasks = vec![
@@ -2933,6 +2949,7 @@ impl Sources {
             return;
         };
         let (path, media_present, optical) = (disk.path.clone(), disk.media_present, disk.optical);
+        let volumes: Vec<SourceId> = disk.volumes.to_vec();
         let label = self.disk_label(disk).to_string();
         let now = Instant::now();
         if is_quiet(&self.ejected, &path, media_present, now) {
@@ -2946,6 +2963,9 @@ impl Sources {
             media_present,
             at: now,
         });
+        // Writing is closed before the disk goes: the writers are taken now and closed on the
+        // background executor ahead of the eject.
+        let writers = self.take_writers_of(&volumes);
         if close_first {
             let gone = self.remove_disk(&path);
             if !gone.is_empty() {
@@ -2962,7 +2982,12 @@ impl Sources {
             let target = path.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { device::eject(&target) })
+                .spawn(async move {
+                    for writer in &writers {
+                        writer.close()?;
+                    }
+                    device::eject(&target)
+                })
                 .await;
             this.update(cx, |this, cx| match result {
                 Ok(()) => {
@@ -3088,6 +3113,7 @@ impl Sources {
         self.items.retain(|source| !ids.contains(&source.id));
         self.trash.retain(|(id, _)| !ids.contains(id));
         self.snapshots.retain(|id, _| !ids.contains(id));
+        writing::forget(&mut self.writing, &ids);
         ids
     }
 

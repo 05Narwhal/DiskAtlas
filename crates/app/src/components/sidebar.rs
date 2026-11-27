@@ -66,6 +66,7 @@ use crate::state::sources::{
     Availability, Disk, DiskId, Source, SourceGroup, SourceId, SourceKind, Sources, SystemKind,
     is_quiet_role,
 };
+use crate::state::sources::{SourcesEvent, WriteOffer, confirm_text};
 use crate::state::view::ViewState;
 use crate::theme::Glyph;
 use crate::theme::{
@@ -511,6 +512,7 @@ impl Sidebar {
                         Some(MenuTarget::SidebarVolume(VolumeFacts {
                             image: source.group == SourceGroup::DiskImages,
                             browsable: source.availability.is_browsable(),
+                            write: sources.write_offer(id, cx),
                         }))
                     }
                     SourceKind::WholeDisk { disk } => {
@@ -1186,6 +1188,84 @@ impl Sidebar {
         PropertiesWindows::open_here(target, Request::default(), cx);
     }
 
+    /// "Enable writing…": looks at the volume first (reads only), asks, and only after the
+    /// button opens anything for writing.
+    fn context_enable_writing(
+        &mut self,
+        _: &context::EnableWriting,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Hit::Source(id)) = self.hit else {
+            return;
+        };
+        let (label, look) = {
+            let sources = self.sources.read(cx);
+            if sources.write_offer(id, cx) != Some(WriteOffer::Enable) {
+                return;
+            }
+            let (Some(label), Some(look)) =
+                (sources.write_label(id), sources.preflight_write(id, cx))
+            else {
+                return;
+            };
+            (label, look)
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let found = look.await;
+            this.update_in(cx, |this, window, cx| {
+                if let Some(why) = found.refused {
+                    this.sources.update(cx, |_, cx| {
+                        cx.emit(SourcesEvent::Notice {
+                            text: format!(
+                                "Could not enable writing to \u{201c}{label}\u{201d}: {why}."
+                            ),
+                            failed: true,
+                        });
+                    });
+                    return;
+                }
+                let (question, detail) = confirm_text(&label, found.journaled);
+                // Cancel comes first: it is the default button and Escape.
+                let answer = window.prompt(
+                    gpui::PromptLevel::Warning,
+                    &question,
+                    Some(&detail),
+                    &[
+                        gpui::PromptButton::cancel("Cancel"),
+                        gpui::PromptButton::new("Enable writing"),
+                    ],
+                    cx,
+                );
+                cx.spawn(async move |this, cx| {
+                    if answer.await == Ok(1) {
+                        this.update(cx, |this, cx| {
+                            this.sources
+                                .update(cx, |sources, cx| sources.enable_writing(id, cx));
+                        })
+                        .ok();
+                    }
+                })
+                .detach();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// "Turn writing off": closes the writer and mounts the volume read-only again.
+    fn context_turn_writing_off(
+        &mut self,
+        _: &context::TurnWritingOff,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Hit::Source(id)) = self.hit {
+            self.sources
+                .update(cx, |sources, cx| sources.disable_writing(id, cx));
+        }
+    }
+
     fn context_allow(
         &mut self,
         _: &context::AllowReadingDisks,
@@ -1445,6 +1525,12 @@ impl Sidebar {
                     None => label.child(source.label.clone()),
                 }
             })
+            .children(
+                self.sources
+                    .read(cx)
+                    .is_writing(id)
+                    .then(|| writing_mark(index, colors, cx)),
+            )
             .children(detail.map(|detail| detail_text(detail, colors)))
             .children(eject);
         if is_current {
@@ -2520,6 +2606,19 @@ fn detail_text(text: SharedString, colors: &Colors) -> Div {
         .child(text)
 }
 
+/// The small "Writing on" at the right of a volume that writing is enabled for. It fades in
+/// when it appears; with reduced motion the fade is the short one.
+fn writing_mark(index: usize, colors: &Colors, cx: &gpui::App) -> impl IntoElement {
+    let timing = motion::timing_for(motion::QUICK, motion::reduced(cx));
+    detail_text(SharedString::new_static("Writing on"), colors)
+        .text_color(colors.ink2)
+        .with_animation(
+            ("sidebar-writing", index),
+            timing.animation(),
+            |mark, delta| mark.opacity(delta),
+        )
+}
+
 /// A disk's size as text; nothing for a disk whose size is unknown.
 fn disk_size(disk: &Disk) -> Option<SharedString> {
     (disk.size > 0).then(|| SharedString::from(format::size(disk.size)))
@@ -3069,6 +3168,8 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::context_pin_up))
             .on_action(cx.listener(Self::context_pin_down))
             .on_action(cx.listener(Self::context_search))
+            .on_action(cx.listener(Self::context_enable_writing))
+            .on_action(cx.listener(Self::context_turn_writing_off))
             .on_action(cx.listener(Self::context_properties))
             .on_action(cx.listener(Self::context_allow))
             .on_action(cx.listener(Self::context_copy_device_path))

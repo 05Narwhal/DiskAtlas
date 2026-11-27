@@ -97,7 +97,8 @@ fn unavailable_state(availability: &Availability) -> Option<LoadState> {
     }
 }
 
-/// Where a write onto a phone or camera goes: the storage and one of its folders.
+/// Where a write onto a phone or camera, or a volume writing is on for, goes: the storage and
+/// one of its folders.
 #[derive(Clone)]
 pub struct PortableTarget {
     /// The source (storage) shown.
@@ -2156,19 +2157,19 @@ impl Listing {
         let id = self.location.as_ref()?.source();
         let sources = self.sources.read(cx);
         let source = sources.source(id)?;
-        let writer = match &source.kind {
-            SourceKind::Portable { writer, .. } => writer.as_ref(),
-            _ => None,
-        };
+        // The writer of a phone's storage, or of a volume that writing is on for.
+        let writer = sources.writer_of(id);
+        let volume = writer.is_some_and(PortableWriter::is_volume);
         Some(SourceFacts {
             host: matches!(source.kind, SourceKind::Host),
-            portable: matches!(source.kind, SourceKind::Portable { .. }),
+            portable: matches!(source.kind, SourceKind::Portable { .. }) || volume,
             portable_write: writer.is_some_and(PortableWriter::writable),
             portable_delete: writer.is_some_and(PortableWriter::can_delete),
             hfs_family: source
                 .format
                 .as_ref()
                 .is_some_and(|format| format.starts_with("HFS")),
+            writing: volume,
         })
     }
 
@@ -2179,14 +2180,9 @@ impl Listing {
             return None;
         }
         let location = self.location.as_ref()?;
-        let source = self.sources.read(cx).source(location.source())?;
-        let SourceKind::Portable {
-            writer: Some(writer),
-            ..
-        } = &source.kind
-        else {
-            return None;
-        };
+        let sources = self.sources.read(cx);
+        let source = sources.source(location.source())?;
+        let writer = sources.writer_of(source.id)?;
         Some(PortableTarget {
             source: source.id,
             writer: writer.clone(),

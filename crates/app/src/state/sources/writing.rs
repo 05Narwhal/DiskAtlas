@@ -1,0 +1,696 @@
+// Disk Atlas - A cross-platform filesystem explorer.
+//
+// Copyright (C) 2026 Julian A. Loy.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//
+// See the LICENSE file for the full license text.
+
+//! Turning writing on and off for a volume of a disk or image (X9 C6b, `x9-hfs-write.md`
+//! section 9, rule 1).
+//!
+//! A volume opens read-only. "Enable writing" (after the user's confirmation) opens the bytes
+//! again for writing on the background executor, mounts the volume writable and swaps the
+//! source's filesystem for it: one object then reads and writes, and the read mount is let go.
+//! "Turn writing off" closes the writer, mounts the volume read-only again the way
+//! [`mount_volume`] did at first and swaps back. Ejecting a disk and quitting close the writers
+//! first. Nothing here runs on the UI thread except the bookkeeping.
+
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+
+use disk_atlas_lib::fs::writable::{local_utc_offset_secs, mount_writable, open_image_writable};
+use disk_atlas_lib::io::block::BlockTarget;
+use gpui::App;
+
+use super::{
+    Arc, Availability, BlockSource, Content, Context, DeviceAccess, Disk, EngineResult, Error,
+    FileSystem, HelperSession, Navigation, PathBuf, PortableWriter, SharedString, SidecarFs,
+    Source, SourceGroup, SourceId, SourceKind, Sources, SourcesEvent, Task, VolumePlan, cached,
+    device, image, mount_volume, open_through_helper, probe_content,
+};
+
+/// The volume formats that have a writer.
+const WRITABLE_FORMATS: [&str; 3] = ["HFS", "HFS+", "HFSX"];
+
+/// What a volume under write carries besides its source.
+pub(super) struct Writing {
+    /// The write side; the same object as the source's filesystem.
+    pub(super) writer: PortableWriter,
+    /// What the bytes held when writing was turned on, to mount them read-only again.
+    content: Content,
+}
+
+/// What the volume menu offers for writing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteOffer {
+    /// "Enable writing…".
+    Enable,
+    /// The same item, greyed; the text is its tooltip.
+    Blocked(String),
+    /// "Turn writing off".
+    TurnOff,
+}
+
+/// What [`write_offer`] needs to know of a volume.
+pub struct OfferFacts<'a> {
+    /// The volume's format name ("HFS+").
+    pub format: Option<&'a str>,
+    /// The volume can be browsed.
+    pub browsable: bool,
+    /// The source is a snapshot, not a volume.
+    pub snapshot: bool,
+    /// Where the volume lies.
+    pub group: SourceGroup,
+    /// Writing is on.
+    pub writing: bool,
+    /// Writing is being turned on or off.
+    pub busy: bool,
+    /// The disk helper is running (a physical disk is written through it).
+    pub helper: bool,
+}
+
+/// What the menu offers for writing, and why not where it does not.
+pub fn write_offer(facts: &OfferFacts<'_>) -> WriteOffer {
+    if facts.busy {
+        return WriteOffer::Blocked("Working on it".into());
+    }
+    if facts.writing {
+        return WriteOffer::TurnOff;
+    }
+    if facts.snapshot {
+        return WriteOffer::Blocked(
+            "A snapshot is a past state of a volume and cannot be written".into(),
+        );
+    }
+    if !facts.browsable {
+        return WriteOffer::Blocked("This volume cannot be read, so it cannot be written".into());
+    }
+    if !facts
+        .format
+        .is_some_and(|format| WRITABLE_FORMATS.contains(&format))
+    {
+        return WriteOffer::Blocked("Disk Atlas writes HFS, HFS+ and HFSX volumes only".into());
+    }
+    match facts.group {
+        SourceGroup::DiskImages => WriteOffer::Enable,
+        SourceGroup::Disks if facts.helper => WriteOffer::Enable,
+        SourceGroup::Disks => WriteOffer::Blocked("Allow access to disks first".into()),
+        SourceGroup::ThisComputer | SourceGroup::Archives => {
+            WriteOffer::Blocked("Only a disk or a disk image can be written".into())
+        }
+    }
+}
+
+/// The question and the detail of the alert before writing is enabled. `journaled` is `None`
+/// when it could not be read from the volume.
+pub fn confirm_text(label: &str, journaled: Option<bool>) -> (String, String) {
+    let crash = match journaled {
+        Some(true) => "This volume is journaled: a crash is recovered by the journal.",
+        Some(false) => "This volume is not journaled: a crash may need First Aid on a Mac.",
+        None => "Whether this volume is journaled could not be read.",
+    };
+    (
+        format!("Enable writing to \u{201c}{label}\u{201d}?"),
+        format!(
+            "Disk Atlas will change this disk. Back it up first.\n\n{crash}\n\n\
+             macOS\u{2019}s own disk check has not yet signed this writer off."
+        ),
+    )
+}
+
+/// The attributes bit that marks a journaled HFS+ or HFSX volume.
+const JOURNALED_BIT: u32 = 1 << 13;
+
+/// Whether the first eight bytes of the volume header at 1024 (signature, version, attributes)
+/// say the volume is journaled; `None` when they are not an HFS+ or HFSX header.
+pub fn journaled_from_header(head: &[u8; 8]) -> Option<bool> {
+    let [a, b, _, _, w, x, y, z] = *head;
+    if !matches!(&[a, b], b"H+" | b"HX") {
+        return None;
+    }
+    Some(u32::from_be_bytes([w, x, y, z]) & JOURNALED_BIT != 0)
+}
+
+/// The sentence for a refusal or failure while turning writing on or off.
+pub fn write_error_text(error: &Error) -> String {
+    match error {
+        Error::ReadOnly { reason } => reason.to_string(),
+        Error::Unsupported(what) => what.to_string(),
+        Error::NoSpace { .. } => "There is not enough room on the volume.".to_owned(),
+        Error::AccessDenied { .. } => {
+            "Disk Atlas is not allowed to write to this disk. Allow access to disks first."
+                .to_owned()
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Where the bytes of a volume are, for opening them again.
+#[derive(Clone)]
+struct WriteTarget {
+    path: PathBuf,
+    group: SourceGroup,
+    start: u64,
+    len: u64,
+    label: SharedString,
+    format: &'static str,
+    system: Option<super::SystemKind>,
+}
+
+/// What a quick look at the volume found before the question is asked.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Preflight {
+    /// The volume's journal bit, when it could be read.
+    pub journaled: Option<bool>,
+    /// Why writing cannot work at all, found without opening anything for writing.
+    pub refused: Option<String>,
+}
+
+/// Opens the disk or image at `path` for reading, as the app first did. Blocking.
+fn open_disk_read(
+    path: &std::path::Path,
+    group: SourceGroup,
+    helper: Option<Arc<HelperSession>>,
+) -> EngineResult<Arc<dyn BlockSource>> {
+    match group {
+        SourceGroup::DiskImages => Ok(image::open(path)?.source),
+        _ => match device::open(path) {
+            Ok(opened) => Ok(Arc::new(opened)),
+            Err(denied @ Error::AccessDenied { .. }) => match helper {
+                Some(session) => open_through_helper(&session, path),
+                None => Err(denied),
+            },
+            Err(error) => Err(error),
+        },
+    }
+}
+
+/// The quick look before the question: is the image a raw one, and is the volume journaled.
+/// Opens for reading only. Blocking.
+fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Preflight {
+    let mut found = Preflight::default();
+    if target.group == SourceGroup::DiskImages
+        && let Ok(format) = image::detect(&target.path)
+        && format != image::ImageFormat::Raw
+    {
+        found.refused = Some("This image format is read-only".to_owned());
+        return found;
+    }
+    if target.format == "HFS" {
+        // Classic HFS has no journal.
+        found.journaled = Some(false);
+        return found;
+    }
+    let Ok(source) = open_disk_read(&target.path, target.group, helper) else {
+        return found;
+    };
+    let mut head = [0u8; 8];
+    let at = target.start.checked_add(1024);
+    let fits = target.len >= 1032;
+    if let (Some(at), true) = (at, fits)
+        && source.read_at(at, &mut head).is_ok()
+    {
+        found.journaled = journaled_from_header(&head);
+    }
+    found
+}
+
+/// Opens the volume for writing and mounts it. Blocking.
+fn open_for_writing(
+    target: &WriteTarget,
+    helper: Option<Arc<HelperSession>>,
+) -> EngineResult<(Arc<dyn FileSystem>, Content)> {
+    let bytes: Arc<dyn BlockTarget> = match target.group {
+        SourceGroup::DiskImages => open_image_writable(&target.path, target.start, target.len)?,
+        SourceGroup::Disks => {
+            let session = helper.ok_or_else(|| Error::ReadOnly {
+                reason: "Allow access to disks first".into(),
+            })?;
+            let path = target
+                .path
+                .to_str()
+                .ok_or_else(|| Error::unsupported("a disk path that is not text"))?;
+            Arc::new(session.open_device_writable(path, target.start, target.len)?)
+        }
+        SourceGroup::ThisComputer | SourceGroup::Archives => {
+            return Err(Error::ReadOnly {
+                reason: "only a disk or a disk image can be written".into(),
+            });
+        }
+    };
+    let content = probe_content(&*bytes)?;
+    let fs = mount_writable(bytes, content, local_utc_offset_secs())?;
+    Ok((fs, content))
+}
+
+/// Mounts the volume read-only again, from fresh bytes (a new cache key, so nothing that was
+/// read before the writes is served). Blocking.
+fn reopen_read_only(
+    target: &WriteTarget,
+    content: Content,
+    helper: Option<Arc<HelperSession>>,
+    cache: &Arc<disk_atlas_lib::io::cache::ChunkCache>,
+    merge_sidecars: bool,
+) -> Result<Arc<dyn FileSystem>, String> {
+    let base =
+        open_disk_read(&target.path, target.group, helper).map_err(|e| write_error_text(&e))?;
+    let base = cached(base, cache, "disk").map_err(|why| match why {
+        Availability::Failed(text) => text.to_string(),
+        _ => "The disk could not be read.".to_owned(),
+    })?;
+    let plan = VolumePlan {
+        label: target.label.to_string(),
+        start: target.start,
+        len: target.len,
+        format: content.format_name(),
+        content,
+        system: target.system,
+    };
+    let fs = mount_volume(&base, plan)
+        .into_iter()
+        .find_map(|volume| volume.fs)
+        .ok_or_else(|| "The volume could not be mounted read-only again.".to_owned())?;
+    Ok(if merge_sidecars {
+        SidecarFs::wrap(fs)
+    } else {
+        fs
+    })
+}
+
+/// A set of ids in flight, so a second click does nothing.
+pub(super) type Busy = HashSet<SourceId>;
+
+/// The writers of the volumes under write.
+pub(super) type Writers = HashMap<SourceId, Writing>;
+
+impl Sources {
+    /// The write side of the storage or volume `id`: a phone's or camera's, or the one of a
+    /// volume writing is on for.
+    pub fn writer_of(&self, id: SourceId) -> Option<&PortableWriter> {
+        match &self.source(id)?.kind {
+            SourceKind::Portable { writer, .. } => writer.as_ref(),
+            _ => self.writing.get(&id).map(|writing| &writing.writer),
+        }
+    }
+
+    /// True while writing is on for the volume `id`.
+    pub fn is_writing(&self, id: SourceId) -> bool {
+        self.writing.contains_key(&id)
+    }
+
+    /// What the volume menu offers for `id`.
+    pub fn write_offer(&self, id: SourceId, cx: &App) -> Option<WriteOffer> {
+        let source = self.source(id)?;
+        let SourceKind::Volume { disk, .. } = source.kind else {
+            return None;
+        };
+        let group = self.disk(disk)?.group;
+        Some(write_offer(&OfferFacts {
+            format: source.format.as_ref().map(SharedString::as_str),
+            browsable: source.availability.is_browsable(),
+            snapshot: source.snapshot.is_some(),
+            group,
+            writing: self.writing.contains_key(&id),
+            busy: self.write_busy.contains(&id),
+            helper: DeviceAccess::live_session(cx).is_some(),
+        }))
+    }
+
+    fn write_target(&self, id: SourceId) -> Option<WriteTarget> {
+        let source: &Source = self.source(id)?;
+        let SourceKind::Volume { disk, start, len } = source.kind else {
+            return None;
+        };
+        let disk: &Disk = self.disk(disk)?;
+        let format = WRITABLE_FORMATS.into_iter().find(|name| {
+            source
+                .format
+                .as_ref()
+                .is_some_and(|format| format.as_str() == *name)
+        })?;
+        Some(WriteTarget {
+            path: disk.path.clone(),
+            group: disk.group,
+            start,
+            len,
+            label: source.label.clone(),
+            format,
+            system: source.system,
+        })
+    }
+
+    /// The label of the volume, for the question.
+    pub fn write_label(&self, id: SourceId) -> Option<SharedString> {
+        self.source(id).map(|source| source.label.clone())
+    }
+
+    /// Looks at the volume before the question is asked, on the background executor: reads
+    /// only. `None` when `id` is not a volume that can be written.
+    pub fn preflight_write(&self, id: SourceId, cx: &App) -> Option<Task<Preflight>> {
+        let target = self.write_target(id)?;
+        let helper = DeviceAccess::live_session(cx);
+        Some(
+            cx.background_executor()
+                .spawn(async move { preflight(&target, helper) }),
+        )
+    }
+
+    /// Turns writing on for `id`, after the user said yes. The open runs on the background
+    /// executor; on a refusal the volume stays as it was and the footer says why.
+    pub fn enable_writing(&mut self, id: SourceId, cx: &mut Context<Self>) {
+        if self.write_offer(id, cx) != Some(WriteOffer::Enable) {
+            return;
+        }
+        let Some(target) = self.write_target(id) else {
+            return;
+        };
+        let helper = DeviceAccess::live_session(cx);
+        self.write_busy.insert(id);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let label = target.label.clone();
+            let opened = cx
+                .background_executor()
+                .spawn(async move { open_for_writing(&target, helper) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.write_busy.remove(&id);
+                match opened {
+                    Ok((fs, content)) => this.finish_enable(id, fs, content, cx),
+                    Err(error) => {
+                        tracing::warn!(%error, "writing could not be enabled");
+                        cx.emit(SourcesEvent::Notice {
+                            text: format!(
+                                "Could not enable writing to \u{201c}{label}\u{201d}: {}",
+                                write_error_text(&error)
+                            ),
+                            failed: true,
+                        });
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_enable(
+        &mut self,
+        id: SourceId,
+        fs: Arc<dyn FileSystem>,
+        content: Content,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(writer) = PortableWriter::hfs(Arc::clone(&fs)) else {
+            return;
+        };
+        let Some(source) = self.items.iter_mut().find(|source| source.id == id) else {
+            // The disk went away while it opened: the writer was never written to.
+            return;
+        };
+        let label = source.label.clone();
+        source.fs = Arc::clone(&fs);
+        self.writing.insert(id, Writing { writer, content });
+        self.swap_fs_in_windows(id, &fs, cx);
+        cx.emit(SourcesEvent::Notice {
+            text: format!("Writing is on for \u{201c}{label}\u{201d}."),
+            failed: false,
+        });
+        cx.notify();
+    }
+
+    /// Turns writing off for `id`: the writer is closed (everything written out, the volume
+    /// marked cleanly unmounted) on the background executor, then the volume is mounted
+    /// read-only again. A failure keeps writing on and says why.
+    pub fn disable_writing(&mut self, id: SourceId, cx: &mut Context<Self>) {
+        if self.write_busy.contains(&id) {
+            return;
+        }
+        let (Some(writing), Some(target)) = (self.writing.get(&id), self.write_target(id)) else {
+            return;
+        };
+        let (writer, content) = (writing.writer.clone(), writing.content);
+        let helper = DeviceAccess::live_session(cx);
+        let cache = Arc::clone(&self.cache);
+        let merge_sidecars = cx
+            .try_global::<crate::state::settings::Settings>()
+            .is_none_or(|settings| settings.bool_of("merge_sidecars"));
+        self.write_busy.insert(id);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let label = target.label.clone();
+            let done = cx
+                .background_executor()
+                .spawn(async move {
+                    writer.close().map_err(|e| write_error_text(&e))?;
+                    reopen_read_only(&target, content, helper, &cache, merge_sidecars)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.write_busy.remove(&id);
+                match done {
+                    Ok(fs) => this.finish_disable(id, fs, cx),
+                    Err(text) => {
+                        cx.emit(SourcesEvent::Notice {
+                            text: format!(
+                                "Could not turn writing off for \u{201c}{label}\u{201d}: {text}"
+                            ),
+                            failed: true,
+                        });
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_disable(&mut self, id: SourceId, fs: Arc<dyn FileSystem>, cx: &mut Context<Self>) {
+        let Some(source) = self.items.iter_mut().find(|source| source.id == id) else {
+            return;
+        };
+        let label = source.label.clone();
+        source.fs = Arc::clone(&fs);
+        // The writer is closed: letting go of it here does no writing.
+        self.writing.remove(&id);
+        self.swap_fs_in_windows(id, &fs, cx);
+        // The volume changed under its search index: it is built again.
+        cx.emit(SourcesEvent::VolumeWritten(id));
+        cx.emit(SourcesEvent::Notice {
+            text: format!("Writing is off for \u{201c}{label}\u{201d}."),
+            failed: false,
+        });
+        cx.notify();
+    }
+
+    /// Points every window that shows `id` at its new filesystem, and has it list its folder
+    /// again.
+    fn swap_fs_in_windows(
+        &mut self,
+        id: SourceId,
+        fs: &Arc<dyn FileSystem>,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigations.retain(|weak| weak.upgrade().is_some());
+        let windows: Vec<gpui::Entity<Navigation>> = self
+            .navigations
+            .iter()
+            .filter_map(gpui::WeakEntity::upgrade)
+            .collect();
+        for navigation in windows {
+            navigation.update(cx, |navigation, cx| navigation.swap_fs(id, fs, cx));
+        }
+    }
+
+    /// Takes the writers of the volumes of `disk` out of the list, for a closing that is done
+    /// by the caller on the background executor (eject).
+    pub(super) fn take_writers_of(&mut self, ids: &[SourceId]) -> Vec<PortableWriter> {
+        let mut taken = Vec::new();
+        for id in ids {
+            if let Some(writing) = self.writing.remove(id) {
+                taken.push(writing.writer);
+            }
+        }
+        taken
+    }
+
+    /// Closes every writer on the background executor when the app quits. The returned future
+    /// ends when they have closed; GPUI waits for it only for its short shutdown time.
+    pub(super) fn close_on_quit(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> impl Future<Output = ()> + use<> {
+        let writers: Vec<PortableWriter> = self
+            .writing
+            .values()
+            .map(|writing| writing.writer.clone())
+            .collect();
+        let task = (!writers.is_empty()).then(|| {
+            cx.background_executor().spawn(async move {
+                for writer in writers {
+                    if let Err(error) = writer.close() {
+                        tracing::warn!(%error, "closing a volume on quit failed");
+                    }
+                }
+            })
+        });
+        async move {
+            if let Some(task) = task {
+                task.await;
+            }
+        }
+    }
+}
+
+/// Forgets the writers of the sources in `ids` (their disk is gone).
+pub(super) fn forget(writers: &mut Writers, ids: &[SourceId]) {
+    writers.retain(|id, _| !ids.contains(id));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn facts(format: Option<&str>, group: SourceGroup) -> OfferFacts<'_> {
+        OfferFacts {
+            format,
+            browsable: true,
+            snapshot: false,
+            group,
+            writing: false,
+            busy: false,
+            helper: false,
+        }
+    }
+
+    #[test]
+    fn writing_is_offered_for_hfs_family_volumes_on_images_and_helped_disks() {
+        for format in ["HFS", "HFS+", "HFSX"] {
+            assert_eq!(
+                write_offer(&facts(Some(format), SourceGroup::DiskImages)),
+                WriteOffer::Enable
+            );
+        }
+        let mut disk = facts(Some("HFS+"), SourceGroup::Disks);
+        assert_eq!(
+            write_offer(&disk),
+            WriteOffer::Blocked("Allow access to disks first".into())
+        );
+        disk.helper = true;
+        assert_eq!(write_offer(&disk), WriteOffer::Enable);
+    }
+
+    #[test]
+    fn the_menu_says_why_writing_is_not_offered() {
+        let blocked = |facts: OfferFacts<'_>| match write_offer(&facts) {
+            WriteOffer::Blocked(why) => why,
+            other => panic!("expected a refusal, got {other:?}"),
+        };
+        assert!(blocked(facts(Some("NTFS"), SourceGroup::DiskImages)).contains("HFS"));
+        assert!(blocked(facts(None, SourceGroup::DiskImages)).contains("HFS"));
+        let mut snapshot = facts(Some("APFS"), SourceGroup::Disks);
+        snapshot.snapshot = true;
+        assert!(blocked(snapshot).contains("snapshot"));
+        let mut unreadable = facts(Some("HFS+"), SourceGroup::DiskImages);
+        unreadable.browsable = false;
+        assert!(blocked(unreadable).contains("cannot be read"));
+        let mut busy = facts(Some("HFS+"), SourceGroup::DiskImages);
+        busy.busy = true;
+        assert_eq!(blocked(busy), "Working on it");
+        assert!(blocked(facts(Some("HFS+"), SourceGroup::ThisComputer)).contains("disk image"));
+    }
+
+    #[test]
+    fn a_volume_under_write_offers_turning_it_off() {
+        let mut on = facts(Some("HFS+"), SourceGroup::DiskImages);
+        on.writing = true;
+        assert_eq!(write_offer(&on), WriteOffer::TurnOff);
+    }
+
+    #[test]
+    fn the_question_names_the_volume_and_the_journal() {
+        let (title, detail) = confirm_text("Backup", Some(true));
+        assert_eq!(title, "Enable writing to \u{201c}Backup\u{201d}?");
+        assert!(detail.contains("Back it up first"));
+        assert!(detail.contains("a crash is recovered by the journal"));
+        assert!(detail.contains("has not yet signed this writer off"));
+        let (_, plain) = confirm_text("Backup", Some(false));
+        assert!(plain.contains("a crash may need First Aid on a Mac"));
+        let (_, unknown) = confirm_text("Backup", None);
+        assert!(unknown.contains("could not be read"));
+        assert!(!unknown.contains("recovered by the journal"));
+    }
+
+    #[test]
+    fn the_journal_bit_is_read_from_the_volume_header() {
+        let mut head = *b"H+\0\x04\0\0\0\0";
+        assert_eq!(journaled_from_header(&head), Some(false));
+        head[4..8].copy_from_slice(&(1u32 << 13 | 0x100).to_be_bytes());
+        assert_eq!(journaled_from_header(&head), Some(true));
+        head[0..2].copy_from_slice(b"HX");
+        assert_eq!(journaled_from_header(&head), Some(true));
+        assert_eq!(journaled_from_header(b"BD\0\x05\0\0\x20\0"), None);
+        assert_eq!(journaled_from_header(&[0; 8]), None);
+    }
+
+    #[test]
+    fn refusals_read_as_sentences() {
+        let read_only = Error::ReadOnly {
+            reason: "the volume needs First Aid".into(),
+        };
+        assert_eq!(write_error_text(&read_only), "the volume needs First Aid");
+        let old = Error::unsupported("the disk helper needs updating to write");
+        assert_eq!(
+            write_error_text(&old),
+            "the disk helper needs updating to write"
+        );
+    }
+
+    #[test]
+    fn a_raw_image_is_refused_before_the_question_only_when_it_is_not_raw() {
+        let dir =
+            std::env::temp_dir().join(format!("atlas-write-preflight-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut volume = vec![0u8; 4096];
+        volume[1024..1032].copy_from_slice(b"H+\0\x04\0\0\x20\0");
+        let raw = dir.join("raw.img");
+        std::fs::write(&raw, &volume).unwrap();
+        let target = |path: PathBuf, len: u64| WriteTarget {
+            path,
+            group: SourceGroup::DiskImages,
+            start: 0,
+            len,
+            label: "v".into(),
+            format: "HFS+",
+            system: None,
+        };
+        let found = preflight(&target(raw.clone(), 4096), None);
+        assert_eq!(found.refused, None);
+        assert_eq!(found.journaled, Some(true));
+        // A VHDX is not raw.
+        let mut vhdx = b"vhdxfile".to_vec();
+        vhdx.resize(4096, 0);
+        let other = dir.join("disk.vhdx");
+        std::fs::write(&other, vhdx).unwrap();
+        let found = preflight(&target(other, 4096), None);
+        assert_eq!(
+            found.refused.as_deref(),
+            Some("This image format is read-only")
+        );
+        // A volume too short to hold a header says nothing.
+        let found = preflight(&target(raw, 512), None);
+        assert_eq!(found.journaled, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

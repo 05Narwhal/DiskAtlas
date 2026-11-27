@@ -21,8 +21,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use disk_atlas_lib::error::Error;
-use disk_atlas_lib::fs::NodeId;
+use disk_atlas_lib::fs::{FileSystem, NodeId};
 
+use super::hfs_writer::HfsWriter;
 use crate::platform::ios::IosFs;
 use crate::platform::upload::CopyInProgress;
 
@@ -56,6 +57,9 @@ enum Backend {
     #[cfg(windows)]
     Wpd(Arc<crate::platform::wpd::WpdFs>),
     Ios(Arc<IosFs>),
+    /// A volume of a disk or image mounted for writing: HFS, HFS+ or HFSX
+    /// (`x9-hfs-write.md` section 9).
+    Hfs(Arc<HfsWriter>),
 }
 
 impl std::fmt::Debug for PortableWriter {
@@ -70,7 +74,7 @@ impl PartialEq for PortableWriter {
             #[cfg(windows)]
             (Backend::Wpd(a), Backend::Wpd(b)) => Arc::ptr_eq(a, b),
             (Backend::Ios(a), Backend::Ios(b)) => Arc::ptr_eq(a, b),
-            #[cfg(windows)]
+            (Backend::Hfs(a), Backend::Hfs(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -85,6 +89,7 @@ macro_rules! each {
             #[cfg(windows)]
             Backend::Wpd($fs) => $call,
             Backend::Ios($fs) => $call,
+            Backend::Hfs($fs) => $call,
         }
     };
 }
@@ -102,6 +107,49 @@ impl PortableWriter {
     pub fn ios(fs: Arc<IosFs>) -> Self {
         Self {
             backend: Backend::Ios(fs),
+        }
+    }
+
+    /// The writer of a volume mounted for writing; `None` when `fs` has no write side.
+    pub fn hfs(fs: Arc<dyn FileSystem>) -> Option<Self> {
+        HfsWriter::new(fs).map(|writer| Self {
+            backend: Backend::Hfs(Arc::new(writer)),
+        })
+    }
+
+    /// True for a volume of a disk or image (as opposed to a phone or camera storage).
+    pub fn is_volume(&self) -> bool {
+        matches!(self.backend, Backend::Hfs(_))
+    }
+
+    /// Items can be renamed (a phone or camera has no rename).
+    pub fn can_rename(&self) -> bool {
+        self.is_volume()
+    }
+
+    /// Renames `node` inside `new_parent`. Blocking.
+    pub fn rename(&self, node: NodeId, new_parent: NodeId, name: &str) -> Result<(), Error> {
+        match &self.backend {
+            Backend::Hfs(fs) => fs.rename(node, new_parent, name),
+            _ => Err(Error::unsupported("renaming on this storage")),
+        }
+    }
+
+    /// Checks `name` as a name in `parent` without writing. Only a volume checks; a phone or
+    /// camera takes any name until it is sent.
+    pub fn check_name(&self, parent: NodeId, name: &str) -> Result<(), Error> {
+        match &self.backend {
+            Backend::Hfs(fs) => fs.check_name(parent, name),
+            _ => Ok(()),
+        }
+    }
+
+    /// Writes everything out and marks a volume cleanly unmounted (nothing to do for a phone or
+    /// camera). Blocking: never from the UI thread.
+    pub fn close(&self) -> Result<(), Error> {
+        match &self.backend {
+            Backend::Hfs(fs) => fs.close(),
+            _ => Ok(()),
         }
     }
 

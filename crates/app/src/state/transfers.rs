@@ -1190,7 +1190,7 @@ impl Launch {
                 summary.cancelled = true;
                 Ok(Outcome::Copied(summary))
             }
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(crate::state::sources::write_error_text(&error)),
         }
     }
 

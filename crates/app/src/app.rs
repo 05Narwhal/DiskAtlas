@@ -340,6 +340,8 @@ impl Workspace {
                     }
                     // Unplugged: each window's listing shows "Disconnected" by itself.
                     SourcesEvent::Removed(_) => {}
+                    // The search index of the volume is the index store's business.
+                    SourcesEvent::VolumeWritten(_) => {}
                     // A line about ejecting: the footer shows it (every window says the same).
                     SourcesEvent::Notice { text, failed } => {
                         let (text, failed) = (text.clone(), *failed);

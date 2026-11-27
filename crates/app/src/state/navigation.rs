@@ -245,6 +245,24 @@ impl History {
         })
     }
 
+    /// Points every entry of the source `source` at the filesystem `fs`, keeping its path: the
+    /// source was mounted again (writing was turned on or off) and its node ids are the same.
+    /// The arrival is `Some` when the folder shown now is one of them.
+    pub fn swap_fs(&mut self, source: SourceId, fs: &Arc<dyn FileSystem>) -> Option<Arrival> {
+        let mut shown = false;
+        for (index, entry) in self.entries.iter_mut().enumerate() {
+            if entry.source == source {
+                entry.fs = Arc::clone(fs);
+                shown |= index == self.index;
+            }
+        }
+        let location = self.current().filter(|_| shown)?.clone();
+        Some(Arrival {
+            location,
+            focus: None,
+        })
+    }
+
     /// Goes to `to`, dropping any forward entries. `None` (and no change) when `to` is the folder
     /// already shown.
     pub fn navigate(&mut self, to: Location) -> Option<Arrival> {
@@ -381,6 +399,12 @@ impl Navigation {
     /// reloads when it was shown (an encrypted volume was unlocked).
     pub fn replace_root(&mut self, to: &Location, cx: &mut Context<Self>) {
         let arrival = self.history.replace_root(to);
+        Self::arrived(arrival, cx);
+    }
+
+    /// Points the history at the new filesystem of `source` and reloads when it was shown.
+    pub fn swap_fs(&mut self, source: SourceId, fs: &Arc<dyn FileSystem>, cx: &mut Context<Self>) {
+        let arrival = self.history.swap_fs(source, fs);
         Self::arrived(arrival, cx);
     }
 

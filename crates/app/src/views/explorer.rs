@@ -501,9 +501,22 @@ const MAX_OP_ITEMS: usize = 10_000;
 
 /// A name being edited in place.
 struct Renaming {
-    path: HostPath,
+    target: RenameTarget,
     position: usize,
     edit: RenameEdit,
+}
+
+/// What the name being edited belongs to.
+enum RenameTarget {
+    /// A file or folder of this computer.
+    Host(HostPath),
+    /// An item of a volume that writing is on for: renamed through its writer.
+    Volume {
+        writer: crate::state::portable::PortableWriter,
+        node: NodeId,
+        dir: NodeId,
+        name: String,
+    },
 }
 
 /// The folder a paste goes into.
@@ -3307,24 +3320,38 @@ impl Explorer {
     }
 
     fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (position, path, name) = {
+        let (position, target, name) = {
             let listing = self.listing.read(cx);
             let Some(position) = listing.cursor() else {
                 return;
             };
-            let (Some(path), Some(row)) =
-                (HostPath::of(listing, position, cx), listing.row(position))
-            else {
+            let Some(row) = listing.row(position) else {
                 return;
             };
-            (position, path, row.entry.name.to_owned())
+            let name = row.entry.name.to_owned();
+            let target = match HostPath::of(listing, position, cx) {
+                Some(path) => RenameTarget::Host(path),
+                // Not on this computer: only a volume that writing is on for renames.
+                None => match listing.portable_here(cx) {
+                    Some(here) if here.writer.can_rename() => RenameTarget::Volume {
+                        writer: here.writer,
+                        node: row.entry.node,
+                        dir: here.dir,
+                        name: name.clone(),
+                    },
+                    _ => return,
+                },
+            };
+            (position, target, name)
         };
-        if !self.guard_open(std::slice::from_ref(&path), cx) {
+        if let RenameTarget::Host(path) = &target
+            && !self.guard_open(std::slice::from_ref(path), cx)
+        {
             return;
         }
         self.ops_notice = None;
         self.renaming = Some(Renaming {
-            path,
+            target,
             position,
             edit: RenameEdit::new(&name),
         });
@@ -3361,28 +3388,59 @@ impl Explorer {
         };
         cx.notify();
         let name = renaming.edit.text().to_owned();
-        let unchanged = renaming
-            .path
+        let path = match renaming.target {
+            RenameTarget::Host(path) => path,
+            RenameTarget::Volume {
+                writer,
+                node,
+                dir,
+                name: old,
+            } => {
+                if old == name {
+                    return;
+                }
+                // The name is checked first, then the volume renames; both on the background
+                // executor (the check reads the volume).
+                self.run_op(window, cx, move || {
+                    match writer
+                        .check_name(dir, &name)
+                        .and_then(|()| writer.rename(node, dir, &name))
+                    {
+                        Ok(()) => OpOutcome {
+                            select: Some((name, false)),
+                            ..OpOutcome::default()
+                        },
+                        Err(error) => OpOutcome {
+                            error: Some(format!(
+                                "Could not rename: {}",
+                                crate::state::sources::write_error_text(&error)
+                            )),
+                            ..OpOutcome::default()
+                        },
+                    }
+                });
+                return;
+            }
+        };
+        let unchanged = path
             .path()
             .file_name()
             .is_some_and(|old| old.to_string_lossy() == name);
         if unchanged {
             return;
         }
-        self.run_op(window, cx, move || {
-            match ops::rename(&renaming.path, &name) {
-                Ok(to) => OpOutcome {
-                    steps: vec![Step::Moved {
-                        pairs: vec![(renaming.path.path().to_path_buf(), to)],
-                    }],
-                    select: Some((name, false)),
-                    ..OpOutcome::default()
-                },
-                Err(error) => OpOutcome {
-                    error: Some(error.to_string()),
-                    ..OpOutcome::default()
-                },
-            }
+        self.run_op(window, cx, move || match ops::rename(&path, &name) {
+            Ok(to) => OpOutcome {
+                steps: vec![Step::Moved {
+                    pairs: vec![(path.path().to_path_buf(), to)],
+                }],
+                select: Some((name, false)),
+                ..OpOutcome::default()
+            },
+            Err(error) => OpOutcome {
+                error: Some(error.to_string()),
+                ..OpOutcome::default()
+            },
         });
     }
 
@@ -3433,7 +3491,10 @@ impl Explorer {
                 ..OpOutcome::default()
             },
             Err(error) => OpOutcome {
-                error: Some(format!("Could not make a new folder: {error}")),
+                error: Some(format!(
+                    "Could not make a new folder: {}",
+                    crate::state::sources::write_error_text(&error)
+                )),
                 ..OpOutcome::default()
             },
         });
@@ -3483,7 +3544,10 @@ impl Explorer {
             this.run_op(window, cx, move || match writer.delete(&nodes) {
                 Ok(()) => OpOutcome::default(),
                 Err(error) => OpOutcome {
-                    error: Some(format!("Could not delete: {error}")),
+                    error: Some(format!(
+                        "Could not delete: {}",
+                        crate::state::sources::write_error_text(&error)
+                    )),
                     ..OpOutcome::default()
                 },
             });

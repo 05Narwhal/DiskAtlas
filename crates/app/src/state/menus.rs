@@ -33,6 +33,7 @@ use crate::keymap::{context, file_list, host_ops, quick_look, search_field, work
 use crate::state::file_clipboard;
 use crate::state::order::{SortColumn, SortSpec};
 use crate::state::portable;
+use crate::state::sources::WriteOffer;
 use crate::theme::Icon;
 
 /// Which features this build has. The milestone that builds a feature turns its field on in the
@@ -94,6 +95,9 @@ pub struct SourceFacts {
     pub portable_delete: bool,
     /// HFS, HFS+ or HFSX: offers "Mac path with colons".
     pub hfs_family: bool,
+    /// A volume of a disk or image that writing is on for: Rename is offered, and New folder,
+    /// Paste and Delete go to the volume as they do on a phone or camera.
+    pub writing: bool,
 }
 
 /// One selected row.
@@ -131,7 +135,7 @@ pub struct DiskFacts {
 }
 
 /// What a volume row offers.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct VolumeFacts {
     /// The volume lies in a disk image.
     #[allow(
@@ -141,6 +145,9 @@ pub struct VolumeFacts {
     pub image: bool,
     /// The volume can be browsed (so it can be searched).
     pub browsable: bool,
+    /// What the menu offers for writing to it; `None` for a place that is not a volume of a disk
+    /// or image.
+    pub write: Option<WriteOffer>,
 }
 
 /// What was right-clicked. [`build`] is a pure function of this and a [`MenuState`].
@@ -381,8 +388,12 @@ fn rows_menu(
         ));
     }
 
-    // A storage of a phone or camera: only Delete, which always asks (there is no undo there).
+    // A storage of a phone or camera: only Delete, which always asks (there is no undo there). A
+    // volume writing is on for also renames.
     let mut device = Vec::new();
+    if source.writing && single && !in_search {
+        device.push(MenuItem::action("Rename", host_ops::Rename).icon(Icon::Rename));
+    }
     if source.portable && !in_search {
         let delete = MenuItem::action("Delete", host_ops::MoveToTrash).icon(Icon::Delete);
         device.push(if source.portable_delete {
@@ -811,8 +822,23 @@ fn volume_menu(facts: &VolumeFacts, state: &MenuState) -> Vec<Vec<MenuItem>> {
         group
             .push(MenuItem::action("Search this volume", context::SearchVolume).icon(Icon::Search));
     }
+    let mut write = Vec::new();
+    match &facts.write {
+        Some(WriteOffer::Enable) => write.push(
+            MenuItem::action("Enable writing\u{2026}", context::EnableWriting).icon(Icon::Warning),
+        ),
+        Some(WriteOffer::Blocked(why)) => write.push(
+            MenuItem::action("Enable writing\u{2026}", context::EnableWriting)
+                .icon(Icon::Warning)
+                .disabled(why.clone()),
+        ),
+        Some(WriteOffer::TurnOff) => write
+            .push(MenuItem::action("Turn writing off", context::TurnWritingOff).icon(Icon::Check)),
+        None => {}
+    }
     vec![
         group,
+        write,
         customize_sidebar_group(),
         properties_group(state, context::Properties),
     ]
@@ -870,6 +896,7 @@ mod tests {
             portable_write: false,
             portable_delete: false,
             hfs_family: hfs,
+            writing: false,
         }
     }
 
@@ -1391,6 +1418,7 @@ mod tests {
         let volume = menu(&MenuTarget::SidebarVolume(VolumeFacts {
             image: false,
             browsable: true,
+            write: None,
         }));
         assert_eq!(
             volume,
@@ -1406,6 +1434,7 @@ mod tests {
         let unreadable = menu(&MenuTarget::SidebarVolume(VolumeFacts {
             image: true,
             browsable: false,
+            write: None,
         }));
         assert_eq!(
             unreadable,
@@ -1440,7 +1469,13 @@ mod tests {
                 can_close_tray: false,
             })
         };
-        let volume = |image, browsable| MenuTarget::SidebarVolume(VolumeFacts { image, browsable });
+        let volume = |image, browsable| {
+            MenuTarget::SidebarVolume(VolumeFacts {
+                image,
+                browsable,
+                write: None,
+            })
+        };
         let targets = [
             rows(source(false, false), vec![file("a")], false),
             rows(source(false, true), vec![folder("a"), file("b")], false),
@@ -1538,6 +1573,50 @@ mod tests {
             assert_ne!(got.first().map(String::as_str), Some("-"));
             assert_ne!(got.last().map(String::as_str), Some("-"));
         }
+    }
+
+    #[test]
+    fn a_volume_menu_offers_writing_and_says_why_not() {
+        let volume = |write| {
+            menu(&MenuTarget::SidebarVolume(VolumeFacts {
+                image: true,
+                browsable: true,
+                write,
+            }))
+        };
+        assert!(volume(Some(WriteOffer::Enable)).contains(&"Enable writing\u{2026}".to_owned()));
+        assert!(volume(Some(WriteOffer::TurnOff)).contains(&"Turn writing off".to_owned()));
+        let blocked = volume(Some(WriteOffer::Blocked(
+            "Allow access to disks first".into(),
+        )));
+        assert!(
+            blocked
+                .contains(&"Enable writing\u{2026} (off: Allow access to disks first)".to_owned())
+        );
+        assert!(!volume(None).iter().any(|line| line.contains("writing")));
+    }
+
+    #[test]
+    fn rows_of_a_volume_under_write_offer_rename_and_delete() {
+        let writing = SourceFacts {
+            portable: true,
+            portable_write: true,
+            portable_delete: true,
+            writing: true,
+            ..source(false, true)
+        };
+        let one = menu(&rows(writing, vec![file("a")], false));
+        assert!(one.contains(&"Rename".to_owned()));
+        assert!(one.contains(&"Delete".to_owned()));
+        let several = menu(&rows(writing, vec![file("a"), file("b")], false));
+        assert!(!several.contains(&"Rename".to_owned()));
+        assert!(several.contains(&"Delete".to_owned()));
+        // A phone has no Rename.
+        let phone = SourceFacts {
+            writing: false,
+            ..writing
+        };
+        assert!(!menu(&rows(phone, vec![file("a")], false)).contains(&"Rename".to_owned()));
     }
 
     #[test]

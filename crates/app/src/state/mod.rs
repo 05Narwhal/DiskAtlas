@@ -30,6 +30,7 @@ pub mod extras;
 pub mod facts;
 pub mod file_clipboard;
 pub mod goto;
+pub mod hfs_writer;
 pub mod history;
 pub mod icon_grid;
 pub mod index_service;
