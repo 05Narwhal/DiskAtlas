@@ -222,7 +222,7 @@ pub fn dropfiles(paths: &[std::path::PathBuf]) -> Vec<u8> {
 }
 
 /// A new `GMEM_MOVEABLE` block holding `bytes`; the caller owns it.
-fn moveable_block(bytes: &[u8]) -> Result<HGLOBAL> {
+pub(crate) fn moveable_block(bytes: &[u8]) -> Result<HGLOBAL> {
     // SAFETY: a new movable block of `bytes.len()` bytes, locked once, filled with exactly that
     // many bytes and unlocked; on a failed lock it is freed here.
     unsafe {
@@ -330,7 +330,7 @@ impl Handover {
 }
 
 /// Dispatches the messages waiting for this thread. `false` when the app is quitting.
-fn pump() -> bool {
+pub(crate) fn pump() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, TranslateMessage, WM_QUIT,
     };

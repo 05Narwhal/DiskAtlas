@@ -218,6 +218,14 @@ pub static COMMANDS: &[Command] = &[
         host_ops::PasteItems
     ),
     command!(
+        "paste_into",
+        "Files",
+        "Paste into the selected folder",
+        ["secondary-shift-v"],
+        List,
+        host_ops::PasteIntoItems
+    ),
+    command!(
         "copy_to_computer",
         "Files",
         "Copy to this computer",

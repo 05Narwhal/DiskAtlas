@@ -28,6 +28,7 @@ pub mod dnd;
 pub mod drag_stage;
 pub mod extras;
 pub mod facts;
+pub mod file_clipboard;
 pub mod goto;
 pub mod history;
 pub mod icon_grid;

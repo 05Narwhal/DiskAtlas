@@ -29,7 +29,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime};
 
 use disk_atlas_lib::extract::names::sanitize;
-use disk_atlas_lib::extract::{CopyOptions, HostRules, Item, copy_out};
+use disk_atlas_lib::extract::{CopyOptions, CopySummary, HostRules, Item, copy_out};
 
 use crate::state::transfers::Selection;
 
@@ -85,8 +85,8 @@ impl Staging {
         staging
     }
 
-    /// A copy that has not ended and ends when the test calls [`Staging::finish`].
-    #[cfg(test)]
+    /// A copy someone else runs into `dir` (a paste's is a row of the Transfers window): it
+    /// ends when [`Staging::finish`] or [`Staging::finish_copy`] is called.
     pub(crate) fn pending(dir: PathBuf) -> Arc<Staging> {
         Arc::new(Staging {
             dir,
@@ -108,7 +108,19 @@ impl Staging {
             &self.cancel,
             &mut ignore,
         );
-        let result = match result {
+        let result = result.map_err(|error| error.to_string());
+        tracing::debug!(ok = result.is_ok(), took = ?started.elapsed(), "drag out: staged");
+        self.finish_copy(result.as_ref());
+    }
+
+    /// The folder the copy goes into.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Ends the copy with what `copy_out` into [`Staging::dir`] reported.
+    pub(crate) fn finish_copy(&self, summary: Result<&CopySummary, &String>) {
+        self.finish(match summary {
             Ok(summary) if summary.cancelled => Err("cancelled".to_owned()),
             Ok(summary) if summary.created.is_empty() => Err(summary
                 .first_failures
@@ -118,10 +130,8 @@ impl Staging {
                 paths: in_folder(&self.dir, &summary.created),
                 failed: summary.failed,
             }),
-            Err(error) => Err(error.to_string()),
-        };
-        tracing::debug!(ok = result.is_ok(), took = ?started.elapsed(), "drag out: staged");
-        self.finish(result);
+            Err(error) => Err(error.clone()),
+        });
     }
 
     pub(crate) fn finish(&self, result: Result<Staged, String>) {
@@ -157,6 +167,19 @@ impl Staging {
         self.discard.store(true, Ordering::Relaxed);
         if matches!(*state, State::Done(_)) {
             remove(&self.dir);
+        }
+    }
+}
+
+/// Held by whoever has to run a pending [`Staging`]'s copy. Dropped with the copy not ended (the
+/// job was stopped before it ran, or it panicked), it ends it as cancelled, so a program
+/// waiting for the files is let go.
+pub struct Owed(pub Arc<Staging>);
+
+impl Drop for Owed {
+    fn drop(&mut self) {
+        if self.0.wait(Duration::ZERO).is_none() {
+            self.0.finish(Err("cancelled".to_owned()));
         }
     }
 }
@@ -239,6 +262,16 @@ pub fn predicted(dir: &Path, items: &[Item]) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_dropped_before_it_ran_lets_the_waiter_go() {
+        let staging = Staging::pending(PathBuf::from("nowhere"));
+        drop(Owed(Arc::clone(&staging)));
+        assert_eq!(
+            staging.wait(Duration::ZERO),
+            Some(Err("cancelled".to_owned()))
+        );
+    }
 
     #[test]
     fn predicted_names_are_legal_on_this_host() {

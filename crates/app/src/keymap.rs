@@ -379,6 +379,8 @@ pub mod host_ops {
             CutItems,
             /// Copy or move the remembered items here (Ctrl+V).
             PasteItems,
+            /// Copy or move them into the selected folder (Ctrl+Shift+V).
+            PasteIntoItems,
             /// Name editor: caret left.
             EditLeft,
             /// Name editor: caret right.

@@ -102,6 +102,7 @@ impl Shared {
             Transfers::new()
         });
         crate::views::transfers_window::watch(&transfers, cx);
+        crate::state::file_clipboard::init(&sources, &transfers, cx);
         let shared = Self {
             index_store: cx.new(|cx| IndexStore::new(sources.clone(), cx)),
             host_trees: cx.new(|cx| HostTrees::new(sources.clone(), cx)),
@@ -469,6 +470,8 @@ impl Workspace {
                 );
                 this.sizes.update(cx, |sizes, cx| sizes.recheck(cx));
                 motion::refresh_system(cx);
+                // Another program may have copied files meanwhile: Paste is drawn again.
+                this.explorer.update(cx, |_, cx| cx.notify());
             }
         }));
 

@@ -52,6 +52,16 @@ impl HostPath {
         listing.host_path_of(position, cx).map(Self)
     }
 
+    /// [`Self::of`], and a search hit on the host too. Only for Copy, Cut and a paste into a
+    /// hit folder: other operations wait for the hit to be opened in its folder.
+    pub fn of_hit(
+        listing: &crate::state::listing::Listing,
+        position: usize,
+        cx: &gpui::App,
+    ) -> Option<Self> {
+        listing.pick_path_of(position, cx).map(Self)
+    }
+
     /// The folder shown, when it is a host folder.
     pub fn folder_of(listing: &crate::state::listing::Listing, cx: &gpui::App) -> Option<Self> {
         listing.host_folder_path(cx).map(Self)
@@ -239,10 +249,12 @@ pub fn open_conflict<'a>(items: &'a [HostPath], open: &[PathBuf]) -> Option<&'a 
         .find(|item| open.iter().any(|path| path.starts_with(item.path())))
 }
 
-/// How many of `items` already have a namesake in `dir`.
+/// How many of `items` already have a namesake in `dir`. An item that is in `dir` already is
+/// not one: a copy of it there is made beside it.
 pub fn count_conflicts(items: &[HostPath], dir: &HostPath) -> usize {
     items
         .iter()
+        .filter(|item| item.path().parent() != Some(dir.path()))
         .filter_map(|item| item.path().file_name())
         .filter(|name| exists(&dir.path().join(name)))
         .count()
@@ -368,6 +380,13 @@ pub fn copy_into(
             "A folder cannot be copied into itself.",
         ));
     }
+    // The namesake of an item copied into its own folder is the item itself: "Replace" would
+    // bin the source.
+    let conflict = if from.parent() == Some(dir) {
+        Conflict::KeepBoth
+    } else {
+        conflict
+    };
     // Before `settle_target`, which may put the namesake in the bin.
     ask(watch, Copying::Between)?;
     let Some(target) = settle_target(dir, &name, conflict)? else {
@@ -578,6 +597,21 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_copy_into_its_own_folder_keeps_the_source_whatever_the_answer() {
+        let dir = Temp::new("own-folder");
+        let file = dir.0.join("a.txt");
+        std::fs::write(&file, b"keep").unwrap();
+        let item = HostPath::for_test(file.clone());
+        assert_eq!(count_conflicts(std::slice::from_ref(&item), &dir.host()), 0);
+        let made = copy_into(&item, &dir.host(), Conflict::Replace, &mut |_| true)
+            .unwrap()
+            .expect("a copy is made");
+        assert_eq!(made, dir.0.join("a (2).txt"));
+        assert_eq!(std::fs::read(&file).unwrap(), b"keep");
+        assert_eq!(std::fs::read(&made).unwrap(), b"keep");
     }
 
     #[test]

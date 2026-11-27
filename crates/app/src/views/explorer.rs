@@ -72,6 +72,7 @@ use crate::state::columns::{self as col_widths, Col, ListKind};
 use crate::state::compress;
 use crate::state::device_access::DeviceAccess;
 use crate::state::dnd::{self, DragEntries, DragPaths};
+use crate::state::file_clipboard::{self, Content, FileClipboard, Held, Plan};
 use crate::state::history::History;
 use crate::state::icon_grid;
 use crate::state::listing::{Click, Listing, ListingEvent, LoadState, Motion, PortableTarget};
@@ -505,10 +506,25 @@ struct Renaming {
     edit: RenameEdit,
 }
 
-/// Items remembered by Copy or Cut, for Paste.
-struct OpsClipboard {
-    items: Vec<HostPath>,
-    cut: bool,
+/// The folder a paste goes into.
+enum PasteDest {
+    Host(HostPath),
+    Phone(PortableTarget),
+    ReadOnly,
+    Nowhere,
+}
+
+impl PasteDest {
+    fn kind(&self) -> file_clipboard::Target {
+        match self {
+            Self::Host(_) => file_clipboard::Target::Host,
+            Self::Phone(target) => file_clipboard::Target::Phone {
+                writable: target.writer.writable(),
+            },
+            Self::ReadOnly => file_clipboard::Target::ReadOnly,
+            Self::Nowhere => file_clipboard::Target::Nowhere,
+        }
+    }
 }
 
 /// What a finished operation tells the explorer.
@@ -539,7 +555,6 @@ pub struct Explorer {
     /// True while a confirmation prompt waits for an answer; Ctrl+Z does nothing then.
     prompt_open: bool,
     /// What Ctrl+C or Ctrl+X remembered.
-    ops_clipboard: Option<OpsClipboard>,
     /// A plain press on a row of a multiple selection waits for the release: a drag takes the
     /// whole selection, a click narrows it to the row.
     collapse_on_release: Option<usize>,
@@ -799,7 +814,6 @@ impl Explorer {
             renaming: None,
             seen_steps: crate::state::history::History::recorded(cx).0,
             prompt_open: false,
-            ops_clipboard: None,
             collapse_on_release: None,
             ops_notice: None,
             toast: None,
@@ -1325,7 +1339,7 @@ impl Explorer {
             built: BUILT,
             can_paste: false,
             sort: self.listing.read(cx).sort(),
-            can_paste_files: self.ops_clipboard.is_some(),
+            can_paste_files: FileClipboard::held(cx) != Held::Nothing,
             show_hidden: visibility.show_hidden,
             show_system: visibility.show_system,
             show_sidebar_hidden: false,
@@ -2017,16 +2031,8 @@ impl Explorer {
         let ours = done.origin == Some(window.window_handle());
         let host = done.host.as_ref().filter(|_| ours);
         if let Some(host) = host {
-            // A cut clipboard holding what was moved is used up. One cut since then stays.
-            if self.ops_clipboard.as_ref().is_some_and(|clipboard| {
-                clipboard.cut
-                    && clipboard
-                        .items
-                        .iter()
-                        .any(|item| host.spent.iter().any(|path| path == item.path()))
-            }) {
-                self.ops_clipboard = None;
-            }
+            // A cut holding what was moved is used up. One cut since then stays.
+            FileClipboard::spend(&host.spent, cx);
             // Only where it can be seen: the window may have moved on while the job ran.
             if self.listing.read(cx).shows_host_folder(&host.dest, cx) {
                 self.pending_select = host.select.clone().map(|name| (name, false));
@@ -3519,29 +3525,6 @@ impl Explorer {
         cx.notify();
     }
 
-    /// Ctrl+V in a folder of a phone or camera: the copied host files go onto it. Cut is not
-    /// offered: it would have to delete the originals after a copy this app cannot undo.
-    fn paste_to_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.listing.read(cx).portable_here(cx) else {
-            return;
-        };
-        let Some(clipboard) = self.ops_clipboard.as_ref() else {
-            return;
-        };
-        if clipboard.cut {
-            self.ops_notice =
-                Some("Cut does not work onto a phone or camera. Copy the items instead.".into());
-            cx.notify();
-            return;
-        }
-        let paths = clipboard
-            .items
-            .iter()
-            .map(|item| item.path().to_path_buf())
-            .collect();
-        self.copy_to_device(paths, target, window, cx);
-    }
-
     /// The command bar's New > Text file: an empty file in the folder shown, named in place.
     fn new_text_file(
         &mut self,
@@ -3599,7 +3582,10 @@ impl Explorer {
             host,
             in_results: listing.in_results(),
             selected,
-            can_paste: self.ops_clipboard.is_some(),
+            can_paste: FileClipboard::held(cx) != Held::Nothing,
+            phone_writable: listing
+                .portable_here(cx)
+                .is_some_and(|target| target.writer.writable()),
             picture,
             disk_image,
             archive,
@@ -3617,7 +3603,7 @@ impl Explorer {
             built: BUILT,
             can_paste: false,
             sort: self.listing.read(cx).sort(),
-            can_paste_files: self.ops_clipboard.is_some(),
+            can_paste_files: FileClipboard::held(cx) != Held::Nothing,
             show_hidden: visibility.show_hidden,
             show_system: visibility.show_system,
             show_sidebar_hidden: crate::state::settings::Settings::get(cx)
@@ -4136,46 +4122,188 @@ impl Explorer {
         });
     }
 
-    /// Ctrl+C and Ctrl+X: remember the selected items for Paste. Copy also puts their paths on
-    /// the system clipboard as text.
+    /// Ctrl+C and Ctrl+X: remember the selected items for Paste, in every window. Items of this
+    /// computer also go on the system clipboard as files; rows of a disk, an image, an archive
+    /// or a phone are offered to other programs and only copied out when one asks.
     fn remember_items(&mut self, cut: bool, cx: &mut Context<Self>) {
-        let items = self.selected_host_paths(cx);
-        if items.is_empty() {
+        let listing = self.listing.read(cx);
+        if listing.selected_count() == 0 {
             return;
         }
-        if !cut {
-            let text = items
-                .iter()
-                .map(|item| item.path().display().to_string())
-                .collect::<Vec<_>>()
-                .join("\n");
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        let mut refused = None;
+        if listing.source_facts(cx).is_some_and(|facts| facts.host) {
+            // Search hits too: copying only reads.
+            let items: Vec<HostPath> = listing
+                .selected_positions(MAX_OP_ITEMS)
+                .into_iter()
+                .filter_map(|position| HostPath::of_hit(listing, position, cx))
+                .collect();
+            if items.is_empty() {
+                return;
+            }
+            FileClipboard::set_host(items, cut, cx);
+        } else if cut {
+            refused = Some(if listing.portable_here(cx).is_some() {
+                file_clipboard::CUT_FROM_PHONE
+            } else {
+                file_clipboard::READ_ONLY
+            });
+        } else {
+            let source = listing.location().map(|location| location.source());
+            let selection = transfers::Selection::from_listing(listing, cx);
+            let (Some(source), Some(selection)) = (source, selection) else {
+                return;
+            };
+            FileClipboard::set_volume(selection, source, cx);
         }
-        self.ops_clipboard = Some(OpsClipboard { items, cut });
-        self.ops_notice = None;
+        self.ops_notice = refused.map(Into::into);
         cx.notify();
     }
 
-    /// Ctrl+V: copies or moves the remembered items into the folder shown. Names that are taken
-    /// are asked about once for the whole batch.
+    /// Where a paste goes: the folder shown, or with `into_selected` the one folder selected.
+    fn paste_dest(&self, into_selected: bool, cx: &App) -> PasteDest {
+        let listing = self.listing.read(cx);
+        if listing.location().is_none() {
+            return PasteDest::Nowhere;
+        }
+        let host = listing.source_facts(cx).is_some_and(|facts| facts.host);
+        if into_selected {
+            let Some(position) = (listing.selected_count() == 1)
+                .then(|| listing.selected_positions(1).first().copied())
+                .flatten()
+            else {
+                return PasteDest::Nowhere;
+            };
+            if !listing
+                .row(position)
+                .is_some_and(|row| row.entry.kind == NodeKind::Directory)
+            {
+                return PasteDest::Nowhere;
+            }
+            if host {
+                return HostPath::of_hit(listing, position, cx)
+                    .map_or(PasteDest::Nowhere, PasteDest::Host);
+            }
+            return listing
+                .portable_row_folder(position, cx)
+                .map_or(PasteDest::ReadOnly, PasteDest::Phone);
+        }
+        if listing.in_results() {
+            return PasteDest::Nowhere;
+        }
+        if let Some(dir) = HostPath::folder_of(listing, cx) {
+            PasteDest::Host(dir)
+        } else if let Some(target) = listing.portable_here(cx) {
+            PasteDest::Phone(target)
+        } else if !host {
+            PasteDest::ReadOnly
+        } else {
+            PasteDest::Nowhere
+        }
+    }
+
+    /// Ctrl+V: pastes into the folder shown.
     fn paste_items(
         &mut self,
         _: &host_ops::PasteItems,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(dir) = HostPath::folder_of(self.listing.read(cx), cx) else {
-            self.paste_to_device(window, cx);
-            return;
-        };
-        let Some(clipboard) = self.ops_clipboard.as_ref() else {
-            return;
-        };
-        let (items, cut) = (clipboard.items.clone(), clipboard.cut);
-        if self.listing.read(cx).in_results() {
-            return;
+        self.paste(false, window, cx);
+    }
+
+    /// Ctrl+Shift+V: pastes into the selected folder.
+    fn paste_into_items(
+        &mut self,
+        _: &host_ops::PasteIntoItems,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.paste(true, window, cx);
+    }
+
+    /// Pastes what Copy or Cut remembered, or the files another program put on the system
+    /// clipboard.
+    fn paste(&mut self, into_selected: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let dest = self.paste_dest(into_selected, cx);
+        let held = FileClipboard::held(cx);
+        match file_clipboard::plan(held, dest.kind(), portable::READ_ONLY_WRITE) {
+            Plan::Nothing => {}
+            Plan::Refuse(words) => {
+                self.ops_notice = Some(words.into());
+                cx.notify();
+            }
+            Plan::ReadSystem => self.paste_system(dest, window, cx),
+            Plan::Host | Plan::HostToPhone => {
+                let Some(Content::Host { items, cut }) =
+                    FileClipboard::current(cx).map(|record| &record.content)
+                else {
+                    return;
+                };
+                let (items, cut) = (items.clone(), *cut);
+                self.paste_host(items, cut, dest, window, cx);
+            }
+            Plan::Rows => {
+                let Some(Content::Volume { selection, .. }) =
+                    FileClipboard::current(cx).map(|record| &record.content)
+                else {
+                    return;
+                };
+                let selection = selection.clone();
+                if let PasteDest::Host(dir) = dest {
+                    self.copy_out_to(selection, dir.path().to_path_buf(), window, cx);
+                }
+            }
         }
-        self.transfer(items, dir, cut, window, cx);
+    }
+
+    /// Copies or moves host items to where a paste goes.
+    fn paste_host(
+        &mut self,
+        items: Vec<HostPath>,
+        cut: bool,
+        dest: PasteDest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match dest {
+            PasteDest::Host(dir) => self.transfer(items, dir, cut, window, cx),
+            PasteDest::Phone(target) => {
+                let paths = items.iter().map(|item| item.path().to_path_buf()).collect();
+                self.copy_to_device(paths, target, window, cx);
+            }
+            PasteDest::ReadOnly | PasteDest::Nowhere => {}
+        }
+    }
+
+    /// Reads the files another program copied or cut (off the UI thread: it may have to write
+    /// them first), then pastes them.
+    fn paste_system(&mut self, dest: PasteDest, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let read = cx
+                .background_executor()
+                .spawn(async { crate::platform::clipboard::read_files() })
+                .await;
+            let Some(files) = read else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                let items: Vec<HostPath> =
+                    files.paths.into_iter().map(HostPath::external).collect();
+                if files.cut {
+                    if matches!(dest, PasteDest::Phone(_)) {
+                        this.ops_notice = Some(file_clipboard::CUT_TO_PHONE.into());
+                        cx.notify();
+                        return;
+                    }
+                    // Remembered, so the move that ends empties the system clipboard.
+                    FileClipboard::adopt_cut(items.clone(), files.stamp, cx);
+                }
+                this.paste_host(items, files.cut, dest, window, cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Copies (or moves, when `cut`) `items` into `dir`, asking once about names that are taken.
@@ -5145,6 +5273,7 @@ impl Render for Explorer {
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::paste_items))
+            .on_action(cx.listener(Self::paste_into_items))
             .on_action(cx.listener(|this, _: &host_ops::CopyItems, _, cx| {
                 this.remember_items(false, cx);
             }))

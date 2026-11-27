@@ -44,6 +44,7 @@ use disk_atlas_lib::fs::{DirBatch, DirProgress, FileSystem, NodeId, NodeKind};
 use gpui::{AnyWindowHandle, App, Context, EventEmitter, PathPromptOptions, Task};
 
 use super::archives::{ExtractMode, ExtractPlan, extract_plan};
+use super::drag_stage::Owed;
 use super::history::History;
 use super::listing::Listing;
 use super::portable::{CopiedIn, CopyingIn, PortableWriter};
@@ -687,6 +688,13 @@ pub enum Work {
         fs: Arc<dyn FileSystem>,
         items: Vec<Item>,
     },
+    /// Copy these rows into a stage folder for another program that pastes them (x9 A3). No
+    /// window is told and no footer line is left: the other program shows the result.
+    Stage {
+        fs: Arc<dyn FileSystem>,
+        items: Vec<Item>,
+        owed: Arc<Owed>,
+    },
     /// Copy the top level of an archive to the destination folder, or into a new folder there
     /// named from `stem` (`mode` and the top level decide, see [`extract_plan`]).
     Extract {
@@ -723,7 +731,7 @@ impl Work {
     /// What kind of job it is, for its words.
     pub fn kind(&self) -> Kind {
         match self {
-            Self::Copy { .. } => Kind::Copy,
+            Self::Copy { .. } | Self::Stage { .. } => Kind::Copy,
             Self::Extract { .. } => Kind::Extract,
             Self::Compress { .. } => Kind::Compress,
             Self::CopyIn { .. } => Kind::CopyIn,
@@ -737,7 +745,7 @@ impl Work {
     /// How many items the user asked for; 0 when that is not known (an archive).
     fn asked(&self) -> u64 {
         let count = match self {
-            Self::Copy { items, .. } => items.len(),
+            Self::Copy { items, .. } | Self::Stage { items, .. } => items.len(),
             Self::Extract { .. } => 0,
             Self::Compress { sources, .. } | Self::CopyIn { sources, .. } => sources.len(),
             Self::Host { items, .. } => items.len(),
@@ -748,7 +756,7 @@ impl Work {
     /// The first file of this computer the job reads.
     fn first_host_source(&self) -> Option<&Path> {
         match self {
-            Self::Copy { .. } | Self::Extract { .. } => None,
+            Self::Copy { .. } | Self::Stage { .. } | Self::Extract { .. } => None,
             Self::Compress { sources, .. } | Self::CopyIn { sources, .. } => {
                 sources.first().map(PathBuf::as_path)
             }
@@ -805,6 +813,8 @@ fn route_of(work: &Work, dest: &Path, place: Option<&Place>) -> String {
     };
     let (from, to) = match (work, place) {
         (Work::CopyIn { .. }, _) => (host(), destination_label(dest)),
+        // The stage folder's name says nothing: the files are for whoever pasted.
+        (Work::Stage { .. }, Some(place)) => (place.label.clone(), "another app".to_owned()),
         (_, Some(place)) => (place.label.clone(), destination_label(dest)),
         (_, None) => (host(), destination_label(dest)),
     };
@@ -937,7 +947,12 @@ impl Job {
             id: self.id,
             kind,
             state,
-            title: title_text(kind, count, &self.dest),
+            title: match self.work {
+                Work::Stage { .. } => {
+                    format!("{} {} for pasting", kind.doing(), items_text(count))
+                }
+                _ => title_text(kind, count, &self.dest),
+            },
             route: self.route.clone(),
             status,
             fraction,
@@ -1061,6 +1076,16 @@ impl Launch {
     pub fn run(self) {
         let result = match &self.work {
             Work::Copy { fs, items } => self.copy(fs.as_ref(), items, &self.dest),
+            Work::Stage { fs, items, owed } => {
+                let result = self.copy(fs.as_ref(), items, &self.dest);
+                owed.0.finish_copy(match &result {
+                    Ok(Outcome::Copied(summary)) => Ok(summary),
+                    Err(error) => Err(error),
+                    // `copy` has no other outcome.
+                    Ok(_) => return,
+                });
+                result
+            }
             Work::Extract { fs, mode, stem } => self.extract(fs.as_ref(), *mode, stem),
             Work::Compress {
                 format,
@@ -1689,6 +1714,15 @@ impl Transfers {
             self.finished
                 .push(finished_of(kind, &job, &notice, created));
         }
+        let (mut notice, staged) = (notice, matches!(job.work, Work::Stage { .. }));
+        if staged {
+            // The other program shows what came of it; "Show" would open the app's cache.
+            quiet = true;
+            notice.reveal = None;
+            if notice.kind == NoticeKind::Done {
+                notice.text = "Ready to paste.".to_owned();
+            }
+        }
         let (state, ticks_left) = match notice.kind {
             NoticeKind::Done => (RowState::Done, Some(LINGER_TICKS)),
             NoticeKind::Stopped => (RowState::Stopped, Some(LINGER_TICKS)),
@@ -2008,6 +2042,29 @@ impl Transfers {
     pub fn enqueue(&mut self, selection: Selection, dest: PathBuf, cx: &mut Context<Self>) {
         self.push(selection, dest);
         self.joined(cx);
+    }
+
+    /// Queues the copy into a stage folder that another program's paste is waiting for.
+    pub fn enqueue_stage(&mut self, selection: Selection, owed: Owed, cx: &mut Context<Self>) {
+        self.push_stage(selection, owed);
+        self.joined(cx);
+    }
+
+    /// Adds such a copy to the queue and returns its id.
+    pub fn push_stage(&mut self, selection: Selection, owed: Owed) -> JobId {
+        let dest = owed.0.dir().to_path_buf();
+        self.push_spec(Spec {
+            work: Work::Stage {
+                fs: selection.fs,
+                items: selection.items,
+                owed: Arc::new(owed),
+            },
+            dest,
+            total_bytes: selection.total_bytes,
+            resource_forks: false,
+            origin: None,
+            place: Some(selection.from),
+        })
     }
 
     /// Queues any job and starts it when its devices are free.

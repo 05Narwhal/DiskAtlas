@@ -33,6 +33,7 @@ use crate::components::bar_items::{Item, Labels};
 use crate::components::menu::MenuItem;
 use crate::components::sidebar::tooltip;
 use crate::keymap::{context, file_list, host_ops, workspace};
+use crate::state::file_clipboard;
 use crate::theme::{
     Colors, Icon, metrics,
     motion::{self, QUICK},
@@ -83,6 +84,8 @@ pub struct BarFacts {
     pub selected: usize,
     /// Items are waiting to be pasted.
     pub can_paste: bool,
+    /// The folder shown is of a phone or camera that takes files.
+    pub phone_writable: bool,
     /// Exactly one picture is selected.
     pub picture: bool,
     /// Exactly one disk image is selected.
@@ -338,16 +341,17 @@ impl Cmd {
 
     /// Why the button is greyed, or `None` when it works.
     pub fn disabled_reason(self, facts: &BarFacts) -> Option<&'static str> {
+        // A disk, image or archive is only read: Copy works there, Cut and Paste say why not.
+        if !facts.host {
+            match self {
+                Self::Cut => return Some(file_clipboard::READ_ONLY),
+                Self::Paste if !facts.phone_writable => return Some(file_clipboard::READ_ONLY),
+                _ => {}
+            }
+        }
         let edit = matches!(
             self,
-            Self::New
-                | Self::Cut
-                | Self::Copy
-                | Self::Paste
-                | Self::Rename
-                | Self::Share
-                | Self::Delete
-                | Self::Duplicate
+            Self::New | Self::Rename | Self::Share | Self::Delete | Self::Duplicate
         );
         if edit && !facts.host {
             return Some("Disk Atlas does not write to this disk yet");
@@ -870,6 +874,24 @@ mod tests {
         // Sort and View work everywhere.
         assert!(Cmd::Sort.disabled_reason(&disk).is_none());
         assert!(Cmd::View.disabled_reason(&disk).is_none());
+    }
+
+    #[test]
+    fn a_disk_gives_copy_and_says_why_not_cut_and_paste() {
+        let disk = BarFacts {
+            selected: 1,
+            can_paste: true,
+            ..BarFacts::default()
+        };
+        assert_eq!(Cmd::Copy.disabled_reason(&disk), None);
+        for cmd in [Cmd::Cut, Cmd::Paste] {
+            assert_eq!(cmd.disabled_reason(&disk), Some(file_clipboard::READ_ONLY));
+        }
+        let phone = BarFacts {
+            phone_writable: true,
+            ..disk
+        };
+        assert_eq!(Cmd::Paste.disabled_reason(&phone), None);
     }
 
     #[test]

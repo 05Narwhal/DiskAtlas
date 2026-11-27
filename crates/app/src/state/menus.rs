@@ -30,6 +30,7 @@
 
 use crate::components::menu::MenuItem;
 use crate::keymap::{context, file_list, host_ops, quick_look, search_field, workspace};
+use crate::state::file_clipboard;
 use crate::state::order::{SortColumn, SortSpec};
 use crate::state::portable;
 use crate::theme::Icon;
@@ -364,6 +365,20 @@ fn rows_menu(
             "Delete",
             host_ops::MoveToTrash,
         ));
+    } else if state.built.host_operations {
+        // Elsewhere, and on a search hit, there is Copy. A disk shows Cut greyed and says why;
+        // a phone or camera has none.
+        let cut = MenuItem::icon_button(Icon::Cut, "Cut", host_ops::CutItems);
+        if source.host {
+            actions.push(cut);
+        } else if !source.portable {
+            actions.push(cut.disabled(file_clipboard::READ_ONLY));
+        }
+        actions.push(MenuItem::icon_button(
+            Icon::Copy,
+            "Copy",
+            host_ops::CopyItems,
+        ));
     }
 
     // A storage of a phone or camera: only Delete, which always asks (there is no undo there).
@@ -646,6 +661,14 @@ fn folder_menu(source: &SourceFacts, in_search: bool, state: &MenuState) -> Vec<
             });
         }
     }
+    // A disk, image or archive takes nothing: Paste stays, and says why.
+    if !source.host && !source.portable && !in_search && state.can_paste_files {
+        host.push(
+            MenuItem::action("Paste", host_ops::PasteItems)
+                .icon(Icon::Paste)
+                .disabled(file_clipboard::READ_ONLY),
+        );
+    }
     let mut first = Vec::new();
     let view = view_items(state);
     if !view.is_empty() {
@@ -920,6 +943,9 @@ mod tests {
         assert_eq!(
             got,
             [
+                "[Cut]",
+                "[Copy]",
+                "-",
                 "Quick Look",
                 "-",
                 "Copy as path",
@@ -975,9 +1001,51 @@ mod tests {
     }
 
     #[test]
+    fn cut_on_a_read_only_disk_is_greyed_with_the_reason_and_paste_too() {
+        let off = |item: &MenuItem| match item {
+            MenuItem::Action {
+                label,
+                enabled: Enabled::No { reason },
+                ..
+            } => Some((label.to_string(), reason.to_string())),
+            MenuItem::IconButton {
+                tip,
+                enabled: Enabled::No { reason },
+                ..
+            } => Some((tip.to_string(), reason.to_string())),
+            _ => None,
+        };
+        let read_only = |name: &str| (name.to_owned(), file_clipboard::READ_ONLY.to_owned());
+        let row_items = build(&rows(source(false, false), vec![file("a")], false), &STATE);
+        assert!(
+            row_items
+                .iter()
+                .filter_map(off)
+                .any(|got| got == read_only("Cut"))
+        );
+        let state = MenuState {
+            can_paste_files: true,
+            ..STATE
+        };
+        let folder_items = build(
+            &MenuTarget::Folder {
+                source: source(false, false),
+                in_search: false,
+            },
+            &state,
+        );
+        assert!(
+            folder_items
+                .iter()
+                .filter_map(off)
+                .any(|got| got == read_only("Paste"))
+        );
+    }
+
+    #[test]
     fn a_folder_on_a_read_only_disk_opens_and_has_no_quick_look() {
         let got = menu(&rows(source(false, false), vec![folder("Docs")], false));
-        assert_eq!(got[0], "Open");
+        assert_eq!(got[..4], ["[Cut]", "[Copy]", "-", "Open"]);
         assert!(!got.contains(&"Quick Look".to_owned()));
         assert!(!got.iter().any(|l| l.contains("Explorer")));
     }
@@ -1125,6 +1193,9 @@ mod tests {
         assert_eq!(
             got,
             [
+                "[Cut]",
+                "[Copy]",
+                "-",
                 "Quick Look",
                 "Show in its folder",
                 "-",
