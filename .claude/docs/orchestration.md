@@ -13,6 +13,16 @@ Opus subagents burned the usage limit within minutes. So:
 - **The lead does the thinking** (the session model Julian picked). Subagents build from a finished design.
 - Run `graphify query` before reading source, as the hooks demand.
 
+## Advisor policy (Julian, 2026-11-27, from Y1 on; overrides the lead-model and session-size rules)
+
+- **Lane sessions run Sonnet with the Opus advisor** (`/advisor opus`, saved once). No Opus-led lanes. Fable is never the advisor (it bills to usage credits).
+- **Advisor moments, nothing else:** (1) before choosing an approach on a bug or a high-effort unit, (2) after the same failure twice, (3) before committing `unsafe`, engine, registry or shared-file changes. About three calls per unit. Not for lookups, routine edits, screenshots or check runs.
+- **`unsafe` review** is the advisor's at moment 3, recorded in the lane's progress file. It replaces the main session's approval and the X9 lane C review.
+- **Session cap about 80k tokens** (each advisor call re-reads the transcript). A unit ending under 50k may take the next one.
+- **Subagents by exception**: only a large self-contained build, one at a time, Sonnet or Haiku. They inherit the advisor, so every brief says "Do not consult the advisor."
+- **No process skills in lane sessions** (brainstorming, writing-plans and the like) once the plan is approved: the start prompt says so. No `Explore` agents: `graphify query`, then Grep and focused reads.
+- **Parallel lanes:** `CARGO_BUILD_JOBS=4` each; the app runs under its own `DISK_ATLAS_INSTANCE` and a scratch `APPDATA`/`LOCALAPPDATA`; UI input takes the lock file named in the lane plan. No `graphify update` in a lane; the final unit runs it once.
+
 ## Lean build policy (Julian, 2026-11-15, overrides the designs' test lists and the gates below)
 
 The plan was spending more time on proof than on product. From now on:
@@ -106,7 +116,7 @@ Paste interface code into the brief rather than describing it. Give byte offsets
 
 ## Running in parallel
 
-- Up to three subagents at once, one per tier at most unless the tasks are plainly independent.
+- (Superseded by the advisor policy: one subagent at a time, by exception.)
 - Parallel tasks own disjoint files. Before a parallel batch, have `haiku-runner` create the module stubs and `mod` lines so nobody edits a shared `mod.rs` or `lib.rs`.
 - Shared files (`Cargo.toml`, `lib.rs`, the theme, the `FileSystem` trait) are edited by the main session or by one agent at a time.
 - Cargo holds a lock on the build directory, so concurrent `cargo` runs queue. Tell subagents to check their own crate (`-p`), and run the workspace-wide check once from the main session after the batch.
