@@ -219,6 +219,7 @@ impl IndexStore {
                     SourcesEvent::Selected(_)
                     | SourcesEvent::Replaced { .. }
                     | SourcesEvent::Removed(_)
+                    | SourcesEvent::WritingChanged
                     | SourcesEvent::Notice { .. } => {}
                 },
             ),

@@ -31,8 +31,8 @@ use disk_atlas_lib::io::block::BlockTarget;
 use gpui::App;
 
 use super::{
-    Arc, Availability, BlockSource, Content, Context, DeviceAccess, Disk, EngineResult, Error,
-    FileSystem, HelperSession, Navigation, PathBuf, PortableWriter, SharedString, SidecarFs,
+    Arc, Availability, BlockSource, Content, Context, DeviceAccess, Disk, DiskId, EngineResult,
+    Error, FileSystem, HelperSession, Navigation, PathBuf, PortableWriter, SharedString, SidecarFs,
     Source, SourceGroup, SourceId, SourceKind, Sources, SourcesEvent, Task, VolumePlan, cached,
     device, image, mount_volume, open_through_helper, probe_content,
 };
@@ -301,6 +301,15 @@ impl Sources {
         }
     }
 
+    /// True while writing is on for a volume of the disk `disk`.
+    pub fn disk_is_writing(&self, disk: DiskId) -> bool {
+        self.writing.keys().any(|id| {
+            self.source(*id).is_some_and(
+                |source| matches!(source.kind, SourceKind::Volume { disk: on, .. } if on == disk),
+            )
+        })
+    }
+
     /// True while writing is on for the volume `id`.
     pub fn is_writing(&self, id: SourceId) -> bool {
         self.writing.contains_key(&id)
@@ -421,6 +430,7 @@ impl Sources {
         source.fs = Arc::clone(&fs);
         self.writing.insert(id, Writing { writer, content });
         self.swap_fs_in_windows(id, &fs, cx);
+        cx.emit(SourcesEvent::WritingChanged);
         cx.emit(SourcesEvent::Notice {
             text: format!("Writing is on for \u{201c}{label}\u{201d}."),
             failed: false,
@@ -484,6 +494,7 @@ impl Sources {
         // The writer is closed: letting go of it here does no writing.
         self.writing.remove(&id);
         self.swap_fs_in_windows(id, &fs, cx);
+        cx.emit(SourcesEvent::WritingChanged);
         // The volume changed under its search index: it is built again.
         cx.emit(SourcesEvent::VolumeWritten(id));
         cx.emit(SourcesEvent::Notice {

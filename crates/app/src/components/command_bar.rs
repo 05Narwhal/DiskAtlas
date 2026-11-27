@@ -84,8 +84,14 @@ pub struct BarFacts {
     pub selected: usize,
     /// Items are waiting to be pasted.
     pub can_paste: bool,
-    /// The folder shown is of a phone or camera that takes files.
+    /// The folder shown is of a phone or camera that takes files, or of a volume writing is on
+    /// for: Paste and New folder work there.
     pub phone_writable: bool,
+    /// The device of the folder shown deletes (a phone that allows it, a volume writing is on
+    /// for).
+    pub device_delete: bool,
+    /// The device of the folder shown renames (a volume writing is on for).
+    pub device_rename: bool,
     /// Exactly one picture is selected.
     pub picture: bool,
     /// Exactly one disk image is selected.
@@ -354,7 +360,16 @@ impl Cmd {
             Self::New | Self::Rename | Self::Share | Self::Delete | Self::Duplicate
         );
         if edit && !facts.host {
-            return Some("Disk Atlas does not write to this disk yet");
+            // A phone or a volume writing is on for does some of them, as its context menu does.
+            let device = match self {
+                Self::New => facts.phone_writable,
+                Self::Delete => facts.device_delete,
+                Self::Rename => facts.device_rename,
+                _ => false,
+            };
+            if !device {
+                return Some("Disk Atlas does not write to this disk yet");
+            }
         }
         match self {
             Self::New | Self::Paste if facts.in_results => Some("Not available in search results"),
@@ -436,17 +451,14 @@ pub fn fit(widths: &[f32], more: f32, fixed: f32, available: f32) -> usize {
 /// The items of the "New" menu.
 pub fn new_items(facts: &BarFacts) -> Vec<MenuItem> {
     let reason = Cmd::New.disabled_reason(facts);
-    let mut items = vec![
-        MenuItem::action("Folder", host_ops::NewFolder).icon(Icon::NewFolder),
-        MenuItem::action("Text file", host_ops::NewTextFile).icon(Icon::NewFile),
-    ];
-    if let Some(reason) = reason {
-        items = items
-            .into_iter()
-            .map(|item| item.disabled(reason))
-            .collect();
+    let folder = MenuItem::action("Folder", host_ops::NewFolder).icon(Icon::NewFolder);
+    let text = MenuItem::action("Text file", host_ops::NewTextFile).icon(Icon::NewFile);
+    match reason {
+        Some(reason) => vec![folder.disabled(reason), text.disabled(reason)],
+        // A phone or a writing volume makes folders only.
+        None if !facts.host => vec![folder, text.disabled("Only folders can be made here")],
+        None => vec![folder, text],
     }
-    items
 }
 
 /// "Undo Move" or "Redo Move", greyed with `none` as its reason when there is nothing.
@@ -892,6 +904,40 @@ mod tests {
             ..disk
         };
         assert_eq!(Cmd::Paste.disabled_reason(&phone), None);
+        assert_eq!(Cmd::New.disabled_reason(&phone), None);
+        // A phone that does not delete or rename keeps those greyed.
+        assert!(Cmd::Delete.disabled_reason(&phone).is_some());
+        assert!(Cmd::Rename.disabled_reason(&phone).is_some());
+    }
+
+    #[test]
+    fn a_volume_writing_is_on_for_gets_new_rename_and_delete() {
+        let volume = BarFacts {
+            selected: 1,
+            phone_writable: true,
+            device_delete: true,
+            device_rename: true,
+            ..BarFacts::default()
+        };
+        for cmd in [Cmd::New, Cmd::Rename, Cmd::Delete] {
+            assert_eq!(cmd.disabled_reason(&volume), None, "{cmd:?}");
+        }
+        // Still nothing the host alone does.
+        for cmd in [Cmd::Cut, Cmd::Duplicate, Cmd::Share, Cmd::Terminal] {
+            assert!(cmd.disabled_reason(&volume).is_some(), "{cmd:?}");
+        }
+        let greyed = |item: &MenuItem| {
+            matches!(
+                item,
+                MenuItem::Action {
+                    enabled: crate::components::menu::Enabled::No { .. },
+                    ..
+                }
+            )
+        };
+        let items = new_items(&volume);
+        assert!(!greyed(&items[0]), "Folder");
+        assert!(greyed(&items[1]), "Text file");
     }
 
     #[test]

@@ -83,7 +83,7 @@ use crate::state::portable;
 use crate::state::rename::RenameEdit;
 use crate::state::search::{Search, SearchEvent};
 use crate::state::selection::Selection;
-use crate::state::sources::{Availability, ExtractRequest, SourceId};
+use crate::state::sources::{Availability, ExtractRequest, SourceId, SourcesEvent};
 use crate::state::spring::{self, Key as SpringKey, SpringState};
 use crate::state::thumbnails::{self, Key, Origin, Thumbnails, Wait, Want};
 use crate::state::transfers::{self, Finished, Place, Spec, Transfers, TransfersEvent, Work};
@@ -735,7 +735,14 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> Self {
         let compress_sheet = cx.new(CompressSheet::new);
+        let sources = listing.read(cx).sources().clone();
         let subscriptions = vec![
+            // Writing turned on or off: the toolbar's New, Paste, Rename and Delete change.
+            cx.subscribe(&sources, |_, _, event: &SourcesEvent, cx| {
+                if matches!(event, SourcesEvent::WritingChanged) {
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(
                 &transfers,
                 window,
@@ -3473,9 +3480,9 @@ impl Explorer {
         self.new_folder(&host_ops::NewFolder, window, cx);
     }
 
-    /// New folder in a folder of a phone or camera: "New folder" or the first free "New folder
-    /// (2)", made on the device, then selected once the listing is read again. Not named in
-    /// place: renaming on a device is not built.
+    /// New folder in a folder of a phone or camera, or of a volume writing is on for: "New
+    /// folder" or the first free "New folder (2)", made on the device, then selected once the
+    /// listing is read again, with the rename field open where the device renames (a volume).
     fn new_folder_on_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.listing.read(cx).portable_here(cx) else {
             return;
@@ -3485,9 +3492,10 @@ impl Explorer {
         }
         let name = portable::free_name("New folder", |name| self.listing.read(cx).has_name(name));
         let PortableTarget { writer, dir, .. } = target;
+        let rename = writer.can_rename();
         self.run_op(window, cx, move || match writer.create_folder(dir, &name) {
             Ok(_) => OpOutcome {
-                select: Some((name, false)),
+                select: Some((name, rename)),
                 ..OpOutcome::default()
             },
             Err(error) => OpOutcome {
@@ -3622,7 +3630,8 @@ impl Explorer {
     /// What the command bar needs to know, from the list as it is now.
     fn bar_facts(&self, cx: &App) -> BarFacts {
         let listing = self.listing.read(cx);
-        let host = listing.source_facts(cx).is_some_and(|source| source.host);
+        let source = listing.source_facts(cx);
+        let host = source.as_ref().is_some_and(|source| source.host);
         let selected = listing.selected_count();
         let only = (selected == 1)
             .then(|| listing.selected_positions(1).first().copied())
@@ -3650,6 +3659,10 @@ impl Explorer {
             phone_writable: listing
                 .portable_here(cx)
                 .is_some_and(|target| target.writer.writable()),
+            device_delete: !listing.in_results()
+                && source.as_ref().is_some_and(|source| source.portable_delete),
+            device_rename: !listing.in_results()
+                && source.as_ref().is_some_and(|source| source.writing),
             picture,
             disk_image,
             archive,

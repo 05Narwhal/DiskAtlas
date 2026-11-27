@@ -211,12 +211,14 @@ fn pieces(disk: &Disk, sources: &Sources, strip: &Strip, current: SourceId) -> V
         .collect()
 }
 
-/// The strip's header detail: "931.5 GB, read-only". The app never writes, so it says so.
-fn header_detail(size: u64) -> String {
+/// The strip's header detail: "931.5 GB, read-only", or "…, writing on" while writing is on for
+/// one of the disk's volumes.
+pub(crate) fn header_detail(size: u64, writing: bool) -> String {
+    let access = if writing { "writing on" } else { "read-only" };
     if size == 0 {
-        "read-only".to_owned()
+        access.to_owned()
     } else {
-        format!("{}, read-only", format::size(size))
+        format!("{}, {access}", format::size(size))
     }
 }
 
@@ -545,7 +547,7 @@ impl Render for DiskStrip {
                         div()
                             .flex_none()
                             .text_color(colors.ink3)
-                            .child(header_detail(disk.size)),
+                            .child(header_detail(disk.size, sources.disk_is_writing(disk.id))),
                     ),
             )
             .child(
@@ -713,8 +715,9 @@ mod tests {
 
     #[test]
     fn labels_follow_the_spec() {
-        assert_eq!(header_detail(0), "read-only");
-        assert_eq!(header_detail(1 << 30), "1.0 GB, read-only");
+        assert_eq!(header_detail(0, false), "read-only");
+        assert_eq!(header_detail(1 << 30, false), "1.0 GB, read-only");
+        assert_eq!(header_detail(1 << 30, true), "1.0 GB, writing on");
         assert_eq!(
             current_label("Macintosh HD", 1 << 30),
             ("Macintosh HD 1.0 GB".to_owned(), 12)

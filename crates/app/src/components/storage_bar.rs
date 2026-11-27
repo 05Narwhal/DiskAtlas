@@ -1108,7 +1108,7 @@ impl StorageBar {
                 let disk = sources.disk(disk)?;
                 Some(Model {
                     title: sources.disk_label(disk),
-                    detail: detail_of(disk.size).into(),
+                    detail: detail_of(disk.size, sources.disk_is_writing(disk.id)).into(),
                     parts: vec![PartInfo {
                         source: Some(current),
                         name: current_source.label.clone(),
@@ -1267,7 +1267,7 @@ impl StorageBar {
                 };
                 Some(Model {
                     title: sources.disk_label(disk),
-                    detail: detail_of(disk.size).into(),
+                    detail: detail_of(disk.size, sources.disk_is_writing(disk.id)).into(),
                     parts,
                     bars,
                     current: current_index,
@@ -1322,13 +1322,9 @@ fn used_of(used: u64, total: u64) -> String {
     format!("{} used of {}", format::size(used), format::size(total))
 }
 
-/// "931.5 GB, read-only": the app never writes to a disk, so it says so.
-fn detail_of(size: u64) -> String {
-    if size == 0 {
-        "read-only".to_owned()
-    } else {
-        format!("{}, read-only", format::size(size))
-    }
+/// "931.5 GB, read-only", or "…, writing on" while writing is on for a volume of the disk.
+fn detail_of(size: u64, writing: bool) -> String {
+    crate::components::disk_strip::header_detail(size, writing)
 }
 
 /// True for the top of a drive: `C:\`, `/`, or a mount under the usual mount folders.

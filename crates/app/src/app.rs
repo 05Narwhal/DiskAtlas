@@ -342,6 +342,8 @@ impl Workspace {
                     SourcesEvent::Removed(_) => {}
                     // The search index of the volume is the index store's business.
                     SourcesEvent::VolumeWritten(_) => {}
+                    // Each explorer follows this itself (its toolbar).
+                    SourcesEvent::WritingChanged => {}
                     // A line about ejecting: the footer shows it (every window says the same).
                     SourcesEvent::Notice { text, failed } => {
                         let (text, failed) = (text.clone(), *failed);
