@@ -55,6 +55,8 @@ fn fnv(bytes: &[u8], seed: u64) -> u64 {
 pub fn name(path: &Path, edge: u32, modified: Option<i64>, size: u64) -> String {
     let mut text = path.as_os_str().as_encoded_bytes().to_vec();
     text.push(0);
+    // Version 2 (X9 A4): thumbnails are turned by their EXIF orientation; version 1 ones were not.
+    text.push(2);
     text.extend_from_slice(&edge.to_le_bytes());
     text.extend_from_slice(&modified.unwrap_or(i64::MIN).to_le_bytes());
     text.extend_from_slice(&size.to_le_bytes());

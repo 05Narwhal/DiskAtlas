@@ -161,6 +161,13 @@ pub fn parse(bytes: &[u8]) -> Option<Metadata> {
         // TIFF, and the RAW files built on it (RW2 and ORF have other magic numbers).
         tiff(bytes, &mut md);
     }
+    // A picture turned a quarter by its orientation tag is shown, and measured, that way round.
+    if orientation(bytes) >= 5
+        && let (Some(width), Some(height)) = (md.width, md.height)
+    {
+        md.width = Some(height);
+        md.height = Some(width);
+    }
     (!md.is_empty()).then_some(md)
 }
 
@@ -253,6 +260,72 @@ pub fn embedded_thumbnail(bytes: &[u8]) -> Option<&[u8]> {
         }
     }
     None
+}
+
+/// The EXIF orientation (1 to 8) of a JPEG or TIFF picture, from the start of the file. 1 when
+/// there is none or it is out of range (so callers can compare with 1 to skip work).
+pub fn orientation(bytes: &[u8]) -> u16 {
+    let bytes = bytes.get(..MAX_BYTES).unwrap_or(bytes);
+    let tiff_bytes = if bytes.starts_with(&[0xFF, 0xD8]) {
+        let mut at = 2usize;
+        let mut found = None;
+        for _ in 0..MAX_SEGMENTS {
+            while bytes.get(at) == Some(&0xFF) && bytes.get(at + 1) == Some(&0xFF) {
+                at += 1;
+            }
+            let (Some(0xFF), Some(&marker)) = (bytes.get(at), bytes.get(at + 1)) else {
+                break;
+            };
+            at += 2;
+            if marker == 0xD9 || marker == 0xDA {
+                break;
+            }
+            if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+                continue;
+            }
+            let Some(len) = be16(bytes, at).map(usize::from) else {
+                break;
+            };
+            if len < 2 {
+                break;
+            }
+            let seg = body(bytes, at + 2, len - 2);
+            if marker == 0xE1 && seg.starts_with(b"Exif  ") {
+                found = Some(&seg[6..]);
+                break;
+            }
+            let Some(next) = at.checked_add(len) else {
+                break;
+            };
+            at = next;
+        }
+        found
+    } else if bytes.starts_with(b"II* ") || bytes.starts_with(b"MM *") {
+        Some(bytes)
+    } else {
+        None
+    };
+    let Some(tiff_bytes) = tiff_bytes else {
+        return 1;
+    };
+    let t = Tiff {
+        b: tiff_bytes,
+        le: tiff_bytes.starts_with(b"II"),
+    };
+    let Some(first) = t.u32(4).map(|o| o as usize) else {
+        return 1;
+    };
+    let count = t.u16(first).map_or(0, usize::from).min(MAX_ENTRIES);
+    for i in 0..count {
+        let entry = first + 2 + i * 12;
+        if t.u16(entry) == Some(0x0112) {
+            return t
+                .u16(entry + 8)
+                .filter(|v| (1..=8).contains(v))
+                .unwrap_or(1);
+        }
+    }
+    1
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1286,6 +1359,26 @@ mod tests {
             (Some(640), Some(480), Some(24))
         );
         assert_eq!(md.value_of("Make"), Some("FUJI"));
+    }
+
+    #[test]
+    fn orientation_is_read_and_swaps_the_size() {
+        let mut jpeg = vec![0xFF, 0xD8];
+        // APP1 "Exif" big-endian TIFF, one entry: Orientation = 6.
+        let mut tiff = b"MM *    ".to_vec();
+        tiff.extend_from_slice(&[0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0]);
+        let mut seg = b"Exif  ".to_vec();
+        seg.extend_from_slice(&tiff);
+        jpeg.extend_from_slice(&[0xFF, 0xE1]);
+        jpeg.extend_from_slice(&((seg.len() + 2) as u16).to_be_bytes());
+        jpeg.extend_from_slice(&seg);
+        // SOF0: 8 bit, height 20, width 30, one component.
+        jpeg.extend_from_slice(&[0xFF, 0xC0, 0, 11, 8, 0, 20, 0, 30, 1, 1, 0x11, 0]);
+        assert_eq!(orientation(&jpeg), 6);
+        let md = parse(&jpeg).expect("details");
+        assert_eq!((md.width, md.height), (Some(20), Some(30)));
+        assert_eq!(orientation(&jpeg[..3]), 1);
+        assert_eq!(orientation(b"not a picture"), 1);
     }
 
     #[test]

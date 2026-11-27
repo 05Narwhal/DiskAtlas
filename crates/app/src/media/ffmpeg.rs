@@ -346,7 +346,9 @@ impl Ffmpeg {
             command.args(["-map", "0:v:0"]);
         }
         // `-2` for the height would be shorter, but old builds refuse it.
-        let scale = format!("scale=w='min(iw,{max_width})':h='trunc(ow/a/2)*2'");
+        // `dar` is the shape as shown (it includes the sample aspect ratio), `sar` the stretch.
+        let scale =
+            format!("scale=w='min(trunc(iw*sar),{max_width})':h='trunc(ow/dar/2)*2',setsar=1");
         command.args([
             "-frames:v",
             "1",

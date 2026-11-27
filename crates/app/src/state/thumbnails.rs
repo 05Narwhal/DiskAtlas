@@ -314,6 +314,9 @@ pub struct Thumbnails {
     armed_for: HashSet<Key>,
     /// Pictures (not icons) being decoded now.
     pictures_running: usize,
+    /// Video posters being made now (each can copy a whole video out of a disk and run ffmpeg
+    /// for seconds); at most [`SLOW_JOBS`] at once, so pictures always get a slot (X9 item 15).
+    slow_running: usize,
     /// When each picture still to come was first asked for.
     asked: HashMap<Key, Instant>,
     batch: Batch,
@@ -332,6 +335,7 @@ impl Thumbnails {
             settle: None,
             armed_for: HashSet::new(),
             pictures_running: 0,
+            slow_running: 0,
             asked: HashMap::new(),
             batch: Batch::default(),
             announce: None,
@@ -452,11 +456,21 @@ impl Thumbnails {
     /// Starts as many jobs as there are free slots.
     fn pump(&mut self, cx: &mut Context<Self>) {
         while self.running < THUMB_JOBS {
-            let Some(want) = self.queue.pop_front() else {
+            let slow_full = self.slow_running >= SLOW_JOBS;
+            let Some(at) = self
+                .queue
+                .iter()
+                .position(|want| !(slow_full && is_slow(want)))
+            else {
+                break;
+            };
+            let Some(want) = self.queue.remove(at) else {
                 break;
             };
             self.running += 1;
             let key = want.key;
+            let slow = is_slow(&want);
+            self.slow_running += usize::from(slow);
             let is_picture = want.origin == Origin::Picture;
             self.pictures_running += usize::from(is_picture);
             cx.spawn(async move |this, cx| {
@@ -464,7 +478,7 @@ impl Thumbnails {
                     .background_executor()
                     .spawn(async move { make(&want) })
                     .await;
-                this.update(cx, |this, cx| this.finish(key, is_picture, made, cx))
+                this.update(cx, |this, cx| this.finish(key, is_picture, slow, made, cx))
                     .ok();
             })
             .detach();
@@ -475,10 +489,12 @@ impl Thumbnails {
         &mut self,
         key: Key,
         is_picture: bool,
+        slow: bool,
         made: Option<(Arc<RenderImage>, u64)>,
         cx: &mut Context<Self>,
     ) {
         self.running = self.running.saturating_sub(1);
+        self.slow_running = self.slow_running.saturating_sub(usize::from(slow));
         if is_picture {
             self.pictures_running = self.pictures_running.saturating_sub(1);
             self.batch.done += 1;
@@ -545,6 +561,15 @@ impl Thumbnails {
             }
         }
     }
+}
+
+/// Most video posters made at once: they stage a whole file and wait on ffmpeg, so a folder of
+/// videos must not hold every one of the [`THUMB_JOBS`] slots while its pictures wait.
+const SLOW_JOBS: usize = 1;
+
+/// True for a job that takes seconds rather than milliseconds: a video's poster.
+fn is_slow(want: &Want) -> bool {
+    want.origin == Origin::Picture && MediaKind::of_name(&want.name) == Some(MediaKind::Video)
 }
 
 /// Reads, decodes and shrinks one picture. Blocking; `None` for anything that cannot be shown.
@@ -742,15 +767,22 @@ fn picture(fs: &dyn FileSystem, node: NodeId, name: &str, edge: u32) -> Option<i
                     // Under three quarters of the edge it would look soft.
                     .filter(|small| small.width().max(small.height()) * 4 >= edge * 3)
                 {
-                    return Some(small);
+                    // The embedded thumbnail is stored unturned; the file's own tag says how.
+                    return Some(turn(small, exif::orientation(&head)));
                 }
             }
             let bytes = read_prefix(source.as_ref(), limit, &never).ok()??;
-            shrink(&bytes, format, edge)
+            let small = shrink(&bytes, format, edge)?;
+            Some(if matches!(format, ImageFormat::Jpeg | ImageFormat::Tiff) {
+                turn(small, exif::orientation(&bytes))
+            } else {
+                small
+            })
         }
         Decoder::Raw => {
             let head = read_prefix(source.as_ref(), exif::MAX_BYTES, &never).ok()??;
-            shrink(exif::embedded_thumbnail(&head)?, ImageFormat::Jpeg, edge)
+            let small = shrink(exif::embedded_thumbnail(&head)?, ImageFormat::Jpeg, edge)?;
+            Some(turn(small, exif::orientation(&head)))
         }
         Decoder::Icns => {
             if source.len() > MAX_ICNS as u64 {
@@ -941,6 +973,22 @@ fn render_image(small: image::RgbaImage) -> Option<(Arc<RenderImage>, u64)> {
     let buffer = image::RgbaImage::from_raw(width, height, pixels)?;
     let cost = u64::from(width) * u64::from(height) * 4;
     Some((Arc::new(RenderImage::new(vec![Frame::new(buffer)])), cost))
+}
+
+/// `image` turned as EXIF orientation `orientation` (1 to 8) says; 1 and anything else leave
+/// it alone.
+fn turn(image: image::RgbaImage, orientation: u16) -> image::RgbaImage {
+    use image::imageops;
+    match orientation {
+        2 => imageops::flip_horizontal(&image),
+        3 => imageops::rotate180(&image),
+        4 => imageops::flip_vertical(&image),
+        5 => imageops::flip_horizontal(&imageops::rotate90(&image)),
+        6 => imageops::rotate90(&image),
+        7 => imageops::flip_horizontal(&imageops::rotate270(&image)),
+        8 => imageops::rotate270(&image),
+        _ => image,
+    }
 }
 
 /// Decodes `bytes` and shrinks the picture to at most `edge` on its longest side. `None` for a

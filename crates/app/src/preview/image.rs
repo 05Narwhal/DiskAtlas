@@ -79,6 +79,19 @@ impl PreviewProvider for ImageProvider {
             height,
             frames,
         } = declare(&bytes).ok_or_else(|| anyhow!(DAMAGED))?;
+        // GPUI paints pixels as stored; a JPEG or TIFF that says "turn me" (EXIF orientation,
+        // item 14) is decoded here and turned.
+        if matches!(format, ImageFormat::Jpeg | ImageFormat::Tiff) {
+            let orientation = super::exif::orientation(&bytes);
+            if orientation > 1 {
+                let turned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    super::pictures::still(&bytes, format.into(), orientation)
+                }));
+                if let Ok(Ok(preview)) = turned {
+                    return Ok(Some(Content::Pixels(preview)));
+                }
+            }
+        }
         Ok(Some(Content::Image(EncodedImage {
             format,
             bytes,

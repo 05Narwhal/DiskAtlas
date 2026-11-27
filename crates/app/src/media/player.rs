@@ -440,7 +440,7 @@ impl Player {
                 command
                     .args(["-v", "error", "-ss", &format!("{to:.3}"), "-i"])
                     .arg(&path);
-                let tail = format!("fps=fps={fps:.3},scale={w}:{h}:flags=fast_bilinear");
+                let tail = format!("fps=fps={fps:.3},scale={w}:{h}:flags=fast_bilinear,setsar=1");
                 match burn_in {
                     // The explicit map is what keeps sound out; `-sn` would drop the subtitle
                     // stream the graph reads.

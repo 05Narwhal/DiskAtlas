@@ -35,9 +35,10 @@ pub struct VideoInfo {
     pub index: u32,
     /// Codec short name ("h264").
     pub codec: String,
-    /// Width in pixels.
+    /// Width of the picture as it is shown, in pixels: the coded width stretched by the sample
+    /// aspect ratio, and swapped with the height for a stream turned a quarter (X9 item 13).
     pub width: u32,
-    /// Height in pixels.
+    /// Height of the picture as it is shown, in pixels.
     pub height: u32,
     /// Frames per second, when it says (clamped to 1..=240).
     pub fps: Option<f64>,
@@ -141,6 +142,46 @@ fn number(value: Option<&Value>) -> Option<f64> {
     n.is_finite().then_some(n)
 }
 
+/// "8:9" (or "8/9") as 8/9. `None` for "N/A", "0:1" and anything else unusable.
+fn ratio(value: Option<&Value>) -> Option<f64> {
+    let text = value?.as_str()?;
+    let (n, d) = text.split_once([':', '/'])?;
+    let (n, d): (f64, f64) = (n.trim().parse().ok()?, d.trim().parse().ok()?);
+    (n > 0.0 && d > 0.0)
+        .then(|| n / d)
+        .filter(|r| (0.05..=20.0).contains(r))
+}
+
+/// The turn a stream asks for, in degrees: the display matrix's `rotation` in the side data, or
+/// the older `rotate` tag. Only a quarter turn matters for the shape.
+fn quarter_turn(stream: &Value) -> bool {
+    let from_side = stream
+        .get("side_data_list")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(16)
+        .find_map(|side| number(side.get("rotation")));
+    let degrees = from_side.or_else(|| number(stream.get("tags").and_then(|t| t.get("rotate"))));
+    degrees.is_some_and(|d| d.rem_euclid(180.0).round() == 90.0)
+}
+
+/// The size a picture is shown at: the coded `width` stretched by the sample aspect ratio `sar`
+/// (anamorphic video), swapped with `height` when `turned` a quarter.
+pub fn display_size(width: u32, height: u32, sar: Option<f64>, turned: bool) -> (u32, u32) {
+    let stretched = match sar {
+        Some(sar) if (sar - 1.0).abs() > 0.001 => {
+            ((f64::from(width) * sar).round() as u32).clamp(1, MAX_EDGE)
+        }
+        _ => width,
+    };
+    if turned {
+        (height, stretched)
+    } else {
+        (stretched, height)
+    }
+}
+
 fn edge(value: Option<&Value>) -> Option<u32> {
     let n = number(value)?;
     (1.0..=f64::from(MAX_EDGE)).contains(&n).then_some(n as u32)
@@ -196,6 +237,12 @@ pub fn parse(json: &[u8]) -> anyhow::Result<Probe> {
                 if let (Some(width), Some(height)) =
                     (edge(stream.get("width")), edge(stream.get("height")))
                 {
+                    let (width, height) = display_size(
+                        width,
+                        height,
+                        ratio(stream.get("sample_aspect_ratio")),
+                        quarter_turn(stream),
+                    );
                     probe.video = Some(VideoInfo {
                         index,
                         codec,
@@ -276,6 +323,18 @@ mod tests {
         let probe = parse(json).unwrap();
         let video = probe.video.unwrap();
         assert_eq!((video.width, video.height), (1920, 1080));
+        assert_eq!(display_size(720, 576, Some(16.0 / 15.0), false), (768, 576));
+        assert_eq!(display_size(1920, 1080, Some(1.0), true), (1080, 1920));
+        assert_eq!(display_size(1920, 1080, None, false), (1920, 1080));
+        assert_eq!(ratio(Some(&Value::from("N/A"))), None);
+        assert_eq!(ratio(Some(&Value::from("0:1"))), None);
+        let phone: Value = serde_json::from_str(
+            r#"{"side_data_list":[{"side_data_type":"Display Matrix","rotation":-90}]}"#,
+        )
+        .unwrap();
+        assert!(quarter_turn(&phone));
+        let flipped: Value = serde_json::from_str(r#"{"tags":{"rotate":"180"}}"#).unwrap();
+        assert!(!quarter_turn(&flipped));
         assert!((video.fps.unwrap() - 29.97).abs() < 0.01);
         assert_eq!(probe.audio.unwrap().sample_rate, Some(48000));
         assert_eq!(probe.duration, Some(12.5));
