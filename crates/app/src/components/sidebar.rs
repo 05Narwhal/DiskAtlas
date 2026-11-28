@@ -2598,8 +2598,12 @@ pub(crate) fn tooltip(text: SharedString, cx: &mut gpui::App) -> AnyView {
 
 /// Right-aligned secondary text of a row.
 fn detail_text(text: SharedString, colors: &Colors) -> Div {
+    // At most 30% of the row, cut with an ellipsis: a long disk model must not squeeze the
+    // drive's name ("Server & Data") out of its own row (Y1 V1).
     div()
         .flex_none()
+        .max_w(relative(0.3))
+        .truncate()
         .text_size(text::SMALL.size)
         .text_color(colors.ink3)
         .font_weight(FontWeight::NORMAL)

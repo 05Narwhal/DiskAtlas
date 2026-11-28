@@ -1581,15 +1581,30 @@ fn save_dicts(path: &Path, dicts: &Dictionaries) {
     }
 }
 
-/// The identity under which a host folder's index is saved: an id made from its canonical path
-/// (case-folded on Windows, where paths are not case-sensitive), and no change marker, because
-/// the saved index is checked against the disk by [`refresh`] instead.
+/// The identity under which a host folder's index is saved. A whole volume is known by its
+/// volume id, so the same volume has one saved index whichever drive letter or GUID path it is
+/// opened by, and keeps it when its letter changes (Y1 V1). Anything else, and a volume whose
+/// id this platform does not give, is known by its path ([`path_identity`]).
 fn host_identity(root: &Path) -> VolumeIdentity {
+    match disk_atlas_lib::fs::native::stable_volume_id(root) {
+        Some(id) => identity_of_text(&format!("volume:{id}")),
+        None => path_identity(root),
+    }
+}
+
+/// The identity of a host folder made from its canonical path (case-folded on Windows, where
+/// paths are not case-sensitive), and no change marker, because the saved index is checked
+/// against the disk by [`refresh`] instead. How every host index was keyed before Y1 V1.
+fn path_identity(root: &Path) -> VolumeIdentity {
     let path = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut text = path.to_string_lossy().into_owned();
     if cfg!(windows) {
         text = text.to_lowercase();
     }
+    identity_of_text(&text)
+}
+
+fn identity_of_text(text: &str) -> VolumeIdentity {
     // FNV-1a twice, from two bases, so 16 bytes come out. Stable across runs and releases,
     // which `DefaultHasher` does not promise.
     let hash = |basis: u64| {
@@ -1603,6 +1618,37 @@ fn host_identity(root: &Path) -> VolumeIdentity {
     VolumeIdentity {
         id,
         change: [0; 16],
+    }
+}
+
+/// The saved index of a drive from before drives were keyed by their volume: read from its old
+/// path-keyed file, written again under `identity`, and the old files removed once the new one
+/// is down. Nothing is rebuilt (rule 11). `None` when there is no old file.
+fn migrate_path_keyed(dir: &Path, root: &Path, identity: VolumeIdentity) -> Option<Index> {
+    let old = path_identity(root);
+    if old.id == identity.id {
+        return None;
+    }
+    let old_name = cache_file_name(&old.id);
+    let old_path = dir.join(&old_name);
+    let moved = load_saved_by_id(&old_path, old.id)?.with_identity(identity);
+    let name = cache_file_name(&identity.id);
+    let old_dicts = dir.join(dict_file_name(&old_name));
+    let dicts = load_dicts(&old_dicts).unwrap_or_else(|| Dictionaries::of(&moved));
+    match save_to_cache(dir, &name, &moved) {
+        Ok(_) => {
+            save_dicts(&dir.join(dict_file_name(&name)), &dicts);
+            let _ = fs::remove_file(&old_path);
+            let _ = fs::remove_file(&old_dicts);
+            super::index_trace::line(|| {
+                format!("{}: saved index moved to its volume's key", root.display())
+            });
+            Some(moved)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "a saved index could not be moved to its volume's key");
+            None
+        }
     }
 }
 
@@ -1675,7 +1721,9 @@ pub(super) fn run_job(
             }
             Some(root) => {
                 let loading = std::time::Instant::now();
-                if let Some(saved) = load_saved_by_id(&path, identity.id) {
+                let saved = load_saved_by_id(&path, identity.id)
+                    .or_else(|| migrate_path_keyed(dir, root, *identity));
+                if let Some(saved) = saved {
                     super::index_trace::line(|| {
                         format!(
                             "{}: saved index loaded, {} entries in {} ms",

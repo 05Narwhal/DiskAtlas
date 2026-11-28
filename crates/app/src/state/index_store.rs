@@ -714,9 +714,20 @@ impl IndexStore {
             .indexes
             .keys()
             .chain(self.build_tasks.keys())
-            .filter(|id| !present.contains(id))
+            // A source that has just been covered by a drive (its Volumes row, listed before the
+            // host roots were) gives up the index or build it had started: it shows the drive's.
+            .filter(|id| !present.contains(id) || covers.contains_key(id))
             .copied()
             .collect();
+        // A volume opened by two routes (its drive and its Volumes row) is one volume with one
+        // index: say so once, naming the id (Y1 V1).
+        for (id, drive) in &covers {
+            if !self.covers.contains_key(id) && sources.same_volume_drive(*id) == Some(*drive) {
+                index_trace::line(|| {
+                    format!("source {id:?} answered from source {drive:?}: one volume, one index")
+                });
+            }
+        }
         self.covers = covers;
         // A source that left, or is no longer inside that drive, loses its view.
         let stale: Vec<SourceId> = self

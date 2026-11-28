@@ -1010,6 +1010,18 @@ struct PreparedVolume {
     role: Option<VolumeRole>,
     /// Set when `availability` is [`Availability::Locked`]: what unlocks the volume.
     locked: Option<Arc<dyn LockedVolume>>,
+    /// Set when the host's own reader serves the volume ([`read_through`]).
+    through: Option<Through>,
+}
+
+/// The Windows volume a source is read through: the same bytes the host source of its drive
+/// letter shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Through {
+    /// The volume's GUID path.
+    pub guid_path: PathBuf,
+    /// The drive letters and folders the volume is mounted at.
+    pub mounts: Vec<PathBuf>,
 }
 
 /// The rows found under a volume: [`find_trash`] without the Windows Recycle Bin, whose per-user
@@ -1052,6 +1064,7 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
                 trash,
                 role: None,
                 locked: None,
+                through: None,
             }
         }
         Ok(Some(Mount::Container(volumes))) => return container_volumes(&plan, volumes),
@@ -1065,6 +1078,7 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
             trash: Vec::new(),
             role: None,
             locked: None,
+            through: None,
         },
         Err(error) => PreparedVolume {
             availability: mount_failure(&error),
@@ -1073,6 +1087,7 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
             trash: Vec::new(),
             role: None,
             locked: None,
+            through: None,
         },
     };
     vec![one]
@@ -1090,6 +1105,7 @@ fn container_volumes(plan: &VolumePlan, volumes: Vec<ContainerVolume>) -> Vec<Pr
             trash: Vec::new(),
             role: None,
             locked: None,
+            through: None,
         }];
     }
     let mut prepared: Vec<PreparedVolume> = volumes
@@ -1126,6 +1142,7 @@ fn container_volumes(plan: &VolumePlan, volumes: Vec<ContainerVolume>) -> Vec<Pr
                 trash,
                 role: volume.role,
                 locked,
+                through: None,
             }
         })
         .collect();
@@ -1259,6 +1276,15 @@ fn names_below(base: &Path, path: &Path) -> Option<Vec<String>> {
         })
         .collect::<Option<_>>()?;
     (!names.is_empty()).then_some(names)
+}
+
+/// True when the host root `root` is the volume `through` describes: a drive letter it is
+/// mounted at, or its GUID path.
+fn same_volume_root(root: &Path, through: &Through) -> bool {
+    let root = trim_root(root);
+    std::iter::once(&through.guid_path)
+        .chain(&through.mounts)
+        .any(|have| trim_root(have).eq_ignore_ascii_case(&root))
 }
 
 fn trim_root(path: &Path) -> String {
@@ -1418,6 +1444,10 @@ fn read_through(
         volume.trash = sidebar_trash(&fs);
         volume.plan.label = name;
         volume.fs = Some(Arc::new(fs));
+        volume.through = Some(Through {
+            guid_path: guid_path.to_path_buf(),
+            mounts: mounts.to_vec(),
+        });
         volume.availability = Availability::Browsable;
         // Windows has it unlocked already: no password to ask.
         volume.locked = None;
@@ -1784,6 +1814,9 @@ pub struct Sources {
     password_asks: VecDeque<PasswordAsk>,
     /// What unlocks each encrypted volume that is listed locked.
     locked: Vec<(SourceId, Arc<dyn LockedVolume>)>,
+    /// The sources read through a Windows volume, which are one volume with the host source of
+    /// the same drive (Y1 V1).
+    through: Vec<(SourceId, Through)>,
     /// The encrypted volume the strip asks the password of. It comes before the archives.
     volume_ask: Option<VolumeAsk>,
     /// Counts unlock attempts; only the latest applies its result.
@@ -2067,6 +2100,7 @@ impl Sources {
             archive_cache,
             password_asks: VecDeque::new(),
             locked: Vec::new(),
+            through: Vec::new(),
             volume_ask: None,
             unlock_request: 0,
             opening: None,
@@ -2542,6 +2576,9 @@ impl Sources {
     /// covers it (its root is a path prefix of `id`'s root), and the folder names from the
     /// drive's root down to `id`'s root (S3: Home is answered from `C:\`'s index).
     pub fn covering_drive(&self, id: SourceId) -> Option<(SourceId, Vec<String>)> {
+        if let Some(drive) = self.same_volume_drive(id) {
+            return Some((drive, Vec::new()));
+        }
         let root = self.host_root(id)?;
         if self.is_local_drive(id) {
             return None;
@@ -2554,6 +2591,19 @@ impl Sources {
                 names_below(drive_root, root).map(|names| (*drive, names))
             })
             .min_by_key(|(_, names)| names.len())
+    }
+
+    /// For a source read through a Windows volume (a Volumes row of a disk the host mounts): the
+    /// host source of the same volume, whose index answers for it. A volume has one identity and
+    /// one index, however it is opened (Y1 V1). Matches the host source by drive letter or, for
+    /// a volume without a letter, by its GUID path.
+    pub fn same_volume_drive(&self, id: SourceId) -> Option<SourceId> {
+        let (_, through) = self.through.iter().find(|(have, _)| *have == id)?;
+        self.host_roots
+            .iter()
+            .filter(|(drive, _)| *drive != id && self.is_local_drive(*drive))
+            .find(|(_, root)| same_volume_root(root, through))
+            .map(|(drive, _)| *drive)
     }
 
     /// True when the host source `id` lives on a local drive: a whole local drive, or a folder
@@ -3082,6 +3132,7 @@ impl Sources {
         self.remote_roots.retain(|have| have != path);
         self.items.retain(|source| source.id != id);
         self.trash.retain(|(have, _)| *have != id);
+        self.through.retain(|(have, _)| *have != id);
         self.snapshots.retain(|have, _| *have != id);
         Some(id)
     }
@@ -3114,6 +3165,7 @@ impl Sources {
             .retain(|_, source| !ids.contains(source));
         self.items.retain(|source| !ids.contains(&source.id));
         self.trash.retain(|(id, _)| !ids.contains(id));
+        self.through.retain(|(id, _)| !ids.contains(id));
         self.snapshots.retain(|id, _| !ids.contains(id));
         writing::forget(&mut self.writing, &ids);
         ids
@@ -3622,12 +3674,16 @@ impl Sources {
             trash,
             role,
             locked,
+            through,
         } in volumes
         {
             let id = self.next_source_id();
             volume_ids.push(id);
             if let Some(unlocker) = locked {
                 self.locked.push((id, unlocker));
+            }
+            if let Some(through) = through {
+                self.through.push((id, through));
             }
             if !trash.is_empty() {
                 self.trash.push((id, trash));
@@ -4291,6 +4347,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_volume_matches_its_drive_by_letter_or_guid_path_in_any_case_and_slash() {
+        let through = Through {
+            guid_path: PathBuf::from("//?/Volume{a}/"),
+            mounts: vec![PathBuf::from("X:/"), PathBuf::from("Y:/mnt")],
+        };
+        assert!(same_volume_root(Path::new("x:"), &through));
+        assert!(same_volume_root(Path::new("X:/"), &through));
+        assert!(same_volume_root(Path::new("//?/volume{A}"), &through));
+        assert!(!same_volume_root(Path::new("C:/"), &through));
+        assert!(!same_volume_root(Path::new("Y:/"), &through));
+    }
+
+    #[gpui::test]
+    fn a_volume_row_is_answered_by_the_host_source_of_its_drive(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        let dir = std::env::temp_dir().join(format!("disk-atlas-v1-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sources = cx.new(Sources::new);
+        sources.update(cx, |sources, cx| {
+            let drive = sources.add_host_drive_for_test(dir.clone(), cx).unwrap();
+            let same = sources.next_source_id();
+            let other = sources.next_source_id();
+            let through = |mount: PathBuf| Through {
+                guid_path: PathBuf::from("//?/Volume{a}/"),
+                mounts: vec![mount],
+            };
+            sources
+                .through
+                .push((same, through(PathBuf::from(format!("{}/", dir.display())))));
+            sources
+                .through
+                .push((other, through(PathBuf::from("/nowhere"))));
+            assert_eq!(sources.same_volume_drive(same), Some(drive));
+            // The whole volume: no folder names below the drive.
+            assert_eq!(sources.covering_drive(same), Some((drive, Vec::new())));
+            assert_eq!(sources.same_volume_drive(other), None);
+            assert_eq!(sources.covering_drive(other), None);
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[gpui::test]
     fn two_disks_with_equal_models_stay_two(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext as _;
@@ -4482,6 +4581,7 @@ mod tests {
             }],
             role: None,
             locked: None,
+            through: None,
         };
         let volume = read_through(volume, &root, &mounts, label);
         (volume, TempTree(root))
@@ -4743,6 +4843,7 @@ mod tests {
                             trash: Vec::new(),
                             role: Some(VolumeRole::Data),
                             locked: None,
+                            through: None,
                         }],
                         whole: None,
                     },

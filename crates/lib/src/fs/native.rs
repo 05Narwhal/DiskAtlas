@@ -965,9 +965,23 @@ fn push_volumes(roots: &mut Vec<HostRoot>) {
                         .any(|mount| mount.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
                 })
             });
+            let label = volumes
+                .as_ref()
+                .and_then(|volumes| {
+                    volumes.iter().find(|volume| {
+                        volume
+                            .mounts
+                            .iter()
+                            .any(|mount| mount.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
+                    })
+                })
+                .map_or_else(
+                    || format!("{letter}:"),
+                    |volume| drive_display_name(&volume.label, letter),
+                );
             roots.push(HostRoot {
                 path,
-                label: format!("{letter}:"),
+                label,
                 kind: if local {
                     HostRootKind::Volume
                 } else {
@@ -977,6 +991,61 @@ fn push_volumes(roots: &mut Vec<HostRoot>) {
         }
     }
     push_letterless_volumes(roots, volumes.unwrap_or_default());
+}
+
+/// What Explorer calls a drive: its label then the letter ("Server & Data (X:)"), or "Local Disk
+/// (C:)" when it has no label.
+pub fn drive_display_name(label: &str, letter: char) -> String {
+    let label = label.trim();
+    let label = if label.is_empty() {
+        "Local Disk"
+    } else {
+        label
+    };
+    format!("{label} ({}:)", letter.to_ascii_uppercase())
+}
+
+/// The key a Windows volume is known by whatever way it is opened: its `\?\Volume{GUID}\` path
+/// in lowercase, without the trailing backslash. `None` for a path that is not one.
+pub fn volume_key(guid_path: &Path) -> Option<String> {
+    let text = guid_path
+        .to_str()?
+        .trim_end_matches(['\\', '/'])
+        .to_ascii_lowercase();
+    text.starts_with(r"\\?\volume{").then_some(text)
+}
+
+/// The stable identity of the volume a host `root` is the top of: [`volume_key`] of its volume
+/// GUID, the same whether the volume is reached by drive letter or by its GUID path, and
+/// unchanged when its letter does. `None` where the platform gives no such id here (macOS and
+/// Linux UUIDs are not read yet) or for a folder that is not a volume root.
+pub fn stable_volume_id(root: &Path) -> Option<String> {
+    if let Some(key) = volume_key(root) {
+        return Some(key);
+    }
+    #[cfg(windows)]
+    {
+        let want = root.to_str()?.trim_end_matches(['\\', '/']);
+        crate::io::device::volumes()
+            .ok()?
+            .iter()
+            .find_map(|volume| {
+                volume
+                    .mounts
+                    .iter()
+                    .any(|mount| {
+                        mount.to_str().is_some_and(|m| {
+                            m.trim_end_matches(['\\', '/']).eq_ignore_ascii_case(want)
+                        })
+                    })
+                    .then(|| volume_key(&volume.guid_path))
+                    .flatten()
+            })
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }
 
 /// Volumes Windows has mounted without a drive letter (Z9), opened through their
@@ -1418,6 +1487,28 @@ mod tests {
             Some(dir.0.join("sub1").to_string_lossy().as_ref())
         );
         assert!(meta.flags.contains(EntryFlags::LINKS_TO_DIRECTORY));
+    }
+
+    #[test]
+    fn drives_are_named_as_explorer_names_them() {
+        assert_eq!(drive_display_name("", 'c'), "Local Disk (C:)");
+        assert_eq!(drive_display_name("  ", 'D'), "Local Disk (D:)");
+        assert_eq!(
+            drive_display_name("Server & Data", 'X'),
+            "Server & Data (X:)"
+        );
+    }
+
+    #[test]
+    fn a_volume_has_one_key_whatever_the_slash_or_case() {
+        let a = volume_key(Path::new(r"\\?\Volume{ABC-1}\"));
+        assert_eq!(a.as_deref(), Some(r"\\?\volume{abc-1}"));
+        assert_eq!(a, volume_key(Path::new(r"\\?\volume{abc-1}")));
+        assert_eq!(volume_key(Path::new(r"X:\")), None);
+        assert_eq!(
+            stable_volume_id(Path::new(r"\\?\Volume{ABC-1}\")).as_deref(),
+            Some(r"\\?\volume{abc-1}")
+        );
     }
 
     #[test]
