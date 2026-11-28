@@ -377,6 +377,18 @@ fn main() {
     application.run(move |cx: &mut App| {
         // Standard error, the log file and the ring, and the panic hook.
         logging::init();
+        // Archive previews of earlier runs that died before removing their folders (Y1 S2).
+        // On a thread of its own: it lists the temp folder.
+        std::thread::Builder::new()
+            .name("temp-sweep".into())
+            .spawn(|| {
+                let removed =
+                    disk_atlas_lib::archive::sweep_stale_temp_caches(&std::env::temp_dir());
+                if removed > 0 {
+                    tracing::info!(removed, "removed stale archive extraction folders");
+                }
+            })
+            .ok();
 
         // One small synchronous read, before the first window opens.
         let settings = state::settings::Settings::load();

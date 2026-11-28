@@ -64,3 +64,45 @@ Reading: a hung foreground window with a drag in progress takes the mouse captur
 ### Advisor calls
 
 1. After the trace (before the fix).
+
+## S2 (item 9, memory)
+
+Status: **part 1 done; S2 continues** (hand-off `S2`, effort high). The kernel-pool question is answered, the temp-folder leak is fixed, one app-side growth is **found, not yet fixed** (below). All numbers are from the **debug** build.
+
+**Left for S2 (next session reads this first):**
+1. The Quick Look holder. Check these two by grep before adding a `Drop` counter: (a) does anything showing the selected file draw a picture from a path or resource (`img(` with a path, `ImageSource::Resource`/`File`, `use_asset`): gpui 0.2.2 caches asset-loaded images for the window's life and `drop_image` on our decoded `Arc` never reaches them (fits "one decode kept per image"); (b) the Explorer's preview pane may decode each file too, outside the 64 MB bound (Right in Quick Look moves the list selection). Only then log `Arc::strong_count` of each image passed to `release`.
+2. A second back-to-back `pooldiff` on `many\small` (repeat should add ~0).
+3. A stray-process diff before/after a session for `prevhost`, `dllhost`, `ffmpeg`.
+4. Re-measure the Quick Look run on a release build; then the done-when: memory after the session within 10% of its start.
+
+### The "no process holds it" memory: not ours (proved)
+
+- Measured with a scripted session (`mem-session.ps1`, scratchpad: counters before, launch, idle, Quick Look, close, after) and the kernel pool tags (NtQuerySystemInformation class 22, a `pooldiff.ps1` snapshot before, during and after).
+- Nonpaged pool 1.8-1.9 GB with **no Disk Atlas running**. Our process's own nonpaged charge: ~55 KB, flat; handles ~1,000, flat (idle 3 min, Quick Look, close).
+- The top tags are the OS's per-file bookkeeping: `FMsl` 170 MB (382k allocs), `File` 139 MB (363k), `MmCa` 97 MB (291k), `NtxI` 96 MB (330k), `NtxF`, `CcSc`: file objects, mapped-section control areas and NTFS file contexts of ~360k files this PC has touched (the 100k+20k test files just written, five lanes building, Defender, the indexer). Others: `GVM_`, `NVRM` (NVIDIA), `ConT`, `HalD` (drivers).
+- Opening the 100,000-file folder `many\small` in the app for 60 s adds ~35 MB across `FMsl/File/NtxI/MmCa/CcBc` (≈ 350 bytes per file touched, any program that reads metadata does this) and 30 MB of it **stays after the app exits**: the cache manager keeps the entries until memory pressure trims them. Not a handle or driver leak of ours; nothing in our process scales with it.
+- Task Manager shows no owner because those are kernel allocations (and the standby list, 28-33 GB, is file cache). `Committed Bytes` and standby swing by 5+ GB while the other lanes build, so judge by the process counters and pool-tag deltas, never by the system totals.
+- Not done: a second back-to-back `pooldiff` on `many\small` (to show the repeat adds ~0), and a before/after check for `prevhost`/`dllhost`/`ffmpeg` strays.
+
+### The known leak, fixed (engine, `crates/lib/src/archive/cache.rs`)
+
+- Cause: `Shared::cache()` made `%TEMP%\disk-atlas-archive-<pid>-<nanos>` for every archive opened without a cache (the Quick Look archive preview does: `preview/archive.rs`) and never removed it. The 70 folders (56 MB) and the 6,696 `da-archive-test-*` folders were the result.
+- `ExtractionCache::temporary(dir, cap)`: locks an owner file (`.atlas-owner`, `File::try_lock`) for its lifetime; on drop removes its own `atlas-archive-*` files, the owner file, then the folder with the non-recursive `remove_dir` (a folder holding anything else stays). `Shared::cache()` uses it. The app's shared cache (`sources.rs`, persistent, also holds the WPD/iOS spool files) still uses `new` and is never removed.
+- `archive::sweep_stale_temp_caches(temp)`: removes `disk-atlas-archive-*` folders whose owner file can be locked (the owner is gone), and folders with no owner file untouched for 24 h. A live instance, ours included, holds its lock and is skipped. No `unsafe`, no pid check. `main.rs` runs it on a `temp-sweep` thread at start and logs the count.
+- Tests: `archive/tests.rs` now builds its caches with `temporary` (leaves no folders: 0 after the run); `cache_clears_its_own_files_on_creation` removes its folder; new `a_temporary_cache_removes_its_folder_and_the_sweep_spares_the_living`.
+- Checks: `cargo test -p disk-atlas-lib --lib archive::` 30 passed; `cargo clippy -p disk-atlas-lib -p disk-atlas --all-targets -- -D warnings` clean; fmt clean.
+
+### Found, not fixed: Quick Look keeps every image it showed
+
+- Debug build, `many\media\photos` (1920×1080 JPEGs, ~8.3 MB decoded each), Quick Look open, **Right × 40**: process private 400 → 644 → 914 MB (≈ +6.7 MB per image), and 6 s and 26 s after Escape: 893 and 902 MB. It should plateau near the `PREVIEW_CACHE_BYTES` 64 MB bound and fall when the panel closes.
+- Ruled out by reading: `ThumbCache` is bounded (512 / 48 MB, `drop_image` on evict); `PreviewCache` is bounded (8 / 64 MB) and its eviction calls `release`; GPUI's DirectX `atlas.remove` frees the texture. Something still holds the decoded `RenderImage`s (or its allocator does not return the pages). Next step: a counter in a `Drop` for the preview's decoded buffer, or `Arc::strong_count` of evicted images, then fix. Same unit, next session.
+- The same run with the thumbnails alone: 174 → 380 MB in 45 s on 2,000 images and flat after (debug build; release not measured).
+
+### Bounds audited (no change needed)
+
+Thumbnails 512 / 48 MB; Quick Look previews 8 / 64 MB; PDF page thumbs 150; scroll memory 64 entries; folder-path cache 512 (emptied when full); extraction cache 2 GB cap; transfers `finished` drained each tick. `MapCache` is one entry per volume (runs only), no bound needed. Not audited: `pdf_view::Cached` byte size, the `Absent` thumbnail slots (a few bytes each per failed file).
+
+### Advisor calls (S2)
+
+1. After the trace and the reading (before the fix): the pool is the OS's, prove with a repeat, use process counters, check image release, lock-file sweep with no unsafe, non-recursive removal in a handed folder.
+2. Before the commit: engine diff OK, no blocker. Optional (not done): `temporary()` could fall back to no owner file when it cannot create one. A sweep racing a brand-new folder, and a folder left by a still-open `CachedFile` on Windows (removed by the 24 h legacy rule), are accepted.

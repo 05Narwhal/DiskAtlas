@@ -26,6 +26,11 @@
 //! named by a hash of (archive id, entry id), never by the entry's own name.
 //! Bytes being written are not counted until they are renamed, so the folder
 //! can briefly hold `cap` plus one in-flight file per concurrent extraction.
+//!
+//! A cache made with [`ExtractionCache::temporary`] owns its folder: it holds a
+//! locked owner file there while it lives and removes the folder when dropped.
+//! [`sweep_stale_temp_caches`] removes the folders of runs that died before
+//! they could (Y1 S2: 70 of them piled up in `%TEMP%`).
 
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -46,6 +51,15 @@ pub const DEFAULT_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// Every file the cache makes starts with this, so clearing touches only them.
 const PREFIX: &str = "atlas-archive-";
+
+/// The owner file of a temporary cache's folder, locked while the cache lives.
+const OWNER: &str = ".atlas-owner";
+
+/// Folders the default private cache makes in the system temp folder start with this.
+pub(crate) const TEMP_DIR_PREFIX: &str = "disk-atlas-archive-";
+
+/// A folder with no owner file (made before it existed) is swept after this long.
+const LEGACY_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 struct Slot {
     path: PathBuf,
@@ -69,6 +83,8 @@ pub struct ExtractionCache {
     state: Mutex<State>,
     next_archive: AtomicU64,
     next_temp: AtomicU64,
+    /// Set for a cache that owns `dir`: the locked owner file, held until drop.
+    owner: Option<File>,
 }
 
 impl ExtractionCache {
@@ -76,6 +92,17 @@ impl ExtractionCache {
     /// finished files. Deletes the files a previous run left there (only
     /// those this cache names).
     pub fn new(dir: PathBuf, cap_bytes: u64) -> Result<Self> {
+        Self::build(dir, cap_bytes, false)
+    }
+
+    /// Like [`new`](Self::new), for a folder this cache owns outright: it is
+    /// locked while the cache lives (so [`sweep_stale_temp_caches`] leaves it
+    /// alone) and its files and the folder itself are removed on drop.
+    pub fn temporary(dir: PathBuf, cap_bytes: u64) -> Result<Self> {
+        Self::build(dir, cap_bytes, true)
+    }
+
+    fn build(dir: PathBuf, cap_bytes: u64, owned: bool) -> Result<Self> {
         let io_err = |op: &'static str, path: &Path, e: io::Error| {
             Error::io(
                 IoContext::Path {
@@ -94,12 +121,26 @@ impl ExtractionCache {
                 let _ = fs::remove_file(entry.path());
             }
         }
+        let owner = if owned {
+            let file = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(dir.join(OWNER))
+                .map_err(|e| io_err("creating", &dir.join(OWNER), e))?;
+            // Best effort: a filesystem without locks only loses the sweep's safety net.
+            let _ = file.try_lock();
+            Some(file)
+        } else {
+            None
+        };
         Ok(Self {
             dir,
             cap: cap_bytes,
             state: Mutex::new(State::default()),
             next_archive: AtomicU64::new(1),
             next_temp: AtomicU64::new(1),
+            owner,
         })
     }
 
@@ -279,6 +320,85 @@ impl ExtractionCache {
         state.total = state.total.saturating_add(size);
         state.slots.insert(key, slot);
         Ok(source)
+    }
+}
+
+impl Drop for ExtractionCache {
+    fn drop(&mut self) {
+        let Some(owner) = self.owner.take() else {
+            return;
+        };
+        remove_ours(&self.dir);
+        drop(owner);
+        let _ = fs::remove_file(self.dir.join(OWNER));
+        // Not recursive: anything that is not ours keeps the folder.
+        let _ = fs::remove_dir(&self.dir);
+    }
+}
+
+/// Deletes the files in `dir` this cache names.
+fn remove_ours(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(PREFIX)
+            && entry.file_type().is_ok_and(|t| t.is_file())
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Removes the temporary cache folders in `temp` (named `disk-atlas-archive-*`)
+/// whose run is over: those whose owner file can be locked, and those with no
+/// owner file that nobody has touched for a day. A folder of a live process
+/// (this one included) holds its lock and is skipped. Returns how many it
+/// removed.
+pub fn sweep_stale_temp_caches(temp: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(temp) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with(TEMP_DIR_PREFIX)
+            || !entry.file_type().is_ok_and(|t| t.is_dir())
+        {
+            continue;
+        }
+        if sweep_one(&entry.path()) {
+            removed = removed.saturating_add(1);
+        }
+    }
+    removed
+}
+
+fn sweep_one(dir: &Path) -> bool {
+    let owner_path = dir.join(OWNER);
+    match File::open(&owner_path) {
+        Ok(owner) => {
+            if owner.try_lock().is_err() {
+                return false; // held by a running cache
+            }
+            remove_ours(dir);
+            drop(owner);
+            let _ = fs::remove_file(&owner_path);
+            fs::remove_dir(dir).is_ok()
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let old = fs::metadata(dir)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age >= LEGACY_AGE);
+            if !old {
+                return false;
+            }
+            remove_ours(dir);
+            fs::remove_dir(dir).is_ok()
+        }
+        Err(_) => false,
     }
 }
 

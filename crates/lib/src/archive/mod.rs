@@ -56,7 +56,7 @@ mod fuzz_seeds;
 #[cfg(test)]
 mod tests;
 
-pub use cache::{DEFAULT_CACHE_BYTES, ExtractionCache};
+pub use cache::{DEFAULT_CACHE_BYTES, ExtractionCache, sweep_stale_temp_caches};
 pub use write::{CreateOptions, CreateResult, WriteFormat, create};
 
 use index::{Index, NO_REC};
@@ -209,10 +209,11 @@ impl Shared {
                     .duration_since(SystemTime::UNIX_EPOCH)
                     .map_or(0, |d| d.subsec_nanos());
                 let dir: PathBuf = std::env::temp_dir().join(format!(
-                    "disk-atlas-archive-{}-{nanos:x}",
+                    "{}{}-{nanos:x}",
+                    cache::TEMP_DIR_PREFIX,
                     std::process::id()
                 ));
-                Arc::new(ExtractionCache::new(dir, DEFAULT_CACHE_BYTES)?)
+                Arc::new(ExtractionCache::temporary(dir, DEFAULT_CACHE_BYTES)?)
             }
         };
         *slot = Some(Arc::clone(&cache));

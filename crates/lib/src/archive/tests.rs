@@ -40,7 +40,9 @@ fn temp_dir() -> PathBuf {
 fn options(limits: Limits) -> ArchiveOptions {
     ArchiveOptions {
         limits,
-        cache: Some(Arc::new(ExtractionCache::new(temp_dir(), 1 << 30).unwrap())),
+        cache: Some(Arc::new(
+            ExtractionCache::temporary(temp_dir(), 1 << 30).unwrap(),
+        )),
         ..ArchiveOptions::default()
     }
 }
@@ -385,7 +387,7 @@ fn aes_zip_passwords() {
 
 #[test]
 fn cache_evicts_least_recently_used_and_never_an_open_file() {
-    let cache = ExtractionCache::new(temp_dir(), 100).unwrap();
+    let cache = ExtractionCache::temporary(temp_dir(), 100).unwrap();
     let put = |entry: u64, byte: u8| {
         cache.get_or_extract(1, entry, None, &mut |w| {
             w.write_all(&[byte; 40]).map_err(from_io)
@@ -413,7 +415,7 @@ fn cache_evicts_least_recently_used_and_never_an_open_file() {
     assert!(matches!(big, Err(Error::Corrupt(_))));
 
     // When every cached file is open, a new one does not fit.
-    let cache = ExtractionCache::new(temp_dir(), 100).unwrap();
+    let cache = ExtractionCache::temporary(temp_dir(), 100).unwrap();
     let put = |entry: u64| {
         cache.get_or_extract(1, entry, None, &mut |w| {
             w.write_all(&[1u8; 60]).map_err(from_io)
@@ -437,6 +439,38 @@ fn cache_clears_its_own_files_on_creation() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(left, ["not-ours.txt"]);
+    drop((first, _second));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_temporary_cache_removes_its_folder_and_the_sweep_spares_the_living() {
+    let base = temp_dir();
+    std::fs::create_dir_all(&base).unwrap();
+    let named = |n: &str| base.join(format!("disk-atlas-archive-{n}"));
+    // A live cache, a dead one (owner file unlocked), a fresh legacy folder, a stranger.
+    let live = ExtractionCache::temporary(named("live"), 100).unwrap();
+    let _file = live
+        .get_or_extract(1, 1, None, &mut |w| w.write_all(b"x").map_err(from_io))
+        .unwrap();
+    let dead = named("dead");
+    std::fs::create_dir_all(&dead).unwrap();
+    std::fs::write(dead.join(".atlas-owner"), b"").unwrap();
+    std::fs::write(dead.join("atlas-archive-0000000000000001-1.bin"), b"junk").unwrap();
+    let legacy = named("legacy");
+    std::fs::create_dir_all(&legacy).unwrap();
+    let stranger = base.join("not-a-cache");
+    std::fs::create_dir_all(&stranger).unwrap();
+
+    assert_eq!(super::sweep_stale_temp_caches(&base), 1);
+    assert!(!dead.exists());
+    assert!(live.dir().exists() && legacy.exists() && stranger.exists());
+
+    let live_dir = live.dir().to_path_buf();
+    drop(_file);
+    drop(live);
+    assert!(!live_dir.exists(), "the folder goes with its cache");
+    std::fs::remove_dir_all(&base).unwrap();
 }
 
 fn open_7z(bytes: Vec<u8>, password: Option<&'static str>) -> crate::error::Result<Arc<ArchiveFs>> {
