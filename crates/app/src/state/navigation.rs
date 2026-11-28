@@ -356,6 +356,61 @@ impl Arrival {
     }
 }
 
+/// A window tab's place and history, kept while another tab is shown (y1 item 14).
+#[derive(Clone, Default)]
+pub struct NavSnapshot {
+    entries: Vec<Location>,
+    index: usize,
+}
+
+impl NavSnapshot {
+    /// The folder this history shows.
+    pub fn current(&self) -> Option<&Location> {
+        self.entries.get(self.index)
+    }
+
+    /// Brings the history up to date with the sources: an entry whose source is gone is dropped
+    /// (an ejected disk, a closed archive), and one whose filesystem is not the source's current
+    /// one (writing was turned on or off) is pointed at the new one, keeping its path. `fs_of`
+    /// names a source's current filesystem.
+    pub fn refresh(&mut self, fs_of: impl Fn(SourceId) -> Option<Arc<dyn FileSystem>>) {
+        self.retain_sources(|id| fs_of(id).is_some());
+        for entry in &mut self.entries {
+            if let Some(fs) = fs_of(entry.source())
+                && !Arc::ptr_eq(&entry.fs, &fs)
+            {
+                entry.fs = fs;
+            }
+        }
+    }
+
+    /// Drops the entries whose source `keep` rejects. The shown entry stays shown when it is
+    /// kept; otherwise the nearest kept entry before it, else the first one after it, takes its
+    /// place.
+    pub fn retain_sources(&mut self, keep: impl Fn(SourceId) -> bool) {
+        let kept: Vec<bool> = self
+            .entries
+            .iter()
+            .map(|entry| keep(entry.source()))
+            .collect();
+        let before = kept.iter().take(self.index).filter(|kept| **kept).count();
+        let shown_kept = kept.get(self.index).copied().unwrap_or(false);
+        let mut flags = kept.into_iter();
+        self.entries.retain(|_| flags.next().unwrap_or(false));
+        let at = if shown_kept {
+            before
+        } else {
+            before.saturating_sub(1)
+        };
+        self.index = at.min(self.entries.len().saturating_sub(1));
+    }
+
+    /// True when no folder is left in the history.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
 /// The current folder changed.
 pub enum NavigationEvent {
     /// A move happened. `focus` is the row name the list should put its cursor on.
@@ -393,6 +448,35 @@ impl Navigation {
     /// True when Forward would do something.
     pub fn can_go_forward(&self) -> bool {
         self.history.can_go_forward()
+    }
+
+    /// The place and history now, to be put back with [`Self::restore`].
+    pub fn snapshot(&self) -> NavSnapshot {
+        NavSnapshot {
+            entries: self.history.entries.clone(),
+            index: self.history.index,
+        }
+    }
+
+    /// Shows the place and history of `snapshot` (another tab's), with one change event and no
+    /// new history entry; the cursor goes to the row named `focus`. An empty snapshot clears the
+    /// history: the caller navigates to a start place right after.
+    pub fn restore(
+        &mut self,
+        snapshot: NavSnapshot,
+        focus: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        if snapshot.entries.is_empty() {
+            self.history = History::new();
+            cx.notify();
+            return;
+        }
+        let index = snapshot.index.min(snapshot.entries.len().saturating_sub(1));
+        let location = snapshot.entries.get(index).cloned();
+        self.history.entries = snapshot.entries;
+        self.history.index = index;
+        Self::arrived(location.map(|location| Arrival { location, focus }), cx);
     }
 
     /// Puts the new root of a source in the place of its old one, shown or in the history, and
@@ -524,6 +608,26 @@ mod tests {
             .iter()
             .map(|crumb| crumb.name.to_string())
             .collect()
+    }
+
+    #[test]
+    fn a_snapshot_drops_the_entries_of_a_gone_source_and_keeps_the_place() {
+        let mut history = History::new();
+        history.navigate(Location::root(&source(1)));
+        history.navigate(Location::root(&source(2)));
+        history.navigate(Location::root(&source(1)).child(NodeId(10), "a"));
+        let mut snapshot = NavSnapshot {
+            entries: history.entries.clone(),
+            index: history.index,
+        };
+        // The shown entry (source 1, "a") is kept; source 2's is not.
+        snapshot.retain_sources(|id| id == SourceId::for_test(1));
+        assert_eq!(snapshot.entries.len(), 2);
+        assert_eq!(snapshot.current().unwrap().name().as_ref(), "a");
+        // The shown entry's source goes: the nearest earlier entry takes its place.
+        snapshot.retain_sources(|_| false);
+        assert!(snapshot.is_empty());
+        assert!(snapshot.current().is_none());
     }
 
     fn name_now(history: &History) -> String {

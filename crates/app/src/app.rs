@@ -25,6 +25,8 @@ use gpui::{
     WindowHandle, div, prelude::*,
 };
 
+mod tabs;
+
 use crate::components::{
     details::Details,
     disk_strip::DiskStrip,
@@ -33,6 +35,7 @@ use crate::components::{
     sidebar::Sidebar,
     statusbar::StatusBar,
     storage_bar::StorageBar,
+    tab_strip::{TabItem, TabRequest, TabStrip},
     titlebar::TitleBar,
     toolbar::FilterRow,
 };
@@ -129,6 +132,10 @@ pub enum Mode {
     Picker,
 }
 
+/// What closing a window runs: asks about a copy still running, else closes it. True lets the
+/// system close the window.
+type CloseGuard = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
+
 /// The window's root view.
 pub struct Workspace {
     mode: Mode,
@@ -141,6 +148,11 @@ pub struct Workspace {
     sizes: Entity<Sizes>,
     search_field: Entity<SearchField>,
     titlebar: Entity<TitleBar>,
+    /// The window's tabs; the views hold the active one's state (`tabs.rs`).
+    tabs: crate::state::tabs::Tabs<tabs::TabSnapshot>,
+    tab_strip: Entity<TabStrip>,
+    /// What the window's close button runs; closing the last tab runs it too.
+    close_guard: CloseGuard,
     sidebar: Entity<Sidebar>,
     storage_bar: Entity<StorageBar>,
     explorer: Entity<Explorer>,
@@ -209,11 +221,23 @@ impl Workspace {
         let search_field =
             cx.new(|cx| SearchField::new(search.clone(), listing.clone(), navigation.clone(), cx));
         let view_state = cx.new(|cx| ViewState::new(sources.clone(), navigation.clone(), cx));
+        let tab_strip = cx.new(|_| TabStrip::new());
+        tab_strip.update(cx, |strip, cx| {
+            strip.set_items(
+                vec![TabItem {
+                    id: crate::state::tabs::TabId(0),
+                    title: "New tab".into(),
+                    active: true,
+                }],
+                cx,
+            );
+        });
         let titlebar = cx.new(|cx| {
             TitleBar::new(
                 navigation.clone(),
                 sources.clone(),
                 search_field.clone(),
+                tab_strip.clone(),
                 view_state.clone(),
                 window,
                 cx,
@@ -288,7 +312,7 @@ impl Workspace {
         let quick_look = cx.new(|cx| QuickLook::new(listing.clone(), cx));
         let details =
             cx.new(|cx| Details::new(listing.clone(), quick_look.clone(), transfers.clone(), cx));
-        confirm_quit_while_copying(transfers.clone(), window, cx);
+        let close_guard = confirm_quit_while_copying(transfers.clone(), window, cx);
         // The details pane starts visible, and its preview well follows the selection.
         quick_look.update(cx, |quick_look, cx| quick_look.set_peek(true, None, cx));
 
@@ -311,9 +335,17 @@ impl Workspace {
         }));
 
         subscriptions.push(
-            cx.subscribe(
-                &sources,
-                |this, sources, event: &SourcesEvent, cx| match event {
+            cx.subscribe(&sources, |this, sources, event: &SourcesEvent, cx| {
+                // Every tab's history follows a disk that went or was mounted again.
+                if matches!(
+                    event,
+                    SourcesEvent::Replaced { .. }
+                        | SourcesEvent::Removed(_)
+                        | SourcesEvent::WritingChanged
+                ) {
+                    this.refresh_tabs(cx);
+                }
+                match event {
                     // Open the first source that can be browsed as soon as there is one, so the
                     // app never starts on a disk it cannot read.
                     SourcesEvent::Changed => this.show_first_source(cx),
@@ -366,9 +398,17 @@ impl Workspace {
                         // An encrypted image asks for its password as it opens.
                         sources.update(cx, |sources, cx| sources.ask_unlock(*id, cx));
                     }
-                },
-            ),
+                }
+            }),
         );
+
+        subscriptions.push(cx.subscribe_in(
+            &tab_strip,
+            window,
+            |this, _, request: &TabRequest, window, cx| this.tab_request(*request, window, cx),
+        ));
+        // The strip names each tab by the folder it shows.
+        subscriptions.push(cx.observe(&navigation, |this, _, cx| this.sync_tabs(cx)));
 
         // A right press on a space map region opens the explorer's item menu for that item.
         subscriptions.push(cx.subscribe_in(
@@ -523,6 +563,9 @@ impl Workspace {
             sizes,
             search_field,
             titlebar,
+            tabs: tabs::first(),
+            tab_strip,
+            close_guard,
             sidebar,
             storage_bar,
             explorer,
@@ -1224,9 +1267,9 @@ fn confirm_quit_while_copying(
     transfers: Entity<Transfers>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
-) {
+) -> CloseGuard {
     let asking = Rc::new(Cell::new(false));
-    window.on_window_should_close(cx, move |window, cx| {
+    let guard: CloseGuard = Rc::new(move |window, cx| {
         // One queue serves every window: only the last main window's close ends a copy.
         if !transfers.read(cx).busy() || crate::views::aux_window::main_count(cx) > 1 {
             return crate::views::aux_window::close_from_system(window, cx);
@@ -1258,6 +1301,9 @@ fn confirm_quit_while_copying(
             .detach();
         false
     });
+    let run = Rc::clone(&guard);
+    window.on_window_should_close(cx, move |window, cx| run(window, cx));
+    guard
 }
 
 /// Turns the switch `key` of the settings over; the settings entity repaints what follows it.

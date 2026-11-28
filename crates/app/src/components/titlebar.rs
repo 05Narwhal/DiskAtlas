@@ -13,10 +13,12 @@
 //
 // See the LICENSE file for the full license text.
 
-//! The top bar: back and forward, the path, the search field and the window's caption buttons.
+//! The top of the window, two rows (y1 item 14). The upper row is the tab strip, an empty drag
+//! area and the window's caption buttons; the lower one is back and forward, the path and the
+//! search field.
 //!
-//! The window has no system title bar, so this bar is also what the user drags the window by.
-//! It is the only bar in the app.
+//! The window has no system title bar, so the upper row is also what the user drags the window
+//! by.
 
 use gpui::{
     AnimationExt, AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle,
@@ -29,6 +31,7 @@ use crate::components::breadcrumb::Breadcrumb;
 use crate::components::menu::{CloseReason, MenuSlot};
 use crate::components::path_field::{Closed, PathField};
 use crate::components::search_field::SearchField;
+use crate::components::tab_strip::TabStrip;
 use crate::keymap::context;
 use crate::state::menus::{BUILT, MenuState, MenuTarget, build};
 use crate::state::navigation::Navigation;
@@ -47,6 +50,8 @@ pub struct TitleBar {
     navigation: Entity<Navigation>,
     sources: Entity<Sources>,
     search_field: Entity<SearchField>,
+    /// The window's tabs, in the upper row.
+    tab_strip: Entity<TabStrip>,
     /// The editable path that replaces the crumbs.
     path_field: Entity<PathField>,
     /// Holds the focus while a breadcrumb menu is open, so a chosen item reaches this view.
@@ -82,6 +87,7 @@ impl TitleBar {
         navigation: Entity<Navigation>,
         sources: Entity<Sources>,
         search_field: Entity<SearchField>,
+        tab_strip: Entity<TabStrip>,
         view: Entity<ViewState>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -101,6 +107,7 @@ impl TitleBar {
             navigation,
             sources,
             search_field,
+            tab_strip,
             path_field,
             focus: cx.focus_handle(),
             menu: MenuSlot::default(),
@@ -371,7 +378,7 @@ impl TitleBar {
             .flex()
             .flex_row()
             .flex_none()
-            .h(size::TOP_BAR)
+            .h(size::TAB_BAR)
             // The caption buttons share the controls' centre line (X3 item 7).
             .items_center()
             .child(settings);
@@ -652,12 +659,25 @@ impl Render for TitleBar {
                 this.update(cx, |bar, cx| bar.open_crumb_menu(depth, at, window, cx));
             };
         let editing = self.path_field.read(cx).is_editing();
-        div()
-            .id("titlebar")
-            .track_focus(&self.focus)
-            .on_action(cx.listener(Self::context_open))
-            .on_action(cx.listener(Self::context_copy_path))
-            .on_action(cx.listener(Self::context_properties))
+        // The upper row: the tabs, a drag area of at least `TAB_DRAG_GAP`, then the caption
+        // buttons. Its drag layer comes first in paint order; everything that takes a click
+        // occludes it.
+        let tab_row = div()
+            .id("tab-row")
+            .flex()
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .relative()
+            .w_full()
+            .h(size::TAB_BAR)
+            .pl(left_padding)
+            .map(|bar| crate::views::aux_window::caption_drag(bar, window))
+            .child(self.tab_strip.clone())
+            .child(div().flex_1().h_full().min_w(size::TAB_DRAG_GAP))
+            .child(self.window_cluster(colors, reduced, window, cx));
+        let nav_row = div()
+            .id("nav-row")
             .flex()
             .flex_row()
             .flex_none()
@@ -665,9 +685,8 @@ impl Render for TitleBar {
             .relative()
             .w_full()
             .h(size::TOP_BAR)
-            .pl(left_padding)
+            .pl(metrics::ROW_PADDING)
             .gap(space::S4)
-            .map(|bar| crate::views::aux_window::caption_drag(bar, window))
             .child(nav_button(
                 "back",
                 icon::BACK,
@@ -689,7 +708,7 @@ impl Render for TitleBar {
                 }),
             ))
             // The breadcrumb takes the free width and shrinks first, which pushes the field to
-            // the right edge.
+            // the right edge: the path runs all the way to the search field.
             .child(if editing {
                 // The field stops at its widest; a spacer takes the rest so the search field
                 // stays at the right edge.
@@ -713,13 +732,23 @@ impl Render for TitleBar {
                 div()
                     .flex_none()
                     .mr(space::S8)
-                    // Without this the bar's Drag layer would win the hit test over the field.
                     .occlude()
                     .child(self.search_field.clone()),
             )
             // Out of the row's flow, so the gap does not open while the menu is shown.
-            .children(self.menu.entity().map(|menu| div().absolute().child(menu)))
-            .child(self.window_cluster(colors, reduced, window, cx))
+            .children(self.menu.entity().map(|menu| div().absolute().child(menu)));
+        div()
+            .id("titlebar")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::context_open))
+            .on_action(cx.listener(Self::context_copy_path))
+            .on_action(cx.listener(Self::context_properties))
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .child(tab_row)
+            .child(nav_row)
     }
 }
 

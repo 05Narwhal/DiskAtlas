@@ -53,6 +53,8 @@ pub mod icon {
     pub const CONTRACT: &str = "icons/contract.svg";
     /// Window close.
     pub const CLOSE: &str = "icons/close.svg";
+    /// New tab.
+    pub const PLUS: &str = "icons/plus.svg";
     /// Folder row icon.
     pub const FOLDER: &str = "icons/folder.svg";
     /// File row icon.
@@ -94,6 +96,7 @@ static ICONS: &[(&str, &[u8])] = embed![
     "maximize",
     "restore",
     "close",
+    "plus",
     "gear",
     "pin",
     "pin_filled",
@@ -187,6 +190,7 @@ mod tests {
             icon::MAXIMIZE,
             icon::RESTORE,
             icon::CLOSE,
+            icon::PLUS,
             icon::GEAR,
             icon::PIN,
             icon::PIN_FILLED,

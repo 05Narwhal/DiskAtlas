@@ -71,6 +71,7 @@ pub mod space_map;
 pub mod spring;
 pub mod storage;
 pub mod strip;
+pub mod tabs;
 pub mod thumb_cache;
 pub mod thumbnails;
 pub mod transfer_queue;

@@ -84,6 +84,18 @@ pub mod size {
 
     /// Top bar height.
     pub const TOP_BAR: Pixels = px(48.);
+    /// The tab strip row above the top bar (y1 item 14).
+    pub const TAB_BAR: Pixels = px(40.);
+    /// A tab's width when there is room, and the least it shrinks to.
+    pub const TAB_WIDTH: Pixels = px(220.);
+    /// The narrowest a tab gets before the strip stops shrinking it.
+    pub const TAB_WIDTH_MIN: Pixels = px(96.);
+    /// Empty drag area kept between the last tab (and the `+`) and the window controls.
+    pub const TAB_DRAG_GAP: Pixels = px(48.);
+    /// A tab's close button.
+    pub const TAB_CLOSE: Pixels = px(20.);
+    /// The `+` button's side.
+    pub const TAB_NEW: Pixels = px(28.);
     /// Sidebar width (collapsible).
     pub const SIDEBAR: Pixels = px(240.);
     /// Details pane width (collapsible).
