@@ -980,10 +980,13 @@ impl StorageBar {
             return;
         };
         let sources = self.sources.read(cx);
-        let host = sources
-            .source(current)
-            .is_some_and(|s| matches!(s.kind, SourceKind::Host));
-        let drive = host.then(|| Self::host_drive(sources, current)).flatten();
+        // One volume, one index (V1): a host drive, or a Volumes row read through the same
+        // Windows volume, is answered from the host drive's index (Y2 B2).
+        let drive = sources.source(current).and_then(|s| match s.kind {
+            SourceKind::Host => Self::host_drive(sources, current),
+            SourceKind::Volume { .. } => sources.same_volume_drive(sources.live_volume(current)),
+            _ => None,
+        });
         let Some(drive) = drive else {
             return;
         };
@@ -1143,6 +1146,14 @@ impl StorageBar {
                         Some((lead, span.start, span.len, span.volumes.len()))
                     })
                     .collect();
+                // The same volume opened from This computer has its kinds cut from the host
+                // drive's index; the one measurement serves both entries (Y2 B2).
+                let shared_kinds = sources.same_volume_drive(live).and_then(|drive| {
+                    self.kinds
+                        .as_ref()
+                        .filter(|cache| cache.drive == drive)
+                        .map(|cache| cache.classes)
+                });
                 let ranges: Vec<(u64, u64)> = volumes.iter().map(|&(_, s, l, _)| (s, l)).collect();
                 let mut parts = Vec::new();
                 let mut bars = Vec::new();
@@ -1185,7 +1196,11 @@ impl StorageBar {
                             _ => "Cannot be read".to_owned(),
                         };
                         (Fill::Unreadable, label)
-                    } else if let Some((classes, scale)) = sizes.classes(id) {
+                    } else if let Some((classes, scale)) = sizes.classes(id).or_else(|| {
+                        shared_kinds
+                            .filter(|_| is_current)
+                            .map(|classes| (classes, 1.0))
+                    }) {
                         let used = used.unwrap_or_else(|| classes.total());
                         if is_current {
                             current_classes = Some((classes, scale));
@@ -1242,7 +1257,7 @@ impl StorageBar {
                     });
                 }
                 let status = match search.index_state(current, cx) {
-                    _ if sizes.classes(current).is_some() => {
+                    _ if sizes.classes(current).is_some() || shared_kinds.is_some() => {
                         if sizes.is_lower_bound(current) {
                             Status::LowerBound(
                                 current_classes.map_or(0, |(classes, _)| classes.total()),

@@ -11,3 +11,8 @@
 - Checks: cargo check, clippy -D warnings, focused test `end_elision` pass.
 - Advisor calls: none (medium unit, no engine or shared-file change).
 - Left for B2/B3: see spec §6. Julian's decision needed: B4 option 1 or 2.
+
+## B2 (item 23, R)
+- Cause and fix as the spec's "Changes during build" line. `storage_bar.rs`: `ensure_kinds` also runs for Volume sources (drive = `same_volume_drive(live_volume)`); the Volume model takes `shared_kinds` from that drive's cache for the current part and for the status (no more "Measuring…").
+- Checks: clippy -D warnings (app) pass. Not run live (no test volume driven); screenshot and X: from Disks check left for the hand-check. No new test (pure wiring over GPUI state).
+- Advisor calls: none (cause was one reading; skipped to save budget).
