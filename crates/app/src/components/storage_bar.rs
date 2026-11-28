@@ -677,6 +677,8 @@ pub struct StorageBar {
     kinds: Option<KindsCache>,
     /// The cut being made, with the drive and index it is for.
     kinds_task: Option<(SourceId, usize, gpui::Task<()>)>,
+    /// Suggestions in the details (Y2 B3): what can be cleaned up on this drive.
+    tips: Entity<super::storage_tips::StorageTips>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -787,6 +789,10 @@ impl StorageBar {
         disk_strip: Entity<DiskStrip>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let tips = {
+            let (sources, navigation, view) = (sources.clone(), navigation.clone(), view.clone());
+            cx.new(|cx| super::storage_tips::StorageTips::new(sources, navigation, view, cx))
+        };
         let subscriptions = vec![
             cx.observe(&sources, |_, _, cx| cx.notify()),
             cx.observe(&navigation, |_, _, cx| cx.notify()),
@@ -801,6 +807,7 @@ impl StorageBar {
                 }
                 cx.notify();
             }),
+            cx.observe(&tips, |_, _, cx| cx.notify()),
         ];
         Self {
             sources,
@@ -830,6 +837,7 @@ impl StorageBar {
             collapse_motion: None,
             kinds: None,
             kinds_task: None,
+            tips,
             _subscriptions: subscriptions,
         }
     }
@@ -1635,7 +1643,8 @@ impl Render for StorageBar {
         let below_full = f32::from(metrics::STORAGE_BRACKET_HEIGHT)
             + f32::from(metrics::STORAGE_LABEL_HEIGHT)
             + f32::from(space::S8) * 2.0
-            + if legend_row.is_some() { 56.0 } else { 0.0 };
+            + if legend_row.is_some() { 56.0 } else { 0.0 }
+            + self.tips.read(cx).height();
         let below = div()
             .flex()
             .flex_col()
@@ -1651,7 +1660,8 @@ impl Render for StorageBar {
                     .when_some(bracket, ParentElement::child),
             )
             .child(labels)
-            .when_some(legend_row, ParentElement::child);
+            .when_some(legend_row, ParentElement::child)
+            .child(self.tips.clone());
         let below = match reveal {
             Some(r) => Some(
                 below

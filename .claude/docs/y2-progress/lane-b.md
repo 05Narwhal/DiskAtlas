@@ -16,3 +16,18 @@
 - Cause and fix as the spec's "Changes during build" line. `storage_bar.rs`: `ensure_kinds` also runs for Volume sources (drive = `same_volume_drive(live_volume)`); the Volume model takes `shared_kinds` from that drive's cache for the current part and for the status (no more "Measuring…").
 - Checks: clippy -D warnings (app) pass. Not run live (no test volume driven); screenshot and X: from Disks check left for the hand-check. No new test (pure wiring over GPUI state).
 - Advisor calls: none (cause was one reading; skipped to save budget).
+
+## B3 (item 13), first session: Suggestions built, rest open
+- **Done:** `state/cleanup.rs` (candidate folders, bounded measuring, `takeable` filter, trash/purge, 5 tests) and `components/storage_tips.rs` (the Suggestions block in the bar's details: size, Open, Clean up with a modal). Hooked into `storage_bar.rs` with four additive edits (field, `let tips` block, one subscription at the end of the vec, `.child(self.tips)` plus its height). clippy -D warnings and `cargo test -p disk-atlas cleanup|storage_tips` pass.
+- **Groups:** Temporary files and Browser and app caches go to the Recycle Bin in one `trash::delete_all` call (modal says the space returns when the bin is emptied; "N items stayed" if any stay); Disk Atlas caches (thumbnails, staged) and the Recycle Bin purge are permanent and say so (Critical modal). Cancel is listed first so the modal focuses it.
+- **Safety:** a clean-up takes only entries older than 24 h, not hidden on unix, plain files or folders, not links, and never a Disk Atlas folder (`own_folders`: every `storage::Kind`, drag stage, media extract) or one holding one. The size in the modal is the sum of exactly those entries. Candidate folders must be 2+ levels deep (or the temp dir) and never the profile or `%LOCALAPPDATA%`.
+- **Expansion per window (item 20):** delivered by L1's `WindowLayout` (`disk_view.header_collapsed` moves there). I did not touch that code.
+- **Categories:** the existing ten kinds (Pictures, Movies, Audio, Documents, Applications, Code, Archives, Disk images, 3D models, Fonts), Other and System already give coloured segments, hover size and share, legend and grow-in. Caches, temp and the bin are in Suggestions only, not bar segments: the index splits by file type and a walk's bytes subtracted from it would double-count.
+- **Open:** lands on the group's largest folder via `open_host_folder` (adds a root source for a folder inside a drive; check it leaves no stray sidebar row or saved source); the bin opens the Recycle Bin view.
+- **Not done (B3 continues):**
+  1. Screenshot (spec 1.5). Cheap route: pre-seed the scratch profile settings with `disk_view.header_collapsed = off` (or L1's key after rebase), no input needed. NEVER click Clean up in a driven run: `%TEMP%` and the bin are Julian's real ones.
+  2. Keyboard path: Open and Clean up have no tab stop yet (app-ui rule).
+  3. dataviz validator on the palette (12 tints) in both themes: not run.
+  4. Rebase on `dev` once L1 lands; resolve `storage_bar.rs` (L1 adds `layout` to the struct, `new` and subscriptions).
+  5. No test of the view (GPUI); Windows trash of a locked file untested.
+- Advisor calls: (1) approach, before building; (2) before commit: filter what Clean up takes, Cancel first, stage by name, subscription order, honest open items. All applied.
