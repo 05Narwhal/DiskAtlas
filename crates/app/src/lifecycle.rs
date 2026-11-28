@@ -188,6 +188,10 @@ pub fn sync(cx: &mut App) {
 /// Undoes the X2 and X3 integrations once (idempotent): Explorer's Win+E redirect goes back as it
 /// was and the setting keeps the user's choice, and the old agent's Run value is removed.
 fn migrate(cx: &mut App) {
+    // A tagged debug instance (scratch profile) leaves the real registry alone.
+    if !crate::platform::single_instance::debug_instance_tag().is_empty() {
+        return;
+    }
     cx.spawn(async move |cx| {
         let migrated = cx
             .background_executor()

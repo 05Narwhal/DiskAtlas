@@ -274,12 +274,20 @@ pub static SETTINGS: &[SettingDef] = &[
             false,
         )
     },
+    // Y2 item 15: gates "Enable writing" (the gate itself is lane H's, H1).
+    boolean(
+        "experimental.enabled",
+        Section::General,
+        "Experimental features",
+        "Lets Disk Atlas offer writing to disks it reads itself: HFS and HFS+ volumes today, other formats as their writers pass their checks. Off, those volumes stay read-only",
+        false,
+    ),
     // Appearance
     choice(
         "theme",
         Section::Appearance,
         "Theme",
-        "Follow the system, or always use the light or dark theme chosen below",
+        "Follow the system, or always use the light or dark theme",
         &[("system", "System"), ("light", "Light"), ("dark", "Dark")],
         "system",
     ),

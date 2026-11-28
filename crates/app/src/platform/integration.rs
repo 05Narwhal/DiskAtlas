@@ -699,6 +699,11 @@ pub fn plan_resident_off(current: Option<&(u32, Vec<u8>)>) -> Vec<Step> {
 
 /// Makes the Run value match `on`. Blocking. Windows only; elsewhere it does nothing.
 pub fn set_resident_run(on: bool) -> Result<(), String> {
+    // A tagged debug instance (`DISK_ATLAS_INSTANCE`, the lane sessions' scratch profiles) never
+    // touches the real sign-in entry: its settings file is scratch, the registry is not (Y2 U1).
+    if !crate::platform::single_instance::debug_instance_tag().is_empty() {
+        return Ok(());
+    }
     resident_os::set(on)
 }
 

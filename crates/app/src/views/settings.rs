@@ -39,7 +39,7 @@ use gpui::{
     Action, AnimationExt, AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, ClipboardItem,
     Context, Div, FocusHandle, Focusable, Global, IntoElement, KeyDownEvent, Pixels, Render,
     SharedString, Stateful, Subscription, Transformation, WeakEntity, Window, canvas, div, point,
-    prelude::*, px, radians, relative, size, svg, transparent_black,
+    prelude::*, px, radians, size, svg, transparent_black,
 };
 
 use crate::assets::icon;
@@ -81,6 +81,25 @@ const LABEL_MIN_WIDTH: Pixels = px(180.);
 
 /// Height of one row of settings.
 const ROW_HEIGHT: Pixels = px(56.);
+
+/// Width taken from the window by everything but a row's own line: the section list, the page's
+/// side padding and the card's padding (200 + 2 * 24 + 2 * 16).
+const ROW_CHROME: f32 = 280.;
+/// Below this much room for a control, a segmented control becomes a dropdown (Y2 item 10).
+const SEGMENTS_MIN_ROOM: f32 = 420.;
+
+/// Whether a segmented control of `options` fits in a window `window_width` wide; if not the row
+/// shows a dropdown. The room is the row's full width, since the control drops under its label.
+fn segments_fit(options: &[(&str, &str)], window_width: f32) -> bool {
+    let room = window_width - ROW_CHROME;
+    // About 7 px a letter at 13 px type, 24 px of padding a segment, 4 px around them all.
+    let wanted: f32 = options
+        .iter()
+        .map(|(_, label)| label.chars().count() as f32 * 7. + 24.)
+        .sum::<f32>()
+        + 4.;
+    room >= SEGMENTS_MIN_ROOM && wanted <= room
+}
 /// Width of the switch's track.
 const SWITCH_WIDTH: Pixels = px(40.);
 /// Height of the switch's track.
@@ -794,20 +813,13 @@ pub struct SettingsView {
     accent_drag: Option<accent::AccentDrag>,
     accent_square: Rc<Cell<Bounds<Pixels>>>,
     accent_strip: Rc<Cell<Bounds<Pixels>>>,
-    /// One tab stop per theme card, made when the card is first drawn.
-    theme_focus: HashMap<String, FocusHandle>,
-    /// The Open themes folder button.
-    themes_folder_focus: FocusHandle,
     /// The Choose folder button of the custom start folder.
     start_folder_focus: FocusHandle,
-    /// The theme just picked: which, which pick, and when (for the card outline fade).
-    theme_picked: Option<(String, u64, Instant)>,
     /// Rows added by tests, to draw kinds the table has none of.
     #[cfg(test)]
     extra: Vec<&'static SettingDef>,
     _settings: Subscription,
     _access: Subscription,
-    _themes: Subscription,
 }
 
 impl SettingsView {
@@ -857,15 +869,11 @@ impl SettingsView {
             accent_drag: None,
             accent_square: Rc::default(),
             accent_strip: Rc::default(),
-            theme_focus: HashMap::new(),
-            themes_folder_focus: cx.focus_handle().tab_stop(true),
             start_folder_focus: cx.focus_handle().tab_stop(true),
-            theme_picked: None,
             #[cfg(test)]
             extra: Vec::new(),
             _settings: cx.observe_global::<Settings>(|_, cx| cx.notify()),
             _access: cx.observe_global::<DeviceAccess>(|_, cx| cx.notify()),
-            _themes: cx.observe_global::<crate::theme::Library>(|_, cx| cx.notify()),
         }
     }
 
@@ -1080,286 +1088,6 @@ impl SettingsView {
             .filter(|n| Some(n.as_str()) != crate::state::labels::default_name(colour));
         Settings::set_dynamic(cx, &crate::state::labels::name_key(colour), name);
         cx.notify();
-    }
-
-    /// Chooses the theme `id` for `slot`. A theme for the other slot also switches the
-    /// Light/Dark choice, so the pick shows at once.
-    fn pick_theme(&mut self, id: &str, slot: crate::theme::Appearance, cx: &mut Context<Self>) {
-        use crate::theme::Appearance;
-        Settings::set_dynamic(cx, crate::theme::slot_key(slot), Some(id.to_owned()));
-        if crate::theme::Theme::get(cx).appearance != slot {
-            let mode = match slot {
-                Appearance::Day => "light",
-                Appearance::Night => "dark",
-            };
-            Settings::set(cx, "theme", SettingValue::Choice(mode));
-        }
-        self.moves += 1;
-        self.theme_picked = Some((id.to_owned(), self.moves, Instant::now()));
-        cx.notify();
-    }
-
-    /// One theme card: a mini window in the theme's own colours, its name, and where it is from.
-    fn render_theme_card(
-        &mut self,
-        index: usize,
-        theme: &crate::theme::ThemeData,
-        selected: bool,
-        colors: Colors,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let id = theme.meta.id.clone();
-        let slot = theme.meta.appearance;
-        let focus = self
-            .theme_focus
-            .entry(id.clone())
-            .or_insert_with(|| cx.focus_handle().tab_stop(true))
-            .clone();
-        let t = theme.colors;
-        let line = |share: f32| {
-            div()
-                .h(metrics::THEME_CARD_LINE)
-                .w(relative(share))
-                .rounded_full()
-                .bg(t.ink3)
-        };
-        let preview = div()
-            .flex()
-            .flex_row()
-            .w_full()
-            .h(metrics::THEME_CARD_PREVIEW_HEIGHT)
-            .overflow_hidden()
-            .rounded(radius::row())
-            .border_1()
-            .border_color(t.line)
-            .bg(t.chrome)
-            .child(
-                div()
-                    .flex_none()
-                    .w(metrics::THEME_CARD_SIDEBAR)
-                    .h_full()
-                    .p(space::S4)
-                    .flex()
-                    .flex_col()
-                    .gap(space::S4)
-                    .child(line(0.9))
-                    .child(line(0.6))
-                    .child(line(0.75)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .m(space::S4)
-                    .p(space::S4)
-                    .rounded(radius::mark())
-                    .bg(t.sheet)
-                    .flex()
-                    .flex_col()
-                    .gap(space::S4)
-                    .child(
-                        div()
-                            .h(metrics::THEME_CARD_ROW)
-                            .rounded(radius::mark())
-                            .bg(t.mark),
-                    )
-                    .child(line(0.8))
-                    .child(line(0.55)),
-            );
-        let caption = div()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .text_size(text::BODY.size)
-                    .text_color(colors.ink)
-                    .truncate()
-                    .child(theme.meta.name.clone()),
-            )
-            .child(
-                div()
-                    .text_size(text::SMALL.size)
-                    .text_color(colors.ink3)
-                    .child(if theme.meta.builtin {
-                        "Built in"
-                    } else {
-                        "Yours"
-                    }),
-            );
-        let pick = {
-            let id = id.clone();
-            cx.listener(move |this, _: &controls::Press, _, cx| this.pick_theme(&id, slot, cx))
-        };
-        let click = {
-            let id = id.clone();
-            cx.listener(move |this, event: &ClickEvent, _, cx| {
-                if !event.is_keyboard() {
-                    this.pick_theme(&id, slot, cx);
-                }
-            })
-        };
-        let mark = colors.mark;
-        let outline = if selected { mark } else { colors.line };
-        let card = div()
-            .id(("settings-theme", index))
-            .key_context(BUTTON)
-            .track_focus(&focus)
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(metrics::THEME_CARD_WIDTH)
-            .gap(space::S8)
-            .p(space::S8)
-            .rounded(radius::well())
-            .border_1()
-            .border_color(outline)
-            .bg(colors.well)
-            .cursor_pointer()
-            .hover(|style| style.opacity(0.9))
-            .focus(move |style| {
-                crate::theme::keyboard_only(style, |style| style.border_color(colors.ink))
-            })
-            .on_action(pick)
-            .on_click(click)
-            .child(preview)
-            .child(caption);
-        // The outline of a card just picked fades in.
-        let reduced = motion::reduced(cx);
-        match &self.theme_picked {
-            Some((picked, count, at))
-                if *picked == id
-                    && selected
-                    && !reduced
-                    && at.elapsed() < motion::QUICK.duration =>
-            {
-                card.with_animation(
-                    ("settings-theme-pick", *count as usize),
-                    motion::QUICK.animation(),
-                    move |card, delta| {
-                        card.border_color(crate::theme::colors::mix(colors.line, mark, delta))
-                    },
-                )
-                .into_any_element()
-            }
-            _ => card.into_any_element(),
-        }
-    }
-
-    /// The themes: a row of cards for each slot, the notes on the active theme, and the folder.
-    fn render_themes(&mut self, colors: Colors, cx: &mut Context<Self>) -> Div {
-        use crate::theme::{Appearance, Library, Theme, data};
-        let library = cx
-            .try_global::<Library>()
-            .cloned()
-            .unwrap_or_else(Library::builtins);
-        let mut block = div().flex().flex_col();
-        let mut slots = div().flex().flex_row().gap(space::S16).items_start();
-        let mut index = 0;
-        for (slot, heading, builtin) in [
-            (
-                Appearance::Day,
-                "Used when the window is light",
-                data::DAY_ID,
-            ),
-            (
-                Appearance::Night,
-                "Used when the window is dark",
-                data::NIGHT_ID,
-            ),
-        ] {
-            let chosen = Settings::get(cx)
-                .dynamic(crate::theme::slot_key(slot))
-                .filter(|id| {
-                    library
-                        .get(id)
-                        .is_some_and(|theme| theme.meta.appearance == slot)
-                })
-                .unwrap_or(builtin)
-                .to_owned();
-            let mut cards = div().flex().flex_row().flex_wrap().gap(space::S12);
-            for theme in library.for_slot(slot) {
-                let selected = theme.meta.id == chosen;
-                cards = cards.child(self.render_theme_card(index, theme, selected, colors, cx));
-                index += 1;
-            }
-            slots = slots.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .mb(space::S8)
-                            .text_size(text::SMALL.size)
-                            .text_color(colors.ink2)
-                            .child(heading),
-                    )
-                    .child(cards),
-            );
-        }
-        let active = Theme::get(cx);
-        let mut notes: Vec<String> = active
-            .warnings
-            .iter()
-            .map(|warning| format!("{}: {warning}", active.name))
-            .collect();
-        notes.extend(
-            library
-                .errors
-                .iter()
-                .map(|(folder, why)| format!("{folder} was not loaded: {why}")),
-        );
-        if !notes.is_empty() {
-            block = block.child(Self::group_head("Notes on your themes", false, colors));
-            for note in notes {
-                block = block.child(
-                    div()
-                        .text_size(text::SMALL.size)
-                        .text_color(colors.ink2)
-                        .pb(space::S4)
-                        .child(note),
-                );
-            }
-        }
-        let open = Self::text_button(
-            "settings-themes-folder",
-            "Open themes folder",
-            &self.themes_folder_focus,
-            colors,
-            true,
-            false,
-        );
-        let open = Self::pressable(open, cx, |_, _, cx| {
-            let Some(dir) = crate::theme::library::themes_dir() else {
-                return;
-            };
-            cx.spawn(async move |_, cx| {
-                let made = dir.clone();
-                cx.background_executor()
-                    .spawn(async move {
-                        let _ = std::fs::create_dir_all(&made);
-                    })
-                    .await;
-                let _ = cx.update(|cx| cx.open_with_system(&dir));
-            })
-            .detach();
-        });
-        // The heading and the folder button share one row; the two slots sit side by side
-        // (X3 item 9).
-        let head = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .child(Self::group_head("Themes", true, colors))
-            .child(open);
-        div()
-            .flex()
-            .flex_col()
-            .child(head)
-            .child(slots.mb(space::S16))
-            .child(block)
     }
 
     /// The folder new windows open at when "Custom folder" is chosen, and the button that picks it.
@@ -2006,6 +1734,11 @@ impl SettingsView {
             .px(space::S16)
             .rounded(radius::well())
             .bg(colors.raised)
+            // A hairline so a card reads against the page in the light theme, where its fill is
+            // nearly the page's (Y1 leftover).
+            .when(colors.sheet.l > 0.5, |card| {
+                card.border_1().border_color(colors.line)
+            })
             .overflow_hidden()
     }
 
@@ -2645,7 +2378,10 @@ impl SettingsView {
                 let on = Settings::get(cx).bool_of(key);
                 self.render_switch(def, row, on, colors, cx)
             }
-            SettingKind::Choice { options, .. } if options.len() <= 4 => {
+            SettingKind::Choice { options, .. }
+                if options.len() <= 4
+                    && segments_fit(options, f32::from(window.viewport_size().width)) =>
+            {
                 self.render_segments(def, row, options, colors, cx)
             }
             SettingKind::Choice { options, .. } => {
@@ -2688,19 +2424,6 @@ impl SettingsView {
             .min_h(ROW_HEIGHT)
             .py(space::S8)
             .relative()
-            // The "changed" dot sits in the card's left gutter, so the label, the help and a
-            // control that wrapped under them share one left edge.
-            .when(!is_default, |row| {
-                row.child(
-                    div()
-                        .absolute()
-                        .left(-(space::S8 + metrics::DOT))
-                        .top(space::S16 + space::S2)
-                        .size(metrics::DOT)
-                        .rounded_full()
-                        .bg(colors.ink3),
-                )
-            })
             .child(
                 div()
                     .flex_grow()
@@ -2710,8 +2433,24 @@ impl SettingsView {
                     .flex_col()
                     .child(
                         div()
+                            .relative()
                             .text_size(text::BODY.size)
                             .text_color(colors.ink)
+                            // The "changed" dot, centred on this first line.
+                            .when(!is_default, |line| {
+                                line.child(
+                                    div()
+                                        .absolute()
+                                        .left(-(space::S8 + metrics::DOT / 2.))
+                                        .top_0()
+                                        .h(text::BODY.size * 1.4)
+                                        .flex()
+                                        .items_center()
+                                        .child(
+                                            div().size(metrics::DOT).rounded_full().bg(colors.ink3),
+                                        ),
+                                )
+                            })
                             .child(def.label),
                     )
                     .child(
@@ -3538,8 +3277,7 @@ impl SettingsView {
             .flex()
             .flex_col()
             .items_center()
-            .justify_end()
-            .pb(space::S12 + px(112.0 * style.lift))
+            .justify_center()
             .child(crate::views::media_view::cue_block(
                 "The quick brown fox jumps
 over the lazy dog",
@@ -3597,10 +3335,9 @@ over the lazy dog",
             Section::Keyboard => body = body.child(self.render_keyboard(colors, cx)),
             Section::Appearance
                 if self.query.is_empty()
-                    || "label names colour accent swatch theme themes glass transparency appearance"
+                    || "label names colour accent swatch glass transparency appearance"
                         .contains(&self.query.to_lowercase()) =>
             {
-                body = body.child(self.render_themes(colors, cx));
                 body = body.child(self.render_label_names(colors, cx));
             }
             Section::QuickLook
@@ -4030,6 +3767,21 @@ mod tests {
         cx.update(|cx| assert!(Settings::get(cx).bool_of("show_system_items")));
         cx.simulate_keystrokes(window.into(), "space");
         cx.update(|cx| assert!(!Settings::get(cx).bool_of("show_system_items")));
+    }
+
+    #[test]
+    fn segments_become_a_dropdown_when_the_row_is_narrow_or_the_labels_long() {
+        let short = [("a", "Home"), ("b", "Last location")];
+        let long = [
+            ("a", "This system's own"),
+            ("b", "Windows (Explorer)"),
+            ("c", "macOS (Finder)"),
+            ("d", "Linux (GNOME Files)"),
+        ];
+        assert!(segments_fit(&short, 900.));
+        assert!(!segments_fit(&short, 640.), "below 420 px of room");
+        assert!(!segments_fit(&long, 800.));
+        assert!(segments_fit(&long, 1400.));
     }
 
     #[gpui::test]

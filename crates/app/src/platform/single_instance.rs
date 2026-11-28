@@ -228,7 +228,7 @@ type SocketName = (interprocess::local_socket::Name<'static>, Option<PathBuf>);
 /// Debug builds: `DISK_ATLAS_INSTANCE=<tag>` gives a separate instance (`-<tag>` on the name),
 /// so parallel lane sessions do not hand their launches to each other's app. Letters, digits
 /// and `-` only, at most 32; anything else is ignored. Release builds always use the one name.
-fn debug_instance_tag() -> String {
+pub fn debug_instance_tag() -> String {
     if !cfg!(debug_assertions) {
         return String::new();
     }
