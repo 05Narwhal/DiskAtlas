@@ -487,6 +487,7 @@ impl StagedDragOut {
                     VirtualSource {
                         fs: std::sync::Arc::clone(&selection.fs),
                         items: selection.items.clone(),
+                        options: selection.options,
                     },
                     READ_CAP,
                 );

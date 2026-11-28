@@ -30,8 +30,8 @@
 
 use std::sync::Arc;
 
-use disk_atlas_lib::extract::Item;
 use disk_atlas_lib::extract::flatten::{Entry, EntryKind, Flattened};
+use disk_atlas_lib::extract::{CopyOptions, Item};
 use disk_atlas_lib::fs::{FileSystem, Timestamp};
 
 /// The rows to offer: what a [`crate::state::transfers::Selection`] holds, without the rest.
@@ -39,6 +39,10 @@ use disk_atlas_lib::fs::{FileSystem, Timestamp};
 pub struct VirtualSource {
     pub fs: Arc<dyn FileSystem>,
     pub items: Vec<Item>,
+    /// What the copy leaves out or adds: the same options a copy job of the queue runs with
+    /// (housekeeping files, resource-fork sidecars). Its naming rules are overridden: Explorer
+    /// takes Windows names.
+    pub options: CopyOptions,
 }
 
 /// `dwFlags` of a descriptor: attributes, size, write time and the shell's progress dialog.
@@ -304,7 +308,7 @@ pub(crate) mod ole {
         let started = Instant::now();
         let options = CopyOptions {
             rules: HostRules::Windows,
-            ..CopyOptions::default()
+            ..shared.source.options
         };
         let plan = match flatten::flatten(
             &*shared.source.fs,
@@ -649,5 +653,47 @@ mod tests {
             cancelled: true,
             ..whole
         }));
+    }
+
+    /// The housekeeping toggle reaches the virtual files: a `.DS_Store` and an AppleDouble
+    /// sidecar inside a copied folder are left out until "Also copy housekeeping files" is on.
+    #[cfg(windows)]
+    #[test]
+    fn the_housekeeping_toggle_decides_what_the_virtual_files_hold() {
+        use std::time::Duration;
+
+        use disk_atlas_lib::extract::{CopyOptions, Item};
+        use disk_atlas_lib::fs::FileSystem;
+        use disk_atlas_lib::fs::native::NativeFs;
+
+        let root = std::env::temp_dir().join(format!("da-vf-options-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("d")).expect("temp folder");
+        for name in ["a.txt", ".DS_Store", "._a.txt"] {
+            std::fs::write(root.join("d").join(name), b"x").expect("file");
+        }
+        let fs = Arc::new(NativeFs::new(&root, "t").expect("fs"));
+        let node = fs.lookup(fs.root(), "d").expect("lookup").expect("there");
+        let paths = |options: CopyOptions| {
+            let files = super::ole::Virtuals::new(VirtualSource {
+                fs: fs.clone(),
+                items: vec![Item {
+                    node,
+                    name: "d".into(),
+                }],
+                options,
+            });
+            let plan = files.verdict(Duration::from_secs(10)).expect("fits");
+            let mut paths: Vec<String> = plan.flat.entries.iter().map(|e| e.path.clone()).collect();
+            paths.sort();
+            paths
+        };
+        assert_eq!(paths(CopyOptions::default()), ["d", r"d\a.txt"]);
+        let all = paths(CopyOptions {
+            copy_system_items: true,
+            ..CopyOptions::default()
+        });
+        assert_eq!(all, ["d", r"d\.DS_Store", r"d\._a.txt", r"d\a.txt"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

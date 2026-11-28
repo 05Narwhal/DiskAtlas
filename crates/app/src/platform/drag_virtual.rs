@@ -408,7 +408,14 @@ mod tests {
                 name: "b.txt".into(),
             },
         ];
-        let files = Virtuals::with_read_cap(VirtualSource { fs, items }, READ_CAP);
+        let files = Virtuals::with_read_cap(
+            VirtualSource {
+                fs,
+                items,
+                options: Default::default(),
+            },
+            READ_CAP,
+        );
         let plan = files.verdict(Duration::from_secs(10)).expect("fits");
         // SAFETY: test-only; an empty shell data object.
         let inner = unsafe { SHCreateDataObject(None, None, None::<&IDataObject>) }.expect("store");

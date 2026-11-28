@@ -606,6 +606,9 @@ pub struct Selection {
     pub resource_forks: bool,
     /// The disk or archive read, for the queue rule and the row's route.
     pub from: Place,
+    /// What the drag stage and the virtual files (Explorer's paste and drop) copy with: the
+    /// engine's defaults until [`Selection::with_options_of`] sets the session's choices.
+    pub options: CopyOptions,
 }
 
 impl Selection {
@@ -644,7 +647,21 @@ impl Selection {
             total_bytes,
             resource_forks: info.resource_forks,
             from,
+            options: CopyOptions::default(),
         })
+    }
+
+    /// The same selection with the options a job of `transfers` would run with: the fork choice
+    /// made this session (when the volume has forks) and "Also copy housekeeping files". The
+    /// drag and the clipboard hand the rows to other programs with the same rules as the
+    /// Transfers queue.
+    #[must_use]
+    pub fn with_options_of(mut self, transfers: &Transfers) -> Self {
+        self.options = options_for(
+            self.resource_forks && transfers.forks_on(),
+            transfers.system_items_on(),
+        );
+        self
     }
 }
 
@@ -2401,6 +2418,7 @@ mod tests {
                 device: device_key(&dir.0),
                 label: "Source".to_owned(),
             },
+            options: CopyOptions::default(),
         };
         (dir, selection)
     }

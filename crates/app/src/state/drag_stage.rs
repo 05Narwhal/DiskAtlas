@@ -29,7 +29,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime};
 
 use disk_atlas_lib::extract::names::sanitize;
-use disk_atlas_lib::extract::{CopyOptions, CopySummary, HostRules, Item, copy_out};
+use disk_atlas_lib::extract::{CopySummary, HostRules, Item, copy_out};
 
 use crate::state::transfers::Selection;
 
@@ -186,7 +186,7 @@ impl Staging {
             selection.fs.as_ref(),
             &selection.items,
             &self.dir,
-            &CopyOptions::default(),
+            &selection.options,
             &self.cancel,
             &mut ignore,
         );

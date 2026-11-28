@@ -247,6 +247,7 @@ impl FileClipboard {
         let virtuals = VirtualSource {
             fs: Arc::clone(&selection.fs),
             items: selection.items.clone(),
+            options: selection.options,
         };
         let stamp = clipboard::set_late(text, render(selection.clone(), asks), Some(virtuals));
         Self::set(

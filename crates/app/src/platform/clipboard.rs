@@ -1328,7 +1328,11 @@ mod os {
                     None
                 })
             };
-            let source = VirtualSource { fs, items };
+            let source = VirtualSource {
+                fs,
+                items,
+                options: Default::default(),
+            };
             let data = late_object("d", render, None, Some(source)).expect("data object");
 
             let descriptor = registered(CFSTR_FILEDESCRIPTORW).expect("descriptor format");
@@ -1429,6 +1433,7 @@ mod os {
             let source = VirtualSource {
                 fs,
                 items: Vec::new(),
+                options: Default::default(),
             };
             let render: Render = Box::new(|| None);
             let data = late_object("d", render, None, Some(source)).expect("data object");
@@ -1525,7 +1530,11 @@ mod os {
             let stamp = crate::platform::clipboard::set_late(
                 "tree".into(),
                 render,
-                (!baseline).then_some(VirtualSource { fs, items }),
+                (!baseline).then_some(VirtualSource {
+                    fs,
+                    items,
+                    options: Default::default(),
+                }),
             );
             std::thread::sleep(Duration::from_millis(800));
             assert!(crate::platform::clipboard::is_current(&stamp));

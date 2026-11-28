@@ -2617,6 +2617,7 @@ impl Explorer {
             });
         }
         transfers::Selection::from_listing(self.listing.read(cx), cx)
+            .map(|selection| selection.with_options_of(self.transfers.read(cx)))
     }
 
     /// Rows dragged out of a disk, image or archive land in the host folder `dest`: a copy-out
@@ -4347,7 +4348,8 @@ impl Explorer {
             });
         } else {
             let source = listing.location().map(|location| location.source());
-            let selection = transfers::Selection::from_listing(listing, cx);
+            let selection = transfers::Selection::from_listing(listing, cx)
+                .map(|selection| selection.with_options_of(self.transfers.read(cx)));
             let (Some(source), Some(selection)) = (source, selection) else {
                 return;
             };

@@ -7,7 +7,7 @@ Run on a scratch profile (`$env:DISK_ATLAS_INSTANCE='y1-z'`, `APPDATA`/`LOCALAPP
 | # | Check by eye | State |
 |---|---|---|
 | 1 | Go into a folder, back out, Back again: nothing is selected that you came from | unit test only |
-| 2 | Paste from an HFS+ disk into Explorer; label says "Preparing copy" where a stage is needed | (a) built: Ctrl+C and drag of disk rows that fit go as virtual files (no stage); a big drag (tens of MB or more) into Explorer, window responsiveness mid-pull and the HFS+ image timing not driven; apps that take file paths only get nothing from a fitting copy or drag; paste INTO a writable HFS volume not built |
+| 2 | Paste from an HFS+ disk into Explorer; label says "Preparing copy" where a stage is needed | (a) built: Ctrl+C and drag of disk rows that fit go as virtual files (no stage); a 1 GiB drag into Explorer driven (release build, warm image, 2.7 s, window frames normal mid-pull; a cold or slow disk not driven); the HFS+ image timing of 2,000 files not driven; housekeeping toggle and fork choice now reach Explorer's paste and drag (a fork-bearing HFS+ volume not driven); apps that take file paths only get nothing from a fitting copy or drag; paste INTO a writable HFS volume not built |
 | 3 | Speed table (`lane-s.md` S4): thumbnails 8 workers; copy_out is single-threaded (1.9x slower than robocopy MT) | table done; copy pool is an open engine unit |
 | 4 | Rename a very long name: edited part visible, nothing behind the next column | driven (F1) |
 | 5 | Open X: from Volumes and from This PC: one index; names "Local Disk (C:)" | driven (V1) |
