@@ -17,8 +17,13 @@
 //! responsiveness check of a virtual drag (Y1 T1).
 //!
 //! ```text
-//! cargo run --release -p disk-atlas-lib --example make_big_hfs -- <image> <file GiB>
+//! cargo run --release -p disk-atlas-lib --example make_big_hfs -- <image> <file GiB> [many]
 //! ```
+//!
+//! `<file GiB>` 0 leaves big.bin out. With `many` the image also holds `many/a` and `many/b`
+//! with 1,000 files of 4 KiB each (the 2,000-file paste timing), and `deep`, three nested
+//! folders of 100 characters each with one file inside: a path of about 310 UTF-16 units, past
+//! what a drag can offer as virtual files (the stage fallback check).
 
 // A command line tool: printing is its job.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
@@ -68,15 +73,37 @@ fn main() {
     let w = fs.writer().expect("writer");
     let root = fs.root();
     let t = std::time::Instant::now();
-    w.create_file(
-        root,
-        "big.bin",
-        &mut Pattern(0),
-        file_len,
-        &NewTimes::default(),
-        &mut |_| ControlFlow::Continue(()),
-    )
-    .expect("create big.bin");
+    let times = NewTimes::default();
+    let file = |parent, name: &str, len: u64| {
+        w.create_file(
+            parent,
+            name,
+            &mut Pattern(0),
+            len,
+            &times,
+            &mut |_| ControlFlow::Continue(()),
+        )
+        .expect("create file")
+    };
+    if file_len > 0 {
+        file(root, "big.bin", file_len);
+    }
+    if args.next().as_deref() == Some("many") {
+        let many = w.create_dir(root, "many", &times).expect("many");
+        for folder in ["a", "b"] {
+            let dir = w.create_dir(many, folder, &times).expect("folder");
+            for n in 0..1000 {
+                file(dir, &format!("f{n:04}.dat"), 4096);
+            }
+        }
+        let mut dir = w.create_dir(root, "deep", &times).expect("deep");
+        for level in ["x", "y", "z"] {
+            dir = w
+                .create_dir(dir, &level.repeat(100), &times)
+                .expect("deep level");
+        }
+        file(dir, "leaf.txt", 10);
+    }
     w.close().expect("close");
     println!(
         "{path}: big.bin {file_len} bytes written in {:?}",

@@ -42,6 +42,10 @@ pub const CUT_FROM_PHONE: &str =
     "Cut does not work from a phone or camera. Copy the items instead.";
 /// Said for a paste of disk rows onto a phone or camera.
 pub const ROWS_TO_PHONE: &str = "Copy to this computer first, then onto the phone or camera.";
+/// Said for a paste of cut items onto a disk Disk Atlas writes to.
+pub const CUT_TO_VOLUME: &str = "Cut does not work onto a disk. Copy the items instead.";
+/// Said for a paste of disk rows onto a disk Disk Atlas writes to.
+pub const ROWS_TO_VOLUME: &str = "Copy to this computer first, then paste onto this disk.";
 
 /// What a record holds.
 pub enum Content {
@@ -138,6 +142,10 @@ pub enum Target {
     Phone {
         writable: bool,
     },
+    /// A disk or image Disk Atlas has opened for writing (`writable` false once it is closed).
+    Volume {
+        writable: bool,
+    },
     /// A disk, image or archive that cannot be written.
     ReadOnly,
     /// Search results and the like: no folder.
@@ -167,12 +175,17 @@ pub fn plan(held: Held, target: Target, phone_refusal: &'static str) -> Plan {
         (Held::Closed, _) => Plan::Refuse(CLOSED),
         (_, Target::ReadOnly) => Plan::Refuse(READ_ONLY),
         (_, Target::Phone { writable: false }) => Plan::Refuse(phone_refusal),
+        (_, Target::Volume { writable: false }) => Plan::Refuse(READ_ONLY),
         (Held::System, _) => Plan::ReadSystem,
         (Held::Host { .. }, Target::Host) => Plan::Host,
         (Held::Host { cut: false }, Target::Phone { .. }) => Plan::HostToPhone,
         (Held::Host { cut: true }, Target::Phone { .. }) => Plan::Refuse(CUT_TO_PHONE),
         (Held::Volume, Target::Host) => Plan::Rows,
         (Held::Volume, Target::Phone { .. }) => Plan::Refuse(ROWS_TO_PHONE),
+        // A disk takes host files the way a phone does (the same copy-in job).
+        (Held::Host { cut: false }, Target::Volume { .. }) => Plan::HostToPhone,
+        (Held::Host { cut: true }, Target::Volume { .. }) => Plan::Refuse(CUT_TO_VOLUME),
+        (Held::Volume, Target::Volume { .. }) => Plan::Refuse(ROWS_TO_VOLUME),
     }
 }
 
@@ -341,6 +354,21 @@ mod tests {
         assert_eq!(
             into(Held::Host { cut: false }, Target::Phone { writable: false }),
             Plan::Refuse(PHONE)
+        );
+        let disk = Target::Volume { writable: true };
+        assert_eq!(into(Held::Host { cut: false }, disk), Plan::HostToPhone);
+        assert_eq!(into(Held::System, disk), Plan::ReadSystem);
+        assert_eq!(
+            into(Held::Host { cut: true }, disk),
+            Plan::Refuse(CUT_TO_VOLUME)
+        );
+        assert_eq!(into(Held::Volume, disk), Plan::Refuse(ROWS_TO_VOLUME));
+        assert_eq!(
+            into(
+                Held::Host { cut: false },
+                Target::Volume { writable: false }
+            ),
+            Plan::Refuse(READ_ONLY)
         );
         assert_eq!(into(Held::Nothing, Target::Host), Plan::Nothing);
         assert_eq!(into(Held::Volume, Target::Nowhere), Plan::Nothing);

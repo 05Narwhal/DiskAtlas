@@ -541,6 +541,9 @@ impl PasteDest {
     fn kind(&self) -> file_clipboard::Target {
         match self {
             Self::Host(_) => file_clipboard::Target::Host,
+            Self::Phone(target) if target.writer.is_volume() => file_clipboard::Target::Volume {
+                writable: target.writer.writable(),
+            },
             Self::Phone(target) => file_clipboard::Target::Phone {
                 writable: target.writer.writable(),
             },
@@ -4490,8 +4493,15 @@ impl Explorer {
                 let items: Vec<HostPath> =
                     files.paths.into_iter().map(HostPath::external).collect();
                 if files.cut {
-                    if matches!(dest, PasteDest::Phone(_)) {
-                        this.ops_notice = Some(file_clipboard::CUT_TO_PHONE.into());
+                    if let PasteDest::Phone(target) = &dest {
+                        this.ops_notice = Some(
+                            if target.writer.is_volume() {
+                                file_clipboard::CUT_TO_VOLUME
+                            } else {
+                                file_clipboard::CUT_TO_PHONE
+                            }
+                            .into(),
+                        );
                         cx.notify();
                         return;
                     }
