@@ -40,6 +40,7 @@ mod state;
 mod theme;
 mod viewport;
 mod views;
+mod watchdog;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -391,6 +392,7 @@ fn main() {
         // Reduced motion: the environment variable now, the system's answer shortly after.
         theme::motion::init(cx);
         frame_trace::init(cx);
+        watchdog::start(cx);
 
         if let Err(error) = theme::init(cx) {
             tracing::error!(%error, "failed to initialise the theme");

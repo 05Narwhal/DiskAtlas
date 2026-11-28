@@ -19,6 +19,7 @@
 //! [`Spring`] is the timer and knows nothing of the UI; [`SpringState`] is the one global every
 //! drop target talks to (explorer rows and tiles, sidebar places, breadcrumb crumbs).
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -127,8 +128,11 @@ pub fn row_is_target(takes_drop: bool, in_name_column: bool) -> bool {
 #[derive(Default)]
 pub struct SpringState {
     spring: Spring,
-    /// A target that has waited long enough; the explorer of the active window opens it.
-    fired: Option<Key>,
+    /// A target that has waited long enough; the explorer of the active window opens it. A
+    /// `Cell`, so an observer can take it through a shared borrow: any `&mut` access to a global
+    /// (`default_global`, `global_mut`) notifies the global's observers, and an observer that
+    /// does so itself re-triggers itself for ever (the `small` drag hang, Y1 item 8).
+    fired: Cell<Option<Key>>,
 }
 
 impl Global for SpringState {}
@@ -144,6 +148,13 @@ impl SpringState {
     /// The drag is over `key` now; `None` when over no spring target. A new target starts the
     /// wait and, when it ends, tells the observers of this global through [`Self::take_fired`].
     pub fn over(cx: &mut App, key: Option<Key>) {
+        // The same target again changes nothing; no `&mut`, so nobody is notified.
+        let held = cx
+            .try_global::<Self>()
+            .map_or_else(|| None, |state| state.spring.key().cloned());
+        if held == key {
+            return;
+        }
         let now = Instant::now();
         let changed = cx.default_global::<Self>().spring.over(key.clone(), now);
         if !changed {
@@ -165,38 +176,44 @@ impl SpringState {
 
     /// The drag left `key`: forgets it when it is still the target.
     pub fn leave(cx: &mut App, key: &Key) {
-        if cx.default_global::<Self>().spring.key() == Some(key) {
+        if cx
+            .try_global::<Self>()
+            .is_some_and(|state| state.spring.key() == Some(key))
+        {
             Self::over(cx, None);
         }
     }
 
     /// The drag is no longer over any row of the list (the target, if any, is not a row).
     pub fn leave_rows(cx: &mut App) {
-        if matches!(cx.default_global::<Self>().spring.key(), Some(Key::Row(_))) {
+        if cx
+            .try_global::<Self>()
+            .is_some_and(|state| matches!(state.spring.key(), Some(Key::Row(_))))
+        {
             Self::over(cx, None);
         }
     }
 
     fn fire(cx: &mut App, key: &Key) {
-        let state = cx.default_global::<Self>();
-        if state.spring.key() != Some(key) {
-            return;
-        }
         let delay = Self::delay(cx);
-        let state = cx.default_global::<Self>();
-        if state.spring.stage(Instant::now(), delay) != Stage::Open {
+        let ready = cx.try_global::<Self>().is_some_and(|state| {
+            state.spring.key() == Some(key)
+                && state.spring.stage(Instant::now(), delay) == Stage::Open
+        });
+        if !ready {
             return;
         }
-        state.spring.clear();
-        // Notifies the observers of the global.
+        // Notifies the observers of the global, once.
         gpui::BorrowAppContext::update_global::<Self, _>(cx, |state, _| {
-            state.fired = Some(key.clone());
+            state.spring.clear();
+            state.fired.set(Some(key.clone()));
         });
     }
 
-    /// The target whose wait ended, once. Does not notify anyone.
-    pub fn take_fired(cx: &mut App) -> Option<Key> {
-        cx.default_global::<Self>().fired.take()
+    /// The target whose wait ended, once. Does not notify anyone: it is called from the observers
+    /// of this very global, so it must not touch the global mutably.
+    pub fn take_fired(cx: &App) -> Option<Key> {
+        cx.try_global::<Self>().and_then(|state| state.fired.take())
     }
 
     /// The outline strength of `key` now (`1.0` when it is not flashing), and whether it flashes
@@ -295,5 +312,32 @@ mod tests {
         assert!(!row_is_target(false, in_name_column(100.0, 16.0, 200.0)));
         // A column not measured yet takes nothing.
         assert!(!row_is_target(true, in_name_column(100.0, 16.0, 0.0)));
+    }
+    /// Y1 item 8: the explorer's observer of this global takes the fired target. That used to
+    /// notify the global's observers again (gpui's `default_global` always does), so the
+    /// observer ran for ever inside `flush_effects` and the first drag froze the window. Now
+    /// the observer, the reads and a repeated target notify nobody.
+    #[gpui::test]
+    fn an_observer_taking_the_fired_target_does_not_loop(cx: &mut gpui::TestAppContext) {
+        use std::rc::Rc;
+        let runs = Rc::new(Cell::new(0u32));
+        let counted = Rc::clone(&runs);
+        cx.update(|cx| {
+            cx.observe_global::<SpringState>(move |cx| {
+                counted.set(counted.get() + 1);
+                assert!(counted.get() < 50, "the observer notifies itself");
+                let _ = SpringState::take_fired(cx);
+            })
+            .detach();
+            // What a drag does on every move.
+            SpringState::leave_rows(cx);
+            SpringState::over(cx, Some(Key::Row(1)));
+            SpringState::over(cx, Some(Key::Row(1)));
+            SpringState::leave(cx, &Key::Row(9));
+            SpringState::leave_rows(cx);
+        });
+        cx.run_until_parked();
+        // One change of target notifies once; the rest read only.
+        assert!(runs.get() < 10, "{} observer runs", runs.get());
     }
 }

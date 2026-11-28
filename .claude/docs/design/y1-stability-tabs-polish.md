@@ -138,3 +138,5 @@ Also in lane T, from the X9 hand check (data loss, flagged as worth fixing first
 ## Changes during build
 
 (Lanes add one line each: date, lane, what changed and why.)
+
+- 2026-11-28, S1 (item 8, cause traced, not yet fixed): the `small` "not responding" is an endless effect loop on the UI thread, not slow disk work. `Explorer` observes the global `SpringState` (`views/explorer.rs` ~777) and its observer calls `SpringState::take_fired` (`state/spring.rs`), whose `cx.default_global::<SpringState>()` pushes `Effect::NotifyGlobalObservers` every time in gpui 0.2.2 (`app.rs:1486`), so the observer re-triggers itself inside `flush_effects` for ever (comment said "Does not notify anyone"). X9 B5 introduced it; the first drag over a row sets it off. Evidence: DbgHelp stack samples of the live hung process (UI thread 85% CPU, `flush_effects` → `observe_global_in` → `Explorer::new` closure → `take_fired` → `default_global`, called from `handle_mouse_move_msg`).

@@ -302,9 +302,16 @@ impl Handover {
     /// flowing ([`pump`]), so the window stays alive while a target waits for its files.
     fn paths(&self) -> std::result::Result<Vec<std::path::PathBuf>, ()> {
         let started = std::time::Instant::now();
+        let mut said = false;
         let result = loop {
             if let Some(result) = self.staging.wait(std::time::Duration::from_millis(15)) {
                 break result;
+            }
+            // Watchdog (Y1 item 8): the target's thread is blocked on this call until the copy
+            // ends. If the target is Explorer, its taskbar and desktop wait too.
+            if !said && started.elapsed() > std::time::Duration::from_secs(1) {
+                said = true;
+                tracing::warn!("watchdog: a drop target waits on the staged copy for over 1 s");
             }
             if !pump() {
                 self.staging.discard();
