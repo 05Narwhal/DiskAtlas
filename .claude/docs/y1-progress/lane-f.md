@@ -25,3 +25,12 @@ ames`, all passed: double-click inside the field selects a word and does not ope
 - For lane U: `views/settings.rs` draws its hex-field caret as an in-flow div, now 2 px wide because `CARET_WIDTH` changed. U owns that file; switch it to `rename_text` after F1 lands.
 
 **Advisor calls (2):** 1) approach: lift the search field's element, bubble-phase hitbox, content mask, element state for scroll, tests for margin and click counts; 2) before the first commit: drop the co-author trailer, record F1 as unfinished with the in-app checks.
+
+## F2: item 19, slow-click rename (DONE 2026-11-28)
+
+- `state/slow_click.rs`: pure `SlowClick` (sole-selection clock, token generation) plus `double_click_time()` (Windows `GetDoubleClickTime` clamped 200–2000 ms, 500 ms elsewhere; one `unsafe` block with `// SAFETY:`, no preconditions). 3 tests.
+- `views/explorer.rs` `press_row` now takes `window`; a plain single press on the name of the already-sole-selected row, selected for at least the double-click time, spawns a timer; at expiry rename starts only if no press came since and the cursor row is still the only selection. A double-click's second press bumps the generation and opens instead.
+- Cancelled by: another press, right press, drag start (both drag paths), a changed name at the position, an active drag at expiry. 5 tests pass, clippy clean.
+- Unsafe reviewed by advisor: `crates/app/src/state/slow_click.rs` (`double_click_time`, one block). F2 added it although only T1 expected any.
+- Known: in icon view the whole tile counts as "the name" (hand check). Not driven in-app (no UI lock taken): check by eye.
+- Advisor calls (1): before commit: drag cancels the timer, right-click cancel, key the clock by name too, unsafe OK.

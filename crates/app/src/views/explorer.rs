@@ -571,6 +571,8 @@ pub struct Explorer {
     /// A plain press on a row of a multiple selection waits for the release: a drag takes the
     /// whole selection, a click narrows it to the row.
     collapse_on_release: Option<usize>,
+    /// Slow-click rename timing (Y1 item 19).
+    slow_click: crate::state::slow_click::SlowClick,
     /// The last operation's failure, shown under the list until the next action.
     ops_notice: Option<SharedString>,
     /// The toast over the bottom of the list ("Moved to Recycle Bin · Undo").
@@ -835,6 +837,7 @@ impl Explorer {
             seen_steps: crate::state::history::History::recorded(cx).0,
             prompt_open: false,
             collapse_on_release: None,
+            slow_click: Default::default(),
             ops_notice: None,
             toast: None,
             toast_show: None,
@@ -1459,6 +1462,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         cx.stop_propagation();
+        self.slow_click.cancel();
         let selected = self
             .listing
             .read(cx)
@@ -2130,10 +2134,61 @@ impl Explorer {
     }
 
     /// A left press on the row at `position`.
-    fn press_row(&mut self, position: usize, event: &MouseDownEvent, cx: &mut Context<Self>) {
+    fn press_row(
+        &mut self,
+        position: usize,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // The empty area below the rows clears the selection; a row press must not reach it.
         cx.stop_propagation();
         let modifiers = event.modifiers;
+        let (alone, on_name) = {
+            let listing = self.listing.read(cx);
+            (
+                listing.selected_count() == 1 && listing.row(position).is_some_and(|r| r.selected),
+                self.icons(cx) || self.in_name_column(event.position.x),
+            )
+        };
+        let delay = crate::state::slow_click::double_click_time();
+        let name = self
+            .listing
+            .read(cx)
+            .row(position)
+            .map(|row| row.entry.name.to_owned())
+            .unwrap_or_default();
+        let slow = self.slow_click.press(
+            (position, &name),
+            event.click_count,
+            !modifiers.shift && !modifiers.secondary(),
+            on_name,
+            alone,
+            (Instant::now(), delay),
+        );
+        if let Some(token) = slow {
+            let name = name.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(delay).await;
+                this.update_in(cx, |this, window, cx| {
+                    let still = this.slow_click.due(token)
+                        && this.renaming.is_none()
+                        && !cx.has_active_drag()
+                        && this
+                            .listing
+                            .read(cx)
+                            .row(position)
+                            .is_some_and(|row| row.entry.name == name)
+                        && this.listing.read(cx).selected_count() == 1
+                        && this.listing.read(cx).cursor() == Some(position);
+                    if still {
+                        this.start_rename(window, cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
         if event.click_count >= 2 && !modifiers.shift && !modifiers.secondary() {
             // In the file picker a double-click on a file picks it; a folder opens as usual.
             let on_file = crate::picker::active().is_some()
@@ -2284,9 +2339,11 @@ impl Explorer {
                         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                             this.hover_row(position, *hovered, cx);
                         }))
-                        .on_mouse_down(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            this.press_row(position, event, cx);
-                        }))
+                        .on_mouse_down(cx.listener(
+                            move |this, event: &MouseDownEvent, window, cx| {
+                                this.press_row(position, event, window, cx);
+                            },
+                        ))
                         .on_context_menu(cx.listener(
                             move |this, event: &MouseDownEvent, window, cx| {
                                 this.right_press_row(position, event, window, cx);
@@ -2541,6 +2598,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> Option<transfers::Selection> {
         self.departure.reset();
+        self.slow_click.cancel();
         let selected = self.listing.read(cx).selected_positions(MAX_OP_ITEMS);
         if !selected.contains(&position) {
             self.listing.update(cx, |listing, cx| {
@@ -3120,6 +3178,7 @@ impl Explorer {
     /// A drag starts on `position`: the selection travels, or the row alone when it is not in it.
     fn drag_start(&mut self, position: usize, cx: &mut Context<Self>) -> Vec<HostPath> {
         self.departure.reset();
+        self.slow_click.cancel();
         let selected = self.listing.read(cx).selected_positions(MAX_OP_ITEMS);
         if !selected.contains(&position) {
             self.listing.update(cx, |listing, cx| {
@@ -4555,8 +4614,8 @@ impl Explorer {
                                     },
                                 ))
                                 .on_mouse_down(cx.listener(
-                                    move |this, event: &MouseDownEvent, _, cx| {
-                                        this.press_row(position, event, cx);
+                                    move |this, event: &MouseDownEvent, window, cx| {
+                                        this.press_row(position, event, window, cx);
                                     },
                                 ))
                                 .on_context_menu(cx.listener(

@@ -65,6 +65,7 @@ pub mod selection;
 pub mod settings;
 pub mod sidebar_layout;
 pub mod size_fade;
+pub mod slow_click;
 pub mod sizes;
 pub mod sources;
 pub mod space_map;
