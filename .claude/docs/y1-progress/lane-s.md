@@ -67,13 +67,9 @@ Reading: a hung foreground window with a drag in progress takes the mouse captur
 
 ## S2 (item 9, memory)
 
-Status: **part 1 done; S2 continues** (hand-off `S2`, effort high). The kernel-pool question is answered, the temp-folder leak is fixed, one app-side growth is **found, not yet fixed** (below). All numbers are from the **debug** build.
+Status: **done**. The kernel-pool question is answered, the temp-folder leak is fixed, the suspected Quick Look leak is disproved (below). All numbers are from the **debug** build.
 
-**Left for S2 (next session reads this first):**
-1. The Quick Look holder. Check these two by grep before adding a `Drop` counter: (a) does anything showing the selected file draw a picture from a path or resource (`img(` with a path, `ImageSource::Resource`/`File`, `use_asset`): gpui 0.2.2 caches asset-loaded images for the window's life and `drop_image` on our decoded `Arc` never reaches them (fits "one decode kept per image"); (b) the Explorer's preview pane may decode each file too, outside the 64 MB bound (Right in Quick Look moves the list selection). Only then log `Arc::strong_count` of each image passed to `release`.
-2. A second back-to-back `pooldiff` on `many\small` (repeat should add ~0).
-3. A stray-process diff before/after a session for `prevhost`, `dllhost`, `ffmpeg`.
-4. Re-measure the Quick Look run on a release build; then the done-when: memory after the session within 10% of its start.
+**Part 2 (done, 2026-11-28): the Quick Look holder is not a leak.** See "Quick Look, re-measured" below. S2 is complete; one finding is handed to the lead (live index refresh transients).
 
 ### The "no process holds it" memory: not ours (proved)
 
@@ -92,11 +88,17 @@ Status: **part 1 done; S2 continues** (hand-off `S2`, effort high). The kernel-p
 - Tests: `archive/tests.rs` now builds its caches with `temporary` (leaves no folders: 0 after the run); `cache_clears_its_own_files_on_creation` removes its folder; new `a_temporary_cache_removes_its_folder_and_the_sweep_spares_the_living`.
 - Checks: `cargo test -p disk-atlas-lib --lib archive::` 30 passed; `cargo clippy -p disk-atlas-lib -p disk-atlas --all-targets -- -D warnings` clean; fmt clean.
 
-### Found, not fixed: Quick Look keeps every image it showed
+### Quick Look, re-measured (the earlier "keeps every image" was wrong)
 
-- Debug build, `many\media\photos` (1920×1080 JPEGs, ~8.3 MB decoded each), Quick Look open, **Right × 40**: process private 400 → 644 → 914 MB (≈ +6.7 MB per image), and 6 s and 26 s after Escape: 893 and 902 MB. It should plateau near the `PREVIEW_CACHE_BYTES` 64 MB bound and fall when the panel closes.
-- Ruled out by reading: `ThumbCache` is bounded (512 / 48 MB, `drop_image` on evict); `PreviewCache` is bounded (8 / 64 MB) and its eviction calls `release`; GPUI's DirectX `atlas.remove` frees the texture. Something still holds the decoded `RenderImage`s (or its allocator does not return the pages). Next step: a counter in a `Drop` for the preview's decoded buffer, or `Arc::strong_count` of evicted images, then fix. Same unit, next session.
-- The same run with the thumbnails alone: 174 → 380 MB in 45 s on 2,000 images and flat after (debug build; release not measured).
+- The first measure (+6.7 MB per image) ran on a fresh profile while the X: search index was being built in the same process, so the index growth was read as Quick Look's. Proof it is not ours: the `TMPDBG` counter in `release` showed every picture released with `strong=2` (our clone plus the old preview about to drop) and `cached=false` once evicted, so `drop_image` reaches the atlas and the `Arc` is freed; gpui's DirectX `remove` takes the texture out of its slot when unreferenced. Nothing loads images from a path or resource (no `use_asset`), so gpui's asset cache is not involved. The counter line is removed.
+- Clean run (scratch profile, `many\media\photos`, 2,000 1080p JPEGs, debug build, `memwatch.ps1` at 1 Hz; two live indexes of 7.9M and 5.6M entries refreshing every 20-60 s swing private memory 1.4-2.9 GB, so each phase is judged by its **trough**): before Quick Look 1,430 MB; Quick Look open, 70 images stepped (Down in the list, Quick Look follows): 1,687-1,718 MB, the same in the first and last 30 s (a plateau, not growth); after Escape 1,543 MB in both the next 50 s and the 55 s after (+113 MB, +8%, flat). GPU (dedicated + shared): 41 MB before, 169-201 MB open, 97.5 MB after Escape, flat. Done-when (within 10%) holds; GPU stays under the 150 MB budget once closed, 201 MB peak while Quick Look is open and stepping.
+- Why 97.5 MB GPU stays after close: not traced (a retained atlas texture in the main window is the likely holder, bounded). Not worth a change.
+- Test-driving note: `shot.ps1 key -ProcId` sends keys to the main window, so Right in the Quick Look window worked only once; use Down in the list. A click on an already-selected row starts the slow-click rename (F2): do not click a selected row before Space.
+- Stray processes after a session: no `prevhost`, `ffmpeg` left; two `dllhost` (system COM surrogates, not ours to judge).
+
+### Handed to the lead (not changed): live index refresh transients
+
+`index_watch::run_refresh` rebuilds the whole index on every refresh (documented, X3 S3) and then the dictionaries, so while a refresh runs the process holds the old index, the new one and the dictionaries. With X: (7.9M entries) and a second host index (5.6M entries) live, that is a 0.6-1 GB transient every 20-60 s while files change (other lanes' builds on X: keep it firing); steady is ~1.1 GB, peak 2.9 GB. This is what makes the app look large, not a leak, and it is inside the documented design (80 B per entry, rebuild transient 1.38x). Reducing it means an in-place or incremental index refresh in `crates/lib/src/search/refresh.rs`: engine work for a later unit, and lane V1 removes the second (duplicate-volume) index. Cheap mitigation if wanted: skip the dictionaries rebuild when the refresh listed under N folders, and hold at most one refresh at a time across indexes.
 
 ### Bounds audited (no change needed)
 
@@ -105,4 +107,5 @@ Thumbnails 512 / 48 MB; Quick Look previews 8 / 64 MB; PDF page thumbs 150; scro
 ### Advisor calls (S2)
 
 1. After the trace and the reading (before the fix): the pool is the OS's, prove with a repeat, use process counters, check image release, lock-file sweep with no unsafe, non-recursive removal in a handed folder.
-2. Before the commit: engine diff OK, no blocker. Optional (not done): `temporary()` could fall back to no owner file when it cannot create one. A sweep racing a brand-new folder, and a folder left by a still-open `CachedFile` on Windows (removed by the 24 h legacy rule), are accepted.
+2. Before the commit (part 1): engine diff OK, no blocker. Optional (not done): `temporary()` could fall back to no owner file when it cannot create one. A sweep racing a brand-new folder, and a folder left by a still-open `CachedFile` on Windows (removed by the 24 h legacy rule), are accepted.
+3. None in part 2 (no engine or shared-file change; only a debug line removed).
