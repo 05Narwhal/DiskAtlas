@@ -8,7 +8,7 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd)
 d=${DESTDIR:-}
 [ -n "$d" ] || [ "$(id -u)" = 0 ] || { echo "run as root: sudo $0" >&2; exit 1; }
-files="usr/bin/disk-atlas usr/bin/disk-atlas-helper usr/lib/disk-atlas/ffmpeg usr/lib/disk-atlas/ffprobe usr/lib/disk-atlas/libpdfium.so
+files="usr/bin/disk-atlas usr/bin/atlas usr/bin/disk-atlas-helper usr/lib/disk-atlas/ffmpeg usr/lib/disk-atlas/ffprobe usr/lib/disk-atlas/libpdfium.so
 usr/share/applications/disk-atlas.desktop usr/share/icons/hicolor/256x256/apps/disk-atlas.png
 usr/share/polkit-1/actions/org.diskatlas.helper.policy usr/share/xdg-desktop-portal/portals/diskatlas.portal
 usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.diskatlas.service"

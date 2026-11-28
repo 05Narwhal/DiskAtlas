@@ -185,6 +185,41 @@ impl Workspace {
         self.sync_tabs(cx);
     }
 
+    /// `atlas [path]` and `atlas search <text> [--in <path>]`: a new tab (unless this is a window
+    /// just opened for it) on `folder`, then the search for `search` there.
+    pub fn open_from_command_line(
+        &mut self,
+        folder: Option<std::path::PathBuf>,
+        search: Option<String>,
+        new_tab: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.command_search = None;
+        if new_tab {
+            self.new_tab(cx);
+        }
+        match (folder, search) {
+            // The folder loads first: a search begun now would end when the folder changes.
+            (Some(folder), Some(text)) => {
+                self.command_search = Some((folder.clone(), text));
+                self.open_host_folder(folder, cx);
+            }
+            (Some(folder), None) => self.open_host_folder(folder, cx),
+            (None, Some(text)) => self.start_search(text, cx),
+            (None, None) => {}
+        }
+    }
+
+    /// Types `text` into the search box and searches.
+    pub(super) fn start_search(&mut self, text: String, cx: &mut Context<Self>) {
+        self.search_field
+            .update(cx, |field, cx| field.set_text(&text, cx));
+        self.search.update(cx, |search, cx| {
+            search.activate(cx);
+            search.set_text(text.into(), cx);
+        });
+    }
+
     /// Closes the tab `id`; the last tab closes the window.
     pub fn close_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
         match self.tabs.close(id) {

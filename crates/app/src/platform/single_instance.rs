@@ -55,6 +55,13 @@ pub enum Request {
     /// Open a new main window, on this path (as `Open` reads it) or on the active window's
     /// folder. On the wire: `+`, then the path, if any.
     NewWindow { path: Option<PathBuf> },
+    /// `atlas [path]` and `atlas search <text> [--in <path>]` (Y1 V3): a new tab of the active
+    /// window on `path`, then the search for `search` there. On the wire: `@`, the path, a tab,
+    /// the search text (either may be empty).
+    Tab {
+        path: Option<PathBuf>,
+        search: Option<String>,
+    },
     /// Nothing: a launch that only claims the instance (`--background`). On the wire: `~`.
     Wake,
     /// End the process. In-process only (the resident window's quit message, Settings): it has no
@@ -85,6 +92,42 @@ pub const NEW_WINDOW_FLAG: &str = "--new-window";
 /// The flag that shows a file in its folder with the file selected.
 pub const SELECT_FLAG: &str = "--select";
 
+/// The flag that opens the path in a new tab (the `atlas` command).
+pub const TAB_FLAG: &str = "--tab";
+/// The flag that opens a search for its value (the `atlas search` command).
+pub const SEARCH_FLAG: &str = "--search";
+/// The flag that gives the folder a `--search` looks in.
+pub const IN_FLAG: &str = "--in";
+
+/// The request an `atlas` command line makes: `--tab [path]`, or `--search <text> [--in <path>]`.
+/// `None` when the line has neither flag.
+pub fn tab_request(args: &[OsString]) -> Option<Request> {
+    let value_of = |flag: &str| {
+        args.iter()
+            .position(|arg| arg == flag)
+            .and_then(|at| args.get(at + 1))
+            .filter(|value| !is_flag(value))
+    };
+    let searching = args.iter().any(|arg| arg == SEARCH_FLAG);
+    if !searching && !args.iter().any(|arg| arg == TAB_FLAG) {
+        return None;
+    }
+    let search = value_of(SEARCH_FLAG)
+        .map(|text| text.to_string_lossy().into_owned())
+        .filter(|text| !text.trim().is_empty());
+    let path = if searching {
+        value_of(IN_FLAG).cloned()
+    } else {
+        // The first argument that is neither a flag nor the value of one.
+        args.iter()
+            .enumerate()
+            .find(|(at, arg)| !is_flag(arg) && !(*at > 0 && args[*at - 1] == IN_FLAG))
+            .map(|(_, arg)| arg.clone())
+    }
+    .map(|arg| std::path::absolute(&arg).unwrap_or_else(|_| PathBuf::from(arg)));
+    Some(Request::Tab { path, search })
+}
+
 /// The path among the command-line arguments (without the program name): the first one that is
 /// not a `--flag`. Flags belong to other units.
 pub fn path_arg(args: impl IntoIterator<Item = OsString>) -> Option<OsString> {
@@ -99,7 +142,13 @@ pub fn is_flag(arg: &OsString) -> bool {
 /// True for a `--flag` that belongs to another mode (not `--new-window`, `--select` or
 /// `--background`, which are this mode; `--agent` is the old name of `--background`).
 pub fn is_other_mode_flag(arg: &OsString) -> bool {
-    is_flag(arg) && arg != NEW_WINDOW_FLAG && arg != SELECT_FLAG && !is_background_flag(arg)
+    is_flag(arg)
+        && arg != NEW_WINDOW_FLAG
+        && arg != SELECT_FLAG
+        && arg != TAB_FLAG
+        && arg != SEARCH_FLAG
+        && arg != IN_FLAG
+        && !is_background_flag(arg)
 }
 
 /// True for `--background` and its old name `--agent`.
@@ -140,6 +189,13 @@ pub fn parse_message(bytes: &[u8]) -> Option<Request> {
             return None;
         }
         Request::Select(PathBuf::from(path))
+    } else if let Some(rest) = text.strip_prefix('@') {
+        let (path, search) = rest.split_once('\t').unwrap_or((rest, ""));
+        let (path, search) = (path.trim(), search.trim());
+        Request::Tab {
+            path: (!path.is_empty()).then(|| PathBuf::from(path)),
+            search: (!search.is_empty()).then(|| search.to_owned()),
+        }
     } else if let Some(path) = text.strip_prefix('+') {
         let path = path.trim();
         Request::NewWindow {
@@ -271,6 +327,15 @@ pub(crate) fn forward(request: &Request) -> std::io::Result<()> {
         Request::NewWindow { path: Some(path) } => format!("+{}", path.to_string_lossy()),
         Request::NewWindow { path: None } => "+".to_owned(),
         Request::Wake => "~".to_owned(),
+        Request::Tab { path, search } => format!(
+            "@{}\t{}",
+            path.as_ref()
+                .map_or(String::new(), |p| p.to_string_lossy().into_owned()),
+            search
+                .as_deref()
+                .unwrap_or("")
+                .replace(['\t', '\n', '\r'], " ")
+        ),
         Request::Quit => return Err(std::io::Error::other("quit cannot be sent")),
     };
     if line.len() >= MAX_MESSAGE || line.contains(['\n', '\r', '\0']) {
@@ -327,6 +392,24 @@ fn accept_loop(listener: &interprocess::local_socket::Listener, sender: &Request
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_atlas_flags_make_a_tab_request() {
+        let args = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(tab_request(&args(&["C:\\a"])), None);
+        let Some(Request::Tab { path, search }) = tab_request(&args(&["--tab", "C:\\a"])) else {
+            panic!("a tab request");
+        };
+        assert_eq!((path, search), (Some(PathBuf::from("C:\\a")), None));
+        // The search text is never taken for a path.
+        let Some(Request::Tab { path, search }) =
+            tab_request(&args(&["--search", "two words", "--in", "C:\\b"]))
+        else {
+            panic!("a tab request");
+        };
+        assert_eq!(path, Some(PathBuf::from("C:\\b")));
+        assert_eq!(search.as_deref(), Some("two words"));
+    }
+
     use super::*;
 
     #[test]
@@ -352,6 +435,20 @@ mod tests {
         // `~` only claims the instance. A path that merely starts with it is a path, and nothing
         // on the wire makes the running instance quit.
         assert_eq!(parse_message(b"~"), Some(Request::Wake));
+        assert_eq!(
+            parse_message(b"@C:\\a\tfind me"),
+            Some(Request::Tab {
+                path: Some(PathBuf::from("C:\\a")),
+                search: Some("find me".into())
+            })
+        );
+        assert_eq!(
+            parse_message(b"@\t"),
+            Some(Request::Tab {
+                path: None,
+                search: None
+            })
+        );
         assert_eq!(
             parse_message(
                 b" ~

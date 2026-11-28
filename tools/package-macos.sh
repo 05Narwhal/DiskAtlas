@@ -44,7 +44,7 @@ tar -xzf "$pdfium" -C "$work/unpack" lib/libpdfium.dylib LICENSE
 
 app="$work/dmg/Disk Atlas.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/licenses"
-install -m 0755 "$bin/disk-atlas" "$work/unpack/ffmpeg" "$work/unpack/ffprobe" "$app/Contents/MacOS/"
+install -m 0755 "$bin/disk-atlas" "$bin/atlas" "$work/unpack/ffmpeg" "$work/unpack/ffprobe" "$app/Contents/MacOS/"
 install -m 0755 "$work/unpack/lib/libpdfium.dylib" "$app/Contents/MacOS/"
 cp LICENSE "$app/Contents/Resources/licenses/DiskAtlas-GPL-3.0.txt"
 cp "$work/unpack/LICENSE" "$app/Contents/Resources/licenses/pdfium-LICENSE.txt"

@@ -44,7 +44,7 @@ if (-not $SkipBuild) {
     if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 }
 $bin = Join-Path $root "target\$profileDir"
-foreach ($name in 'disk-atlas.exe', 'disk-atlas-helper.exe', 'disk-atlas-setup.exe', 'disk-atlas-pack.exe') {
+foreach ($name in 'disk-atlas.exe', 'atlas.exe', 'disk-atlas-helper.exe', 'disk-atlas-setup.exe', 'disk-atlas-pack.exe') {
     if (-not (Test-Path (Join-Path $bin $name))) { throw "missing $name in $bin" }
 }
 if ($hasService -and -not (Test-Path (Join-Path $bin 'disk-atlas-index.exe'))) { throw "missing disk-atlas-index.exe in $bin" }
@@ -53,6 +53,7 @@ if ($hasService -and -not (Test-Path (Join-Path $bin 'disk-atlas-index.exe'))) {
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force (Join-Path $stage 'licenses') | Out-Null
 Copy-Item (Join-Path $bin 'disk-atlas.exe') $stage
+Copy-Item (Join-Path $bin 'atlas.exe') $stage
 Copy-Item (Join-Path $bin 'disk-atlas-helper.exe') $stage
 if ($hasService) { Copy-Item (Join-Path $bin 'disk-atlas-index.exe') $stage }
 

@@ -13,6 +13,11 @@ readme = "../../README.md"
 name = "disk-atlas"
 path = "src/main.rs"
 
+# `atlas [path]` and `atlas search <text>`: the command-line door (Y1 V3); std only.
+[[bin]]
+name = "atlas"
+path = "src/bin_atlas.rs"
+
 [dependencies]
 gpui.workspace = true
 disk-atlas-lib.workspace = true

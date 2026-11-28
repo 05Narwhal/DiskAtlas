@@ -154,6 +154,8 @@ pub struct Workspace {
     tab_strip: Entity<TabStrip>,
     /// What the window's close button runs; closing the last tab runs it too.
     close_guard: CloseGuard,
+    /// `atlas search <text> --in <folder>`: the search starts once the folder is shown.
+    command_search: Option<(std::path::PathBuf, String)>,
     sidebar: Entity<Sidebar>,
     storage_bar: Entity<StorageBar>,
     explorer: Entity<Explorer>,
@@ -327,6 +329,12 @@ impl Workspace {
             }
             let here = navigation.read(cx).current().cloned();
             let path = here.and_then(|here| this.sources.read(cx).host_path_of(&here));
+            if let Some((folder, _)) = &this.command_search
+                && path.as_deref() == Some(folder.as_path())
+                && let Some((_, text)) = this.command_search.take()
+            {
+                this.start_search(text, cx);
+            }
             if let Some(path) = path.and_then(|path| path.to_str().map(str::to_owned))
                 && crate::state::settings::Settings::get(cx).dynamic("start.last")
                     != Some(path.as_str())
@@ -567,6 +575,7 @@ impl Workspace {
             tabs: tabs::first(),
             tab_strip,
             close_guard,
+            command_search: None,
             sidebar,
             storage_bar,
             explorer,

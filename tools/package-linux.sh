@@ -28,7 +28,7 @@ fi
 version=$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -1)
 [ -n "$version" ] || { echo "no workspace version in Cargo.toml" >&2; exit 1; }
 bin="${PACKAGE_BIN:-$root/target/release}"
-for name in disk-atlas disk-atlas-helper; do
+for name in disk-atlas atlas disk-atlas-helper; do
     [ -x "$bin/$name" ] || { echo "missing $name in $bin" >&2; exit 1; }
 done
 
@@ -50,7 +50,7 @@ install -d "$stage/usr/bin" "$stage/usr/lib/disk-atlas" "$stage/usr/share/doc/di
     "$stage/usr/share/applications" "$stage/usr/share/icons/hicolor/256x256/apps" \
     "$stage/usr/share/polkit-1/actions" "$stage/usr/share/xdg-desktop-portal/portals" \
     "$stage/usr/share/dbus-1/services"
-install -m 0755 "$bin/disk-atlas" "$bin/disk-atlas-helper" "$stage/usr/bin/"
+install -m 0755 "$bin/disk-atlas" "$bin/atlas" "$bin/disk-atlas-helper" "$stage/usr/bin/"
 install -m 0755 "$ffdir/ffmpeg" "$ffdir/ffprobe" "$stage/usr/lib/disk-atlas/"
 install -m 0755 "$work/unpack/lib/libpdfium.so" "$stage/usr/lib/disk-atlas/"
 install -m 0644 packaging/linux/diskatlas.desktop "$stage/usr/share/applications/disk-atlas.desktop"

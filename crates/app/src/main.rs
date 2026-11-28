@@ -227,6 +227,7 @@ fn serve(cx: &mut App, request: Request) {
         Request::Open(_) => "open",
         Request::Select(_) => "select",
         Request::NewWindow { .. } => "new-window",
+        Request::Tab { .. } => "tab",
     });
     match request {
         Request::Wake => {}
@@ -286,6 +287,31 @@ fn serve(cx: &mut App, request: Request) {
                         if let Some(path) = path {
                             workspace.show_host_path(&path, cx);
                         }
+                        window.activate_window();
+                    })
+                    .ok();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        Request::Tab { path, search } => {
+            // A resident process with no window opens one; its first tab is the one used.
+            let fresh = active_workspace(cx).is_none();
+            if fresh && open_main_window(cx, None).is_none() {
+                return;
+            }
+            cx.spawn(async move |cx| {
+                let folder = cx
+                    .background_executor()
+                    .spawn(async move { path.and_then(|path| resolve_folder(&path)) })
+                    .await;
+                cx.update(|cx| {
+                    let Some(main) = active_workspace(cx) else {
+                        return;
+                    };
+                    main.update(cx, |workspace, window, cx| {
+                        workspace.open_from_command_line(folder, search, !fresh, cx);
                         window.activate_window();
                     })
                     .ok();
@@ -357,6 +383,9 @@ fn main() {
             .map(|start| std::path::absolute(start).unwrap_or_else(|_| start.clone()))
             .map_or(Request::Show, Request::Open),
         None if background => Request::Wake,
+        None if single_instance::tab_request(&args).is_some() => {
+            single_instance::tab_request(&args).unwrap_or(Request::Show)
+        }
         None => {
             let select = args.iter().any(|arg| arg == single_instance::SELECT_FLAG);
             let path = single_instance::path_arg(args)

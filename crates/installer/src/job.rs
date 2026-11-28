@@ -651,7 +651,7 @@ fn uninstall_with(
     for link in &manifest.shortcuts {
         remove_file(link).ok();
     }
-    win::unregister(scope);
+    win::unregister(scope, dir);
     if !keep_data {
         for data in data_dirs() {
             fs::remove_dir_all(&data).ok();

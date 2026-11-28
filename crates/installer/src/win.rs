@@ -96,11 +96,14 @@ pub fn register(scope: Scope, info: &Registration<'_>) -> Result<()> {
     let (paths, _) = root.create_subkey(APP_PATHS)?;
     paths.set_value("", &exe.display().to_string())?;
     paths.set_value("Path", &info.dir.display().to_string())?;
+    // `atlas` on the command line (Y1 V3). A PATH that cannot be written is not a failed install.
+    add_to_path(scope, info.dir).ok();
     Ok(())
 }
 
 /// Removes both keys; a key that is not there is not an error.
-pub fn unregister(scope: Scope) {
+pub fn unregister(scope: Scope, dir: &Path) {
+    remove_from_path(scope, dir);
     let root = hive(scope);
     root.delete_subkey_all(UNINSTALL).ok();
     root.delete_subkey_all(APP_PATHS).ok();
@@ -275,6 +278,104 @@ pub fn delete_later(file: &Path) -> Result<()> {
         .context("scheduling the cleanup")
 }
 
+/// The `Environment` key that holds the `Path` this scope's processes start with.
+fn env_key(scope: Scope) -> (RegKey, &'static str) {
+    match scope {
+        Scope::All => (
+            RegKey::predef(HKEY_LOCAL_MACHINE),
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        ),
+        Scope::User => (RegKey::predef(HKEY_CURRENT_USER), "Environment"),
+    }
+}
+
+/// `path` with `dir` added at the end, unless an entry already names it (case and a trailing
+/// slash do not matter). `None` when nothing changes.
+fn path_with(path: &str, dir: &str) -> Option<String> {
+    let same = |entry: &str| {
+        entry
+            .trim()
+            .trim_end_matches('\\')
+            .eq_ignore_ascii_case(dir)
+    };
+    if path.split(';').any(same) {
+        return None;
+    }
+    let base = path.trim_end_matches(';');
+    Some(if base.is_empty() {
+        dir.to_owned()
+    } else {
+        format!("{base};{dir}")
+    })
+}
+
+/// `path` without any entry that names `dir`. `None` when nothing was there.
+fn path_without(path: &str, dir: &str) -> Option<String> {
+    let same = |entry: &str| {
+        entry
+            .trim()
+            .trim_end_matches('\\')
+            .eq_ignore_ascii_case(dir)
+    };
+    if !path.split(';').any(same) {
+        return None;
+    }
+    Some(
+        path.split(';')
+            .filter(|entry| !same(entry))
+            .collect::<Vec<_>>()
+            .join(";"),
+    )
+}
+
+fn write_path(scope: Scope, edit: impl Fn(&str) -> Option<String>) -> Result<()> {
+    use winreg::RegValue;
+    use winreg::enums::{REG_EXPAND_SZ, REG_SZ};
+    let (root, name) = env_key(scope);
+    let key = root.open_subkey_with_flags(name, KEY_READ | KEY_SET_VALUE)?;
+    let (current, kind) = match key.get_raw_value("Path") {
+        Ok(raw) => {
+            let text = String::from_utf16_lossy(
+                &raw.bytes
+                    .as_chunks::<2>().0.iter()
+                    .map(|pair| u16::from_le_bytes(*pair))
+                    .collect::<Vec<_>>(),
+            );
+            (text.trim_end_matches('\0').to_owned(), raw.vtype)
+        }
+        Err(_) => (String::new(), REG_EXPAND_SZ),
+    };
+    let Some(next) = edit(&current) else {
+        return Ok(());
+    };
+    // The value's own type is kept: an expandable Path stays expandable.
+    let kind = if kind == REG_SZ {
+        REG_SZ
+    } else {
+        REG_EXPAND_SZ
+    };
+    let bytes: Vec<u8> = next
+        .encode_utf16()
+        .chain(Some(0))
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    key.set_raw_value("Path", &RegValue { bytes: bytes.into(), vtype: kind })?;
+    running::announce_environment();
+    Ok(())
+}
+
+/// Puts the install folder on `Path` (this scope's), so `atlas` works in a new terminal.
+pub fn add_to_path(scope: Scope, dir: &Path) -> Result<()> {
+    let dir = dir.display().to_string();
+    write_path(scope, |path| path_with(path, dir.trim_end_matches('\\')))
+}
+
+/// Takes the install folder off `Path` again; no other entry is touched.
+pub fn remove_from_path(scope: Scope, dir: &Path) {
+    let dir = dir.display().to_string();
+    write_path(scope, |path| path_without(path, dir.trim_end_matches('\\'))).ok();
+}
+
 /// Asking a running Disk Atlas (in this session) to quit, so its exe can be replaced.
 #[allow(unsafe_code)]
 pub mod running {
@@ -286,8 +387,29 @@ pub mod running {
         OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowExW, GetWindowThreadProcessId, HWND_MESSAGE, PostMessageW, WM_CLOSE,
+        FindWindowExW, GetWindowThreadProcessId, HWND_BROADCAST, HWND_MESSAGE, PostMessageW,
+        SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_CLOSE, WM_SETTINGCHANGE,
     };
+
+    /// Tells running programs (Explorer, so the terminals it starts) that the environment
+    /// changed. Each window gets at most a second.
+    pub fn announce_environment() {
+        let name: Vec<u16> = "Environment".encode_utf16().chain(Some(0)).collect();
+        let mut result = 0usize;
+        // SAFETY: `name` is NUL-terminated and outlives the call; `result` is a valid out
+        // pointer; a broadcast with a timeout and `SMTO_ABORTIFHUNG` cannot block on a hung window.
+        unsafe {
+            SendMessageTimeoutW(
+                HWND_BROADCAST,
+                WM_SETTINGCHANGE,
+                0,
+                name.as_ptr() as isize,
+                SMTO_ABORTIFHUNG,
+                1000,
+                &mut result,
+            );
+        }
+    }
 
     /// The app's resident hook window (`crates/app/src/platform/resident.rs` `WINDOW_CLASS`).
     const RESIDENT_CLASS: &str = "DiskAtlasResident";
@@ -366,6 +488,29 @@ pub mod running {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_edits_add_once_and_remove_only_ours() {
+        let p = |text: &str| text.replace('|', "\\");
+        let dir = p("C:|Program Files|Disk Atlas");
+        assert_eq!(path_with("", &dir).as_deref(), Some(dir.as_str()));
+        assert_eq!(
+            path_with(&p("C:|a;C:|b;"), &dir),
+            Some(p("C:|a;C:|b;C:|Program Files|Disk Atlas"))
+        );
+        assert_eq!(
+            path_with(&p("C:|a;c:|program files|disk atlas|"), &dir),
+            None
+        );
+        assert_eq!(
+            path_without(&p("C:|a;C:|Program Files|Disk Atlas;C:|b"), &dir),
+            Some(p("C:|a;C:|b"))
+        );
+        assert_eq!(
+            path_without(&p("C:|a;C:|Program Files|Disk Atlas2"), &dir),
+            None
+        );
+    }
 
     #[test]
     fn only_our_run_values_count_as_ours() {
