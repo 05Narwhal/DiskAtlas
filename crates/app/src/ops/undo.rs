@@ -196,6 +196,10 @@ fn relocate_all<'a>(pairs: impl Iterator<Item = (&'a PathBuf, &'a PathBuf)>) -> 
 /// Moves `from` to `to`: a rename, or across volumes a copy, a size check, then removing the
 /// original (as [`super::move_into`] does).
 fn relocate(from: &Path, to: &Path) -> std::io::Result<()> {
+    // A merged move may have removed the folder the item came from.
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     match std::fs::rename(from, to) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {

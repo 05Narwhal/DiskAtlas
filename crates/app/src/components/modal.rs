@@ -28,16 +28,26 @@
 //!   `PromptLevel::Critical` alert and when Cancel is listed first, else on the first button.
 //! - **Tab**, **Shift+Tab**, **Left** and **Right** move between the checkbox, Details and the
 //!   buttons; **Space** works like Enter.
+//! - The conflict dialog (Y2 D3, item 24) uses two more extras: `options` draws the first
+//!   buttons as large rows (step 1, "Replace or skip files"), and `chooser` draws the grid of
+//!   step 2 ("Which files do you want to keep?"; rules in [`super::conflict_list`]). In the grid
+//!   the arrows move a cursor, **Space** ticks, **Enter** continues, **Esc** cancels.
 //! - Optional extras, given with [`with_extras`] just before the `prompt` call: facts (two
 //!   lines such as the existing and the new file's size and date), a "Do this for all"
 //!   checkbox (read the answer with [`checked`]) and a Details disclosure for an error's text.
 
+use std::ops::Range;
+
+use gpui::prelude::FluentBuilder as _;
+
 use gpui::{
     AnimationExt, App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, Global,
     InteractiveElement, IntoElement, KeyBinding, ParentElement, PromptButton, PromptHandle,
-    PromptLevel, PromptResponse, Render, RenderablePromptHandle, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    PromptLevel, PromptResponse, Render, RenderablePromptHandle, ScrollStrategy, SharedString,
+    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, px, uniform_list,
 };
+
+use super::conflict_list::{Chooser, Move, Picks};
 
 use crate::theme::{
     Appearance, Theme, fonts, motion,
@@ -61,6 +71,13 @@ gpui::actions!(
         Next,
         /// Moves the focus back.
         Previous,
+        /// Space: toggles the box under the cursor, else activates like Enter.
+        Toggle,
+        /// Arrow keys: move through the chooser's grid, else move the focus.
+        Up,
+        Down,
+        Left,
+        Right,
     ]
 );
 
@@ -72,6 +89,7 @@ pub struct Fact {
 }
 
 impl Fact {
+    #[allow(dead_code)] // the conflict dialog moved to the chooser; other callers may want facts
     pub fn new(label: impl Into<SharedString>, value: impl Into<SharedString>) -> Self {
         Self {
             label: label.into(),
@@ -81,8 +99,12 @@ impl Fact {
 }
 
 /// What a modal can show besides its message, detail and buttons.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default)]
 pub struct Extras {
+    /// Titles and details of the first buttons, drawn as large rows instead of buttons.
+    pub options: Vec<(SharedString, SharedString)>,
+    /// A list of clashing files to tick; the answer is left in the chooser's `result`.
+    pub chooser: Option<Chooser>,
     /// Lines under the detail, e.g. the two files of a name clash.
     pub facts: Vec<Fact>,
     /// The label of a checkbox ("Do this for all"); `None` shows no checkbox.
@@ -106,11 +128,13 @@ pub fn install(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", Dismiss, Some(MODAL)),
         KeyBinding::new("enter", Activate, Some(MODAL)),
-        KeyBinding::new("space", Activate, Some(MODAL)),
+        KeyBinding::new("space", Toggle, Some(MODAL)),
         KeyBinding::new("tab", Next, Some(MODAL)),
-        KeyBinding::new("right", Next, Some(MODAL)),
+        KeyBinding::new("right", Right, Some(MODAL)),
+        KeyBinding::new("down", Down, Some(MODAL)),
         KeyBinding::new("shift-tab", Previous, Some(MODAL)),
-        KeyBinding::new("left", Previous, Some(MODAL)),
+        KeyBinding::new("left", Left, Some(MODAL)),
+        KeyBinding::new("up", Up, Some(MODAL)),
     ]);
     cx.set_prompt_builder(build);
 }
@@ -160,6 +184,10 @@ fn build(
 /// What the keyboard can rest on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stop {
+    /// The chooser's grid (and its header boxes).
+    Grid,
+    /// "Skip N files with the same date and size".
+    Same,
     Check,
     More,
     Button(usize),
@@ -220,6 +248,11 @@ struct Modal {
     safe: usize,
     ticked: bool,
     more_open: bool,
+    /// The chooser's ticks, cursor (row -1 is the header) and scroll.
+    picks: Picks,
+    cursor: (isize, usize),
+    scroll: UniformListScrollHandle,
+    visible: Range<usize>,
     /// The button chosen while the modal fades out; input is ignored meanwhile.
     leaving: Option<usize>,
 }
@@ -234,6 +267,14 @@ impl Modal {
         cx: &mut Context<Self>,
     ) -> Self {
         let safe = safe_button(actions);
+        let picks = Picks::new(
+            extras
+                .chooser
+                .as_ref()
+                .map(|chooser| chooser.rows.iter().map(|row| row.same).collect())
+                .unwrap_or_default(),
+        );
+        let in_grid = extras.chooser.is_some();
         Self {
             level,
             message: message.to_owned().into(),
@@ -243,16 +284,30 @@ impl Modal {
             actions: actions.to_vec(),
             extras,
             focus: cx.focus_handle(),
-            at: Stop::Button(first_focus(level, safe)),
+            at: if in_grid {
+                Stop::Grid
+            } else {
+                Stop::Button(first_focus(level, safe))
+            },
             safe,
             ticked: false,
             more_open: false,
+            picks,
+            cursor: (0, 0),
+            scroll: UniformListScrollHandle::new(),
+            visible: 0..0,
             leaving: None,
         }
     }
 
     fn stops(&self) -> Vec<Stop> {
         let mut stops = Vec::new();
+        if self.extras.chooser.is_some() {
+            stops.push(Stop::Grid);
+            if self.picks.same_count() > 0 {
+                stops.push(Stop::Same);
+            }
+        }
         if self.extras.check.is_some() {
             stops.push(Stop::Check);
         }
@@ -280,8 +335,57 @@ impl Modal {
         .detach();
     }
 
+    /// Continue of the chooser: needs one box ticked; leaves the ticks for the caller.
+    fn proceed(&mut self, cx: &mut Context<Self>) {
+        if !self.picks.any() {
+            return;
+        }
+        if let Some(chooser) = &self.extras.chooser
+            && let Ok(mut slot) = chooser.result.lock()
+        {
+            *slot = self.picks.ticks().to_vec();
+        }
+        self.choose(0, cx);
+    }
+
+    /// Moves the grid's cursor, scrolling it into view.
+    fn move_cursor(&mut self, key: Move, cx: &mut Context<Self>) {
+        self.cursor = super::conflict_list::step(self.cursor, key, self.picks.len());
+        if let Ok(row) = usize::try_from(self.cursor.0)
+            && !self.visible.contains(&row)
+        {
+            self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        }
+        cx.notify();
+    }
+
+    /// An arrow key: the grid's cursor when it has the focus, else the focus moves on (Up and
+    /// Left back, Down and Right forward).
+    fn arrow(&mut self, key: Move, cx: &mut Context<Self>) {
+        if self.extras.chooser.is_some() && self.at == Stop::Grid {
+            self.move_cursor(key, cx);
+        } else {
+            let forward = matches!(key, Move::Down | Move::Right);
+            self.at = step(&self.stops(), self.at, forward);
+            cx.notify();
+        }
+    }
+
+    /// Ticks the box at `(row, column)`; the header row (`-1`) ticks its whole column.
+    fn toggle_cell(&mut self, row: isize, column: usize, cx: &mut Context<Self>) {
+        self.at = Stop::Grid;
+        self.cursor = (row, column);
+        match usize::try_from(row) {
+            Ok(row) => self.picks.toggle(row, column),
+            Err(_) => self.picks.toggle_column(column),
+        }
+        cx.notify();
+    }
+
     fn activate(&mut self, at: Stop, cx: &mut Context<Self>) {
         match at {
+            Stop::Grid => self.proceed(cx),
+            Stop::Same => self.picks.toggle_same(),
             Stop::Check => self.ticked = !self.ticked,
             Stop::More => self.more_open = !self.more_open,
             Stop::Button(ix) => self.choose(ix, cx),
@@ -296,6 +400,8 @@ impl Modal {
         let label = self.actions[ix].label().clone();
         let focused = self.at == Stop::Button(ix);
         let danger = danger_button(self.level, self.safe, self.actions.len()) == Some(ix);
+        // Continue of the chooser waits for a decision.
+        let waiting = self.extras.chooser.is_some() && ix == 0 && !self.picks.any();
         let (bg, fg) = if danger {
             (colors.log_error, colors.sheet)
         } else if ix == self.safe {
@@ -319,9 +425,217 @@ impl Modal {
             .whitespace_nowrap()
             .cursor_pointer()
             .hover(|style| style.opacity(0.85))
+            .when(waiting, |button| button.opacity(0.45))
             .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if ix == 0 && this.extras.chooser.is_some() {
+                    this.proceed(cx);
+                } else {
+                    this.activate(Stop::Button(ix), cx);
+                }
+            }))
+            .into_any_element()
+    }
+
+    /// One of the large rows of step 1: a title and what it does.
+    fn option_row(&self, ix: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let colors = Theme::get(cx).colors;
+        let (title, detail) = self.extras.options[ix].clone();
+        let focused = self.at == Stop::Button(ix);
+        div()
+            .id(("modal-option", ix))
+            .flex()
+            .flex_col()
+            .gap(space::S4)
+            .px(space::S16)
+            .py(space::S12)
+            .rounded(radius::field())
+            .border_1()
+            .border_color(if focused { colors.ink } else { colors.line })
+            .bg(colors.field)
+            .cursor_pointer()
+            .hover(|style| style.bg(colors.well))
+            .child(
+                div()
+                    .text_size(text::BODY.size)
+                    .font_weight(text::HEADING.weight)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(text::SMALL.size)
+                    .text_color(colors.ink2)
+                    .child(detail),
+            )
             .on_click(cx.listener(move |this, _, _, cx| this.activate(Stop::Button(ix), cx)))
             .into_any_element()
+    }
+
+    /// A checkbox box for the chooser.
+    fn tick(&self, on: bool, focused: bool, cx: &App) -> gpui::Div {
+        let colors = Theme::get(cx).colors;
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(size::CHECKBOX)
+            .rounded(radius::mark())
+            .border_1()
+            .border_color(if focused { colors.ink } else { colors.line })
+            .bg(if on { colors.ink } else { colors.field })
+            .text_color(colors.sheet)
+            .text_size(text::SMALL.size)
+            .child(if on { "\u{2713}" } else { "" })
+    }
+
+    /// The visible rows of the chooser's list.
+    fn clash_rows(
+        &mut self,
+        range: Range<usize>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        self.visible = range.clone();
+        let colors = Theme::get(cx).colors;
+        let Some(chooser) = self.extras.chooser.clone() else {
+            return Vec::new();
+        };
+        range
+            .filter_map(|row| {
+                let data = chooser.rows.get(row)?;
+                let cell = |column: usize| {
+                    let side = if column == 0 {
+                        &data.incoming
+                    } else {
+                        &data.existing
+                    };
+                    let on = self.picks.get(row, column);
+                    let here = self.at == Stop::Grid && self.cursor == (row as isize, column);
+                    div()
+                        .id(("clash-cell", row * 2 + column))
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap(space::S12)
+                        .px(space::S12)
+                        .h_full()
+                        .cursor_pointer()
+                        .when(here, |cell| cell.bg(colors.well))
+                        .child(self.tick(on, here, cx))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .text_size(text::BODY.size)
+                                        .child(data.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .text_size(text::SMALL.size)
+                                        .text_color(colors.ink2)
+                                        .child(format!("{}  \u{b7}  {}", side.size, side.date)),
+                                ),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_cell(row as isize, column, cx);
+                        }))
+                };
+                Some(
+                    div()
+                        .id(("clash-row", row))
+                        .flex()
+                        .h(size::CHOOSER_ROW)
+                        .child(cell(0))
+                        .child(cell(1))
+                        .into_any_element(),
+                )
+            })
+            .collect()
+    }
+
+    /// The grid of step 2: column headers with their boxes, the rows, the "same" shortcut.
+    fn chooser_panel(&mut self, chooser: &Chooser, cx: &mut Context<Self>) -> gpui::Div {
+        let colors = Theme::get(cx).colors;
+        let rows = chooser.rows.len();
+        let header = |column: usize, title: String| {
+            let here = self.at == Stop::Grid && self.cursor == (-1, column);
+            div()
+                .id(("clash-head", column))
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(space::S12)
+                .px(space::S12)
+                .h(size::CONTROL)
+                .cursor_pointer()
+                .when(here, |cell| cell.bg(colors.well))
+                .child(self.tick(self.picks.column_on(column), here, cx))
+                .child(
+                    div()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_size(text::BODY.size)
+                        .font_weight(text::HEADING.weight)
+                        .child(title),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_cell(-1, column, cx)))
+        };
+        let list = uniform_list("clash-list", rows, cx.processor(Self::clash_rows))
+            .track_scroll(self.scroll.clone())
+            .h(size::CHOOSER_ROW * rows.min(size::CHOOSER_ROWS) as f32);
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .rounded(radius::well())
+            .bg(colors.well.opacity(0.5))
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .border_b_1()
+                    .border_color(colors.line)
+                    .child(header(0, format!("Files from {}", chooser.source)))
+                    .child(header(1, format!("Files already in {}", chooser.dest))),
+            )
+            .child(list);
+        if self.picks.same_count() > 0 {
+            let on = self.picks.same_skipped();
+            let focused = self.at == Stop::Same;
+            let count = self.picks.same_count();
+            panel = panel.child(
+                div()
+                    .id("clash-same")
+                    .flex()
+                    .items_center()
+                    .gap(space::S12)
+                    .px(space::S12)
+                    .h(size::CONTROL)
+                    .border_t_1()
+                    .border_color(colors.line)
+                    .cursor_pointer()
+                    .text_size(text::BODY.size)
+                    .child(self.tick(on, focused, cx))
+                    .child(format!(
+                        "Skip {count} {} with the same date and size",
+                        if count == 1 { "file" } else { "files" }
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| this.activate(Stop::Same, cx))),
+            );
+        }
+        panel
     }
 }
 
@@ -345,16 +659,26 @@ impl Render for Modal {
         let rise = if reduced { 0.0 } else { motion::FOLDER_SLIDE };
         let pass = usize::from(leaving);
 
-        let buttons: Vec<_> = (0..self.actions.len())
+        let rows = self.extras.options.len().min(self.actions.len());
+        let options: Vec<_> = (0..rows).map(|ix| self.option_row(ix, cx)).collect();
+        let buttons: Vec<_> = (rows..self.actions.len())
             .map(|ix| self.button(ix, cx))
             .collect();
+        let chooser = self.extras.chooser.clone();
+        let chooser_panel = chooser
+            .as_ref()
+            .map(|chooser| self.chooser_panel(chooser, cx));
 
         let mut panel = div()
             .id("modal-panel")
             .flex()
             .flex_col()
             .gap(space::S12)
-            .w(size::MODAL)
+            .w(if chooser.is_some() {
+                size::MODAL_WIDE
+            } else {
+                size::MODAL
+            })
             .max_w_full()
             .p(space::S24)
             .rounded(radius::sheet())
@@ -374,6 +698,12 @@ impl Render for Modal {
                     .text_color(colors.ink2)
                     .child(detail),
             );
+        }
+        if let Some(grid) = chooser_panel {
+            panel = panel.child(grid);
+        }
+        if !options.is_empty() {
+            panel = panel.child(div().flex().flex_col().gap(space::S8).children(options));
         }
         if !self.extras.facts.is_empty() {
             panel = panel.child(
@@ -494,9 +824,27 @@ impl Render for Modal {
                 this.activate(Stop::Button(safe), cx);
             }))
             .on_action(cx.listener(|this, _: &Activate, _, cx| {
-                let at = this.at;
+                // Enter: Continue from anywhere in the chooser.
+                let at = if this.extras.chooser.is_some() && this.at == Stop::Same {
+                    Stop::Grid
+                } else {
+                    this.at
+                };
                 this.activate(at, cx);
             }))
+            .on_action(cx.listener(|this, _: &Toggle, _, cx| {
+                if this.extras.chooser.is_some() && this.at == Stop::Grid {
+                    let (row, column) = this.cursor;
+                    this.toggle_cell(row, column, cx);
+                } else {
+                    let at = this.at;
+                    this.activate(at, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Up, _, cx| this.arrow(Move::Up, cx)))
+            .on_action(cx.listener(|this, _: &Down, _, cx| this.arrow(Move::Down, cx)))
+            .on_action(cx.listener(|this, _: &Left, _, cx| this.arrow(Move::Left, cx)))
+            .on_action(cx.listener(|this, _: &Right, _, cx| this.arrow(Move::Right, cx)))
             .on_action(cx.listener(|this, _: &Next, _, cx| {
                 this.at = step(&this.stops(), this.at, true);
                 cx.notify();

@@ -19,7 +19,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{Conflict, Copying, HostPath, copy_into, move_into};
+use super::{Copying, HostPath, Resolve, copy_into, move_into};
 
 /// What the job does with each item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,10 +77,11 @@ fn measure(
     items: &[HostPath],
     dir: &Path,
     op: HostOp,
-    conflict: Conflict,
+    resolve: &Resolve,
     watch: &mut dyn FnMut(Event) -> bool,
 ) -> Option<(u64, u64)> {
     let mut total = (0u64, 0u64);
+    // (what to count, where it goes): the destination tells which files a Skip leaves out.
     let mut open = Vec::new();
     for item in items {
         let (from, Some(into)) = (item.path(), folder_of(item, dir, op)) else {
@@ -89,14 +90,17 @@ fn measure(
         let Some(name) = from.file_name() else {
             continue;
         };
+        let dest = into.join(name);
+        let clash = dest.symlink_metadata().is_ok();
         let left_out = (op == HostOp::Move && from.parent() == Some(into))
-            || (conflict == Conflict::Skip && into.join(name).symlink_metadata().is_ok())
+            // Without merging, a Skip leaves the whole item out; with it, only the clashes.
+            || (!resolve.merge && resolve.default == super::Conflict::Skip && clash)
             || (from.is_dir() && into.starts_with(from));
         if !left_out {
-            open.push(from.to_path_buf());
+            open.push((from.to_path_buf(), dest));
         }
     }
-    while let Some(path) = open.pop() {
+    while let Some((path, dest)) = open.pop() {
         if !watch(Event::Check) {
             return None;
         }
@@ -107,8 +111,12 @@ fn measure(
             let Ok(entries) = std::fs::read_dir(&path) else {
                 continue;
             };
-            open.extend(entries.flatten().map(|entry| entry.path()));
-        } else if metadata.is_file() {
+            open.extend(
+                entries
+                    .flatten()
+                    .map(|entry| (entry.path(), dest.join(entry.file_name()))),
+            );
+        } else if metadata.is_file() && !(resolve.merge && resolve.skips(&dest)) {
             total.0 = total.0.saturating_add(1);
             total.1 = total.1.saturating_add(metadata.len());
         }
@@ -122,15 +130,16 @@ pub fn run(
     items: &[HostPath],
     dir: &HostPath,
     op: HostOp,
-    conflict: Conflict,
+    conflict: impl Into<Resolve>,
     watch: &mut dyn FnMut(Event) -> bool,
 ) -> Done {
+    let resolve: Resolve = conflict.into();
     let mut done = Done::default();
     // Bytes of the files already written.
     let mut written = 0u64;
     let mut measured = false;
     if op != HostOp::Move {
-        let Some((files, bytes)) = measure(items, dir.path(), op, conflict, watch) else {
+        let Some((files, bytes)) = measure(items, dir.path(), op, &resolve, watch) else {
             done.cancelled = true;
             return done;
         };
@@ -147,6 +156,9 @@ pub fn run(
         };
         let into = HostPath::external(into.to_path_buf());
         let mut target = None;
+        // What a merge made or moved inside folders that were there already.
+        let mut made_inside: Vec<PathBuf> = Vec::new();
+        let mut moved_inside: Vec<(PathBuf, PathBuf)> = Vec::new();
         let mut entries = 0u64;
         let mut stopped = false;
         let mut hear = |what: Copying<'_>| {
@@ -162,13 +174,21 @@ pub fn run(
                     } else {
                         measured = true;
                         let rest = items.get(at..).unwrap_or_default();
-                        match measure(rest, dir.path(), op, conflict, watch) {
+                        match measure(rest, dir.path(), op, &resolve, watch) {
                             Some((files, bytes)) => watch(Event::Total { files, bytes }),
                             None => false,
                         }
                     }
                 }
                 Copying::Between => watch(Event::Check),
+                Copying::Made(path) => {
+                    made_inside.push(path.to_path_buf());
+                    true
+                }
+                Copying::Relocated(from, to) => {
+                    moved_inside.push((from.to_path_buf(), to.to_path_buf()));
+                    true
+                }
                 Copying::Folder => {
                     entries = entries.saturating_add(1);
                     true
@@ -185,10 +205,13 @@ pub fn run(
             go
         };
         let result = match op {
-            HostOp::Move => move_into(item, &into, conflict, &mut hear),
-            HostOp::Copy | HostOp::Duplicate => copy_into(item, &into, conflict, &mut hear),
+            HostOp::Move => move_into(item, &into, resolve.clone(), &mut hear),
+            HostOp::Copy | HostOp::Duplicate => copy_into(item, &into, resolve.clone(), &mut hear),
         };
         done.entries = done.entries.saturating_add(entries);
+        done.copied.extend(made_inside.iter().cloned());
+        done.made.extend(made_inside);
+        done.moved.extend(moved_inside);
         match result {
             Ok(Some(to)) => {
                 if op == HostOp::Move {
@@ -224,6 +247,7 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ops::Conflict;
     use crate::ops::tests::Temp;
 
     #[test]
@@ -282,5 +306,37 @@ mod tests {
         assert_eq!(done.moved, [(file.clone(), dest.join("a.txt"))]);
         assert!(events.iter().all(|e| *e == Event::Check), "{events:?}");
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_merging_job_counts_only_what_it_writes_and_undoes_only_what_it_made() {
+        let temp = Temp::new("job-merge");
+        let (src, dst) = (temp.0.join("src"), temp.0.join("dst"));
+        std::fs::create_dir_all(dst.join("src")).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("same.txt"), [1u8; 10]).unwrap();
+        std::fs::write(src.join("fresh.txt"), [2u8; 7]).unwrap();
+        std::fs::write(dst.join("src").join("same.txt"), [9u8; 3]).unwrap();
+        let mut resolve = Resolve::from(Conflict::Skip);
+        resolve.merge = true;
+        let mut total = None;
+        let done = run(
+            &[HostPath::for_test(src.clone())],
+            &HostPath::for_test(dst.clone()),
+            HostOp::Copy,
+            resolve,
+            &mut |event| {
+                if let Event::Total { files, bytes } = event {
+                    total = Some((files, bytes));
+                }
+                true
+            },
+        );
+        assert_eq!(total, Some((1, 7)), "the skipped file is not counted");
+        assert_eq!(done.copied, [dst.join("src").join("fresh.txt")]);
+        assert_eq!(
+            std::fs::read(dst.join("src").join("same.txt")).unwrap(),
+            [9u8; 3]
+        );
     }
 }

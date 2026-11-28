@@ -386,6 +386,46 @@ fn fade_dim<T: IntoElement + 'static>(
         .into_any_element()
 }
 
+/// A folder's name for a sentence, the whole path for a drive root.
+fn name_or_path(path: &std::path::Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+/// One side of a clash as the conflict dialog shows it.
+fn clash_side(facts: &ops::merge::Facts) -> crate::components::conflict_list::Side {
+    let date = facts
+        .modified
+        .map(|seconds| {
+            crate::format::date_time(disk_atlas_lib::fs::Timestamp::from_unix(seconds, 0))
+        })
+        .unwrap_or_default();
+    crate::components::conflict_list::Side {
+        size: if facts.dir {
+            "Folder".into()
+        } else {
+            crate::format::size(facts.size).into()
+        },
+        date: date.into(),
+    }
+}
+
+/// The row of the conflict dialog for `clash`, named by its path below the destination `dir`.
+fn clash_row(
+    clash: &ops::merge::Clash,
+    dir: &std::path::Path,
+) -> crate::components::conflict_list::Row {
+    let name = clash.to.strip_prefix(dir).unwrap_or(&clash.to);
+    crate::components::conflict_list::Row {
+        name: name.display().to_string().into(),
+        incoming: clash_side(&clash.incoming),
+        existing: clash_side(&clash.existing),
+        same: clash.incoming.same_as(&clash.existing),
+    }
+}
+
 /// The tile side, in pixels, from which a folder tile fans its pictures (spec 4.4).
 const FAN_FROM: f32 = 96.0;
 
@@ -1687,7 +1727,7 @@ impl Explorer {
         items: Vec<HostPath>,
         dest: std::path::PathBuf,
         op: HostOp,
-        conflict: Conflict,
+        conflict: impl Into<ops::Resolve>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1696,7 +1736,7 @@ impl Explorer {
             work: Work::Host {
                 items,
                 op,
-                conflict,
+                conflict: conflict.into(),
             },
             dest,
             total_bytes: None,
@@ -4599,70 +4639,168 @@ impl Explorer {
             return;
         }
         cx.spawn_in(window, async move |this, cx| {
-            let (counted_items, counted_dir) = (items.clone(), dir.clone());
-            let (taken, first) = cx
+            let (scanned_items, scanned_dir) = (items.clone(), dir.clone());
+            let found = cx
                 .background_executor()
-                .spawn(async move {
-                    (
-                        ops::count_conflicts(&counted_items, &counted_dir),
-                        ops::first_conflict(&counted_items, &counted_dir),
-                    )
-                })
+                .spawn(async move { ops::merge::scan(&scanned_items, &scanned_dir) })
                 .await;
-            let conflict = if taken == 0 {
-                Conflict::KeepBoth
-            } else {
-                let question = if taken == 1 {
-                    "An item with that name is already here.".to_owned()
-                } else {
-                    format!("{taken} items with those names are already here.")
+            // The Windows flow (Y2 D3): a folder meeting a folder merges, and the files that
+            // clash are decided for all at once (replace, skip) or one by one.
+            let mut resolve = ops::Resolve::from(Conflict::KeepBoth);
+            resolve.merge = true;
+            if !found.merges.is_empty() {
+                let question = match found.merges.as_slice() {
+                    [one] => format!(
+                        "This folder already has a folder called \u{201c}{}\u{201d}.",
+                        name_or_path(one)
+                    ),
+                    many => format!("{} folders with those names are already here.", many.len()),
                 };
-                let answer = this
-                    .update_in(cx, |this, window, cx| {
-                        this.prompt_open = true;
-                        let extras = first.map_or_else(Default::default, |(name, new, old)| {
-                            crate::components::modal::Extras {
-                                facts: vec![
-                                    crate::components::modal::Fact::new(
-                                        format!("Already here: {name}"),
-                                        old,
-                                    ),
-                                    crate::components::modal::Fact::new("Coming in", new),
-                                ],
-                                ..Default::default()
-                            }
-                        });
-                        crate::components::modal::ask(
-                            window,
-                            cx,
-                            gpui::PromptLevel::Warning,
-                            &question,
-                            None,
-                            &["Replace", "Keep both", "Skip", "Cancel"],
-                            extras,
-                        )
-                    })
-                    .ok();
-                let Some(answer) = answer else {
+                let answer = Self::ask_clash(
+                    &this,
+                    cx,
+                    question,
+                    Some("Their contents are merged. Files with the same names are asked about next."),
+                    &["Merge", "Cancel"],
+                    crate::components::modal::Extras::default(),
+                )
+                .await;
+                if answer != Some(0) {
                     return;
+                }
+            }
+            if !found.clashes.is_empty() {
+                let source = items
+                    .iter()
+                    .filter_map(|item| item.path().parent())
+                    .map(name_or_path)
+                    .next()
+                    .unwrap_or_default();
+                let dest = name_or_path(dir.path());
+                let files = found.clashes.len();
+                let first = crate::components::conflict_list::heading(cut, items.len(), &source, &dest);
+                let extras = crate::components::modal::Extras {
+                    options: vec![
+                        (
+                            "Replace the files in the destination".into(),
+                            "The old files go to the Recycle Bin.".into(),
+                        ),
+                        (
+                            if files == 1 {
+                                "Skip this file".into()
+                            } else {
+                                format!("Skip these {files} files").into()
+                            },
+                            "Keep the files that are already there.".into(),
+                        ),
+                        (
+                            "Let me decide for each file".into(),
+                            "Compare them and pick which to keep.".into(),
+                        ),
+                    ],
+                    ..Default::default()
                 };
-                let result = answer.await;
-                this.update(cx, |this, _| this.prompt_open = false).ok();
-                match result {
-                    Some(0) => Conflict::Replace,
-                    Some(1) => Conflict::KeepBoth,
-                    Some(2) => Conflict::Skip,
+                let answer = Self::ask_clash(
+                    &this,
+                    cx,
+                    first,
+                    Some(&crate::components::conflict_list::same_names(files)),
+                    &[
+                        "Replace the files in the destination",
+                        "Skip these files",
+                        "Let me decide for each file",
+                        "Cancel",
+                    ],
+                    extras,
+                )
+                .await;
+                match answer {
+                    Some(0) => resolve.default = Conflict::Replace,
+                    Some(1) => resolve.default = Conflict::Skip,
+                    Some(2) => {
+                        let rows = found
+                            .clashes
+                            .iter()
+                            .map(|clash| clash_row(clash, dir.path()))
+                            .collect();
+                        let result = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+                        let chooser = crate::components::conflict_list::Chooser {
+                            source: source.clone().into(),
+                            dest: dest.clone().into(),
+                            rows: std::sync::Arc::new(rows),
+                            result: std::sync::Arc::clone(&result),
+                        };
+                        let answer = Self::ask_clash(
+                            &this,
+                            cx,
+                            "Which files do you want to keep?".to_owned(),
+                            Some("If you select both versions of a file, the copied file will have a number added to its name."),
+                            &["Continue", "Cancel"],
+                            crate::components::modal::Extras {
+                                chooser: Some(chooser),
+                                ..Default::default()
+                            },
+                        )
+                        .await;
+                        if answer != Some(0) {
+                            return;
+                        }
+                        let ticks = result.lock().map(|ticks| ticks.clone()).unwrap_or_default();
+                        resolve.default = Conflict::Skip;
+                        resolve.per = std::sync::Arc::new(
+                            found
+                                .clashes
+                                .iter()
+                                .zip(ticks)
+                                .map(|(clash, ticks)| {
+                                    (
+                                        clash.to.clone(),
+                                        crate::components::conflict_list::verdict(ticks),
+                                    )
+                                })
+                                .collect(),
+                        );
+                    }
                     _ => return,
                 }
-            };
+            }
             this.update_in(cx, |this, window, cx| {
                 let op = if cut { HostOp::Move } else { HostOp::Copy };
                 let dest = dir.path().to_path_buf();
-                this.queue_host(items, dest, op, conflict, window, cx);
+                this.queue_host(items, dest, op, resolve, window, cx);
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Asks one of the conflict dialog's questions; the index of the chosen button, `None` when
+    /// the window went away.
+    async fn ask_clash(
+        this: &gpui::WeakEntity<Self>,
+        cx: &mut gpui::AsyncWindowContext,
+        message: String,
+        detail: Option<&str>,
+        buttons: &[&str],
+        extras: crate::components::modal::Extras,
+    ) -> Option<usize> {
+        let answer = this
+            .update_in(cx, |this, window, cx| {
+                this.prompt_open = true;
+                crate::components::modal::ask(
+                    window,
+                    cx,
+                    gpui::PromptLevel::Warning,
+                    &message,
+                    detail,
+                    buttons,
+                    extras,
+                )
+            })
+            .ok()?;
+        let result = answer.await;
+        this.update(cx, |this, _| this.prompt_open = false).ok();
+        result
     }
 
     /// The rows of tiles in the visible `range`: one element per grid row.

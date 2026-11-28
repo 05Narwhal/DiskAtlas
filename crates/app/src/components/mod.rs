@@ -21,6 +21,7 @@ pub mod breadcrumb;
 pub mod busy;
 pub mod command_bar;
 pub mod compress_sheet;
+pub mod conflict_list;
 pub mod copy_ui;
 pub mod customize;
 pub mod details;

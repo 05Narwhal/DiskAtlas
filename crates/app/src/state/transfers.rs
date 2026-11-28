@@ -52,7 +52,7 @@ use super::sources::SourceId;
 use super::transfer_queue::{Speed, device_key, speed_text, startable, time_left_text};
 use crate::format;
 use crate::ops::host_job::{self, HostOp};
-use crate::ops::{Conflict, HostPath, Step};
+use crate::ops::{HostPath, Resolve, Step};
 
 /// How often the entity empties the event channel while a job runs.
 pub const DRAIN_INTERVAL: Duration = Duration::from_millis(50);
@@ -740,7 +740,7 @@ pub enum Work {
     Host {
         items: Vec<HostPath>,
         op: HostOp,
-        conflict: Conflict,
+        conflict: Resolve,
     },
 }
 
@@ -1121,12 +1121,12 @@ impl Launch {
                 items,
                 op,
                 conflict,
-            } => Ok(Outcome::Host(self.host(items, *op, *conflict))),
+            } => Ok(Outcome::Host(self.host(items, *op, conflict))),
         };
         self.tx.send(Msg::Done(result)).ok();
     }
 
-    fn host(&self, items: &[HostPath], op: HostOp, conflict: Conflict) -> host_job::Done {
+    fn host(&self, items: &[HostPath], op: HostOp, conflict: &Resolve) -> host_job::Done {
         // The windows ask before queueing; a disk may have been opened while the job waited.
         if op == HostOp::Move
             && let Some(item) = crate::ops::open_conflict(items, &self.open)
@@ -1140,7 +1140,7 @@ impl Launch {
             };
         }
         if let Some(namesake) =
-            crate::ops::replace_conflict(items, &self.dest, conflict, &self.open)
+            crate::ops::replace_conflict(items, &self.dest, conflict.default, &self.open)
         {
             return host_job::Done {
                 error: Some(format!(
@@ -1151,7 +1151,9 @@ impl Launch {
             };
         }
         let dir = HostPath::external(self.dest.clone());
-        host_job::run(items, &dir, op, conflict, &mut |event| {
+        let mut resolve = conflict.clone();
+        resolve.open = std::sync::Arc::new(self.open.clone());
+        host_job::run(items, &dir, op, resolve, &mut |event| {
             if !gate(&self.cancel, &self.pause) {
                 return false;
             }
@@ -2745,7 +2747,7 @@ mod tests {
                     .map(|path| HostPath::for_test(path.to_path_buf()))
                     .collect(),
                 op,
-                conflict: Conflict::KeepBoth,
+                conflict: Resolve::from(crate::ops::Conflict::KeepBoth),
             },
             dest: dest.to_path_buf(),
             total_bytes: None,

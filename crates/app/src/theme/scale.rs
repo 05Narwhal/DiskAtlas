@@ -114,6 +114,12 @@ pub mod size {
     pub const REVEAL_STRIP: Pixels = px(6.);
     /// Width of the modal alert.
     pub const MODAL: Pixels = px(440.);
+    /// Width of the modal when it holds a list (the conflict chooser).
+    pub const MODAL_WIDE: Pixels = px(720.);
+    /// Height of one row of the conflict chooser.
+    pub const CHOOSER_ROW: Pixels = px(44.);
+    /// Most rows of the conflict chooser shown before it scrolls.
+    pub const CHOOSER_ROWS: usize = 6;
     /// Side of a checkbox.
     pub const CHECKBOX: Pixels = px(16.);
     /// Tallest the modal's Details text grows before it is cut.

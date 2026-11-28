@@ -29,9 +29,11 @@ use std::path::{Path, PathBuf};
 
 pub mod host_job;
 pub mod launch;
+pub mod merge;
 pub mod rotate;
 pub mod undo;
 
+pub use merge::Resolve;
 pub use undo::{Step, UndoStack};
 
 /// Longest name a host filesystem takes, in bytes (the common limit).
@@ -291,55 +293,6 @@ fn normal(path: &Path) -> PathBuf {
     }
 }
 
-/// How many of `items` already have a namesake in `dir`. An item that is in `dir` already is
-/// not one: a copy of it there is made beside it.
-pub fn count_conflicts(items: &[HostPath], dir: &HostPath) -> usize {
-    items
-        .iter()
-        .filter(|item| item.path().parent() != Some(dir.path()))
-        .filter_map(|item| item.path().file_name())
-        .filter(|name| exists(&dir.path().join(name)))
-        .count()
-}
-
-/// Size and modified time of a file as the replace dialog shows them: "1.2 MB, 12 Jan 2020, 09:41".
-fn describe_file(path: &std::path::Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
-    let size = if meta.is_dir() {
-        "Folder".to_owned()
-    } else {
-        crate::format::size(meta.len())
-    };
-    let seconds = meta
-        .modified()
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs();
-    let stamp = disk_atlas_lib::fs::Timestamp::from_unix(i64::try_from(seconds).ok()?, 0);
-    Some(format!("{size}, {}", crate::format::date_time(stamp)))
-}
-
-/// The first of `items` with a namesake in `dir`, as `(name, new file, existing file)` texts for
-/// the replace dialog. Same rule as [`count_conflicts`].
-pub fn first_conflict(items: &[HostPath], dir: &HostPath) -> Option<(String, String, String)> {
-    items
-        .iter()
-        .filter(|item| item.path().parent() != Some(dir.path()))
-        .find_map(|item| {
-            let name = item.path().file_name()?;
-            let there = dir.path().join(name);
-            if !exists(&there) {
-                return None;
-            }
-            Some((
-                name.to_string_lossy().into_owned(),
-                describe_file(item.path()).unwrap_or_default(),
-                describe_file(&there).unwrap_or_default(),
-            ))
-        })
-}
-
 /// Moves `paths` to the Recycle Bin (Trash on macOS and Linux).
 pub fn trash(paths: &[HostPath]) -> Result<(), String> {
     crate::platform::com_thread::run(|| {
@@ -425,6 +378,10 @@ pub enum Copying<'a> {
     Bytes(u64),
     /// A file is written whole; its length.
     Written(u64),
+    /// A merge made this file or folder (a folder is named before it is filled).
+    Made(&'a Path),
+    /// A merge moved an item: where it was and where it is.
+    Relocated(&'a Path, &'a Path),
 }
 
 /// Whoever watches a copy.
@@ -445,9 +402,10 @@ fn ask(watch: &mut Watch<'_>, what: Copying<'_>) -> io::Result<()> {
 pub fn copy_into(
     from: &HostPath,
     dir: &HostPath,
-    conflict: Conflict,
+    conflict: impl Into<Resolve>,
     watch: &mut Watch<'_>,
 ) -> io::Result<Option<PathBuf>> {
+    let mut resolve = conflict.into();
     let (from, dir) = (from.path(), dir.path());
     let name = from
         .file_name()
@@ -462,14 +420,16 @@ pub fn copy_into(
     }
     // The namesake of an item copied into its own folder is the item itself: "Replace" would
     // bin the source.
-    let conflict = if from.parent() == Some(dir) {
-        Conflict::KeepBoth
-    } else {
-        conflict
-    };
+    if from.parent() == Some(dir) {
+        resolve = Conflict::KeepBoth.into();
+    }
+    if resolve.merge && from.is_dir() && dir.join(&name).is_dir() {
+        merge::merge_dir(from, &dir.join(&name), false, &resolve, watch)?;
+        return Ok(None);
+    }
     // Before `settle_target`, which may put the namesake in the bin.
     ask(watch, Copying::Between)?;
-    let Some(target) = settle_target(dir, &name, conflict)? else {
+    let Some(target) = settle_target(dir, &name, &resolve)? else {
         return Ok(None);
     };
     watch(Copying::Target(&target));
@@ -482,9 +442,10 @@ pub fn copy_into(
 pub fn move_into(
     from: &HostPath,
     dir: &HostPath,
-    conflict: Conflict,
+    conflict: impl Into<Resolve>,
     watch: &mut Watch<'_>,
 ) -> io::Result<Option<PathBuf>> {
+    let resolve = conflict.into();
     let (source, folder) = (from.path(), dir.path());
     let name = source
         .file_name()
@@ -501,8 +462,14 @@ pub fn move_into(
             "A folder cannot be moved into itself.",
         ));
     }
+    if resolve.merge && source.is_dir() && folder.join(&name).is_dir() {
+        merge::merge_dir(source, &folder.join(&name), true, &resolve, watch)?;
+        // A folder with nothing left in it is gone; one that kept a skipped file stays.
+        let _ = std::fs::remove_dir(source);
+        return Ok(None);
+    }
     ask(watch, Copying::Between)?;
-    let Some(target) = settle_target(folder, &name, conflict)? else {
+    let Some(target) = settle_target(folder, &name, &resolve)? else {
         return Ok(None);
     };
     watch(Copying::Target(&target));
@@ -547,15 +514,16 @@ pub(crate) fn finish_move(source: &Path, target: &Path, watch: &mut Watch<'_>) -
 }
 
 /// The path to write `name` to inside `dir`, or `None` to skip it.
-fn settle_target(dir: &Path, name: &str, conflict: Conflict) -> io::Result<Option<PathBuf>> {
+fn settle_target(dir: &Path, name: &str, resolve: &Resolve) -> io::Result<Option<PathBuf>> {
     let target = dir.join(name);
     if !exists(&target) {
         return Ok(Some(target));
     }
-    match conflict {
+    match resolve.rule_for(&target) {
         Conflict::Skip => Ok(None),
         Conflict::KeepBoth => Ok(Some(dir.join(unique_name(dir, name)))),
         Conflict::Replace => {
+            resolve.guard_replace(&target)?;
             crate::platform::com_thread::run(|| trash::delete(&target))
                 .map_err(|error| io::Error::other(error.to_string()))?;
             Ok(Some(target))
@@ -847,7 +815,6 @@ pub(crate) mod tests {
         let file = dir.0.join("a.txt");
         std::fs::write(&file, b"keep").unwrap();
         let item = HostPath::for_test(file.clone());
-        assert_eq!(count_conflicts(std::slice::from_ref(&item), &dir.host()), 0);
         let made = copy_into(&item, &dir.host(), Conflict::Replace, &mut |_| true)
             .unwrap()
             .expect("a copy is made");
