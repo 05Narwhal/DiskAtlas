@@ -71,7 +71,7 @@ const BOUNDS_KEY: &str = "window.settings";
 pub const OPEN_ENV: &str = "DISK_ATLAS_OPEN_SETTINGS";
 
 /// Size the window first opens at.
-const WINDOW_SIZE: (f32, f32) = (760., 560.);
+const WINDOW_SIZE: (f32, f32) = (900., 660.);
 /// Smallest size of the window.
 const MIN_SIZE: (f32, f32) = (640., 420.);
 /// Width of the left column.
@@ -1884,6 +1884,7 @@ impl SettingsView {
         let busy = self.storage_busy;
         let mut list = div().flex().flex_col();
         list = list.child(Self::group_head("Kept on disk", true, colors));
+        let mut rows = Self::card(colors);
         let mut total = 0u64;
         for (slot, kind) in StorageKind::ALL.into_iter().enumerate() {
             let size = self.storage[slot];
@@ -1908,13 +1909,10 @@ impl SettingsView {
             } else {
                 button
             };
-            list = list.child(Self::storage_row(
-                kind.label(),
-                kind.help(),
-                &text,
-                button,
-                colors,
-            ));
+            rows = rows.child(
+                Self::storage_row(kind.label(), kind.help(), &text, button, colors)
+                    .when(slot > 0, |row| row.border_t_1().border_color(colors.line)),
+            );
         }
         let enabled = !busy && total > 0;
         let side = if self.confirm_clear_all {
@@ -1983,7 +1981,24 @@ impl SettingsView {
         } else {
             "Everything above. Your settings file is never touched"
         };
-        list.child(Self::storage_row("Total", help, &total_text, side, colors))
+        list.child(
+            rows.child(
+                Self::storage_row("Total", help, &total_text, side, colors)
+                    .border_t_1()
+                    .border_color(colors.line),
+            ),
+        )
+    }
+
+    /// One soft card holding a group of rows; rows after the first carry a hairline on top.
+    fn card(colors: Colors) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .px(space::S16)
+            .rounded(radius::well())
+            .bg(colors.raised)
+            .overflow_hidden()
     }
 
     /// One line of the storage group: name and help on the left, the size, then a button.
@@ -2025,6 +2040,7 @@ impl SettingsView {
                 div()
                     .flex_none()
                     .min_w(px(84.0))
+                    .text_right()
                     .text_size(text::BODY.size)
                     .text_color(colors.ink2)
                     .child(size.to_owned()),
@@ -2190,11 +2206,13 @@ impl SettingsView {
                     .px(space::S8)
                     .rounded(radius::row())
                     .border_1()
-                    .border_color(if selected && list_focused {
-                        colors.ink
-                    } else {
-                        transparent_black()
-                    })
+                    .border_color(
+                        if selected && list_focused && crate::theme::keyboard_input() {
+                            colors.ink
+                        } else {
+                            transparent_black()
+                        },
+                    )
                     .when(selected, |row| row.bg(colors.hover))
                     .when(!selected, |row| row.hover(|style| style.bg(colors.hover)))
                     .cursor_pointer()
@@ -2948,7 +2966,8 @@ impl SettingsView {
         let have_cache = cache_folder().is_some();
         let mut list = div().flex().flex_col().mt(space::S24);
         list = list.child(Self::group_head("Actions", true, colors));
-        for def in found {
+        let mut rows = Self::card(colors);
+        for (index, def) in found.into_iter().enumerate() {
             let act = def.act;
             let slot = ACTIONS.iter().position(|a| a.act == act).unwrap_or(0);
             let focus = self.action_focus[slot].clone();
@@ -3040,7 +3059,7 @@ impl SettingsView {
             } else {
                 "Not available: the folder it lives in could not be found"
             };
-            list = list.child(
+            rows = rows.child(
                 div()
                     .flex()
                     .flex_row()
@@ -3048,6 +3067,7 @@ impl SettingsView {
                     .gap(space::S12)
                     .min_h(ROW_HEIGHT)
                     .py(space::S8)
+                    .when(index > 0, |row| row.border_t_1().border_color(colors.line))
                     .child(
                         div()
                             .flex_1()
@@ -3071,7 +3091,7 @@ impl SettingsView {
                     .child(div().flex_none().child(side)),
             );
         }
-        list
+        list.child(rows)
     }
 
     /// The "System integration" group: one row per switch this system has. A switch waits while
@@ -3081,7 +3101,9 @@ impl SettingsView {
         let animation = motion::timing_for(motion::QUICK, motion::reduced(cx)).animation();
         let mut group = div().flex().flex_col().mt(space::S24);
         group = group.child(Self::group_head("System integration", true, colors));
-        for def in rows {
+        let any = !rows.is_empty();
+        let mut cards = Self::card(colors);
+        for (index, def) in rows.into_iter().enumerate() {
             let toggle = def.toggle;
             let slot = toggle.index();
             let (on, pending, error) = {
@@ -3128,7 +3150,7 @@ impl SettingsView {
                         .child(error),
                 );
             }
-            group = group.child(
+            cards = cards.child(
                 div()
                     .flex()
                     .flex_row()
@@ -3136,6 +3158,7 @@ impl SettingsView {
                     .gap(space::S12)
                     .min_h(ROW_HEIGHT)
                     .py(space::S8)
+                    .when(index > 0, |row| row.border_t_1().border_color(colors.line))
                     .child(
                         div()
                             .flex_1()
@@ -3173,9 +3196,14 @@ impl SettingsView {
             );
         }
         if shortcut_matches(&self.query) {
-            group = group.child(self.render_shortcut(colors, cx));
+            let shortcut = self.render_shortcut(colors, cx);
+            cards = cards.child(if any {
+                shortcut.border_t_1().border_color(colors.line)
+            } else {
+                shortcut
+            });
         }
-        group
+        group.child(cards)
     }
 
     /// The "Global shortcut" row. Windows: the chord, Change and Reset. Linux: the command to bind
@@ -3556,12 +3584,18 @@ over the lazy dog",
         let rows: Vec<Stateful<Div>> = defs
             .iter()
             .enumerate()
-            .map(|(row, def)| self.render_row(def, row, window, colors, cx))
+            .map(|(row, def)| {
+                self.render_row(def, row, window, colors, cx)
+                    .when(row > 0, |row| row.border_t_1().border_color(colors.line))
+            })
             .collect();
         let has_table_rows = SETTINGS
             .iter()
             .any(|def| def.section == section && is_shown(def));
-        let mut body = div().flex().flex_col().children(rows);
+        let mut body = div().flex().flex_col();
+        if !rows.is_empty() {
+            body = body.child(Self::card(colors).children(rows));
+        }
         if section == Section::Appearance && accent_matches(&self.query) {
             body = body.child(self.render_accent(colors, cx));
         }

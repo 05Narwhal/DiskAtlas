@@ -22,3 +22,24 @@ Done:
 - Flaky under parallel load, unrelated: `settings::tests::flush_waits_for_the_worker...` (passes alone).
 
 Left for U3: polish pass (after W1 on dev).
+
+## U3 (polish pass) — IN PROGRESS 2026-11-28
+
+Before shots (dark, by pid): `X:\disk-atlas-testing\shots-u3\before-*.png` (main, settings General/Appearance/Storage). Light in unit Z.
+
+List of screens and what changes (written before building):
+1. Settings (all pages): rows sit on one soft card per group (`colors.chrome` well, `radius::well`, hairline dividers) instead of a bare list; one left edge on every page (Storage rows were flush-left, others 14 px in because of the "changed" dot); control column right-aligned and the same height; hover tint on rows; nav items get hover/press and a focus ring on keyboard only (a mouse click now leaves a ring); wider default window (the 762x562 default wraps most help text).
+2. Sidebar: the "disks need permission" paragraph becomes a small tinted notice card; disk rows give the name room and set the size in the right edge.
+3. Main window: only spacing/hover fixes found in the audit below; the tab strip and top row are W's and are left alone.
+Audit notes from the before shots: help text wraps at ~40 chars in Settings, Storage values/Clear buttons use three different widths, a mouse click on a nav item leaves a focus ring.
+Apple-design review of the before shots (short): High: the context menu is translucent so row text shows through it (legibility); the sidebar permission paragraph is a bare wall of text and disk names collide with their size. Medium: Settings has no grouping, mixed control placement, a mouse click leaves a focus ring on a nav item. Quiet utility look is right, no template problem. (Correction to the list above: the top row IS polished here, after `git log y1-w-window -- titlebar.rs`; tokens, hover, spacing only.)
+
+U3 done in this session (first slice; commit "Y1 U3"):
+- Settings: group rows now sit on one card (`Self::card`, `colors.raised`, `radius::well`, hairline dividers) on every table page, Storage and cache, Actions and System integration (incl. the global-shortcut row); default window 900x660 (saved bounds still win); nav focus ring shows for keyboard input only (a mouse click leaves none). Storage sizes right-aligned.
+- Context menus and cards are opaque: `shown_colors` no longer veils `raised` under glass (GPUI blurs only behind the window, so the menu showed rows through its text; `menu_alpha` is now unused but kept in the theme file format).
+- Sidebar: the permission notice is a card (`raised`, `radius::well`, 12 px padding, 8 px side margin).
+- Shots: before/after in `X:\disk-atlas-testing\shots-u3\` (before-*, after-*), dark only.
+- Apple-design review: as above.
+Left (next session, same unit): (a) settings blocks still bare: themes, label names, accent, keyboard key lines, permission, about; wrapped segmented controls sit 14 px left of their label (the "changed" dot indent); (b) sidebar disk rows: name vs "C: · 3.7 TB" and This computer detail clip ("Lexar SSD N"): V1's rows, needs a layout decision; (c) audit grep: `rounded_*` vs `radius::*`, `px(` literals, clickable without hover; (d) top-row hover/press tokens (W1's code, no structural change); (e) hover animation: GPUI `.hover()` is instant, no hover-tween pattern exists in the codebase, not building one (gap noted); (f) light screenshots in unit Z.
+Advisor calls: 1 (after reading: add apple-design review + more before shots, own the top row, make the audit a grep, wrap custom blocks in cards, keep render_row stable, neutral tokens, no hover framework).
+Note for the next session: test that `X:\disk-atlas-testing\ui.lock` does not exist BEFORE writing it (this session's first after-run overwrote another lane's lock with `Set-Content`, which probably sent that run's input nowhere). `theme::track_input` is on the aux-window root (`aux_window.rs:773`), so the Settings nav ring does show for keyboard input.

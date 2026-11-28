@@ -2515,8 +2515,11 @@ impl Sidebar {
             .flex_col()
             .flex_none()
             .gap(space::S8)
-            .px(metrics::ROW_PADDING)
-            .py(space::S8)
+            .mx(space::S8)
+            .my(space::S4)
+            .p(space::S12)
+            .rounded(radius::well())
+            .bg(colors.raised)
             .child(
                 div()
                     .text_size(text::SMALL.size)

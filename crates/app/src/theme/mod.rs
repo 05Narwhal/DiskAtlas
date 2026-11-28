@@ -261,7 +261,8 @@ fn shown_colors(data: &ThemeData, transparency: bool) -> Colors {
         let veil = |c: gpui::Hsla, a: f32| gpui::Hsla { a: c.a * a, ..c };
         colors.chrome = veil(colors.chrome, data.glass.sidebar_alpha);
         colors.sheet = veil(colors.sheet, data.glass.list_alpha);
-        colors.raised = veil(colors.raised, data.glass.menu_alpha);
+        // `raised` (menus, popovers, cards) stays opaque (y1 U3): GPUI blurs only what is behind the
+        // window, so a veiled menu showed the crisp rows under it through its own text.
     }
     colors
 }
