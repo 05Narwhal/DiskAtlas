@@ -150,3 +150,4 @@ After the advisor's review: the live slot holds the stage's `Arc<Staging>`; `cla
   - Not run: a drag with rows that do not fit (stage fallback unchanged code path); HFS+ image timing; options parity (forks, housekeeping) on the virtual path.
 - **Left**: large-file responsiveness of a virtual drag; parallel/MTA streams if it stutters; options parity; writable-HFS paste; HFS+ timing of 2,000 files. T1's units are done otherwise.
 - Advisor call 9: moment 3 (slice 3 diff): unsafe sound; log the gate where Explorer meets it, loop `verdict` to the deadline, count `CopyTo` time, rebase, record the CF_HDROP-only cost and the 250 ms delay.
+- **dev fast-forward pending** (2026-11-28): `git merge --ff-only y1-t-transfers` from the main checkout is refused because Julian's uncommitted `.claude/docs/design/y1-stability-tabs-polish.md` (and others) there would be overwritten. Branch `y1-t-transfers` is rebased on `dev` at `a3f3b9e`, last commit `Y1 T1: slice 3 verified ...`.
