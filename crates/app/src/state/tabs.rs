@@ -139,10 +139,6 @@ impl<S> Tabs<S> {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the keys and the tab menu (W2, W3) call it")
-    )]
     /// The tab `by` places from the active one, wrapping round the ends (Ctrl+Tab).
     pub fn neighbour(&self, by: isize) -> TabId {
         let len = self.tabs.len().max(1) as isize;
@@ -152,10 +148,6 @@ impl<S> Tabs<S> {
             .map_or_else(|| self.active_id(), Tab::id)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the keys and the tab menu (W2, W3) call it")
-    )]
     /// The `n`th tab, counting from 0; the last one for any `n` past the end (Ctrl+9).
     pub fn nth(&self, n: usize) -> TabId {
         self.tabs

@@ -671,7 +671,33 @@ pub mod workspace {
             /// Copy the selected rows of a disk to a folder of this computer (Ctrl+Shift+C, the
             /// details pane's button, the file list's menu).
             CopyToComputer,
-            /// Show the folder as a list (Ctrl+1).
+            /// Open a new tab (Ctrl+T).
+            NewTab,
+            /// Close the tab, or the window when it is the last (Ctrl+W).
+            CloseTab,
+            /// Show the next tab.
+            NextTab,
+            /// Show the previous tab.
+            PreviousTab,
+            /// Show the first tab (Ctrl+1; Alt+1 in the Linux preset).
+            GoToTab1,
+            /// Show the second tab.
+            GoToTab2,
+            /// Show the third tab.
+            GoToTab3,
+            /// Show the fourth tab.
+            GoToTab4,
+            /// Show the fifth tab.
+            GoToTab5,
+            /// Show the sixth tab.
+            GoToTab6,
+            /// Show the seventh tab.
+            GoToTab7,
+            /// Show the eighth tab.
+            GoToTab8,
+            /// Show the last tab (Ctrl+9).
+            GoToLastTab,
+            /// Show the folder as a list (Ctrl+Shift+1).
             ShowList,
             /// Show the folder as icons (Ctrl+2).
             ShowIcons,
@@ -726,6 +752,12 @@ pub fn init(cx: &mut App) {
     use file_list::*;
     use workspace::*;
 
+    // The preset the keys come from: the system's own unless Settings > Keyboard says another.
+    let preset = match cx.try_global::<Settings>() {
+        Some(settings) => keybinds::Preset::from_setting(settings.choice_of("key_preset")),
+        None => keybinds::Preset::native(),
+    };
+    keybinds::set_active(preset);
     // The rebindable commands: the defaults, or what the settings say.
     let saved = |id: &str| match cx.try_global::<Settings>() {
         Some(settings) => keybinds::read_saved(settings.dynamic(&keybinds::setting_key(id))),
@@ -752,7 +784,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-pagedown", SelectPageDown, list),
         KeyBinding::new("shift-home", SelectToFirst, list),
         KeyBinding::new("shift-end", SelectToLast, list),
-        KeyBinding::new("enter", Open, list),
+        // Enter, Open, is a command of its own (`open_item`): the Mac preset gives Enter to rename.
         // Backspace is the file list's own, so a text field can keep it.
         KeyBinding::new("backspace", GoUp, list),
         KeyBinding::new("menu", menu::Open, list),

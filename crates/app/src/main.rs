@@ -211,7 +211,7 @@ fn open_main_window_seeded(
         })
         .detach();
     } else {
-        main.update(cx, |workspace, _, cx| workspace.show_start(here, cx))
+        main.update(cx, |workspace, _, cx| workspace.start_window(here, cx))
             .ok();
     }
     Some(main)

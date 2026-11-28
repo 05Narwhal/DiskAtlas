@@ -327,6 +327,7 @@ impl Workspace {
             if crate::picker::active().is_some() {
                 return;
             }
+            this.save_session_tabs(cx);
             let here = navigation.read(cx).current().cloned();
             let path = here.and_then(|here| this.sources.read(cx).host_path_of(&here));
             this.run_command_search(path.as_deref(), cx);
@@ -1038,14 +1039,21 @@ impl Workspace {
         window.focus(&self.explorer.focus_handle(cx));
     }
 
-    /// Ctrl+Tab and Ctrl+Shift+Tab: the next and previous tab, while the panel is open.
+    /// Ctrl+Tab and Ctrl+Shift+Tab: the next and previous tab of Quick Look while the panel is
+    /// open, else of the window.
     fn cycle_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
-        self.quick_look.update(cx, |quick_look, cx| {
+        let open = self.quick_look.update(cx, |quick_look, cx| {
             if quick_look.is_open() {
                 let tab = quick_look.tab().cycle(forward);
                 quick_look.set_tab(tab, cx);
+                true
+            } else {
+                false
             }
         });
+        if !open {
+            self.step_tab(if forward { 1 } else { -1 }, cx);
+        }
     }
 
     /// Ctrl+G: shows the Bytes tab, where "Go to byte" will live (M5 task 5b builds the prompt).
@@ -1180,6 +1188,41 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_quick_look))
             .on_action(cx.listener(Self::accept_pick))
             .on_action(cx.listener(Self::go_to_byte))
+            .on_action(cx.listener(Self::new_tab_key))
+            .on_action(cx.listener(Self::close_tab_key))
+            .on_action(cx.listener(|this, _: &crate::keymap::workspace::NextTab, _, cx| {
+                this.step_tab(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::keymap::workspace::PreviousTab, _, cx| {
+                this.step_tab(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::keymap::workspace::GoToTab1, _, cx| {
+                this.go_to_tab(Some(0), cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::keymap::workspace::GoToTab2, _, cx| {
+                this.go_to_tab(Some(1), cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::keymap::workspace::GoToTab3, _, cx| {
+                this.go_to_tab(Some(2), cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::keymap::workspace::GoToTab4, _, cx| {
+                this.go_to_tab(Some(3), cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::keymap::workspace::GoToTab5, _, cx| {
+                this.go_to_tab(Some(4), cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::keymap::workspace::GoToTab6, _, cx| {
+                this.go_to_tab(Some(5), cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::keymap::workspace::GoToTab7, _, cx| {
+                this.go_to_tab(Some(6), cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::keymap::workspace::GoToTab8, _, cx| {
+                this.go_to_tab(Some(7), cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::keymap::workspace::GoToLastTab, _, cx| {
+                this.go_to_tab(None, cx);
+            }))
             .on_action(cx.listener(|this, _: &quick_look::NextTab, _, cx| this.cycle_tab(true, cx)))
             .on_action(cx.listener(|this, _: &quick_look::PreviousTab, _, cx| {
                 this.cycle_tab(false, cx);

@@ -21,6 +21,8 @@
 //! "secondary" is Ctrl, or Cmd on macOS), or `key.<id> = none` for no key at all. Menus and
 //! tooltips read the live keymap, so a change shows everywhere without extra work.
 
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use gpui::{KeyBinding, Keystroke};
 
 use crate::keymap::{self, context, file_list, host_ops, quick_look, workspace};
@@ -42,6 +44,133 @@ impl Scope {
             Scope::List => Some(keymap::FILE_LIST),
         }
     }
+}
+
+/// The keyboard conventions a person works with. The default follows the system; Settings >
+/// Keyboard can pick another, so a Windows user on a Mac can keep Ctrl.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Preset {
+    /// Explorer's keys: Ctrl, F2 to rename, Delete to the Recycle Bin.
+    Windows,
+    /// Finder's keys: Cmd, Enter to rename, Cmd+Backspace to the Trash.
+    Mac,
+    /// GNOME Files' keys: Ctrl, Alt+number picks a tab, Ctrl+H shows hidden items.
+    Linux,
+}
+
+impl Preset {
+    /// The preset of the system this runs on.
+    pub const fn native() -> Self {
+        if cfg!(target_os = "macos") {
+            Preset::Mac
+        } else if cfg!(target_os = "windows") {
+            Preset::Windows
+        } else {
+            Preset::Linux
+        }
+    }
+
+    /// Reads the `key_preset` setting: a name, or anything else for the system's own.
+    pub fn from_setting(word: &str) -> Self {
+        match word {
+            "windows" => Preset::Windows,
+            "macos" => Preset::Mac,
+            "linux" => Preset::Linux,
+            _ => Preset::native(),
+        }
+    }
+
+    /// The modifier the preset's "secondary" is. Cmd exists only on macOS, so the Mac preset
+    /// uses Ctrl elsewhere.
+    fn primary(self) -> &'static str {
+        if self == Preset::Mac && cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        }
+    }
+
+    fn code(self) -> u8 {
+        match self {
+            Preset::Windows => 0,
+            Preset::Mac => 1,
+            Preset::Linux => 2,
+        }
+    }
+}
+
+/// The preset the keymap is bound with now (`keymap::init` sets it from the settings).
+static ACTIVE: AtomicU8 = AtomicU8::new(u8::MAX);
+
+/// The preset in force.
+pub fn active() -> Preset {
+    match ACTIVE.load(Ordering::Relaxed) {
+        0 => Preset::Windows,
+        1 => Preset::Mac,
+        2 => Preset::Linux,
+        _ => Preset::native(),
+    }
+}
+
+/// Makes `preset` the one `chords` and `bindings` use.
+pub fn set_active(preset: Preset) {
+    ACTIVE.store(preset.code(), Ordering::Relaxed);
+}
+
+/// The keys a preset ships a command with when they are not the table's own (which are
+/// Explorer's). "secondary" is the preset's main modifier.
+fn overrides(preset: Preset, id: &str) -> Option<&'static [&'static str]> {
+    Some(match (preset, id) {
+        (Preset::Windows, _) => return None,
+        (Preset::Linux, "show_list") => &["secondary-1"],
+        (Preset::Linux, "show_icons") => &["secondary-2"],
+        (Preset::Linux, "show_space_map") => &["secondary-3"],
+        (Preset::Linux, "toggle_hidden") => &["secondary-h"],
+        (Preset::Linux, "tab_1") => &["alt-1"],
+        (Preset::Linux, "tab_2") => &["alt-2"],
+        (Preset::Linux, "tab_3") => &["alt-3"],
+        (Preset::Linux, "tab_4") => &["alt-4"],
+        (Preset::Linux, "tab_5") => &["alt-5"],
+        (Preset::Linux, "tab_6") => &["alt-6"],
+        (Preset::Linux, "tab_7") => &["alt-7"],
+        (Preset::Linux, "tab_8") => &["alt-8"],
+        (Preset::Linux, "tab_last") => &["alt-9"],
+        (Preset::Mac, "go_back") => &["secondary-["],
+        (Preset::Mac, "go_forward") => &["secondary-]"],
+        (Preset::Mac, "go_up") => &["secondary-up"],
+        (Preset::Mac, "refresh") => &["secondary-r"],
+        (Preset::Mac, "edit_path") => &["secondary-shift-g"],
+        (Preset::Mac, "open_item") => &["secondary-down"],
+        (Preset::Mac, "rename") => &["enter"],
+        (Preset::Mac, "move_to_trash") => &["secondary-backspace"],
+        (Preset::Mac, "delete_permanently") => &["secondary-alt-backspace"],
+        (Preset::Mac, "redo") => &["secondary-shift-z"],
+        (Preset::Mac, "properties") => &["secondary-i"],
+        (Preset::Mac, "show_list") => &["secondary-2"],
+        (Preset::Mac, "show_icons") => &["secondary-1"],
+        (Preset::Mac, "show_space_map") => &["secondary-3"],
+        (Preset::Mac, "eject") => &["secondary-e"],
+        (Preset::Mac, "close_tab") => &["secondary-w"],
+        (Preset::Mac, "next_tab") => &["secondary-shift-]"],
+        (Preset::Mac, "previous_tab") => &["secondary-shift-["],
+        (
+            Preset::Mac,
+            "tab_1" | "tab_2" | "tab_3" | "tab_4" | "tab_5" | "tab_6" | "tab_7" | "tab_8"
+            | "tab_last",
+        ) => &[],
+        _ => return None,
+    })
+}
+
+/// The chords `command` ships with under `preset`, in the canonical spelling.
+pub fn defaults_for(command: &Command, preset: Preset) -> Vec<String> {
+    let raw = overrides(preset, command.id).unwrap_or(command.defaults);
+    raw.iter()
+        .filter_map(|chord| match chord.strip_prefix("secondary") {
+            Some(rest) => normalize(&format!("{}{rest}", preset.primary())),
+            None => normalize(chord),
+        })
+        .collect()
 }
 
 /// One command a person can rebind.
@@ -100,7 +229,7 @@ pub static COMMANDS: &[Command] = &[
         "refresh",
         "Moving around",
         "Read this folder again",
-        ["f5"],
+        ["f5", "secondary-r"],
         App,
         workspace::Refresh
     ),
@@ -127,6 +256,14 @@ pub static COMMANDS: &[Command] = &[
         ["shift-enter"],
         List,
         file_list::OpenInApp
+    ),
+    command!(
+        "open_item",
+        "Moving around",
+        "Open the folder or file under the cursor",
+        ["enter"],
+        List,
+        file_list::Open
     ),
     command!(
         "search",
@@ -242,6 +379,110 @@ pub static COMMANDS: &[Command] = &[
         quick_look::Toggle
     ),
     command!(
+        "new_tab",
+        "Tabs",
+        "Open a new tab",
+        ["secondary-t"],
+        App,
+        workspace::NewTab
+    ),
+    command!(
+        "close_tab",
+        "Tabs",
+        "Close the tab, or the window with its last tab",
+        ["secondary-w", "secondary-f4"],
+        App,
+        workspace::CloseTab
+    ),
+    command!(
+        "next_tab",
+        "Tabs",
+        "Show the next tab",
+        ["secondary-pagedown"],
+        App,
+        workspace::NextTab
+    ),
+    command!(
+        "previous_tab",
+        "Tabs",
+        "Show the previous tab",
+        ["secondary-pageup"],
+        App,
+        workspace::PreviousTab
+    ),
+    command!(
+        "tab_1",
+        "Tabs",
+        "Show tab 1",
+        ["secondary-1"],
+        App,
+        workspace::GoToTab1
+    ),
+    command!(
+        "tab_2",
+        "Tabs",
+        "Show tab 2",
+        ["secondary-2"],
+        App,
+        workspace::GoToTab2
+    ),
+    command!(
+        "tab_3",
+        "Tabs",
+        "Show tab 3",
+        ["secondary-3"],
+        App,
+        workspace::GoToTab3
+    ),
+    command!(
+        "tab_4",
+        "Tabs",
+        "Show tab 4",
+        ["secondary-4"],
+        App,
+        workspace::GoToTab4
+    ),
+    command!(
+        "tab_5",
+        "Tabs",
+        "Show tab 5",
+        ["secondary-5"],
+        App,
+        workspace::GoToTab5
+    ),
+    command!(
+        "tab_6",
+        "Tabs",
+        "Show tab 6",
+        ["secondary-6"],
+        App,
+        workspace::GoToTab6
+    ),
+    command!(
+        "tab_7",
+        "Tabs",
+        "Show tab 7",
+        ["secondary-7"],
+        App,
+        workspace::GoToTab7
+    ),
+    command!(
+        "tab_8",
+        "Tabs",
+        "Show tab 8",
+        ["secondary-8"],
+        App,
+        workspace::GoToTab8
+    ),
+    command!(
+        "tab_last",
+        "Tabs",
+        "Show the last tab",
+        ["secondary-9"],
+        App,
+        workspace::GoToLastTab
+    ),
+    command!(
         "properties",
         "Window",
         "Properties",
@@ -269,7 +510,7 @@ pub static COMMANDS: &[Command] = &[
         "show_list",
         "Window",
         "Show as a list",
-        ["secondary-1"],
+        ["secondary-shift-1"],
         App,
         workspace::ShowList
     ),
@@ -277,7 +518,7 @@ pub static COMMANDS: &[Command] = &[
         "show_icons",
         "Window",
         "Show as icons",
-        ["secondary-2"],
+        ["secondary-shift-2"],
         App,
         workspace::ShowIcons
     ),
@@ -285,7 +526,7 @@ pub static COMMANDS: &[Command] = &[
         "show_space_map",
         "Window",
         "Show as the space map",
-        ["secondary-3"],
+        ["secondary-shift-3"],
         App,
         workspace::ShowSpaceMap
     ),
@@ -372,8 +613,13 @@ pub fn read_saved(value: Option<&str>) -> Saved {
 
 /// The chords a command answers to, given what is saved for it.
 pub fn chords(command: &Command, saved: &Saved) -> Vec<String> {
+    chords_in(command, saved, active())
+}
+
+/// [`chords`] under a given preset.
+pub fn chords_in(command: &Command, saved: &Saved, preset: Preset) -> Vec<String> {
     match saved {
-        Saved::Default => command.defaults.iter().map(|c| (*c).to_owned()).collect(),
+        Saved::Default => defaults_for(command, preset),
         Saved::Unbound => Vec::new(),
         Saved::Chord(chord) => vec![chord.clone()],
     }
@@ -474,10 +720,20 @@ pub fn conflict(
     chord: &str,
     saved_of: &dyn Fn(&str) -> Saved,
 ) -> Option<&'static Command> {
+    conflict_in(command, chord, saved_of, active())
+}
+
+/// [`conflict`] under a given preset.
+pub fn conflict_in(
+    command: &Command,
+    chord: &str,
+    saved_of: &dyn Fn(&str) -> Saved,
+    preset: Preset,
+) -> Option<&'static Command> {
     COMMANDS.iter().find(|other| {
         other.id != command.id
             && overlap(other.scope, command.scope)
-            && chords(other, &saved_of(other.id))
+            && chords_in(other, &saved_of(other.id), preset)
                 .iter()
                 .any(|c| c == chord)
     })
@@ -539,9 +795,14 @@ pub fn key_label(key: &str) -> String {
 
 /// Binds every command's chords. `saved_of` gives the saved value of a command id.
 pub fn bindings(saved_of: &dyn Fn(&str) -> Saved) -> Vec<KeyBinding> {
+    bindings_in(saved_of, active())
+}
+
+/// [`bindings`] under a given preset.
+pub fn bindings_in(saved_of: &dyn Fn(&str) -> Saved, preset: Preset) -> Vec<KeyBinding> {
     let mut out = Vec::new();
     for command in COMMANDS {
-        for chord in chords(command, &saved_of(command.id)) {
+        for chord in chords_in(command, &saved_of(command.id), preset) {
             // Defaults are valid by the test below; a saved chord was normalized on the way in.
             out.push((command.bind)(&chord, command.scope.context()));
         }
@@ -579,10 +840,50 @@ mod tests {
                 );
             }
         }
-        assert_eq!(
-            bindings(&none).len(),
-            COMMANDS.iter().map(|c| c.defaults.len()).sum::<usize>()
+        for preset in PRESETS {
+            for command in COMMANDS {
+                // Every chord a preset ships is valid and unique where both commands apply.
+                let own = defaults_for(command, preset);
+                let wanted = overrides(preset, command.id)
+                    .unwrap_or(command.defaults)
+                    .len();
+                assert_eq!(own.len(), wanted, "{preset:?} {}", command.id);
+                for chord in &own {
+                    let clash = conflict_in(command, chord, &none, preset);
+                    assert!(
+                        clash.is_none(),
+                        "{preset:?}: {} and {} share {chord}",
+                        command.id,
+                        clash.map_or("", |c| c.id)
+                    );
+                }
+            }
+        }
+    }
+
+    const PRESETS: [Preset; 3] = [Preset::Windows, Preset::Mac, Preset::Linux];
+
+    #[test]
+    fn presets_follow_their_systems() {
+        let keys = |preset, id: &str| defaults_for(command(id).unwrap(), preset);
+        assert_eq!(keys(Preset::Linux, "tab_3"), ["alt-3"]);
+        assert!(keys(Preset::Mac, "tab_3").is_empty());
+        assert_eq!(keys(Preset::Mac, "rename"), ["enter"]);
+        assert_eq!(keys(Preset::Windows, "rename"), ["f2"]);
+        // Ctrl+1..9 pick tabs on Windows, so the views moved to Ctrl+Shift.
+        assert_eq!(keys(Preset::Windows, "tab_3").len(), 1);
+        assert_eq!(keys(Preset::Windows, "show_list").len(), 1);
+        assert_ne!(
+            keys(Preset::Windows, "show_list"),
+            keys(Preset::Windows, "tab_1")
         );
+        // A Windows user on a Mac keeps Ctrl, spelled out because it is not that system's own.
+        let ctrl_w = keys(Preset::Windows, "close_tab")[0].clone();
+        assert_eq!(ctrl_w, if cfg!(target_os = "macos") { "ctrl-w" } else { "secondary-w" });
+        // The setting reads safely.
+        assert_eq!(Preset::from_setting("linux"), Preset::Linux);
+        assert_eq!(Preset::from_setting("auto"), Preset::native());
+        assert_eq!(Preset::from_setting("\u{0}"), Preset::native());
     }
 
     #[test]

@@ -47,12 +47,30 @@ pub struct TabSnapshot {
     mode: ViewMode,
     /// The search text, when a search was under way.
     search: Option<SharedString>,
+    /// A folder of this computer the tab opens when first shown (a restored session's tabs that
+    /// were never shown yet); `nav` is empty until then.
+    pending: Option<std::path::PathBuf>,
 }
 
 impl TabSnapshot {
+    /// A tab that opens `folder` when it is first shown.
+    fn at(folder: std::path::PathBuf) -> Self {
+        Self {
+            pending: Some(folder),
+            ..Self::default()
+        }
+    }
+
     /// The folder's name for the tab's title.
     fn title(&self) -> SharedString {
-        title_of(self.nav.current())
+        match (&self.pending, self.nav.current()) {
+            (Some(folder), None) => folder
+                .file_name()
+                .map_or_else(|| SharedString::from("New tab"), |name| {
+                    SharedString::from(name.to_string_lossy().into_owned())
+                }),
+            (_, here) => title_of(here),
+        }
     }
 }
 
@@ -91,6 +109,7 @@ impl Workspace {
             cursor,
             mode: self.view_state.read(cx).mode(),
             search: search.is_active().then(|| search.text().clone()),
+            pending: None,
         }
     }
 
@@ -111,7 +130,9 @@ impl Workspace {
         self.navigation.update(cx, |navigation, cx| {
             navigation.restore(snapshot.nav, snapshot.cursor, cx);
         });
-        if empty {
+        if let (true, Some(folder)) = (empty, snapshot.pending.take()) {
+            self.open_host_folder(folder, cx);
+        } else if empty {
             self.show_start(None, cx);
         }
         if let Some(text) = snapshot.search.filter(|text| !text.is_empty()) {
@@ -154,6 +175,7 @@ impl Workspace {
             .collect();
         self.tab_strip
             .update(cx, |strip, cx| strip.set_items(items, cx));
+        self.save_session_tabs(cx);
     }
 
     /// Saves the views into the tab being left.
@@ -273,10 +295,119 @@ impl Workspace {
     }
 
     /// Ctrl+Tab and Ctrl+Shift+Tab: the next or previous tab, wrapping.
-    #[expect(dead_code, reason = "the tab keys are W3's")]
     pub fn step_tab(&mut self, by: isize, cx: &mut Context<Self>) {
         let to = self.tabs.neighbour(by);
         self.activate_tab(to, cx);
+    }
+
+    /// Ctrl+1 to Ctrl+8 (`Some(n)`, from 0) and Ctrl+9 (`None`, the last tab).
+    pub fn go_to_tab(&mut self, n: Option<usize>, cx: &mut Context<Self>) {
+        let id = match n {
+            Some(n) if n < self.tabs.len() => self.tabs.nth(n),
+            Some(_) => return,
+            None => self.tabs.nth(self.tabs.len().saturating_sub(1)),
+        };
+        self.activate_tab(id, cx);
+    }
+
+    /// Ctrl+T.
+    pub(super) fn new_tab_key(
+        &mut self,
+        _: &crate::keymap::workspace::NewTab,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.new_tab(cx);
+    }
+
+    /// Ctrl+W: the active tab, and the window with its last tab.
+    pub(super) fn close_tab_key(
+        &mut self,
+        _: &crate::keymap::workspace::CloseTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.tabs.active_id();
+        self.close_tab(id, window, cx);
+    }
+
+    /// Writes the host folder of every tab, and which one is shown, under `start.tabs`, for
+    /// "Last location" to reopen. The first field is the shown tab's place among the folders
+    /// written; a tab on a disk or in an archive has no host path and is left out.
+    pub(super) fn save_session_tabs(&mut self, cx: &mut Context<Self>) {
+        let active = self.tabs.active_id();
+        let live = self.navigation.read(cx).current().cloned();
+        let sources = self.sources.read(cx);
+        let mut paths = Vec::new();
+        let mut shown = 0;
+        for tab in self.tabs.tabs() {
+            let here = if tab.id() == active {
+                live.as_ref()
+            } else {
+                tab.snapshot().nav.current()
+            };
+            let Some(path) = here
+                .and_then(|here| sources.host_path_of(here))
+                .or_else(|| tab.snapshot().pending.clone())
+                .and_then(|path| path.to_str().map(str::to_owned))
+            else {
+                continue;
+            };
+            // The settings file is one line per value and "|" splits it.
+            if path.contains('|') {
+                continue;
+            }
+            if tab.id() == active {
+                shown = paths.len();
+            }
+            paths.push(path);
+        }
+        let value = (!paths.is_empty()).then(|| format!("{shown}|{}", paths.join("|")));
+        let settings = crate::state::settings::Settings::get(cx);
+        if settings.dynamic("start.tabs") != value.as_deref() {
+            crate::state::settings::Settings::set_dynamic(cx, "start.tabs", value);
+        }
+    }
+
+    /// A new window's start: "Last location" with no place handed over reopens the tabs the last
+    /// window had; every other case is `show_start`.
+    pub fn start_window(&mut self, here: Option<Location>, cx: &mut Context<Self>) {
+        use crate::state::settings::Settings;
+        let settings = Settings::get(cx);
+        // Only the process's first window reopens the tabs; a window made later starts as usual.
+        let first = crate::views::aux_window::main_windows(cx).len() <= 1;
+        let saved = (first && here.is_none() && settings.choice_of("start_at") == "last_place")
+            .then(|| settings.dynamic("start.tabs").map(str::to_owned))
+            .flatten();
+        let Some(saved) = saved else {
+            self.show_start(here, cx);
+            return;
+        };
+        let mut parts = saved.split('|');
+        let shown: usize = parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+        let folders: Vec<std::path::PathBuf> = parts
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_dir())
+            .collect();
+        if folders.len() < 2 {
+            self.show_start(here, cx);
+            return;
+        }
+        // Opening a folder runs off the UI thread, so the tabs are not driven one by one: each
+        // holds its folder and opens it when it is first shown.
+        let want = shown.min(folders.len() - 1);
+        let mut folders = folders.into_iter().map(TabSnapshot::at);
+        self.tabs = Tabs::new(folders.next().unwrap_or_default());
+        for snapshot in folders {
+            self.tabs.open(snapshot);
+        }
+        let id = self.tabs.nth(want);
+        self.tabs.activate(id);
+        let snapshot = self.tabs.get(id).map(|tab| tab.snapshot().clone());
+        if let Some(snapshot) = snapshot {
+            self.restore_tab(snapshot, cx);
+        }
+        self.sync_tabs(cx);
     }
 
     /// The tab `id` out of this window, with what it shows; `None` when it is the only tab.

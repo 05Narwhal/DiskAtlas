@@ -358,6 +358,20 @@ pub static SETTINGS: &[SettingDef] = &[
         "Show Finder labels as coloured dots",
         true,
     ),
+    // Keyboard
+    choice(
+        "key_preset",
+        Section::Keyboard,
+        "Keyboard shortcuts",
+        "Which system's keys the shortcuts follow. Menus and the list below change at once",
+        &[
+            ("auto", "This system's own"),
+            ("windows", "Windows (Explorer)"),
+            ("macos", "macOS (Finder)"),
+            ("linux", "Linux (GNOME Files)"),
+        ],
+        "auto",
+    ),
     // Browsing
     choice(
         "view",

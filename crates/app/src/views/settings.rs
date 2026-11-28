@@ -208,7 +208,6 @@ static KEYBOARD: &[ShortcutGroup] = &[ShortcutGroup {
             "Up, Down, Home, End, Page Up, Page Down",
             "Move the selection",
         ),
-        shortcut("Enter", "Open the folder under the cursor"),
         shortcut("Backspace", "Go to the enclosing folder"),
         shortcut(
             "Down, Enter",
@@ -217,7 +216,7 @@ static KEYBOARD: &[ShortcutGroup] = &[ShortcutGroup {
         shortcut("Escape", "Leave the search"),
         shortcut(
             "Ctrl+Tab, Ctrl+Shift+Tab",
-            "Next Quick Look tab, previous tab",
+            "Next tab, previous tab (the Quick Look panel's, while it is open)",
         ),
         shortcut("Ctrl+G", "Go to a byte"),
         shortcut(
@@ -374,7 +373,11 @@ fn command_matches(command: &keybinds::Command, chords: &[String], query: &str) 
     for chord in chords
         .iter()
         .map(String::as_str)
-        .chain(command.defaults.iter().copied())
+        .chain(
+            keybinds::defaults_for(command, keybinds::active())
+                .iter()
+                .map(String::as_str),
+        )
     {
         haystack.push(' ');
         haystack.push_str(&keybinds::display(chord, false));
@@ -1599,7 +1602,7 @@ impl SettingsView {
             return;
         }
         // The shipped key is "no change", not an override.
-        let value = if command.defaults == [chord.as_str()] {
+        let value = if keybinds::defaults_for(command, keybinds::active()) == [chord.as_str()] {
             None
         } else {
             Some(chord)
@@ -1790,6 +1793,9 @@ impl SettingsView {
             self.note_move(key, Some(from));
         }
         Settings::set(cx, key, SettingValue::Choice(value));
+        if key == "key_preset" {
+            keymap::reload(cx);
+        }
     }
 
     /// The menu chose row `index` for the setting whose menu is open.
@@ -1801,6 +1807,9 @@ impl SettingsView {
             && let Some((value, _)) = options.get(index)
         {
             Settings::set(cx, key, SettingValue::Choice(value));
+            if key == "key_preset" {
+                keymap::reload(cx);
+            }
         }
     }
 
@@ -2814,7 +2823,7 @@ impl SettingsView {
     }
 
     fn render_keyboard(&mut self, colors: Colors, cx: &mut Context<Self>) -> Div {
-        let mac = cfg!(target_os = "macos");
+        let mac = keybinds::active() == keybinds::Preset::Mac;
         let saved = Self::saved_keys(cx);
         let saved_of = |id: &str| saved.get(id).cloned().unwrap_or(Saved::Default);
         let reduced = motion::reduced(cx);
