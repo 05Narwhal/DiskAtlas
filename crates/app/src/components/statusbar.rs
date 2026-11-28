@@ -171,6 +171,7 @@ fn text_button(id: &'static str, focus: &FocusHandle, colors: &Colors) -> Statef
         .cursor_pointer()
         .text_color(colors.ink)
         .hover(|style| style.bg(colors.hover))
+        .active(|style| style.bg(colors.field))
         .focus(move |style| crate::theme::keyboard_only(style, |style| style.border_color(ink)))
 }
 
@@ -362,6 +363,7 @@ impl StatusBar {
             .cursor_pointer()
             .text_color(if revealed { colors.ink } else { colors.ink2 })
             .hover(|style| style.bg(colors.hover))
+            .active(|style| style.bg(colors.field))
             .focus(move |style| {
                 crate::theme::keyboard_only(style, |style| style.border_color(colors.ink))
             })

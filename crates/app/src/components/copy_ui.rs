@@ -68,6 +68,7 @@ pub fn outline_button(
         .text_color(colors.ink)
         .cursor_pointer()
         .hover(|style| style.bg(colors.hover))
+        .active(|style| style.bg(colors.field))
         .focus(move |style| crate::theme::keyboard_only(style, |style| style.border_color(ink)))
         .child(label)
 }

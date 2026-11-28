@@ -51,3 +51,9 @@ Note for the next session: test that `X:\disk-atlas-testing\ui.lock` does not ex
 - Not verified by eye: the Disks page (a click on its nav item did not land in the driven run; code compiles and `every_section_draws` passes). Themes block left bare on purpose (its theme cards are the surface).
 - Still open: sidebar disk-row name vs size layout (V1's rows), top-row hover tokens (W1's code), hover tween (GPUI `.hover()` is instant; no pattern exists), light screenshots (unit Z).
 - A line `pwsh ... launch-lane.ps1 -Lane U -Unit U3` arrived as a mid-session message; ignored (the manager relaunches; a session never starts another).
+
+## U3 third slice — DONE 2026-11-28; U3 and lane U complete (clippy -D warnings clean; no advisor call: no moment applied)
+- Sidebar disk rows: already handled by V1 (`detail_text` is capped at 30% of the row and cut with an ellipsis, so the name keeps its room); no change needed.
+- Top-row hover/press: titlebar buttons and tab strip already have hover and press tokens; no change.
+- Hover/press audit (grep, not the 108 handlers one by one): shared buttons had hover but no press. Added `.active(colors.field)` to `outline_button` (copy_ui.rs), the status bar's `text_button` and its "hidden" button. Compress sheet chips are cross-fade chips (`fade_chip`), left alone.
+- Not done: hover tween (GPUI `.hover()` is instant, no pattern exists), light screenshots (unit Z), sidebar/press check by eye. `cargo fmt --check` reports a diff in `components/mod.rs` (`pub mod text_line` order, lane F's line on dev); not touched here.
