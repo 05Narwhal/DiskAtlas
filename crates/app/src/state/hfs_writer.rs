@@ -170,6 +170,22 @@ impl HfsWriter {
         Ok(())
     }
 
+    /// Items can be moved to the volume's own bin (H3).
+    pub fn can_trash(&self) -> bool {
+        self.writable()
+    }
+
+    /// Moves `items` (node and name), which are in `from`, into the volume's own bin: a rename
+    /// each, no copy (`disk_atlas_lib::fs::bin`). Makes the bin folder when the disk has none.
+    pub fn trash(&self, from: NodeId, items: &[(NodeId, String)]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let (_gate, _writer) = self.write()?;
+        self.dirty.store(true, Ordering::Release);
+        disk_atlas_lib::fs::bin::move_to_trash(self.fs.as_ref(), from, items).map(|_| ())
+    }
+
     /// Copies host files and folders into `dir`; `progress` returns false to cancel (the file
     /// being written is removed again, finished items stay, the result is `Error::Cancelled`).
     /// A top-level name already in `dir` gets a free "name (2)"; a name the volume cannot store

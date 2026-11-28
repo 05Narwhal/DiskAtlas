@@ -26,6 +26,7 @@
 pub use atlas_fs_core::fs::*;
 
 pub use atlas_apfs as apfs;
+pub mod bin;
 pub use atlas_btrfs as btrfs;
 pub use atlas_exfat as exfat;
 pub mod ext;

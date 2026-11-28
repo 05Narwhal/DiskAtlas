@@ -168,6 +168,22 @@ impl PortableWriter {
         each!(self, fs => fs.create_folder(dir, name))
     }
 
+    /// Items can go to the volume's own bin (a phone or camera has none).
+    pub fn can_trash(&self) -> bool {
+        match &self.backend {
+            Backend::Hfs(fs) => fs.can_trash(),
+            _ => false,
+        }
+    }
+
+    /// Moves `items` (node and name) of the folder `from` into the volume's own bin. Blocking.
+    pub fn trash(&self, from: NodeId, items: &[(NodeId, String)]) -> Result<(), Error> {
+        match &self.backend {
+            Backend::Hfs(fs) => fs.trash(from, items),
+            _ => Err(Error::unsupported("a bin on this storage")),
+        }
+    }
+
     /// Deletes `nodes` for good. Blocking.
     pub fn delete(&self, nodes: &[NodeId]) -> Result<(), Error> {
         each!(self, fs => fs.delete(nodes))

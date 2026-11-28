@@ -3654,7 +3654,42 @@ impl Explorer {
         false
     }
 
-    /// Delete on a phone or camera: always asks, never uses a bin, records no undo.
+    /// Delete on a disk or image mounted for writing: the item moves into the disk's own bin
+    /// (`.Trashes/<uid>`), straight away, as a rename. A phone or camera has no bin: it asks, as
+    /// Shift+Delete does everywhere (`delete_on_device`).
+    fn trash_on_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (target, rows) = {
+            let listing = self.listing.read(cx);
+            (
+                listing.portable_here(cx),
+                listing.selected_named(MAX_OP_ITEMS),
+            )
+        };
+        let Some(target) = target else {
+            return;
+        };
+        if rows.is_empty() {
+            return;
+        }
+        if !target.writer.can_trash() {
+            self.delete_on_device(window, cx);
+            return;
+        }
+        let (writer, from, label) = (target.writer, target.dir, target.label);
+        self.run_op(window, cx, move || match writer.trash(from, &rows) {
+            Ok(()) => OpOutcome::default(),
+            Err(error) => OpOutcome {
+                error: Some(format!(
+                    "Could not move to the bin of {label}: {}. Shift+Delete deletes for good.",
+                    crate::state::sources::write_error_text(&error)
+                )),
+                ..OpOutcome::default()
+            },
+        });
+    }
+
+    /// Delete on a phone or camera, and Shift+Delete on a disk: always asks, never uses a bin,
+    /// records no undo.
     fn delete_on_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (target, rows) = {
             let listing = self.listing.read(cx);
@@ -4128,7 +4163,7 @@ impl Explorer {
     ) {
         let items = self.selected_host_paths(cx);
         if items.is_empty() {
-            self.delete_on_device(window, cx);
+            self.trash_on_device(window, cx);
             return;
         }
         if !self.guard_open(&items, cx) {

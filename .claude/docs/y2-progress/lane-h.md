@@ -28,3 +28,28 @@ Worktree `.worktrees/y2-h`, branch `y2-h-hfs`. Order: H2, H3, H1 (after U1 on `d
 **For H3**: its "`fsck.hfsplus -fn` accepts the image" check must use a non-journaled `Blank` (plain or HFSX), or first add `.journal` and `.journal_info_block` records to the journaled fixture; the journaled image fails `fsck` for the 65 journal blocks whatever the writer does.
 
 **Where the code is**: the atlas crate edits are in `X:\Documents\Coding\Projects\Libraries\Rust\atlas-hfsplus` (its own repo, commit `90e238c` on `main`; every worktree builds against that one working copy). The lane branch holds `crates/lib` (`write_guard.rs`, `writable.rs`) and this file.
+
+## H3: the foreign bin (2026-11-28)
+
+**Done**
+
+- Engine: `disk_atlas_lib::fs::bin` (`crates/lib/src/fs/bin.rs`): `trash_dir(fs) -> TrashTarget` (`Existing`, `Create { parent, steps }`, `Unavailable(reason)`; `BinKind::Mac` / `Windows`), `choose_uid_folder`, `choose_sid_folder` (the NTFS `$RECYCLE.BIN\<SID>` rule, tested on a fixture listing; nothing creates a Windows bin before Y3), `move_to_trash(fs, from, items)` (renames, makes `.Trashes` and `<uid>` first, numbers a clash before the extension, refuses `from` = the bin or `.Trashes`, and refuses moving the bin, `.Trashes` or the root). D2 calls `trash_dir` / `move_to_trash`.
+- Atlas crates: `FileSystemWrite::create_dir_as(parent, name, times, owner)` in `atlas-fs-core` (default method, falls back to `create_dir`); `atlas-hfsplus` implements it (test `a_folder_made_as_an_owner_keeps_that_owner_and_mode`).
+- App: Delete on a writable disk or image goes to `.Trashes/<uid>` (`HfsWriter::trash`, `PortableWriter::can_trash` / `trash`, `Explorer::trash_on_device`); Shift+Delete keeps the permanent modal; phones and cameras unchanged. A failure says why and points at Shift+Delete.
+- Tests (8 in `fs::bin`): uid and SID choice with junk names, numbering and the 255-unit cut, no-bin / `.Trashes` a file / `<uid>` a file, a delete on HFS+ and HFSX (owner, group and mode of both folders, clashes `a 2.txt`, `Stuff 2`, `a 3.txt`, the guards), an existing `502` is used and no `501` is made, the host fs is `Unavailable`. Ignored `write_bin_fsck_images`.
+- **`fsck.hfsplus -fn` in WSL**: `bin-plain.img` and `bin-hfsx.img` (three rounds of 20 files and a folder deleted into the bin, clashes included) both "appear to be OK", rc 0.
+
+**Not done / left**
+
+- No screenshot (no UI added; the change is a different action under Delete). Z's hand-check: delete a file on a writable HFS+ image, the file appears under Trash in the sidebar.
+- Undo (Ctrl+Z) for a bin move is not recorded. The sidebar's Trash row of the volume is not refreshed after a move (found at mount, `sources.rs:1444` refreshes on other events).
+- Two refusals say "Unsupported" (shown with the reason); a dedicated error variant is not worth it yet.
+
+- `numbered` counts UTF-16 units of the name as given; HFS+ limits the decomposed form. A long accented name that clashes in the bin fails with an `InvalidName` error instead of getting a number (Shift+Delete still works).
+- Deleting from a subfolder inside `.Trashes/<uid>` moves the item up to the bin's top level instead of deleting it for good (Z's hand-check, with the undo and sidebar-refresh gaps above).
+
+**Commits**: `atlas-fs-core` `4dbd96f` (`create_dir_as`), `atlas-hfsplus` `a0277ba` (its implementation and test), both on `main` of their own repos; the lane branch holds `crates/lib/src/fs/bin.rs`, the app wiring, the spec lines and this file.
+
+**Advisor calls**: 2. (1) After the reading: default trait method for the owner (never leave the shared atlas working copies red), `TrashTarget` with `Existing` / `Create` / `Unavailable`, resolve at delete time, own numbering through `check_name`, classic HFS and NTFS choices. (2) Before the commit: check all Delete entry points (the menu and command bar both dispatch `MoveToTrash`, so they reach the bin), next unit not hard-coded (U1 of Y2 is not on `dev`, so H4 next), no co-author trailer, log the two gaps above.
+
+**Next**: H4 (paste into a writable HFS volume). H1 waits for Y2 U1 on `dev`.
