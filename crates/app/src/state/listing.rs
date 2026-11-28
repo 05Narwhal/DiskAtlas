@@ -2052,11 +2052,18 @@ impl Listing {
     }
 
     /// The path on this computer of the file under the cursor, when the folder shown is on the
-    /// host and the cursor is on a file (not in search results, whose rows are not children of
-    /// the folder). Only reads memory.
+    /// host and the cursor is on a file; a search hit on the host gives the path the index holds
+    /// (its rows are not children of the folder). Only reads memory.
     pub fn host_path_of_cursor(&self, cx: &App) -> Option<std::path::PathBuf> {
-        if !self.host || self.results.is_some() {
+        if !self.host {
             return None;
+        }
+        if self.results.is_some() {
+            let position = self.shown.cursor_position?;
+            if self.row(position)?.entry.is_browsable() {
+                return None;
+            }
+            return self.pick_path_of(position, cx);
         }
         let location = self.location.as_ref()?;
         let row = self.row(self.shown.cursor_position?)?;

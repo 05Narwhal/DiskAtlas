@@ -72,6 +72,30 @@ pub struct Key {
     pub fan: bool,
 }
 
+/// The bit of a [`Key::node`] that marks a search hit on the host: the hit's index id is not the
+/// filesystem's, so the key is made from the file's path and the file is read by that path.
+const HIT_BIT: u64 = 1 << 62;
+
+/// The key node of the search hit at `path`: [`HIT_BIT`] and a hash of the path, apart from every
+/// id the host filesystem hands out (they count up from 1, scans from 1 << 63).
+pub fn hit_node(path: &std::path::Path) -> NodeId {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut hasher);
+    NodeId(HIT_BIT | (hasher.finish() & (HIT_BIT - 1)))
+}
+
+/// The data of the file `want` is for: by its path for a search hit, else by its node.
+fn open_data(want: &Want) -> Option<Arc<dyn disk_atlas_lib::io::block::BlockSource>> {
+    if want.key.node.0 & (HIT_BIT | (1 << 63)) == HIT_BIT
+        && let Some(path) = want.path.as_deref()
+    {
+        let file = disk_atlas_lib::io::file::FileSource::open(path).ok()?;
+        return Some(Arc::new(file));
+    }
+    want.fs.open(want.key.node, Stream::Data).ok()
+}
+
 /// How long a thumbnail counts as new, for its fade in.
 pub const FRESH: Duration = Duration::from_millis(400);
 
@@ -603,7 +627,8 @@ fn make(want: &Want) -> Option<(Arc<RenderImage>, u64)> {
     {
         return render_image(hit);
     }
-    let small = picture(want.fs.as_ref(), want.key.node, &want.name, want.key.edge)
+    let small = open_data(want)
+        .and_then(|source| picture_from(source, &want.name, want.key.edge))
         .or_else(|| model_still(want))
         .or_else(|| shell(want))
         .or_else(|| video_poster(want))?;
@@ -686,7 +711,7 @@ fn model_still(want: &Want) -> Option<image::RgbaImage> {
         return None;
     }
     let never = AtomicBool::new(false);
-    let source = want.fs.open(want.key.node, Stream::Data).ok()?;
+    let source = open_data(want)?;
     let bytes = read_prefix(
         source.as_ref(),
         usize::try_from(MAX_MODEL_THUMB_FILE).ok()?,
@@ -716,7 +741,7 @@ fn video_poster(want: &Want) -> Option<image::RgbaImage> {
     let staged = match host {
         Some(_) => None,
         None => {
-            let source = want.fs.open(want.key.node, Stream::Data).ok()?;
+            let source = open_data(want)?;
             extract::stage(source.as_ref(), &want.name, &never)
                 .ok()??
                 .into()
@@ -757,8 +782,16 @@ fn freedesktop(path: &Path, want: &Want) -> Option<image::RgbaImage> {
 /// One picture of any kind this reads, shrunk to `edge`: the embedded thumbnail when the file
 /// has one and it is big enough, else the decoder for its type.
 fn picture(fs: &dyn FileSystem, node: NodeId, name: &str, edge: u32) -> Option<image::RgbaImage> {
+    picture_from(fs.open(node, Stream::Data).ok()?, name, edge)
+}
+
+/// [`picture`] for a file already open.
+fn picture_from(
+    source: Arc<dyn disk_atlas_lib::io::block::BlockSource>,
+    name: &str,
+    edge: u32,
+) -> Option<image::RgbaImage> {
     let decoder = decoder_of(name.rsplit_once('.')?.1)?;
-    let source = fs.open(node, Stream::Data).ok()?;
     let never = AtomicBool::new(false);
     let limit = usize::try_from(MAX_IMAGE_FILE).ok()?;
     match decoder {
@@ -1194,6 +1227,16 @@ mod tests {
                 path: None,
                 size: 0,
             }
+        }
+
+        #[test]
+        fn a_hit_is_keyed_by_its_path_apart_from_every_filesystem_id() {
+            let a = hit_node(std::path::Path::new("C:/x/a.png"));
+            let b = hit_node(std::path::Path::new("C:/x/b.png"));
+            assert_ne!(a, b);
+            assert_eq!(a, hit_node(std::path::Path::new("C:/x/a.png")));
+            // Past every id the host hands out (counting up from 1), before scan ids (1 << 63).
+            assert!(a.0 >= HIT_BIT && a.0 < 1 << 63);
         }
 
         #[test]

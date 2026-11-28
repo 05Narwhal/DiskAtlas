@@ -52,8 +52,8 @@ impl HostPath {
         listing.host_path_of(position, cx).map(Self)
     }
 
-    /// [`Self::of`], and a search hit on the host too. Only for Copy, Cut and a paste into a
-    /// hit folder: other operations wait for the hit to be opened in its folder.
+    /// [`Self::of`], and a search hit on the host too. For every operation on a hit: copy, cut, drag,
+    /// rename and delete (the index follows the change and the results are made again).
     pub fn of_hit(
         listing: &crate::state::listing::Listing,
         position: usize,
@@ -63,7 +63,13 @@ impl HostPath {
     }
 
     /// The folder shown, when it is a host folder.
+    ///
+    /// `None` in search results: the folder behind them is where the search began, not a place
+    /// to drop or write into.
     pub fn folder_of(listing: &crate::state::listing::Listing, cx: &gpui::App) -> Option<Self> {
+        if listing.in_results() {
+            return None;
+        }
         listing.host_folder_path(cx).map(Self)
     }
 

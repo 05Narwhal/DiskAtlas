@@ -346,9 +346,9 @@ fn rows_menu(
     }
     let single = rows.len() == 1;
     let first = rows.first();
-    // A search hit is not a child of the folder shown: its place on this computer is not known
-    // without a walk, so the host-only items wait for the hit to be opened in its folder.
-    let on_host = source.host && !in_search;
+    // A search hit on the host is a file of this computer (its path is the index's), so the items
+    // for host files apply; the few that need the folder shown stay off in search.
+    let on_host = source.host;
 
     // The icon row: the everyday actions of the host's own files.
     let mut actions = Vec::new();
@@ -1215,14 +1215,19 @@ mod tests {
     }
 
     #[test]
-    fn a_search_hit_can_show_itself_in_its_folder_and_has_no_host_items() {
+    fn a_search_hit_on_the_host_has_the_host_items_and_shows_itself_in_its_folder() {
         let got = menu(&rows(source(true, false), vec![file("a.txt")], true));
         assert_eq!(
             got,
             [
                 "[Cut]",
                 "[Copy]",
+                "[Rename]",
+                "[Share]",
+                "[Delete]",
                 "-",
+                "Open",
+                "Open with",
                 "Quick Look",
                 "Show in its folder",
                 "-",
@@ -1230,11 +1235,11 @@ mod tests {
                 "-",
                 "More >",
                 "  Copy name",
-                "  Copy path in quotes (off: Only for files on this computer)",
-                "  Duplicate (off: Only for files on this computer)",
-                "  Open in terminal (off: Only for files on this computer)",
+                "  Copy path in quotes",
+                "  Duplicate",
+                "  Open in terminal",
                 "  Checksum…",
-                "  Hide or show (off: Only for files on this computer)",
+                "  Hide or show",
                 "  Select all of this kind (off: Pick one item)",
                 "-",
                 "Properties"

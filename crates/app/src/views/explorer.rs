@@ -399,9 +399,16 @@ fn thumbnail_of(
     cx: &App,
 ) -> (Option<std::sync::Arc<gpui::RenderImage>>, bool, Wait) {
     let entry = &row.entry;
-    if listing.in_results() {
-        return (None, false, Wait::None);
-    }
+    // A search hit is a picture or a file icon like any row, read by its path on the host; a hit
+    // elsewhere has no picture (its index id is not the filesystem's).
+    let hit_path = if listing.in_results() {
+        match listing.pick_path_of(position, cx) {
+            Some(path) => Some(path),
+            None => return (None, false, Wait::None),
+        }
+    } else {
+        None
+    };
     let shell = thumbnails::shell_eligible(entry.name, entry.kind);
     let origin = if shell
         || thumbnails::eligible(entry.name, entry.kind, entry.size)
@@ -420,12 +427,15 @@ fn thumbnail_of(
     } else {
         return (None, false, Wait::None);
     };
+    if hit_path.is_some() && origin != Origin::Picture && origin != Origin::ShellIcon {
+        return (None, false, Wait::None);
+    }
     let Some(location) = listing.location() else {
         return (None, false, Wait::None);
     };
     let key = Key {
         source: location.source(),
-        node: entry.node,
+        node: hit_path.as_deref().map_or(entry.node, thumbnails::hit_node),
         edge,
         modified: entry.modified.map(|time| time.unix_nanos()),
         fan: fan && origin == Origin::FolderIcon,
@@ -434,7 +444,7 @@ fn thumbnail_of(
     // The path is built only for what is not made yet: it is what the disk cache and the shell
     // need, and rows already cached are only marked as used.
     let path = if found.is_none() && (origin == Origin::Picture || origin == Origin::ShellIcon) {
-        listing.host_path_of(position, cx)
+        hit_path.or_else(|| listing.host_path_of(position, cx))
     } else {
         None
     };
@@ -2110,7 +2120,7 @@ impl Explorer {
                 .is_some_and(|row| !row.entry.is_browsable() && !listing.is_archive_row(position))
                 || listing.is_package_row(position, cx);
             let path = if file && !listing.is_package_row(position, cx) {
-                listing.host_path_of(position, cx)
+                listing.pick_path_of(position, cx)
             } else {
                 None
             };
@@ -2531,7 +2541,7 @@ impl Explorer {
 
     /// The drag source of the row or tile at `position`: a host row drags the selection as
     /// paths; a row of a disk, an image or an archive drags its selection out (copied, never
-    /// moved); a result row does not drag. A list row hangs it on its Name column only, so a
+    /// moved); a result row on the host drags like one. A list row hangs it on its Name column only, so a
     /// press on the rest of the row can start the marquee (x9 item 19); a tile hangs it on the
     /// whole tile ([`Explorer::tile_decorate`]).
     fn drag_source(&self, position: usize, cx: &Context<Self>) -> Option<Decorate> {
@@ -2544,7 +2554,8 @@ impl Explorer {
             Glyph::from_class(classify_entry(row.entry.name, false, None))
         };
         let this = cx.entity();
-        if HostPath::of(listing, position, cx).is_none() {
+        // A search hit on the host drags out like a row of the folder: it is a real file.
+        if HostPath::of_hit(listing, position, cx).is_none() {
             if listing.in_results() || listing.source_facts(cx).is_none_or(|facts| facts.host) {
                 return None;
             }
@@ -3195,7 +3206,12 @@ impl Explorer {
                 listing.click(position, Click::Replace, cx)
             });
         }
-        self.selected_host_paths(cx)
+        let listing = self.listing.read(cx);
+        listing
+            .selected_positions(MAX_OP_ITEMS)
+            .into_iter()
+            .filter_map(|position| HostPath::of_hit(listing, position, cx))
+            .collect()
     }
 
     /// An item drag moved: when it has left the window it hands over to the OS drag, so it can
@@ -3335,7 +3351,7 @@ impl Explorer {
         listing
             .selected_positions(MAX_OP_ITEMS)
             .into_iter()
-            .filter_map(|position| HostPath::of(listing, position, cx))
+            .filter_map(|position| HostPath::of_hit(listing, position, cx))
             .collect()
     }
 
@@ -3387,7 +3403,9 @@ impl Explorer {
             History::finished(cx, step, redo);
         }
         self.ops_notice = outcome.error.map(SharedString::from);
-        self.pending_select = outcome.select;
+        // Search results come back by themselves when the index has caught up with the change.
+        let in_results = self.listing.read(cx).in_results();
+        self.pending_select = outcome.select.filter(|_| !in_results);
         self.pending_folder = None;
         match outcome.toast.or(announce) {
             Some(text) => self.show_toast(text, cx),
@@ -3438,7 +3456,7 @@ impl Explorer {
                 return;
             };
             let name = row.entry.name.to_owned();
-            let target = match HostPath::of(listing, position, cx) {
+            let target = match HostPath::of_hit(listing, position, cx) {
                 Some(path) => RenameTarget::Host(path),
                 // Not on this computer: only a volume that writing is on for renames.
                 None => match listing.portable_here(cx) {

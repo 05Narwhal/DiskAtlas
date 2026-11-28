@@ -21,3 +21,22 @@ Not checked live, for Julian or unit Z: the dev build has no helper, so the Disk
 Left over: macOS and Linux still key a drive by path (no UUID read there yet); `saved_sizes` identity untouched; Remote and optical drives keep the label "Z:".
 
 Advisor calls: (1) after the reading: alias through `covers`, GUID key with migration, names in lib; (2) before the commit: rebase blocker, the cover-after-build race (fixed), three greps (clean), sidebar cap.
+
+## V2 (item 6): search results as a full view: partly done
+
+Reading showed results were already the folder list (same rows, "Folder" column, marquee, selection, context menu, Copy and Cut through `HostPath::of_hit`, Quick Look through `primary_reach`). What was missing, and is now built:
+- Thumbnails and file icons for hits on the host (`views/explorer.rs` `thumbnail_of`, `state/thumbnails.rs`): the hit's index id is not the filesystem's, so its key is `thumbnails::hit_node(path)` (bit 62 plus a path hash, apart from host ids and scan ids) and the worker reads the file by its path (`open_data`, `picture_from`). Directory hits get no picture (they would need the node).
+- Drag out of a host hit, one or many, to Explorer or inside the window (`drag_source`, `drag_start` use `of_hit`).
+- `Listing::host_path_of_cursor` answers a hit, so Shift+Enter, Open with, wallpaper, rotate and the recent-files note work in results.
+- Test: `a_hit_is_keyed_by_its_path_apart_from_every_filesystem_id`. Clippy `-D warnings` clean for `disk-atlas`.
+
+- Rename and Delete (and Duplicate, Open, Open with, Share, Hide or show, Open in terminal) of a host hit: the row menu treats a host hit as a host file (`menus.rs` `on_host`), `selected_host_paths`, the rename target and `open_row` use the hit path. The index follows file changes (watcher and refresh, `install_refreshed` re-runs the query), so the row goes or changes by itself; `finish_op` drops `pending_select` in results. Menu test updated.
+- A drop on the results list (inside, from Explorer, or onto the empty space) used to land in the folder the search began in; `HostPath::folder_of` is now `None` in results, so such drops do nothing (advisor's finding).
+- `thumbnails::open_data` takes the path branch only for a bit-62 key that has a path.
+- Test: `a_hit_is_keyed_by_its_path_apart_from_every_filesystem_id`. Clippy `-D warnings` clean for `disk-atlas`.
+
+Checked live (dev run, scratch profile, X: index of 5.5 M entries ready after 135 s): searching shows results with the Folder column and the pictures as icons on the hit rows.
+
+Left over: the icon view of results, dragging two hits to Explorer and Rename/Delete of a hit were not exercised live (hand-check for Julian or unit Z). Hits on a disk, image or archive do not drag out (their ids need `Reach::resolve`). `thumbnail_of` calls `pick_path_of` for each visible hit row on each paint (a crumbs Vec, a PathBuf and a hash per row): cache the node per entry, cleared on `hit_epoch`, if it ever shows in a trace. The Folder column's Name column is narrow with the preview pane open (not touched).
+
+Advisor calls: (1) after the reading: switch call sites one by one, keep `host_path_of` strict, check thumbnail key collisions (found: index ids are not fs ids, fixed with path keys); (2) before the commit: results background drop hazard (fixed), `open_data` bit test (fixed), rename and delete are in scope because the index is live (done), retry the live check (done).
