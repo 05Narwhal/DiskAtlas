@@ -15,25 +15,44 @@
 
 //! The tab strip: the window's tabs and the `+` button (y1 item 14).
 //!
-//! The strip only draws. The window owns the tabs ([`crate::state::tabs::Tabs`]) and pushes what
-//! to show through [`TabStrip::set_items`]; a click comes back as a [`TabRequest`].
+//! The strip draws and handles the pointer; the window owns the tabs
+//! ([`crate::state::tabs::Tabs`]) and pushes what to show through [`TabStrip::set_items`]. What
+//! the user asked for comes back as a [`TabRequest`].
 //!
 //! Every tab is `occlude`d: the row's drag layer (see `caption_drag`) comes first in paint order
 //! and would otherwise take the click.
+//!
+//! **Motion.** One plate slides between tabs on a switch. A new tab grows in and a closed one
+//! shrinks out. While a tab is dragged, a placeholder holds its slot (and collapses when the tab
+//! is torn off), the others slide aside, and on release the tab settles into its slot. Every
+//! movement honours reduced motion.
+//!
+//! **Dragging.** A press on a tab becomes a drag after `DRAG_START` pixels. The strip follows the
+//! pointer with window-level listeners (the platform keeps sending moves and the release while
+//! the button is down, also outside the window), so a drag can leave the strip. Past
+//! `TEAR_DISTANCE` above or below it the drag is a tear-off; the release then asks the window to
+//! make a window or to merge the tab into another one ([`TabRequest::Drop`]). A window cannot be
+//! made under the pointer mid-drag (the pointer belongs to this window until the release), so it
+//! is made on release.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnimationExt, ClickEvent, Context, Div, EventEmitter, IntoElement, MouseButton, MouseDownEvent,
-    MouseUpEvent, Render, SharedString, Stateful, Window, div, prelude::*, px, svg,
+    AnimationExt, AnyElement, Bounds, ClickEvent, Context, Div, EventEmitter, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, SharedString,
+    Stateful, Window, anchored, canvas, deferred, div, point, prelude::*, px, svg,
 };
 
 use crate::assets::icon;
+use crate::state::tab_drag::{DRAG_START, lefts, slot_for, torn};
 use crate::state::tabs::TabId;
 use crate::theme::{
-    Colors, Theme, metrics, motion,
-    scale::{radius, size, space},
+    Colors, Theme, metrics,
+    motion::{self, Tween},
+    scale::{elevation, radius, size, space, text},
 };
 
 /// One tab as the strip shows it.
@@ -48,7 +67,7 @@ pub struct TabItem {
 }
 
 /// What the user asked of the strip.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TabRequest {
     /// The `+` button.
     New,
@@ -56,9 +75,109 @@ pub enum TabRequest {
     Activate(TabId),
     /// The close button or a middle click.
     Close(TabId),
+    /// A dragged tab crossed into another slot.
+    Move(TabId, usize),
+    /// A drag ended away from the strip.
+    Drop {
+        /// The tab dragged.
+        id: TabId,
+        /// The pointer, in this window's coordinates (outside them when it left the window).
+        at: Point<Pixels>,
+        /// Where on the tab the pointer held it, from the tab's top left.
+        grab: Point<Pixels>,
+        /// Whether it ended past the tear-off distance.
+        torn: bool,
+    },
+    /// Context menu: a copy of the tab next to it.
+    Duplicate(TabId),
+    /// Context menu: the tab into a window of its own.
+    ToNewWindow(TabId),
+    /// Context menu: every tab but this one.
+    CloseOthers(TabId),
+    /// Context menu: the tabs right of this one.
+    CloseRight(TabId),
 }
 
 impl EventEmitter<TabRequest> for TabStrip {}
+
+/// A value moving from `from` to `to`.
+#[derive(Debug, Clone, Copy)]
+struct Ease {
+    from: f32,
+    to: f32,
+    tween: Tween,
+}
+
+impl Ease {
+    fn new(from: f32, to: f32, reduced: bool) -> Self {
+        Self {
+            from,
+            to,
+            tween: Tween::new(
+                Instant::now(),
+                motion::timing_for(motion::STANDARD, reduced),
+            ),
+        }
+    }
+
+    fn at(&self, now: Instant) -> f32 {
+        self.tween
+            .at(now)
+            .map_or(self.to, |t| motion::lerp(self.from, self.to, t))
+    }
+
+    fn running(&self, now: Instant) -> bool {
+        self.tween.at(now).is_some()
+    }
+}
+
+/// Left and width inside the strip.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Span {
+    left: f32,
+    width: f32,
+}
+
+/// The plate under the active tab sliding from where it was.
+#[derive(Debug, Clone, Copy)]
+struct Plate {
+    from: Span,
+    tween: Tween,
+}
+
+/// A tab on its way out.
+struct Closing {
+    title: SharedString,
+    /// The slot it left, so it shrinks where it was.
+    at: usize,
+    width: f32,
+    since: Instant,
+}
+
+/// Where the tabs were drawn last frame.
+#[derive(Default)]
+struct Layout {
+    strip: Bounds<Pixels>,
+    tabs: HashMap<TabId, Bounds<Pixels>>,
+}
+
+/// A button went down on a tab and has not been released.
+struct Press {
+    id: TabId,
+    down: Point<Pixels>,
+    grab: Point<Pixels>,
+}
+
+/// A tab being dragged.
+struct Drag {
+    id: TabId,
+    pointer: Point<Pixels>,
+    grab: Point<Pixels>,
+    width: f32,
+    /// How much of its slot is held open: 1 in the strip, 0 once torn off.
+    open: Ease,
+    torn: bool,
+}
 
 /// The tabs and the `+` button.
 pub struct TabStrip {
@@ -66,10 +185,21 @@ pub struct TabStrip {
     /// Per tab, whether the pointer is over it; absent until it first was, so a tab at rest does
     /// not play a fade-out at start.
     hover: HashMap<TabId, bool>,
-    /// Tabs whose active state changed since they appeared: only these animate it.
-    switched: HashSet<TabId>,
     /// Tabs that appeared after the first set: only these grow in.
     fresh: HashMap<TabId, Instant>,
+    closing: Vec<Closing>,
+    /// Tabs on their way to their place, as the distance they still have to go.
+    slides: HashMap<TabId, Ease>,
+    plate: Option<Plate>,
+    /// Where the plate was drawn last, to start the next slide from.
+    shown: Option<Span>,
+    layout: Rc<RefCell<Layout>>,
+    press: Option<Press>,
+    drag: Option<Drag>,
+    menu: Option<(TabId, Point<Pixels>)>,
+    reduced: bool,
+    /// Whether the last frame was still moving: one frame more follows, to measure the rest.
+    was_busy: bool,
     started: bool,
 }
 
@@ -79,43 +209,302 @@ impl TabStrip {
         Self {
             items: Vec::new(),
             hover: HashMap::new(),
-            switched: HashSet::new(),
             fresh: HashMap::new(),
+            closing: Vec::new(),
+            slides: HashMap::new(),
+            plate: None,
+            shown: None,
+            layout: Rc::new(RefCell::new(Layout::default())),
+            press: None,
+            drag: None,
+            menu: None,
+            reduced: false,
+            was_busy: false,
             started: false,
         }
     }
 
+    /// The width of tab `id` as drawn last frame.
+    fn width_of(&self, id: TabId) -> f32 {
+        self.layout.borrow().tabs.get(&id).map_or_else(
+            || f32::from(size::TAB_WIDTH),
+            |bounds| f32::from(bounds.size.width),
+        )
+    }
+
+    /// The slot a tab dropped at window x `x` would take: tabs whose middle is left of it.
+    pub fn slot_at(&self, x: Pixels) -> usize {
+        let layout = self.layout.borrow();
+        self.items
+            .iter()
+            .filter(|item| {
+                layout
+                    .tabs
+                    .get(&item.id)
+                    .is_some_and(|bounds| bounds.origin.x + bounds.size.width / 2.0 < x)
+            })
+            .count()
+    }
+
     /// Shows `items`. A tab not seen before grows in (except the first set, which is the start);
-    /// a tab whose active state changed fades it.
+    /// one that went shrinks out; the others slide to a new order; the plate follows the active
+    /// tab.
     pub fn set_items(&mut self, items: Vec<TabItem>, cx: &mut Context<Self>) {
         if items == self.items {
             return;
         }
-        for item in &items {
-            let before = self.items.iter().find(|have| have.id == item.id);
-            match before {
-                None if self.started => {
-                    self.fresh.insert(item.id, Instant::now());
+        let now = Instant::now();
+        let animate = self.started && !self.reduced;
+        if animate {
+            for item in &items {
+                if !self.items.iter().any(|have| have.id == item.id) {
+                    self.fresh.insert(item.id, now);
                 }
-                Some(have) if have.active != item.active => {
-                    self.switched.insert(item.id);
+            }
+            for (at, have) in self.items.iter().enumerate() {
+                if !items.iter().any(|item| item.id == have.id) {
+                    let width = self.width_of(have.id);
+                    self.closing.push(Closing {
+                        title: have.title.clone(),
+                        at,
+                        width,
+                        since: now,
+                    });
                 }
-                _ => {}
+            }
+            self.slide_to_order(&items, now);
+            let was = self
+                .items
+                .iter()
+                .find(|have| have.active)
+                .map(|have| have.id);
+            let is = items.iter().find(|item| item.active).map(|item| item.id);
+            if was != is
+                && let Some(from) = self.shown
+            {
+                self.plate = Some(Plate {
+                    from,
+                    tween: Tween::new(now, motion::timing_for(motion::QUICK, false)),
+                });
             }
         }
         let live: HashSet<TabId> = items.iter().map(|item| item.id).collect();
         self.hover.retain(|id, _| live.contains(id));
-        self.switched.retain(|id| live.contains(id));
         self.fresh.retain(|id, _| live.contains(id));
+        self.slides.retain(|id, _| live.contains(id));
+        if self
+            .drag
+            .as_ref()
+            .is_some_and(|drag| !live.contains(&drag.id))
+        {
+            self.drag = None;
+        }
+        if self
+            .press
+            .as_ref()
+            .is_some_and(|press| !live.contains(&press.id))
+        {
+            self.press = None;
+        }
+        if self.menu.is_some_and(|(id, _)| !live.contains(&id)) {
+            self.menu = None;
+        }
         self.started = true;
         self.items = items;
         cx.notify();
     }
 
-    /// One tab.
+    /// Tabs that stay but change slot slide from the old one. The dragged tab is the pointer's.
+    fn slide_to_order(&mut self, items: &[TabItem], now: Instant) {
+        let kept: Vec<TabId> = self
+            .items
+            .iter()
+            .map(|item| item.id)
+            .filter(|id| items.iter().any(|item| item.id == *id))
+            .collect();
+        let after: Vec<TabId> = items
+            .iter()
+            .map(|item| item.id)
+            .filter(|id| kept.contains(id))
+            .collect();
+        if kept == after {
+            return;
+        }
+        let gap = f32::from(space::S4);
+        let place = |order: &[TabId]| -> HashMap<TabId, f32> {
+            let widths: Vec<f32> = order.iter().map(|id| self.width_of(*id)).collect();
+            order.iter().copied().zip(lefts(&widths, gap)).collect()
+        };
+        let (before, now_at) = (place(&kept), place(&after));
+        let dragged = self.drag.as_ref().map(|drag| drag.id);
+        for id in after {
+            if Some(id) == dragged {
+                continue;
+            }
+            let carried = self.slides.get(&id).map_or(0.0, |ease| ease.at(now));
+            let jump = before[&id] - now_at[&id];
+            if jump.abs() > 0.5 {
+                self.slides
+                    .insert(id, Ease::new(carried + jump, 0.0, false));
+            }
+        }
+    }
+
+    // ---- the pointer ---------------------------------------------------------------------
+
+    fn pointer_pressed(&mut self, id: TabId, at: Point<Pixels>) {
+        let origin = self
+            .layout
+            .borrow()
+            .tabs
+            .get(&id)
+            .map_or(at, |bounds| bounds.origin);
+        self.press = Some(Press {
+            id,
+            down: at,
+            grab: point(at.x - origin.x, at.y - origin.y),
+        });
+    }
+
+    fn pointer_moved(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.drag.is_none()
+            && let Some(press) = &self.press
+        {
+            let (dx, dy) = (
+                f32::from(at.x - press.down.x),
+                f32::from(at.y - press.down.y),
+            );
+            if dx.hypot(dy) < DRAG_START {
+                return;
+            }
+            self.drag = Some(Drag {
+                id: press.id,
+                pointer: at,
+                grab: press.grab,
+                width: self.width_of(press.id),
+                open: Ease::new(1.0, 1.0, self.reduced),
+                torn: false,
+            });
+        }
+        let Some(mut drag) = self.drag.take() else {
+            return;
+        };
+        drag.pointer = at;
+        let strip = self.layout.borrow().strip;
+        let top = f32::from(strip.origin.y);
+        let bottom = top + f32::from(strip.size.height);
+        let now_torn = torn(f32::from(at.y), top, bottom);
+        if now_torn != drag.torn {
+            let from = drag.open.at(Instant::now());
+            drag.open = Ease::new(from, if now_torn { 0.0 } else { 1.0 }, self.reduced);
+            drag.torn = now_torn;
+        }
+        if !drag.torn
+            && let Some(index) = self.items.iter().position(|item| item.id == drag.id)
+        {
+            let widths: Vec<f32> = self
+                .items
+                .iter()
+                .map(|item| {
+                    if item.id == drag.id {
+                        drag.width
+                    } else {
+                        self.width_of(item.id)
+                    }
+                })
+                .collect();
+            let left = f32::from(at.x - drag.grab.x - strip.origin.x);
+            let slot = slot_for(&widths, f32::from(space::S4), index, left);
+            if slot != index {
+                cx.emit(TabRequest::Move(drag.id, slot));
+            }
+        }
+        self.drag = Some(drag);
+        cx.notify();
+    }
+
+    fn pointer_released(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        self.press = None;
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        let viewport = window.viewport_size();
+        let outside = at.x < Pixels::ZERO
+            || at.y < Pixels::ZERO
+            || at.x > viewport.width
+            || at.y > viewport.height;
+        if drag.torn || outside {
+            cx.emit(TabRequest::Drop {
+                id: drag.id,
+                at,
+                grab: drag.grab,
+                torn: drag.torn,
+            });
+        }
+        // Settle: from where the tab was held into its slot.
+        let slot = self
+            .layout
+            .borrow()
+            .tabs
+            .get(&drag.id)
+            .map(|bounds| f32::from(bounds.origin.x));
+        if let Some(slot) = slot
+            && !self.reduced
+        {
+            let held = f32::from(at.x - drag.grab.x);
+            self.slides
+                .insert(drag.id, Ease::new(held - slot, 0.0, false));
+        }
+        cx.notify();
+    }
+
+    // ---- drawing -------------------------------------------------------------------------
+
+    /// The icon and the name: a tab's face.
+    fn face(title: SharedString, active: bool, colors: Colors) -> Div {
+        let ink = if active { colors.ink } else { colors.ink2 };
+        div()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(space::S8)
+            .child(
+                svg()
+                    .path(icon::FOLDER)
+                    .size(metrics::ICON_SMALL)
+                    .flex_none()
+                    .text_color(ink),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(ink)
+                    .child(title),
+            )
+    }
+
+    /// Records where `id` was drawn, for the next frame's reading.
+    fn measure(&self, id: TabId) -> impl IntoElement {
+        let layout = Rc::clone(&self.layout);
+        canvas(
+            move |bounds, _, _| {
+                layout.borrow_mut().tabs.insert(id, bounds);
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+
+    /// One tab in the row.
     fn tab(
         &self,
         item: &TabItem,
+        offset: f32,
         colors: Colors,
         reduced: bool,
         cx: &mut Context<Self>,
@@ -124,31 +513,13 @@ impl TabStrip {
         let hover = self.hover.get(&id).copied();
         let hovered = hover == Some(true);
         let animation = motion::timing_for(motion::QUICK, reduced).animation();
-
-        // The active fill: a layer of its own, so the pointer's hover state and the animation
-        // never share an element id (see `window_control`).
-        let fill = colors.field;
-        let active = item.active;
-        let active_layer = div().id(("tab-active", id.0)).absolute().size_full();
-        let active_layer = if self.switched.contains(&id) {
-            active_layer
-                .with_animation(
-                    (SharedString::from("tab-active-fade"), usize::from(active)),
-                    animation.clone(),
-                    move |layer, t| layer.bg(fill.opacity(if active { t } else { 1.0 - t })),
-                )
-                .into_any_element()
-        } else {
-            active_layer
-                .bg(fill.opacity(if active { 1.0 } else { 0.0 }))
-                .into_any_element()
-        };
         let hover_fill = colors.hover;
         let hover_layer = match hover {
             Some(over) => div()
                 .id(("tab-hover", id.0))
                 .absolute()
                 .size_full()
+                .rounded(radius::row())
                 .with_animation(
                     (SharedString::from("tab-hover-fade"), usize::from(over)),
                     animation,
@@ -159,7 +530,7 @@ impl TabStrip {
         };
 
         let group = SharedString::from(format!("tab-{}", id.0));
-        let close_visible = active || hovered;
+        let close_visible = item.active || hovered;
         let close = div()
             .id(("tab-close", id.0))
             .flex()
@@ -188,6 +559,7 @@ impl TabStrip {
             .id(("tab", id.0))
             .group(group)
             .relative()
+            .left(px(offset))
             .flex()
             .flex_row()
             .flex_shrink()
@@ -208,8 +580,17 @@ impl TabStrip {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |_, _: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    this.pointer_pressed(id, event.position);
                     cx.emit(TabRequest::Activate(id));
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    this.menu = Some((id, event.position));
+                    cx.notify();
                 }),
             )
             .on_mouse_up(
@@ -218,29 +599,154 @@ impl TabStrip {
                     cx.emit(TabRequest::Close(id));
                 }),
             )
-            .child(active_layer)
             .child(hover_layer)
-            .child(
-                svg()
-                    .path(icon::FOLDER)
-                    .size(metrics::ICON_SMALL)
-                    .flex_none()
-                    .text_color(if active { colors.ink } else { colors.ink2 }),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(if active { colors.ink } else { colors.ink2 })
-                    .child(item.title.clone()),
-            )
+            .child(self.measure(id))
+            .child(Self::face(item.title.clone(), item.active, colors))
             // Absent, not transparent, while hidden: a button nobody can see takes no click.
             .child(if close_visible {
                 close.into_any_element()
             } else {
                 div().flex_none().size(size::TAB_CLOSE).into_any_element()
             })
+    }
+
+    /// The slot a dragged tab holds open: nothing to see, but measured like a tab so the plate
+    /// can sit in it.
+    fn placeholder(&self, id: TabId, width: f32) -> AnyElement {
+        div()
+            .id(("tab-slot", id.0))
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h(size::CONTROL)
+            .child(self.measure(id))
+            .into_any_element()
+    }
+
+    /// The tab under the pointer, lifted.
+    fn lifted(
+        &self,
+        drag: &Drag,
+        title: SharedString,
+        colors: Colors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let strip = self.layout.borrow().strip;
+        let theme = Theme::get(cx);
+        let mut left = f32::from(drag.pointer.x - drag.grab.x - strip.origin.x);
+        if !drag.torn {
+            left = left.clamp(0.0, (f32::from(strip.size.width) - drag.width).max(0.0));
+        }
+        let top = f32::from(drag.pointer.y - drag.grab.y - strip.origin.y);
+        deferred(
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(drag.width))
+                .h(size::CONTROL)
+                .flex()
+                .flex_row()
+                .items_center()
+                .pl(space::S12)
+                .pr(space::S4)
+                .rounded(radius::row())
+                .bg(colors.raised)
+                .border_1()
+                .border_color(theme.edge())
+                .shadow(elevation::popover(theme.appearance, &colors))
+                .child(Self::face(title, true, colors)),
+        )
+        .with_priority(2)
+        .into_any_element()
+    }
+
+    /// The context menu, with a backdrop that closes it.
+    fn context_menu(
+        &self,
+        id: TabId,
+        at: Point<Pixels>,
+        window: &Window,
+        colors: Colors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Theme::get(cx);
+        let many = self.items.len() > 1;
+        let last = self.items.last().is_some_and(|item| item.id == id);
+        let rows: [(&'static str, bool, TabRequest); 5] = [
+            ("New tab", true, TabRequest::New),
+            ("Duplicate tab", true, TabRequest::Duplicate(id)),
+            ("Move to new window", many, TabRequest::ToNewWindow(id)),
+            ("Close other tabs", many, TabRequest::CloseOthers(id)),
+            ("Close tabs to the right", !last, TabRequest::CloseRight(id)),
+        ];
+        let mut panel = div()
+            .id("tab-menu")
+            .occlude()
+            .min_w(metrics::MENU_MIN_WIDTH)
+            .flex()
+            .flex_col()
+            .p(space::S4)
+            .bg(colors.raised)
+            .shadow(elevation::popover(theme.appearance, &colors))
+            .rounded(theme.shape.radius_large)
+            .border_1()
+            .border_color(theme.edge())
+            .text_size(text::SMALL.size)
+            .text_color(colors.ink);
+        for (index, (label, enabled, request)) in rows.into_iter().enumerate() {
+            let row = div()
+                .id(("tab-menu-row", index))
+                .flex()
+                .items_center()
+                .h(metrics::MENU_ITEM_HEIGHT)
+                .px(space::S8)
+                .rounded(radius::row());
+            panel = panel.child(if enabled {
+                row.cursor_pointer()
+                    .hover(|style| style.bg(colors.hover))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.menu = None;
+                        cx.emit(request);
+                        cx.notify();
+                    }))
+                    .child(label)
+            } else {
+                row.text_color(colors.ink3).child(label)
+            });
+        }
+        let viewport = window.viewport_size();
+        let entrance = motion::timing_for(motion::QUICK, self.reduced).animation();
+        let menu =
+            panel.with_animation(("tab-menu-in", id.0), entrance, |panel, t| panel.opacity(t));
+        deferred(
+            anchored()
+                .position(point(Pixels::ZERO, Pixels::ZERO))
+                .child(
+                    div()
+                        .id("tab-menu-backdrop")
+                        .w(viewport.width)
+                        .h(viewport.height)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.menu = None;
+                                cx.notify();
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                this.menu = None;
+                                cx.notify();
+                            }),
+                        )
+                        .child(anchored().position(at).child(menu)),
+                ),
+        )
+        .with_priority(3)
+        .into_any_element()
     }
 }
 
@@ -251,25 +757,39 @@ impl Default for TabStrip {
 }
 
 impl Render for TabStrip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = Theme::get(cx).colors;
         let reduced = motion::reduced(cx);
+        self.reduced = reduced;
+        let now = Instant::now();
         let grow = motion::timing_for(motion::STANDARD, reduced).animation();
-        let mut row = div()
-            .flex()
-            .flex_row()
-            .flex_shrink()
-            .min_w_0()
-            .items_center()
-            .gap(space::S4);
+        let mut busy = false;
+
+        self.closing
+            .retain(|gone| now.saturating_duration_since(gone.since) < motion::STANDARD.duration);
+        self.slides.retain(|_, ease| ease.running(now));
+        busy |= !self.closing.is_empty() || !self.slides.is_empty();
+
+        let dragged = self.drag.as_ref().map(|drag| drag.id);
+        let mut children: Vec<AnyElement> = Vec::new();
+        let mut lifted = None;
         for item in &self.items {
-            let tab = self.tab(item, colors, reduced, cx);
+            if Some(item.id) == dragged
+                && let Some(drag) = &self.drag
+            {
+                busy |= drag.open.running(now);
+                children.push(self.placeholder(item.id, drag.width * drag.open.at(now)));
+                lifted = Some(self.lifted(drag, item.title.clone(), colors, cx));
+                continue;
+            }
+            let offset = self.slides.get(&item.id).map_or(0.0, |ease| ease.at(now));
+            let tab = self.tab(item, offset, colors, reduced, cx);
             // A new tab grows in from nothing. The key is the tab's own, so the element ids under
             // it stay the same for its life.
             let growing = self.fresh.get(&item.id).is_some_and(|since| {
                 since.elapsed() <= motion::STANDARD.duration.saturating_mul(2)
             });
-            row = row.child(if growing {
+            children.push(if growing {
                 div()
                     .flex()
                     .flex_row()
@@ -286,26 +806,140 @@ impl Render for TabStrip {
                 tab.into_any_element()
             });
         }
-        row.child(
-            div()
-                .id("tab-new")
+        // Closing tabs shrink in the slot they left.
+        for (n, gone) in self.closing.iter().enumerate() {
+            let t = (now.saturating_duration_since(gone.since).as_secs_f32()
+                / motion::STANDARD.duration.as_secs_f32())
+            .clamp(0.0, 1.0);
+            let ghost = div()
                 .flex()
                 .flex_none()
+                .overflow_hidden()
+                .w(px(motion::lerp(gone.width, 0.0, t)))
+                .h(size::CONTROL)
+                .opacity(1.0 - t)
+                .pl(space::S12)
                 .items_center()
-                .justify_center()
-                .size(size::TAB_NEW)
+                .child(Self::face(gone.title.clone(), false, colors))
+                .into_any_element();
+            children.insert((gone.at + n).min(children.len()), ghost);
+        }
+
+        // The plate: under the active tab (or the slot of the dragged one), sliding from where it
+        // was after a switch.
+        let strip = self.layout.borrow().strip;
+        let target = self
+            .items
+            .iter()
+            .find(|item| item.active)
+            .and_then(|item| self.layout.borrow().tabs.get(&item.id).copied())
+            .map(|bounds| Span {
+                left: f32::from(bounds.origin.x - strip.origin.x),
+                width: f32::from(bounds.size.width),
+            });
+        let shown = target.map(|target| match self.plate {
+            Some(plate) => match plate.tween.at(now) {
+                Some(t) => {
+                    busy = true;
+                    Span {
+                        left: motion::lerp(plate.from.left, target.left, t),
+                        width: motion::lerp(plate.from.width, target.width, t),
+                    }
+                }
+                None => target,
+            },
+            None => target,
+        });
+        if shown.is_none() && !self.items.is_empty() {
+            // The first frame has no measurements yet.
+            busy = true;
+        }
+        self.shown = shown;
+        let plate = shown.map(|span| {
+            div()
+                .absolute()
+                .top_0()
+                .left(px(span.left))
+                .w(px(span.width))
+                .h(size::CONTROL)
                 .rounded(radius::row())
-                .cursor_pointer()
-                .occlude()
-                .hover(|style| style.bg(colors.hover))
-                .active(|style| style.bg(colors.field))
-                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(TabRequest::New)))
-                .child(
-                    svg()
-                        .path(icon::PLUS)
-                        .size(metrics::ICON_SMALL)
-                        .text_color(colors.ink2),
-                ),
+                .bg(colors.field)
+        });
+
+        // The strip's own measure, and the pointer listeners while a button is down on a tab.
+        let listening = self.press.is_some() || self.drag.is_some();
+        let layout = Rc::clone(&self.layout);
+        let this = cx.entity();
+        let strip_canvas = canvas(
+            move |bounds, _, _| {
+                layout.borrow_mut().strip = bounds;
+            },
+            move |_, (), window, _| {
+                if !listening {
+                    return;
+                }
+                let moved = this.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase.capture() {
+                        moved.update(cx, |strip, cx| strip.pointer_moved(event.position, cx));
+                    }
+                });
+                let released = this.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase.capture() && event.button == MouseButton::Left {
+                        released.update(cx, |strip, cx| {
+                            strip.pointer_released(event.position, window, cx);
+                        });
+                    }
+                });
+            },
         )
+        .absolute()
+        .size_full();
+        if busy || self.was_busy {
+            window.request_animation_frame();
+        }
+        self.was_busy = busy;
+
+        let menu = self
+            .menu
+            .map(|(id, at)| self.context_menu(id, at, window, colors, cx));
+
+        div()
+            .id("tab-strip")
+            .relative()
+            .flex()
+            .flex_row()
+            .flex_shrink()
+            .min_w_0()
+            .h(size::CONTROL)
+            .items_center()
+            .gap(space::S4)
+            .child(strip_canvas)
+            .children(plate)
+            .children(children)
+            .child(
+                div()
+                    .id("tab-new")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(size::TAB_NEW)
+                    .rounded(radius::row())
+                    .cursor_pointer()
+                    .occlude()
+                    .hover(|style| style.bg(colors.hover))
+                    .active(|style| style.bg(colors.field))
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(TabRequest::New)))
+                    .child(
+                        svg()
+                            .path(icon::PLUS)
+                            .size(metrics::ICON_SMALL)
+                            .text_color(colors.ink2),
+                    ),
+            )
+            .children(lifted)
+            .children(menu)
     }
 }

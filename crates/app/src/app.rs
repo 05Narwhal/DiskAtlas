@@ -26,6 +26,7 @@ use gpui::{
 };
 
 mod tabs;
+pub(crate) use tabs::TabSnapshot;
 
 use crate::components::{
     details::Details,

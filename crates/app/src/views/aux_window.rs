@@ -189,6 +189,21 @@ pub fn main_window(cx: &App) -> Option<AnyWindowHandle> {
         .copied()
 }
 
+/// Every open main window, the most recently activated first.
+pub fn main_windows(cx: &App) -> Vec<AnyWindowHandle> {
+    let live = cx.windows();
+    cx.try_global::<AuxWindows>()
+        .map_or_else(Vec::new, |windows| {
+            windows
+                .mains
+                .iter()
+                .rev()
+                .filter(|main| live.contains(main))
+                .copied()
+                .collect()
+        })
+}
+
 /// Closes every auxiliary window.
 pub fn close_all(cx: &mut App) {
     let open = std::mem::take(&mut cx.default_global::<AuxWindows>().open);

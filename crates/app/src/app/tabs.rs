@@ -24,16 +24,19 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use disk_atlas_lib::fs::FileSystem;
-use gpui::{Context, Entity, SharedString, Window};
+use gpui::{Context, Entity, Pixels, Point, SharedString, Window, point, px};
 
 use super::Workspace;
 use crate::components::tab_strip::{TabItem, TabRequest};
 use crate::state::navigation::{Location, NavSnapshot};
 use crate::state::sources::{SourceId, Sources};
+use crate::state::tab_drag::on_strip;
 use crate::state::tabs::{Closed, TabId, Tabs};
 use crate::state::view::ViewMode;
+use crate::theme::scale::size;
 
-/// What a tab remembers while it is not the one shown.
+/// What a tab remembers while it is not the one shown. It also carries a tab to another window:
+/// the sources are shared by every window, so a place means the same in each.
 #[derive(Clone, Default)]
 pub struct TabSnapshot {
     /// The folder and the history.
@@ -210,6 +213,158 @@ impl Workspace {
         self.activate_tab(to, cx);
     }
 
+    /// The tab `id` out of this window, with what it shows; `None` when it is the only tab.
+    fn take_tab(&mut self, id: TabId, cx: &mut Context<Self>) -> Option<TabSnapshot> {
+        if self.tabs.len() < 2 {
+            return None;
+        }
+        if id == self.tabs.active_id() {
+            self.save_active_tab(cx);
+        }
+        let (snapshot, now_active) = self.tabs.take(id)?;
+        if let Some(now) = now_active {
+            let next = self.tabs.get(now).map(|tab| tab.snapshot().clone());
+            if let Some(next) = next {
+                self.restore_tab(next, cx);
+            }
+        }
+        self.sync_tabs(cx);
+        Some(snapshot)
+    }
+
+    /// A tab from another window (or this one's tear-off): added at `at` and shown.
+    fn adopt_tab(&mut self, snapshot: TabSnapshot, at: usize, cx: &mut Context<Self>) {
+        self.save_active_tab(cx);
+        self.tabs.insert_at(at, snapshot.clone());
+        self.restore_tab(snapshot, cx);
+        self.sync_tabs(cx);
+    }
+
+    /// A tab dropped on this window's strip at window x `x`.
+    fn adopt_tab_at(&mut self, snapshot: TabSnapshot, x: Pixels, cx: &mut Context<Self>) {
+        let at = self.tab_strip.read(cx).slot_at(x);
+        self.adopt_tab(snapshot, at, cx);
+    }
+
+    /// A new window's only tab: what a torn-off tab was showing.
+    pub fn seed_tab(&mut self, snapshot: TabSnapshot, cx: &mut Context<Self>) {
+        self.restore_tab(snapshot, cx);
+        self.sync_tabs(cx);
+    }
+
+    /// A copy of the tab `id` right of it, shown.
+    fn duplicate_tab(&mut self, id: TabId, cx: &mut Context<Self>) {
+        self.activate_tab(id, cx);
+        self.save_active_tab(cx);
+        let Some(snapshot) = self.tabs.get(id).map(|tab| tab.snapshot().clone()) else {
+            return;
+        };
+        self.tabs.open(snapshot.clone());
+        self.restore_tab(snapshot, cx);
+        self.sync_tabs(cx);
+    }
+
+    /// Every tab but `keep`.
+    fn close_other_tabs(&mut self, keep: TabId, cx: &mut Context<Self>) {
+        self.activate_tab(keep, cx);
+        self.tabs.close_others(keep);
+        self.sync_tabs(cx);
+    }
+
+    /// Every tab right of `of`.
+    fn close_tabs_right(&mut self, of: TabId, cx: &mut Context<Self>) {
+        let before = self.tabs.active_id();
+        let gone = self.tabs.close_right(of);
+        if gone.contains(&before) {
+            let now = self.tabs.active_id();
+            let snapshot = self.tabs.get(now).map(|tab| tab.snapshot().clone());
+            if let Some(snapshot) = snapshot {
+                self.restore_tab(snapshot, cx);
+            }
+        }
+        self.sync_tabs(cx);
+    }
+
+    /// The tab `id` into a window of its own, with its top left at `origin` (screen) or cascaded.
+    fn tab_to_window(&mut self, id: TabId, origin: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.take_tab(id, cx) else {
+            return;
+        };
+        cx.defer(move |cx| {
+            if let Some(window) = crate::open_main_window_with_tab(cx, origin, snapshot) {
+                window
+                    .update(cx, |_, window, _| window.activate_window())
+                    .ok();
+            }
+        });
+    }
+
+    /// A drag ended away from the strip. Over another window's strip the tab joins that window;
+    /// otherwise, past the tear-off distance, it becomes a window under the pointer. The window is
+    /// made on release: the pointer belongs to this window until then, so one made earlier
+    /// could not follow it.
+    fn drop_tab(
+        &mut self,
+        id: TabId,
+        at: Point<Pixels>,
+        grab: Point<Pixels>,
+        torn: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let bounds = window.bounds();
+        let screen = point(bounds.origin.x + at.x, bounds.origin.y + at.y);
+        let me = window.window_handle();
+        let bar = f32::from(size::TAB_BAR);
+        let target = crate::views::aux_window::main_windows(cx)
+            .into_iter()
+            .filter(|other| *other != me)
+            .find_map(|other| {
+                let there = other.update(cx, |_, window, _| window.bounds()).ok()?;
+                on_strip(
+                    (f32::from(screen.x), f32::from(screen.y)),
+                    (f32::from(there.origin.x), f32::from(there.origin.y)),
+                    (f32::from(there.size.width), f32::from(there.size.height)),
+                    bar,
+                )
+                .then_some((other, there.origin.x))
+            });
+        if let Some((other, left)) = target
+            && let Some(other) = other.downcast::<Workspace>()
+        {
+            let only = self.tabs.len() < 2;
+            let snapshot = if only {
+                self.save_active_tab(cx);
+                self.tabs.get(id).map(|tab| tab.snapshot().clone())
+            } else {
+                self.take_tab(id, cx)
+            };
+            let Some(snapshot) = snapshot else {
+                return;
+            };
+            let x = screen.x - left;
+            other
+                .update(cx, |workspace, window, cx| {
+                    workspace.adopt_tab_at(snapshot, x, cx);
+                    window.activate_window();
+                })
+                .ok();
+            if only {
+                // The window it came from has nothing left to show.
+                self.close_tab(id, window, cx);
+            }
+            return;
+        }
+        if torn {
+            let lift = (f32::from(size::TAB_BAR) - f32::from(size::CONTROL)) / 2.0;
+            let origin = point(
+                screen.x - grab.x - crate::theme::metrics::ROW_PADDING,
+                screen.y - grab.y - px(lift),
+            );
+            self.tab_to_window(id, Some(origin), cx);
+        }
+    }
+
     /// What the strip asked for.
     pub(super) fn tab_request(
         &mut self,
@@ -221,6 +376,17 @@ impl Workspace {
             TabRequest::New => self.new_tab(cx),
             TabRequest::Activate(id) => self.activate_tab(id, cx),
             TabRequest::Close(id) => self.close_tab(id, window, cx),
+            TabRequest::Move(id, to) => {
+                self.tabs.move_to(id, to);
+                self.sync_tabs(cx);
+            }
+            TabRequest::Drop { id, at, grab, torn } => {
+                self.drop_tab(id, at, grab, torn, window, cx)
+            }
+            TabRequest::Duplicate(id) => self.duplicate_tab(id, cx),
+            TabRequest::ToNewWindow(id) => self.tab_to_window(id, None, cx),
+            TabRequest::CloseOthers(id) => self.close_other_tabs(id, cx),
+            TabRequest::CloseRight(id) => self.close_tabs_right(id, cx),
         }
     }
 }

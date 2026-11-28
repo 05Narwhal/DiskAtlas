@@ -19,3 +19,19 @@ Closing the last tab runs the window's own close guard (`CloseGuard`, the questi
 Known limits: an archive open only in an inactive tab can be closed by the 8-archive LRU (Sources only tracks the live navigation); that tab then falls back through `refresh`. The Recycle Bin and the disk view are not in a snapshot: a tab that was showing one returns to its folder. Selection is the cursor row only.
 
 Advisor calls: (1) before the approach: one live entity set plus snapshot swap, restore order, occlude every tab over the drag layer, accent only for selection; (2) before the commit: stage `plus.svg` by name, hidden tabs must follow `swap_fs`/`Removed` (fixed with `refresh`), last-tab close must go through the copy guard (fixed), a `TAB_CLOSE` token (fixed), reword the drag line (done).
+
+## W2 (reorder, tear-off, merge, tab motion, tab menu)
+
+Done:
+- `state/tab_drag.rs` (pure): `lefts`, `slot_for` (slot under the dragged tab's middle), `torn` (40 px above or below the strip), `on_strip` (another window's top band), `DRAG_START` 4 px; three tests. `state/tabs.rs`: `take` (a tab out, with the neighbour to show) and `insert_at`, two tests.
+- `components/tab_strip.rs` rewritten around motion: one plate that slides between tabs on a switch (replaces W1's per-tab fade), grow-in kept, shrink-out of a closed tab (ghost in its slot), neighbours slide aside during a reorder and the dragged tab settles into its slot on release, a placeholder holds the slot and collapses when torn off. Pointer: press, then past 4 px a drag; window-level listeners registered from a canvas so moves and the release arrive outside the strip and the window (Windows captures). Reduced motion: no slides, grows or plate travel. The strip measures every tab with a canvas (`Layout`) and reads it one frame later; one trailing frame after any motion measures the rest.
+- Tab context menu (right-click): New tab, Duplicate tab, Move to new window, Close other tabs, Close tabs to the right; disabled rows when they would do nothing.
+- `app/tabs.rs`: `Move`, `Drop` (merge into another window's strip, else tear-off at the pointer), `Duplicate`, `ToNewWindow`, `CloseOthers`, `CloseRight`, `take_tab`, `adopt_tab`, `seed_tab`. `main.rs`: `open_main_window_with_tab` (origin or cascade, shows the tab instead of the start folder). `views/aux_window.rs`: `main_windows`. A window's only tab can be merged (the window then closes through the copy guard) and cannot be torn off.
+
+Checked: `cargo check`, focused tests (`tab`), clippy `-D warnings` on `disk-atlas`. In the running app (scratch profile, posted mouse messages): tabs open and grow in, reorder by drag (screenshot mid-drag: lifted tab, neighbours), tear-off by a drag 180 px down (screenshot mid-drag: slot collapsed; after release the new window opened with the tab).
+
+Not checked by eye: merge into another window, the context menu, light theme (unit Z), mixed-DPI monitors. Not done: **session restore of tabs** (spec §4 last bullet) is left for W3 or a later session: persist host paths of every tab plus the active index under a dynamic settings key next to `start.last`, and reopen them in `show_start` when `start_at` is `last_place` and the window has no `here`.
+
+Local note: the worktree's `Cargo.toml` and `Cargo.lock` were refreshed from the main checkout (Julian's atlas crate versions moved to 26.0.3-a); never staged.
+
+Advisor calls: (1) after the reading: `Sources` is shared by every window, so a snapshot moves between windows unchanged (no host-path carry); custom pointer tracking beyond the strip, not GPUI `on_drag`; slide the plate; defer cross-window work; add tests for slot, tear distance and band hit test; session restore under a dynamic key.

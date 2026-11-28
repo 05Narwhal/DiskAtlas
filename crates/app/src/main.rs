@@ -46,8 +46,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, AppContext, Application, Bounds, Pixels, TitlebarOptions, WindowBounds, WindowHandle,
-    WindowOptions, point, px, size,
+    App, AppContext, Application, Bounds, Pixels, Point, TitlebarOptions, WindowBounds,
+    WindowHandle, WindowOptions, point, px, size,
 };
 
 use crate::app::Workspace;
@@ -111,6 +111,25 @@ pub(crate) fn open_main_window(
     cx: &mut App,
     folder: Option<PathBuf>,
 ) -> Option<WindowHandle<Workspace>> {
+    open_main_window_seeded(cx, folder, None, None)
+}
+
+/// A main window for a tab torn off another one (y1 item 14): its top left at `origin` (screen),
+/// or cascaded when `None`, showing what the tab showed.
+pub(crate) fn open_main_window_with_tab(
+    cx: &mut App,
+    origin: Option<Point<Pixels>>,
+    tab: crate::app::TabSnapshot,
+) -> Option<WindowHandle<Workspace>> {
+    open_main_window_seeded(cx, None, origin, Some(tab))
+}
+
+fn open_main_window_seeded(
+    cx: &mut App,
+    folder: Option<PathBuf>,
+    place: Option<Point<Pixels>>,
+    tab: Option<crate::app::TabSnapshot>,
+) -> Option<WindowHandle<Workspace>> {
     let active = active_workspace(cx);
     if active.is_some() && picker::active().is_some() {
         return None;
@@ -121,12 +140,13 @@ pub(crate) fn open_main_window(
             .update(cx, |_, window, _| window.bounds().origin)
             .ok()
     });
-    let bounds: Bounds<Pixels> = match origin {
-        Some(origin) => Bounds::new(
+    let bounds: Bounds<Pixels> = match (place, origin) {
+        (Some(place), _) => Bounds::new(place, window_size),
+        (None, Some(origin)) => Bounds::new(
             point(origin.x + px(CASCADE_STEP), origin.y + px(CASCADE_STEP)),
             window_size,
         ),
-        None => Bounds::centered(None, window_size, cx),
+        (None, None) => Bounds::centered(None, window_size, cx),
     };
     crate::state::index_trace::line(|| "window: bounds known".into());
     // What the active window shows, read before the new window exists.
@@ -170,7 +190,10 @@ pub(crate) fn open_main_window(
         window.on_next_frame(|_, _| crate::state::index_trace::first_frame());
     })
     .ok();
-    if let Some(folder) = folder {
+    if let Some(tab) = tab {
+        main.update(cx, |workspace, _, cx| workspace.seed_tab(tab, cx))
+            .ok();
+    } else if let Some(folder) = folder {
         cx.spawn(async move |cx| {
             let folder = cx
                 .background_executor()

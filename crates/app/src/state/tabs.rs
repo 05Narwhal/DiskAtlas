@@ -83,10 +83,6 @@ impl<S> Tabs<S> {
         &self.tabs
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the keys and the tab menu (W2, W3) call it")
-    )]
     /// How many tabs there are (at least one).
     pub fn len(&self) -> usize {
         self.tabs.len()
@@ -189,10 +185,6 @@ impl<S> Tabs<S> {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the keys and the tab menu (W2, W3) call it")
-    )]
     /// Removes every tab but `keep`, which becomes active. Returns the identities removed; empty
     /// when `keep` is not a tab here. The caller restores `keep` when it was not active.
     pub fn close_others(&mut self, keep: TabId) -> Vec<TabId> {
@@ -210,10 +202,6 @@ impl<S> Tabs<S> {
         gone
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the keys and the tab menu (W2, W3) call it")
-    )]
     /// Removes every tab right of `of`. The active tab becomes `of` when it was one of them.
     /// Returns the identities removed.
     pub fn close_right(&mut self, of: TabId) -> Vec<TabId> {
@@ -231,10 +219,34 @@ impl<S> Tabs<S> {
         gone
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the keys and the tab menu (W2, W3) call it")
-    )]
+    /// Takes `id` out of the tabs and returns what it remembered; `None` for the only tab or an
+    /// unknown id. The caller captures the live state into the active tab first, and restores
+    /// the neighbour when the tab taken was the active one (the second field is its identity).
+    pub fn take(&mut self, id: TabId) -> Option<(S, Option<TabId>)> {
+        let at = self.position(id)?;
+        if self.tabs.len() == 1 {
+            return None;
+        }
+        let was_active = at == self.active;
+        let tab = self.tabs.remove(at);
+        if was_active {
+            self.active = self.active.min(self.tabs.len().saturating_sub(1));
+        } else if at < self.active {
+            self.active = self.active.saturating_sub(1);
+        }
+        Some((tab.snapshot, was_active.then(|| self.active_id())))
+    }
+
+    /// Adds a tab at `at` (clamped) and makes it active.
+    pub fn insert_at(&mut self, at: usize, snapshot: S) -> TabId {
+        let id = TabId(self.next_id);
+        self.next_id = self.next_id.saturating_add(1);
+        let at = at.min(self.tabs.len());
+        self.tabs.insert(at, Tab { id, snapshot });
+        self.active = at;
+        id
+    }
+
     /// Moves `id` to position `to` (clamped), keeping the active tab active.
     pub fn move_to(&mut self, id: TabId, to: usize) {
         let Some(from) = self.position(id) else {
@@ -334,5 +346,28 @@ mod tests {
         t.move_to(TabId(1), 99);
         assert_eq!(order(&t), [3, 0, 2, 1]);
         assert_eq!(t.active_id(), TabId(1));
+    }
+    #[test]
+    fn a_tab_taken_out_leaves_the_right_one_active() {
+        let mut tabs = tabs(3);
+        tabs.activate(TabId(1));
+        assert_eq!(tabs.take(TabId(1)), Some(((), Some(TabId(2)))));
+        assert_eq!(tabs.active_id(), TabId(2));
+        // One before the active tab: the same tab stays active.
+        assert_eq!(tabs.take(TabId(0)), Some(((), None)));
+        assert_eq!(tabs.active_id(), TabId(2));
+        // The only tab cannot leave the window.
+        assert_eq!(tabs.take(TabId(2)), None);
+        assert_eq!(tabs.take(TabId(9)), None);
+    }
+
+    #[test]
+    fn an_adopted_tab_lands_where_asked_and_is_active() {
+        let mut tabs = tabs(2);
+        let id = tabs.insert_at(1, ());
+        assert_eq!(tabs.position(id), Some(1));
+        assert_eq!(tabs.active_id(), id);
+        let end = tabs.insert_at(99, ());
+        assert_eq!(tabs.position(end), Some(3));
     }
 }
