@@ -109,3 +109,19 @@ Thumbnails 512 / 48 MB; Quick Look previews 8 / 64 MB; PDF page thumbs 150; scro
 1. After the trace and the reading (before the fix): the pool is the OS's, prove with a repeat, use process counters, check image release, lock-file sweep with no unsafe, non-recursive removal in a handed folder.
 2. Before the commit (part 1): engine diff OK, no blocker. Optional (not done): `temporary()` could fall back to no owner file when it cannot create one. A sweep racing a brand-new folder, and a folder left by a still-open `CachedFile` on Windows (removed by the 24 h legacy rule), are accepted.
 3. None in part 2 (no engine or shared-file change; only a debug line removed).
+
+## S3 (item 15, thumbnails without Quick Look)
+
+Status: **done**. Cause traced and fixed; see the S3 line under "Changes during build" in the spec.
+
+- Trace: temporary `tracing` lines in `want`/`pump`/`finish`/`make` (removed), scratch profile `X:\disk-atlas-testing\profiles\s`. A fresh 2,000-photo folder is healthy (17 rows made in ~30 ms). Repro needed frames to keep coming: a folder of 450 (300 photos, 150 videos), scrolled to the videos with End: `running=0`, ~1,700 `want` rounds in 20 s (one every 16 ms: the spinner animating), no `make` for 60 s.
+- Cause: the empty-queue branch of `Thumbnails::want` cancelled the settle timer; a 16 ms frame never let it reach 60 ms.
+- Fix: that branch now returns without touching the timer. One file, `state/thumbnails.rs`. Test pins it (fails on the old code, passes on the new).
+- Checks: `cargo test -p disk-atlas --bin disk-atlas -- empty_pass_each_frame` ok; `cargo clippy -p disk-atlas --all-targets -- -D warnings` clean. After: scrolled to the video end of the 450-file folder, all thumbnails drawn within 6 s, Quick Look never opened (dark screenshot).
+- Not touched: the video posters stage whole files and ffmpeg runs one at a time (SLOW_JOBS 1); that is speed (S4).
+- Do not run `cargo fmt -p disk-atlas` in a lane worktree: it reformats other lanes' files in the tree (I reverted that).
+
+### Advisor calls (S3)
+
+1. After the first trace (no repro yet): said the photo run was a control, find the real repro, log the worker stages, check the passes' order. The `want` pass order was the answer.
+

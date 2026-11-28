@@ -461,9 +461,12 @@ impl Thumbnails {
             }
         }
         self.note_batch(cx);
+        // A pass that asks for nothing (or only for rows already made) must not cancel the timer:
+        // the views render the list in several passes a frame, and while a spinner animates there
+        // is a frame every 16 ms, so a timer cancelled by the pass that comes first never reached
+        // its 60 ms (Y1 item 15: pictures made only once something else changed the frames). A
+        // timer that fires on an empty queue pumps nothing.
         if self.queue.is_empty() {
-            self.settle = None;
-            self.armed_for.clear();
             return;
         }
         if self.settle.is_some() && !fresh {
@@ -1328,5 +1331,47 @@ mod tests {
         assert_eq!(edge_for(24.0), 64);
         assert_eq!(edge_for(80.0), 128);
         assert_eq!(edge_for(112.0), 256);
+    }
+
+    /// Y1 item 15: the views ask in several passes a frame, one of which asks for nothing new.
+    /// That pass used to cancel the settle timer, so at 60 frames a second (a spinner animating)
+    /// the 60 ms never passed and nothing was made until the frames stopped.
+    #[gpui::test]
+    fn an_empty_pass_each_frame_does_not_keep_the_settle_timer_from_firing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext as _;
+        let fs: Arc<dyn FileSystem> = Arc::new(
+            disk_atlas_lib::fs::native::NativeFs::new(std::env::temp_dir(), "test")
+                .expect("temp dir opens"),
+        );
+        let thumbnails = cx.new(|_| Thumbnails::new());
+        let want = |node: u64| Want {
+            key: Key {
+                source: SourceId::for_test(1),
+                node: NodeId(node),
+                edge: 64,
+                modified: None,
+                fan: false,
+            },
+            fs: Arc::clone(&fs),
+            name: SharedString::from("a.jpg"),
+            origin: Origin::Picture,
+            path: None,
+            size: 1,
+        };
+        for _ in 0..20 {
+            thumbnails.update(cx, |t, cx| t.want(vec![want(7)], cx));
+            thumbnails.update(cx, |t, cx| t.want(Vec::new(), cx));
+            thumbnails.update(cx, |t, cx| t.want(vec![want(7)], cx));
+            cx.executor().advance_clock(Duration::from_millis(16));
+        }
+        cx.run_until_parked();
+        thumbnails.read_with(cx, |t, _| {
+            assert!(
+                !matches!(t.slots.get(&want(7).key), Some(Slot::Pending) | None),
+                "the job never started"
+            );
+        });
     }
 }
