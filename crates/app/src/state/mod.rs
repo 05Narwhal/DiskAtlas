@@ -74,6 +74,7 @@ pub mod spring;
 pub mod storage;
 pub mod strip;
 pub mod tab_drag;
+pub mod tab_scroll;
 pub mod tabs;
 pub mod thumb_cache;
 pub mod thumbnails;
