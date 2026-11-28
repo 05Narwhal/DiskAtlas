@@ -1507,8 +1507,8 @@ impl Sidebar {
             .child({
                 let label = div()
                     .flex_1()
-                    .min_w_0()
-                    .truncate()
+                    .min_w(NAME_MIN)
+                    .overflow_hidden()
                     .when(is_current, |label| label.font_weight(FontWeight::BOLD));
                 match role_note(&source.label, source.role) {
                     // "Macintosh HD System": the role after the name, quieter.
@@ -1522,7 +1522,10 @@ impl Sidebar {
                         };
                         label.child(StyledText::new(text).with_highlights(vec![(note, quiet)]))
                     }
-                    None => label.child(source.label.clone()),
+                    None => label.child(crate::components::middle_text::end_label(
+                        ("sidebar-label", index),
+                        source.label.clone(),
+                    )),
                 }
             })
             .children(
@@ -2362,13 +2365,12 @@ impl Sidebar {
                             .size(metrics::MENU_CHECK_WIDTH)
                             .text_color(colors.ink2),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(sources.disk_label(disk)),
-                    )
+                    .child(div().flex_1().min_w(NAME_MIN).overflow_hidden().child(
+                        crate::components::middle_text::end_label(
+                            ("sidebar-disk-label", index),
+                            sources.disk_label(disk),
+                        ),
+                    ))
                     .children(disk_size(disk).map(|size| detail_text(size, colors)))
                     .children(self.eject_button(
                         disk,
@@ -2599,19 +2601,25 @@ pub(crate) fn tooltip(text: SharedString, cx: &mut gpui::App) -> AnyView {
     cx.new(|_| Tooltip { text }).into()
 }
 
-/// Right-aligned secondary text of a row.
+/// Right-aligned secondary text of a row. It keeps its whole width while the name can still
+/// give way; only when the name is down to [`NAME_MIN`] does it shrink, with an ellipsis (Y2 B1).
 fn detail_text(text: SharedString, colors: &Colors) -> Div {
-    // At most 30% of the row, cut with an ellipsis: a long disk model must not squeeze the
-    // drive's name ("Server & Data") out of its own row (Y1 V1).
     div()
-        .flex_none()
-        .max_w(relative(0.3))
-        .truncate()
+        .flex_shrink()
+        .min_w_0()
+        .ml(DETAIL_MARGIN)
         .text_size(text::SMALL.size)
         .text_color(colors.ink3)
         .font_weight(FontWeight::NORMAL)
-        .child(text)
+        .child(crate::components::middle_text::end_line(text))
 }
+
+/// The least a row's name is cut to before its detail starts to give way: about eight
+/// characters (the spec says 8; 96 px keeps "Local Disk (C:)" whole at the default sidebar width).
+const NAME_MIN: Pixels = px(96.);
+
+/// Added to the row's 8 px gap, so a name and its detail are never closer than 12 px.
+const DETAIL_MARGIN: Pixels = space::S4;
 
 /// The small "Writing on" at the right of a volume that writing is enabled for. It fades in
 /// when it appears; with reduced motion the fade is the short one.
