@@ -1862,7 +1862,7 @@ impl Sidebar {
         };
         // Files dropped on a place go into that folder; a pinned row also reorders by drag.
         let row = if bin {
-            row
+            crate::state::dnd::accept_bin_drops(row)
         } else {
             accept_drops(row, drop_path)
         };

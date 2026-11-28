@@ -94,11 +94,46 @@ pub struct DropRequests {
     pending: Vec<(Vec<PathBuf>, PathBuf)>,
     /// Rows dragged out of a disk, image or archive, with the host folder they landed on.
     entries: Vec<(crate::state::transfers::Selection, PathBuf)>,
+    /// Host items dropped on the Recycle Bin row.
+    bins: Vec<Vec<PathBuf>>,
 }
 
 impl gpui::Global for DropRequests {}
 
 impl DropRequests {
+    /// Queues `items` for the Recycle Bin and wakes the explorer.
+    pub fn push_bin(cx: &mut gpui::App, items: Vec<PathBuf>) {
+        if items.is_empty() {
+            return;
+        }
+        let mut requests = cx
+            .try_global::<Self>()
+            .map_or_else(Self::default, |held| Self {
+                seq: held.seq,
+                pending: held.pending.clone(),
+                entries: held.entries.clone(),
+                bins: held.bins.clone(),
+            });
+        requests.seq = requests.seq.wrapping_add(1);
+        requests.bins.push(items);
+        cx.set_global(requests);
+    }
+
+    /// Takes the queued bin drops, without waking anyone.
+    pub fn take_bins(cx: &mut gpui::App) -> Vec<Vec<PathBuf>> {
+        if cx
+            .try_global::<Self>()
+            .is_none_or(|held| held.bins.is_empty())
+        {
+            return Vec::new();
+        }
+        let mut taken = Vec::new();
+        gpui::BorrowAppContext::update_global::<Self, _>(cx, |held, _| {
+            taken = std::mem::take(&mut held.bins);
+        });
+        taken
+    }
+
     /// Queues `items` for a drop onto the folder `target` and wakes the explorer.
     pub fn push(cx: &mut gpui::App, items: Vec<PathBuf>, target: PathBuf) {
         if items.is_empty() {
@@ -110,6 +145,7 @@ impl DropRequests {
                 seq: held.seq,
                 pending: held.pending.clone(),
                 entries: held.entries.clone(),
+                bins: held.bins.clone(),
             });
         requests.seq = requests.seq.wrapping_add(1);
         requests.pending.push((items, target));
@@ -128,6 +164,7 @@ impl DropRequests {
                 seq: held.seq,
                 pending: held.pending.clone(),
                 entries: held.entries.clone(),
+                bins: held.bins.clone(),
             });
         requests.seq = requests.seq.wrapping_add(1);
         requests.entries.push((selection, target));
@@ -262,6 +299,42 @@ pub fn accept_drops(
                 DropRequests::push_entries(cx, selection, b.clone());
             } else {
                 DropRequests::push(cx, dropped.paths().to_vec(), b.clone());
+            }
+        })
+}
+
+/// Makes `element` (the sidebar's Recycle Bin row) take drops of host rows and files from other
+/// programs: they go to the bin as Delete does (Y2 item 27). Held over, the bin opens. Rows of a
+/// disk, an image or an archive cannot go there yet (a writable foreign volume's own bin is
+/// H3's); the row shows "not allowed" and the drop does nothing.
+pub fn accept_bin_drops(element: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+    use super::spring::Key;
+    use gpui::prelude::*;
+    let key = Key::Bin;
+    let (k1, k2, k3) = (key.clone(), key.clone(), key.clone());
+    element
+        .drag_over::<DragPaths>(move |style, _, window, cx| spring_style(style, &k1, window, cx))
+        .drag_over::<gpui::ExternalPaths>(move |style, _, window, cx| {
+            spring_style(style, &k2, window, cx)
+        })
+        .drag_over::<DragEntries>(move |style, _, _, _| {
+            let _ = &k3;
+            style.cursor(gpui::CursorStyle::OperationNotAllowed)
+        })
+        .on_drag_move(spring_hover::<DragPaths>(key.clone()))
+        .on_drag_move(spring_hover::<gpui::ExternalPaths>(key))
+        .on_drop(move |dragged: &DragPaths, _, cx| {
+            let items = dragged
+                .get()
+                .iter()
+                .map(|item| item.path().to_path_buf())
+                .collect();
+            DropRequests::push_bin(cx, items);
+        })
+        .on_drop(move |dropped: &gpui::ExternalPaths, _, cx| {
+            // Rows of a disk dragged from our own windows are staged copies: nothing to delete.
+            if crate::state::drag_stage::claim(dropped.paths()).is_none() {
+                DropRequests::push_bin(cx, dropped.paths().to_vec());
             }
         })
 }

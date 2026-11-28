@@ -788,6 +788,12 @@ impl Explorer {
                 for (selection, target) in dnd::DropRequests::take_entries(cx) {
                     this.copy_out_to(selection, target, window, cx);
                 }
+                for items in dnd::DropRequests::take_bins(cx) {
+                    let items: Vec<HostPath> = items.into_iter().map(HostPath::external).collect();
+                    if this.guard_open(&items, cx) {
+                        this.recycle(items, window, cx);
+                    }
+                }
             }),
             cx.observe_global_in::<SpringState>(window, |this, window, cx| {
                 if let Some(key) = SpringState::take_fired(cx, window.window_handle().window_id()) {
@@ -2815,6 +2821,9 @@ impl Explorer {
             return;
         }
         match key {
+            SpringKey::Bin => {
+                self.view.update(cx, |view, cx| view.show_recycle(cx));
+            }
             SpringKey::Row(position) => {
                 if !self.is_folder_row(position, cx) {
                     return;

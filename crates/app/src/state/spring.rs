@@ -38,6 +38,8 @@ pub enum Key {
     Row(usize),
     /// A folder of the host reached from the sidebar or the breadcrumb.
     Path(PathBuf),
+    /// The sidebar's Recycle Bin row: held over, it opens the bin.
+    Bin,
 }
 
 /// The wait before the flash for a setting value; `None` when the feature is off.

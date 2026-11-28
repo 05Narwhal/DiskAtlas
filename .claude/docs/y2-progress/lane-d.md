@@ -25,3 +25,10 @@ Worktree `.worktrees/y2-d`, branch `y2-d-drag`.
 - Driven (scratch profile `y2-d`, throwaway fixture under `profiles\d\fix`): in a second window (Ctrl+N), a held drag over the folder row `aaa` opened it mid-drag with the drag ghost still in the list (screenshot taken mid-hold, nothing dropped). Earlier, single window: sidebar `Local Disk (C:)` and a row both opened.
 - Not done: the pre-fix failure was not reproduced in the second window (a 22 min rebuild of the old tree); the cause line rests on the code and the advisor's reading, the fix on the driven result above.
 - Advisor moment 3 not used: the change touches only drag call sites in `explorer.rs` and D's own `dnd.rs`/`spring.rs`; no unsafe, no engine.
+
+## D2: drop on the Recycle Bin row (item 27, host part), 2026-11-28
+
+**Built.** `dnd::accept_bin_drops` on the sidebar's bin row (`sidebar.rs` place_row): host rows (`DragPaths`) and files from other programs (`ExternalPaths`, OLE) queue in `DropRequests::bins`; each explorer's observer drains them through `guard_open` then `recycle` (same path as Delete: toast, undo step, permanent-delete offer on refusal). New `spring::Key::Bin`: a hold over the row opens the bin (`spring_open` calls `show_recycle`). Rows of a disk/image/archive (`DragEntries`) show the not-allowed cursor and do nothing.
+**Left.** A writable foreign volume's own bin needs H3's `trash_dir` (not on dev yet): wire `DragEntries` drops to it once H3 lands. Read-only refusal is the not-allowed cursor today, no text.
+**Verification.** clippy `-D warnings` clean; `cargo test -p disk-atlas --bin disk-atlas -- spring dnd`: 11 passed. **Not driven** (no drag run against the real window; no screenshot): Julian's check or D3's session should drag a file onto the bin row.
+**Advisor:** none used (no unsafe, no engine; approach followed the spec directly).
