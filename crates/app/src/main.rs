@@ -483,6 +483,7 @@ fn main() {
             tracing::error!(%error, "failed to initialise the theme");
         }
         keymap::init(cx);
+        components::modal::install(cx);
         // The disks, indexes and copy queue every window shares live as long as the process.
         app::init_shared(cx);
 

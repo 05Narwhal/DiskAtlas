@@ -266,6 +266,44 @@ pub fn count_conflicts(items: &[HostPath], dir: &HostPath) -> usize {
         .count()
 }
 
+/// Size and modified time of a file as the replace dialog shows them: "1.2 MB, 12 Jan 2020, 09:41".
+fn describe_file(path: &std::path::Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    let size = if meta.is_dir() {
+        "Folder".to_owned()
+    } else {
+        crate::format::size(meta.len())
+    };
+    let seconds = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    let stamp = disk_atlas_lib::fs::Timestamp::from_unix(i64::try_from(seconds).ok()?, 0);
+    Some(format!("{size}, {}", crate::format::date_time(stamp)))
+}
+
+/// The first of `items` with a namesake in `dir`, as `(name, new file, existing file)` texts for
+/// the replace dialog. Same rule as [`count_conflicts`].
+pub fn first_conflict(items: &[HostPath], dir: &HostPath) -> Option<(String, String, String)> {
+    items
+        .iter()
+        .filter(|item| item.path().parent() != Some(dir.path()))
+        .find_map(|item| {
+            let name = item.path().file_name()?;
+            let there = dir.path().join(name);
+            if !exists(&there) {
+                return None;
+            }
+            Some((
+                name.to_string_lossy().into_owned(),
+                describe_file(item.path()).unwrap_or_default(),
+                describe_file(&there).unwrap_or_default(),
+            ))
+        })
+}
+
 /// Moves `paths` to the Recycle Bin (Trash on macOS and Linux).
 pub fn trash(paths: &[HostPath]) -> Result<(), String> {
     crate::platform::com_thread::run(|| {

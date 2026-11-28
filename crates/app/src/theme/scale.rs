@@ -108,6 +108,12 @@ pub mod size {
     pub const BAR_BUTTON: Pixels = px(28.);
     /// What is left of a collapsed command bar or storage header: a strip that reveals it.
     pub const REVEAL_STRIP: Pixels = px(6.);
+    /// Width of the modal alert.
+    pub const MODAL: Pixels = px(440.);
+    /// Side of a checkbox.
+    pub const CHECKBOX: Pixels = px(16.);
+    /// Tallest the modal's Details text grows before it is cut.
+    pub const MODAL_DETAILS: Pixels = px(160.);
     /// Control height inside a segmented control.
     pub const CONTROL_SEGMENT: Pixels = px(28.);
 }

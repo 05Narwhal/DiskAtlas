@@ -4518,9 +4518,14 @@ impl Explorer {
         }
         cx.spawn_in(window, async move |this, cx| {
             let (counted_items, counted_dir) = (items.clone(), dir.clone());
-            let taken = cx
+            let (taken, first) = cx
                 .background_executor()
-                .spawn(async move { ops::count_conflicts(&counted_items, &counted_dir) })
+                .spawn(async move {
+                    (
+                        ops::count_conflicts(&counted_items, &counted_dir),
+                        ops::first_conflict(&counted_items, &counted_dir),
+                    )
+                })
                 .await;
             let conflict = if taken == 0 {
                 Conflict::KeepBoth
@@ -4533,12 +4538,26 @@ impl Explorer {
                 let answer = this
                     .update_in(cx, |this, window, cx| {
                         this.prompt_open = true;
-                        window.prompt(
+                        let extras = first.map_or_else(Default::default, |(name, new, old)| {
+                            crate::components::modal::Extras {
+                                facts: vec![
+                                    crate::components::modal::Fact::new(
+                                        format!("Already here: {name}"),
+                                        old,
+                                    ),
+                                    crate::components::modal::Fact::new("Coming in", new),
+                                ],
+                                ..Default::default()
+                            }
+                        });
+                        crate::components::modal::ask(
+                            window,
+                            cx,
                             gpui::PromptLevel::Warning,
                             &question,
                             None,
                             &["Replace", "Keep both", "Skip", "Cancel"],
-                            cx,
+                            extras,
                         )
                     })
                     .ok();
@@ -4548,9 +4567,9 @@ impl Explorer {
                 let result = answer.await;
                 this.update(cx, |this, _| this.prompt_open = false).ok();
                 match result {
-                    Ok(0) => Conflict::Replace,
-                    Ok(1) => Conflict::KeepBoth,
-                    Ok(2) => Conflict::Skip,
+                    Some(0) => Conflict::Replace,
+                    Some(1) => Conflict::KeepBoth,
+                    Some(2) => Conflict::Skip,
                     _ => return,
                 }
             };
