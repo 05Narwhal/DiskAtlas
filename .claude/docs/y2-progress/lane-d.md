@@ -1,0 +1,27 @@
+# Lane D progress (Y2)
+
+Worktree `.worktrees/y2-d`, branch `y2-d-drag`.
+
+## D1: spring-loaded folders (item 25) , 2026-11-28
+
+**Cause (traced).** Every window's `Explorer` observes the one `SpringState` global, and the oldest runs first. Its `take_fired` emptied the cell, then `spring_open` returned early because that window was not the active one (`!window.is_window_active()`). The window that was hovered never saw the target, so the outline flashed (timer and flash are global) and nothing opened. Same early return for a drag coming from another program: the hovered window is not the active one. Single window, rows and sidebar: the hold opened the folder (log: `spring fire ready=true`, `spring_open active=true drag=true`, screenshot mid-hold shows C:\ open with the ghost `big` over the sidebar row).
+
+**Fix.** `SpringState` remembers the window of the held target (`over(cx, key, window)`, `leave_all`); `fired` carries `(Key, WindowId)`; `take_fired(cx, window)` takes only its own window's target and puts another's back (a `Cell`, so no notification, the Y1 loop stays fixed). `spring_open` checks only `has_active_drag`. Tests: `a_fired_target_waits_for_its_own_window`; the loop test still passes.
+
+**Not done / left.**
+- Hold on a tab to activate it: `Key::Tab` belongs with lane T's strip (`titlebar.rs`, `app/tabs.rs` are T's). Hook for T: in the strip's `on_drag_move` for `DragPaths`/`DragEntries`/`ExternalPaths`, call a spring `over` and on fire call `activate_tab`. Not edited by D.
+- Breadcrumb segments already use `accept_drops` (`Key::Path`), covered by the window fix.
+- Flash outline is keyed by `Key` only: two windows with the same sidebar path both flash. Cosmetic.
+
+## Advisor calls
+1. After trace: root cause is take-then-check across windows, not only external drags; fix shape as above; clean the fixture.
+
+## Housekeeping
+- My test drags released over the sidebar row `Local Disk (C:)` once and copied `big` to `C:\big` (10 small files, created 22:09 on 2026-11-28). The shell refused to delete it (protected path). **Julian: delete `C:\big`.**
+- Fixture `X:\disk-atlas-testing\fixtures\da_shot` restored.
+
+## Verification (D1)
+- `cargo test -p disk-atlas --bin disk-atlas -- spring`: 7 passed. `cargo clippy -p disk-atlas --all-targets -- -D warnings`: clean.
+- Driven (scratch profile `y2-d`, throwaway fixture under `profiles\d\fix`): in a second window (Ctrl+N), a held drag over the folder row `aaa` opened it mid-drag with the drag ghost still in the list (screenshot taken mid-hold, nothing dropped). Earlier, single window: sidebar `Local Disk (C:)` and a row both opened.
+- Not done: the pre-fix failure was not reproduced in the second window (a 22 min rebuild of the old tree); the cause line rests on the code and the advisor's reading, the fix on the driven result above.
+- Advisor moment 3 not used: the change touches only drag call sites in `explorer.rs` and D's own `dnd.rs`/`spring.rs`; no unsafe, no engine.

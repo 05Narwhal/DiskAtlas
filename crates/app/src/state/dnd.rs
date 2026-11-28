@@ -213,9 +213,10 @@ pub fn mark<E: gpui::Styled>(element: E, colors: &crate::theme::Colors, strength
 fn spring_hover<T: 'static>(
     key: super::spring::Key,
 ) -> impl Fn(&gpui::DragMoveEvent<T>, &mut gpui::Window, &mut gpui::App) {
-    move |event, _, cx| {
+    move |event, window, cx| {
         if event.bounds.contains(&event.event.position) {
-            super::spring::SpringState::over(cx, Some(key.clone()));
+            let id = window.window_handle().window_id();
+            super::spring::SpringState::over(cx, key.clone(), id);
         } else {
             super::spring::SpringState::leave(cx, &key);
         }

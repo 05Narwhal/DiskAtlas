@@ -169,3 +169,5 @@ Done when: Settings at 640 px and full width (screenshots); the accent pill keep
 - H2: catalog ids keep a 2^20 margin below `u32::MAX` (mount and every new id), so `kHFSCatalogNodeIDsReusedBit` is never set by us and a volume with it set is refused.
 - H2: a partition map the reader could only partly use (damaged header copy, dropped entries) refuses every write to that disk (`write_guard::Layout::Damaged`); a backup GPT header with a good primary is never read or written.
 - H2: replaying a journal that holds transactions before the first write is not built yet; the refusal "the journal needs replaying" stays (see `y2-progress/lane-h.md`).
+
+- 2026-11-28, D1 (item 25, cause traced): every window's `Explorer` observes `SpringState`; the oldest window's observer took the fired target and then dropped it because its own window was not the active one, so the hovered window never opened the folder (outline flashed, nothing opened). Fixed by tagging the held target with its `WindowId` and taking only a window's own target (`state/spring.rs`, `views/explorer.rs`). Hold-on-a-tab to activate left to lane T (their files).

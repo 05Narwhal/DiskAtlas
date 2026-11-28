@@ -790,7 +790,7 @@ impl Explorer {
                 }
             }),
             cx.observe_global_in::<SpringState>(window, |this, window, cx| {
-                if let Some(key) = SpringState::take_fired(cx) {
+                if let Some(key) = SpringState::take_fired(cx, window.window_handle().window_id()) {
                     this.spring_open(key, window, cx);
                 }
             }),
@@ -2737,6 +2737,7 @@ impl Explorer {
         &mut self,
         bounds: Bounds<Pixels>,
         at: Point<Pixels>,
+        window: gpui::WindowId,
         cx: &mut Context<Self>,
     ) {
         self.watch_drag(cx);
@@ -2753,7 +2754,7 @@ impl Explorer {
         }
         match target {
             Some(DropTarget::Row(position)) if self.is_folder_row(position, cx) => {
-                SpringState::over(cx, Some(SpringKey::Row(position)));
+                SpringState::over(cx, SpringKey::Row(position), window);
             }
             _ => SpringState::leave_rows(cx),
         }
@@ -2786,7 +2787,7 @@ impl Explorer {
                         }
                         this.spring_watch = false;
                         this.drop_target = None;
-                        SpringState::over(cx, None);
+                        SpringState::leave_all(cx);
                         let opened = std::mem::take(&mut this.spring_opens);
                         if opened > 0 {
                             let navigation = this.listing.read(cx).navigation().clone();
@@ -2807,8 +2808,10 @@ impl Explorer {
     }
 
     /// A spring-loaded target waited long enough: opens its folder while the drag goes on.
-    fn spring_open(&mut self, key: SpringKey, window: &mut Window, cx: &mut Context<Self>) {
-        if !(window.is_window_active() && cx.has_active_drag()) {
+    fn spring_open(&mut self, key: SpringKey, _: &mut Window, cx: &mut Context<Self>) {
+        // Not `is_window_active`: a drag from another window or program hovers a window that is
+        // not the active one, and the folder opens in it all the same (Y2 item 25).
+        if !cx.has_active_drag() {
             return;
         }
         match key {
@@ -5342,7 +5345,7 @@ impl Render for Explorer {
             cx.listener(|this, event: &gpui::DragMoveEvent<DragPaths>, window, cx| {
                 this.edge_scroll(event, cx);
                 let at = event.event.position;
-                this.drag_over_list(event.bounds, at, cx);
+                this.drag_over_list(event.bounds, at, window.window_handle().window_id(), cx);
                 if dnd::outside(at, window.viewport_size()) {
                     let drag = event.drag(cx);
                     let (items, face) = (drag.get(), drag.face());
@@ -5358,7 +5361,7 @@ impl Render for Explorer {
         .on_drag_move(cx.listener(
             |this, event: &gpui::DragMoveEvent<DragEntries>, window, cx| {
                 let at = event.event.position;
-                this.drag_over_list(event.bounds, at, cx);
+                this.drag_over_list(event.bounds, at, window.window_handle().window_id(), cx);
                 if dnd::outside(at, window.viewport_size()) {
                     let drag = event.drag(cx);
                     let selection = drag.get();
@@ -5371,8 +5374,9 @@ impl Render for Explorer {
             },
         ))
         .on_drag_move(
-            cx.listener(|this, event: &gpui::DragMoveEvent<ExternalPaths>, _, cx| {
-                this.drag_over_list(event.bounds, event.event.position, cx);
+            cx.listener(|this, event: &gpui::DragMoveEvent<ExternalPaths>, window, cx| {
+                let id = window.window_handle().window_id();
+                this.drag_over_list(event.bounds, event.event.position, id, cx);
             }),
         )
         .on_drop(cx.listener(|this, dragged: &DragPaths, window, cx| {
