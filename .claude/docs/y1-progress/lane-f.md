@@ -34,3 +34,10 @@ ames`, all passed: double-click inside the field selects a word and does not ope
 - Unsafe reviewed by advisor: `crates/app/src/state/slow_click.rs` (`double_click_time`, one block). F2 added it although only T1 expected any.
 - Known: in icon view the whole tile counts as "the name" (hand check). Not driven in-app (no UI lock taken): check by eye.
 - Advisor calls (1): before commit: drag cancels the timer, right-click cancel, key the clock by name too, unsafe OK.
+
+## F3: items 1, 22, 13, 24 (DONE 2026-11-28, not hand-checked)
+
+- Item 1: `listing.rs` `arrival_focus` (remembered cursor only for the same folder); 1 test. Item 13: handle `occlude()`. Item 24: inset inner line. Item 22: marquee edge 80% accent plus inner light ring. Causes are in the spec's "Changes during build".
+- Checks: `cargo clippy -p disk-atlas --all-targets -- -D warnings` clean; `arriving_from` test passes.
+- **Not driven in-app (pending Julian's check):** Back selects nothing; hold on the handle >1 s does not open the customizer; handle line clear of the corners; marquee over selected rows. No screenshots taken (no input tool for a held button).
+- Advisor calls (1): before commit: write the R lines, add the item 1 test, confirm `occlude` in gpui source (done: `HitboxBehavior::BlockMouse`), named consts for sizes.

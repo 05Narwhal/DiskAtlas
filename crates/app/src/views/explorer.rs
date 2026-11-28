@@ -3158,8 +3158,18 @@ impl Explorer {
                     .h((y0 - y1).abs())
                     .rounded(radius::mark() / 2.)
                     .border_1()
-                    .border_color(colors.mark)
+                    .border_color(colors.mark.opacity(0.8))
                     .bg(colors.mark.opacity(0.12))
+                    // Selected rows are solid accent, so an accent edge alone vanishes over
+                    // them: a light ring inside it keeps the rectangle readable (y1 item 22).
+                    .child(
+                        div()
+                            .absolute()
+                            .size_full()
+                            .rounded(radius::mark() / 2.)
+                            .border_1()
+                            .border_color(colors.on_mark.opacity(0.7)),
+                    )
                     .into_any_element(),
             );
         }

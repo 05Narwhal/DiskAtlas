@@ -3493,6 +3493,9 @@ pub const MAX_WIDTH: f32 = 420.;
 pub const DEFAULT_WIDTH: f32 = 240.;
 /// How wide the drag handle's hit area is.
 const HANDLE: f32 = 8.;
+/// The handle's visible line: its width and its gap to the sheet's edge.
+const LINE_WIDTH: f32 = 3.;
+const LINE_INSET: f32 = 1.;
 
 /// The width of the sidebar while it is dragged, shared by every window of the process.
 #[derive(Clone, Copy)]
@@ -3565,7 +3568,22 @@ pub fn resize_handle(colors: &Colors) -> Stateful<Div> {
         .right_0()
         .w(gpui::px(HANDLE))
         .cursor(gpui::CursorStyle::ResizeLeftRight)
-        .hover(move |style| style.bg(line.opacity(0.5)))
+        // The handle takes the press: a press on it must not reach the sidebar's hold clock,
+        // which opened the customizer after 800 ms (y1 item 13).
+        .occlude()
+        .group("sidebar-resize")
+        // The visible line stays on the straight part of the edge, clear of the sheet's rounded
+        // corners (y1 item 24); the hit area keeps the full height.
+        .child(
+            div()
+                .absolute()
+                .top(radius::sheet())
+                .bottom(radius::sheet())
+                .right(gpui::px(LINE_INSET))
+                .w(gpui::px(LINE_WIDTH))
+                .rounded_full()
+                .group_hover("sidebar-resize", move |style| style.bg(line.opacity(0.6))),
+        )
         .on_drag(ResizeSidebar, |_, _, _, cx| cx.new(|_| NoGhost))
         .on_click(|event, _, cx| {
             if event.click_count() == 2 {

@@ -53,6 +53,16 @@ use super::sizes::{
 use super::sources::{Availability, SourceId, SourceKind, Sources, SourcesEvent};
 use super::visibility::{Rule, Visibility};
 
+/// The row the cursor lands on after a load: the one asked for, else the remembered one, but only
+/// for a re-read of the same folder. Arriving from another folder selects nothing (y1 item 1).
+fn arrival_focus(
+    asked: Option<SharedString>,
+    same_folder: bool,
+    remembered: Option<SharedString>,
+) -> Option<SharedString> {
+    asked.or(remembered.filter(|_| same_folder))
+}
+
 /// The loading text appears only if no row has arrived after this long.
 const LOADING_DELAY: Duration = Duration::from_millis(150);
 /// Folders whose cursor row is remembered for when the user comes back.
@@ -1990,11 +2000,18 @@ impl Listing {
             let key = (here.source(), here.node());
             self.remember(key, name);
         }
+        let before = self
+            .location
+            .as_ref()
+            .map(|location| (location.source(), location.node()));
         self.location = self.navigation.read(cx).current().cloned();
         let here = self
             .location
             .as_ref()
             .map(|location| (location.source(), location.node()));
+        // The remembered cursor row is for a re-read of the same folder (F5, a sort change). On
+        // arriving from another folder nothing is selected (y1 item 1).
+        let same_folder = before == here;
         if self.revealed != here {
             self.revealed = None;
         }
@@ -2015,15 +2032,14 @@ impl Listing {
         if !self.resource_forks && self.shown.sort.column == SortColumn::ResourceFork {
             self.shown.sort = SortSpec::default();
         }
-        self.shown.pending_focus = focus.or_else(|| {
-            let here = self.location.as_ref()?;
-            let key = (here.source(), here.node());
+        let remembered = here.and_then(|key| {
             self.remembered
                 .iter()
                 .rev()
                 .find(|(k, _)| *k == key)
                 .map(|(_, name)| name.clone())
         });
+        self.shown.pending_focus = arrival_focus(focus, same_folder, remembered);
         self.start_load(cx);
     }
 
@@ -2915,6 +2931,14 @@ fn partial_text(error: &Error) -> SharedString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arriving_from_another_folder_selects_nothing() {
+        let name = || Some(SharedString::from("child"));
+        assert_eq!(arrival_focus(None, false, name()), None);
+        assert_eq!(arrival_focus(None, true, name()), name());
+        assert_eq!(arrival_focus(name(), false, None), name());
+    }
     use disk_atlas_lib::error::{IoContext, Result};
     use disk_atlas_lib::fs::native::NativeFs;
     use disk_atlas_lib::fs::{
