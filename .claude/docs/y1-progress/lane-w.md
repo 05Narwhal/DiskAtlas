@@ -37,3 +37,9 @@ Local note: the worktree's `Cargo.toml` and `Cargo.lock` were refreshed from the
 Advisor calls: (1) after the reading: `Sources` is shared by every window, so a snapshot moves between windows unchanged (no host-path carry); custom pointer tracking beyond the strip, not GPUI `on_drag`; slide the plate; defer cross-window work; add tests for slot, tear distance and band hit test; session restore under a dynamic key.
 
 Advisor (2): before the commit: check the last-tab merge when the guard declines (cannot happen: it asks only for the last main window), amend the message without trailer (done), look at merge and the menu by eye (done), re-check after the rebase (done: check, 48 tab tests, clippy), session restore passed to W3.
+
+## W2 re-run (2026-11-28)
+
+W2 was already done, committed and fast-forwarded into `dev` (HEAD `7fda7d1` is an ancestor of `dev`); nothing was rebuilt. The worktree holds **uncommitted W3 work from an earlier attempt** that is not in any commit and not described above: `keymap.rs`, `state/keybinds.rs` (a `Preset` enum, 321 lines), `state/settings.rs` (a `key_preset` choice), `views/settings.rs`, `app.rs`, and `main.rs` (`show_start` -> `start_window`, which needs a matching `Workspace::start_window` in `app.rs`). W3 should read that diff first, finish or discard it, and not trust it as checked. Session restore of tabs is still W3's first job.
+
+dev fast-forward pending: this progress note (`7554ef8`) sits on `7fda7d1`, which `dev` already contains; `git rebase dev` is blocked by the uncommitted W3 edits above (not stashed, not committed). W3 should rebase once it has committed or discarded them.
