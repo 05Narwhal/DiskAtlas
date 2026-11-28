@@ -57,6 +57,7 @@ pub struct IconTile {
     editing: Option<crate::state::rename::RenameEdit>,
     /// A press anywhere outside the name field while it is open (X9 item 3).
     on_rename_outside: Option<MouseDownHandler>,
+    on_rename_pointer: Option<crate::components::text_line::PointerHandler>,
     /// Disk Atlas's colour label, 1 to 7; 0 for none.
     label: u8,
     selected: bool,
@@ -88,6 +89,7 @@ impl IconTile {
             link: entry.kind == NodeKind::Symlink,
             editing: None,
             on_rename_outside: None,
+            on_rename_pointer: None,
             label: 0,
             selected: row.selected,
             cursor: row.cursor,
@@ -129,6 +131,15 @@ impl IconTile {
     /// The colour label (1 to 7) drawn as a dot before the name; 0 draws none.
     pub fn label(mut self, colour: u8) -> Self {
         self.label = colour;
+        self
+    }
+
+    /// Called on a press or drag inside the name field while the name is being edited.
+    pub fn on_rename_pointer(
+        mut self,
+        handler: impl Fn(&crate::components::text_line::FieldPointer, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_rename_pointer = Some(std::rc::Rc::new(handler));
         self
     }
 
@@ -335,10 +346,13 @@ impl RenderOnce for IconTile {
                         .max_w_full()
                         .when_some(outside, |name, handler| name.on_mouse_down_out(handler))
                         .child(crate::components::rename_text::rename_text(
+                            ("tile-name-text", self.position),
                             edit,
                             &colors,
                             crate::theme::motion::reduced(cx),
                             self.selected,
+                            false,
+                            self.on_rename_pointer.take(),
                         )),
                 );
         }

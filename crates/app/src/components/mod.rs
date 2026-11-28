@@ -43,6 +43,7 @@ pub mod search_field;
 pub mod sidebar;
 pub mod statusbar;
 pub mod storage_bar;
+pub mod text_line;
 pub mod thumb_spinner;
 pub mod titlebar;
 pub mod toast;

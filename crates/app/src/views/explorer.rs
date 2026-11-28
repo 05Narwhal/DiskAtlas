@@ -2256,9 +2256,14 @@ impl Explorer {
                         .hover(hover)
                         .under_plate(under_plate)
                         .editing(self.edit_of(position))
-                        .on_rename_outside(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                            this.cancel_rename(cx);
-                        }));
+                        .on_rename_outside(cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                            this.commit_rename(window, cx);
+                        }))
+                        .on_rename_pointer(cx.listener(
+                            |this, pointer: &crate::components::text_line::FieldPointer, _, cx| {
+                                this.edit(cx, |edit| pointer.apply(edit));
+                            },
+                        ));
                     if in_results {
                         match_ranges(row.entry.name, listing.terms(), &mut self.ranges);
                         let folder = listing.folder_of(position).unwrap_or_default();
@@ -4537,7 +4542,17 @@ impl Explorer {
                                 .dimmed(picker_dims(&row))
                                 .editing(self.edit_of(position))
                                 .on_rename_outside(cx.listener(
-                                    |this, _: &MouseDownEvent, _, cx| this.cancel_rename(cx),
+                                    |this, _: &MouseDownEvent, window, cx| {
+                                        this.commit_rename(window, cx)
+                                    },
+                                ))
+                                .on_rename_pointer(cx.listener(
+                                    |this,
+                                     pointer: &crate::components::text_line::FieldPointer,
+                                     _,
+                                     cx| {
+                                        this.edit(cx, |edit| pointer.apply(edit));
+                                    },
                                 ))
                                 .on_mouse_down(cx.listener(
                                     move |this, event: &MouseDownEvent, _, cx| {

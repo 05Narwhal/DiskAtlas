@@ -50,7 +50,7 @@ impl RenameEdit {
         self.anchor.min(self.cursor)..self.anchor.max(self.cursor)
     }
 
-    #[cfg(test)]
+    /// Where the caret is: the moving end of the selection.
     pub fn caret(&self) -> usize {
         self.cursor
     }
@@ -158,6 +158,35 @@ impl RenameEdit {
         self.cursor = self.text.len();
     }
 
+    /// A press at byte `offset` (a char boundary): one click puts the caret there (Shift extends
+    /// the selection), two select the word there, three or more select everything (Y1 item 20).
+    pub fn press(&mut self, offset: usize, clicks: usize, shift: bool) {
+        let offset = self.clamp_boundary(offset);
+        match clicks {
+            0 | 1 => self.place(offset, shift),
+            2 => {
+                self.anchor = word_before(&self.text, word_after(&self.text, offset));
+                self.cursor = word_after(&self.text, self.anchor);
+            }
+            _ => self.select_all(),
+        }
+    }
+
+    /// The pointer dragged to `offset` with the button held: the selection follows it.
+    pub fn drag_to(&mut self, offset: usize) {
+        let offset = self.clamp_boundary(offset);
+        self.place(offset, true);
+    }
+
+    /// `offset` moved down to a char boundary inside the text.
+    fn clamp_boundary(&self, offset: usize) -> usize {
+        let mut at = offset.min(self.text.len());
+        while !self.text.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    }
+
     fn place(&mut self, to: usize, extend: bool) {
         self.cursor = to;
         if !extend {
@@ -243,6 +272,27 @@ pub fn typed(keystroke: &gpui::Keystroke) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_press_places_the_caret_and_double_and_triple_select_word_and_all() {
+        let mut edit = RenameEdit::new("my photo-final.jpg");
+        edit.press(5, 1, false);
+        assert!(edit.selection().is_empty());
+        assert_eq!(edit.caret(), 5);
+        edit.press(5, 2, false);
+        assert_eq!(&edit.text()[edit.selection()], "photo");
+        edit.press(5, 3, false);
+        assert_eq!(edit.selection(), 0..edit.text().len());
+        // Shift extends from the caret; a drag keeps the anchor; an offset inside a char is floored.
+        edit.press(2, 1, false);
+        edit.press(8, 1, true);
+        assert_eq!(edit.selection(), 2..8);
+        edit.drag_to(4);
+        assert_eq!(edit.selection(), 2..4);
+        let mut wide = RenameEdit::new("é.txt");
+        wide.press(1, 1, false);
+        assert_eq!(wide.caret(), 0);
+    }
 
     #[test]
     fn starts_with_the_stem_selected() {

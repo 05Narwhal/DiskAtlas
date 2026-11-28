@@ -425,6 +425,7 @@ pub struct FileRow {
     editing: Option<crate::state::rename::RenameEdit>,
     /// A press anywhere outside the name field while it is open (X9 item 3).
     on_rename_outside: Option<MouseDownHandler>,
+    on_rename_pointer: Option<crate::components::text_line::PointerHandler>,
     selected: bool,
     cursor: bool,
     /// True for a housekeeping item: drawn quieter.
@@ -493,6 +494,7 @@ impl FileRow {
             link: entry.kind == NodeKind::Symlink,
             editing: None,
             on_rename_outside: None,
+            on_rename_pointer: None,
             selected: row.selected,
             cursor: row.cursor,
             system: false,
@@ -677,6 +679,15 @@ impl FileRow {
         self
     }
 
+    /// Called on a press or drag inside the name field while the name is being edited.
+    pub fn on_rename_pointer(
+        mut self,
+        handler: impl Fn(&crate::components::text_line::FieldPointer, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_rename_pointer = Some(std::rc::Rc::new(handler));
+        self
+    }
+
     /// Called on a left press on the row, inset included.
     pub fn on_mouse_down(
         mut self,
@@ -811,10 +822,13 @@ impl RenderOnce for FileRow {
                 .min_w_0()
                 .when_some(outside, |name, handler| name.on_mouse_down_out(handler))
                 .child(crate::components::rename_text::rename_text(
+                    ("row-name-text", position),
                     edit,
                     &colors,
                     crate::theme::motion::reduced(cx),
                     self.selected,
+                    true,
+                    self.on_rename_pointer.take(),
                 ));
         }
 

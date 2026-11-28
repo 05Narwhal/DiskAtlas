@@ -642,9 +642,25 @@ impl Render for PickerBar {
         if args.mode == PickMode::Save {
             let focused = self.name_focus.is_focused(window);
             let field = if focused {
-                rename_text(&self.edit, &colors, reduced, false)
-                    .w_full()
-                    .into_any_element()
+                rename_text(
+                    "picker-name-text",
+                    &self.edit,
+                    &colors,
+                    reduced,
+                    false,
+                    true,
+                    Some(std::rc::Rc::new(cx.listener(
+                        |this: &mut Self,
+                         pointer: &crate::components::text_line::FieldPointer,
+                         _,
+                         cx| {
+                            pointer.apply(&mut this.edit);
+                            cx.notify();
+                        },
+                    ))),
+                )
+                .w_full()
+                .into_any_element()
             } else {
                 div()
                     .w_full()

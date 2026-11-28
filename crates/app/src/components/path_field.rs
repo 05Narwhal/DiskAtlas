@@ -371,10 +371,28 @@ impl Render for PathField {
             .text_size(text::BODY.size)
             .when(fills, |field| field.justify_end())
             .child(
-                rename_text(edit, &colors, reduced, false)
-                    .w_full()
-                    .h_full()
-                    .when(fills, |text| text.justify_end()),
+                rename_text(
+                    "path-field-text",
+                    edit,
+                    &colors,
+                    reduced,
+                    false,
+                    true,
+                    Some(std::rc::Rc::new(cx.listener(
+                        |this: &mut Self,
+                         pointer: &crate::components::text_line::FieldPointer,
+                         _,
+                         cx| {
+                            if let Some(edit) = &mut this.edit {
+                                pointer.apply(edit);
+                                cx.notify();
+                            }
+                        },
+                    ))),
+                )
+                .w_full()
+                .h_full()
+                .when(fills, |text| text.justify_end()),
             );
         let field = if shakes > 0 && !reduced && !timing.duration.is_zero() {
             field

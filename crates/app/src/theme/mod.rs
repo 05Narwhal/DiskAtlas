@@ -596,7 +596,15 @@ pub mod metrics {
     /// Width of the column that holds a menu row's check mark.
     pub const MENU_CHECK_WIDTH: Pixels = px(16.);
     /// Width of a text caret.
-    pub const CARET_WIDTH: Pixels = px(1.);
+    pub const CARET_WIDTH: Pixels = px(2.);
+    /// How far a text field keeps its caret from the field's edges when the text is wider than it.
+    pub const FIELD_CARET_MARGIN: Pixels = px(12.);
+    /// Corner radius of the rename field's tint.
+    pub const FIELD_RADIUS: Pixels = px(4.);
+    /// Opacity of the rename field's accent tint.
+    pub const FIELD_TINT_ALPHA: f32 = 0.10;
+    /// Opacity of a text field's selection.
+    pub const FIELD_SELECTION_ALPHA: f32 = 0.30;
 
     /// Space under the disk strip's bar labels, before the separator.
     pub const STRIP_PADDING_BOTTOM: Pixels = px(12.);

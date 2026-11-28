@@ -16,52 +16,65 @@
 //! The name being edited in place, drawn where the name was: its text, the selected part on the
 //! selection colour, and a caret when nothing is selected.
 
-use gpui::{AnimationExt, Context, Div, Hsla, InteractiveElement, div, prelude::*, relative};
+use gpui::{
+    AnimationExt, Context, Div, ElementId, Hsla, InteractiveElement, div, prelude::*, relative,
+};
 
+use crate::components::text_line::{LineColors, PointerHandler, TextLine};
 use crate::keymap::host_ops;
 use crate::state::rename::RenameEdit;
 use crate::theme::{Colors, metrics, motion};
 
-/// `edit` as a field: the text where the name was, on the row's own background, with a line
-/// under it that grows in from the left (X9 item 21). `full_width` stretches it (list rows);
-/// tiles keep it to the width of the label. `reduced` draws the line at once. `on_fill` says the
-/// field sits on the selection's `mark` fill (the row or tile being renamed), where the line and
-/// the selected text take the `on_mark` color: `mark` on `mark` does not show.
-pub fn rename_text(edit: &RenameEdit, colors: &Colors, reduced: bool, on_fill: bool) -> Div {
-    let (ink, accent, on_accent) = field_colors(colors, on_fill);
-    let text = edit.text();
-    let selection = edit.selection();
-    let before = &text[..selection.start];
-    let selected = &text[selection.clone()];
-    let after = &text[selection.end..];
-    let mut field = div()
+/// `edit` as a field: the text where the name was, one shaped line with the caret and selection
+/// painted over it ([`TextLine`]), on a soft accent tint with a line under it that grows in from
+/// the left. `id` must be stable across frames (it keys the scroll offset). `full_width` fills the
+/// parent (list rows, form fields); tiles keep the field to the width of the name. `reduced`
+/// draws the line at once. `on_fill` says the field sits on the selection's `mark` fill (the row
+/// or tile being renamed), where the tint, line and selection take the `on_mark` color: `mark` on
+/// `mark` does not show. `on_pointer` receives presses and drags (click, drag, word, all).
+pub fn rename_text(
+    id: impl Into<ElementId>,
+    edit: &RenameEdit,
+    colors: &Colors,
+    reduced: bool,
+    on_fill: bool,
+    full_width: bool,
+    on_pointer: Option<PointerHandler>,
+) -> Div {
+    let (ink, accent) = field_colors(colors, on_fill);
+    let line_colors = LineColors {
+        ink,
+        selection: accent.opacity(metrics::FIELD_SELECTION_ALPHA),
+        caret: ink,
+    };
+    let text = TextLine::new(
+        id,
+        edit.text().to_owned(),
+        edit.selection(),
+        edit.caret(),
+        line_colors,
+    )
+    .on_pointer(on_pointer);
+    let text = if full_width { text } else { text.fit_text() };
+    let field = div()
         .relative()
         .flex()
         .flex_row()
         .items_center()
         .max_w_full()
-        .overflow_hidden()
         .px(metrics::HAIRLINE * 2.0)
+        .rounded(metrics::FIELD_RADIUS)
+        .bg(accent.opacity(metrics::FIELD_TINT_ALPHA))
         .text_color(ink)
-        .child(div().flex_none().child(before.to_owned()));
-    if selected.is_empty() {
-        field = field.child(div().flex_none().w(metrics::HAIRLINE).h_4().bg(ink));
-    } else {
-        field = field.child(
-            div()
-                .flex_none()
-                .bg(accent)
-                .text_color(on_accent)
-                .child(selected.to_owned()),
-        );
-    }
+        .when(full_width, |field| field.w_full())
+        .child(text);
     let timing = motion::timing_for(motion::QUICK, reduced);
     let line = div()
         .id("rename-line")
         .absolute()
         .left_0()
         .bottom_0()
-        .h(metrics::HAIRLINE * 2.0)
+        .h(metrics::HAIRLINE)
         .bg(accent);
     let line = if reduced || timing.duration.is_zero() {
         line.w_full().into_any_element()
@@ -71,17 +84,15 @@ pub fn rename_text(edit: &RenameEdit, colors: &Colors, reduced: bool, on_fill: b
         })
         .into_any_element()
     };
-    field
-        .child(div().flex_none().child(after.to_owned()))
-        .child(line)
+    field.child(line)
 }
 
-/// The field's text, its line and selection fill, and the text inside that fill.
-fn field_colors(colors: &Colors, on_fill: bool) -> (Hsla, Hsla, Hsla) {
+/// The field's text and its accent: the line, the tint and the selection.
+fn field_colors(colors: &Colors, on_fill: bool) -> (Hsla, Hsla) {
     if on_fill {
-        (colors.on_mark, colors.on_mark, colors.mark)
+        (colors.on_mark, colors.on_mark)
     } else {
-        (colors.ink, colors.mark, colors.on_mark)
+        (colors.ink, colors.mark)
     }
 }
 

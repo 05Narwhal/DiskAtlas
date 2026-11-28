@@ -367,10 +367,26 @@ impl Render for CompressSheet {
         // The name, with the ending the format adds.
         let name_focused = self.name_focus.is_focused(window);
         let field = if name_focused {
-            rename_text(&self.name, &colors, reduced, false)
-                .flex_1()
-                .min_w_0()
-                .into_any_element()
+            rename_text(
+                "compress-name-text",
+                &self.name,
+                &colors,
+                reduced,
+                false,
+                true,
+                Some(std::rc::Rc::new(cx.listener(
+                    |this: &mut Self,
+                     pointer: &crate::components::text_line::FieldPointer,
+                     _,
+                     cx| {
+                        pointer.apply(&mut this.name);
+                        cx.notify();
+                    },
+                ))),
+            )
+            .flex_1()
+            .min_w_0()
+            .into_any_element()
         } else {
             div()
                 .flex_1()

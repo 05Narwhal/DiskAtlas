@@ -884,9 +884,25 @@ impl PropertiesView {
             .get(&Stop::Comment)
             .is_some_and(|handle| handle.is_focused(window));
         let field: AnyElement = if focused {
-            rename_text(&self.comment, colors, reduced, false)
-                .flex_1()
-                .into_any_element()
+            rename_text(
+                "properties-comment-text",
+                &self.comment,
+                colors,
+                reduced,
+                false,
+                true,
+                Some(std::rc::Rc::new(cx.listener(
+                    |this: &mut Self,
+                     pointer: &crate::components::text_line::FieldPointer,
+                     _,
+                     cx| {
+                        pointer.apply(&mut this.comment);
+                        cx.notify();
+                    },
+                ))),
+            )
+            .flex_1()
+            .into_any_element()
         } else if self.comment.text().is_empty() {
             Self::quiet("Add a comment", colors.ink3)
                 .flex_1()
