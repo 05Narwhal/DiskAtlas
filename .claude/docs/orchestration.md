@@ -23,6 +23,15 @@ Opus subagents burned the usage limit within minutes. So:
 - **No process skills in lane sessions** (brainstorming, writing-plans and the like) once the plan is approved: the start prompt says so. No `Explore` agents: `graphify query`, then Grep and focused reads.
 - **Parallel lanes:** `CARGO_BUILD_JOBS=4` each; the app runs under its own `DISK_ATLAS_INSTANCE` and a scratch `APPDATA`/`LOCALAPPDATA`; UI input takes the lock file named in the lane plan. No `graphify update` in a lane; the final unit runs it once.
 
+## Autonomous lanes (Julian, 2026-11-28, from Y3 on)
+
+Every lane plan runs on `tools/lanes` (its `README.md` is the reference) with one `tools/<plan>/plan.psd1`. A plan document does not describe its own manager scripts any more; it pastes the README's "Lane rules to paste into a plan".
+
+- **Three roles.** Lanes build. The **supervisor** (`supervise.ps1`, no model, its own pane) fixes everything mechanical by itself: hand-offs, the final unit, dead sessions, API errors, usage limits, full contexts, idle sessions, low memory, a dead manager. The **manager** (Haiku, `manager.md`) waits on Monitor, relays what needs Julian and fixes what the supervisor raises. Each watches the other.
+- **Julian mid-work.** Lanes never stop a plan to wait for Julian unless blocked: questions, decisions, things to look at and things to run go through `ask.ps1` as events; the manager pushes each to Julian's phone and asks it as its own question; the answer reaches the lane as `[Julian via manager, re <id>] …`. Permission prompts seen in a pane are relayed the same way, never answered by a script or a model.
+- **Persisted, never lost.** Events and answers are files; an event stays open until answered or resolved; the supervisor's state survives restarts.
+- **Change the patterns, not the code**, when a pane state is misread (`tools/lanes/patterns.psd1`).
+
 ## Lean build policy (Julian, 2026-11-15, overrides the designs' test lists and the gates below)
 
 The plan was spending more time on proof than on product. From now on:

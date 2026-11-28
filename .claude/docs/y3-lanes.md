@@ -1,6 +1,6 @@
 # Y3 plan (draft): four lanes for the NTFS and APFS writers
 
-**Draft from unit A0 (Opus, 2026-11-28), for Julian's review.** Designs: `design/y3-ntfs-write.md` (lanes F, N, S) and `design/y3-apfs-write.md` (lanes A, F). Julian's answers are in each design's §0. Y3 starts **after Y2's unit Z** (it builds on Y2's Experimental gate H1, `trash_dir` H3, the conflict flow D3 and `WindowLayout` L1). Same machinery as Y2: **four Sonnet sessions in parallel with the Opus advisor**, each lane in its own worktree, run by the manager script.
+**Draft from unit A0 (Opus, 2026-11-28), for Julian's review.** Designs: `design/y3-ntfs-write.md` (lanes F, N, S) and `design/y3-apfs-write.md` (lanes A, F). Julian's answers are in each design's §0. Y3 starts **after Y2's unit Z** (it builds on Y2's Experimental gate H1, `trash_dir` H3, the conflict flow D3 and `WindowLayout` L1). Four **Sonnet sessions in parallel with the Opus advisor**, each lane in its own worktree, kept running by `tools/lanes` (a supervisor script and a Haiku manager, from Y3 on).
 
 | Lane | Worktree / branch | Owns | Units |
 |---|---|---|---|
@@ -19,16 +19,21 @@ Most Y3 units are engine units where a subtle mistake corrupts a disk, so the co
 
 ## Rules for every session
 
-As Y2's "Rules for every session", with these changes:
+As Y2's "Rules for every session", with these changes. Where Y2's rules use `ordo status "ASK …"` for questions, or name the Y2 manager scripts, the rules below replace them.
 
 - **Read only:** this file, your progress file `.claude/docs/y3-progress/lane-<f|n|s|a>.md`, your design's §0, §1 and the sections your unit names. NTFS lanes read `y3-ntfs-write.md`; lane A reads `y3-apfs-write.md` and the NTFS design's §2 only. The designs are approved: no process skills, no `Explore` / `caveman-explore`; `graphify query` first, then Grep and focused reads.
 - **Never write a real disk.** Every write test runs on images in the scratchpad or `X:\disk-atlas-testing\y3-*`. Julian's own disks are read-only for every lane, including as measurement sources (read them, never enable writing).
 - **Clean room (spec §1 rule 8).** Learn behaviour from documentation (Microsoft's, Apple's *APFS Reference*, the Flatcap NTFS docs, tool manual pages) and from **measuring tools' output** (`chkdsk`, `ntfsfix`, `ntfs-3g` tools, `apfsck`, `mkntfs`, `mkapfs`). Never read or copy ntfs-3g, Linux ntfs3, apfsprogs or Apple source code. A measurement goes under the design's "Changes during build" with how it was measured (as X9 C2a did for the HFS order).
 - **WSL** (kali-linux): root is allowed (`wsl -d kali-linux -u root`) for installs and loop devices only (F0, F3). Keep Linux builds in a target dir under the WSL home.
-- **chkdsk.** Images for Windows' check go into `X:\disk-atlas-testing\y3-queue\` as fixed VHDs with `<name>.expect.json` (NTFS §10.2). Julian runs `tools\y3\check-ntfs.ps1` elevated at checkpoints. A unit whose images have no clean report yet is **"done pending chkdsk"** in its progress file and the lane goes on; a failed report reopens the unit first thing in the lane's next session. Ask Julian for a run (`ordo status "ASK chkdsk queue: <n> images"`) when a lane has three or more pending.
+- **chkdsk.** Images for Windows' check go into `X:\disk-atlas-testing\y3-queue\` as fixed VHDs with `<name>.expect.json` (NTFS §10.2). Julian runs `tools\y3\check-ntfs.ps1` elevated at checkpoints. A unit whose images have no clean report yet is **"done pending chkdsk"** in its progress file and the lane goes on; a failed report reopens the unit first thing in the lane's next session. Ask Julian for a run (`ask.ps1 -Kind run -Text "chkdsk queue: <n> images from lane <X>"`, not blocking) when a lane has three or more pending.
 - **Crash cuts and checkers are the tests that matter.** Lean policy still holds (valid, malformed, hostile per building block), plus: every operation kind gets its crash-cut test and a pass of our checker and the outside checker (NTFS: WSL tools + queue; APFS: `apfsck`).
-- **Builds**, **running the app**, **screenshots**, **UI lock**, **commits**, **ordo status** and the hand-off block: exactly as Y2 (`y2-lanes.md`), with `y3` in every name (`DISK_ATLAS_INSTANCE='y3-<lane>'`, profiles under `X:\disk-atlas-testing\profiles\y3-<lane>`, session names `[Y3 - <F|N|S|A>] Disk Atlas`, `tools\y3\launch-lane.ps1`).
-- **Stop and ask Julian** (phone notification, then the next unblocked unit): a measurement contradicts the design; chkdsk or `apfsck` rejects something the design says is valid and the advisor agrees the design is wrong; a real disk contradicts APFS §7.3; a GPUI patch; anything that would write a real disk.
+- **Builds**, **running the app**, **screenshots**, **UI lock** and **commits**: exactly as Y2 (`y2-lanes.md`), with `y3` in every name (`DISK_ATLAS_INSTANCE='y3-<lane>'`, profiles under `X:\disk-atlas-testing\profiles\y3-<lane>`, session names `[Y3 - <F|N|S|A>] Disk Atlas`).
+- **Running on its own** (`tools/lanes/README.md`, `orchestration.md` "Autonomous lanes"). A supervisor script and a Haiku manager keep the lanes going; you only keep to these rules:
+  - **Status**: first thing, `ordo status "WORKING <unit>"`; the very last action, `ordo status "HANDOFF <next unit>"` or `"LANE-DONE"` (after the lane's last unit and after Z). Nothing after it. Never `/clear` or start sessions yourself.
+  - **Julian, mid-work**: anything only Julian can answer, look at or run (a design choice, a screenshot to judge, the chkdsk queue, an elevated script) goes through `& "$env:DISK_ATLAS_LANES\ask.ps1" -Kind question|decide|review|run -Text "<one self-contained line>" [-Options "A|B|C"] [-Blocking]`. Not blocked: go on with the next unblocked work. Blocked: `-Blocking`, then end your turn. The answer arrives as a message `[Julian via manager, re <id>] …`; after a blocking one set `ordo status "WORKING <unit>"` again. The only phone notification you send yourself is the unit-done one at the end of a session (as Y2); never wait in a loop.
+  - **Messages you may get**: `[supervisor] …` (you ended a turn without a hand-off, or an error was retried: do what it says), `[manager] …` (a fix or a broadcast), `[Julian via manager] …` (Julian's word). A prompt that ends with "The previous session of unit X ended without a hand-off" is a resume: git status and your progress file first, then finish only what is missing.
+  - **Long steps**: run long builds and tests in the background or with a timeout; a step with no visible change for 45 min is reported as stalled.
+- **Stop and ask Julian** (`ask.ps1 -Kind decide`, then the next unblocked work): a measurement contradicts the design; chkdsk or `apfsck` rejects something the design says is valid and the advisor agrees the design is wrong; a real disk contradicts APFS §7.3; a GPUI patch; anything that would write a real disk.
 
 ```
 NEXT: <next unit id> (the manager relaunches; by hand: tools\y3\launch-lane.ps1 -Lane <X> -Unit <id>)
@@ -56,19 +61,15 @@ Order inside lanes: **F** does F0, then F1 (first to `dev`: N3, S2 and A3 rebase
 
 ## Start prompts
 
-As Y2: `tools/y3/start-all.ps1` in the ordo pane `y3-manager` opens `y3-f`, `y3-n`, `y3-s`, `y3-a`, starts each lane's first unit and runs `tools/y3/manager.ps1`. The `tools/y3/` scripts are `tools/y2/`'s with the lane letters, names and units of this file (made by F0, or by the Y3 setup step below). Prompt:
+The lanes run on `tools/lanes` with `tools/y3/plan.psd1` (lanes, units, efforts, prompts: the one Y3-specific file). Start, after the Y3 setup below: `ordo new --name y3-manager --cwd X:\Documents\Coding\Projects\Desktop-Apps\Cargo\disk-atlas`, then in that pane `pwsh -NoLogo -ExecutionPolicy Bypass -File tools\y3\start-all.ps1 -Fresh`. It opens `y3-f`, `y3-n`, `y3-s`, `y3-a` at each lane's first unit, the supervisor pane `y3-super`, and turns `y3-manager` into the Haiku manager. Resume some lanes: `tools\y3\start-all.ps1 -Units N3,A4`. One unit by hand: `tools\y3\launch-lane.ps1 -Lane N -Unit N3 [-Resume]`. A lane's first session creates its worktree with `git worktree add .worktrees/y3-<lane> -b <branch> dev`. The prompt is `Prompts.Unit` in `plan.psd1`.
 
-```
-Lane <F|N|S|A> of .claude/docs/y3-lanes.md. Do unit <id> only. Read the Rules there, then .claude/docs/y3-progress/lane-<lane>.md if it exists, then your design's §0, §1 and the sections your unit names. The design is approved: no process skills. Use the advisor at the moments the Rules name. End with the hand-off block and the ordo status the Rules name.
-```
-
-**Y3 setup (before the lanes, after Y2's Z):** one Sonnet session (low) in the main checkout makes `tools/y3/` from `tools/y2/`, creates `y3-progress/`, and points `.claude/CLAUDE.md` at this file. Then Julian runs `tools\y3\check-ntfs.ps1 -Make` elevated once (F0 writes the script; the setup session can start F0 itself if Julian prefers one session).
+**Y3 setup (before the lanes, after Y2's Z):** create `.claude/docs/y3-progress/`, point `.claude/CLAUDE.md` at this file, and check the supervisor from inside an ordo pane with `pwsh -File tools\lanes\supervise.ps1 -Plan tools\y3\plan.psd1 -DryRun -Once`. Then Julian runs `tools\y3\check-ntfs.ps1 -Make` elevated once (F0 writes the script, so F0 asks for it through `ask.ps1 -Kind run`).
 
 ## Units
 
 | Unit | Work | Design | Effort |
 |---|---|---|---|
-| **F0** | WSL setup as root (ntfs-3g 2026.9, apfsprogs); `tools\y3\check-ntfs.ps1` (queue, `-Make` base VHDs, read-only attach decision); `tools/y3/` scripts if the setup did not | NTFS §10.2 | medium |
+| **F0** | WSL setup as root (ntfs-3g 2026.9, apfsprogs); `tools\y3\check-ntfs.ps1` (queue, `-Make` base VHDs, read-only attach decision) | NTFS §10.2 | medium |
 | F1 | Shared interface, errors, `alloc::Bitmap`, `remove_name` | NTFS §2 | high |
 | F2 | Fixed VHDs and UDIF raw DMGs as writable images; the guard for NTFS, BitLocker and APFS partitions | NTFS §8, APFS §8 | high |
 | F3 | macOS `authopen` + DiskArbitration target ("not driven"); Linux udisks2 + direct target, loop-device run | NTFS §8 | high |
