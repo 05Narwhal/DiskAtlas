@@ -15,7 +15,7 @@ $effort = @{
     L1 = 'high'; L2 = 'medium'; L3 = 'medium'
     B1 = 'medium'; B2 = 'medium'; B3 = 'high'
     U1 = 'medium'; U2 = 'medium'; U3 = 'high'
-    Z = 'medium'
+    Z = 'medium'; Z2 = 'medium'
 }
 $name = "[Y2 - $Lane] Disk Atlas"   # lane letter: H T D L B U, Z final, M manager
 $env:CARGO_BUILD_JOBS = '4'
@@ -29,13 +29,15 @@ if ($Lane -eq 'M') {
 }
 
 if (-not $effort.ContainsKey($Unit)) { throw "Unknown unit '$Unit'" }
-if ($Unit -ne 'Z' -and $Unit.Substring(0, 1) -ne $Lane) { throw "Unit $Unit is not in lane $Lane" }
+if ($Unit -notlike 'Z*' -and $Unit.Substring(0, 1) -ne $Lane) { throw "Unit $Unit is not in lane $Lane" }
 
 $l = $Lane.ToLower()
 $wt = Join-Path $repo ".worktrees\y2-$l"
 Set-Location ($(if ($Lane -ne 'Z' -and (Test-Path $wt)) { $wt } else { $repo }))
 
-if ($Lane -eq 'Z') {
+if ($Unit -eq 'Z2') {
+    $prompt = 'Unit Z2 of .claude/docs/y2-lanes.md (the part of unit Z that Z handed off: the docs site and the hand-check list). Read the Rules and the Unit Z section there, then the Z entry in .claude/docs/y2-progress/lane-z.md. The spec is approved: no process skills. End with the hand-off block and the ordo status the Rules name.'
+} elseif ($Lane -eq 'Z') {
     $prompt = 'Unit Z of .claude/docs/y2-lanes.md. Read the Rules and the Unit Z section there, then the last entry of each .claude/docs/y2-progress/lane-*.md. The spec is approved: no process skills. End with the hand-off block and the ordo status the Rules name.'
 } else {
     $prompt = "Lane $Lane of .claude/docs/y2-lanes.md. Do unit $Unit only. Read the Rules there, then .claude/docs/y2-progress/lane-$l.md if it exists, then spec §0, §1 and your lane's section. The spec is approved: no process skills. Use the advisor only at the moments the Rules name. End with the hand-off block and the ordo status the Rules name."

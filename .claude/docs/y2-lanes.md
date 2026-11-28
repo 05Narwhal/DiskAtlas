@@ -101,8 +101,12 @@ Lane <H|T|D|L|B|U> of .claude/docs/y2-lanes.md. Do unit <id> only. Read the Rule
 
 ## Unit Z: when all six lanes are done
 
-One Sonnet session (medium) on `dev` in the main checkout: `cargo fmt --all --check`, workspace clippy `-D warnings`, `cargo test --workspace` once, `graphify update .`, dark and light screenshots of each changed screen, then the docs site (spec §8: edit, **preview** deploy, the link to Julian; nothing to production), then `y2-progress/hand-check.md` for Julian: items 1–29, with "Enable writing hidden until Experimental is on" as its own line. It updates the roadmap's Y2 entry and removes the Y2 worktrees once Julian says so.
+One Sonnet session (medium) on `dev` in the main checkout: `cargo fmt --all --check`, workspace clippy `-D warnings`, `cargo test --workspace` once, `graphify update .`, dark and light screenshots of each changed screen, then the docs site (spec §8: edit, **preview** deploy, the link to Julian; nothing to production), then `y2-progress/hand-check.md` for Julian: items 1–29, with "Enable writing hidden until Experimental is on" as its own line. It updates the roadmap's Y2 entry and removes the Y2 worktrees once Julian says so. Z keeps a progress file `y2-progress/lane-z.md`; if it nears 80k after the gates, it hands off with `ordo status "HANDOFF Z2"` and Z2 does the docs site and the hand-check list.
 
 ## Unit A0 (not a lane): the Y3 writer designs
 
-An **Opus** planning session in the main checkout, started by Julian when he wants (not by the manager): spec §8 A0. It writes `design/y3-ntfs-write.md` and `design/y3-apfs-write.md` and a `y3-lanes.md` draft.
+An **Opus** planning session in the main checkout, started by Julian when he wants (not by the manager): spec §8 A0. It writes `design/y3-ntfs-write.md` and `design/y3-apfs-write.md` and a `y3-lanes.md` draft. Start it with `claude --model opus --effort high` (no advisor) and the prompt:
+
+```
+Unit A0 of .claude/docs/y2-lanes.md: the Y3 writer designs. Read spec .claude/docs/design/y2-formats-tabs-drag.md §0.2 (the answers marked Y3) and §8 A0, then x9-hfs-write.md §1-2 for the writable interface, then the atlas-ntfs and atlas-apfs crates by module. Write design/y3-ntfs-write.md, design/y3-apfs-write.md and a y3-lanes.md draft in Y2's lane format. Learn behaviour from GPL/APSL sources' docs and tool output only, never their code. Ask Julian about anything the answers don't settle. End with the hand-off block.
+```
