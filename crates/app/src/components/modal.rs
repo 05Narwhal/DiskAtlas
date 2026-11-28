@@ -33,10 +33,10 @@
 //!   checkbox (read the answer with [`checked`]) and a Details disclosure for an error's text.
 
 use gpui::{
-    AnimationExt, App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement,
-    IntoElement, KeyBinding, ParentElement, PromptButton, PromptHandle, PromptLevel,
-    PromptResponse, Render, RenderablePromptHandle, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px,
+    AnimationExt, App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, Global,
+    InteractiveElement, IntoElement, KeyBinding, ParentElement, PromptButton, PromptHandle,
+    PromptLevel, PromptResponse, Render, RenderablePromptHandle, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::theme::{
@@ -135,7 +135,8 @@ pub fn ask(
 #[allow(dead_code)] // for the lanes that ask "Do this for all"
 /// Whether the checkbox of the last answered modal was ticked.
 pub fn checked(cx: &App) -> bool {
-    cx.try_global::<State>().is_some_and(|state| state.last_checked)
+    cx.try_global::<State>()
+        .is_some_and(|state| state.last_checked)
 }
 
 fn build(
@@ -236,7 +237,9 @@ impl Modal {
         Self {
             level,
             message: message.to_owned().into(),
-            detail: detail.filter(|d| !d.is_empty()).map(|d| d.to_owned().into()),
+            detail: detail
+                .filter(|d| !d.is_empty())
+                .map(|d| d.to_owned().into()),
             actions: actions.to_vec(),
             extras,
             focus: cx.focus_handle(),
@@ -342,7 +345,9 @@ impl Render for Modal {
         let rise = if reduced { 0.0 } else { motion::FOLDER_SLIDE };
         let pass = usize::from(leaving);
 
-        let buttons: Vec<_> = (0..self.actions.len()).map(|ix| self.button(ix, cx)).collect();
+        let buttons: Vec<_> = (0..self.actions.len())
+            .map(|ix| self.button(ix, cx))
+            .collect();
 
         let mut panel = div()
             .id("modal-panel")
@@ -389,11 +394,7 @@ impl Render for Modal {
                                     .text_color(colors.ink3)
                                     .child(fact.label.clone()),
                             )
-                            .child(
-                                div()
-                                    .text_size(text::BODY.size)
-                                    .child(fact.value.clone()),
-                            )
+                            .child(div().text_size(text::BODY.size).child(fact.value.clone()))
                     })),
             );
         }
@@ -466,10 +467,11 @@ impl Render for Modal {
                 .pt(space::S4)
                 .children(buttons),
         );
-        let panel = panel.with_animation(("modal-in", pass), timing.animation(), move |panel, t| {
-            let t = if leaving { 1.0 - t } else { t };
-            panel.opacity(t).mt(px(rise * (1.0 - t)))
-        });
+        let panel =
+            panel.with_animation(("modal-in", pass), timing.animation(), move |panel, t| {
+                let t = if leaving { 1.0 - t } else { t };
+                panel.opacity(t).mt(px(rise * (1.0 - t)))
+            });
 
         let scrim = div().absolute().size_full().with_animation(
             ("modal-scrim", pass),
@@ -532,7 +534,10 @@ mod tests {
             safe_button(&[PromptButton::cancel("Not now"), PromptButton::new("Enable")]),
             0
         );
-        assert_eq!(safe_button(&labelled(&["Replace", "Keep both", "Skip", "Cancel"])), 3);
+        assert_eq!(
+            safe_button(&labelled(&["Replace", "Keep both", "Skip", "Cancel"])),
+            3
+        );
         // No cancel button: the last one.
         assert_eq!(safe_button(&labelled(&["Keep", "Quit"])), 1);
     }

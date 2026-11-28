@@ -1101,7 +1101,8 @@ mod tests {
                         loop {
                             let at = next.fetch_add(1, Ordering::Relaxed);
                             let Some(path) = files.get(at) else { break };
-                            let file = disk_atlas_lib::io::file::FileSource::open(path).expect("open");
+                            let file =
+                                disk_atlas_lib::io::file::FileSource::open(path).expect("open");
                             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("x.jpg");
                             if picture_from(Arc::new(file), name, 128).is_some() {
                                 made.fetch_add(1, Ordering::Relaxed);

@@ -879,7 +879,14 @@ mod tests {
         );
         // A Windows user on a Mac keeps Ctrl, spelled out because it is not that system's own.
         let ctrl_w = keys(Preset::Windows, "close_tab")[0].clone();
-        assert_eq!(ctrl_w, if cfg!(target_os = "macos") { "ctrl-w" } else { "secondary-w" });
+        assert_eq!(
+            ctrl_w,
+            if cfg!(target_os = "macos") {
+                "ctrl-w"
+            } else {
+                "secondary-w"
+            }
+        );
         // The setting reads safely.
         assert_eq!(Preset::from_setting("linux"), Preset::Linux);
         assert_eq!(Preset::from_setting("auto"), Preset::native());

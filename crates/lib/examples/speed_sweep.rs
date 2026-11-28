@@ -38,11 +38,11 @@ use disk_atlas_lib::extract::{CopyEvent, CopyOptions, Item, copy_out};
 use disk_atlas_lib::fs::native::NativeFs;
 use disk_atlas_lib::fs::probe::{self, Mount};
 use disk_atlas_lib::fs::{DirBatch, DirProgress, FileSystem};
+use disk_atlas_lib::image;
 use disk_atlas_lib::io::block::BlockSource;
 use disk_atlas_lib::io::cache::{CachedSource, ChunkCache};
 use disk_atlas_lib::search::build;
 use disk_atlas_lib::sizes::host::{HostSizes, Priority, SizeState};
-use disk_atlas_lib::image;
 
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1e3
@@ -58,7 +58,10 @@ fn list_root(fs: &dyn FileSystem) -> (usize, f64, f64, Vec<Item>) {
         let progress = stream.next_batch(&mut batch, 512).expect("next_batch");
         first.get_or_insert_with(|| ms(t));
         count += batch.len();
-        items.extend(batch.iter().map(|e| Item { node: e.node, name: e.name.to_owned() }));
+        items.extend(batch.iter().map(|e| Item {
+            node: e.node,
+            name: e.name.to_owned(),
+        }));
         if progress == DirProgress::Done {
             break;
         }
@@ -69,8 +72,15 @@ fn list_root(fs: &dyn FileSystem) -> (usize, f64, f64, Vec<Item>) {
 fn copy_all(fs: &dyn FileSystem, items: &[Item], dest: &Path) {
     let cancel = AtomicBool::new(false);
     let t = Instant::now();
-    let summary = copy_out(fs, items, dest, &CopyOptions::default(), &cancel, &mut |_: CopyEvent<'_>| {})
-        .expect("copy_out");
+    let summary = copy_out(
+        fs,
+        items,
+        dest,
+        &CopyOptions::default(),
+        &cancel,
+        &mut |_: CopyEvent<'_>| {},
+    )
+    .expect("copy_out");
     let secs = t.elapsed().as_secs_f64();
     println!(
         "copy: files={} folders={} bytes={} failed={} {:.2} s = {:.0} MB/s, {:.0} files/s",
@@ -97,7 +107,10 @@ fn main() {
         "list" => {
             let fs = NativeFs::new(&path, "root").expect("open");
             let (n, first, total, _) = list_root(&fs);
-            println!("list {}: entries={n} first_page_ms={first:.1} total_ms={total:.1}", path.display());
+            println!(
+                "list {}: entries={n} first_page_ms={first:.1} total_ms={total:.1}",
+                path.display()
+            );
         }
         "sizes" => {
             let done = Arc::new(AtomicBool::new(false));
@@ -116,8 +129,15 @@ fn main() {
         "index" => {
             let fs = NativeFs::new(&path, "root").expect("open");
             let t = Instant::now();
-            let index = build(&fs, &AtomicBool::new(false), &mut |_| {}).expect("build").expect("index");
-            println!("index {}: entries={} {:.0} ms", path.display(), index.len(), ms(t));
+            let index = build(&fs, &AtomicBool::new(false), &mut |_| {})
+                .expect("build")
+                .expect("index");
+            println!(
+                "index {}: entries={} {:.0} ms",
+                path.display(),
+                index.len(),
+                ms(t)
+            );
         }
         "copy" => {
             let dest = PathBuf::from(args.get(2).expect("dest"));
@@ -130,7 +150,8 @@ fn main() {
             let t = Instant::now();
             let opened = image::open(&path).expect("image");
             let source: Arc<dyn BlockSource> = Arc::new(
-                CachedSource::new(opened.source, Arc::new(ChunkCache::new(256 << 20))).expect("cache"),
+                CachedSource::new(opened.source, Arc::new(ChunkCache::new(256 << 20)))
+                    .expect("cache"),
             );
             let content = probe::probe(source.as_ref()).expect("probe");
             let Some(Mount::Volume(fs)) = probe::mount(source, content).expect("mount") else {

@@ -249,3 +249,7 @@ Julian's five findings on the X7 dev build: double-click to open, drag out to ot
 ## X9. Transfers, HFS writing, list polish (2026-11-26)
 
 Julian's 22 findings from copying off the HFS+ disk (transfer window and queue, the hang on large transfers, copy and paste everywhere, video shape, photo rotation, HEIC, rename field, columns, breadcrumb, selection, marquee, drop targets and spring-loaded folders, picker, accent colour) and HFS and HFS+/HFSX writing in the atlas crates and the app. Spec: `design/x9-transfers-write-polish.md`, `design/x9-hfs-write.md`. Plan: `x9-lanes.md`, three lanes (A and B Sonnet, C Opus). **Status 2026-11-27: built on `dev`, unit F checks done (1930 tests); waiting for Julian's hand check in `x9-progress/hand-check.md`, then new atlas crate versions or path entries, and removal of the X9 worktrees and branches.**
+
+## Y1. Stability, tabs, polish (2026-11-27 to 2026-11-28)
+
+Julian's 25 items in six lanes (`y1-lanes.md`, spec `design/y1-stability-tabs-polish.md`), all merged into `dev`. Unit Z passed fmt, clippy, workspace tests and graphify; hand-check list in `y1-progress/hand-check.md`. Open: T1 waits on Julian's (a)/(b), paste into a writable HFS volume, a `copy_out` worker pool (about 2x on small files), light-theme Settings cards, the installer PATH and Win+E registry round trips. Worktrees stay until Julian says to remove them.

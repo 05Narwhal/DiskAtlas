@@ -370,15 +370,11 @@ fn shortcuts_for(query: &str) -> Vec<(&'static str, Vec<&'static Shortcut>)> {
 /// (`chords`) or ships with.
 fn command_matches(command: &keybinds::Command, chords: &[String], query: &str) -> bool {
     let mut haystack = format!("{} {}", command.group, command.label);
-    for chord in chords
-        .iter()
-        .map(String::as_str)
-        .chain(
-            keybinds::defaults_for(command, keybinds::active())
-                .iter()
-                .map(String::as_str),
-        )
-    {
+    for chord in chords.iter().map(String::as_str).chain(
+        keybinds::defaults_for(command, keybinds::active())
+            .iter()
+            .map(String::as_str),
+    ) {
         haystack.push(' ');
         haystack.push_str(&keybinds::display(chord, false));
     }

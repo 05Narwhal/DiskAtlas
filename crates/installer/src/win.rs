@@ -337,7 +337,9 @@ fn write_path(scope: Scope, edit: impl Fn(&str) -> Option<String>) -> Result<()>
         Ok(raw) => {
             let text = String::from_utf16_lossy(
                 &raw.bytes
-                    .as_chunks::<2>().0.iter()
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|pair| u16::from_le_bytes(*pair))
                     .collect::<Vec<_>>(),
             );
@@ -359,7 +361,13 @@ fn write_path(scope: Scope, edit: impl Fn(&str) -> Option<String>) -> Result<()>
         .chain(Some(0))
         .flat_map(u16::to_le_bytes)
         .collect();
-    key.set_raw_value("Path", &RegValue { bytes: bytes.into(), vtype: kind })?;
+    key.set_raw_value(
+        "Path",
+        &RegValue {
+            bytes: bytes.into(),
+            vtype: kind,
+        },
+    )?;
     running::announce_environment();
     Ok(())
 }

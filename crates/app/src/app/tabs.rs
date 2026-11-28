@@ -64,11 +64,10 @@ impl TabSnapshot {
     /// The folder's name for the tab's title.
     fn title(&self) -> SharedString {
         match (&self.pending, self.nav.current()) {
-            (Some(folder), None) => folder
-                .file_name()
-                .map_or_else(|| SharedString::from("New tab"), |name| {
-                    SharedString::from(name.to_string_lossy().into_owned())
-                }),
+            (Some(folder), None) => folder.file_name().map_or_else(
+                || SharedString::from("New tab"),
+                |name| SharedString::from(name.to_string_lossy().into_owned()),
+            ),
             (_, here) => title_of(here),
         }
     }

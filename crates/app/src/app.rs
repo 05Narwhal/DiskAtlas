@@ -1190,39 +1190,61 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::go_to_byte))
             .on_action(cx.listener(Self::new_tab_key))
             .on_action(cx.listener(Self::close_tab_key))
-            .on_action(cx.listener(|this, _: &crate::keymap::workspace::NextTab, _, cx| {
-                this.step_tab(1, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::keymap::workspace::PreviousTab, _, cx| {
-                this.step_tab(-1, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::keymap::workspace::GoToTab1, _, cx| {
-                this.go_to_tab(Some(0), cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::keymap::workspace::GoToTab2, _, cx| {
-                this.go_to_tab(Some(1), cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::keymap::workspace::GoToTab3, _, cx| {
-                this.go_to_tab(Some(2), cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::keymap::workspace::GoToTab4, _, cx| {
-                this.go_to_tab(Some(3), cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::keymap::workspace::GoToTab5, _, cx| {
-                this.go_to_tab(Some(4), cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::keymap::workspace::GoToTab6, _, cx| {
-                this.go_to_tab(Some(5), cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::keymap::workspace::GoToTab7, _, cx| {
-                this.go_to_tab(Some(6), cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::keymap::workspace::GoToTab8, _, cx| {
-                this.go_to_tab(Some(7), cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::keymap::workspace::GoToLastTab, _, cx| {
-                this.go_to_tab(None, cx);
-            }))
+            .on_action(
+                cx.listener(|this, _: &crate::keymap::workspace::NextTab, _, cx| {
+                    this.step_tab(1, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::keymap::workspace::PreviousTab, _, cx| {
+                    this.step_tab(-1, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::keymap::workspace::GoToTab1, _, cx| {
+                    this.go_to_tab(Some(0), cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::keymap::workspace::GoToTab2, _, cx| {
+                    this.go_to_tab(Some(1), cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::keymap::workspace::GoToTab3, _, cx| {
+                    this.go_to_tab(Some(2), cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::keymap::workspace::GoToTab4, _, cx| {
+                    this.go_to_tab(Some(3), cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::keymap::workspace::GoToTab5, _, cx| {
+                    this.go_to_tab(Some(4), cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::keymap::workspace::GoToTab6, _, cx| {
+                    this.go_to_tab(Some(5), cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::keymap::workspace::GoToTab7, _, cx| {
+                    this.go_to_tab(Some(6), cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::keymap::workspace::GoToTab8, _, cx| {
+                    this.go_to_tab(Some(7), cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::keymap::workspace::GoToLastTab, _, cx| {
+                    this.go_to_tab(None, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &quick_look::NextTab, _, cx| this.cycle_tab(true, cx)))
             .on_action(cx.listener(|this, _: &quick_look::PreviousTab, _, cx| {
                 this.cycle_tab(false, cx);
