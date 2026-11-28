@@ -53,3 +53,18 @@ Worktree `.worktrees/y2-h`, branch `y2-h-hfs`. Order: H2, H3, H1 (after U1 on `d
 **Advisor calls**: 2. (1) After the reading: default trait method for the owner (never leave the shared atlas working copies red), `TrashTarget` with `Existing` / `Create` / `Unavailable`, resolve at delete time, own numbering through `check_name`, classic HFS and NTFS choices. (2) Before the commit: check all Delete entry points (the menu and command bar both dispatch `MoveToTrash`, so they reach the bin), next unit not hard-coded (U1 of Y2 is not on `dev`, so H4 next), no co-author trailer, log the two gaps above.
 
 **Next**: H4 (paste into a writable HFS volume). H1 waits for Y2 U1 on `dev`.
+
+## H4: paste into a writable HFS volume (2026-11-28) — PARTLY DONE, usage limit hit
+
+**Found (no code needed for the paste itself)**: the path already exists end to end: `Plan::HostToPhone` -> `copy_to_device` -> `HfsWriter::copy_in` -> `create_file` -> `write_new_fork`, streamed through a 256 KiB reader, no staging, under the "Enable writing" confirmation.
+
+**Measured** (release, `crates/lib/examples/paste_hfs_bench.rs`, scratch `X:\disk-atlas-testing\h4`, plain HFS+, engine-level loop like `copy_in`): 1 GiB file in **1.82 s (591 MB/s)**; 2,000 x 4 KiB files in the root in **8.4 s (238 files/s)**. The small-file cost is the per-file commit in `atlas-hfsplus` (`transact` -> `commit`: ~5 flushes plus a re-`mount` for the reader, per file).
+
+**Plan settled with the advisor (call 1), not built**
+- `atlas-fs-core`: default method `FileSystemWrite::batch(&self, f: &mut dyn FnMut(&dyn FileSystemWrite) -> Result<()>) -> Result<()>` (default `f(self)`), so the shared working copies stay green.
+- `atlas-hfsplus`: `HfsPlusWrite::batch` passes a thin `Batch` wrapper whose `create_dir` / `create_file` use `transact_with(defer = true)`; `Volume.pending` counts deferred ops. Any ordinary trait call, `close`, and the end of `batch` commit everything pending (a commit already commits all dirty state). Cap by op count (~256) and, on a journaled volume, by estimated transaction size (dirty tree nodes x node size + dirty bitmap pieces) <= `room()/4`, committing *before* the next op when over. A failed deferred commit with disk touched sets `failed`; `batch` returns the closure's error first, else the commit error, else `failed`. Cancel: the cancelled file rolls back to its own snapshot, the batch end commits the finished files.
+- App: `HfsWriter::copy_in` wraps its loop in `writer.batch(...)`.
+- Tests wanted: many files in one batch read back plus `fsck.hfsplus -fn` (plain and HFSX); cancel mid-batch; flush failure at batch end; journal split with `limit_room`; layout `many/a` + `many/b` (1,000 each), plain and journaled; timing from an `#[ignore]` test in `hfs_writer.rs`; a plain host copy of `big.bin` on X: as the 591 MB/s reference.
+- Classic HFS (`atlas-hfs`) keeps the default (per-file commit) for now.
+
+**Left**: everything under "Plan" above (no engine or app code written yet; the atlas working copies are untouched). Only the bench example and this note are committed. Advisor calls: 1 (after the reading); moment 3 (before commit) still due for the engine change.
