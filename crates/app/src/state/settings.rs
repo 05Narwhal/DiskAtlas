@@ -358,13 +358,6 @@ pub static SETTINGS: &[SettingDef] = &[
         "list",
     ),
     boolean(
-        "folders_first",
-        Section::Browsing,
-        "Folders first",
-        "Keep folders above files when sorting",
-        true,
-    ),
-    boolean(
         "show_hidden",
         Section::Browsing,
         "Show hidden items",
@@ -392,21 +385,7 @@ pub static SETTINGS: &[SettingDef] = &[
         "Show applications and other packages as folders",
         false,
     ),
-    boolean(
-        "finder_views",
-        Section::Browsing,
-        "Use the Finder's views",
-        "Open each folder in the view and order the Finder last used",
-        false,
-    ),
     hidden("columns", Section::Browsing),
-    boolean(
-        "details_pane",
-        Section::Browsing,
-        "Details pane",
-        "Show the details pane beside the list",
-        true,
-    ),
     boolean(
         "sidebar",
         Section::Browsing,
@@ -417,7 +396,7 @@ pub static SETTINGS: &[SettingDef] = &[
     // Folder sizes
     choice(
         "folder_sizes",
-        Section::FolderSizes,
+        Section::Browsing,
         "Measure folders",
         "On this computer, which folders are measured",
         &[
@@ -429,33 +408,26 @@ pub static SETTINGS: &[SettingDef] = &[
     ),
     boolean(
         "folder_sizes_network",
-        Section::FolderSizes,
+        Section::Browsing,
         "Network and removable drives",
         "Also measure network and removable drives",
         false,
     ),
     boolean(
         "watch_changes",
-        Section::FolderSizes,
+        Section::Browsing,
         "Watch for changes",
         "Keep folders and their sizes up to date while files change",
         true,
     ),
     boolean(
         "index_on_open",
-        Section::FolderSizes,
+        Section::Browsing,
         "Read disks when opened",
         "Read a disk's whole file list when it is opened. Needed for folder sizes, the storage bar and instant search on disks Disk Atlas reads",
         true,
     ),
     // Disks
-    boolean(
-        "permission_notice",
-        Section::Disks,
-        "Permission notice",
-        "Say at startup when disks need permission",
-        true,
-    ),
     boolean(
         "other_partitions_open",
         Section::Disks,
@@ -469,13 +441,6 @@ pub static SETTINGS: &[SettingDef] = &[
         "Show system volumes",
         "List the volumes Windows keeps without a drive letter (EFI, recovery) under This computer",
         false,
-    ),
-    boolean(
-        "save_search_indexes",
-        Section::Disks,
-        "Save search indexes",
-        "Keep a disk's search index so it opens fast next time",
-        true,
     ),
     // X3 S4: the index service reads NTFS drives from their change journal.
     SettingDef {
@@ -531,13 +496,6 @@ pub static SETTINGS: &[SettingDef] = &[
             false,
         )
     },
-    boolean(
-        "ql_remember_bounds",
-        Section::QuickLook,
-        "Remember its size and place",
-        "Open Quick Look where and as large as you left it",
-        true,
-    ),
     choice(
         "ql_model_view",
         Section::QuickLook,
@@ -637,43 +595,9 @@ pub static SETTINGS: &[SettingDef] = &[
         false,
     ),
     // Copying
-    boolean(
-        "keep_forks_on_copy",
-        Section::Copying,
-        "Keep resource forks",
-        "Keep Mac resource forks and Finder info when copying out of a disk",
-        true,
-    ),
-    boolean(
-        "copy_system_items",
-        Section::Copying,
-        "Copy housekeeping files",
-        "Also copy housekeeping files found inside folders",
-        true,
-    ),
-    choice(
-        "conflicts",
-        Section::Copying,
-        "When a name is taken",
-        "What happens when copying finds a file with the same name",
-        &[("ask", "Ask"), ("keep_both", "Keep both"), ("skip", "Skip")],
-        "ask",
-    ),
     // Advanced
-    choice(
-        "log_level",
-        Section::Advanced,
-        "Log detail",
-        "How much Disk Atlas writes to its log",
-        &[
-            ("errors", "Errors"),
-            ("warnings", "Warnings"),
-            ("everything", "Everything"),
-        ],
-        "warnings",
-    ),
     // Hidden
-    hidden("last_copy_destination", Section::Copying),
+    hidden("last_copy_destination", Section::Browsing),
     hidden("pinned", Section::Browsing),
     // "yes" once the first-run import of the system explorer's pins has run.
     hidden("pinned_imported", Section::Browsing),
@@ -1234,6 +1158,7 @@ impl Settings {
             return;
         }
         let job = next.save_job();
+        crate::format::set_unit_base(next.size_unit_base());
         cx.set_global(next);
         if let Some(job) = job
             && SAVE_QUEUE.submit(job)
@@ -1406,8 +1331,7 @@ mod tests {
         assert_eq!(s.choice_of("folder_sizes"), "open_folders");
         assert_eq!(s.choice_of("size_units"), "system");
         assert!(!s.bool_of("confirm_recycle"));
-        assert!(s.bool_of("copy_system_items") && s.bool_of("keep_forks_on_copy"));
-        assert!(s.bool_of("watch_changes") && s.bool_of("details_pane"));
+        assert!(s.bool_of("watch_changes"));
         assert!(!s.bool_of("show_hidden"));
         assert_eq!(s.int_of("cache_megabytes"), 256);
         assert_eq!(s.text_of("columns"), Some("modified,size,kind"));

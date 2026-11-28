@@ -16,6 +16,7 @@
 //! Text for the interface: sizes, dates, kinds and counts. Pure functions, no GPUI types.
 
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{DateTime, FixedOffset, Local, TimeZone};
 use disk_atlas_lib::fs::{FinderCodes, NodeKind, Owner, Timestamp};
@@ -27,24 +28,44 @@ const UNITS: [&str; 6] = ["KB", "MB", "GB", "TB", "PB", "EB"];
 /// Binary steps (1024). Bytes below 1024 are exact. KB is a whole number, rounded, never below 1.
 /// MB and above have one decimal. If rounding reaches 1024 of a unit, the next unit is used.
 pub fn size(bytes: u64) -> String {
+    size_with_base(bytes, unit_base())
+}
+
+/// Bytes in a "kilo" for every size shown (1000 or 1024), from the `size_units` setting.
+static UNIT_BASE: AtomicU64 = AtomicU64::new(1024);
+
+/// Sets the base [`size`] counts in. Anything but 1000 means 1024. Called at startup and
+/// whenever the setting changes (Y1 U1, item 23: the setting used to reach nothing).
+pub fn set_unit_base(base: u64) {
+    UNIT_BASE.store(if base == 1000 { 1000 } else { 1024 }, Ordering::Relaxed);
+}
+
+/// The base [`size`] counts in now.
+pub fn unit_base() -> u64 {
+    UNIT_BASE.load(Ordering::Relaxed)
+}
+
+/// [`size`] with the base given: 1024 (KiB steps, labelled KB) or 1000.
+pub fn size_with_base(bytes: u64, base: u64) -> String {
+    let base = u128::from(if base == 1000 { 1000u64 } else { 1024 });
     match bytes {
         0 => return "0 bytes".to_string(),
         1 => return "1 byte".to_string(),
-        2..=1023 => return format!("{bytes} bytes"),
+        _ if u128::from(bytes) < base => return format!("{bytes} bytes"),
         _ => {}
     }
     let bytes = u128::from(bytes);
     for (step, unit) in UNITS.iter().enumerate() {
-        let divisor = 1u128 << (10 * (step + 1));
+        let divisor = base.pow(step as u32 + 1);
         if step == 0 {
             let whole = (bytes + divisor / 2) / divisor;
-            if whole < 1024 {
+            if whole < base {
                 return format!("{whole} KB");
             }
         } else {
             let tenths = (bytes * 10 + divisor / 2) / divisor;
             // The last unit has no successor, so it always ends the loop.
-            if tenths < 10240 || step == UNITS.len() - 1 {
+            if tenths < base * 10 || step == UNITS.len() - 1 {
                 return format!("{}.{} {unit}", tenths / 10, tenths % 10);
             }
         }
@@ -506,6 +527,15 @@ mod tests {
         assert_eq!(size(MB * 1483 / 10), "148.3 MB");
         assert_eq!(size(GB * 9315 / 10), "931.5 GB");
         assert_eq!(size(TB * 18 / 10), "1.8 TB");
+    }
+
+    #[test]
+    fn size_decimal_base() {
+        assert_eq!(size_with_base(999, 1000), "999 bytes");
+        assert_eq!(size_with_base(1000, 1000), "1 KB");
+        assert_eq!(size_with_base(1_500_000, 1000), "1.5 MB");
+        assert_eq!(size_with_base(999_999_999, 1000), "1.0 GB");
+        assert_eq!(size_with_base(1024, 1024), "1 KB");
     }
 
     #[test]

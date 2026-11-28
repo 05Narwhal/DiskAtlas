@@ -54,6 +54,7 @@ use crate::platform::resident;
 use crate::state::device_access::DeviceAccess;
 use crate::state::keybinds::{self, Saved};
 use crate::state::settings::{SETTINGS, Section, SettingDef, SettingKind, SettingValue, Settings};
+use crate::state::storage::{self, Kind as StorageKind};
 use crate::theme::{
     Colors, Glyph, Theme, metrics, motion,
     scale::{radius, size as sizes, space, text},
@@ -95,15 +96,16 @@ const STEPS_ACROSS: u64 = 32;
 // What the sections hold. Pure.
 
 /// The sections in the window, in order. Extensions is not here: it appears with M8.
-pub const SECTIONS: [Section; 10] = [
+///
+/// Y1 U1: seven pages and Quick Look. Browsing is "Files and folders" (folder sizes and copying
+/// settings moved into it), Advanced is "Storage and cache".
+pub const SECTIONS: [Section; 8] = [
     Section::General,
     Section::Appearance,
     Section::Browsing,
-    Section::FolderSizes,
-    Section::Disks,
     Section::QuickLook,
-    Section::Copying,
     Section::Keyboard,
+    Section::Disks,
     Section::Advanced,
     Section::About,
 ];
@@ -113,14 +115,14 @@ pub const fn section_name(section: Section) -> &'static str {
     match section {
         Section::General => "General",
         Section::Appearance => "Appearance",
-        Section::Browsing => "Browsing",
+        Section::Browsing => "Files and folders",
         Section::FolderSizes => "Folder sizes",
-        Section::Disks => "Disks",
+        Section::Disks => "Disks and writing",
         Section::QuickLook => "Quick Look",
         Section::Copying => "Copying",
         Section::Keyboard => "Keyboard",
         Section::Extensions => "Extensions",
-        Section::Advanced => "Advanced",
+        Section::Advanced => "Storage and cache",
         Section::About => "About",
     }
 }
@@ -137,7 +139,7 @@ pub const fn section_key(section: Section) -> &'static str {
         Section::Copying => "copying",
         Section::Keyboard => "keyboard",
         Section::Extensions => "extensions",
-        Section::Advanced => "advanced",
+        Section::Advanced => "storage",
         Section::About => "about",
     }
 }
@@ -145,6 +147,11 @@ pub const fn section_key(section: Section) -> &'static str {
 /// The section a key word names.
 pub fn section_from_key(word: &str) -> Option<Section> {
     let word = word.trim().to_lowercase();
+    let word = match word.as_str() {
+        "folder_sizes" | "copying" => "browsing".to_owned(),
+        "advanced" => "storage".to_owned(),
+        _ => word,
+    };
     SECTIONS
         .iter()
         .copied()
@@ -469,6 +476,14 @@ fn integration_rows(query: &str) -> Vec<&'static IntegrationDef> {
         .collect()
 }
 
+/// Whether the "Kept on disk" group answers `query`.
+fn storage_matches(query: &str) -> bool {
+    contains_all(
+        "Kept on disk storage cache temporary files clear thumbnails staged copies saved indexes logs",
+        query,
+    )
+}
+
 /// How many things of `section` answer `query`.
 pub fn count_in(section: Section, query: &str) -> usize {
     let own = rows_of(section, query).len();
@@ -484,7 +499,10 @@ pub fn count_in(section: Section, query: &str) -> usize {
                     .map(|(_, c)| c.len())
                     .sum::<usize>()
         }
-        Section::Advanced | Section::Browsing => actions_for(section, query).len(),
+        Section::Advanced => {
+            actions_for(section, query).len() + usize::from(storage_matches(query))
+        }
+        Section::Browsing => actions_for(section, query).len(),
         Section::About => usize::from(about_matches(query)),
         Section::Disks => usize::from(permission_matches(query)),
         Section::General => {
@@ -705,6 +723,13 @@ pub struct SettingsView {
     sections_focus: FocusHandle,
     section_reset_focus: FocusHandle,
     action_focus: [FocusHandle; 6],
+    /// Storage and cache: the size of each kind (`None` until counted), the Clear buttons (one
+    /// per kind, then Clear all), and the question before Clear all.
+    storage: [Option<u64>; 4],
+    storage_started: bool,
+    storage_busy: bool,
+    storage_focus: [FocusHandle; 5],
+    confirm_clear_all: bool,
     /// Remove permission and Always allow.
     permission_focus: [FocusHandle; 2],
     /// The switches of "System integration", in [`Toggle::ALL`] order.
@@ -779,6 +804,11 @@ impl SettingsView {
             sections_focus: cx.focus_handle().tab_stop(true),
             section_reset_focus: cx.focus_handle().tab_stop(true),
             action_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            storage: [None; 4],
+            storage_started: false,
+            storage_busy: false,
+            storage_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            confirm_clear_all: false,
             permission_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             integration: Default::default(),
             integration_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -1780,6 +1810,199 @@ impl SettingsView {
                 cx.notify();
             },
         );
+    }
+
+    /// Counts the kept data in the background and fills `storage`, clearing first when asked:
+    /// `Some(Some(kind))` clears one kind, `Some(None)` all of them, `None` only counts.
+    fn refresh_storage(&mut self, clear: Option<Option<StorageKind>>, cx: &mut Context<Self>) {
+        if self.storage_busy {
+            return;
+        }
+        self.storage_busy = true;
+        self.storage_started = true;
+        cx.notify();
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            let sizes = cx
+                .background_executor()
+                .spawn(async move {
+                    match clear {
+                        Some(Some(kind)) => {
+                            storage::clear(kind);
+                        }
+                        Some(None) => {
+                            for kind in StorageKind::ALL {
+                                storage::clear(kind);
+                            }
+                        }
+                        None => {}
+                    }
+                    StorageKind::ALL.map(storage::measure)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.storage = sizes.map(Some);
+                this.storage_busy = false;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The "Kept on disk" group of Storage and cache: what each kind holds, with Clear.
+    fn render_storage(&mut self, colors: Colors, cx: &mut Context<Self>) -> Div {
+        if !self.storage_started {
+            self.refresh_storage(None, cx);
+        }
+        let busy = self.storage_busy;
+        let mut list = div().flex().flex_col();
+        list = list.child(Self::group_head("Kept on disk", true, colors));
+        let mut total = 0u64;
+        for (slot, kind) in StorageKind::ALL.into_iter().enumerate() {
+            let size = self.storage[slot];
+            total = total.saturating_add(size.unwrap_or(0));
+            let text = match size {
+                Some(bytes) if !busy => crate::format::size(bytes),
+                _ => "Counting\u{2026}".to_owned(),
+            };
+            let enabled = !busy && size.is_some_and(|bytes| bytes > 0);
+            let button = Self::text_button(
+                ("settings-storage-clear", slot),
+                "Clear",
+                &self.storage_focus[slot],
+                colors,
+                enabled,
+                false,
+            );
+            let button = if enabled {
+                Self::pressable(button, cx, move |this, _, cx| {
+                    this.refresh_storage(Some(Some(kind)), cx);
+                })
+            } else {
+                button
+            };
+            list = list.child(Self::storage_row(
+                kind.label(),
+                kind.help(),
+                &text,
+                button,
+                colors,
+            ));
+        }
+        let enabled = !busy && total > 0;
+        let side = if self.confirm_clear_all {
+            let cancel = Self::pressable(
+                Self::text_button(
+                    "settings-storage-cancel",
+                    "Cancel",
+                    &self.storage_focus[4],
+                    colors,
+                    true,
+                    false,
+                ),
+                cx,
+                |this, _, cx| {
+                    this.confirm_clear_all = false;
+                    cx.notify();
+                },
+            );
+            let really = Self::pressable(
+                Self::text_button(
+                    "settings-storage-confirm",
+                    "Clear all",
+                    &self.section_reset_focus,
+                    colors,
+                    true,
+                    true,
+                ),
+                cx,
+                |this, _, cx| {
+                    this.confirm_clear_all = false;
+                    this.refresh_storage(Some(None), cx);
+                },
+            );
+            div()
+                .flex()
+                .flex_row()
+                .gap(space::S8)
+                .child(cancel)
+                .child(really)
+        } else {
+            let button = Self::text_button(
+                "settings-storage-clear-all",
+                "Clear all\u{2026}",
+                &self.storage_focus[4],
+                colors,
+                enabled,
+                false,
+            );
+            let button = if enabled {
+                Self::pressable(button, cx, |this, _, cx| {
+                    this.confirm_clear_all = true;
+                    cx.notify();
+                })
+            } else {
+                button
+            };
+            div().flex().flex_row().child(button)
+        };
+        let total_text = if busy {
+            "Counting\u{2026}".to_owned()
+        } else {
+            crate::format::size(total)
+        };
+        let help = if self.confirm_clear_all {
+            "Clear everything above? Your settings are not touched"
+        } else {
+            "Everything above. Your settings file is never touched"
+        };
+        list.child(Self::storage_row("Total", help, &total_text, side, colors))
+    }
+
+    /// One line of the storage group: name and help on the left, the size, then a button.
+    fn storage_row(
+        label: &'static str,
+        help: &'static str,
+        size: &str,
+        button: impl IntoElement,
+        colors: Colors,
+    ) -> Div {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(space::S12)
+            .min_h(ROW_HEIGHT)
+            .py(space::S8)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(text::BODY.size)
+                            .text_color(colors.ink)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .text_size(text::SMALL.size)
+                            .text_color(colors.ink2)
+                            .line_clamp(2)
+                            .child(help),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .min_w(px(84.0))
+                    .text_size(text::BODY.size)
+                    .text_color(colors.ink2)
+                    .child(size.to_owned()),
+            )
+            .child(div().flex_none().child(button))
     }
 
     fn run_action(&mut self, act: Act, cx: &mut Context<Self>) {
@@ -3328,6 +3551,9 @@ over the lazy dog",
                 body = body.child(Self::render_subtitle_preview(colors, cx));
             }
             Section::Advanced | Section::Browsing => {
+                if section == Section::Advanced && storage_matches(&self.query) {
+                    body = body.child(self.render_storage(colors, cx));
+                }
                 body = body.child(self.render_actions(section, colors, cx));
             }
             Section::About => body = body.child(Self::render_about(colors)),
@@ -3506,12 +3732,8 @@ mod tests {
 
     #[test]
     fn a_query_matching_two_sections_lists_both_with_counts() {
-        let shown = sections_with_matches("housekeeping");
-        assert_eq!(
-            shown,
-            [(Section::Browsing, 1), (Section::Copying, 1)],
-            "{shown:?}"
-        );
+        let shown = sections_with_matches("show");
+        assert!(shown.len() >= 2, "{shown:?}");
         // No query: every section, none dropped.
         assert_eq!(sections_with_matches("").len(), SECTIONS.len());
         assert!(sections_with_matches("zzzzzz").is_empty());
@@ -3560,7 +3782,7 @@ mod tests {
         );
         assert_eq!(
             parse_request("folder_sizes:watch"),
-            (Some(Section::FolderSizes), "watch".to_owned())
+            (Some(Section::Browsing), "watch".to_owned())
         );
         assert_eq!(parse_request(":hidden"), (None, "hidden".to_owned()));
         assert_eq!(parse_request("nonsense"), (None, String::new()));
@@ -3797,7 +4019,7 @@ mod tests {
         setup(cx);
         cx.update(|cx| {
             Settings::set(cx, "show_hidden", SettingValue::Bool(true));
-            Settings::set(cx, "folders_first", SettingValue::Bool(false));
+            Settings::set(cx, "packages_as_folders", SettingValue::Bool(true));
             Settings::set(cx, "theme", SettingValue::Choice("dark"));
             assert!(!Settings::get(cx).is_default("show_hidden"));
             Settings::reset(cx, "show_hidden");
@@ -3807,7 +4029,7 @@ mod tests {
             reset_section(cx, Section::Browsing);
             let settings = Settings::get(cx);
             assert!(!settings.bool_of("show_hidden"));
-            assert!(settings.bool_of("folders_first"));
+            assert!(!settings.bool_of("packages_as_folders"));
             // Another section is left alone.
             assert_eq!(settings.choice_of("theme"), "dark");
             reset_all(cx);

@@ -379,7 +379,9 @@ fn main() {
         logging::init();
 
         // One small synchronous read, before the first window opens.
-        cx.set_global(state::settings::Settings::load());
+        let settings = state::settings::Settings::load();
+        format::set_unit_base(settings.size_unit_base());
+        cx.set_global(settings);
         state::meta::register_builtin(cx);
         state::device_access::DeviceAccess::start(cx);
         state::labels::load();

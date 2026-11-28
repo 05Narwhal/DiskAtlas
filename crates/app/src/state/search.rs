@@ -1371,6 +1371,11 @@ fn cache_dir(os: Os, env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> 
     }
 }
 
+/// The saved-index folder, `<cache>/index`.
+pub(crate) fn saved_index_dir() -> Option<PathBuf> {
+    cache_dir(Os::current(), |var| std::env::var_os(var))
+}
+
 /// A sibling of the saved-index folder in the app's cache folder, such as `thumbs`.
 pub(crate) fn cache_sibling(name: &str) -> Option<PathBuf> {
     Some(
