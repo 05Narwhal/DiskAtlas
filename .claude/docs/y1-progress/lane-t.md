@@ -108,3 +108,13 @@ After the advisor's review: the live slot holds the stage's `Arc<Staging>`; `cla
 - **Also done**: T2's work committed by name as its own commit (`Y1 T2`); modal tests (4) pass, `cargo clippy -p disk-atlas --all-targets -D warnings` clean. T2's replace-dialog screenshot is not recorded as taken: still owed to unit Z.
 - A stage folder from an old run (`%LOCALAPPDATA%\DiskAtlas\drag95804879787-30044-0`) is in the real profile; not mine, left alone.
 - Advisor call 6: moment 1/3 mix after the stop-and-ask: as above.
+
+## T3 (data loss), session 7: done
+
+- **Links on a move across drives** (`ops/mod.rs`): `copy_tree_links(.., links=true)` makes symlinks again at the target (`make_link_like`); `finish_move` (shared by `move_across` and undo's `relocate`) compares bytes and link count (`tree_links`) before removing the original, and removes by `symlink_metadata` so a link is never followed. A link that cannot be made is an error and the source stays. A plain copy still leaves links out.
+- **Replace and open images** (`ops::replace_conflict`, checked in `Transfers::host` for copy and move): a namesake that is or holds an open disk or image refuses the job with "is open in Disk Atlas and would be replaced". Paths compared without `\?\` and, on Windows, without case.
+- **Tests**: `replace_refuses_a_namesake_that_is_an_open_image`, `a_move_across_keeps_links_and_counts_them` (returns early when the symlink privilege is missing), `finishing_a_move_removes_a_junction_without_following_it` (Windows, real junction; no privilege needed). 33 `ops::` tests pass, clippy `-D warnings` clean.
+- **Left**: junctions and directory symlinks without privilege cannot be re-made on another drive (native reparse-point code not written): the move is refused and the source stays. The Explorer window gives no up-front notice for Replace-over-open-image; the job reports it as its error.
+- Working tree note: other lanes' uncommitted edits (`app.rs`, `tabs.rs`, `modal.rs`, `keybinds.rs`, `state/mod.rs`, `views/settings.rs`) are in this tree, partly formatting from my first `cargo fmt`; not staged, the auto-mode classifier refused a checkout of them.
+- Advisor call 7: moment 3 (shared files, delete path): undo path had the same bug, test the junction delete, drop the `cmd mklink` fallback (shell characters), compare open paths normalised.
+- T1's (a)/(b) question to Julian is still open; T1 stays blocked on it.

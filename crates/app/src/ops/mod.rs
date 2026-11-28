@@ -255,6 +255,42 @@ pub fn open_conflict<'a>(items: &'a [HostPath], open: &[PathBuf]) -> Option<&'a 
         .find(|item| open.iter().any(|path| path.starts_with(item.path())))
 }
 
+/// The namesake in `dir` that Replace would put in the Recycle Bin and that is, or holds, a disk
+/// or image Disk Atlas has open. `None` for any other conflict rule.
+pub fn replace_conflict(
+    items: &[HostPath],
+    dir: &Path,
+    conflict: Conflict,
+    open: &[PathBuf],
+) -> Option<PathBuf> {
+    if conflict != Conflict::Replace {
+        return None;
+    }
+    items
+        .iter()
+        .filter(|item| item.path().parent() != Some(dir))
+        .filter_map(|item| item.path().file_name())
+        .map(|name| dir.join(name))
+        .find(|namesake| {
+            exists(namesake) && {
+                let namesake = normal(namesake);
+                open.iter().any(|path| normal(path).starts_with(&namesake))
+            }
+        })
+}
+
+/// A path as it is compared for "is this the open image": no `\?\` prefix, and on Windows
+/// without case.
+fn normal(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    let text = text.strip_prefix(r"\?\").unwrap_or(&text);
+    if cfg!(windows) {
+        PathBuf::from(text.to_lowercase())
+    } else {
+        PathBuf::from(text.to_string())
+    }
+}
+
 /// How many of `items` already have a namesake in `dir`. An item that is in `dir` already is
 /// not one: a copy of it there is made beside it.
 pub fn count_conflicts(items: &[HostPath], dir: &HostPath) -> usize {
@@ -488,15 +524,22 @@ pub fn move_into(
 /// The move between volumes: copy, check the size, then delete the source. A stop or a failure
 /// at any point before the delete leaves the source whole.
 fn move_across(source: &Path, target: &Path, watch: &mut Watch<'_>) -> io::Result<()> {
-    copy_tree_watched(source, target, watch)?;
+    copy_tree_links(source, target, watch, true)?;
+    finish_move(source, target, watch)
+}
+
+/// The end of a move between volumes: check the copy, then remove the original (links in it
+/// are removed as links, never followed).
+pub(crate) fn finish_move(source: &Path, target: &Path, watch: &mut Watch<'_>) -> io::Result<()> {
     // The last chance to stop: after this the original goes.
     ask(watch, Copying::Between)?;
-    if tree_size(source)? != tree_size(target)? {
+    // Bytes and links both: a link that did not come across must not go with the original.
+    if tree_size(source)? != tree_size(target)? || tree_links(source)? != tree_links(target)? {
         return Err(io::Error::other(
-            "The copy is not the same size as the original, which was left in place.",
+            "The copy is not the same as the original, which was left in place.",
         ));
     }
-    if source.is_dir() {
+    if source.symlink_metadata()?.is_dir() {
         std::fs::remove_dir_all(source)
     } else {
         std::fs::remove_file(source)
@@ -521,20 +564,35 @@ fn settle_target(dir: &Path, name: &str, conflict: Conflict) -> io::Result<Optio
 }
 
 /// Copies a file or a folder tree. Links inside are left out.
+#[cfg(test)]
 fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     copy_tree_watched(from, to, &mut |_| true)
 }
 
 /// [`copy_tree`], telling `watch` how far it is. A stopped copy leaves no half-written file.
 fn copy_tree_watched(from: &Path, to: &Path, watch: &mut Watch<'_>) -> io::Result<()> {
+    copy_tree_links(from, to, watch, false)
+}
+
+/// [`copy_tree_watched`]; with `links` a symlink or junction is made again at the target (a
+/// move needs that, a copy leaves links out). A link that cannot be made is an error.
+pub(crate) fn copy_tree_links(
+    from: &Path,
+    to: &Path,
+    watch: &mut Watch<'_>,
+    links: bool,
+) -> io::Result<()> {
     ask(watch, Copying::Between)?;
     let metadata = from.symlink_metadata()?;
+    if links && metadata.file_type().is_symlink() {
+        return make_link_like(from, to);
+    }
     if metadata.is_dir() {
         std::fs::create_dir(to)?;
         watch(Copying::Folder);
         for entry in std::fs::read_dir(from)? {
             let entry = entry?;
-            copy_tree_watched(&entry.path(), &to.join(entry.file_name()), watch)?;
+            copy_tree_links(&entry.path(), &to.join(entry.file_name()), watch, links)?;
         }
         Ok(())
     } else if metadata.is_file() {
@@ -546,6 +604,55 @@ fn copy_tree_watched(from: &Path, to: &Path, watch: &mut Watch<'_>) -> io::Resul
         Ok(())
     } else {
         Ok(())
+    }
+}
+
+/// Makes at `to` a link to what the link `from` points at.
+fn make_link_like(from: &Path, to: &Path) -> io::Result<()> {
+    let target = std::fs::read_link(from)?;
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&target, to)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::{FileTypeExt, symlink_dir, symlink_file};
+        // A link to a folder is a directory link; a junction reports as a folder through it.
+        let dir = from.symlink_metadata()?.file_type().is_symlink_dir()
+            || std::fs::metadata(from).is_ok_and(|m| m.is_dir());
+        let made = if dir {
+            symlink_dir(&target, to)
+        } else {
+            symlink_file(&target, to)
+        };
+        // A junction cannot be made without native code: refuse, the original stays.
+        made.map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("A link in the folder could not be made on the other drive, so the original was left in place ({error})."),
+            )
+        })
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (target, to);
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+}
+
+/// How many links (symlinks and junctions) are under `path`, itself included.
+fn tree_links(path: &Path) -> io::Result<u64> {
+    let metadata = path.symlink_metadata()?;
+    if metadata.file_type().is_symlink() {
+        Ok(1)
+    } else if metadata.is_dir() {
+        let mut total = 0u64;
+        for entry in std::fs::read_dir(path)? {
+            total = total.saturating_add(tree_links(&entry?.path())?);
+        }
+        Ok(total)
+    } else {
+        Ok(0)
     }
 }
 
@@ -614,6 +721,97 @@ pub(crate) mod tests {
         let (taken, still) = split_by_presence(&items);
         assert_eq!(taken, vec![HostPath::new_unchecked(gone)]);
         assert_eq!(still, vec![HostPath::new_unchecked(left)]);
+    }
+
+    #[test]
+    fn replace_refuses_a_namesake_that_is_an_open_image() {
+        let temp = Temp::new("replace-open");
+        let dir = temp.0.join("dest");
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("disk.img");
+        std::fs::write(&image, b"x").unwrap();
+        let source = temp.0.join("disk.img");
+        std::fs::write(&source, b"y").unwrap();
+        let items = [HostPath::new_unchecked(source)];
+        let open = [image.clone()];
+        assert_eq!(
+            replace_conflict(&items, &dir, Conflict::Replace, &open),
+            Some(image)
+        );
+        assert!(replace_conflict(&items, &dir, Conflict::KeepBoth, &open).is_none());
+        assert!(replace_conflict(&items, &dir, Conflict::Replace, &[]).is_none());
+    }
+
+    /// Links made where the platform lets a test make them without a privilege.
+    #[test]
+    fn a_move_across_keeps_links_and_counts_them() {
+        let temp = Temp::new("links");
+        let tree = temp.0.join("tree");
+        std::fs::create_dir_all(tree.join("real")).unwrap();
+        std::fs::write(tree.join("real/f.txt"), b"abc").unwrap();
+        std::fs::write(tree.join("file.txt"), b"x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("file.txt", tree.join("link.txt")).unwrap();
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_file("file.txt", tree.join("link.txt")).is_err() {
+            return; // no privilege to make a symlink here
+        }
+        assert_eq!(tree_links(&tree).unwrap(), 1);
+        let copy = temp.0.join("copy");
+        copy_tree_links(&tree, &copy, &mut |_| true, true).unwrap();
+        assert_eq!(tree_links(&copy).unwrap(), 1);
+        assert!(
+            copy.join("link.txt")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(tree_size(&tree).unwrap(), tree_size(&copy).unwrap());
+        // A plain copy still leaves links out.
+        let plain = temp.0.join("plain");
+        copy_tree(&tree, &plain).unwrap();
+        assert_eq!(tree_links(&plain).unwrap(), 0);
+    }
+
+    /// The dangerous step: the original goes, a link in it is removed as a link and what it
+    /// points at stays. Windows junctions need no privilege, so the test makes one.
+    #[cfg(windows)]
+    #[test]
+    fn finishing_a_move_removes_a_junction_without_following_it() {
+        let temp = Temp::new("junction");
+        let outside = temp.0.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep.txt"), b"keep").unwrap();
+        let tree = temp.0.join("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join("a.txt"), b"a").unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(tree.join("j"))
+            .arg(&outside)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        assert_eq!(tree_links(&tree).unwrap(), 1);
+        // Same drive: the links and sizes compare, then the original is removed.
+        let copy = temp.0.join("copy");
+        std::fs::create_dir_all(&copy).unwrap();
+        std::fs::write(copy.join("a.txt"), b"a").unwrap();
+        // The copy lacks the link: the check refuses and the original stays whole.
+        let refused = finish_move(&tree, &copy, &mut |_| true);
+        assert!(refused.is_err() && tree.exists());
+        // With the link made again, the move ends and what the junction pointed at stays.
+        let again = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(copy.join("j"))
+            .arg(&outside)
+            .output()
+            .unwrap();
+        assert!(again.status.success());
+        finish_move(&tree, &copy, &mut |_| true).unwrap();
+        assert!(!tree.exists());
+        assert!(outside.join("keep.txt").exists());
     }
 
     /// A fresh empty folder under the system's temp folder, removed on drop.

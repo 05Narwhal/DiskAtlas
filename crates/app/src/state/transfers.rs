@@ -1122,6 +1122,17 @@ impl Launch {
                 ..host_job::Done::default()
             };
         }
+        if let Some(namesake) =
+            crate::ops::replace_conflict(items, &self.dest, conflict, &self.open)
+        {
+            return host_job::Done {
+                error: Some(format!(
+                    "\u{201c}{}\u{201d} is open in Disk Atlas and would be replaced. Close it first.",
+                    destination_label(&namesake)
+                )),
+                ..host_job::Done::default()
+            };
+        }
         let dir = HostPath::external(self.dest.clone());
         host_job::run(items, &dir, op, conflict, &mut |event| {
             if !gate(&self.cancel, &self.pause) {

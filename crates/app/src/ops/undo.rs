@@ -199,17 +199,8 @@ fn relocate(from: &Path, to: &Path) -> std::io::Result<()> {
     match std::fs::rename(from, to) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {
-            super::copy_tree(from, to)?;
-            if super::tree_size(from)? != super::tree_size(to)? {
-                return Err(std::io::Error::other(
-                    "the copy is not the same size as the original, which was left in place",
-                ));
-            }
-            if from.is_dir() {
-                std::fs::remove_dir_all(from)?;
-            } else {
-                std::fs::remove_file(from)?;
-            }
+            super::copy_tree_links(from, to, &mut |_| true, true)?;
+            super::finish_move(from, to, &mut |_| true)?;
         }
         Err(error) => return Err(error),
     }
