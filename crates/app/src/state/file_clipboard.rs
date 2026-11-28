@@ -26,6 +26,7 @@ use gpui::{App, Entity, Global};
 
 use crate::ops::HostPath;
 use crate::platform::clipboard::{self, Render, Stamp};
+use crate::platform::virtual_files::VirtualSource;
 use crate::state::drag_stage::{self, Owed, Staging};
 use crate::state::sources::{SourceId, Sources, SourcesEvent};
 use crate::state::transfers::{Selection, Transfers};
@@ -243,7 +244,11 @@ impl FileClipboard {
             .map(|item| item.name.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        let stamp = clipboard::set_late(text, render(selection.clone(), asks));
+        let virtuals = VirtualSource {
+            fs: Arc::clone(&selection.fs),
+            items: selection.items.clone(),
+        };
+        let stamp = clipboard::set_late(text, render(selection.clone(), asks), Some(virtuals));
         Self::set(
             Record {
                 content: Content::Volume { selection, source },

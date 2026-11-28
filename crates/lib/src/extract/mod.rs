@@ -27,6 +27,7 @@
 //! The only things written are files and folders under the destination.
 
 pub mod appledouble;
+pub mod flatten;
 pub mod names;
 
 use std::borrow::Cow;
@@ -648,23 +649,7 @@ impl Job<'_> {
     /// housekeeping. `at_root` when it is a child of the volume root.
     /// Selected top-level items never come here.
     fn left_out(&self, entry: &DirEntry<'_>, at_root: bool) -> Option<Skip> {
-        let flagged = entry.flags.contains(EntryFlags::HIDDEN);
-        if !self.options.hidden {
-            let listed = at_root
-                && self
-                    .hidden_names
-                    .as_ref()
-                    .is_some_and(|names| names.contains(entry.name));
-            if flagged || listed {
-                return Some(Skip::Hidden);
-            }
-        }
-        if !self.options.copy_system_items
-            && system_item(entry.name, entry.kind, at_root, flagged).is_some()
-        {
-            return Some(Skip::System);
-        }
-        None
+        left_out_by(self.options, self.hidden_names.as_ref(), entry, at_root)
     }
 
     /// Copies one file into `dir`, then its sidecar when forks are on.
@@ -1022,6 +1007,29 @@ impl Job<'_> {
         }
         (self.events)(CopyEvent::Skipped { path: vol, why });
     }
+}
+
+/// Why a listed entry stays behind under `options`, if it does: hidden
+/// first (`hidden_names` is the root's `.hidden` list, read when `hidden` is
+/// off), then housekeeping. `at_root` when it is a child of the volume root.
+fn left_out_by(
+    options: &CopyOptions,
+    hidden_names: Option<&HashSet<String>>,
+    entry: &DirEntry<'_>,
+    at_root: bool,
+) -> Option<Skip> {
+    let flagged = entry.flags.contains(EntryFlags::HIDDEN);
+    if !options.hidden {
+        let listed = at_root && hidden_names.is_some_and(|names| names.contains(entry.name));
+        if flagged || listed {
+            return Some(Skip::Hidden);
+        }
+    }
+    if !options.copy_system_items && system_item(entry.name, entry.kind, at_root, flagged).is_some()
+    {
+        return Some(Skip::System);
+    }
+    None
 }
 
 /// Sets `out` to `parent/name`, the volume path of an entry.
@@ -2353,5 +2361,105 @@ mod tests {
                 assert_eq!(join_component(dir, bad), None, "{bad:?}");
             }
         }
+    }
+
+    // ---- flatten -----------------------------------------------------------
+
+    fn flat(fs: &dyn FileSystem, items: &[Item]) -> flatten::Flattened {
+        let options = CopyOptions {
+            rules: HostRules::Windows,
+            ..CopyOptions::default()
+        };
+        flatten::flatten(fs, items, &options, &AtomicBool::new(false)).unwrap()
+    }
+
+    #[test]
+    fn flatten_lists_folders_before_their_content() {
+        let mut fs = Mock::new();
+        fs.dir(1, "top", 2)
+            .file(2, "b.txt", 3, b"bb")
+            .dir(2, "sub", 4)
+            .file(4, "c.txt", 5, b"ccc")
+            .file(2, "a.txt", 6, b"a")
+            .add(2, "link", 7, Mock::node(MockKind::Link))
+            .add(2, "pipe", 8, Mock::node(MockKind::Special));
+        let out = flat(&fs, &[item(2, "top")]);
+        let paths: Vec<_> = out.entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "top",
+                "top\\b.txt",
+                "top\\a.txt",
+                "top\\sub",
+                "top\\sub\\c.txt"
+            ]
+        );
+        assert_eq!(out.bytes, 6);
+        assert_eq!(out.skipped, 2);
+        assert_eq!(out.unfit, 0);
+        // Every folder precedes everything under it.
+        for (at, entry) in out.entries.iter().enumerate() {
+            if let Some((parent, _)) = entry.path.rsplit_once('\\') {
+                let parent_at = out.entries.iter().position(|e| e.path == parent).unwrap();
+                assert!(parent_at < at, "{}", entry.path);
+            }
+        }
+    }
+
+    #[test]
+    fn flatten_makes_names_legal_and_unique() {
+        let mut fs = Mock::new();
+        fs.dir(1, "d", 2)
+            .file(2, "a:b.txt", 3, b"1")
+            .file(2, "A:B.txt", 4, b"2")
+            .file(1, "x", 5, b"3");
+        let out = flat(&fs, &[item(2, "d"), item(5, "d")]);
+        let paths: Vec<_> = out.entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["d", "d\\a_b.txt", "d\\A_B (2).txt", "d (2)"]);
+    }
+
+    #[test]
+    fn flatten_leaves_out_paths_a_descriptor_cannot_carry() {
+        let mut fs = Mock::new();
+        let long = "n".repeat(200);
+        fs.dir(1, &long, 2)
+            .file(2, &"m".repeat(100), 3, b"x")
+            .file(2, "ok.txt", 4, b"y");
+        let out = flat(&fs, &[item(2, &long)]);
+        assert_eq!(out.unfit, 1);
+        let paths: Vec<_> = out.entries.iter().map(|e| e.path.len()).collect();
+        assert_eq!(paths, [200, 200 + 1 + 6]);
+    }
+
+    #[test]
+    fn flatten_survives_a_folder_that_contains_itself_and_deep_nesting() {
+        let mut fs = Mock::new();
+        fs.dir(1, "loop", 2).file(2, "f", 3, b"1");
+        fs.add(2, "again", 2, Mock::node(MockKind::Dir(Vec::new())));
+        let out = flat(&fs, &[item(2, "loop")]);
+        assert_eq!(out.unfit, 1);
+        assert_eq!(out.entries.len(), 2);
+
+        // A chain deeper than MAX_DEPTH stops at MAX_DEPTH.
+        let mut deep = Mock::new();
+        let depth = MAX_DEPTH as u64 + 5;
+        deep.dir(1, "d", 2);
+        for id in 2..depth {
+            deep.dir(id, "d", id + 1);
+        }
+        let out = flat(&deep, &[item(2, "d")]);
+        assert_eq!(out.entries.len(), MAX_DEPTH);
+        assert!(out.skipped >= 1);
+    }
+
+    #[test]
+    fn flatten_stops_when_cancelled() {
+        let mut fs = Mock::new();
+        fs.dir(1, "d", 2).file(2, "f", 3, b"1");
+        let cancel = AtomicBool::new(true);
+        let out = flatten::flatten(&fs, &[item(2, "d")], &options(false), &cancel).unwrap();
+        assert!(out.cancelled);
+        assert!(out.entries.is_empty());
     }
 }

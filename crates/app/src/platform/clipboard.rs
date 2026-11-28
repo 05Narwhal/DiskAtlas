@@ -27,6 +27,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::platform::virtual_files::VirtualSource;
 use crate::state::drag_stage::Staging;
 
 /// A stamp's `sequence` while its set has not happened yet.
@@ -78,9 +79,11 @@ pub fn set_files(paths: Vec<PathBuf>, cut: bool) -> Stamp {
 }
 
 /// Puts files that do not exist yet on the clipboard: `text` now, the file list when asked for.
-/// Never blocks the caller.
-pub fn set_late(text: String, render: Render) -> Stamp {
-    os::set_late(text, render)
+/// With `virtuals`, programs that take virtual files (Explorer) are offered the rows as a file
+/// group descriptor and streams read from the engine; the stage `render` makes is the fallback
+/// for the ones that refuse. Never blocks the caller.
+pub fn set_late(text: String, render: Render, virtuals: Option<VirtualSource>) -> Stamp {
+    os::set_late(text, render, virtuals)
 }
 
 /// Whether the clipboard still holds what `stamp` names. Cheap, safe on the UI thread, and moves
@@ -119,7 +122,11 @@ mod os {
         Stamp::new(0, PENDING)
     }
 
-    pub fn set_late(_text: String, _render: Render) -> Stamp {
+    pub fn set_late(
+        _text: String,
+        _render: Render,
+        _virtuals: Option<super::VirtualSource>,
+    ) -> Stamp {
         Stamp::new(0, PENDING)
     }
 
@@ -153,14 +160,14 @@ mod os {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
     use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use windows::Win32::Foundation::{
-        DV_E_FORMATETC, DV_E_TYMED, E_FAIL, E_INVALIDARG, GlobalFree, HGLOBAL, LPARAM, WPARAM,
+        DV_E_FORMATETC, DV_E_TYMED, E_FAIL, E_INVALIDARG, GlobalFree, HGLOBAL, LPARAM, S_OK, WPARAM,
     };
     use windows::Win32::System::Com::{
-        DVASPECT_CONTENT, FORMATETC, IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC,
-        IEnumSTATDATA, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
+        DATADIR_GET, DVASPECT_CONTENT, FORMATETC, IAdviseSink, IDataObject, IDataObject_Impl,
+        IEnumFORMATETC, IEnumSTATDATA, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL, TYMED_ISTREAM,
     };
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner,
@@ -174,7 +181,8 @@ mod os {
     };
     use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
     use windows::Win32::UI::Shell::{
-        CFSTR_PREFERREDDROPEFFECT, DragQueryFileW, HDROP, SHCreateDataObject,
+        CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, CFSTR_PREFERREDDROPEFFECT, DragQueryFileW,
+        HDROP, SHCreateDataObject, SHCreateStdEnumFmtEtc,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, GetMessageW, GetWindowThreadProcessId, MSG, PM_NOREMOVE, PeekMessageW,
@@ -182,8 +190,10 @@ mod os {
     };
     use windows::core::{BOOL, HRESULT, IUnknownImpl, PCWSTR, Ref, Result, implement, w};
 
-    use super::{FAILED, Files, PENDING, PathBuf, Render, Staging, Stamp};
+    use super::{FAILED, Files, PENDING, PathBuf, Render, Staging, Stamp, VirtualSource};
     use crate::platform::drop_data::{dropfiles, moveable_block, pump, set_hdrop};
+    use crate::platform::virtual_files::Virtuals;
+    use crate::platform::virtual_files::ole::{Plan, Poll, stream_medium};
 
     /// Wakes the clipboard thread: there is a command in the channel.
     const WAKE: u32 = WM_APP + 1;
@@ -205,6 +215,8 @@ mod os {
     const DROPFILES_LEN: usize = 20;
     /// Most requests for the files that wait one inside another.
     const MAX_WAITING: u32 = 8;
+    /// Longest wait for the flattening of a selection, on a request for its descriptor.
+    const VIRTUAL_WAIT: Duration = Duration::from_secs(120);
     /// How long [`shutdown`] waits for the clipboard thread.
     const QUIT_WAIT: Duration = Duration::from_millis(500);
 
@@ -213,8 +225,15 @@ mod os {
     static LINK: OnceLock<Link> = OnceLock::new();
 
     enum Content {
-        Files { paths: Vec<PathBuf>, cut: bool },
-        Late { text: String, render: Render },
+        Files {
+            paths: Vec<PathBuf>,
+            cut: bool,
+        },
+        Late {
+            text: String,
+            render: Render,
+            virtuals: Option<VirtualSource>,
+        },
     }
 
     enum Command {
@@ -286,8 +305,12 @@ mod os {
         set(Content::Files { paths, cut })
     }
 
-    pub fn set_late(text: String, render: Render) -> Stamp {
-        set(Content::Late { text, render })
+    pub fn set_late(text: String, render: Render, virtuals: Option<VirtualSource>) -> Stamp {
+        set(Content::Late {
+            text,
+            render,
+            virtuals,
+        })
     }
 
     pub fn clear(stamp: &Stamp) {
@@ -623,7 +646,11 @@ mod os {
             let late = matches!(content, Content::Late { .. });
             let object = match content {
                 Content::Files { paths, cut } => files_object(&paths, cut),
-                Content::Late { text, render } => late_object(&text, render, Some(Rc::clone(self))),
+                Content::Late {
+                    text,
+                    render,
+                    virtuals,
+                } => late_object(&text, render, Some(Rc::clone(self)), virtuals),
             };
             // A newer set makes this one moot, and must not be written over by it.
             let moot = || stamp.serial != LATEST.load(Ordering::SeqCst);
@@ -763,14 +790,33 @@ mod os {
         store(&text, paths, effect)
     }
 
-    fn late_object(text: &str, render: Render, worker: Option<Rc<Worker>>) -> Result<IDataObject> {
+    fn late_object(
+        text: &str,
+        render: Render,
+        worker: Option<Rc<Worker>>,
+        virtuals: Option<VirtualSource>,
+    ) -> Result<IDataObject> {
         // The empty list only makes the store report CF_HDROP; it is never handed out.
         let inner = store(text, &[], DROPEFFECT_COPY)?;
         for name in NOT_FOR_MONITORS {
             set_registered(&inner, name, &0u32.to_le_bytes())?;
         }
+        // Both formats must register; without them there are no virtual files.
+        let formats = registered(CFSTR_FILEDESCRIPTORW).zip(registered(CFSTR_FILECONTENTS));
+        tracing::debug!(
+            ?formats,
+            "clipboard: virtual file format ids (descriptor, contents)"
+        );
+        let virtuals = virtuals
+            .zip(formats)
+            .map(|(source, (descriptor, contents))| Virtual {
+                files: Virtuals::new(source),
+                descriptor,
+                contents,
+            });
         Ok(LateFiles {
             inner,
+            virtuals,
             render: RefCell::new(Some(render)),
             staging: RefCell::new(None),
             worker,
@@ -784,12 +830,48 @@ mod os {
     #[implement(IDataObject, Agile = false)]
     struct LateFiles {
         inner: IDataObject,
+        /// The rows as virtual files, when they can be offered that way.
+        virtuals: Option<Virtual>,
         render: RefCell<Option<Render>>,
         /// The copy the last request started or joined.
         staging: RefCell<Option<Arc<Staging>>>,
         /// `None` in tests, which have no clipboard thread.
         worker: Option<Rc<Worker>>,
         waiting: Cell<u32>,
+    }
+
+    /// The virtual files of a late object and the ids of their two clipboard formats.
+    struct Virtual {
+        files: Virtuals,
+        descriptor: u16,
+        contents: u16,
+    }
+
+    impl Virtual {
+        /// Whether the selection can still go as virtual files.
+        fn offered(&self) -> bool {
+            self.files.offered()
+        }
+    }
+
+    /// The formats `inner` lists, in its order.
+    fn inner_formats(inner: &IDataObject) -> Vec<FORMATETC> {
+        // SAFETY: a live data object; the enumerator and the buffers live for the calls.
+        let Ok(list) = (unsafe { inner.EnumFormatEtc(DATADIR_GET.0 as u32) }) else {
+            return Vec::new();
+        };
+        let mut formats = Vec::new();
+        while formats.len() < 64 {
+            let mut next = [FORMATETC::default()];
+            let mut fetched = 0;
+            // SAFETY: room for one element, and `fetched` is live.
+            let _ = unsafe { list.Next(&mut next, Some(&mut fetched)) };
+            if fetched != 1 {
+                break;
+            }
+            formats.push(next[0]);
+        }
+        formats
     }
 
     impl LateFiles {
@@ -817,6 +899,34 @@ mod os {
             *self.render.borrow_mut() = Some(render);
             *self.staging.borrow_mut() = fresh.clone();
             fresh
+        }
+
+        /// The virtual files' plan, waiting for the flattening to end the way [`Self::paths`]
+        /// waits for a copy: in short slices, with messages and commands going on, so this thread
+        /// never parks.
+        fn virtual_plan(&self, files: &Virtuals) -> Option<Arc<Plan>> {
+            let quitting = || self.worker.as_ref().is_some_and(|w| w.quitting.get());
+            if quitting() || self.waiting.get() >= MAX_WAITING {
+                return None;
+            }
+            self.waiting.set(self.waiting.get() + 1);
+            let deadline = Instant::now() + VIRTUAL_WAIT;
+            let plan = loop {
+                if let Poll::Done(plan) = files.poll(Duration::from_millis(15)) {
+                    break plan;
+                }
+                if Instant::now() >= deadline || !pump() {
+                    break None;
+                }
+                if let Some(worker) = &self.worker {
+                    worker.drain();
+                }
+                if quitting() {
+                    break None;
+                }
+            };
+            self.waiting.set(self.waiting.get() - 1);
+            plan
         }
 
         /// The real paths, waiting for the copy to end while messages and commands keep going.
@@ -852,6 +962,18 @@ mod os {
         }
     }
 
+    impl LateFiles_Impl {
+        /// Whether a request names one of the virtual formats.
+        fn is_virtual(&self, format: *const FORMATETC) -> bool {
+            // SAFETY: OLE passes a valid FORMATETC or null; `as_ref` handles null.
+            let etc = unsafe { format.as_ref() };
+            match (&self.virtuals, etc) {
+                (Some(v), Some(etc)) => etc.cfFormat == v.descriptor || etc.cfFormat == v.contents,
+                _ => false,
+            }
+        }
+    }
+
     /// Whether a request names the file list.
     fn names_hdrop(format: *const FORMATETC) -> bool {
         // SAFETY: OLE passes a valid FORMATETC or null; `as_ref` handles null.
@@ -864,10 +986,40 @@ mod os {
             let Some(etc) = (unsafe { format.as_ref() }) else {
                 return Err(E_INVALIDARG.into());
             };
+            tracing::debug!(
+                cf = etc.cfFormat,
+                tymed = etc.tymed,
+                lindex = etc.lindex,
+                "clipboard: GetData"
+            );
+            if let Some(virtuals) = &self.virtuals {
+                if etc.cfFormat == virtuals.descriptor {
+                    if etc.tymed & TYMED_HGLOBAL.0 as u32 == 0 {
+                        return Err(DV_E_TYMED.into());
+                    }
+                    let plan = self
+                        .virtual_plan(&virtuals.files)
+                        .ok_or_else(|| windows::core::Error::from(DV_E_FORMATETC))?;
+                    return Ok(hglobal_medium(moveable_block(&plan.descriptor)?));
+                }
+                if etc.cfFormat == virtuals.contents {
+                    if etc.tymed & TYMED_ISTREAM.0 as u32 == 0 {
+                        return Err(DV_E_TYMED.into());
+                    }
+                    let index = usize::try_from(etc.lindex)
+                        .map_err(|_| windows::core::Error::from(DV_E_FORMATETC))?;
+                    let stream = self
+                        .virtual_plan(&virtuals.files)
+                        .and_then(|plan| virtuals.files.stream(plan, index))
+                        .ok_or_else(|| windows::core::Error::from(DV_E_FORMATETC))?;
+                    return Ok(stream_medium(stream));
+                }
+            }
             if etc.cfFormat != CF_HDROP.0 {
                 // SAFETY: forwards OLE's own argument to the wrapped object.
                 return unsafe { self.inner.GetData(format) };
             }
+            tracing::info!("clipboard: the file list was asked for, the stage will be made");
             if etc.tymed & TYMED_HGLOBAL.0 as u32 == 0 {
                 return Err(DV_E_TYMED.into());
             }
@@ -880,7 +1032,7 @@ mod os {
         }
 
         fn GetDataHere(&self, format: *const FORMATETC, medium: *mut STGMEDIUM) -> Result<()> {
-            if names_hdrop(format) {
+            if names_hdrop(format) || self.is_virtual(format) {
                 // The store only holds the empty placeholder.
                 return Err(DV_E_FORMATETC.into());
             }
@@ -889,6 +1041,27 @@ mod os {
         }
 
         fn QueryGetData(&self, format: *const FORMATETC) -> HRESULT {
+            // SAFETY: OLE passes a valid FORMATETC or null; `as_ref` handles null.
+            if let (Some(virtuals), Some(etc)) = (&self.virtuals, unsafe { format.as_ref() }) {
+                let tymed = if etc.cfFormat == virtuals.descriptor {
+                    Some(TYMED_HGLOBAL)
+                } else if etc.cfFormat == virtuals.contents {
+                    Some(TYMED_ISTREAM)
+                } else {
+                    None
+                };
+                if let Some(tymed) = tymed {
+                    // Yes until the flattening has found the rows cannot go this way; it never
+                    // waits for it.
+                    return if etc.tymed & tymed.0 as u32 == 0 {
+                        DV_E_TYMED
+                    } else if virtuals.offered() {
+                        S_OK
+                    } else {
+                        DV_E_FORMATETC
+                    };
+                }
+            }
             // SAFETY: forwards OLE's own argument.
             unsafe { self.inner.QueryGetData(format) }
         }
@@ -910,8 +1083,29 @@ mod os {
         }
 
         fn EnumFormatEtc(&self, direction: u32) -> Result<IEnumFORMATETC> {
-            // SAFETY: plain forward.
-            unsafe { self.inner.EnumFormatEtc(direction) }
+            let Some(virtuals) = self
+                .virtuals
+                .as_ref()
+                .filter(|v| v.offered() && direction == DATADIR_GET.0 as u32)
+            else {
+                // SAFETY: plain forward.
+                return unsafe { self.inner.EnumFormatEtc(direction) };
+            };
+            // The text stays first; the virtual files come before the file list, which is
+            // only the fallback.
+            let mut formats = inner_formats(&self.inner);
+            let at = formats.len().min(1);
+            let make = |format: u16, tymed: i32| FORMATETC {
+                cfFormat: format,
+                ptd: std::ptr::null_mut(),
+                dwAspect: DVASPECT_CONTENT.0,
+                lindex: -1,
+                tymed: tymed as u32,
+            };
+            formats.insert(at, make(virtuals.descriptor, TYMED_HGLOBAL.0));
+            formats.insert(at + 1, make(virtuals.contents, TYMED_ISTREAM.0));
+            // SAFETY: the slice lives for the call; the shell copies it.
+            unsafe { SHCreateStdEnumFmtEtc(&formats) }
         }
 
         fn DAdvise(
@@ -1017,6 +1211,208 @@ mod os {
         }
 
         #[test]
+        fn virtual_files_describe_and_stream_the_rows_without_rendering_the_stage() {
+            use disk_atlas_lib::extract::Item;
+            use disk_atlas_lib::fs::FileSystem;
+            use disk_atlas_lib::fs::native::NativeFs;
+            use windows::Win32::System::Com::IStream;
+
+            let _ole = Ole::new();
+            let root = std::env::temp_dir().join(format!("da-virtual-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("d")).expect("temp folder");
+            let data_bytes: Vec<u8> = (0..300_000u32).map(|n| (n % 251) as u8).collect();
+            std::fs::write(root.join("d").join("a.bin"), &data_bytes).expect("file");
+            std::fs::write(root.join("b.txt"), b"hello").expect("file");
+            let fs = Arc::new(NativeFs::new(&root, "t").expect("fs"));
+            let node = |name: &str| fs.lookup(fs.root(), name).expect("lookup").expect("there");
+            let items = vec![
+                Item {
+                    node: node("d"),
+                    name: "d".into(),
+                },
+                Item {
+                    node: node("b.txt"),
+                    name: "b.txt".into(),
+                },
+            ];
+            let asked = Arc::new(AtomicUsize::new(0));
+            let render: Render = {
+                let asked = Arc::clone(&asked);
+                Box::new(move || {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    None
+                })
+            };
+            let source = VirtualSource { fs, items };
+            let data = late_object("d", render, None, Some(source)).expect("data object");
+
+            let descriptor = registered(CFSTR_FILEDESCRIPTORW).expect("descriptor format");
+            let contents = registered(CFSTR_FILECONTENTS).expect("contents format");
+            // SAFETY: test-only; a live data object and FORMATETCs that outlive the calls.
+            unsafe {
+                assert!(data.QueryGetData(&format_etc(descriptor)).is_ok());
+                let mut istream = format_etc(contents);
+                istream.tymed = TYMED_ISTREAM.0 as u32;
+                assert!(data.QueryGetData(&istream).is_ok());
+            }
+            // The two virtual formats come before the file list.
+            let listed = formats(&data);
+            let at = |format: u16| listed.iter().position(|f| *f == format).expect("listed");
+            assert_eq!(at(CF_UNICODETEXT.0), 0);
+            assert!(at(descriptor) < at(CF_HDROP.0) && at(contents) < at(CF_HDROP.0));
+
+            let bytes = bytes_of(&data, descriptor).expect("descriptor");
+            assert_eq!(u32::from_le_bytes(bytes[..4].try_into().unwrap()), 3);
+            // d, d.bin, then b.txt: the folder, its file, the top-level file.
+            let name_at = |index: usize| {
+                let start = 4 + index * 592 + 72;
+                let units: Vec<u16> = bytes[start..start + 520]
+                    .chunks(2)
+                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                    .take_while(|unit| *unit != 0)
+                    .collect();
+                String::from_utf16(&units).unwrap()
+            };
+            let names: Vec<String> = (0..3).map(name_at).collect();
+            assert_eq!(names, ["d", r"d\a.bin", "b.txt"]);
+
+            let read_all = |index: i32| -> Vec<u8> {
+                let mut etc = format_etc(contents);
+                etc.tymed = TYMED_ISTREAM.0 as u32;
+                etc.lindex = index;
+                // SAFETY: test-only; the medium holds a stream, released once below.
+                unsafe {
+                    let mut medium = data.GetData(&etc).expect("stream");
+                    let stream: IStream = (*medium.u.pstm).clone().expect("stream");
+                    let mut out = Vec::new();
+                    let mut chunk = vec![0u8; 65_536];
+                    loop {
+                        let mut got = 0u32;
+                        stream
+                            .Read(
+                                chunk.as_mut_ptr().cast(),
+                                chunk.len() as u32,
+                                Some(&mut got),
+                            )
+                            .ok()
+                            .expect("read");
+                        if got == 0 {
+                            break;
+                        }
+                        out.extend_from_slice(&chunk[..got as usize]);
+                    }
+                    ReleaseStgMedium(&mut medium);
+                    out
+                }
+            };
+            assert_eq!(read_all(1), data_bytes);
+            assert_eq!(read_all(2), b"hello");
+            // A folder, and an index past the end, have no contents.
+            // SAFETY: as above.
+            unsafe {
+                let mut etc = format_etc(contents);
+                etc.tymed = TYMED_ISTREAM.0 as u32;
+                etc.lindex = 0;
+                assert!(data.GetData(&etc).is_err());
+                etc.lindex = 99;
+                assert!(data.GetData(&etc).is_err());
+            }
+            assert_eq!(asked.load(Ordering::SeqCst), 0, "no stage was made");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        /// Manual (Y1 T1 check 1): puts 2,000 files on the real clipboard and has Explorer's own
+        /// paste verb take them. `cargo test -p disk-atlas --bin disk-atlas explorer_paste --
+        /// --ignored --nocapture`. Passes when Explorer took virtual files, not the stage.
+        #[test]
+        #[ignore = "uses the real clipboard and Explorer"]
+        fn explorer_paste_takes_virtual_files_not_the_stage() {
+            use disk_atlas_lib::extract::Item;
+            use disk_atlas_lib::fs::FileSystem;
+            use disk_atlas_lib::fs::native::NativeFs;
+
+            let _ = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::DEBUG)
+                .try_init();
+            let base = std::env::temp_dir().join(format!("da-explorer-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&base);
+            let (src, dest) = (base.join("src"), base.join("dest"));
+            std::fs::create_dir_all(src.join("tree/sub")).expect("src");
+            std::fs::create_dir_all(&dest).expect("dest");
+            for n in 0..2_000 {
+                let dir = if n % 2 == 0 { "tree" } else { "tree/sub" };
+                std::fs::write(
+                    src.join(dir).join(format!("f{n}.bin")),
+                    vec![n as u8; 4_096],
+                )
+                .expect("file");
+            }
+            let fs = Arc::new(NativeFs::new(&src, "t").expect("fs"));
+            let tree = fs
+                .lookup(fs.root(), "tree")
+                .expect("lookup")
+                .expect("there");
+            let asked = Arc::new(AtomicUsize::new(0));
+            let render: Render = {
+                let asked = Arc::clone(&asked);
+                Box::new(move || {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    None
+                })
+            };
+            let items = vec![Item {
+                node: tree,
+                name: "tree".into(),
+            }];
+            let stamp = crate::platform::clipboard::set_late(
+                "tree".into(),
+                render,
+                Some(VirtualSource { fs, items }),
+            );
+            std::thread::sleep(Duration::from_millis(800));
+            assert!(crate::platform::clipboard::is_current(&stamp));
+            let script = format!(
+                "$s = New-Object -ComObject Shell.Application;                  $s.NameSpace('{}').Self.InvokeVerb('paste'); Start-Sleep -Seconds 8",
+                dest.display()
+            );
+            let started = std::time::Instant::now();
+            let status = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-Command", &script])
+                .status()
+                .expect("powershell");
+            tracing::info!(?status, elapsed = ?started.elapsed(), "powershell done");
+            fn count(dir: &std::path::Path) -> usize {
+                std::fs::read_dir(dir).map_or(0, |entries| {
+                    entries
+                        .flatten()
+                        .map(|e| {
+                            if e.path().is_dir() {
+                                count(&e.path())
+                            } else {
+                                1
+                            }
+                        })
+                        .sum()
+                })
+            }
+            let pasted = count(&dest);
+            tracing::info!(
+                pasted,
+                stage_asked = asked.load(Ordering::SeqCst),
+                "explorer paste result"
+            );
+            crate::platform::clipboard::clear(&stamp);
+            let _ = std::fs::remove_dir_all(&base);
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                0,
+                "Explorer took the stage (CF_HDROP)"
+            );
+            assert_eq!(pasted, 2_000);
+        }
+
+        #[test]
         fn a_late_data_object_asks_for_the_stage_once_and_again_after_a_failure() {
             let _ole = Ole::new();
             let root = std::env::temp_dir().join(format!("da-clipboard-{}", std::process::id()));
@@ -1044,7 +1440,7 @@ mod os {
                     Some(staging)
                 })
             };
-            let data = late_object("a.txt", render, None).expect("data object");
+            let data = late_object("a.txt", render, None, None).expect("data object");
             // Asking what is there stages nothing.
             // SAFETY: test-only; a live data object and a FORMATETC that outlives the call.
             assert!(unsafe { data.QueryGetData(&format_etc(CF_HDROP.0)) }.is_ok());

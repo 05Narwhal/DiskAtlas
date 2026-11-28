@@ -48,6 +48,7 @@ pub mod resident;
 pub mod shell;
 pub mod single_instance;
 pub mod upload;
+pub mod virtual_files;
 pub mod volume;
 pub mod window_drag;
 pub mod window_icon;
