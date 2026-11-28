@@ -253,3 +253,7 @@ Julian's 22 findings from copying off the HFS+ disk (transfer window and queue, 
 ## Y1. Stability, tabs, polish (2026-11-27 to 2026-11-28)
 
 Julian's 25 items in six lanes (`y1-lanes.md`, spec `design/y1-stability-tabs-polish.md`), all merged into `dev`. Unit Z passed fmt, clippy, workspace tests and graphify; hand-check list in `y1-progress/hand-check.md`. T1 (a) is built (virtual files only when the flatten fits, clipboard and drag), re-checked after the last merge (2026-11-28: fmt, clippy, 1315 lib + 642 app tests). Open: paste into a writable HFS volume, a `copy_out` worker pool (about 2x on small files), light-theme Settings cards, the installer PATH and Win+E registry round trips. Worktrees stay until Julian says to remove them.
+
+## Y2. HFS finished, tabs, drag, per-window state, polish (2026-11-28)
+
+Julian's 28 items after Y1 plus the Y1 leftovers, in six Sonnet lanes with the Opus advisor (`y2-lanes.md`, spec `design/y2-formats-tabs-drag.md`, screenshots in `design/y2-images/`): H (HFS/HFS+ safety, the Experimental gate, the disk's own bin, paste into HFS, a `copy_out` pool), T (tabs: look, overflow, tear-off past the window), D (spring-loaded folders, bin drop, Windows' conflict flow, drag animations), L (per-window layout, columns, path box, search delete), B (row text, the coloured storage bar), U (Settings fixes, accent, the folder handler on all three systems). Then unit Z with the docs site (preview deploy). **Planned 2026-11-28, not started.** The NTFS and APFS writers are Y3; unit A0 (Opus) designs them.
