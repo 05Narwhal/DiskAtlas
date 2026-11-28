@@ -42,12 +42,14 @@ use gpui::{
 
 use crate::assets::icon;
 use crate::components::menu::MenuSlot;
+use crate::components::text_line::scroll_for_caret;
 use crate::format::grouped;
 use crate::keymap::{SEARCH_FIELD, menu as menu_keys, search_field as actions};
 use crate::state::listing::Listing;
 use crate::state::menus::{BUILT, MenuState, MenuTarget, build};
 use crate::state::navigation::Navigation;
 use crate::state::order::SortSpec;
+use crate::state::rename::{word_after, word_before};
 use crate::state::search::{IndexState, Search, SearchEvent};
 use crate::state::search_tags::{Chip, highlight, suggest_with, take_typed};
 use crate::theme::{
@@ -910,10 +912,18 @@ impl SearchField {
         window.focus(&self.focus_handle);
         self.is_selecting = true;
         let offset = self.index_for_mouse_position(event.position);
-        if event.modifiers.shift {
-            self.buffer.select_to(offset);
-        } else {
-            self.buffer.move_to(offset);
+        match event.click_count {
+            0 | 1 if event.modifiers.shift => self.buffer.select_to(offset),
+            0 | 1 => self.buffer.move_to(offset),
+            2 => {
+                // A double-click selects the word under the pointer, a triple the whole line.
+                let text = &self.buffer.text;
+                let start = word_before(text, word_after(text, offset));
+                let end = word_after(text, start);
+                self.buffer.selected = start..end;
+                self.buffer.reversed = false;
+            }
+            _ => self.buffer.select_all(),
         }
         cx.notify();
     }
@@ -1174,19 +1184,21 @@ impl Element for TextElement {
             .text_system()
             .shape_line(display, font_size, &runs, None);
 
-        // Keep the caret in view when the text is wider than the field.
+        // Keep the caret `FIELD_CARET_MARGIN` inside the field when the text is wider than it.
         let caret_width = metrics::CARET_WIDTH;
         let caret_x = line.x_for_index(cursor);
-        let width = bounds.size.width;
         if showing_placeholder {
             scroll_x = Pixels::ZERO;
-        } else if caret_x < scroll_x {
-            scroll_x = caret_x;
-        } else if caret_x + caret_width - scroll_x > width {
-            scroll_x = caret_x + caret_width - width;
+        } else {
+            scroll_x = gpui::px(scroll_for_caret(
+                f32::from(scroll_x),
+                f32::from(caret_x),
+                f32::from(caret_width),
+                f32::from(bounds.size.width),
+                f32::from(line.width),
+                f32::from(metrics::FIELD_CARET_MARGIN),
+            ));
         }
-        let max_scroll = (line.width + caret_width - width).max(Pixels::ZERO);
-        scroll_x = scroll_x.clamp(Pixels::ZERO, max_scroll);
 
         let left = bounds.left() - scroll_x;
         let (selection, caret) = if selected.is_empty() {
