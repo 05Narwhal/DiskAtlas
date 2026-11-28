@@ -1354,11 +1354,46 @@ mod os {
                 .expect("lookup")
                 .expect("there");
             let asked = Arc::new(AtomicUsize::new(0));
+            // DA_BASELINE=1: the stage path instead of virtual files, as a lower bound for what
+            // today's stage costs (a plain host copy into a temp folder, then Explorer's copy).
+            let baseline = std::env::var_os("DA_BASELINE").is_some();
             let render: Render = {
                 let asked = Arc::clone(&asked);
+                let tree_dir = src.join("tree");
+                let stage_root = base.join("stage");
                 Box::new(move || {
                     asked.fetch_add(1, Ordering::SeqCst);
-                    None
+                    if !baseline {
+                        return None;
+                    }
+                    fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+                        std::fs::create_dir_all(to).expect("stage folder");
+                        for entry in std::fs::read_dir(from).expect("read").flatten() {
+                            let target = to.join(entry.file_name());
+                            if entry.path().is_dir() {
+                                copy_tree(&entry.path(), &target);
+                            } else {
+                                std::fs::copy(entry.path(), target).expect("copy");
+                            }
+                        }
+                    }
+                    let staging = Staging::pending(stage_root.clone());
+                    let finisher = Arc::clone(&staging);
+                    let (from, root) = (tree_dir.clone(), stage_root.clone());
+                    std::thread::spawn(move || {
+                        let started = std::time::Instant::now();
+                        let top = root.join("tree");
+                        copy_tree(&from, &top);
+                        tracing::info!(
+                            ms = started.elapsed().as_millis() as u64,
+                            "baseline: stage made"
+                        );
+                        finisher.finish(Ok(Staged {
+                            paths: vec![top],
+                            failed: 0,
+                        }));
+                    });
+                    Some(staging)
                 })
             };
             let items = vec![Item {
@@ -1368,7 +1403,7 @@ mod os {
             let stamp = crate::platform::clipboard::set_late(
                 "tree".into(),
                 render,
-                Some(VirtualSource { fs, items }),
+                (!baseline).then_some(VirtualSource { fs, items }),
             );
             std::thread::sleep(Duration::from_millis(800));
             assert!(crate::platform::clipboard::is_current(&stamp));
@@ -1376,12 +1411,11 @@ mod os {
             // is named by DA_PASTE_SCRIPT so it stays out of the tree.
             let script = std::env::var("DA_PASTE_SCRIPT").expect("DA_PASTE_SCRIPT");
             let started = std::time::Instant::now();
-            let status = std::process::Command::new("powershell.exe")
+            let mut child = std::process::Command::new("powershell.exe")
                 .args(["-NoProfile", "-STA", "-File", &script, "-Dest"])
                 .arg(&dest)
-                .status()
+                .spawn()
                 .expect("powershell");
-            tracing::info!(?status, elapsed = ?started.elapsed(), "powershell done");
             fn count(dir: &std::path::Path) -> usize {
                 std::fs::read_dir(dir).map_or(0, |entries| {
                     entries
@@ -1396,20 +1430,31 @@ mod os {
                         .sum()
                 })
             }
-            let pasted = count(&dest);
+            // Time to the last file (the script's own start-up, about 3 s, is in both figures).
+            let mut pasted = 0;
+            while started.elapsed() < Duration::from_secs(120) {
+                pasted = count(&dest);
+                if pasted >= 2_000 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
             tracing::info!(
                 pasted,
+                baseline,
+                ms = started.elapsed().as_millis() as u64,
                 stage_asked = asked.load(Ordering::SeqCst),
                 "explorer paste result"
             );
+            let _ = child.kill();
+            let _ = child.wait();
             crate::platform::clipboard::clear(&stamp);
             let _ = std::fs::remove_dir_all(&base);
-            assert_eq!(
-                asked.load(Ordering::SeqCst),
-                0,
+            assert_eq!(pasted, 2_000);
+            assert!(
+                baseline || asked.load(Ordering::SeqCst) == 0,
                 "Explorer took the stage (CF_HDROP)"
             );
-            assert_eq!(pasted, 2_000);
         }
 
         #[test]
