@@ -217,6 +217,11 @@ mod os {
     const MAX_WAITING: u32 = 8;
     /// Longest wait for the flattening of a selection, on a request for its descriptor.
     const VIRTUAL_WAIT: Duration = Duration::from_secs(120);
+    /// Longest wait, when the clipboard is set, for the verdict of the flattening: whether the
+    /// rows go as virtual files. OLE fixes the list of formats at that moment, so the file list
+    /// is left out only when the verdict is yes; a selection too big to be judged in this time
+    /// goes the old way (the stage).
+    const VERDICT_WAIT: Duration = Duration::from_millis(500);
     /// How long [`shutdown`] waits for the clipboard thread.
     const QUIT_WAIT: Duration = Duration::from_millis(500);
 
@@ -760,7 +765,9 @@ mod os {
 
     /// The shell's empty store with our formats. The order is what readers see: text first, so
     /// GPUI's read takes it and never asks for the file list (which could be a late render).
-    fn store(text: &str, paths: &[PathBuf], effect: DROPEFFECT) -> Result<IDataObject> {
+    ///
+    /// `paths` is `None` for an object that must not offer CF_HDROP at all.
+    fn store(text: &str, paths: Option<&[PathBuf]>, effect: DROPEFFECT) -> Result<IDataObject> {
         // SAFETY: no folder and no items: the shell makes an empty data object, a store for the
         // formats set on it. COM is initialised on the calling thread.
         let data: IDataObject = unsafe { SHCreateDataObject(None, None, None::<&IDataObject>) }?;
@@ -770,7 +777,9 @@ mod os {
             .flat_map(u16::to_le_bytes)
             .collect();
         set_block(&data, CF_UNICODETEXT.0, &wide)?;
-        set_hdrop(&data, paths)?;
+        if let Some(paths) = paths {
+            set_hdrop(&data, paths)?;
+        }
         set_registered(&data, CFSTR_PREFERREDDROPEFFECT, &effect.0.to_le_bytes())?;
         set_registered(&data, MARKER, &1u32.to_le_bytes())?;
         Ok(data)
@@ -787,7 +796,7 @@ mod os {
         } else {
             DROPEFFECT_COPY
         };
-        store(&text, paths, effect)
+        store(&text, Some(paths), effect)
     }
 
     fn late_object(
@@ -796,11 +805,6 @@ mod os {
         worker: Option<Rc<Worker>>,
         virtuals: Option<VirtualSource>,
     ) -> Result<IDataObject> {
-        // The empty list only makes the store report CF_HDROP; it is never handed out.
-        let inner = store(text, &[], DROPEFFECT_COPY)?;
-        for name in NOT_FOR_MONITORS {
-            set_registered(&inner, name, &0u32.to_le_bytes())?;
-        }
         // Both formats must register; without them there are no virtual files.
         let formats = registered(CFSTR_FILEDESCRIPTORW).zip(registered(CFSTR_FILECONTENTS));
         tracing::debug!(
@@ -813,10 +817,20 @@ mod os {
                 files: Virtuals::new(source),
                 descriptor,
                 contents,
-            });
+            })
+            .filter(|virtuals| fits(&virtuals.files));
+        // Explorer asks for CF_HDROP first whenever it is on offer and takes it, so a selection
+        // that goes as virtual files must not list it. Otherwise the empty list only makes the
+        // store report CF_HDROP; it is never handed out.
+        let hdrop = virtuals.is_none();
+        let inner = store(text, hdrop.then_some(&[][..]), DROPEFFECT_COPY)?;
+        for name in NOT_FOR_MONITORS {
+            set_registered(&inner, name, &0u32.to_le_bytes())?;
+        }
         Ok(LateFiles {
             inner,
             virtuals,
+            hdrop,
             render: RefCell::new(Some(render)),
             staging: RefCell::new(None),
             worker,
@@ -832,6 +846,8 @@ mod os {
         inner: IDataObject,
         /// The rows as virtual files, when they can be offered that way.
         virtuals: Option<Virtual>,
+        /// Whether the file list (the stage) is on offer: only when `virtuals` is `None`.
+        hdrop: bool,
         render: RefCell<Option<Render>>,
         /// The copy the last request started or joined.
         staging: RefCell<Option<Arc<Staging>>>,
@@ -851,6 +867,34 @@ mod os {
         /// Whether the selection can still go as virtual files.
         fn offered(&self) -> bool {
             self.files.offered()
+        }
+    }
+
+    /// Waits up to [`VERDICT_WAIT`] for the flattening and says whether it found the whole
+    /// selection fits. No: or still working: the stage serves instead, and the flattening is
+    /// stopped when `files` drops.
+    fn fits(files: &Virtuals) -> bool {
+        let started = Instant::now();
+        let deadline = started + VERDICT_WAIT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match files.poll(left) {
+                Poll::Done(plan) => {
+                    tracing::info!(
+                        offered = plan.is_some(),
+                        ms = started.elapsed().as_millis() as u64,
+                        "clipboard: virtual files verdict"
+                    );
+                    return plan.is_some();
+                }
+                Poll::Working if left.is_zero() => {
+                    tracing::info!(
+                        "clipboard: virtual files not judged in time, the stage will be used"
+                    );
+                    return false;
+                }
+                Poll::Working => {}
+            }
         }
     }
 
@@ -1019,6 +1063,10 @@ mod os {
                 // SAFETY: forwards OLE's own argument to the wrapped object.
                 return unsafe { self.inner.GetData(format) };
             }
+            if !self.hdrop {
+                // Offered as virtual files only: there is no stage to make.
+                return Err(DV_E_FORMATETC.into());
+            }
             tracing::info!("clipboard: the file list was asked for, the stage will be made");
             if etc.tymed & TYMED_HGLOBAL.0 as u32 == 0 {
                 return Err(DV_E_TYMED.into());
@@ -1060,6 +1108,21 @@ mod os {
                     } else {
                         DV_E_FORMATETC
                     };
+                }
+            }
+            // The shell's store says yes to formats it was never given (it can make them from
+            // items), so what this object does not offer is refused here.
+            // SAFETY: OLE passes a valid FORMATETC or null; `as_ref` handles null.
+            if let Some(etc) = unsafe { format.as_ref() } {
+                let unoffered = if self.virtuals.is_some() {
+                    etc.cfFormat == CF_HDROP.0 && !self.hdrop
+                } else {
+                    [CFSTR_FILEDESCRIPTORW, CFSTR_FILECONTENTS]
+                        .into_iter()
+                        .any(|name| registered(name) == Some(etc.cfFormat))
+                };
+                if unoffered {
+                    return DV_E_FORMATETC;
                 }
             }
             // SAFETY: forwards OLE's own argument.
@@ -1256,11 +1319,21 @@ mod os {
                 istream.tymed = TYMED_ISTREAM.0 as u32;
                 assert!(data.QueryGetData(&istream).is_ok());
             }
-            // The two virtual formats come before the file list.
+            // The text, then the two virtual formats; the file list is not offered at all,
+            // so a target that asks for it first (Explorer does) cannot start a stage.
             let listed = formats(&data);
             let at = |format: u16| listed.iter().position(|f| *f == format).expect("listed");
             assert_eq!(at(CF_UNICODETEXT.0), 0);
-            assert!(at(descriptor) < at(CF_HDROP.0) && at(contents) < at(CF_HDROP.0));
+            assert!(at(descriptor) == 1 && at(contents) == 2);
+            assert!(
+                !listed.contains(&CF_HDROP.0),
+                "CF_HDROP must not be offered"
+            );
+            // SAFETY: test-only; a live data object and a FORMATETC that outlives the calls.
+            unsafe {
+                assert!(data.QueryGetData(&format_etc(CF_HDROP.0)).is_err());
+                assert!(data.GetData(&format_etc(CF_HDROP.0)).is_err());
+            }
 
             let bytes = bytes_of(&data, descriptor).expect("descriptor");
             assert_eq!(u32::from_le_bytes(bytes[..4].try_into().unwrap()), 3);
@@ -1319,6 +1392,34 @@ mod os {
                 assert!(data.GetData(&etc).is_err());
             }
             assert_eq!(asked.load(Ordering::SeqCst), 0, "no stage was made");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        #[test]
+        fn a_selection_the_flatten_cannot_hold_keeps_the_file_list_and_offers_no_virtual_files() {
+            use disk_atlas_lib::fs::native::NativeFs;
+
+            let _ole = Ole::new();
+            let root = std::env::temp_dir().join(format!("da-unfit-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).expect("temp folder");
+            let fs = Arc::new(NativeFs::new(&root, "t").expect("fs"));
+            // Nothing selected: the descriptor would be empty, so it is not offered.
+            let source = VirtualSource {
+                fs,
+                items: Vec::new(),
+            };
+            let render: Render = Box::new(|| None);
+            let data = late_object("d", render, None, Some(source)).expect("data object");
+            let descriptor = registered(CFSTR_FILEDESCRIPTORW).expect("descriptor format");
+            let listed = formats(&data);
+            assert!(listed.contains(&CF_HDROP.0), "the stage is the fallback");
+            assert!(!listed.contains(&descriptor));
+            // SAFETY: test-only; a live data object and a FORMATETC that outlives the call.
+            unsafe {
+                assert!(data.QueryGetData(&format_etc(CF_HDROP.0)).is_ok());
+                assert!(data.QueryGetData(&format_etc(descriptor)).is_err());
+            }
             let _ = std::fs::remove_dir_all(&root);
         }
 
