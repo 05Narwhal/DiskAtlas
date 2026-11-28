@@ -295,31 +295,7 @@ fn serve(cx: &mut App, request: Request) {
             })
             .detach();
         }
-        Request::Tab { path, search } => {
-            // A resident process with no window opens one; its first tab is the one used.
-            let fresh = active_workspace(cx).is_none();
-            if fresh && open_main_window(cx, None).is_none() {
-                return;
-            }
-            cx.spawn(async move |cx| {
-                let folder = cx
-                    .background_executor()
-                    .spawn(async move { path.and_then(|path| resolve_folder(&path)) })
-                    .await;
-                cx.update(|cx| {
-                    let Some(main) = active_workspace(cx) else {
-                        return;
-                    };
-                    main.update(cx, |workspace, window, cx| {
-                        workspace.open_from_command_line(folder, search, !fresh, cx);
-                        window.activate_window();
-                    })
-                    .ok();
-                })
-                .ok();
-            })
-            .detach();
-        }
+        Request::Tab { path, search } => serve_tab(cx, path, search, true),
         Request::NewWindow { path } => {
             if picker::active().is_none()
                 && let Some(main) = open_main_window(cx, path)
@@ -331,11 +307,41 @@ fn serve(cx: &mut App, request: Request) {
     }
 }
 
+/// `atlas [path]` and `atlas search`: a new tab of the active window on `path`, then the search.
+/// A launch that has just opened its own window (`new_tab` false) uses that window's first tab.
+fn serve_tab(cx: &mut App, path: Option<PathBuf>, search: Option<String>, new_tab: bool) {
+    // A resident process with no window opens one; its first tab is the one used.
+    let fresh = active_workspace(cx).is_none();
+    if fresh && open_main_window(cx, None).is_none() {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        let folder = cx
+            .background_executor()
+            .spawn(async move { path.and_then(|path| resolve_folder(&path)) })
+            .await;
+        cx.update(|cx| {
+            let Some(main) = active_workspace(cx) else {
+                return;
+            };
+            main.update(cx, |workspace, window, cx| {
+                workspace.open_from_command_line(folder, search, new_tab && !fresh, new_tab, cx);
+                window.activate_window();
+            })
+            .ok();
+        })
+        .ok();
+    })
+    .detach();
+}
+
 /// Serves the request this launch was given, then every one that arrives on the channel (a later
 /// launch, the hotkey thread, the resident window's quit message), each as soon as it is sent.
 fn serve_requests(cx: &mut App, first: Request, incoming: RequestReceiver) {
-    if !matches!(first, Request::Show | Request::Wake) {
-        serve(cx, first);
+    match first {
+        Request::Show | Request::Wake => {}
+        Request::Tab { path, search } => serve_tab(cx, path, search, false),
+        first => serve(cx, first),
     }
     cx.spawn(async move |cx| {
         while let Ok(request) = incoming.recv().await {
@@ -352,6 +358,19 @@ fn main() {
     // `disk-atlas <path>` and one instance per user. A `--flag` belongs to another mode (the
     // device helper, the agent, the picker), which must not hand over to the running window.
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // Places only Explorer can show (Control Panel, the Recycle Bin, `shell:` folders), handed
+    // to it by the default folder handler, go back to Explorer (Y1 V3).
+    if cfg!(windows)
+        && let Some(place) = args
+            .iter()
+            .find(|arg| platform::integration::is_shell_place(arg))
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(place)
+            .spawn()
+            .ok();
+        return;
+    }
     // A CLI mode prints to the terminal that started it.
     if platform::console::wants_console(&args) {
         platform::console::attach_parent();
@@ -510,6 +529,10 @@ fn main() {
         // could finish last and leave the window there.
         let start = match &first {
             Request::Select(path) => path.parent().map(Path::to_path_buf),
+            // `atlas [path]` as the first launch: the window opens on the folder itself.
+            Request::Tab {
+                path: Some(path), ..
+            } => Some(path.clone()),
             _ => None,
         };
         match open_main_window(cx, start) {

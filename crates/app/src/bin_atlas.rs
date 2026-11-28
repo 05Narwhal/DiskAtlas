@@ -22,7 +22,11 @@
 //! atlas search <text> [--in <path>]  open a search
 //! ```
 
-#![allow(clippy::print_stdout, clippy::print_stderr, reason = "a command-line tool")]
+#![allow(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "a command-line tool"
+)]
 
 use std::ffi::OsString;
 use std::process::{Command, ExitCode};

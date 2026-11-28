@@ -329,12 +329,7 @@ impl Workspace {
             }
             let here = navigation.read(cx).current().cloned();
             let path = here.and_then(|here| this.sources.read(cx).host_path_of(&here));
-            if let Some((folder, _)) = &this.command_search
-                && path.as_deref() == Some(folder.as_path())
-                && let Some((_, text)) = this.command_search.take()
-            {
-                this.start_search(text, cx);
-            }
+            this.run_command_search(path.as_deref(), cx);
             if let Some(path) = path.and_then(|path| path.to_str().map(str::to_owned))
                 && crate::state::settings::Settings::get(cx).dynamic("start.last")
                     != Some(path.as_str())

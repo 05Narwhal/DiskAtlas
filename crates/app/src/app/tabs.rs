@@ -186,12 +186,14 @@ impl Workspace {
     }
 
     /// `atlas [path]` and `atlas search <text> [--in <path>]`: a new tab (unless this is a window
-    /// just opened for it) on `folder`, then the search for `search` there.
+    /// just opened for it) on `folder`, then the search for `search` there. `navigate` is false
+    /// for a window that was opened on `folder` already.
     pub fn open_from_command_line(
         &mut self,
         folder: Option<std::path::PathBuf>,
         search: Option<String>,
         new_tab: bool,
+        navigate: bool,
         cx: &mut Context<Self>,
     ) {
         self.command_search = None;
@@ -202,11 +204,40 @@ impl Workspace {
             // The folder loads first: a search begun now would end when the folder changes.
             (Some(folder), Some(text)) => {
                 self.command_search = Some((folder.clone(), text));
-                self.open_host_folder(folder, cx);
+                if navigate {
+                    self.open_host_folder(folder, cx);
+                } else {
+                    let here = self.shown_host_path(cx);
+                    self.run_command_search(here.as_deref(), cx);
+                }
             }
-            (Some(folder), None) => self.open_host_folder(folder, cx),
+            (Some(folder), None) => {
+                if navigate {
+                    self.open_host_folder(folder, cx);
+                }
+            }
             (None, Some(text)) => self.start_search(text, cx),
             (None, None) => {}
+        }
+    }
+
+    /// The host folder the active tab shows.
+    fn shown_host_path(&self, cx: &gpui::App) -> Option<std::path::PathBuf> {
+        let here = self.navigation.read(cx).current().cloned()?;
+        self.sources.read(cx).host_path_of(&here)
+    }
+
+    /// Starts the search `atlas search --in` asked for once `here` is that folder.
+    pub(super) fn run_command_search(
+        &mut self,
+        here: Option<&std::path::Path>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((folder, _)) = &self.command_search
+            && here == Some(folder.as_path())
+            && let Some((_, text)) = self.command_search.take()
+        {
+            self.start_search(text, cx);
         }
     }
 

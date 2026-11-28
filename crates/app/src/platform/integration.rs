@@ -85,6 +85,7 @@ const REG_SZ: u32 = 1;
 /// The Explorer "Win+E" class.
 const WIN_E_KEY: &str =
     r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command";
+const DRIVE_KEY: &str = r"Software\Classes\Drive\shell\open\command";
 const DIRECTORY_KEY: &str = r"Software\Classes\Directory\shell\open\command";
 const FOLDER_KEY: &str = r"Software\Classes\Folder\shell\open\command";
 /// Most lines and bytes of a record that are read back.
@@ -163,6 +164,18 @@ fn sz(text: &str) -> Vec<u8> {
         .collect()
 }
 
+/// True for an argument that names a place only Explorer can show: a `shell:` folder or a
+/// `::{CLSID}` parsing name (Control Panel, the Recycle Bin).
+pub fn is_shell_place(arg: &std::ffi::OsStr) -> bool {
+    let text = arg.to_string_lossy();
+    let text = text.trim();
+    text.starts_with("::{")
+        || text
+            .get(..6)
+            .is_some_and(|head| head.eq_ignore_ascii_case("shell:"))
+            && text.len() > 6
+}
+
 /// The values a toggle writes, for the program at `exe`.
 pub fn writes(toggle: Toggle, exe: &str) -> Vec<Write> {
     let value = |key: &str, name: &str, text: &str| Write {
@@ -181,6 +194,7 @@ pub fn writes(toggle: Toggle, exe: &str) -> Vec<Write> {
             let command = format!("\"{exe}\" \"%1\"");
             vec![
                 value(DIRECTORY_KEY, "", &command),
+                value(DRIVE_KEY, "", &command),
                 value(FOLDER_KEY, "", &command),
             ]
         }
@@ -1208,6 +1222,17 @@ mod os {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_explorer_places_are_handed_back() {
+        let place = |text: &str| is_shell_place(std::ffi::OsStr::new(text));
+        assert!(place("::{26EE0668-A00A-44D7-9371-BEB064C98683}"));
+        assert!(place("shell:RecycleBinFolder"));
+        assert!(place("SHELL:Downloads"));
+        assert!(!place("shell:"));
+        assert!(!place("/home/a"));
+        assert!(!place("."));
+    }
+
     use std::collections::HashMap;
 
     use super::*;
@@ -1394,6 +1419,10 @@ mod tests {
             r"Software\Classes",
             r"Software\Classes\Directory",
             r"Software\Classes\Directory\shell",
+            r"Software\Classes\Drive",
+            r"Software\Classes\Drive\shell",
+            r"Software\Classes\Drive\shell\open",
+            DRIVE_KEY,
             r"Software\Classes\Directory\shell\open",
             DIRECTORY_KEY,
             r"Software\Classes\Folder",
@@ -1428,23 +1457,25 @@ mod tests {
                 data: sz("foreign")
             }
         );
-        assert_eq!(
-            steps[1],
-            Step::DeleteValue {
-                key: FOLDER_KEY.into(),
-                name: String::new()
-            }
-        );
+        for (at, key) in [(1, DRIVE_KEY), (2, FOLDER_KEY)] {
+            assert_eq!(
+                steps[at],
+                Step::DeleteValue {
+                    key: key.into(),
+                    name: String::new()
+                }
+            );
+        }
         // Deepest key first, and no key that already existed.
-        assert_eq!(steps.len(), 5);
+        assert_eq!(steps.len(), 6);
         assert_eq!(
-            steps[2],
+            steps[3],
             Step::DeleteKey {
                 key: FOLDER_KEY.into()
             }
         );
         assert_eq!(
-            steps[4],
+            steps[5],
             Step::DeleteKey {
                 key: r"Software\Classes\Folder\shell".into()
             }
