@@ -17,7 +17,7 @@
 //!
 //! The views say which rows are on screen ([`Thumbnails::want`]); nothing is read until the
 //! scrolling has stopped for [`SETTLE`]. Pictures are decoded and shrunk on the background
-//! executor, at most [`THUMB_JOBS`] at a time, and kept in a cache bounded by [`THUMB_CACHE`]
+//! executor, at most [`thumb_jobs`] at a time, and kept in a cache bounded by [`THUMB_CACHE`]
 //! entries and [`THUMB_BYTES`] bytes, least recently used out first. A file that cannot be
 //! shown (damaged, too large, not a picture after all) is remembered and not tried again.
 //!
@@ -46,8 +46,21 @@ use crate::preview::media::MediaKind;
 use crate::preview::{MAX_IMAGE_FILE, exif, read_prefix};
 use crate::theme::motion;
 
-/// Pictures decoded at the same time.
-pub const THUMB_JOBS: usize = 4;
+/// Fewest and most pictures decoded at the same time.
+pub const THUMB_JOBS_MIN: usize = 4;
+pub const THUMB_JOBS_MAX: usize = 8;
+
+/// Pictures decoded at the same time: half the logical cores, within the two bounds above.
+/// Measured (1,000 1080p JPEGs, edge 128, release): 1 worker 11.7 s, 4 workers 4.3 s, 8 workers
+/// 2.45 s, 12 workers 1.9 s, so four left most of a many-core machine idle. Eight 1080p decodes
+/// in flight hold about 64 MB of RGBA, then shrink.
+pub fn thumb_jobs() -> usize {
+    static JOBS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *JOBS.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map_or(THUMB_JOBS_MIN, usize::from);
+        (cores / 2).clamp(THUMB_JOBS_MIN, THUMB_JOBS_MAX)
+    })
+}
 /// Most thumbnails kept.
 pub const THUMB_CACHE: usize = 512;
 /// Most pixel bytes kept (48 MiB).
@@ -165,7 +178,7 @@ pub fn eligible(name: &str, kind: NodeKind, size: Option<u64>) -> bool {
             .is_some_and(|(_, extension)| decoder_of(extension).is_some())
 }
 
-/// Largest video copied out of a disk just to take its thumbnail (up to `THUMB_JOBS` copies exist
+/// Largest video copied out of a disk just to take its thumbnail (up to `SLOW_JOBS` copies exist
 /// at once, so the temporary folder holds at most four times this).
 const MAX_VIDEO_THUMB_FILE: u64 = 128 * 1024 * 1024;
 
@@ -485,7 +498,7 @@ impl Thumbnails {
 
     /// Starts as many jobs as there are free slots.
     fn pump(&mut self, cx: &mut Context<Self>) {
-        while self.running < THUMB_JOBS {
+        while self.running < thumb_jobs() {
             let slow_full = self.slow_running >= SLOW_JOBS;
             let Some(at) = self
                 .queue
@@ -594,7 +607,7 @@ impl Thumbnails {
 }
 
 /// Most video posters made at once: they stage a whole file and wait on ffmpeg, so a folder of
-/// videos must not hold every one of the [`THUMB_JOBS`] slots while its pictures wait.
+/// videos must not hold every one of the [`thumb_jobs`] slots while its pictures wait.
 const SLOW_JOBS: usize = 1;
 
 /// True for a job that takes seconds rather than milliseconds: a video's poster.
@@ -1060,6 +1073,53 @@ fn shrink(bytes: &[u8], format: ImageFormat, edge: u32) -> Option<image::RgbaIma
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Y1 S4 timing, not a check: `DA_BENCH_PHOTOS=<folder of JPEGs> cargo test -p disk-atlas
+    /// --release --bin disk-atlas thumbnail_throughput -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing; needs DA_BENCH_PHOTOS"]
+    #[allow(clippy::print_stdout)]
+    fn thumbnail_throughput() {
+        let Some(dir) = std::env::var_os("DA_BENCH_PHOTOS") else {
+            println!("skipped: DA_BENCH_PHOTOS unset");
+            return;
+        };
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .expect("folder")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "jpg"))
+            .collect();
+        files.sort();
+        files.truncate(1000);
+        for workers in [1usize, THUMB_JOBS_MIN, thumb_jobs()] {
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let made = std::sync::atomic::AtomicUsize::new(0);
+            let started = std::time::Instant::now();
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    scope.spawn(|| {
+                        loop {
+                            let at = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(path) = files.get(at) else { break };
+                            let file = disk_atlas_lib::io::file::FileSource::open(path).expect("open");
+                            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("x.jpg");
+                            if picture_from(Arc::new(file), name, 128).is_some() {
+                                made.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    });
+                }
+            });
+            let secs = started.elapsed().as_secs_f64();
+            println!(
+                "thumbnails edge 128, {workers} workers: {} of {} in {:.2} s ({:.1} ms per picture)",
+                made.load(Ordering::Relaxed),
+                files.len(),
+                secs,
+                secs * 1e3 / files.len().max(1) as f64
+            );
+        }
+    }
 
     fn png(width: u32, height: u32) -> Vec<u8> {
         let mut out = std::io::Cursor::new(Vec::new());

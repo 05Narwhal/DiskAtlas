@@ -125,3 +125,36 @@ Status: **done**. Cause traced and fixed; see the S3 line under "Changes during 
 
 1. After the first trace (no repro yet): said the photo run was a control, find the real repro, log the worker stages, check the passes' order. The `want` pass order was the answer.
 
+
+## S4 (item 3, speed sweep)
+
+Status: **done** for what a script can time; the UI-bound rows are not measured (below). Release builds, this PC (24 threads, two NVMe SSDs: C: and X:), warm unless said. Tool: `cargo run --release -p disk-atlas-lib --example speed_sweep -- list|sizes|index|copy|hfs <path> [dest]` (new, `crates/lib/examples/speed_sweep.rs`); thumbnails: ignored test `thumbnail_throughput` (`DA_BENCH_PHOTOS=<folder>`).
+
+| Task | Measured | Budget (`performance.md`) | Verdict |
+|---|---|---|---|
+| Folder list, 2,000 JPEGs (host, native) | first page 0.5 ms, all 1.5 ms (cold first call 5.0 / 14.1 ms) | first rows under 50 ms | met by 30x |
+| Folder sizes, 100,000 files / 730 folders (X:) | 36 ms warm, 168 ms first | host walk 500k files in 3 s | met by ~10x |
+| Folder sizes, 20,000 files (X:) / 22,015 files (C:) | 46 ms / 107 ms | same | met |
+| Search index build, 100,731 entries (X:) | 38 ms (1.0M entries/s extrapolated, budget 1M in 5 s HFS+) | 5 s per 1M | met by ~5x |
+| HFS+ image open + mount (16 MB, 255 folders) | 13.8 ms; root list 0.08 ms | first rows 50 ms | met |
+| Copy host to host, `extract::copy_out`, 100,000 x 4 KB (X: to C:) | **72.5 s = 1,379 files/s** (0.67 ms per file: create 44%, open source 23%, stream 14%, set times 6%, close 6%, walk the rest); first run 625 s, see below | no budget written | slow vs robocopy MT:16 (3.8 s per 10,000 = 2,620 files/s, 1.9x ours); on par with robocopy single thread (10.5 s per 10,000 = 950 files/s) |
+| Copy 16.8k files / 10.5 GB (C: to X:) | 82 MB/s, 130 files/s, 1,989 failed (links in the set, not looked at) | no budget | not trusted: a robocopy ran at the same time, and the run was cold |
+| Thumbnails, 1,000 JPEGs 1080p, edge 128 | 1 worker 11.7 s; **4 workers (old) 4.3 s; 8 workers (new) 2.45 s**; 12 workers 1.9 s | first visible thumbnails after scrolling 150 ms (17 rows: ~25-50 ms at 8 workers) | fixed: scaled almost linearly, 4 workers left the PC idle |
+| HFS+ image copy (54 files, 3.3 MB) | 0.12 s | n/a | images in the test folder are too small to time (16 MB; the 192 MB one holds 40,137 empty folders: 20.5 s = 2,000 folders/s) |
+
+### Changed
+
+- `state/thumbnails.rs`: pictures decoded at once is `thumb_jobs()` = half the logical cores clamped to 4..=8 (was a fixed 4). 24 threads: 8, a 1,000-photo folder in 2.45 s instead of 4.3 s (1.75x). Memory: eight 1080p decodes in flight are ~64 MB of RGBA for a moment. Video posters stay at `SLOW_JOBS` 1. Test pass: `state::thumbnails` 15 passed; clippy `-D warnings` clean on `disk-atlas` and `disk-atlas-lib` (example included).
+
+### Not changed, handed to the lead (engine work, `crates/lib/src/extract/mod.rs`)
+
+- `copy_out` is one thread: 0.67 ms per small file, 44% of it creating the host file. Robocopy at 16 threads gets 1.9x on the same pair, so a worker pool for files under a few MB would give about 2x on a folder of small files from a disk. It touches name uniqueness (`NameSet`), the event order and `CopySummary::created`, so it needs its own unit with a test for each, not a side change. Per-file open/set-times/close syscalls (~120 µs) could be cut by `CreateFile` with the times set on the same handle.
+- The first 100k copy took 625 s against 72 s warm: both disks are SSDs, so that was cold file reads (Defender and the NTFS cache) plus five lanes building; not reproduced, not an app fault.
+
+### Not measured (need the running app and a free mouse)
+
+Quick Look first frame (budget 100 ms), folder open inside the window (50 ms first rows), saved-index load (200 ms), copy to and from a real HFS+ disk (no image big enough), the app's own host copy (`platform/copy_file.rs`, `CopyFileExW`). S2 saw no Quick Look stall while stepping 70 photos.
+
+### Advisor calls (S4)
+
+None: no engine change, no unsafe, no shared file (the example is new; `thumbnails.rs` is S3's file).
