@@ -430,7 +430,7 @@ pub(crate) fn must_wait_at_release(target_is_ours: bool, copy_running: bool) -> 
 }
 
 /// Whether the window under the cursor belongs to this process.
-fn cursor_over_own_window() -> bool {
+pub(crate) fn cursor_over_own_window() -> bool {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::WindowsAndMessaging::{

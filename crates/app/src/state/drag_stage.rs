@@ -313,6 +313,14 @@ pub fn new_folder(root: &Path) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// A folder name under `root` that is never made: the key a drag of virtual files (no stage)
+/// puts its predicted paths under, so a drop inside the app can claim them like a stage's.
+pub fn virtual_dir(root: &Path) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    root.join(format!("virtual-{}-{seq}", std::process::id()))
+}
+
 /// Removes the stage folders in `root` last changed more than [`KEEP`] before `now`.
 fn sweep(root: &Path, now: SystemTime) {
     let Ok(entries) = std::fs::read_dir(root) else {

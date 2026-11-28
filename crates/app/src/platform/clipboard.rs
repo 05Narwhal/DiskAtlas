@@ -1182,7 +1182,10 @@ mod os {
                 lindex: -1,
                 tymed: tymed as u32,
             };
-            tracing::debug!(count = formats.len() + 2, "clipboard: EnumFormatEtc (virtual files)");
+            tracing::debug!(
+                count = formats.len() + 2,
+                "clipboard: EnumFormatEtc (virtual files)"
+            );
             formats.insert(at, make(virtuals.descriptor, TYMED_HGLOBAL.0));
             formats.insert(at + 1, make(virtuals.contents, TYMED_ISTREAM.0));
             // SAFETY: the slice lives for the call; the shell copies it.

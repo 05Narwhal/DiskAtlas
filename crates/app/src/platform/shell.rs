@@ -422,6 +422,12 @@ pub struct StagedDragOut {
     staging: Option<std::sync::Arc<crate::state::drag_stage::Staging>>,
     #[cfg(windows)]
     predicted: Vec<PathBuf>,
+    /// The rows as virtual files (Y1 T1 slice 3), when the flatten fits: no stage is made.
+    #[cfg(windows)]
+    virtuals: Option<(
+        crate::platform::virtual_files::Virtuals,
+        std::sync::Arc<crate::platform::virtual_files::ole::Plan>,
+    )>,
     /// The drag's entry in `drag_stage`'s live slot: a drop inside the app claims the rows.
     #[cfg(windows)]
     live: Option<u64>,
@@ -448,6 +454,7 @@ impl StagedDragOut {
                 picture: None,
                 staging: None,
                 predicted: Vec::new(),
+                virtuals: None,
                 live: None,
                 error: None,
             })
@@ -469,6 +476,41 @@ impl StagedDragOut {
             let Some(selection) = this.selection.take() else {
                 return this;
             };
+            // Rows that fit as virtual files need no stage: Explorer and the like pull them from
+            // the engine at the drop. The verdict is awaited here, on the background executor;
+            // when it is no or late, the stage below goes as before.
+            if let Some(root) = drag_stage::root() {
+                use crate::platform::drag_virtual::READ_CAP;
+                use crate::platform::virtual_files::{VirtualSource, Virtuals};
+                let began = std::time::Instant::now();
+                let files = Virtuals::with_read_cap(
+                    VirtualSource {
+                        fs: std::sync::Arc::clone(&selection.fs),
+                        items: selection.items.clone(),
+                    },
+                    READ_CAP,
+                );
+                let plan = files.verdict(DRAG_VERDICT_WAIT);
+                tracing::info!(
+                    offered = plan.is_some(),
+                    ms = began.elapsed().as_millis() as u64,
+                    "drag out: virtual files verdict"
+                );
+                if let Some(plan) = plan {
+                    // A folder name that is never made: a drop inside the app claims the rows
+                    // by their predicted paths, as for a stage.
+                    let dir = drag_stage::virtual_dir(&root);
+                    this.predicted = drag_stage::predicted(&dir, &selection.items);
+                    let pending = drag_stage::Staging::pending(dir.clone());
+                    this.live = Some(drag_stage::begin_live(&dir, &selection, &pending));
+                    this.virtuals = Some((files, plan));
+                    this.picture = this
+                        .look
+                        .take()
+                        .and_then(|look| crate::components::drag_ghost::picture(&look));
+                    return this;
+                }
+            }
             let folder = drag_stage::root()
                 .ok_or_else(|| "the app's cache folder is not known".to_owned())
                 .and_then(|root| drag_stage::new_folder(&root).map_err(|e| e.to_string()));
@@ -495,9 +537,19 @@ impl StagedDragOut {
 
     /// Runs the drag and waits for the drop: what the target did, and words for the user when
     /// something went wrong or was left out.
-    pub fn run(self) -> (DragOutcome, Option<String>) {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    pub fn run(mut self) -> (DragOutcome, Option<String>) {
         #[cfg(windows)]
         {
+            if let Some((files, plan)) = self.virtuals.take() {
+                return win::drag_out_virtual(
+                    self.hwnd,
+                    files,
+                    plan,
+                    &self.predicted,
+                    self.picture.as_ref(),
+                );
+            }
             if let Some(error) = &self.error {
                 return (
                     DragOutcome::Cancelled,
@@ -523,6 +575,11 @@ impl Drop for StagedDragOut {
         DRAGGING_OUT.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 }
+
+/// How long a drag of disk rows waits for the verdict on virtual files before it stages instead.
+/// The drag starts only after this wait, so it is short: 2,000 rows are judged in about 20 ms.
+#[cfg(windows)]
+const DRAG_VERDICT_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Largest bitmap edge accepted from the shell.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -1722,6 +1779,65 @@ mod win {
             staging.discard();
         }
         (outcome, handover.take_notice())
+    }
+
+    /// The drag of rows as virtual files (Y1 T1 slice 3): the target pulls their bytes from the
+    /// engine, so no stage is made. Copy only, as for a stage. The shell's default drop source
+    /// serves: there is nothing to hold at the release. The data object outlives this call
+    /// while an asynchronous target (Explorer) still pulls.
+    pub(super) fn drag_out_virtual(
+        hwnd: isize,
+        files: crate::platform::virtual_files::Virtuals,
+        plan: std::sync::Arc<crate::platform::virtual_files::ole::Plan>,
+        predicted: &[PathBuf],
+        picture: Option<&Picture>,
+    ) -> (DragOutcome, Option<String>) {
+        use crate::platform::drag_virtual::virtual_drag;
+        use crate::platform::drop_data::cursor_over_own_window;
+        ensure_com();
+        let Some(_ole) = OleGuard::new() else {
+            return (DragOutcome::Cancelled, None);
+        };
+        // SAFETY: no folder and no items: the shell makes an empty data object, a store for the
+        // formats set on it (the drag image, the target's effect). OLE is initialised here.
+        let Ok(inner) = (unsafe { SHCreateDataObject(None, None, None::<&IDataObject>) }) else {
+            return (DragOutcome::Cancelled, None);
+        };
+        let running = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let Some(data) = virtual_drag(
+            inner,
+            files,
+            plan,
+            predicted.to_vec(),
+            std::sync::Arc::clone(&running),
+            Box::new(cursor_over_own_window),
+        ) else {
+            return (DragOutcome::Cancelled, None);
+        };
+        let imaged = picture.is_some_and(|picture| set_drag_image(&data, picture));
+        tracing::debug!(
+            items = predicted.len(),
+            imaged,
+            "drag out: virtual data object"
+        );
+        // SAFETY: `data` is a live data object and OLE is initialised on this thread; a null
+        // drop source selects the shell's default. The call runs the modal loop.
+        let result = unsafe {
+            SHDoDragDrop(
+                Some(hwnd_of(hwnd)),
+                &data,
+                None::<&IDropSource>,
+                DROPEFFECT_COPY,
+            )
+        };
+        running.store(false, std::sync::atomic::Ordering::Release);
+        tracing::debug!(?result, "drag out: virtual loop ended");
+        let outcome = match result {
+            Ok(effect) if effect.0 & 7 != 0 => outcome_from_effect(effect.0),
+            Ok(_) => outcome_from_effect(stored_effect(&data)),
+            Err(_) => DragOutcome::Cancelled,
+        };
+        (outcome, None)
     }
 
     /// The effect a target stored on `data` once the loop ended: "Logical Performed DropEffect"

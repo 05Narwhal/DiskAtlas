@@ -170,11 +170,16 @@ pub(crate) mod ole {
     struct Served {
         files: AtomicU64,
         bytes: AtomicU64,
+        /// Nanoseconds spent inside `Read`, on whichever thread served it (a drag's are the UI
+        /// thread's: rule 4 wants this number).
+        reading: AtomicU64,
         started: Mutex<Option<Instant>>,
     }
 
     struct Shared {
         source: VirtualSource,
+        /// Most bytes one `Read` returns.
+        max_read: u64,
         cancel: AtomicBool,
         state: Mutex<State>,
         ready: Condvar,
@@ -195,8 +200,15 @@ pub(crate) mod ole {
     impl Virtuals {
         /// Starts describing `source` in the background.
         pub fn new(source: VirtualSource) -> Self {
+            Self::with_read_cap(source, MAX_READ)
+        }
+
+        /// Like [`Virtuals::new`], with a lower bound on what one `Read` returns: a drag's
+        /// streams are served on the UI thread, which must not sit in one long read.
+        pub fn with_read_cap(source: VirtualSource, max_read: u64) -> Self {
             let shared = Arc::new(Shared {
                 source,
+                max_read: max_read.clamp(1, MAX_READ),
                 cancel: AtomicBool::new(false),
                 state: Mutex::new(State::Working),
                 ready: Condvar::new(),
@@ -232,6 +244,22 @@ pub(crate) mod ole {
             match &*state {
                 State::Working => Poll::Working,
                 State::Done(plan) => Poll::Done(plan.clone()),
+            }
+        }
+
+        /// Waits up to `wait` for the flattening and returns its plan: `None` when the selection
+        /// cannot be offered as virtual files, or the flattening is not done in time (it keeps
+        /// running until this drops).
+        pub fn verdict(&self, wait: Duration) -> Option<Arc<Plan>> {
+            let deadline = Instant::now() + wait;
+            loop {
+                // A wake-up that is not the flattening's end waits again until the deadline.
+                let left = deadline.saturating_duration_since(Instant::now());
+                match self.poll(left) {
+                    Poll::Done(plan) => return plan,
+                    Poll::Working if left.is_zero() => return None,
+                    Poll::Working => {}
+                }
             }
         }
 
@@ -353,6 +381,7 @@ pub(crate) mod ole {
                     files,
                     bytes,
                     ms = started.map_or(0, |at| at.elapsed().as_millis() as u64),
+                    reading_ms = served.reading.load(Ordering::Relaxed) / 1_000_000,
                     "virtual files: all served"
                 );
             }
@@ -381,7 +410,10 @@ pub(crate) mod ole {
                 tracing::debug!(thread, path = %self.path, "virtual files: first read");
             }
             let at = self.position.get();
-            let want = u64::from(cb).min(self.len.saturating_sub(at)).min(MAX_READ);
+            let want = u64::from(cb)
+                .min(self.len.saturating_sub(at))
+                .min(self.shared.max_read);
+            let began = Instant::now();
             if want > 0 {
                 // SAFETY: the caller passes `cb` writable bytes at `pv` (checked non-null
                 // above) and `want <= cb`; nothing else touches them during this call.
@@ -391,6 +423,10 @@ pub(crate) mod ole {
                     return STG_E_READFAULT;
                 }
             }
+            self.shared
+                .served
+                .reading
+                .fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
             self.position.set(at + want);
             self.read.set(self.read.get() + want);
             if !pcbread.is_null() {
@@ -440,6 +476,7 @@ pub(crate) mod ole {
             pcbwritten: *mut u64,
         ) -> Result<()> {
             let to = pstm.ok()?;
+            let began = Instant::now();
             let mut buf = vec![0u8; 1 << 20];
             let (mut read, mut written) = (0u64, 0u64);
             let mut left = cb;
@@ -468,6 +505,19 @@ pub(crate) mod ole {
                     break Err(STG_E_WRITEFAULT.into());
                 }
             };
+            // The whole call, writes into the target's sink included, is time this thread spent.
+            let spent = began.elapsed();
+            self.shared
+                .served
+                .reading
+                .fetch_add(spent.as_nanos() as u64, Ordering::Relaxed);
+            tracing::info!(
+                path = %self.path,
+                bytes = read,
+                ms = spent.as_millis() as u64,
+                ok = result.is_ok(),
+                "virtual files: CopyTo"
+            );
             for (out, value) in [(pcbread, read), (pcbwritten, written)] {
                 if !out.is_null() {
                     // SAFETY: the caller passes null or a writable u64.

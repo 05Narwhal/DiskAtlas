@@ -22,6 +22,8 @@ pub mod console;
 pub mod copy_file;
 pub mod device_helper;
 #[cfg(windows)]
+pub mod drag_virtual;
+#[cfg(windows)]
 pub mod drop_data;
 pub mod file_meta;
 pub mod fullscreen;
