@@ -7,7 +7,7 @@ Run on a scratch profile (`$env:DISK_ATLAS_INSTANCE='y1-z'`, `APPDATA`/`LOCALAPP
 | # | Check by eye | State |
 |---|---|---|
 | 1 | Go into a folder, back out, Back again: nothing is selected that you came from | unit test only |
-| 2 | Paste from an HFS+ disk into Explorer; label says "Preparing copy" where a stage is needed | **T1 blocked on your (a)/(b)**; virtual files measured ~10% slower than a stage on a native source; paste INTO a writable HFS volume not built |
+| 2 | Paste from an HFS+ disk into Explorer; label says "Preparing copy" where a stage is needed | (a) built: Ctrl+C and drag of disk rows that fit go as virtual files (no stage); a big drag (tens of MB or more) into Explorer, window responsiveness mid-pull and the HFS+ image timing not driven; apps that take file paths only get nothing from a fitting copy or drag; paste INTO a writable HFS volume not built |
 | 3 | Speed table (`lane-s.md` S4): thumbnails 8 workers; copy_out is single-threaded (1.9x slower than robocopy MT) | table done; copy pool is an open engine unit |
 | 4 | Rename a very long name: edited part visible, nothing behind the next column | driven (F1) |
 | 5 | Open X: from Volumes and from This PC: one index; names "Local Disk (C:)" | driven (V1) |
@@ -38,7 +38,7 @@ Run on a scratch profile (`$env:DISK_ATLAS_INSTANCE='y1-z'`, `APPDATA`/`LOCALAPP
 - Sidebar permission text says the helper `disk-atlas-helper.exe` is not next to the app (dev build only).
 - Light theme main window: the sidebar is a mid grey against a near-white pane; look and decide.
 - Hover tween: GPUI `.hover()` is instant, none built.
-- Left over from lanes: T1 (a)/(b); writable-HFS paste; `copy_out` worker pool; junction move without privilege.
+- Left over from lanes: T1 (large-drag responsiveness, options parity); writable-HFS paste; `copy_out` worker pool; junction move without privilege.
 
 ## Cleanup (after you say so)
 Remove the Y1 worktrees (`.worktrees\y1-s,t,w,f,v,u`, all fully merged into `dev`) and their branches; delete `X:\disk-atlas-testing\profiles\z` and `shots-*` when done.
