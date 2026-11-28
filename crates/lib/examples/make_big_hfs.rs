@@ -75,14 +75,9 @@ fn main() {
     let t = std::time::Instant::now();
     let times = NewTimes::default();
     let file = |parent, name: &str, len: u64| {
-        w.create_file(
-            parent,
-            name,
-            &mut Pattern(0),
-            len,
-            &times,
-            &mut |_| ControlFlow::Continue(()),
-        )
+        w.create_file(parent, name, &mut Pattern(0), len, &times, &mut |_| {
+            ControlFlow::Continue(())
+        })
         .expect("create file")
     };
     if file_len > 0 {
