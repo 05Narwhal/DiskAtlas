@@ -2,7 +2,7 @@
 
 Worktree `.worktrees/y1-f`, branch `y1-f-fields`. To build in it, copy Julian's uncommitted `Cargo.toml` and `Cargo.lock` from the main checkout (they carry the atlas crate versions); never stage them. They are already copied in this worktree and show as modified: leave them out of every commit. To rebase, `git checkout -- Cargo.toml Cargo.lock`, rebase, copy them back (no stash: the stash stack is shared).
 
-**dev fast-forward pending** (see the end of the F1 section).
+F1 is on `dev` (fast-forwarded 2026-11-28).
 
 ## F1: items 20, 4, 18 (DONE 2026-11-28)
 
