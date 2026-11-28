@@ -256,7 +256,12 @@ pub fn accept_drops(
             DropRequests::push(cx, items, a.clone());
         })
         .on_drop(move |dropped: &gpui::ExternalPaths, _, cx| {
-            DropRequests::push(cx, dropped.paths().to_vec(), b.clone());
+            // Rows of a disk dragged from one of our own windows: copy from the source, not the stage.
+            if let Some(selection) = crate::state::drag_stage::claim(dropped.paths()) {
+                DropRequests::push_entries(cx, selection, b.clone());
+            } else {
+                DropRequests::push(cx, dropped.paths().to_vec(), b.clone());
+            }
         })
 }
 
@@ -310,6 +315,11 @@ pub fn outside(at: gpui::Point<gpui::Pixels>, size: gpui::Size<gpui::Pixels>) ->
 /// readable is selected, or the cache folder that stages them is unknown.
 pub const NO_HOST_DRAG: &str =
     "These items can only be dragged within Disk Atlas. Use Copy to… to put them elsewhere.";
+
+/// What the toast says when rows of a disk dragged from another window land where only host files
+/// go (a phone's folder, an archive row): the stage is gone, the copy goes to a folder instead.
+pub const NO_DIRECT_DROP: &str =
+    "Drop these into a folder of this computer first, then copy them from there.";
 
 /// A pinned sidebar row being dragged, for reordering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

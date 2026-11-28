@@ -2362,6 +2362,9 @@ impl Explorer {
                     } else if let Some(target) =
                         this.listing.read(cx).portable_row_folder(position, cx)
                     {
+                        if this.refuse_direct_drop(dropped, cx) {
+                            return;
+                        }
                         this.copy_to_device(dropped.paths().to_vec(), target, window, cx);
                     }
                 });
@@ -2408,6 +2411,9 @@ impl Explorer {
             }
             let target = HostPath::of(this.listing.read(cx), position, cx);
             if let Some(target) = target {
+                if this.refuse_direct_drop(dropped, cx) {
+                    return;
+                }
                 let items = dropped.paths().iter().cloned().map(HostPath::external);
                 this.add_to_new_archive(items.collect(), target, window, cx);
             }
@@ -2429,6 +2435,10 @@ impl Explorer {
             }
             let target = HostPath::of(this.listing.read(cx), position, cx);
             if let Some(target) = target {
+                if let Some(selection) = crate::state::drag_stage::claim(dropped.paths()) {
+                    this.copy_out_to(selection, target.path().to_path_buf(), window, cx);
+                    return;
+                }
                 let items = dropped.paths().iter().cloned().map(HostPath::external);
                 this.drop_into(items.collect(), target, window, cx);
             }
@@ -2765,6 +2775,17 @@ impl Explorer {
         }
     }
 
+    /// Rows of a disk dragged from one of our windows dropped where only host files go: the
+    /// drop is claimed (the stage stops) and the user is told. `true` when it was one.
+    fn refuse_direct_drop(&mut self, dropped: &ExternalPaths, cx: &mut Context<Self>) -> bool {
+        if crate::state::drag_stage::claim(dropped.paths()).is_none() {
+            return false;
+        }
+        self.ops_notice = Some(dnd::NO_DIRECT_DROP.into());
+        cx.notify();
+        true
+    }
+
     /// Files from another program dropped in the open folder.
     fn drop_external_here(
         &mut self,
@@ -2773,9 +2794,16 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         if let Some(dir) = HostPath::folder_of(self.listing.read(cx), cx) {
+            if let Some(selection) = crate::state::drag_stage::claim(dropped.paths()) {
+                self.copy_out_to(selection, dir.path().to_path_buf(), window, cx);
+                return;
+            }
             let items = dropped.paths().iter().cloned().map(HostPath::external);
             self.drop_into(items.collect(), dir, window, cx);
         } else if let Some(target) = self.listing.read(cx).portable_here(cx) {
+            if self.refuse_direct_drop(dropped, cx) {
+                return;
+            }
             self.copy_to_device(dropped.paths().to_vec(), target, window, cx);
         }
     }

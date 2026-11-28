@@ -813,8 +813,9 @@ fn route_of(work: &Work, dest: &Path, place: Option<&Place>) -> String {
     };
     let (from, to) = match (work, place) {
         (Work::CopyIn { .. }, _) => (host(), destination_label(dest)),
-        // The stage folder's name says nothing: the files are for whoever pasted.
-        (Work::Stage { .. }, Some(place)) => (place.label.clone(), "another app".to_owned()),
+        // The stage folder's name says nothing: the files are for whoever pasted, and the copy
+        // is the preparation they wait for.
+        (Work::Stage { .. }, Some(place)) => (place.label.clone(), "Preparing copy".to_owned()),
         (_, Some(place)) => (place.label.clone(), destination_label(dest)),
         (_, None) => (host(), destination_label(dest)),
     };

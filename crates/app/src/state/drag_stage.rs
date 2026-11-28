@@ -40,6 +40,88 @@ const KEEP: Duration = Duration::from_secs(60 * 60);
 /// Most old stage folders one sweep looks at.
 const MAX_SWEEP: usize = 256;
 
+/// The rows of the staged drag now running (or just ended): a drop that lands in one of our own
+/// windows copies them straight from their source instead of from the stage (Y1 item 2).
+struct Live {
+    dir: PathBuf,
+    selection: Selection,
+    /// The stage's copy: a claimed drop stops and removes it.
+    staging: Arc<Staging>,
+    /// Bumped by each new drag, so a late clear never removes a newer drag's entry.
+    seq: u64,
+}
+
+static LIVE: Mutex<Option<Live>> = Mutex::new(None);
+static LIVE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// How long the drag's rows stay claimable after the drag loop returns: GPUI may deliver the
+/// drop a moment after the release.
+const LIVE_GRACE: Duration = Duration::from_secs(5);
+
+/// A staged drag of `selection` into `dir` starts. Returns the number to give [`end_live`].
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn begin_live(dir: &Path, selection: &Selection, staging: &Arc<Staging>) -> u64 {
+    let seq = LIVE_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    if let Ok(mut live) = LIVE.lock() {
+        *live = Some(Live {
+            dir: dir.to_path_buf(),
+            selection: selection.clone(),
+            staging: Arc::clone(staging),
+            seq,
+        });
+    }
+    seq
+}
+
+/// The staged drag `seq` has ended: its rows are claimable for a few seconds more, then let go
+/// (the entry holds the source filesystem).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn end_live(seq: u64) {
+    let spawned = std::thread::Builder::new()
+        .name("drag-live".into())
+        .spawn(move || {
+            std::thread::sleep(LIVE_GRACE);
+            if let Ok(mut live) = LIVE.lock()
+                && live.as_ref().is_some_and(|held| held.seq == seq)
+            {
+                *live = None;
+            }
+        });
+    if spawned.is_err()
+        && let Ok(mut live) = LIVE.lock()
+        && live.as_ref().is_some_and(|held| held.seq == seq)
+    {
+        *live = None;
+    }
+}
+
+/// Whether a staged drag is running: the drop source's cue to skip the stage.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn is_live() -> bool {
+    LIVE.lock().is_ok_and(|live| live.is_some())
+}
+
+/// The rows behind `dropped`, when every dropped path is one the live staged drag predicted in
+/// its stage folder: the drop then goes straight from the source (no stage, no temp files).
+///
+/// A claim stops the stage and removes its folder: the caller must go direct, or tell the user
+/// why it cannot (a target that only takes host paths).
+pub fn claim(dropped: &[PathBuf]) -> Option<Selection> {
+    let live = LIVE.lock().ok()?;
+    let live = live.as_ref()?;
+    if !claims(&live.dir, dropped) {
+        return None;
+    }
+    tracing::info!("drag out: dropped in the app, copying direct, stage discarded");
+    live.staging.discard();
+    Some(live.selection.clone())
+}
+
+/// Whether every path of `dropped` sits directly in the stage folder `dir`.
+fn claims(dir: &Path, dropped: &[PathBuf]) -> bool {
+    !dropped.is_empty() && dropped.iter().all(|path| path.parent() == Some(dir))
+}
+
 /// What a finished copy left in its folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Staged {
@@ -271,6 +353,18 @@ mod tests {
             staging.wait(Duration::ZERO),
             Some(Err("cancelled".to_owned()))
         );
+    }
+
+    #[test]
+    fn only_paths_made_in_the_stage_folder_are_claimed() {
+        let dir = Path::new("stage");
+        assert!(claims(dir, &[dir.join("a"), dir.join("b")]));
+        assert!(!claims(dir, &[]));
+        assert!(!claims(
+            dir,
+            &[dir.join("a"), PathBuf::from("other").join("b")]
+        ));
+        assert!(!claims(dir, &[dir.join("a").join("deeper")]));
     }
 
     #[test]

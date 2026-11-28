@@ -41,8 +41,26 @@ Advisor call 1 (moment 1, after the reading): the plan below. T1 will take more 
 
 ### Done
 
-Nothing built yet. No `unsafe` written, so no advisor unsafe review yet.
+**Session 2, slice 1 (in-app drop goes direct), written, check pending below:**
+
+- `state/drag_stage.rs`: a process-wide live slot (`begin_live`, `end_live` with 5 s grace, `is_live`, `claim(paths)`): the rows of the running staged drag; `claim` returns the `Selection` when every dropped path is a direct child of the stage folder.
+- `platform/shell.rs`: `StagedDragOut` registers the drag in `prepare` (log line "drag out: stage folder made") and ends it in `Drop`.
+- `platform/drop_data.rs`: at release over one of our own windows with a live drag the stage is discarded (not waited for), log line "dropped in the app, copying direct, stage discarded".
+- `views/explorer.rs` (row-folder drop, open-folder drop) and `state/dnd.rs::accept_drops` (sidebar, breadcrumb) claim the drop and enqueue `Work::Copy` from the `Selection` (`copy_out_to` / `push_entries`).
+- `state/transfers.rs`: label "another app" -> "Preparing copy".
+- Build note: the worktree's `Cargo.toml`/`Cargo.lock` were overwritten with Julian's uncommitted main-checkout copies (atlas-apfs version `26.0.3-a`); never stage them.
+
+After the advisor's review: the live slot holds the stage's `Arc<Staging>`; `claim` (not the release) stops the stage and removes its folder, so only a handler that goes direct kills it. The release over our own window with a live drag only stops waiting. Three targets that take host paths only (phone/camera row, open phone folder, archive row) call `claim` too and show `dnd::NO_DIRECT_DROP` ("Drop these into a folder of this computer first, then copy them from there.").
+
+**Left / owed**
+- A drop of disk rows onto a phone/camera folder or an archive row in our own window is refused with that notice (GPUI takes CF_HDROP only from our own windows, so slice 3's virtual files don't cover it).
+- Paste into a writable HFS volume: not checked yet.
+- The in-app drop check is owed: run two windows, drag disk rows from one into a host folder of the other; log must show "copying direct, stage discarded" and `%LOCALAPPDATA%\DiskAtlas\drag\` must hold no folder after. Do it in the next session under the UI lock.
+- The Transfers row now reads "<source> -> Preparing copy"; confirm by screenshot in a real Explorer paste (slice 2) that the visible text matches the spec.
+- The wait loop in `StagedSource::released` (own window, copy running) still spins without pumping messages: pre-existing; slice 3 removes the stage from drags.
+- `y1-s` hailed about the changes to `drop_data.rs`/`drag_stage.rs`.
 
 ### Advisor calls
 
+2. Moment 3, slice 1 diff (shared files): fix the trailer, stop the stage in `claim` not at release, refuse the three host-path-only targets with a notice, rebase/ff, hail y1-s, owe the real in-app drop check.
 1. Moment 1, after the reading: the plan above (budget: write findings first; clipboard path before drag path; two checks before the IStream).

@@ -422,6 +422,9 @@ pub struct StagedDragOut {
     staging: Option<std::sync::Arc<crate::state::drag_stage::Staging>>,
     #[cfg(windows)]
     predicted: Vec<PathBuf>,
+    /// The drag's entry in `drag_stage`'s live slot: a drop inside the app claims the rows.
+    #[cfg(windows)]
+    live: Option<u64>,
     /// Why the drag cannot start, from `prepare`.
     #[cfg(windows)]
     error: Option<String>,
@@ -445,6 +448,7 @@ impl StagedDragOut {
                 picture: None,
                 staging: None,
                 predicted: Vec::new(),
+                live: None,
                 error: None,
             })
         }
@@ -471,7 +475,11 @@ impl StagedDragOut {
             match folder {
                 Ok(dir) => {
                     this.predicted = drag_stage::predicted(&dir, &selection.items);
-                    this.staging = Some(drag_stage::Staging::start(selection, dir));
+                    tracing::info!(dir = %dir.display(), items = selection.items.len(), "drag out: stage folder made");
+                    let live_selection = selection.clone();
+                    let staging = drag_stage::Staging::start(selection, dir.clone());
+                    this.live = Some(drag_stage::begin_live(&dir, &live_selection, &staging));
+                    this.staging = Some(staging);
                     this.picture = this
                         .look
                         .take()
@@ -508,6 +516,10 @@ impl StagedDragOut {
 
 impl Drop for StagedDragOut {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        if let Some(seq) = self.live.take() {
+            crate::state::drag_stage::end_live(seq);
+        }
         DRAGGING_OUT.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 }

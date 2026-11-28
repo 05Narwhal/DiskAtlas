@@ -388,7 +388,16 @@ impl StagedSource {
             .staging
             .wait(std::time::Duration::ZERO)
             .is_none();
-        if must_wait_at_release(cursor_over_own_window(), copy_running) {
+        let ours = cursor_over_own_window();
+        if ours && crate::state::drag_stage::is_live() {
+            // A drop inside the app copies from the source itself (`drag_stage::claim`, which
+            // also stops the stage): do not wait for the stage here.
+            self.handover
+                .released
+                .store(true, std::sync::atomic::Ordering::Release);
+            return DRAGDROP_S_DROP;
+        }
+        if must_wait_at_release(ours, copy_running) {
             let result = loop {
                 if let Some(result) = self
                     .handover
