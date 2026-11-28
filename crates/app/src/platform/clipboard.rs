@@ -1372,13 +1372,13 @@ mod os {
             );
             std::thread::sleep(Duration::from_millis(800));
             assert!(crate::platform::clipboard::is_current(&stamp));
-            let script = format!(
-                "$s = New-Object -ComObject Shell.Application;                  $s.NameSpace('{}').Self.InvokeVerb('paste'); Start-Sleep -Seconds 8",
-                dest.display()
-            );
+            // A real Explorer window gets Ctrl+V (needs the UI lock and an idle mouse); the script
+            // is named by DA_PASTE_SCRIPT so it stays out of the tree.
+            let script = std::env::var("DA_PASTE_SCRIPT").expect("DA_PASTE_SCRIPT");
             let started = std::time::Instant::now();
             let status = std::process::Command::new("powershell.exe")
-                .args(["-NoProfile", "-Command", &script])
+                .args(["-NoProfile", "-STA", "-File", &script, "-Dest"])
+                .arg(&dest)
                 .status()
                 .expect("powershell");
             tracing::info!(?status, elapsed = ?started.elapsed(), "powershell done");
