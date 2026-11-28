@@ -29,10 +29,11 @@ use gpui::{Context, Entity, Pixels, Point, SharedString, Window, point, px};
 use super::Workspace;
 use crate::components::tab_strip::{TabItem, TabRequest};
 use crate::state::navigation::{Location, NavSnapshot};
-use crate::state::sources::{SourceId, Sources};
+use crate::state::sources::{SourceId, SourceKind, Sources};
 use crate::state::tab_drag::on_strip;
 use crate::state::tabs::{Closed, TabId, Tabs};
 use crate::state::view::ViewMode;
+use crate::theme::Icon;
 use crate::theme::scale::size;
 
 /// What a tab remembers while it is not the one shown. It also carries a tab to another window:
@@ -71,6 +72,51 @@ impl TabSnapshot {
             (_, here) => title_of(here),
         }
     }
+}
+
+/// The icon of a tab: the one the sidebar and the list use for the folder it shows. A source's
+/// top is its drive or Home; deeper on the host, a known folder (Documents, Downloads, ...) or
+/// Home itself. `None` is the plain folder glyph (the lookup knows no per-folder icons beyond
+/// these).
+fn icon_of(
+    location: Option<&Location>,
+    pending: Option<&std::path::Path>,
+    sources: &Sources,
+) -> Option<Icon> {
+    let by_path = |path: &std::path::Path| {
+        let text = path.display().to_string();
+        if crate::state::pins::home()
+            .is_some_and(|home| crate::state::pins::same(&home.display().to_string(), &text))
+        {
+            return Some(Icon::Home);
+        }
+        crate::state::pins::known_of(&text).map(crate::state::pins::Known::icon)
+    };
+    let Some(location) = location else {
+        return pending.and_then(by_path);
+    };
+    let source = sources.source(location.source())?;
+    if location.crumbs().len() <= 1 {
+        // A host source's top is Home, a known folder, or a drive: its path says which.
+        if let Some(root) = sources.host_root(location.source()) {
+            if let Some(icon) = by_path(root) {
+                return Some(icon);
+            }
+            return (root.parent().is_none()).then_some(Icon::DiskInternal);
+        }
+        return Some(match source.kind {
+            SourceKind::WholeDisk { disk } => sources
+                .disk(disk)
+                .map_or(Icon::DiskInternal, crate::components::sidebar::disk_glyph),
+            SourceKind::Host if source.label == "Home" => Icon::Home,
+            _ => Icon::DiskInternal,
+        });
+    }
+    let mut path = sources.host_root(location.source())?.to_path_buf();
+    for crumb in location.crumbs().iter().skip(1) {
+        path.push(crumb.name.as_ref());
+    }
+    by_path(&path)
 }
 
 /// A tab's title: the name of the folder it shows.
@@ -158,6 +204,11 @@ impl Workspace {
     pub(super) fn sync_tabs(&mut self, cx: &mut Context<Self>) {
         let active = self.tabs.active_id();
         let live = title_of(self.navigation.read(cx).current());
+        let live_icon = icon_of(
+            self.navigation.read(cx).current(),
+            None,
+            self.sources.read(cx),
+        );
         let items = self
             .tabs
             .tabs()
@@ -170,6 +221,16 @@ impl Workspace {
                     tab.snapshot().title()
                 },
                 active: tab.id() == active,
+                icon: if tab.id() == active {
+                    live_icon
+                } else {
+                    let snapshot = tab.snapshot();
+                    icon_of(
+                        snapshot.nav.current(),
+                        snapshot.pending.as_deref(),
+                        self.sources.read(cx),
+                    )
+                },
             })
             .collect();
         self.tab_strip

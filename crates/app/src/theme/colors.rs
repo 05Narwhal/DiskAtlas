@@ -37,6 +37,9 @@ pub struct Colors {
     pub field: Hsla,
     /// Hover, current sidebar row.
     pub hover: Hsla,
+    /// An inactive tab: a step darker than `chrome`, so it reads against the title bar. The
+    /// active tab is `chrome` itself and joins the toolbar.
+    pub tab_inactive: Hsla,
     /// Preview wells.
     pub well: Hsla,
     /// Disk strip background, bar tracks.
@@ -84,6 +87,7 @@ struct Palette {
     raised: u32,
     field: u32,
     hover: u32,
+    tab_inactive: u32,
     well: u32,
     track: u32,
     line: u32,
@@ -113,6 +117,7 @@ const DAY: Palette = Palette {
     raised: 0xFFFFFF,
     field: 0xD9E1DE,
     hover: 0xEBF0EE,
+    tab_inactive: 0xD3DBD8,
     well: 0xEEF2F0,
     track: 0xE8EDEB,
     line: 0xD5DDDA,
@@ -146,6 +151,7 @@ const NIGHT: Palette = Palette {
     raised: 0x24323A,
     field: 0x1C272A,
     hover: 0x243236,
+    tab_inactive: 0x0C1315,
     well: 0x101719,
     track: 0x1F2B2F,
     line: 0x2D3C40,
@@ -342,6 +348,7 @@ impl Colors {
             raised: c(p.raised),
             field: c(p.field),
             hover: c(p.hover),
+            tab_inactive: c(p.tab_inactive),
             well: c(p.well),
             track: c(p.track),
             line: c(p.line),
@@ -395,6 +402,7 @@ impl Colors {
             "raised" => &mut self.raised,
             "field" => &mut self.field,
             "hover" => &mut self.hover,
+            "tab_inactive" => &mut self.tab_inactive,
             "well" => &mut self.well,
             "track" => &mut self.track,
             "line" => &mut self.line,
@@ -442,6 +450,7 @@ impl Colors {
             raised: m(self.raised, other.raised),
             field: m(self.field, other.field),
             hover: m(self.hover, other.hover),
+            tab_inactive: m(self.tab_inactive, other.tab_inactive),
             well: m(self.well, other.well),
             track: m(self.track, other.track),
             line: m(self.line, other.line),
@@ -594,6 +603,9 @@ mod tests {
                 for ground in [c.sheet, c.chrome, c.hover] {
                     pairs.push((label, ink, ground));
                 }
+            }
+            for (label, ink) in [("ink/tab", c.ink), ("ink2/tab", c.ink2)] {
+                pairs.push((label, ink, c.tab_inactive));
             }
             pairs.push(("pin/sheet", c.pin, c.sheet));
             for glyph in Glyph::ALL {

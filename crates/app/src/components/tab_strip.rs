@@ -50,7 +50,7 @@ use crate::assets::icon;
 use crate::state::tab_drag::{DRAG_START, lefts, slot_for, torn};
 use crate::state::tabs::TabId;
 use crate::theme::{
-    Colors, Theme, metrics,
+    Colors, Icon, Theme, metrics,
     motion::{self, Tween},
     scale::{elevation, radius, size, space, text},
 };
@@ -64,6 +64,8 @@ pub struct TabItem {
     pub title: SharedString,
     /// Whether this is the tab the window shows.
     pub active: bool,
+    /// The folder's own icon (Home, Documents, a drive, ...); `None` is the plain folder.
+    pub icon: Option<Icon>,
 }
 
 /// What the user asked of the strip.
@@ -148,6 +150,7 @@ struct Plate {
 /// A tab on its way out.
 struct Closing {
     title: SharedString,
+    icon: Option<Icon>,
     /// The slot it left, so it shrinks where it was.
     at: usize,
     width: f32,
@@ -266,6 +269,7 @@ impl TabStrip {
                     let width = self.width_of(have.id);
                     self.closing.push(Closing {
                         title: have.title.clone(),
+                        icon: have.icon,
                         at,
                         width,
                         since: now,
@@ -461,7 +465,7 @@ impl TabStrip {
     // ---- drawing -------------------------------------------------------------------------
 
     /// The icon and the name: a tab's face.
-    fn face(title: SharedString, active: bool, colors: Colors) -> Div {
+    fn face(title: SharedString, icon: Option<Icon>, active: bool, colors: Colors) -> Div {
         let ink = if active { colors.ink } else { colors.ink2 };
         div()
             .flex()
@@ -472,7 +476,7 @@ impl TabStrip {
             .gap(space::S8)
             .child(
                 svg()
-                    .path(icon::FOLDER)
+                    .path(icon.map_or(icon::FOLDER, Icon::path))
                     .size(metrics::ICON_SMALL)
                     .flex_none()
                     .text_color(ink),
@@ -497,6 +501,8 @@ impl TabStrip {
             |_, (), _, _| {},
         )
         .absolute()
+        .top_0()
+        .left_0()
         .size_full()
     }
 
@@ -513,11 +519,21 @@ impl TabStrip {
         let hover = self.hover.get(&id).copied();
         let hovered = hover == Some(true);
         let animation = motion::timing_for(motion::QUICK, reduced).animation();
-        let hover_fill = colors.hover;
-        let hover_layer = match hover {
+        // Hover lightens an inactive tab half way to the active fill; the active one has no hover.
+        let hover_fill = crate::theme::colors::mix(colors.tab_inactive, colors.chrome, 0.5);
+        let fill = if item.active {
+            None
+        } else {
+            Some(colors.tab_inactive)
+        };
+        let hover_layer = match hover.filter(|_| !item.active) {
             Some(over) => div()
                 .id(("tab-hover", id.0))
                 .absolute()
+                // Pinned to the tab's own corner: with no inset an absolute child starts inside
+                // the padding, which put this layer (and `measure`) 12 px right of the tab.
+                .top_0()
+                .left_0()
                 .size_full()
                 .rounded(radius::row())
                 .with_animation(
@@ -571,6 +587,7 @@ impl TabStrip {
             .pl(space::S12)
             .pr(space::S4)
             .rounded(radius::row())
+            .when_some(fill, |tab, fill| tab.bg(fill))
             .overflow_hidden()
             .cursor_pointer()
             .occlude()
@@ -611,7 +628,12 @@ impl TabStrip {
             )
             .child(hover_layer)
             .child(self.measure(id))
-            .child(Self::face(item.title.clone(), item.active, colors))
+            .child(Self::face(
+                item.title.clone(),
+                item.icon,
+                item.active,
+                colors,
+            ))
             // Absent, not transparent, while hidden: a button nobody can see takes no click.
             .child(if close_visible {
                 close.into_any_element()
@@ -638,6 +660,7 @@ impl TabStrip {
         &self,
         drag: &Drag,
         title: SharedString,
+        icon: Option<Icon>,
         colors: Colors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -665,7 +688,7 @@ impl TabStrip {
                 .border_1()
                 .border_color(theme.edge())
                 .shadow(elevation::popover(theme.appearance, &colors))
-                .child(Self::face(title, true, colors)),
+                .child(Self::face(title, icon, true, colors)),
         )
         .with_priority(2)
         .into_any_element()
@@ -789,7 +812,7 @@ impl Render for TabStrip {
             {
                 busy |= drag.open.running(now);
                 children.push(self.placeholder(item.id, drag.width * drag.open.at(now)));
-                lifted = Some(self.lifted(drag, item.title.clone(), colors, cx));
+                lifted = Some(self.lifted(drag, item.title.clone(), item.icon, colors, cx));
                 continue;
             }
             let offset = self.slides.get(&item.id).map_or(0.0, |ease| ease.at(now));
@@ -830,7 +853,9 @@ impl Render for TabStrip {
                 .opacity(1.0 - t)
                 .pl(space::S12)
                 .items_center()
-                .child(Self::face(gone.title.clone(), false, colors))
+                .bg(colors.tab_inactive)
+                .rounded(radius::row())
+                .child(Self::face(gone.title.clone(), gone.icon, false, colors))
                 .into_any_element();
             children.insert((gone.at + n).min(children.len()), ghost);
         }
@@ -871,9 +896,12 @@ impl Render for TabStrip {
                 .top_0()
                 .left(px(span.left))
                 .w(px(span.width))
-                .h(size::CONTROL)
-                .rounded(radius::row())
-                .bg(colors.field)
+                // Down to the row's bottom edge, so the active tab joins the toolbar below it.
+                .h(px(
+                    (f32::from(size::TAB_BAR) + f32::from(size::CONTROL)) / 2.
+                ))
+                .rounded_t(radius::row())
+                .bg(colors.chrome)
         });
 
         // The strip's own measure, and the pointer listeners while a button is down on a tab.

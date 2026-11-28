@@ -3439,7 +3439,7 @@ fn disk_icon(group: SourceGroup, removable: bool, label: &str, size: u64) -> cra
 }
 
 /// The glyph of a disk: a phone or camera by what the device says it is, else [`disk_icon`].
-fn disk_glyph(disk: &crate::state::sources::Disk) -> crate::theme::Icon {
+pub(crate) fn disk_glyph(disk: &crate::state::sources::Disk) -> crate::theme::Icon {
     use crate::state::sources::PortableKind;
     use crate::theme::Icon;
     match disk.portable.as_ref().map(|portable| portable.kind) {

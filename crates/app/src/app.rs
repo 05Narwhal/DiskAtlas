@@ -231,6 +231,7 @@ impl Workspace {
                     id: crate::state::tabs::TabId(0),
                     title: "New tab".into(),
                     active: true,
+                    icon: None,
                 }],
                 cx,
             );
