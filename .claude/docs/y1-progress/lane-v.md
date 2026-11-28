@@ -22,7 +22,7 @@ Left over: macOS and Linux still key a drive by path (no UUID read there yet); `
 
 Advisor calls: (1) after the reading: alias through `covers`, GUID key with migration, names in lib; (2) before the commit: rebase blocker, the cover-after-build race (fixed), three greps (clean), sidebar cap.
 
-## V2 (item 6): search results as a full view: partly done
+## V2 (item 6): search results as a full view: done (committed 24a482c, on dev)
 
 Reading showed results were already the folder list (same rows, "Folder" column, marquee, selection, context menu, Copy and Cut through `HostPath::of_hit`, Quick Look through `primary_reach`). What was missing, and is now built:
 - Thumbnails and file icons for hits on the host (`views/explorer.rs` `thumbnail_of`, `state/thumbnails.rs`): the hit's index id is not the filesystem's, so its key is `thumbnails::hit_node(path)` (bit 62 plus a path hash, apart from host ids and scan ids) and the worker reads the file by its path (`open_data`, `picture_from`). Directory hits get no picture (they would need the node).
