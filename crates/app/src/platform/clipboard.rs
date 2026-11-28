@@ -1024,6 +1024,49 @@ mod os {
         unsafe { format.as_ref() }.is_some_and(|format| format.cfFormat == CF_HDROP.0)
     }
 
+    impl LateFiles_Impl {
+        fn query_get_data(&self, format: *const FORMATETC) -> HRESULT {
+            // SAFETY: OLE passes a valid FORMATETC or null; `as_ref` handles null.
+            if let (Some(virtuals), Some(etc)) = (&self.virtuals, unsafe { format.as_ref() }) {
+                let tymed = if etc.cfFormat == virtuals.descriptor {
+                    Some(TYMED_HGLOBAL)
+                } else if etc.cfFormat == virtuals.contents {
+                    Some(TYMED_ISTREAM)
+                } else {
+                    None
+                };
+                if let Some(tymed) = tymed {
+                    // Yes until the flattening has found the rows cannot go this way; it never
+                    // waits for it.
+                    return if etc.tymed & tymed.0 as u32 == 0 {
+                        DV_E_TYMED
+                    } else if virtuals.offered() {
+                        S_OK
+                    } else {
+                        DV_E_FORMATETC
+                    };
+                }
+            }
+            // The shell's store says yes to formats it was never given (it can make them from
+            // items), so what this object does not offer is refused here.
+            // SAFETY: OLE passes a valid FORMATETC or null; `as_ref` handles null.
+            if let Some(etc) = unsafe { format.as_ref() } {
+                let unoffered = if self.virtuals.is_some() {
+                    etc.cfFormat == CF_HDROP.0 && !self.hdrop
+                } else {
+                    [CFSTR_FILEDESCRIPTORW, CFSTR_FILECONTENTS]
+                        .into_iter()
+                        .any(|name| registered(name) == Some(etc.cfFormat))
+                };
+                if unoffered {
+                    return DV_E_FORMATETC;
+                }
+            }
+            // SAFETY: forwards OLE's own argument.
+            unsafe { self.inner.QueryGetData(format) }
+        }
+    }
+
     impl IDataObject_Impl for LateFiles_Impl {
         fn GetData(&self, format: *const FORMATETC) -> Result<STGMEDIUM> {
             // SAFETY: OLE passes a valid FORMATETC or null; `as_ref` handles null.
@@ -1089,44 +1132,18 @@ mod os {
         }
 
         fn QueryGetData(&self, format: *const FORMATETC) -> HRESULT {
-            // SAFETY: OLE passes a valid FORMATETC or null; `as_ref` handles null.
-            if let (Some(virtuals), Some(etc)) = (&self.virtuals, unsafe { format.as_ref() }) {
-                let tymed = if etc.cfFormat == virtuals.descriptor {
-                    Some(TYMED_HGLOBAL)
-                } else if etc.cfFormat == virtuals.contents {
-                    Some(TYMED_ISTREAM)
-                } else {
-                    None
-                };
-                if let Some(tymed) = tymed {
-                    // Yes until the flattening has found the rows cannot go this way; it never
-                    // waits for it.
-                    return if etc.tymed & tymed.0 as u32 == 0 {
-                        DV_E_TYMED
-                    } else if virtuals.offered() {
-                        S_OK
-                    } else {
-                        DV_E_FORMATETC
-                    };
-                }
-            }
-            // The shell's store says yes to formats it was never given (it can make them from
-            // items), so what this object does not offer is refused here.
+            let answer = self.query_get_data(format);
             // SAFETY: OLE passes a valid FORMATETC or null; `as_ref` handles null.
             if let Some(etc) = unsafe { format.as_ref() } {
-                let unoffered = if self.virtuals.is_some() {
-                    etc.cfFormat == CF_HDROP.0 && !self.hdrop
-                } else {
-                    [CFSTR_FILEDESCRIPTORW, CFSTR_FILECONTENTS]
-                        .into_iter()
-                        .any(|name| registered(name) == Some(etc.cfFormat))
-                };
-                if unoffered {
-                    return DV_E_FORMATETC;
-                }
+                tracing::debug!(
+                    cf = etc.cfFormat,
+                    tymed = etc.tymed,
+                    lindex = etc.lindex,
+                    answer = answer.0,
+                    "clipboard: QueryGetData"
+                );
             }
-            // SAFETY: forwards OLE's own argument.
-            unsafe { self.inner.QueryGetData(format) }
+            answer
         }
 
         fn GetCanonicalFormatEtc(&self, format: *const FORMATETC, out: *mut FORMATETC) -> HRESULT {
@@ -1165,6 +1182,7 @@ mod os {
                 lindex: -1,
                 tymed: tymed as u32,
             };
+            tracing::debug!(count = formats.len() + 2, "clipboard: EnumFormatEtc (virtual files)");
             formats.insert(at, make(virtuals.descriptor, TYMED_HGLOBAL.0));
             formats.insert(at + 1, make(virtuals.contents, TYMED_ISTREAM.0));
             // SAFETY: the slice lives for the call; the shell copies it.
