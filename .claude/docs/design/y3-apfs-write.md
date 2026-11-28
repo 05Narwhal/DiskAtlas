@@ -1,0 +1,228 @@
+# Y3 A: writing APFS
+
+Spec: `y2-formats-tabs-drag.md` §8 A0. Plan: `../y3-lanes.md` lane A (and F for the shared pieces). Written by the Opus lead in unit A0, 2026-11-28, from `atlas-apfs` (read module by module), `m7-apfs.md`, `filesystems.md` "APFS", `x9-hfs-write.md`, `y3-ntfs-write.md` §2 (the shared interface), Apple's *Apple File System Reference* and Julian's answers below. A builder who finds this design wrong stops and writes it under "Changes during build" (design README rule 4).
+
+**Bar.** Every written container passes our checker (§9.1) **and `apfsck`** (Linux apfsprogs, in WSL) on every crash cut and at the end (§9.2), and `atlas-apfs`'s reader mounts every crash cut to the state before or after the operation, never in between. **APFS writing stays behind Experimental in Y3** (Julian, A0: no Mac). Leaving Experimental needs macOS's own `fsck_apfs` to accept written containers on a Mac (`tools/y3/mac-check.sh`, §9.3), whenever Julian has one.
+
+**Intent.** External APFS disks and APFS images from Macs become writable from Windows and Linux with APFS's own safety: copy-on-write, so a crash leaves the last checkpoint intact. A copy within one volume is an instant clone (rule 11).
+
+**Non-goals.** Encrypted volumes (the reader does not unlock them: `m7-apfs.md` §9 was designed, not built), sealed system volumes, Fusion containers, the roles of §3, creating or deleting snapshots, creating or deleting volumes, resizing, writing compressed files (decmpfs is kept or dropped, never written, §6.5), the secondary file-system root. **Raw writes on macOS** (macOS mounts APFS and writes it itself: a host operation, as NTFS on Windows; on macOS the APFS writer is used for images only).
+
+## §0 Julian's answers (A0, 2026-11-28)
+
+- **Scope:** core copy-on-write writes, checkpoints, the space manager, the object map; files, folders, hard links, symlinks, extended attributes; a copy within one volume becomes a clone; volumes with snapshots are writable and blocks a snapshot uses are never freed. No snapshot creation or deletion.
+- **Refused whatever the scope:** encrypted, sealed system, Fusion, Time Machine backup volumes.
+- **No Mac:** APFS writing stays Experimental, checked by `apfsck` and our checker, with a Mac run as a later hand-check line.
+- **WSL root** allowed: lane F installs apfsprogs (`mkapfs`, `apfsck`, 0.2.1 in Kali) as root.
+- From Y2: Experimental off hides "Enable writing"; the foreign bin is the disk's own (`.Trashes/<uid>` on APFS as on HFS+, Y2 H3's rule).
+
+## §1 Where the code lives (rule 10)
+
+| Crate | Gets |
+|---|---|
+| `atlas-fs-core` | The shared interface (`y3-ntfs-write.md` §2, unit F1); `alloc::Bitmap` (LSB first) for the chunk bitmaps. |
+| `atlas-apfs` | `write/` (new): `volume` (the writable mount, refusals, the operations), `tx` (the transaction: dirty objects, copy-on-write, commit), `checkpoint` (the descriptor and data rings, the checkpoint map, ephemeral objects), `spaceman` (chunk bitmaps, the internal pool, the free queues), `btree` (the B-tree writer for fixed and variable layouts, physical and virtual nodes), `omap` (object map updates with snapshot retention), `fs` (inodes, directory records, extended attributes, data streams, file extents, sibling links), `extref` (the extent reference tree, clones, the snapshot rule), `hash` (directory name hashing), `check` (our checker). The reader's `object::seal` (checksum) is reused. |
+| `disk-atlas-lib` | `fs::writable` mounts APFS volumes (`Content::Apfs`: one writer per container, volumes share it, §2); APFS joins `writable_formats()`; the write guard accepts the APFS partition type on Windows and Linux (§8); `trash_dir` for APFS. |
+| `disk-atlas` (app) | "Enable writing…" on APFS volumes, the confirmation (§10), clone-on-copy in the transfer queue. |
+
+## §2 The writer's shape
+
+- **One writer per container**, because every volume shares the container's space manager, object map and checkpoints. `atlas_apfs::mount_writable(Arc<dyn BlockTarget>, WriteOptions) -> Result<ApfsWrite>` opens the container; `ApfsWrite::volume(index) -> Result<Arc<VolumeWrite>>` gives one `FileSystem + FileSystemWrite` per writable volume. A volume refused in §3 stays readable through the same writer (its reads see the newest checkpoint).
+- All operations go through one `Mutex` on the container writer (X9 §2's model); reads take each volume's `RwLock`.
+- **Transactions.** An operation changes objects in memory inside the open transaction (`tx`). The transaction **commits** (§4) when an operation batch ends (the transfer queue tells the writer when it goes idle), after 1 second of open changes, when 64 MiB of metadata is dirty, and on `close()`. A crash loses at most the uncommitted operations; the container is always the last checkpoint. File data is written straight into newly allocated blocks before the commit that makes them reachable (rule 11: from the source to the destination with bounded buffers, no temp file).
+- Interface: the shared methods of `y3-ntfs-write.md` §2. APFS implements `create_dir`, `create_file(_with)` (holes become sparse, `compress` is ignored), `overwrite`, `rename`, `remove`, `remove_name`, `check_name`, `write_xattr`, `remove_xattr`, `link`, `create_link` (symlinks only; `Junction` is `Unsupported`), `set_times`, `set_attributes` (the BSD flags hidden and immutable map from hidden and read-only), `clone_file`, `close`. `set_security` is `Unsupported`; owner, group and mode follow §6.1.
+
+## §3 Mounting writable, and the refusals
+
+The read mount first, then these checks, each a `ReadOnly { reason }`, all **before any write**:
+
+| Level | Refused when | Reason shown |
+|---|---|---|
+| Container | Fusion (`NX_INCOMPAT_FUSION`; the reader refuses it anyway) | "Fusion Drives are read-only" |
+| Container | An unknown incompatible or read-only-compatible feature bit | "This APFS container uses a newer feature" |
+| Container | The newest valid checkpoint is not the newest one in the descriptor ring (a later one exists with a bad checksum or incomplete map) | "This disk was not ejected cleanly. Connect it to a Mac, or let Disk Atlas open it read-only" |
+| Container | The reaper has work in progress (its state says something is being deleted) | "macOS is still deleting something on this disk. Connect it to a Mac first" |
+| Container | Any free queue's tree, a chunk-info block or the internal pool fails the writer's stricter checks; the spaceman's free count does not equal the bitmaps' count | "The free-space map is damaged: run First Aid on a Mac" |
+| Container | `nx_keylocker` present with a volume we would write that is encrypted | (covered by the volume row) |
+| Container | The target is shorter than `nx_block_count` blocks | "The image is shorter than the container" |
+| Volume | Encrypted (`APFS_FS_UNENCRYPTED` clear) | "Encrypted APFS volumes are read-only" |
+| Volume | Sealed (`INCOMPAT_SEALED`) or a role other than none (system, data, preboot, recovery, VM, update, backup and the rest) | "This is a Mac system volume: read-only" / "Time Machine backups are read-only" |
+| Volume | Secondary file-system root (`INCOMPAT_SECONDARY_FSROOT`), incomplete restore, encryption rolling | "This volume uses a feature Disk Atlas does not write" |
+| Volume | An unknown incompatible feature (the reader's `check_features` known list) | as the reader |
+| Volume | The volume's `modified_by` shows a version of macOS newer than the Apple Reference revision we follow **and** an unknown feature in any object we would rewrite (a node subtype, a record type, an xfield type) | "Written by a newer macOS than Disk Atlas knows" |
+
+**Unknown record types and xfields are kept, never dropped**: the B-tree writer moves records it does not understand byte for byte, and an inode's xfields it does not know are copied when the inode is rewritten. A record type the writer would have to *change* and does not know refuses that one operation (`ReadOnly`), not the volume.
+
+## §4 Copy-on-write and the commit (`write::tx`, `write::checkpoint`)
+
+### 4.1 What a transaction changes
+
+- **Never overwrite a live block.** A block the last committed checkpoint (or the one before it, the fallback) or any snapshot can reach is never written. Every changed object gets a newly allocated block.
+- **Physical objects** (the container's object map and its tree nodes, the volume object map trees, the extent reference trees, the snapshot metadata trees, chunk-info and address blocks): a changed node is written to a new block and its parent is changed to point there, up to the root and the object that holds the root (the omap object, the volume superblock).
+- **Virtual objects** (the volume superblock, the file-system tree nodes): a changed object is written to a new block and the owning object map gets a new mapping `(oid, xid) → paddr` (§5.2).
+- **Ephemeral objects** (the space manager, its free queue trees, the reaper): rewritten whole into the checkpoint data ring at each commit and listed in the checkpoint map.
+- Every object written gets its header (`o_oid`, `o_xid` = the transaction's xid, type, subtype) and its Fletcher-64 checksum (the reader's `object::seal`).
+
+### 4.2 The commit order
+
+1. File data (already in its new blocks) → flush.
+2. Every new physical and virtual object of the transaction, leaves before the nodes that point at them → flush.
+3. The ephemeral objects into the next free slots of the checkpoint data ring, then the checkpoint map block(s) (`CHECKPOINT_MAP_LAST` on the last), into the descriptor ring → flush.
+4. The new container superblock (`NXSB`) with `nx_next_xid` + 1, `nx_next_oid`, the ring indexes (`xp_desc_index`, `xp_desc_len`, `xp_data_index`, `xp_data_len`, the next positions), the new omap and spaceman references, into the descriptor ring after its checkpoint map → flush. **The transaction is durable here.**
+5. The copy of the superblock in block 0 → flush. (Apple keeps block 0 current; a reader walks the ring anyway.)
+
+A crash before step 4's flush leaves the previous checkpoint the newest valid one, and nothing it reaches was touched. The rings wrap; a slot is reused only when it belongs to neither of the two newest checkpoints.
+
+### 4.3 Freeing blocks
+
+- A block that the new checkpoint no longer reaches is not free yet: the previous checkpoint (the fallback) still reaches it. It goes into the **free queue** (`SFQ_MAIN` for data and volume objects, `SFQ_IP` for internal pool blocks) with this transaction's xid, as macOS does.
+- At the start of each transaction, queue entries whose xid is older than the oldest checkpoint we could fall back to (the newest two) are released: their bits cleared in the chunk bitmaps, the chunk-info free counts and `sm_dev.free_count` raised, the entries removed, `sfq_oldest_xid` moved on. A1 measures `mkapfs` containers and the Reference's free-queue text for anything stricter `apfsck` asks.
+- Blocks a **snapshot** reaches are never queued: §7.
+
+## §5 Building blocks
+
+### 5.1 The space manager (`write::spaceman`)
+
+- The main device's chunks: chunk-info blocks (CIB, behind address blocks CAB on large containers) give each chunk's bitmap block and free count. A chunk's bitmap is one block, LSB first (`alloc::Bitmap`). A changed bitmap block is copy-on-write like any physical object: new block from the **internal pool**, the CIB entry updated (and the CIB itself rewritten), the old block into `SFQ_IP`.
+- The **internal pool** (`sm_ip_base`, `sm_ip_block_count`, its own bitmap blocks) gives blocks to the space manager's own structures, never to file data.
+- Allocation for data and objects: next-fit from a hint (kept in memory), one contiguous run first, else the largest free runs; up front for a file's whole length so `NoSpace` comes before any data; a cap of 4,096 extents per file ("too fragmented"). Volume reserves and quotas (`apfs_fs_reserve_block_count`, `apfs_fs_quota_block_count`) are honoured: a volume never takes blocks another volume's reserve holds, and never passes its quota.
+- Each volume's `apfs_fs_alloc_count` changes with every block it takes or frees (data, its trees); the container's `sm_dev.free_count` and every chunk's free count stay exact.
+
+### 5.2 The object map (`write::omap`)
+
+- A B-tree of fixed-size keys `(oid, xid)` and values `(flags, size, paddr)`, physical nodes. Updating a virtual object inserts `(oid, new xid) → new paddr`.
+- The **previous** mapping of that oid is removed and its block queued (§4.3), **unless a snapshot needs it**: if the old entry's xid is not above the newest snapshot's xid, the old entry stays (the snapshot resolves through it) and its block is not freed. The omap's snapshot tree (`om_snapshot_tree_oid`) is read, never changed.
+- Deleting a virtual object (an emptied fs tree node) removes its newest entry under the same rule.
+
+### 5.3 The B-tree writer (`write::btree`)
+
+One writer for the omap trees (fixed keys and values), the file-system tree, the extent reference tree, the free queue trees (fixed) and the snapshot metadata tree (read only here), generic over the layout (`btree::Layout` the reader already parses) and a key comparator:
+
+- **Nodes**: the table of contents (fixed `kvoff` entries for fixed layouts, `kvloc` for variable), the key area growing down from the toc, the value area growing up from the end (or from the info footer in a root), the free space between, and the **free lists** of the key and value areas (`btn_key_free_list`, `btn_val_free_list`): a removed record's space goes on its list and is reused first, else the free space is used. The writer may also compact a node it rewrites (rewrite every record contiguously, empty free lists), which is always valid; it compacts whenever a free list would be needed and the free space is short.
+- **Root info** (`btree_info_t` at the end of the root): `bt_fixed` (flags, node size, key and value sizes), `bt_longest_key`, `bt_longest_val`, `bt_key_count`, `bt_node_count`, kept exact.
+- **Insert**: descend with the comparator, insert in order, `AlreadyExists` on an equal key. A full node splits in two at the byte midpoint; the new node's first key goes into the parent, recursively; a root split adds a level (the old root's info footer moves to the new root; a non-root node has no footer, so the old root's records are rewritten into a full-size area). Index entries are the first key of their child, as the reader assumes (`btree::Cursor`).
+- **Delete**: remove the record. An empty non-root node is freed and its index entry removed, recursively; a root with one child at a level above 0 is replaced by that child (which gains the footer). No merging of under-full nodes (A2 checks that `apfsck` accepts sparse trees).
+- **Physical vs virtual**: a physical tree's child pointers are block addresses (`BTREE_PHYSICAL`); a virtual tree's (the fs tree) are oids resolved through the volume omap. The writer gets new oids for new virtual nodes from the volume (`apfs_next_obj_id` is for fs objects; virtual node oids come from `nx_next_oid`, A1 confirms against `mkapfs` output).
+- Every node is validated as the reader validates it (`Node::parse`) before the writer touches it. A node in the transaction is changed in memory and written once at commit.
+
+### 5.4 Name hashing (`write::hash`)
+
+Directory records on case-insensitive or normalization-insensitive volumes (every volume made since macOS 10.13) are keyed by `name_len_and_hash`: the length in bytes including the NUL (10 bits) and a 22-bit hash of the name. The reader never computed it (it scans folders, decision 4). The writer must:
+
+- normalise the UTF-8 name to NFD (canonical decomposition), on case-insensitive volumes also case-fold it (Unicode full case folding), take the UTF-32 code points and CRC-32C them, keeping 22 bits, as the Reference describes (its exact seed, complement and bit selection are checked in A1, not assumed). The Unicode version: A1 measures it by hashing every directory name in `mkapfs` containers and in the reader's Mac-made fixtures (`tests/fixtures/`, real images where Julian has them) and comparing with the stored hash; `apfsck` also recomputes every hash, so a mismatch fails §9.2. The tables come from Unicode's own data files through a crate (`unicode-normalization` and a case-folding table generated from `CaseFolding.txt`, both MIT/Apache; rule 7 records them), not from Apple's sources.
+- Duplicate check: by the comparator the hash and the folded name give (two names that differ only by normalisation are the same name on every such volume; by case also on case-insensitive ones).
+
+## §6 The file-system records (`write::fs`)
+
+### 6.1 Files and folders
+
+- **New ids** from `apfs_next_obj_id`, then + 1; the volume superblock is rewritten in the same transaction.
+- **Folder**: an inode record (`j_inode_val`: parent id, private id = its own id, the four times in nanoseconds since 1970 UTC, internal flags, `nchildren` 0, default protection class, write generation 0, BSD flags 0, owner, group, mode `0o040755`) and a directory record in the parent (`j_drec_hashed_key` + `j_drec_val`: file id, date added, type `DT_DIR`). The parent's `nchildren` + 1 and its modification and change times.
+- **File**: an inode (mode `0o100644`, `nlink` 1, the `INO_EXT_TYPE_DSTREAM` xfield with size, allocated size, and the default crypto id) with private id = its own id, file extent records (`j_file_extent_key`: private id + logical offset; value: length and flags, physical block, crypto id 0), a directory record of type `DT_REG`, and the extent reference records of §7.
+- **Owner and group**: the parent's (macOS maps "unknown" (99) owners to the current user on external disks with "Ignore ownership" on, and the parent's owner is the right owner when it is not). Mode from the source when it is a Unix file system, else the defaults above.
+- **Volume counters**: `apfs_num_files`, `apfs_num_directories`, `apfs_num_symlinks`, `apfs_num_other_fsobjects`, `apfs_last_mod_time`, and the **`apfs_modified_by`** array: the newest entry becomes `"disk-atlas <version>"` with the time and the last xid, older entries shift down (8 kept), as every APFS implementation does. Directory statistics xfields (`INO_EXT_TYPE_DIR_STATS`), where a folder has them, are kept exact up the tree.
+- **Rename and move**: the directory record is deleted from the old parent and inserted in the new (new hash, new key); the inode's parent id and, for a hard-linked file, its sibling link (§6.3) change. Both parents' counts and times.
+- **Remove**: a file loses its directory record; with `nlink` 1 its inode, file extents, xattrs and data stream go, and its blocks are released through §7. An empty folder (`nchildren` 0) goes with its records.
+- **Overwrite**: new extents with new blocks, then the file extent records and dstream size swap in one transaction, the old extents released through §7. A compressed file (`UF_COMPRESSED`, the `com.apple.decmpfs` xattr) loses both and its resource fork xattr, and becomes a plain file with the new data.
+
+### 6.2 Names
+
+UTF-8 as given (APFS stores the name it is handed; normalisation-preserving), 1 to 255 bytes with the NUL, no NUL and no `/` (the display's `:` ↔ `/` follows the reader's decoding: a round-trip test pins it), not `.` or `..`. Duplicates by §5.4.
+
+### 6.3 Hard links
+
+`link` raises the inode's `nlink` and adds a directory record in the new parent; a file with more than one link carries sibling link records (`j_sibling_key`: inode id + sibling id → parent id and name) for **every** link and sibling map records (sibling id → inode id), created when the second link is made, and the inode's name xfield names the primary link. `remove_name` removes one name and its sibling records; the inode goes with the last. Links to folders are refused.
+
+### 6.4 Symlinks and extended attributes
+
+- `create_link(Symlink)`: an inode with mode `S_IFLNK | 0o755` and the `com.apple.fs.symlink` xattr holding the target with its NUL, embedded. Junctions: `Unsupported`.
+- `write_xattr`: embedded in the xattr record when the value is at most 3,804 bytes, else a data stream (`XATTR_DATA_STREAM`: its own dstream id, extents and extent references). Names up to 127 bytes with the NUL. `com.apple.decmpfs` and `com.apple.fs.*` names are refused from the app (they are the file system's own). `remove_xattr` releases a stream xattr's blocks.
+- A copy from HFS+ or APFS carries Finder info (`com.apple.FinderInfo`), the resource fork (`com.apple.ResourceFork`, a stream xattr) and other xattrs, so Mac files keep their icons, tags and forks. A copy from NTFS carries ADS as xattrs only for `AFP_AfpInfo` and `AFP_Resource` (mapped back to Finder info and the fork); other streams are dropped with a note in the transfer window.
+
+### 6.5 Compression
+
+decmpfs-compressed files read as today, can be renamed, moved, linked and removed, and are rewritten uncompressed by overwrite (§6.1). A clone of a compressed file (§7.2) shares its compressed data and its xattrs. New compressed files are not written in Y3.
+
+### 6.6 Sparse files
+
+`NewFile.holes` (whole blocks inside them) become gaps in the file extents (APFS reads a gap as zeros) and the inode gets `INODE_IS_SPARSE` with the dstream's sparse byte count, as the reader reads them (`volume.rs` `INODE_IS_SPARSE`).
+
+## §7 Extent references, clones and snapshots (`write::extref`)
+
+### 7.1 The extent reference tree
+
+Each volume has an extent reference tree (`apfs_extentref_tree_oid`, physical): records `j_phys_ext` keyed by physical block address, value = length and kind, owning object id, reference count. Every block range a file's extents use is covered by a record; a range shared by clones has a count above 1.
+
+- A new extent: a record with count 1 and kind NEW, owner = the file's private id.
+- Releasing an extent (remove, overwrite, `remove_xattr`): find the records covering it **in the live tree**, lower their counts (splitting a record when only part of it is released); a range whose count reaches 0 is removed and its blocks queued (§4.3).
+
+### 7.2 Clones (rule 11)
+
+`clone_file` within one volume: a new inode with its own private id and dstream, file extent records that point at **the same physical blocks**, and every covering extent reference raised by 1 (split where a clone covers part of a record). The inode gets `INODE_WAS_CLONED` and both inodes `INODE_WAS_EVER_CLONED`, as the Reference names them. Xattrs are copied (stream xattrs as clones too). The transfer queue calls `clone_file` for every copy whose source and destination are the same writable APFS volume: a copy of any size is a handful of records. Overwrite and remove of either file never touch the other's data (copy-on-write and the counts).
+
+### 7.3 Snapshots kept (Julian, A0)
+
+A volume with snapshots is writable; its snapshots are never changed and **no block a snapshot reaches is freed**:
+
+- **Metadata**: the omap rule of §5.2 keeps every mapping a snapshot resolves through.
+- **Data**: when a snapshot is taken, macOS gives the snapshot the volume's extent reference tree at that moment (`j_snap_metadata_val.extentref_tree_oid`) and the volume starts a new one. So an extent born before the newest snapshot has no record in the **live** tree. The writer's rule: **a released range with no covering record in the live tree belongs to a snapshot: nothing is freed**, and the file extent record simply goes. A range born after the newest snapshot has its live record and is freed by count as in §7.1.
+- **To measure (A6)**: whether macOS also records such a release in the live tree (a record of kind DEAD or UPDATE) so that a later snapshot deletion frees the blocks; the Reference's kinds are the starting point, `apfsck` the check, and a Mac-made container with snapshots (Julian's real disks read-only, the reader's fixtures, or a container made by the Mac run of §9.3) the confirmation. Until then the leak is the safe side: a block can stay allocated after its last snapshot is gone on a Mac, never be freed while a snapshot needs it. **A real disk that contradicts this is a stop-and-ask.**
+- Volumes whose snapshot metadata tree fails the reader's checks are refused.
+
+## §8 Platforms and devices (lane F)
+
+- **Images**: raw images, partitions in them, fixed VHDs (`y3-ntfs-write.md` §8), and DMGs whose block map is raw chunks only (UDIF raw; X9 C6a left them read-only: F2 opens them for APFS and HFS both, the `koly` trailer and the plist never written). Sparsebundles and compressed DMGs stay read-only.
+- **Windows**: Windows does not mount APFS, so a raw APFS partition goes through the helper's `OpenDeviceWritable` with the guard accepting GPT type `7C3457EF-0000-11AA-AA11-00306543ECAC` whose content is an APFS container (the same "no Windows volume on the disk" rule).
+- **Linux**: as NTFS (`y3-ntfs-write.md` §8): refused while mounted (the linux-apfs module may have it), udisks2 or direct open.
+- **macOS**: images only (macOS mounts and writes APFS disks itself).
+
+## §9 Tests and the checkers
+
+### 9.1 Our checker (`atlas_apfs::check`, public)
+
+Over every checkpoint in the ring that is valid and the newest one in particular:
+
+- every object's checksum, oid, xid ≤ the checkpoint's, type and subtype; the checkpoint map lists exactly the ephemeral objects;
+- every B-tree: node structure, key order with the real comparator, index keys = first child key, toc and free lists inside the node and disjoint from the records, root info counts exact;
+- the omaps: every virtual oid the fs trees use resolves; no two mappings share a block unless one belongs to a snapshot;
+- space: the chunk bitmaps = every block the newest checkpoint reaches + every block the two newest checkpoints' rings hold + every block a snapshot reaches + the free queue entries; the chunk free counts and `free_count` exact; the internal pool likewise; each volume's `apfs_fs_alloc_count` = its blocks;
+- the fs trees: every directory record names an inode, every inode but the root has a directory record in its parent (or its sibling links), `nchildren` and `nlink` exact, sibling links and maps paired, hashes recomputed (§5.4), dstream sizes covered by extents, extent references covering every extent with exact counts in the live tree, volume counters exact.
+
+### 9.2 `apfsck` (WSL)
+
+Lane F installs `apfsprogs` (0.2.1-4, Kali) as root in F0; `mkapfs` makes base containers (case-sensitive and case-insensitive, several sizes, block size 4096). The harness (an `#[ignore]` test per operation set, as X9 §8.2): base container in WSL `/tmp`, copied to the scratchpad, operations through our writer, then `wsl -d kali-linux -- apfsck <wsl path>` and our checker, both clean; **crash cuts** (a target that stops after N writes, for every N of a transaction): both clean, and the reader mounts the old or the new state. `apfsck` is GPL: we run it and read its output, never its code (spec §1 rule 8). Where `apfsck` does not check something (its README lists what it skips), our checker is the only check, and the progress file says so.
+
+### 9.3 The Mac run (later, a hand-check line)
+
+`tools/y3/mac-check.sh`: for each container in a folder, `hdiutil attach -readonly -nomount`, `fsck_apfs -n` on each volume, mount read-only, compare the file list and hashes with the `.expect.json` the harness wrote, detach. It also makes, on the Mac, containers with snapshots, clones and hard links for §7.3's measurement. Built in A7, run when Julian has a Mac. Until then APFS writing stays behind Experimental (§0).
+
+### 9.4 Unit tests and fuzzing (lean)
+
+- B-tree writer: a split at every record position of a full node, root growth and collapse, free list reuse, compaction, fixed and variable layouts; the omap rule with and without snapshots; the allocator over a full chunk, the internal pool's own growth, the free queue release; the hash against stored hashes; clone counts through split records; names at 255 bytes and one past.
+- Crash cuts as §9.2 for every operation kind.
+- `fuzz/fuzz_targets/apfs_write.rs`: random operation sequences (create, copy, clone, link, rename, xattrs, remove, overwrite, cancels) on an in-memory `mkapfs`-shaped base, commit, re-mount, check, re-read every file. Random disk bytes: the writable mount refuses or works, never panics.
+
+## §10 The app
+
+- "Enable writing…" on APFS volumes (behind Experimental) on writable images and Windows or Linux disks; greyed with the refusal reason otherwise. The confirmation: Disk Atlas will change this disk; back it up first; **"APFS keeps the last saved state if the disk is removed while writing: changes from the last second may be lost"**; **"Apple's own check (First Aid) has not yet signed off this writer"**; with snapshots, "Snapshots on this volume are kept unchanged".
+- One writer per container: turning writing on for one volume of a container opens the container writer; the other volumes show "Writing on" only when turned on themselves. Turning the last one off closes the writer (commit, then read-only).
+- Copies within one writable APFS volume are clones (instant), named "Copy" in the transfer window with "instant (shared until changed)". Delete goes to `.Trashes/<uid>` (Y2 H3's rule).
+
+## §11 Units
+
+| Unit | Lane | Builds | Checks |
+|---|---|---|---|
+| A1 | A | Measurements (§4.3 free queue release, §5.3 virtual node oids, §5.4 hash version) on `mkapfs` and Mac-made containers; the space manager writer and internal pool | Unit tests; measurements under "Changes during build" |
+| A2 | A | The B-tree writer (both layouts, free lists, compaction), the object map writer with snapshot retention | Unit tests; a tree grown and emptied passes `apfsck` |
+| A3 | A | Transactions, copy-on-write, the checkpoint rings and map, the commit order, the writable mount and its refusals, `check` | Crash cuts; `apfsck` on an empty transaction and a volume counter change |
+| A4 | A | Create folder, copy in (streamed), rename, move, remove, overwrite, names and hashing, extent references | §9.2 harness on case-sensitive and case-insensitive containers |
+| A5 | A | Hard links, symlinks, xattrs (embedded and stream), sparse files, the HFS+/APFS xattr carry | Harness; reader round trip |
+| A6 | A | Clones and the transfer queue's clone path; snapshots kept (§7.3) with its measurement | Harness with a snapshot-bearing container; clone timing traced |
+| A7 | A | Engine and app wiring (§10), `apfs_write` fuzz target, `tools/y3/mac-check.sh` | Screenshots; a write run through the UI on an image; 60 s fuzz |
+| F2 | F | UDIF raw DMGs and fixed VHDs writable; the guard for the APFS partition type | Guard refusal tests |
+
+Order and owners: `../y3-lanes.md`.
+
+## Changes during build
+
+(One line each, with the unit.)

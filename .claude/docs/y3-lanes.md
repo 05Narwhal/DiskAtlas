@@ -1,0 +1,102 @@
+# Y3 plan (draft): four lanes for the NTFS and APFS writers
+
+**Draft from unit A0 (Opus, 2026-11-28), for Julian's review.** Designs: `design/y3-ntfs-write.md` (lanes F, N, S) and `design/y3-apfs-write.md` (lanes A, F). Julian's answers are in each design's §0. Y3 starts **after Y2's unit Z** (it builds on Y2's Experimental gate H1, `trash_dir` H3, the conflict flow D3 and `WindowLayout` L1). Same machinery as Y2: **four Sonnet sessions in parallel with the Opus advisor**, each lane in its own worktree, run by the manager script.
+
+| Lane | Worktree / branch | Owns | Units |
+|---|---|---|---|
+| **F** foundation and platforms | `.worktrees/y3-f` / `y3-f-found` | NTFS §2 (shared interface), §8, §9, §10.2; APFS §8; `tools/y3/` | F0 F1 F2 F3 F4 |
+| **N** NTFS writer | `.worktrees/y3-n` / `y3-n-ntfs` | NTFS §3 to §6, §10.1, §10.3 | N0 N1 N2 N3 N4 N5 N6 |
+| **S** NTFS security, bin, app | `.worktrees/y3-s` / `y3-s-secure` | NTFS §7, §11 | S1 S2 S3 |
+| **A** APFS writer | `.worktrees/y3-a` / `y3-a-apfs` | APFS §2 to §7, §9, §10 | A1 A2 A3 A4 A5 A6 A7 |
+
+All four start together. The dependencies below are rebases, not waits, except where a unit says "after".
+
+## Model and advisor
+
+As Y2 (`y2-lanes.md` "Model and advisor"), unchanged: **Sonnet 5.5 with `/advisor opus`**, called only at the three moments (after the reading before choosing an approach, after the same failure twice, before the commit of engine, `unsafe` or shared-file changes), about 3 calls per unit. Subagents: none by default; one at a time, never Opus, "Do not consult the advisor" in every brief.
+
+Most Y3 units are engine units where a subtle mistake corrupts a disk, so the commit-time advisor call (moment 3) is **required for every unit in lanes N and A** and for F1, F4 and S2, with the diff summary and the crash-cut and checker results. Julian may choose an Opus lead session for N2 and A3 (the index writer and the copy-on-write commit, the two hardest units); the table marks them.
+
+## Rules for every session
+
+As Y2's "Rules for every session", with these changes:
+
+- **Read only:** this file, your progress file `.claude/docs/y3-progress/lane-<f|n|s|a>.md`, your design's §0, §1 and the sections your unit names. NTFS lanes read `y3-ntfs-write.md`; lane A reads `y3-apfs-write.md` and the NTFS design's §2 only. The designs are approved: no process skills, no `Explore` / `caveman-explore`; `graphify query` first, then Grep and focused reads.
+- **Never write a real disk.** Every write test runs on images in the scratchpad or `X:\disk-atlas-testing\y3-*`. Julian's own disks are read-only for every lane, including as measurement sources (read them, never enable writing).
+- **Clean room (spec §1 rule 8).** Learn behaviour from documentation (Microsoft's, Apple's *APFS Reference*, the Flatcap NTFS docs, tool manual pages) and from **measuring tools' output** (`chkdsk`, `ntfsfix`, `ntfs-3g` tools, `apfsck`, `mkntfs`, `mkapfs`). Never read or copy ntfs-3g, Linux ntfs3, apfsprogs or Apple source code. A measurement goes under the design's "Changes during build" with how it was measured (as X9 C2a did for the HFS order).
+- **WSL** (kali-linux): root is allowed (`wsl -d kali-linux -u root`) for installs and loop devices only (F0, F3). Keep Linux builds in a target dir under the WSL home.
+- **chkdsk.** Images for Windows' check go into `X:\disk-atlas-testing\y3-queue\` as fixed VHDs with `<name>.expect.json` (NTFS §10.2). Julian runs `tools\y3\check-ntfs.ps1` elevated at checkpoints. A unit whose images have no clean report yet is **"done pending chkdsk"** in its progress file and the lane goes on; a failed report reopens the unit first thing in the lane's next session. Ask Julian for a run (`ordo status "ASK chkdsk queue: <n> images"`) when a lane has three or more pending.
+- **Crash cuts and checkers are the tests that matter.** Lean policy still holds (valid, malformed, hostile per building block), plus: every operation kind gets its crash-cut test and a pass of our checker and the outside checker (NTFS: WSL tools + queue; APFS: `apfsck`).
+- **Builds**, **running the app**, **screenshots**, **UI lock**, **commits**, **ordo status** and the hand-off block: exactly as Y2 (`y2-lanes.md`), with `y3` in every name (`DISK_ATLAS_INSTANCE='y3-<lane>'`, profiles under `X:\disk-atlas-testing\profiles\y3-<lane>`, session names `[Y3 - <F|N|S|A>] Disk Atlas`, `tools\y3\launch-lane.ps1`).
+- **Stop and ask Julian** (phone notification, then the next unblocked unit): a measurement contradicts the design; chkdsk or `apfsck` rejects something the design says is valid and the advisor agrees the design is wrong; a real disk contradicts APFS §7.3; a GPUI patch; anything that would write a real disk.
+
+```
+NEXT: <next unit id> (the manager relaunches; by hand: tools\y3\launch-lane.ps1 -Lane <X> -Unit <id>)
+MODEL: sonnet   ADVISOR: opus   EFFORT: <medium | high>
+```
+
+## Shared files (one owner each; others rebase on `dev` before touching them)
+
+| File or piece | Owner | Others |
+|---|---|---|
+| `atlas-fs-core` `fs.rs`, `error.rs`, `alloc` | F (F1) | N and A use it once F1 is on `dev`; a change they need is a one-line request in F's progress file, or a small commit after rebasing, with the advisor's moment 3 |
+| `atlas-ntfs` `write/*`, `lib.rs` | N | S adds `pub mod security;` and its hooks in one rebased commit |
+| `atlas-ntfs` `security.rs` and the create path's security hook | S | N3 calls a `SecurityFor` hook that copies the parent's security id until S2 replaces it |
+| `atlas-bitlocker` | F (F4) | nobody else |
+| `atlas-apfs` | A | nobody else |
+| `disk-atlas-lib` `fs/writable.rs` | F | N3 and A3 add their `Content` arm (one each, rebased) |
+| `io/device/write_guard.rs`, the helper, the platform targets | F | nobody else |
+| `trash_dir` (Y2 H3) | S (NTFS variant) | A uses the HFS+ rule for APFS (one arm) |
+| `state/sources/writing.rs`, the confirmation texts | S | A7 adds the APFS lines after S3 is on `dev` |
+| Properties views | S | nobody else |
+| Transfer queue copy path | S (S3: streams, attributes, links) | A7 adds the clone call site after S3 |
+| `tools/y3/` | F | others add test images to the queue only |
+
+Order inside lanes: **F** does F0, then F1 (first to `dev`: N3, S2 and A3 rebase on it), then F2, F3, F4. **N**: N0, N1, N2 need nothing from F; N3 after F1 is on `dev`. **S**: S1 needs nothing; S2 after N3 is on `dev`; S3 after S2. **A**: A1, A2 need nothing; A3 after F1 is on `dev`.
+
+## Start prompts
+
+As Y2: `tools/y3/start-all.ps1` in the ordo pane `y3-manager` opens `y3-f`, `y3-n`, `y3-s`, `y3-a`, starts each lane's first unit and runs `tools/y3/manager.ps1`. The `tools/y3/` scripts are `tools/y2/`'s with the lane letters, names and units of this file (made by F0, or by the Y3 setup step below). Prompt:
+
+```
+Lane <F|N|S|A> of .claude/docs/y3-lanes.md. Do unit <id> only. Read the Rules there, then .claude/docs/y3-progress/lane-<lane>.md if it exists, then your design's §0, §1 and the sections your unit names. The design is approved: no process skills. Use the advisor at the moments the Rules name. End with the hand-off block and the ordo status the Rules name.
+```
+
+**Y3 setup (before the lanes, after Y2's Z):** one Sonnet session (low) in the main checkout makes `tools/y3/` from `tools/y2/`, creates `y3-progress/`, and points `.claude/CLAUDE.md` at this file. Then Julian runs `tools\y3\check-ntfs.ps1 -Make` elevated once (F0 writes the script; the setup session can start F0 itself if Julian prefers one session).
+
+## Units
+
+| Unit | Work | Design | Effort |
+|---|---|---|---|
+| **F0** | WSL setup as root (ntfs-3g 2026.9, apfsprogs); `tools\y3\check-ntfs.ps1` (queue, `-Make` base VHDs, read-only attach decision); `tools/y3/` scripts if the setup did not | NTFS §10.2 | medium |
+| F1 | Shared interface, errors, `alloc::Bitmap`, `remove_name` | NTFS §2 | high |
+| F2 | Fixed VHDs and UDIF raw DMGs as writable images; the guard for NTFS, BitLocker and APFS partitions | NTFS §8, APFS §8 | high |
+| F3 | macOS `authopen` + DiskArbitration target ("not driven"); Linux udisks2 + direct target, loop-device run | NTFS §8 | high |
+| F4 | BitLocker reading proven on Windows-made VHDs; `BitLockerTarget` and its refusals | NTFS §9 | high |
+| **N0** | Measurements; `$Volume`, `$LogFile`, `hiberfil.sys` readers; the refusals | NTFS §3, §4.1 | high |
+| N1 | Clusters, runs encoder, record encoder, MFT allocation and growth, attribute lists | NTFS §5.1–5.3, 5.5 | high |
+| N2 | The index B+ tree writer, four collations (**Opus lead suggested**) | NTFS §5.4 | high |
+| N3 | Writable mount, reset and dirty bit, commit order, Win32 names, the six operations, `check` | NTFS §4, §5.6, §6.6 (names), §10.1 | high |
+| N4 | ADS, hard links, symlinks and junctions, object ids, 8.3 names | NTFS §6.1–6.3, 6.6, 6.8 | high |
+| N5 | LZNT1 compressor, compressed and sparse writes, `set_attributes` | NTFS §6.4, 6.5 | high |
+| N6 | `$UsnJrnl`, quota flag, `ntfs_write` fuzz target | NTFS §6.7, 6.9, §10.3 | medium |
+| **S1** | `$Secure` reader, descriptor model, `FileSystem::security`, the Permissions tab read-only | NTFS §7.1, 7.4 | high |
+| S2 | `$Secure` writing, inheritance on create, `set_security`, the editor, re-inherit below (after N3) | NTFS §7.2–7.4 | high |
+| S3 | The NTFS bin, Enable writing for NTFS, the confirmation, the copy-path carry (after S2) | NTFS §7.5, §11 | high |
+| **A1** | Measurements; the space manager writer and internal pool | APFS §4.3, §5.1, §5.4 | high |
+| A2 | B-tree writer, object map with snapshot retention | APFS §5.2, 5.3 | high |
+| A3 | Transactions, copy-on-write, checkpoints, commit, writable mount and refusals, `check` (**Opus lead suggested**) | APFS §3, §4, §9.1 | high |
+| A4 | The six operations, names and hashing, extent references | APFS §5.4, §6.1, 6.2, §7.1 | high |
+| A5 | Hard links, symlinks, xattrs, sparse, the xattr carry | APFS §6.3–6.6 | high |
+| A6 | Clones and the clone path; snapshots kept and its measurement | APFS §7.2, 7.3 | high |
+| A7 | Engine and app wiring, `apfs_write` fuzz target, `mac-check.sh` | APFS §9.3, §10 | medium |
+
+## Unit Z: when all four lanes are done
+
+One Sonnet session (medium) on `dev` in the main checkout: `cargo fmt --all --check`, workspace clippy `-D warnings`, `cargo test --workspace` once, `graphify update .`, **a last chkdsk queue for Julian with one image per NTFS feature and the `apfsck` run of every APFS harness**, dark and light screenshots of each changed screen (the Permissions tab, the confirmations), the docs site (as Y2's Z: NTFS and APFS write behind Experimental, **preview** deploy, link to Julian), then `y3-progress/hand-check.md` for Julian: one line per NTFS feature of §0 on a VHD in Windows, BitLocker on a Windows-made VHD, macOS NTFS and the Mac APFS run as "not driven" lines, and APFS "stays Experimental until a Mac run". It updates the roadmap's Y3 entry and removes the Y3 worktrees once Julian says so. Progress file `y3-progress/lane-z.md`; hand-off at 80k as Y2's Z.
+
+## Open points for Julian's review of this draft
+
+- The **AFP stream mapping** (Mac Finder info and resource forks stored as `AFP_AfpInfo` / `AFP_Resource` streams on NTFS, and back on APFS): NTFS §11, APFS §6.4. Keep it, or drop forks on copies to NTFS as Windows' own copy does?
+- **Opus leads for N2 and A3**, or Sonnet + advisor throughout as Y2.
+- **Four lanes** with N as the long one (7 units). Splitting N further would put two sessions in `atlas-ntfs::write` at once; this draft does not.

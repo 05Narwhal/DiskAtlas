@@ -1,0 +1,350 @@
+# Y3 N: writing NTFS
+
+Spec: `y2-formats-tabs-drag.md` §0.2 (the answers marked Y3) and §8 A0. Plan: `../y3-lanes.md` lanes F, N and S. Written by the Opus lead in unit A0, 2026-11-28, from `atlas-ntfs` (read module by module), `x4-resident-media-ntfs.md` §5, `x9-hfs-write.md` (the writable interface and the HFS writer it proved), the public NTFS documentation (Microsoft's file system and security docs, the Flatcap / Linux-NTFS project documentation, ntfs-3g's manual pages) and Julian's answers below. A builder who finds this design wrong stops and writes it under "Changes during build" (design README rule 4).
+
+**Bar.** Every written image passes our checker (§10.1), `ntfsfix -n` and the ntfs-3g tools in WSL, **and Windows' own `chkdsk` in read-only mode** on the image attached read-only, with Windows reading back the same bytes, streams and ACLs (§10.2). Writing stays behind Experimental and "Enable writing…" (Y2 H1). NTFS writing can leave Experimental once Julian has run it on real disks for a while: that is his call, not a unit's.
+
+**Intent.** NTFS volumes that Windows does not have mounted (images, VHDs, raw unmounted partitions, unlocked BitLocker volumes, and every NTFS disk on macOS and Linux) become writable with everything a Windows user expects to survive: streams, links, compression, sparse files, the USN journal, 8.3 names, permissions and the Recycle Bin.
+
+**Non-goals.** Writing records to `$LogFile` (Julian, A0: the log is reset, §4). Formatting, resizing or defragmenting. Creating or changing EFS-encrypted content. Transactional NTFS. Quota accounting (§6.9). NTFS 1.x and 3.0 volumes (read-only). Writing to a volume the host OS has mounted (Windows: through Windows, as today; macOS and Linux: unmounted first, §8).
+
+## §0 Julian's answers
+
+From Y2 (2026-11-28, kept for A0):
+
+- The NTFS writer is used for images, raw unmounted volumes, and every NTFS disk on macOS and Linux. A Windows-mounted NTFS volume keeps going through Windows.
+- "Full" for the first version: the core plus ADS, hard links, reparse points (symlinks, junctions), LZNT1 compressed and sparse files, `$UsnJrnl` records, 8.3 names, `$Secure` inheritance and ACL editing in Properties.
+- Checked by Windows `chkdsk` on a VHD and by `ntfsfix -n` in WSL.
+- Experimental off: foreign volumes are read-only and "Enable writing" is hidden.
+- Foreign bin: the existing `$RECYCLE.BIN\<SID>` most recently used, else the disk's first user's.
+
+From A0 (2026-11-28):
+
+- **`$LogFile`: reset to a clean empty log when writing starts, the volume's dirty bit set while writing, crash-safe write order.** A crash means chkdsk on the next Windows mount, never corruption. Our own log records are a later stage, not Y3.
+- **Unlocked BitLocker volumes are writable in Y3** (§9): `atlas-bitlocker` gets an encrypting target.
+- **chkdsk:** lanes queue written images; Julian runs `tools\y3\check-ntfs.ps1` elevated at checkpoints (§10.2). Until a report exists, a unit is "done pending chkdsk".
+- **WSL root** (`wsl -d kali-linux -u root`) is allowed for installs (apfsprogs, ntfs-3g upgraded from 2022.10 to 2026.9) and for loop devices.
+
+## §1 Where the code lives (rule 10)
+
+| Crate | Gets |
+|---|---|
+| `atlas-fs-core` | The interface additions of §2 (shared with APFS, built in lane F unit F1). `alloc::Bitmap`: a generic run allocator over a bitmap view with a bit order parameter (NTFS and APFS are LSB first). HFS keeps its own allocator: it works and is not touched. |
+| `atlas-ntfs` | `write/` (new): `volume` (the writable mount, refusals, commit), `alloc` (clusters over `$Bitmap`), `mft` (record allocation, `$MFT` growth, `$MFTMirr`), `record` (the record encoder, attribute placement, attribute lists, fixups), `index` (the index B+ tree writer and its collations), `runs` (the mapping-pairs encoder), `data` (streaming into clusters, sparse, compressed), `lznt1` (the compressor), `names` (Win32 rules, 8.3 generation), `usn` (`$UsnJrnl` records), `logfile` (the clean check and the reset), `recycle` (the `$I`/`$R` format). `security` (new, lane S): the security descriptor model, `$Secure` reading and writing, inheritance. `check` (our checker). Readers gain what writing needs (`$Volume` information, `$LogFile` restart pages, `$Secure`, `$Extend` files). |
+| `atlas-bitlocker` | `write`: `BitLockerTarget: BlockTarget`, the encrypting sector layer (§9). |
+| `disk-atlas-lib` | `fs::writable` mounts NTFS (`Content::Ntfs`); NTFS joins `writable_formats()` (Y2 H1); `trash_dir`'s NTFS variant gets its writer (Y2 H3 left the choice rule and a test); the write guard accepts NTFS and BitLocker partitions (§8); fixed VHDs become writable images (§8). The platform device targets for macOS and Linux (§8, shared with APFS). |
+| `disk-atlas-helper` | Nothing new in its protocol: `OpenDeviceWritable` already exists (X9 C6a). Its guard learns the new partition types through the engine's `check_write_range`. |
+| `disk-atlas` (app) | NTFS in "Enable writing…", the confirmation text (§11), Properties' Permissions tab (§7.4), copy paths that carry streams, attributes, sparse ranges and links (§11). |
+
+## §2 The interface additions (`atlas-fs-core`, lane F, unit F1)
+
+X9's `FileSystemWrite` stays as it is. New methods are added **with default bodies that return `Error::Unsupported`**, so the HFS writers compile unchanged and the app asks `write_support` before it offers anything:
+
+```rust
+pub trait FileSystemWrite: Send + Sync {
+    // X9: write_support, create_dir, create_file, overwrite, rename, remove, check_name, close.
+
+    /// create_file with the facts a copy carries. Default: create_file, then set_attributes
+    /// for what it can, and Unsupported if `holes` or `compress` asks for more.
+    fn create_file_with(&self, parent: NodeId, name: &str, data: &mut dyn std::io::Read,
+                        spec: &NewFile, progress: &mut dyn FnMut(u64) -> ControlFlow<()>) -> Result<NodeId>;
+    /// Named streams (NTFS ADS, APFS and HFS+ extended attributes).
+    fn write_xattr(&self, node: NodeId, name: &str, data: &mut dyn std::io::Read, len: u64,
+                   progress: &mut dyn FnMut(u64) -> ControlFlow<()>) -> Result<()>;
+    fn remove_xattr(&self, node: NodeId, name: &str) -> Result<()>;
+    /// A hard link: one more name for `node`.
+    fn link(&self, node: NodeId, new_parent: NodeId, name: &str) -> Result<()>;
+    /// Removes one name of a node (the one the user reached it by). Default: `remove(node)`
+    /// when the node has one name, else Unsupported. The app calls this instead of `remove`.
+    fn remove_name(&self, parent: NodeId, name: &str) -> Result<()>;
+    /// A symbolic link (and on NTFS, with `LinkKind::Junction`, a junction).
+    fn create_link(&self, parent: NodeId, name: &str, target: &str, kind: LinkKind,
+                   times: &NewTimes) -> Result<NodeId>;
+    fn set_times(&self, node: NodeId, times: &SetTimes) -> Result<()>;
+    /// Read-only, hidden, system, archive; on NTFS also compressed (rewrites the data).
+    fn set_attributes(&self, node: NodeId, attrs: FileAttributes) -> Result<()>;
+    /// Security: the raw self-relative descriptor (NTFS). APFS and HFS+ say Unsupported.
+    fn set_security(&self, node: NodeId, descriptor: &[u8], apply: ApplySecurity) -> Result<()>;
+    /// An instant copy that shares the data (APFS clones). NTFS says Unsupported.
+    fn clone_file(&self, node: NodeId, new_parent: NodeId, name: &str) -> Result<NodeId>;
+}
+
+pub struct NewFile { pub len: u64, pub times: NewTimes, pub attributes: Option<FileAttributes>,
+                     /// Byte ranges that are holes (sorted, disjoint, inside len). Data in them is not read.
+                     pub holes: Vec<Range<u64>>,
+                     /// None: as the parent folder says (NTFS: inherits the folder's compressed flag).
+                     pub compress: Option<bool> }
+pub struct SetTimes { pub created: Option<Timestamp>, pub modified: Option<Timestamp>,
+                      pub accessed: Option<Timestamp>, pub changed: Option<Timestamp> }
+pub enum LinkKind { Symlink { directory: bool }, Junction }
+pub enum ApplySecurity { ThisItem, ThisItemAndInheritors }   // the second re-inherits below (§7.3)
+pub struct FileAttributes(pub u32);  // the Windows FILE_ATTRIBUTE_* bits; other formats map what they have
+```
+
+`WriteSupport` gains `links: Allowed`, `streams: Allowed`, `security: Allowed`, `clone: Allowed` (all `No` by default). On the read side, `FileSystem` gains `fn security(&self, node) -> Result<Option<Arc<[u8]>>>` (default `Ok(None)`), the raw self-relative descriptor; `atlas_ntfs::security` parses it, and the app depends on that module for the Permissions tab.
+
+New `Error` variants: none needed beyond X9's (`ReadOnly`, `NoSpace`, `AlreadyExists`, `InvalidName`, `NotEmpty`). `NoSpace.what` gains `"MFT full"`, `"index full"` and `"too many links"`.
+
+## §3 Mounting writable, and the refusals
+
+`atlas_ntfs::mount_writable(Arc<dyn BlockTarget>, WriteOptions) -> Result<NtfsWrite>`: the read mount first, then these checks, each a `ReadOnly { reason }` the UI shows. All are read-only checks and come **before any write**.
+
+| Refused when | Reason shown |
+|---|---|
+| NTFS version is not 3.1 (`$Volume` `$VOLUME_INFORMATION` major.minor) | "This NTFS version (x.y) is read-only in Disk Atlas" |
+| `$Volume` flags: dirty (0x0001), resize log file (0x0002), upgrade on mount (0x0004), delete USN underway (0x0010), chkdsk underway (0x4000) | "Windows marked this volume as needing a check: run chkdsk on Windows first" (or the specific flag) |
+| `$LogFile` is not clean (§4.1) | "Windows did not shut this volume down cleanly. Open it on Windows and shut down fully" |
+| `hiberfil.sys` in the root starts with `hibr` or `HIBR` (any case) | "Windows is hibernated or used Fast Startup on this volume. Start Windows, then shut down fully (Shift + Shut down)" |
+| `$MFTMirr` differs from the first `$MFTMirr`-length records of `$MFT` (after fixups) | "The MFT and its mirror disagree: run chkdsk on Windows" |
+| The backup boot sector (the volume's last sector) is missing or differs in the fields the reader uses | as above |
+| `$UpCase` missing or not 65,536 units (the reader's `fallback` was used) | "This volume's case table is damaged" |
+| `$Bitmap` marks free a cluster that a metadata file uses (`$MFT`, `$MFTMirr`, `$LogFile`, `$Bitmap`, `$Boot`, `$UpCase`, `$Secure:$SDS`, `$Extend` files). Checked over metadata files only, so the mount stays fast | "The free-space map is damaged: run chkdsk" |
+| `$MFT:$BITMAP` marks free a record that is in use | as above |
+| The target is shorter than the boot sector's sector count + 1 (the backup boot sector) | "The image is shorter than the volume" |
+| Cluster or record geometry the writer does not handle: record size not 1024 or 4096, index block not 4096 | "Unusual volume layout: read-only" |
+| `$Secure`, `$Extend` or `$Extend\$Reparse` missing (every NTFS 3.1 volume has them) | "This volume is missing system files: run chkdsk" |
+
+Per item (`write_support` says why, the app shows it when the action runs):
+
+- **EFS-encrypted files** (`$LOGGED_UTILITY_STREAM` `$EFS`, attribute flag 0x4000): rename, move and delete allowed; content, streams and overwrite refused.
+- **Reparse points other than symlinks and junctions** (deduplication, WOF compression, cloud placeholders, WSL special files, AppExecLink): rename, move and delete allowed (delete also removes the `$R` entry); overwrite and streams refused, since the content lives elsewhere.
+- **The metadata files** (records 0 to 23, `$Extend` and everything in it) and the root's `System Volume Information`: read-only. `$RECYCLE.BIN` is written only through the bin path (§7.5).
+- **Folders with per-directory case sensitivity** (the WSL `setfattr` / `fsutil file setCaseSensitiveInfo` flag): read-only until N0 has measured where Windows stores the flag; if it can be read, writing into them uses binary name comparison.
+
+## §4 Crash safety without the log
+
+### 4.1 `$LogFile`: the clean check and the reset (`write::logfile`)
+
+The reader parses the two restart pages (`RSTR`, or `CHKD` after chkdsk, at offset 0 and at the system page size), with fixups, and the restart area of the newer valid one: LFS version (1.1 or 2.0), `client_in_use_list`, `flags`. **Clean** is: the restart area's "volume is clean" flag (0x0002) is set, or no client is in use (`client_in_use_list == 0xFFFF`), or the whole log is the reset form below. Anything else, and any damage, is not clean (refusal in §3).
+
+**The reset** is the first write of the first operation, before the dirty bit: the log becomes the form Windows itself treats as "empty, initialise on next mount". ntfs-3g's documentation describes filling the log with `0xFF`; Windows may also accept clean restart pages with the rest `0xFF`. **N0 measures which form Windows accepts without a repair**: a Windows-formatted VHD, each candidate written by a test tool, attached by Julian's check script, `chkdsk` read-only and a read-write mount followed by a second chkdsk. The accepted form is written down here under "Changes during build" and is the only one the writer uses. A log already in that form is not rewritten.
+
+### 4.2 Dirty and clean
+
+- The first operation, after the reset: set `VOLUME_IS_DIRTY` (0x0001) in `$Volume`'s `$VOLUME_INFORMATION`, write record 3 and its `$MFTMirr` copy, flush. Windows' boot-time autochk and the next mount then run chkdsk if we never clear it.
+- `close()`: flush everything, clear the dirty bit (record 3 and the mirror), flush. As on HFS (X9 §3.4), the engine calls `close()` when the volume closes **and after 2 seconds with no operation**.
+- A commit that fails part-way marks the writer failed (X9 C3a): every later operation and `close()` say `ReadOnly`, the dirty bit stays set.
+
+### 4.3 The commit order
+
+Every operation builds its changes in memory, then commits in one order:
+
+1. File data into newly allocated clusters → flush.
+2. `$Bitmap` and `$MFT:$BITMAP` with this operation's **allocations** only (frees withheld, as X9 C3b) → flush.
+3. MFT records: new and extension records before the records that point at them (a file's record before its parent's index entry; extension records before the base record's attribute list); then index blocks, children before parents; then the `$Secure` streams and indexes, `$Extend` indexes (`$R`, `$O`), `$UsnJrnl` (§6.7) → flush.
+4. If anything was freed: `$Bitmap` and `$MFT:$BITMAP` with the frees → flush.
+5. `$MFTMirr` if records 0 to 3 changed → flush.
+
+A crash at any point leaves at worst leaked clusters or records, an index entry without a file, or a file without an index entry, which chkdsk repairs. Never two files on one cluster. Rename adds the new index entry before removing the old (a crash leaves two names, chkdsk fixes the link count). Delete removes the index entries first, then frees the record, then the clusters.
+
+Every multi-sector structure (records, `INDX` blocks, restart pages) is written with fresh fixups: the update sequence number goes up by one per write (skipping 0 and 0xFFFF), the last two bytes of each 512-byte stride go into the array, the number goes into the strides.
+
+## §5 Building blocks
+
+### 5.1 Clusters (`write::alloc`)
+
+- Over `$Bitmap`'s data through `atlas-fs-core`'s `alloc::Bitmap` (LSB first), loaded lazily per 64 KiB piece, dirty pieces committed in §4.3 steps 2 and 4.
+- Next-fit from a hint, one contiguous run first, else the largest free runs. Up front for the whole length, so `NoSpace` comes before any data.
+- **The MFT zone** (the clusters after the `$MFT` data, an eighth of the volume, as Windows reserves) is avoided for file data until the rest of the volume is full, and used first for `$MFT` growth.
+- Never hands out the boot sector, the backup boot sector or any metadata file's clusters even if the bitmap says free (§3 refuses such a volume anyway).
+- Cap: 4,096 runs per attribute ("too fragmented"), which stays inside the attribute list limits of §5.3.
+
+### 5.2 MFT records (`write::mft`)
+
+- Free records from `$MFT:$BITMAP`. New files and folders get records **from 24 up**; records 16 to 23 are kept for `$MFT`'s own extension records, as Windows does.
+- A reused record keeps its slot and gets **sequence number + 1** (wrapping past 0xFFFF to 1). References to it (`$FILE_NAME` parents, index entries, `$R`, `$O`, the USN records) carry that sequence number.
+- **`$MFT` growth**: when no free record is left, `$MFT`'s `$DATA` grows by 64 records' worth of clusters (from the MFT zone first), `$MFT:$BITMAP` grows to cover them (resident to non-resident when it no longer fits), the new records are initialised as unused records with valid headers and fixups (N0 measures what `mkntfs` and Windows write there), and record 0 and its mirror copy are written in the same commit. If `$MFT`'s run list no longer fits in record 0, it continues in an extension record from 16 to 23 through record 0's attribute list; past that, `NoSpace "MFT full"`.
+
+### 5.3 The record encoder (`write::record`)
+
+- Header for NTFS 3.1: `FILE`, update sequence at 0x30, `$LogFile` LSN 0 (the log is reset), sequence number, link count, first attribute offset, flags (in use, directory, and 0x04/0x08 for `$Extend` index records), bytes used, bytes allocated, base record reference, next attribute id, the record's own number at 0x2C.
+- Attributes **sorted by type, then name (by `$UpCase`), then value for `$FILE_NAME`** as Windows orders them, ids unique in the record, the end marker `0xFFFFFFFF`, every attribute 8-byte aligned.
+- `$STANDARD_INFORMATION` in the 72-byte NTFS 3.x form: four times, attributes, owner id 0, **security id** (§7), quota charged 0, **USN** (§6.7).
+- `$FILE_NAME`: parent reference, four times, allocated and real size, attributes (including 0x10000000 for folders), reparse tag when the file is a reparse point, name length, namespace (§6.6).
+- **Resident or not**: `$DATA` and streams stay resident while the record has room after every other attribute plus 64 bytes of slack; past that they become non-resident and never move back. Folders: `$INDEX_ROOT` resident always; `$INDEX_ALLOCATION` and the index `$BITMAP` once the root overflows (§5.4).
+- **Attribute lists**: when a record overflows, an `$ATTRIBUTE_LIST` is created (resident, non-resident past 1 KiB of list), and attributes move to extension records, the largest non-resident ones first; `$STANDARD_INFORMATION` and `$ATTRIBUTE_LIST` stay in the base. Every attribute, including those in the base, has a list entry. Extension records carry the base reference and the base's sequence number. The reader's `node::Ctx` already reads all of this; the writer keeps `MAX_EXT_RECORDS` and `MAX_LIST_ENTRIES` as its own limits.
+
+### 5.4 The index B+ tree writer (`write::index`)
+
+One writer for every NTFS index: `$I30` (folders), `$Secure:$SDH` and `$SII`, `$Extend\$Reparse:$R`, `$Extend\$ObjId:$O`. Generic over a collation:
+
+| Collation | Used by | Order |
+|---|---|---|
+| `FILE_NAME` (1) | `$I30` | names by `$UpCase`, then by binary units for names equal under folding |
+| `NTOFS_ULONG` (0x10) | `$SII` | 32-bit security id |
+| `NTOFS_SECURITY_HASH` (0x12) | `$SDH` | hash, then security id |
+| `NTOFS_ULONGS` (0x13) | `$R`, `$O` | the key as a sequence of 32-bit words |
+
+- **Nodes**: the root in `$INDEX_ROOT` (resident in the record); below it `INDX` blocks of the index block size in `$INDEX_ALLOCATION`, allocated by the index's own `$BITMAP`. Entries in a node are in collation order; an entry with the "has sub-node" flag carries the VCN of the node of everything smaller; the last entry of every node is the end entry (no key, perhaps a sub-node). **Interior entries are real entries**, unlike HFS.
+- **Insert** in the leaf where the key belongs. A full `INDX` block splits at its median entry, which moves up into the parent; a split of the root moves all root entries into a new `INDX` block and leaves the root with one end entry pointing at it (the "large index" flag 0x01 in the index header). The root grows inside its record until the record is full (§5.3), and only then is it pushed down.
+- **Delete** from a leaf removes the entry. From an interior node, the entry is replaced by its predecessor (the largest entry of its left subtree), then that leaf entry is removed. An `INDX` block that becomes empty is freed: its pointer is removed from the parent (the parent's next entry, or end entry, takes the sub-node of the emptied side) and its bit cleared. A root with only an end entry pointing at one block collapses back to a small index when the block's entries fit the root. **No merging of under-full blocks** beyond that; chkdsk does not demand a fill level (N2 confirms with a fill test).
+- **`$I30` entries duplicate the file's `$FILE_NAME`**: sizes, times and attributes. When a file changes (overwrite, `set_times`, `set_attributes`, a stream that changes the allocated size), the writer updates the `$FILE_NAME` in the record **and** every index entry of that file (one per name), as Windows does on close. A file whose name is both a Win32 and a DOS name has two `$FILE_NAME` attributes and two index entries (§6.6).
+- Every node is validated as the reader validates it before the writer changes it, and the tree depth is capped at the reader's `MAX_INDEX_DEPTH`.
+
+### 5.5 Runs (`write::runs`)
+
+The mapping-pairs encoder, the exact inverse of `runs::RunList::extend`: per run a header byte (offset bytes, length bytes), the length, the **signed delta** of the LCN from the previous run in the fewest bytes, and no offset for a sparse run. Round trip against the reader's decoder for every run shape in its tests, plus random lists (fuzz). The attribute's allocated size, data size, initialized size (= data size for everything we write) and, for compressed and sparse attributes, the compressed size, are set from the runs.
+
+### 5.6 Streaming data (`write::data`)
+
+`create_file_with` and `write_xattr` for non-resident data: allocate all clusters up front (the holes excluded, §6.5), stream `data` straight into them in 1 MiB pieces through the target (rule 11: no temp file, no whole-file buffer), zero the last cluster's tail, report `progress`. On `Break` or an error: free the clusters, write no metadata, return `Cancelled` (X9 §3.6). Small data stays resident (§5.3) and is written with the record.
+
+## §6 Features
+
+### 6.1 Alternate data streams
+
+A named `$DATA` attribute per stream; the name is up to 255 units, case-insensitive by `$UpCase` for duplicates, no `:` or NUL. `write_xattr` replaces a stream (new clusters, then the swap, then the old ones freed, as `overwrite`); `remove_xattr` removes it. A copy from the Windows host into a writable NTFS volume carries every stream (`FindFirstStreamW` in the app's copy path, §11); a copy between NTFS volumes carries them through `xattrs` / `read_xattr`. `Zone.Identifier` is copied like any other stream: Windows' own copy keeps it too.
+
+### 6.2 Hard links
+
+`link` adds a `$FILE_NAME` (the new parent and name) to the record and an `$I30` entry in the new parent, and raises the record's link count. NTFS allows 1,024 names per file: past that, `NoSpace "too many links"`. `remove` of a node with more than one name removes **the name it was reached by** (the app passes the parent: `remove` gets a parent-aware variant, `remove_name(parent, name)`, in F1) and lowers the count; the record and its data go only with the last name. Links to folders are refused (NTFS has none).
+
+### 6.3 Reparse points: symlinks and junctions
+
+- `create_link(Symlink)`: a file (or a folder, for a directory symlink) with `$REPARSE_POINT` tag `IO_REPARSE_TAG_SYMLINK` (0xA000000C): substitute name and print name, the "relative" flag when the target is relative. `create_link(Junction)`: a folder with an empty `$I30` and tag `IO_REPARSE_TAG_MOUNT_POINT` (0xA0000003) with an absolute `\??\X:\…` substitute name.
+- Both set `FILE_ATTRIBUTE_REPARSE_POINT` (0x400) in `$STANDARD_INFORMATION`, the tag in the `$FILE_NAME` and the index entries, and add an entry (tag, record reference) to `$Extend\$Reparse:$R`. Delete removes the `$R` entry.
+- Targets are stored as given and never followed (the reader's rule). The reader's `reparse::tests::symlink` builder becomes the real encoder.
+- A host symlink or junction copied into the volume becomes one (the app reads the host's reparse data); a copy out of the volume is as today.
+
+### 6.4 LZNT1 compressed files (`write::lznt1`, `write::data`)
+
+- **When**: a new file in a folder that has the compressed attribute (0x800) is written compressed, as Windows does; `NewFile.compress` overrides it (a copy from a compressed NTFS file keeps compression). `set_attributes` adding or removing 0x800 rewrites the data. Compression needs a cluster size of 4 KiB or less (Windows' rule); otherwise the file is written plain and the flag is not set.
+- **Units** of 16 clusters (the `$DATA` attribute's compression unit exponent 4, flag 0x0001). Each unit is compressed with the LZNT1 **compressor** (new, built from the format the decompressor's module notes describe: 4 KiB chunks, the flag-byte groups, the displacement/length split by position). A unit that does not shrink by at least one cluster is stored raw (all 16 clusters). A unit of zeros is a hole (no clusters). A compressed unit takes as many clusters as its chunks need and the rest of the unit is a sparse run, which is how the reader tells the three apart.
+- The compressor needs no compatibility beyond "Windows and our reader decompress it to the same bytes": the test is the round trip through `lznt1::decompress_chunks`, `ntfscat` in WSL, and Windows reading the file in the check script (§10.2). Speed: a match finder with a hash chain bounded per position, on the writer's thread pool (one unit per task, written in order): the bar is 200 MB/s on this PC for typical files (traced), so compression never makes a copy feel slower than the disk.
+- Overwrite of a compressed file writes compressed again.
+
+### 6.5 Sparse files
+
+`NewFile.holes` (from the source: the host's allocated ranges by `FSCTL_QUERY_ALLOCATED_RANGES` on Windows and `SEEK_DATA`/`SEEK_HOLE` elsewhere; a foreign source's extents) become sparse runs. The file gets `FILE_ATTRIBUTE_SPARSE_FILE` (0x200) and the attribute's sparse flag (0x8000), allocated size counts only real clusters, and data in the holes is not read. Holes are rounded inward to whole compression units of 16 clusters (Windows' sparse granularity on NTFS); the bytes between are written as zeros. A file whose holes are all smaller than that is written plain.
+
+### 6.6 Names and 8.3 (`write::names`)
+
+- **Win32 rules**, because the volume will be read by Windows: 1 to 255 UTF-16 units; no NUL, control characters 1 to 31, `\ / : * ? " < > |`; no trailing space or dot; not `CON`, `PRN`, `AUX`, `NUL`, `COM1`…`COM9`, `LPT1`…`LPT9` (with or without an extension, any case); not `.` or `..`. Refused names say which rule (`InvalidName`). The POSIX namespace is never written.
+- Duplicates by `$UpCase` case-insensitive comparison over the folder's entries in every namespace. A case-only rename is allowed and rewrites the entry in place.
+- **8.3 names**: generated only where the volume shows it makes them. At mount the writer samples the root and up to 64 folders for files whose long name is not a valid 8.3 name: if any carries a DOS name, the volume generates them (Windows' per-volume `8dot3name` setting is not stored on the volume, so its behaviour is the evidence). Then a new long name that is not 8.3-valid gets a DOS `$FILE_NAME` (namespace 2) beside the Win32 one (namespace 1); a name that already is a valid upper-case 8.3 name is one `$FILE_NAME` in namespace 3. The short name: the long name upper-cased by `$UpCase`, characters outside the 8.3 set dropped, dots but the last removed, first 6 characters + `~1` to `~4`, then first 2 characters + 4 hex digits of a hash of the long name + `~1`, unique in the folder. Windows' own hash is undocumented; chkdsk checks only that DOS names are valid and unique, which this satisfies. Rename regenerates the DOS name; delete removes both.
+
+### 6.7 `$UsnJrnl` (`write::usn`)
+
+- Active when `$Extend\$UsnJrnl` exists with `$Max` (maximum size, allocation delta, journal id, lowest valid USN) and `$J`. Without it the writer writes no records and leaves USN fields at 0.
+- Each operation appends **`USN_RECORD_V2`** records (the format in Microsoft's documentation; V3 only if the volume's existing records are V3, which N0 checks) to the end of `$J`: one per reason Windows logs for that change, with the final `USN_REASON_CLOSE` record: create (`FILE_CREATE`), data (`DATA_EXTEND`, `DATA_OVERWRITE`, `DATA_TRUNCATION`), streams (`NAMED_DATA_*`, `STREAM_CHANGE`), rename (`RENAME_OLD_NAME` then `RENAME_NEW_NAME`), delete (`FILE_DELETE`), times and attributes (`BASIC_INFO_CHANGE`), links (`HARD_LINK_CHANGE`), reparse points, security, compression. Each record's USN is its byte offset in `$J`; the file's `$STANDARD_INFORMATION` USN field is set to its last record's USN.
+- Records never straddle a 4 KiB page of `$J` (Windows pads to the page with zeros). When `$J`'s data passes maximum size + allocation delta, the start of the stream is turned into a sparse run in whole allocation-delta steps and the lowest valid USN in `$Max` moves up: the same trimming Windows does.
+- Disk Atlas's own search index on that volume does not need these records (it is rebuilt when writing ends, X9 C6b); they are for Windows, backup tools and indexers that read the journal.
+
+### 6.8 Object ids
+
+A file with a `$OBJECT_ID` attribute (Windows' link tracking) has an entry in `$Extend\$ObjId:$O`. Delete removes it; copies do not carry object ids (Windows' own copy does not either).
+
+### 6.9 Quotas
+
+When `$Extend\$Quota` shows quota tracking on, the writer sets the quota "out of date" flag in its defaults record, so Windows rebuilds usage on the next mount instead of trusting our counts (N0 confirms the flag's place on a quota-enabled VHD). Our writes never refuse for quota.
+
+## §7 `$Secure`, permissions and the Recycle Bin (lane S)
+
+### 7.1 Reading `$Secure` (`security`)
+
+- `$Secure` (record 9): `$SDS` (the descriptors, each 256 KiB block stored twice, the second copy at +256 KiB), `$SII` (security id → offset in `$SDS`) and `$SDH` (hash, id → offset). An `$SDS` entry header: hash, security id, offset, length, then the self-relative descriptor, entries 16-byte aligned. Both copies are read and compared; a mismatch is reported by the checker, the first valid copy is used.
+- The descriptor model: owner and group SIDs, DACL and SACL with their ACEs (type, flags, mask, SID; the object ACE types read but shown as "special"), control bits (protected, auto-inherited). Every length and count checked (rule 2), ACE count capped at 1,820 (the 64 KiB ACL limit).
+- `FileSystem::security` returns the raw descriptor for a node (from its `$STANDARD_INFORMATION` security id, through `$SII`).
+
+### 7.2 Writing `$Secure`
+
+- A descriptor is stored once: the writer hashes it (the documented hash: for each little-endian 32-bit word, `hash = hash.rotate_left(3) + word`), looks it up in `$SDH` (hash, then a byte compare of the candidates), and reuses its id. Else it appends an entry to `$SDS` (and its mirror copy), with id = the largest id in `$SII` + 1, and inserts the `$SII` and `$SDH` entries (§5.4). `$SDS` grows by 256 KiB pairs. Unused descriptors are never removed (Windows does not either).
+- The file's `$STANDARD_INFORMATION` security id points at it.
+
+### 7.3 Inheritance on create
+
+A new file or folder gets the descriptor Windows would compute from its parent (Microsoft's documented ACE inheritance rules):
+
+- From the parent's DACL (and SACL, if present), the ACEs with `OBJECT_INHERIT_ACE` (files) or `CONTAINER_INHERIT_ACE` (folders) are inherited, marked `INHERITED_ACE`. On a folder, an ACE that inherits to files only keeps `INHERIT_ONLY_ACE`; `NO_PROPAGATE_INHERIT_ACE` stops after one level. Generic rights are mapped to file rights (the documented generic mapping).
+- `CREATOR OWNER` (S-1-3-0) and `CREATOR GROUP` (S-1-3-1) ACEs become ACEs for the new item's owner and group; on folders the creator ACE also stays as an inherit-only ACE.
+- **Owner and group are the parent's** (there is no logged-on Windows user on the machine that writes). So a file copied into a user's folder belongs to that user when the disk goes back to their PC.
+- A parent marked protected still passes its inheritable ACEs on (protection is about what it receives).
+- Tests: the inheritance of a set of folder descriptors measured on a Windows VHD (the check script dumps `icacls` for folders it creates with Windows and for the same structure our writer creates; they must match).
+
+### 7.4 ACL editing in Properties (app, lane S)
+
+- A **Permissions** tab in Properties for items on NTFS volumes Disk Atlas reads (read-only when writing is off): owner, then the ACEs grouped by principal with the simple rights (Full control, Modify, Read & execute, List folder contents, Read, Write, Special) as Windows' Security tab shows them, inherited ACEs greyed with "Inherited from <folder>", and an **Advanced** view with every ACE raw (type, flags, mask in hex, applies to).
+- With writing on: add a principal, remove one, change its allow/deny boxes, change the owner, **disable inheritance** (convert inherited to explicit, or remove them), **replace all child permissions** (`ApplySecurity::ThisItemAndInheritors`, a background walk with progress that re-inherits below, through the transfer queue). Each change is one `set_security` call, confirmed by the same modal as other writes when it touches more than one item.
+- **Principals**: well-known SIDs by name everywhere (Everyone, Authenticated Users, Users, Administrators, SYSTEM, CREATOR OWNER, TrustedInstaller…, from Microsoft's well-known SID list); on Windows, `LookupAccountSidW` / `LookupAccountNameW` for the rest (the one new `unsafe` of lane S, behind `// SAFETY:`); on macOS and Linux, other SIDs show as `S-1-5-21-…` strings and a principal is added by SID string.
+- Design per `ui-design.md` and the design-quality rules: dark and light, animated state changes, no clipped text at 640 px.
+
+### 7.5 The NTFS Recycle Bin (`write::recycle`, the `trash_dir` NTFS variant)
+
+- Y2 H3's `trash_dir` already chooses `\$RECYCLE.BIN\<SID>` (the most recently modified existing SID folder; else the owner SID of the root's first folder whose owner is a user SID `S-1-5-21-…`; else the local Administrators SID). Y3 writes into it.
+- **Delete to bin**: the item is **renamed** (no copy) to `$R` + six random characters from `A-Z0-9` + its extension, inside the SID folder, and a file `$I` + the same six + extension is created with the Windows 10 layout: version 2 (u64), original size (u64), deletion time (FILETIME), path length in units including the NUL (u32), the original path in UTF-16. The original path's drive letter is the letter in the newest existing `$I` file of that bin (that PC's letter for the disk), else `D:`. Windows then lists and restores it.
+- If `$RECYCLE.BIN` or the SID folder is missing, it is created as Windows creates it (hidden and system attributes; the SID folder's descriptor and its `desktop.ini`): N0's measurement VHD has one made by Windows, and S copies its layout exactly.
+- Shift+Delete stays "delete permanently" with the modal (Y2).
+
+## §8 Platforms, devices and images (lane F)
+
+- **Images**: raw images and partitions in them (as X9), plus **fixed VHDs** (the data area before the 512-byte footer; the footer is never written), so the chkdsk harness and users' VHDs both work. Dynamic VHD, VHDX, VMDK and VDI stay read-only in Y3.
+- **Windows disks**: an NTFS partition Windows has mounted keeps going through Windows (W1, unchanged). A raw write goes through the helper's `OpenDeviceWritable` (X9 C6a), whose guard (`check_write_range`) now also accepts a range that is exactly one partition of type GPT basic data (`EBD0A0A2-B9E5-4433-87C0-68B6B72699C7`) or MBR `0x07` **whose content is NTFS or BitLocker**, on a disk where no Windows volume has an extent (unchanged rule: fail closed). In practice: disks Windows has offline, and NTFS inside images. The helper's service description adds "and NTFS volumes Windows has not mounted".
+- **macOS** (built from Apple's documentation, "not driven", a hand-check line): macOS mounts NTFS read-only. "Enable writing…" on an NTFS volume unmounts it first through DiskArbitration (`DADiskUnmount`, the same as `diskutil unmount`), in the confirmation's flow; then the raw device opens writable through **`authopen`** (`/usr/libexec/authopen -stdoutpipe -w -o O_RDWR /dev/rdiskNsM`: macOS's own authorised open, the descriptor comes back over a pipe, no helper of our own). "Turn writing off" closes and remounts (`DADiskMount`).
+- **Linux**: a mounted volume (in `/proc/self/mountinfo`) is refused with "Unmount it first", with an Unmount button through udisks2 (`Filesystem.Unmount`). The device opens writable through **udisks2 `Block.OpenDevice("rw")`** (D-Bus, polkit asks for the password), or directly when the user can already open it (the `disk` group). Tested in WSL: the direct path on a loop device as root (`losetup`); the D-Bus path builds, and runs if WSL's systemd runs udisks2.
+- These targets are shared with the APFS writer (`y3-apfs-write.md` §8) and are lane F's.
+
+## §9 Writing through BitLocker (lane F, `atlas-bitlocker::write`)
+
+- **First, proof of reading**: `atlas-bitlocker` says it is "not yet verified against a real Windows-made volume". Unit F4 reads the BitLocker VHD that `tools\make-bitlocker-test-vhd.ps1` makes (Julian runs it elevated once, X4 F1) for both AES-XTS 128 and 256 and AES-CBC 128 and 256 (the script gets a parameter per method), and every file's hash matches what Windows wrote. Writing waits for that.
+- `BitLockerTarget` implements `BlockTarget` over the unlocked volume: per sector (the FVE sector size), encrypt with the FVEK (XTS: tweak = sector number; CBC: IV = the sector's byte offset encrypted with the FVEK), the exact inverse of the reader's decryption, with read-modify-write for partial sectors. Writes to the first sectors go to their relocated place ("volume header offset"), as reads do.
+- **Refused** (the volume stays read-only): the elephant diffuser methods, Vista volumes, a volume whose encrypted size is less than its size or whose FVE state is not fully encrypted (conversion in progress or paused), and any write that overlaps one of the three FVE metadata blocks (an error that marks the writer failed). The NTFS writable mount through BitLocker also checks that those blocks' clusters are marked used in `$Bitmap`, and refuses if not (F4 measures where Windows accounts for them).
+- Keys stay in `Zeroizing` buffers; the writer gets no new key type.
+- Proof: our writer writes into the BitLocker VHD, the check script unlocks it on Windows (`Unlock-BitLocker` with the test password), runs chkdsk read-only, and compares hashes.
+
+## §10 Tests and the checkers
+
+### 10.1 Our checker (`atlas_ntfs::check`, public)
+
+`pub fn check(source: Arc<dyn BlockSource>) -> CheckReport` (as X9 C3a: problems capped at 100, `is_clean()`). It checks:
+
+- every in-use record: fixups, header, attribute order and ids, attribute lists both ways (every listed attribute exists, every attribute of an extension record is listed), link count = `$FILE_NAME` count;
+- every index: node structure, collation order, sub-node pointers to allocated blocks, the index `$BITMAP` = reachable blocks, depth; every `$I30` entry names an in-use record with a matching `$FILE_NAME` (parent, name, namespace), every `$FILE_NAME` has its entry, DOS and Win32 pairs complete;
+- space: `$Bitmap` = the union of every non-resident attribute's clusters plus the boot sectors, no cluster in two attributes; `$MFT:$BITMAP` = in-use records;
+- `$Secure`: both `$SDS` copies equal, `$SII` and `$SDH` match `$SDS`, every security id in use exists;
+- `$R` entries = the reparse points, `$O` entries = the object ids;
+- `$MFTMirr` = the first records of `$MFT`; the backup boot sector; the `$Volume` flags after `close()` (not dirty), `$LogFile` in the reset or clean form.
+
+### 10.2 The outside checkers
+
+- **WSL** (kali-linux; lane F's F0 upgrades ntfs-3g to 2026.9 as root): `ntfsfix -n` (the log, the mirror, the dirty flag), `ntfsls -laR` (listing equals ours), `ntfscat` (content and streams, hashed), `ntfssecaudit` (the `$Secure` audit), `ntfsinfo`. Base images from `mkntfs` (with `-C` for a compressed root, `-c` per cluster size) and from Windows (below).
+- **Windows, by Julian** (§0): `tools\y3\check-ntfs.ps1`, run elevated at checkpoints. Lanes write each image as a fixed VHD into `X:\disk-atlas-testing\y3-queue\` with `<name>.expect.json` (files, hashes, streams, attributes, links, expected `icacls` lines, expected USN reasons). The script, for each: `Mount-DiskImage -Access ReadOnly`, `chkdsk <letter>:` (read-only, no `/f`; fails on anything but "found no problems"), `Get-FileHash` and `Get-Item -Stream *` for every expected file, `icacls`, `fsutil usn readjournal`, `fsutil reparsepoint query`, then dismount, writing `<name>.report.txt` and a summary line to `y3-queue\summary.md`. With `-Make` it first creates the base VHDs Windows formats (4 KiB and 64 KiB clusters, a compressed folder, 8.3 on and off, USN journal on, quotas on, a `$RECYCLE.BIN` with an item, a few ACL'd folders, a BitLocker VHD per method). If read-only attach stops chkdsk from running, the script attaches a copy read-write instead (F0 decides, written here).
+- A unit is **done pending chkdsk** until its images have a clean report; the progress file says which.
+
+### 10.3 Unit tests and fuzzing (lean)
+
+- Per building block, the hostile and boundary cases: an index split at every entry position of a full block, root push-down and collapse, a delete of an interior entry, an emptied leaf; the record encoder at exactly full and one byte past (attribute list created); runs round trip; the cluster allocator over a full bitmap, one-cluster holes and the run cap; LZNT1 round trip on random, zero, incompressible and 4 KiB-boundary data; 8.3 collisions past `~4`; names at 255 units and every forbidden form; a `$Secure` lookup that hits a hash collision.
+- Crash cuts: a target that stops after N writes, for N over every write of an operation: our reader mounts the image, our checker reports only leaks or a missing name (never a shared cluster or a broken index), and `ntfsfix -n` runs.
+- `fuzz/fuzz_targets/ntfs_write.rs`: random operation sequences on an in-memory base image, then re-mount, check and re-read every file. Random disk bytes: the writable mount refuses or works, never panics.
+
+## §11 The app
+
+- NTFS in "Enable writing…" (behind Experimental, Y2 H1) for volumes on writable images and disks, greyed with the refusal reason otherwise. The confirmation (Y2's modal): Disk Atlas will change this disk; back it up first; **"Disk Atlas does not use NTFS's log: if the disk is removed while writing, Windows checks it the next time it is connected"**; for BitLocker "the disk stays encrypted"; on macOS "macOS will unmount the disk while writing is on". Buttons: Cancel (default), Enable writing.
+- The copy path into an NTFS volume carries streams, attributes (read-only, hidden, system, archive), times (all four), sparse ranges, compression (from an NTFS source) and links (host symlinks and junctions), through `create_file_with`, `write_xattr`, `create_link` and `link` (a hard-linked set in one copy keeps its links). A copy from HFS+ or APFS carries Finder info and resource forks as streams named `AFP_AfpInfo` and `AFP_Resource`, as Windows' Services for Macintosh did and as macOS's SMB client writes them (so a Mac reads them back over SMB): Julian may veto this at review.
+- Properties: the Permissions tab (§7.4); Streams (exists) gains delete and "save as" with writing on.
+- Delete on a writable NTFS volume goes to its bin (§7.5); everything else as for HFS (Y2).
+
+## §12 Units
+
+| Unit | Lane | Builds | Checks |
+|---|---|---|---|
+| F0 | F | WSL setup as root (ntfs-3g 2026.9, apfsprogs), `tools\y3\check-ntfs.ps1` and its queue format, the `-Make` base VHDs (Julian runs it once), the read-only-attach decision | Julian's first run of `-Make` and an empty check pass |
+| F1 | F | §2 interface, errors, `alloc::Bitmap` in `atlas-fs-core`; `remove_name` | Unit tests; every atlas crate builds |
+| N0 | N | Measurements (§4.1 log reset form, §5.2 new record form, §6.7 USN version, §6.9 quota flag, §3 case-sensitive folders), the `$Volume`, `$LogFile` and `hiberfil.sys` readers, the refusals of §3 | One test per refusal; the measurements written under "Changes during build" |
+| N1 | N | Cluster allocator, runs encoder, record encoder, MFT record allocation and growth, attribute lists | Unit tests §10.3 |
+| N2 | N | Index B+ tree writer with the four collations | Unit tests; the fill test against chkdsk |
+| N3 | N | Writable mount, dirty bit and reset, commit order, names (Win32), create folder, copy in, rename, move, remove, overwrite, `check` | Crash cuts; WSL tools; queued for chkdsk |
+| N4 | N | ADS, hard links, symlinks and junctions with `$R`, object ids, 8.3 names | WSL tools; chkdsk queue |
+| N5 | N | LZNT1 compressor, compressed and sparse writes, `set_attributes` | Round trips; 200 MB/s traced; chkdsk queue with Windows reading the files |
+| N6 | N | `$UsnJrnl` records and trimming; quota flag; `ntfs_write` fuzz target | `fsutil usn readjournal` in the queue; 60 s fuzz on seeds |
+| S1 | S | `security`: the `$Secure` reader, the descriptor model, `FileSystem::security`; the Permissions tab, read-only | Unit tests; screenshot of the tab on a Windows-made VHD |
+| S2 | S | `$Secure` writing, inheritance on create (wired into N3's create path), `set_security`, the editor and "replace all child permissions" (after N3 on `dev`) | `icacls` comparison in the queue; `ntfssecaudit` |
+| S3 | S | The NTFS bin (`$I`/`$R`, missing bin created), the app's Enable writing for NTFS, the confirmation, the copy-path carry of §11 | Windows lists and restores the item (queue); screenshots |
+| F2 | F | Fixed VHD images; the helper guard for NTFS and BitLocker partitions | Guard refusal tests (wrong type, mounted, unknown disk) |
+| F3 | F | macOS `authopen` + DiskArbitration target (compile, "not driven"); Linux udisks2 + direct target | Loop-device run in WSL as root |
+| F4 | F | BitLocker reading proven on Windows-made VHDs (4 methods), then `BitLockerTarget` and its refusals | Hashes match; writes through it pass chkdsk after `Unlock-BitLocker` |
+
+Order and owners: `../y3-lanes.md`.
+
+## Changes during build
+
+(One line each, with the unit.)
