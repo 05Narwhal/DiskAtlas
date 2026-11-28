@@ -229,6 +229,83 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
+    /// A GPT disk holding an HFS+ volume: writing through the partition's
+    /// slice changes only bytes inside the partition. The protective MBR, both
+    /// GPT headers and both entry arrays stay as they were.
+    #[test]
+    fn writing_a_gpt_partition_leaves_the_rest_of_the_disk_alone() {
+        use crate::fs::hfsplus::test_blank::{Blank, blank};
+        use atlas_fs_core::fs::NewTimes;
+        use atlas_partition::Guid;
+        use atlas_partition::gpt::testutil as gpt;
+
+        let volume = blank(&Blank::default());
+        let sectors = volume.len() / 512;
+        let first = 64usize;
+        let last = first + sectors - 1;
+        let total = last + 1 + 33 + 100;
+        let mut disk = gpt::build(
+            512,
+            total,
+            &[gpt::Spec {
+                type_guid: Guid::HFS_PLUS.0,
+                first: first as u64,
+                last: last as u64,
+                name: "Mac",
+            }],
+        );
+        let (start, len) = ((first * 512) as u64, volume.len() as u64);
+        disk[first * 512..first * 512 + volume.len()].copy_from_slice(&volume);
+        let before = disk.clone();
+        let path = temp_path("gpt.img");
+        std::fs::write(&path, &disk).unwrap();
+
+        let target = open_image_writable(&path, start, len).unwrap();
+        let fs = mount_writable(target, Content::HfsPlus, 0).unwrap();
+        let writer = fs.writer().unwrap();
+        let root = fs.root();
+        let dir = writer
+            .create_dir(root, "inside", &NewTimes::default())
+            .unwrap();
+        writer
+            .create_file(
+                dir,
+                "f.txt",
+                &mut &b"hello"[..],
+                5,
+                &NewTimes::default(),
+                &mut |_| std::ops::ControlFlow::Continue(()),
+            )
+            .unwrap();
+        writer.close().unwrap();
+        drop(fs);
+
+        let after = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(after.len(), before.len());
+        let (lo, hi) = (start as usize, (start + len) as usize);
+        assert_eq!(
+            after[..lo],
+            before[..lo],
+            "bytes before the partition changed"
+        );
+        assert_eq!(
+            after[hi..],
+            before[hi..],
+            "bytes after the partition changed"
+        );
+        assert_ne!(after[lo..hi], before[lo..hi], "the volume was not written");
+        // The map still reads the same way.
+        let map = atlas_partition::read(&crate::io::block::MemSource::new(after))
+            .unwrap()
+            .unwrap();
+        assert!(map.damage.is_empty());
+        assert_eq!(
+            (map.partitions[0].start, map.partitions[0].len),
+            (start, len)
+        );
+    }
+
     #[test]
     fn other_image_formats_and_missing_files_are_refused() {
         let path = temp_path("disk.vhdx");

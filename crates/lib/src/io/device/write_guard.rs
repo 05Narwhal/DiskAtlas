@@ -59,6 +59,10 @@ pub struct MapEntry {
 pub enum Layout<'a> {
     /// A partition map with these partitions.
     Map(&'a [MapEntry]),
+    /// A partition map the reader could only partly use (a bad header copy or
+    /// entries it dropped): a dropped entry may overlap the range, so nothing
+    /// on such a disk is written.
+    Damaged,
     /// No partition map; the two bytes at byte 1024 of the disk.
     Bare {
         /// The bytes at offset 1024.
@@ -128,6 +132,7 @@ pub fn check_write_range(
         return Err("Windows has a volume on this disk, so writing to it is not allowed");
     }
     match layout {
+        Layout::Damaged => Err("the disk's partition map is damaged: run a disk check first"),
         Layout::Map(entries) => {
             let mut exact = entries.iter().filter(|e| e.start == start && e.len == len);
             let Some(entry) = exact.next() else {
@@ -198,8 +203,13 @@ pub fn check_writable(
     let decided = match &map {
         Some(map) => {
             let entries = map_entries(map);
+            let layout = if map.damage.is_empty() {
+                Layout::Map(&entries)
+            } else {
+                Layout::Damaged
+            };
             check_write_range(
-                Layout::Map(&entries),
+                layout,
                 on_disk,
                 source.sector_size(),
                 source.len(),
@@ -424,5 +434,89 @@ mod tests {
         // A disk too short to hold a signature does not panic.
         let tiny = MemSource::new(vec![0u8; 1024]);
         assert!(check_writable(&tiny, disk, &[], 0, 1024).is_err());
+    }
+
+    /// A GPT disk with one HFS+ partition at sectors 64..=575 and one
+    /// Windows partition at 600..=699.
+    fn gpt_disk() -> Vec<u8> {
+        gpt::build(
+            512,
+            4096,
+            &[
+                gpt::Spec {
+                    type_guid: Guid::HFS_PLUS.0,
+                    first: 64,
+                    last: 575,
+                    name: "Mac",
+                },
+                gpt::Spec {
+                    type_guid: Guid::MICROSOFT_BASIC_DATA.0,
+                    first: 600,
+                    last: 699,
+                    name: "Win",
+                },
+            ],
+        )
+    }
+
+    #[test]
+    fn a_hybrid_mbr_never_beats_the_gpt_it_sits_in_front_of() {
+        // A hybrid MBR: the protective entry plus an Apple (0xAF) entry that
+        // disagrees with the GPT about where the HFS partition is.
+        let disk_path = Path::new(r"\.\PhysicalDrive3");
+        let mut bytes = gpt_disk();
+        put(&mut bytes[..512], 0, 0x00, 0xEE, 1, 4095);
+        put(&mut bytes[..512], 1, 0x00, 0xAF, 1000, 512);
+        let src = MemSource::new(bytes);
+        // The GPT's HFS partition is the one that is used...
+        assert!(check_writable(&src, disk_path, &[], 64 * 512, 512 * 512).is_ok());
+        // ...the MBR's 0xAF range is no partition of the disk...
+        assert!(check_writable(&src, disk_path, &[], 1000 * 512, 512 * 512).is_err());
+        // ...and neither is the area the protective entry covers.
+        assert!(check_writable(&src, disk_path, &[], 512, 4095 * 512).is_err());
+        assert!(check_writable(&src, disk_path, &[], 0, DISK).is_err());
+    }
+
+    #[test]
+    fn a_protective_mbr_without_a_usable_gpt_writes_nothing() {
+        let disk_path = Path::new(r"\.\PhysicalDrive3");
+        let mut bytes = gpt_disk();
+        // Both copies of the GPT header lose their signature.
+        bytes[512..520].fill(0);
+        let backup = bytes.len() - 512;
+        bytes[backup..backup + 8].fill(0);
+        put(&mut bytes[..512], 0, 0x00, 0xEE, 1, 4095);
+        let src = MemSource::new(bytes);
+        assert!(matches!(
+            check_writable(&src, disk_path, &[], 64 * 512, 512 * 512),
+            Err(Error::ReadOnly { .. })
+        ));
+    }
+
+    #[test]
+    fn a_damaged_gpt_header_copy_refuses_every_write() {
+        let disk_path = Path::new(r"\.\PhysicalDrive3");
+        // The primary header's CRC no longer matches: the reader falls back to
+        // the backup and records damage. The range itself is still listed.
+        let mut bytes = gpt_disk();
+        bytes[512 + 40] ^= 0xFF;
+        let src = MemSource::new(bytes);
+        let map = atlas_partition::read(&src).unwrap().unwrap();
+        assert!(!map.damage.is_empty());
+        assert!(map.partitions.iter().any(|p| p.start == 64 * 512));
+        assert!(matches!(
+            check_writable(&src, disk_path, &[], 64 * 512, 512 * 512),
+            Err(Error::ReadOnly { .. })
+        ));
+        // A damaged backup header with a good primary is not read at all, and
+        // the write is clamped to the partition, so the backup is never touched.
+        let mut bytes = gpt_disk();
+        let backup = bytes.len() - 512;
+        bytes[backup + 40] ^= 0xFF;
+        let src = MemSource::new(bytes);
+        assert!(check_writable(&src, disk_path, &[], 64 * 512, 512 * 512).is_ok());
+        // The undamaged disk is fine.
+        let src = MemSource::new(gpt_disk());
+        assert!(check_writable(&src, disk_path, &[], 64 * 512, 512 * 512).is_ok());
     }
 }
