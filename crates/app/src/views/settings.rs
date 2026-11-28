@@ -1396,32 +1396,31 @@ impl SettingsView {
             })
             .detach();
         });
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(space::S12)
-            .py(space::S8)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(text::SMALL.size)
-                    .text_color(colors.ink2)
-                    .child(label),
-            )
-            .child(button)
+        Self::card(colors).mt(space::S12).child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(space::S12)
+                .min_h(ROW_HEIGHT)
+                .py(space::S8)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(text::SMALL.size)
+                        .text_color(colors.ink2)
+                        .child(label),
+                )
+                .child(button),
+        )
     }
 
     /// The seven label names, each a button that turns into a text entry.
     fn render_label_names(&mut self, colors: Colors, cx: &mut Context<Self>) -> Div {
-        let mut block =
-            div()
-                .flex()
-                .flex_col()
-                .child(Self::group_head("Label names", true, colors));
-        for colour in crate::state::labels::MENU_ORDER {
+        let mut block = Self::card(colors);
+        for (at, colour) in crate::state::labels::MENU_ORDER.into_iter().enumerate() {
             let id = LABEL_IDS[usize::from(colour)];
             let (change_focus, reset_focus) = self.key_handles(id, cx);
             let editing =
@@ -1497,10 +1496,9 @@ impl SettingsView {
                     .items_center()
                     .justify_between()
                     .gap(space::S12)
-                    .min_h(sizes::CONTROL)
+                    .min_h(ROW_HEIGHT)
                     .py(space::S4)
-                    .border_b_1()
-                    .border_color(colors.line)
+                    .when(at > 0, |line| line.border_t_1().border_color(colors.line))
                     .child(
                         div()
                             .flex()
@@ -1518,7 +1516,12 @@ impl SettingsView {
                     .child(side),
             );
         }
-        div().mt(space::S24).child(block)
+        div()
+            .mt(space::S24)
+            .flex()
+            .flex_col()
+            .child(Self::group_head("Label names", true, colors))
+            .child(block)
     }
 
     fn note_key_move(&mut self) {
@@ -2679,43 +2682,39 @@ impl SettingsView {
             .gap(space::S12)
             .min_h(ROW_HEIGHT)
             .py(space::S8)
+            .relative()
+            // The "changed" dot sits in the card's left gutter, so the label, the help and a
+            // control that wrapped under them share one left edge.
+            .when(!is_default, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .left(-(space::S8 + metrics::DOT))
+                        .top(space::S16 + space::S2)
+                        .size(metrics::DOT)
+                        .rounded_full()
+                        .bg(colors.ink3),
+                )
+            })
             .child(
                 div()
                     .flex_grow()
                     .flex_basis(LABEL_MIN_WIDTH)
                     .min_w(LABEL_MIN_WIDTH)
                     .flex()
-                    .flex_row()
-                    .items_start()
-                    .gap(space::S8)
+                    .flex_col()
                     .child(
-                        // Always there, so a label does not move when it differs from its default.
                         div()
-                            .flex_none()
-                            .mt(space::S4 + space::S2)
-                            .size(metrics::DOT)
-                            .rounded_full()
-                            .when(!is_default, |dot| dot.bg(colors.ink3)),
+                            .text_size(text::BODY.size)
+                            .text_color(colors.ink)
+                            .child(def.label),
                     )
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(text::BODY.size)
-                                    .text_color(colors.ink)
-                                    .child(def.label),
-                            )
-                            .child(
-                                div()
-                                    .text_size(text::SMALL.size)
-                                    .text_color(colors.ink2)
-                                    .line_clamp(2)
-                                    .child(def.help),
-                            ),
+                            .text_size(text::SMALL.size)
+                            .text_color(colors.ink2)
+                            .line_clamp(2)
+                            .child(def.help),
                     ),
             )
             .child(
@@ -2785,17 +2784,16 @@ impl SettingsView {
     }
 
     /// A line of the keyboard lists: the name on the left, the keys on the right.
-    fn key_line(colors: Colors, name: &'static str, keys: Div) -> Div {
+    fn key_line(colors: Colors, name: &'static str, keys: Div, first: bool) -> Div {
         div()
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
             .gap(space::S12)
-            .min_h(sizes::CONTROL)
+            .min_h(ROW_HEIGHT)
             .py(space::S4)
-            .border_b_1()
-            .border_color(colors.line)
+            .when(!first, |line| line.border_t_1().border_color(colors.line))
             .child(
                 div()
                     .flex_1()
@@ -2824,12 +2822,13 @@ impl SettingsView {
         let mut body = div().flex().flex_col();
         let mut first = true;
         for (group, commands) in commands_for(&self.query, &saved_of) {
-            let mut block = div()
+            let block = div()
                 .flex()
                 .flex_col()
                 .child(Self::group_head(group, first, colors));
+            let mut card = Self::card(colors);
             first = false;
-            for command in commands {
+            for (at, command) in commands.into_iter().enumerate() {
                 let id = command.id;
                 let slot = Self::key_slot(id);
                 let (change_focus, reset_focus) = self.key_handles(id, cx);
@@ -2890,11 +2889,12 @@ impl SettingsView {
                         this.reset_key(id, cx)
                     }));
                 }
-                let mut line =
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(Self::key_line(colors, command.label, side));
+                let mut line = div().flex().flex_col().child(Self::key_line(
+                    colors,
+                    command.label,
+                    side,
+                    at == 0,
+                ));
                 if let Some((who, why)) = &self.key_notice
                     && *who == id
                 {
@@ -2918,18 +2918,19 @@ impl SettingsView {
                         None => note.into_any_element(),
                     });
                 }
-                block = block.child(line);
+                card = card.child(line);
             }
-            body = body.child(block);
+            body = body.child(block.child(card));
         }
         // The keys that cannot be changed.
         for (name, shortcuts) in shortcuts_for(&self.query) {
-            let mut block = div()
+            let block = div()
                 .flex()
                 .flex_col()
                 .child(Self::group_head(name, first, colors));
+            let mut card = Self::card(colors);
             first = false;
-            for s in shortcuts {
+            for (at, s) in shortcuts.into_iter().enumerate() {
                 let keys = if mac {
                     s.keys.replace("Ctrl", "Cmd")
                 } else {
@@ -2953,9 +2954,9 @@ impl SettingsView {
                             .whitespace_nowrap()
                             .child(key.to_owned())
                     }));
-                block = block.child(Self::key_line(colors, s.action, pills));
+                card = card.child(Self::key_line(colors, s.action, pills, at == 0));
             }
-            body = body.child(block);
+            body = body.child(block.child(card));
         }
         body
     }
@@ -3486,35 +3487,22 @@ impl SettingsView {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .flex_row()
-                    .gap(space::S8)
-                    // The empty slot of the table rows' "changed" dot, so the labels line up.
-                    .child(div().flex_none().size(metrics::DOT))
+                    .flex_col()
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(text::BODY.size)
-                                    .text_color(colors.ink)
-                                    .child("Permission to read disks"),
-                            )
-                            .child(help),
-                    ),
+                            .text_size(text::BODY.size)
+                            .text_color(colors.ink)
+                            .child("Permission to read disks"),
+                    )
+                    .child(help),
             )
             .child(div().flex_none().child(side))
     }
 
     fn render_about(colors: Colors) -> Div {
         let lines = about_lines();
-        div()
-            .flex()
-            .flex_col()
-            .gap(space::S8)
-            .children(lines.into_iter().enumerate().map(|(at, line)| {
+        Self::card(colors).py(space::S16).gap(space::S8).children(
+            lines.into_iter().enumerate().map(|(at, line)| {
                 div()
                     .text_size(if at == 0 {
                         text::HEADING.size
@@ -3528,7 +3516,8 @@ impl SettingsView {
                     })
                     .text_color(if at == 0 { colors.ink } else { colors.ink2 })
                     .child(line)
-            }))
+            }),
+        )
     }
 
     /// A line of subtitle over a dark strip, drawn by the player's own routine, so a change in the
@@ -3633,7 +3622,11 @@ over the lazy dog",
                 }
             }
             Section::Disks if permission_matches(&self.query) => {
-                body = body.child(self.render_permission(colors, cx));
+                body = body.child(
+                    Self::card(colors)
+                        .mt(space::S12)
+                        .child(self.render_permission(colors, cx)),
+                );
             }
             _ => {}
         }
