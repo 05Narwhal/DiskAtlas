@@ -593,6 +593,16 @@ impl TabStrip {
                     cx.notify();
                 }),
             )
+            // A click quicker than a frame: its release comes before the window-level listeners
+            // exist, so the press ends here, or the next move would start a drag with no button.
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    if this.drag.is_none() {
+                        this.press = None;
+                    }
+                }),
+            )
             .on_mouse_up(
                 MouseButton::Middle,
                 cx.listener(move |_, _: &MouseUpEvent, _, cx| {
