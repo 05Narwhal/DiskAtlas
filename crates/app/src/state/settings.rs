@@ -288,7 +288,17 @@ pub static SETTINGS: &[SettingDef] = &[
         Section::Appearance,
         "Accent colour",
         "The colour of the selection in the built-in light and dark themes",
-        &[("blue", "Blue"), ("teal", "Teal"), ("indigo", "Indigo")],
+        &[
+            ("blue", "Blue"),
+            ("teal", "Teal"),
+            ("indigo", "Indigo"),
+            ("violet", "Violet"),
+            ("rose", "Rose"),
+            ("orange", "Orange"),
+            ("green", "Green"),
+            ("graphite", "Graphite"),
+            ("custom", "Custom"),
+        ],
         "blue",
     ),
     choice(
@@ -598,6 +608,8 @@ pub static SETTINGS: &[SettingDef] = &[
     // Advanced
     // Hidden
     hidden("last_copy_destination", Section::Browsing),
+    // `RRGGBB` of the custom accent, used while `accent` is "custom".
+    hidden("accent_custom", Section::Appearance),
     hidden("pinned", Section::Browsing),
     // "yes" once the first-run import of the system explorer's pins has run.
     hidden("pinned_imported", Section::Browsing),

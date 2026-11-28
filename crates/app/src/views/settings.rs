@@ -63,6 +63,8 @@ use crate::views::aux_window::{self, AuxOptions};
 use crate::views::log_console::mix;
 
 /// The key the window's bounds are saved under.
+mod accent;
+
 const BOUNDS_KEY: &str = "window.settings";
 /// The environment variable that opens the window on a section at startup (debug builds only):
 /// `<section key>[:<search text>]`.
@@ -320,6 +322,8 @@ fn contains_all(haystack: &str, query: &str) -> bool {
 /// True for a setting the window shows on this platform.
 fn is_shown(def: &SettingDef) -> bool {
     !matches!(def.kind, SettingKind::Hidden)
+        // The accent has a block of its own (`accent.rs`).
+        && def.key != "accent"
         && def.platforms.here()
         && def.section != Section::Extensions
 }
@@ -484,6 +488,15 @@ fn storage_matches(query: &str) -> bool {
     )
 }
 
+/// True when the accent block answers `query`.
+fn accent_matches(query: &str) -> bool {
+    query.trim().is_empty()
+        || contains_all(
+            "accent colour color swatch picker hue hex custom selection",
+            query,
+        )
+}
+
 /// How many things of `section` answer `query`.
 pub fn count_in(section: Section, query: &str) -> usize {
     let own = rows_of(section, query).len();
@@ -504,6 +517,7 @@ pub fn count_in(section: Section, query: &str) -> usize {
         }
         Section::Browsing => actions_for(section, query).len(),
         Section::About => usize::from(about_matches(query)),
+        Section::Appearance => usize::from(accent_matches(query)),
         Section::Disks => usize::from(permission_matches(query)),
         Section::General => {
             integration_rows(query).len()
@@ -774,6 +788,13 @@ pub struct SettingsView {
     recorder: Option<Subscription>,
     /// The label whose name is being typed (Appearance), with the text so far.
     label_edit: Option<(u8, crate::state::rename::RenameEdit)>,
+    /// Accent picker: the hex being typed, the colour as hue/saturation/value, what is dragged,
+    /// and where the square and the strip were last drawn.
+    hex_edit: Option<crate::state::rename::RenameEdit>,
+    accent_hsv: Option<(f32, f32, f32)>,
+    accent_drag: Option<accent::AccentDrag>,
+    accent_square: Rc<Cell<Bounds<Pixels>>>,
+    accent_strip: Rc<Cell<Bounds<Pixels>>>,
     /// One tab stop per theme card, made when the card is first drawn.
     theme_focus: HashMap<String, FocusHandle>,
     /// The Open themes folder button.
@@ -832,6 +853,11 @@ impl SettingsView {
             key_focus: HashMap::new(),
             recorder: None,
             label_edit: None,
+            hex_edit: None,
+            accent_hsv: None,
+            accent_drag: None,
+            accent_square: Rc::default(),
+            accent_strip: Rc::default(),
             theme_focus: HashMap::new(),
             themes_folder_focus: cx.focus_handle().tab_stop(true),
             start_folder_focus: cx.focus_handle().tab_stop(true),
@@ -981,6 +1007,7 @@ impl SettingsView {
     fn stop_recording(&mut self) {
         self.recording = None;
         self.label_edit = None;
+        self.hex_edit = None;
         self.recorder = None;
     }
 
@@ -3535,11 +3562,14 @@ over the lazy dog",
             .iter()
             .any(|def| def.section == section && is_shown(def));
         let mut body = div().flex().flex_col().children(rows);
+        if section == Section::Appearance && accent_matches(&self.query) {
+            body = body.child(self.render_accent(colors, cx));
+        }
         match section {
             Section::Keyboard => body = body.child(self.render_keyboard(colors, cx)),
             Section::Appearance
                 if self.query.is_empty()
-                    || "label names colour theme themes glass transparency appearance"
+                    || "label names colour accent swatch theme themes glass transparency appearance"
                         .contains(&self.query.to_lowercase()) =>
             {
                 body = body.child(self.render_themes(colors, cx));

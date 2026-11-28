@@ -201,6 +201,87 @@ const ACCENTS: [Accent; 3] = [
     },
 ];
 
+/// The suggested swatches that are not hand-tuned: their base colour, fitted to the surfaces
+/// when chosen.
+const BASES: [(&str, u32); 5] = [
+    ("violet", 0x7C4DDB),
+    ("rose", 0xD6336C),
+    ("orange", 0xE8590C),
+    ("green", 0x2F9E44),
+    ("graphite", 0x6B7280),
+];
+
+/// The ids of the eight suggested accents, in the order the swatches show them.
+pub const ACCENT_IDS: [&str; 8] = [
+    "blue", "teal", "indigo", "violet", "rose", "orange", "green", "graphite",
+];
+
+/// The colour `id` starts from (`0xRRGGBB`), for the picker to open on.
+pub fn accent_base(id: &str) -> Option<u32> {
+    ACCENTS
+        .iter()
+        .find(|a| a.id == id)
+        .map(|a| a.day)
+        .or_else(|| BASES.iter().find(|(name, _)| *name == id).map(|(_, v)| *v))
+}
+
+/// `RRGGBB` or `#RRGGBB` as `0xRRGGBB`.
+pub fn parse_hex(text: &str) -> Option<u32> {
+    let digits = text.trim().trim_start_matches('#');
+    (digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| u32::from_str_radix(digits, 16).ok())
+        .flatten()
+}
+
+/// Hue (degrees, 0 to 360), saturation and value (0 to 1) of `0xRRGGBB`.
+pub fn rgb_to_hsv(value: u32) -> (f32, f32, f32) {
+    let c = rgb(value);
+    let max = c.r.max(c.g).max(c.b);
+    let min = c.r.min(c.g).min(c.b);
+    let d = max - min;
+    let h = if d <= f32::EPSILON {
+        0.
+    } else if max == c.r {
+        60. * ((c.g - c.b) / d).rem_euclid(6.)
+    } else if max == c.g {
+        60. * ((c.b - c.r) / d + 2.)
+    } else {
+        60. * ((c.r - c.g) / d + 4.)
+    };
+    (h, if max <= f32::EPSILON { 0. } else { d / max }, max)
+}
+
+/// `0xRRGGBB` of a hue (degrees), saturation and value (0 to 1).
+pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> u32 {
+    let (s, v) = (s.clamp(0., 1.), v.clamp(0., 1.));
+    let h = h.rem_euclid(360.) / 60.;
+    let f = h - h.floor();
+    let (p, q, t) = (v * (1. - s), v * (1. - s * f), v * (1. - s * (1. - f)));
+    let (r, g, b) = match h.floor() as u32 {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    };
+    let byte = |x: f32| (x * 255.).round().clamp(0., 255.) as u32;
+    (byte(r) << 16) | (byte(g) << 8) | byte(b)
+}
+
+/// `base` with the lightness nearest its own at which `ok` holds, hue and saturation kept.
+fn fit_lightness(base: Hsla, ok: impl Fn(Hsla) -> bool) -> Option<Hsla> {
+    const STEPS: u32 = 400;
+    (0..=STEPS)
+        .map(|i| Hsla {
+            l: i as f32 / STEPS as f32,
+            a: 1.,
+            ..base
+        })
+        .filter(|c| ok(*c))
+        .min_by(|a, b| (a.l - base.l).abs().total_cmp(&(b.l - base.l).abs()))
+}
+
 /// Relative luminance of a colour (WCAG), alpha ignored.
 fn luminance(hsla: Hsla) -> f32 {
     let c = Rgba::from(hsla);
@@ -385,17 +466,61 @@ impl Colors {
         }
     }
 
-    /// Puts the accent `id` (`blue`, `teal`, `indigo`) in `mark` and `pin`, in the form for a
-    /// dark or a light surface. An unknown id gives the default.
-    pub fn set_accent(&mut self, id: &str, night: bool) {
-        let accent = ACCENTS.iter().find(|a| a.id == id).unwrap_or(&ACCENTS[0]);
-        let (mark, pin) = if night {
-            (accent.night_mark, accent.night_pin)
+    /// Puts the accent `id` in `mark` and `pin`, in the form for a dark or a light surface:
+    /// one of [`ACCENT_IDS`], or `custom` with its colour in `custom` (`RRGGBB`, with or without
+    /// a `#`). An unknown id gives the default; a colour too light or too dark for the surfaces
+    /// is nudged until it reads (never refused).
+    pub fn set_accent(&mut self, id: &str, custom: Option<&str>, night: bool) {
+        if let Some(accent) = ACCENTS.iter().find(|a| a.id == id) {
+            let (mark, pin) = if night {
+                (accent.night_mark, accent.night_pin)
+            } else {
+                (accent.day, accent.day)
+            };
+            self.mark = rgb(mark).into();
+            self.pin = rgb(pin).into();
+            return;
+        }
+        let base = if id == "custom" {
+            custom.and_then(parse_hex)
         } else {
-            (accent.day, accent.day)
+            BASES.iter().find(|(name, _)| *name == id).map(|(_, v)| *v)
         };
-        self.mark = rgb(mark).into();
-        self.pin = rgb(pin).into();
+        match base {
+            Some(base) => self.set_accent_rgb(base, night),
+            None => self.set_accent(ACCENTS[0].id, None, night),
+        }
+    }
+
+    /// Puts the colour `base` (`0xRRGGBB`) in `mark` and `pin`, moving its lightness the least
+    /// that keeps `on_mark` readable on the mark and the mark and pin readable on the surfaces.
+    pub fn set_accent_rgb(&mut self, base: u32, night: bool) {
+        let base: Hsla = rgb(base).into();
+        let on = self.on_mark;
+        let (sheet, chrome, desk) = (self.sheet, self.chrome, self.desk);
+        let fitted = if night {
+            let mark = fit_lightness(base, |c| {
+                contrast(on, c) >= 4.5
+                    && [sheet, chrome, desk].iter().all(|g| contrast(c, *g) >= 3.)
+            });
+            let pin = fit_lightness(base, |c| {
+                [sheet, chrome].iter().all(|g| contrast(c, *g) >= 4.5)
+            });
+            (mark, pin)
+        } else {
+            let both = fit_lightness(base, |c| {
+                contrast(on, c) >= 4.5
+                    && [sheet, chrome].iter().all(|g| contrast(c, *g) >= 4.5)
+                    && contrast(c, desk) >= 3.
+            });
+            (both, both)
+        };
+        if let (Some(mark), Some(pin)) = fitted {
+            self.mark = mark;
+            self.pin = pin;
+        } else {
+            self.set_accent(ACCENTS[0].id, None, night);
+        }
     }
 
     /// Sets the alpha of a kind's wash (`wash_alpha`), clamped to 0 to 1.
@@ -485,22 +610,45 @@ mod tests {
     fn every_accent_is_readable_and_blue_is_the_default() {
         for (night, base) in [(false, Colors::day()), (true, Colors::night())] {
             let mut unknown = base;
-            unknown.set_accent("no such accent", night);
+            unknown.set_accent("no such accent", None, night);
             assert_eq!(unknown, base);
-            for accent in &ACCENTS {
+            // The eight swatches and a spread of custom colours, black, white and grey included.
+            let mut picks: Vec<(String, Option<String>)> = ACCENT_IDS
+                .iter()
+                .map(|id| ((*id).to_owned(), None))
+                .collect();
+            for hex in [
+                "000000", "FFFFFF", "808080", "FFFF00", "00FFFF", "FF00FF", "FF0000", "00FF00",
+                "0000FF", "FFE08A", "102030",
+            ] {
+                picks.push(("custom".to_owned(), Some(hex.to_owned())));
+            }
+            for (id, custom) in &picks {
                 let mut c = base;
-                c.set_accent(accent.id, night);
+                c.set_accent(id, custom.as_deref(), night);
                 let text = contrast(c.on_mark, c.mark);
-                assert!(text >= 4.5, "{} on_mark: {text:.2}", accent.id);
+                assert!(text >= 4.5, "{id} {custom:?} on_mark: {text:.2}");
                 for ground in [c.sheet, c.chrome, c.desk] {
                     let ratio = contrast(c.mark, ground);
-                    assert!(ratio >= 3.0, "{} mark: {ratio:.2}", accent.id);
+                    assert!(ratio >= 3.0, "{id} {custom:?} mark: {ratio:.2}");
                 }
                 for ground in [c.sheet, c.chrome] {
                     let ratio = contrast(c.pin, ground);
-                    assert!(ratio >= 4.5, "{} pin: {ratio:.2}", accent.id);
+                    assert!(ratio >= 4.5, "{id} {custom:?} pin: {ratio:.2}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn hex_and_hsv_round_trip() {
+        assert_eq!(parse_hex("#2456B8"), Some(0x2456B8));
+        assert_eq!(parse_hex("2456b8"), Some(0x2456B8));
+        assert_eq!(parse_hex("2456B"), None);
+        assert_eq!(parse_hex("2456BG"), None);
+        for v in [0x2456B8, 0xFFFFFF, 0x000000, 0x808080, 0xE8590C] {
+            let (h, s, val) = rgb_to_hsv(v);
+            assert_eq!(hsv_to_rgb(h, s, val), v);
         }
     }
 

@@ -189,7 +189,11 @@ fn with_accent(data: Arc<ThemeData>, cx: &App) -> Arc<ThemeData> {
     };
     let night = data.meta.appearance == Appearance::Night;
     let mut colors = data.colors;
-    colors.set_accent(settings.choice_of("accent"), night);
+    colors.set_accent(
+        settings.choice_of("accent"),
+        settings.text_of("accent_custom"),
+        night,
+    );
     if colors == data.colors {
         return data;
     }

@@ -11,3 +11,14 @@ Done:
 Build note: worktree needs Julian's uncommitted Cargo.toml/Cargo.lock copied in; never staged.
 
 Left for U2/U3: accent picker; polish pass; swap the inline Clear-all confirm for T's modal once it lands; light screenshots in unit Z.
+
+## U2 (accent picker) — DONE 2026-11-28 (check, clippy -D warnings, fmt, 47 focused tests; dark screenshot by pid, swatch click and square drag driven live; no advisor calls: none of the Rules' moments applied)
+
+Done:
+- Eight swatches (blue, teal, indigo hand-tuned; violet, rose, orange, green, graphite fitted) plus Custom: SV square, hue strip, hex field, live preview ("Selected item", pin link), "Adjusted to stay readable" note when nudged. Code: `views/settings/accent.rs`; `Colors::set_accent(id, custom, night)` / `set_accent_rgb` fit lightness (400 steps, nearest to the pick) so on_mark ≥ 4.5, mark ≥ 3 and pin ≥ 4.5 on the surfaces; never rejects. Test covers all swatches and 11 extreme customs (black, white, yellow...) in both themes.
+- Settings: `accent` gained the new ids and `custom`; hidden `accent_custom` (RRGGBB). The `accent` row is replaced by the block; search counts it.
+- Hex field uses the label-name key interceptor (F's text field has not landed): swap it when F1 is on dev (caret placement, click-outside ends editing).
+- Not done: light-theme screenshot (unit Z); selection ring has no animation (the palette itself cross-fades on change).
+- Flaky under parallel load, unrelated: `settings::tests::flush_waits_for_the_worker...` (passes alone).
+
+Left for U3: polish pass (after W1 on dev).
