@@ -464,23 +464,34 @@ struct IntegrationDef {
     toggle: Toggle,
     label: &'static str,
     help: &'static str,
+    /// Extra words the search answers to: the commands the row changes the meaning of.
+    words: &'static str,
 }
+
+/// What the folder handler row says it does, in the system's own commands.
+#[cfg(windows)]
+const FOLDERS_HELP: &str = "Folders that programs open (ii ., start ., Open folder) open here. The Recycle Bin and Control Panel stay in File Explorer";
+#[cfg(not(windows))]
+const FOLDERS_HELP: &str = "Folders that programs open (xdg-open ., gio open .) open here";
 
 const INTEGRATIONS: [IntegrationDef; 3] = [
     IntegrationDef {
         toggle: Toggle::Folders,
-        label: "Open folders with Disk Atlas",
-        help: "Folders that other apps open, and Open on a folder in the system's file manager, open here",
+        label: "Use Disk Atlas as the default file manager",
+        help: FOLDERS_HELP,
+        words: "open folders with Disk Atlas folder handler ii Invoke-Item start explorer xdg-open gio open inode/directory",
     },
     IntegrationDef {
         toggle: Toggle::WinE,
         label: "Win+E opens Disk Atlas",
         help: "The Windows key and E open Disk Atlas instead of File Explorer",
+        words: "",
     },
     IntegrationDef {
         toggle: Toggle::Portal,
         label: "Use Disk Atlas for file dialogs",
         help: "Other apps' Open and Save dialogs use Disk Atlas. Takes effect after you sign out and in",
+        words: "portal file chooser",
     },
 ];
 
@@ -491,7 +502,10 @@ fn integration_rows(query: &str) -> Vec<&'static IntegrationDef> {
         .filter(|def| def.toggle.available())
         .filter(|def| {
             contains_all(
-                &format!("System integration {} {}", def.label, def.help),
+                &format!(
+                    "System integration {} {} {}",
+                    def.label, def.help, def.words
+                ),
                 query,
             )
         })
@@ -3524,6 +3538,33 @@ mod tests {
     use crate::state::settings::Platforms;
 
     // Pure ---------------------------------------------------------------------------------
+
+    #[test]
+    fn the_folder_handler_row_answers_to_the_commands_it_changes() {
+        let found = |query: &str| {
+            integration_rows(query)
+                .iter()
+                .any(|def| def.toggle == Toggle::Folders)
+        };
+        if !Toggle::Folders.available() {
+            return;
+        }
+        for query in [
+            "default file manager",
+            "folder handler",
+            "open folders",
+            "gio open",
+        ] {
+            assert!(found(query), "{query}");
+        }
+        #[cfg(windows)]
+        for query in ["ii", "Invoke-Item", "start ."] {
+            assert!(found(query), "{query}");
+        }
+        #[cfg(target_os = "linux")]
+        assert!(found("xdg-open"));
+        assert!(!found("zzz"));
+    }
 
     #[test]
     fn a_word_of_the_help_line_finds_the_row() {

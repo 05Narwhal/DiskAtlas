@@ -9,3 +9,4 @@ Terminal=false
 Categories=System;FileTools;FileManager;
 Keywords=files;disk;image;hfs;apfs;ntfs;
 StartupWMClass=disk-atlas
+MimeType=inode/directory;

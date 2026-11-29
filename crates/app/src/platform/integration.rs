@@ -88,6 +88,12 @@ const WIN_E_KEY: &str =
 const DRIVE_KEY: &str = r"Software\Classes\Drive\shell\open\command";
 const DIRECTORY_KEY: &str = r"Software\Classes\Directory\shell\open\command";
 const FOLDER_KEY: &str = r"Software\Classes\Folder\shell\open\command";
+/// `Directory\shell` and `Drive\shell`: their default value names the verb a plain open runs.
+/// Windows ships `none` (a folder), so a default-verb open (`ii .`, `Start-Process`, `start`)
+/// went through `Folder\shell\open`, where the system's `DelegateExecute` beat our command.
+/// Naming `open` makes the plain open run the command written above (Y2 U3).
+const DIRECTORY_SHELL_KEY: &str = r"Software\Classes\Directory\shell";
+const DRIVE_SHELL_KEY: &str = r"Software\Classes\Drive\shell";
 /// Most lines and bytes of a record that are read back.
 const MAX_RECORD_LINES: usize = 64;
 const MAX_RECORD_BYTES: u64 = 256 * 1024;
@@ -196,6 +202,8 @@ pub fn writes(toggle: Toggle, exe: &str) -> Vec<Write> {
                 value(DIRECTORY_KEY, "", &command),
                 value(DRIVE_KEY, "", &command),
                 value(FOLDER_KEY, "", &command),
+                value(DIRECTORY_SHELL_KEY, "", "open"),
+                value(DRIVE_SHELL_KEY, "", "open"),
             ]
         }
     }
@@ -234,6 +242,38 @@ pub fn plan_on<E>(
         }
     }
     Ok(record)
+}
+
+/// `record` with what `writes` adds to it: a record saved by an earlier version lacks the values
+/// written since, and undoing it would leave them behind. Only the missing values are planned.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn extend_record<E>(
+    record: &mut Record,
+    writes: &[Write],
+    before: impl FnMut(&str, &str) -> Result<Before, E>,
+    exists: impl FnMut(&str) -> Result<bool, E>,
+) -> Result<bool, E> {
+    let missing: Vec<Write> = writes
+        .iter()
+        .filter(|write| {
+            !record
+                .values
+                .iter()
+                .any(|saved| saved.key == write.key && saved.name == write.name)
+        })
+        .cloned()
+        .collect();
+    if missing.is_empty() {
+        return Ok(false);
+    }
+    let extra = plan_on(&missing, before, exists)?;
+    record.values.extend(extra.values);
+    for key in extra.created {
+        if !record.created.contains(&key) {
+            record.created.push(key);
+        }
+    }
+    Ok(true)
 }
 
 /// The steps that undo a record: values first, then the created keys, deepest first.
@@ -905,8 +945,8 @@ mod agent_os {
 #[cfg(windows)]
 mod os {
     use super::{
-        Before, Record, Step, Toggle, load_record, plan_off, plan_off_unrecorded, plan_on,
-        remove_record, save_record, writes,
+        Before, Record, Step, Toggle, extend_record, load_record, plan_off, plan_off_unrecorded,
+        plan_on, remove_record, save_record, writes,
     };
     use crate::platform::registry;
 
@@ -968,7 +1008,20 @@ mod os {
         // from before Disk Atlas wrote anything; planning again would save our own old values as
         // "before" and lose it.
         let (record, fresh) = match load_record(toggle) {
-            Some(record) => (record, false),
+            Some(mut record) => {
+                let read = |key: &str, name: &str| {
+                    registry::read_value(key, name).map(|found| match found {
+                        None => Before::Absent,
+                        Some((kind, data)) => Before::Value { kind, data },
+                    })
+                };
+                if extend_record(&mut record, &writes, read, registry::key_exists)
+                    .map_err(describe)?
+                {
+                    save_record(toggle, &record)?;
+                }
+                (record, false)
+            }
             None => {
                 let record: Record = plan_on(
                     &writes,
@@ -1472,18 +1525,73 @@ mod tests {
             );
         }
         // Deepest key first, and no key that already existed.
-        assert_eq!(steps.len(), 6);
+        for (at, key) in [(3, DIRECTORY_SHELL_KEY), (4, DRIVE_SHELL_KEY)] {
+            assert_eq!(
+                steps[at],
+                Step::DeleteValue {
+                    key: key.into(),
+                    name: String::new()
+                }
+            );
+        }
+        assert_eq!(steps.len(), 8);
         assert_eq!(
-            steps[3],
+            steps[5],
             Step::DeleteKey {
                 key: FOLDER_KEY.into()
             }
         );
         assert_eq!(
-            steps[5],
+            steps[7],
             Step::DeleteKey {
                 key: r"Software\Classes\Folder\shell".into()
             }
+        );
+    }
+
+    #[test]
+    fn an_older_record_gains_the_values_written_since() {
+        // Saved by V3: the three commands only.
+        let writes = writes(Toggle::Folders, r"C:\Apps\Atlas.exe");
+        let mut record = Record {
+            values: writes[..3]
+                .iter()
+                .map(|write| Saved {
+                    key: write.key.clone(),
+                    name: write.name.clone(),
+                    before: Before::Absent,
+                })
+                .collect(),
+            created: vec![r"Software\Classes\Folder".into()],
+            ..Record::default()
+        };
+        let existing = [DIRECTORY_SHELL_KEY];
+        let changed = extend_record::<()>(
+            &mut record,
+            &writes,
+            |_, _| Ok(Before::Absent),
+            |key| Ok(existing.contains(&key) || key == "Software" || key == r"Software\Classes"),
+        )
+        .unwrap();
+        assert!(changed);
+        assert_eq!(record.values.len(), 5);
+        // Only the Drive verb's key was missing; the old entries are untouched.
+        assert!(record.created.contains(&DRIVE_SHELL_KEY.to_owned()));
+        assert!(!record.created.contains(&DIRECTORY_SHELL_KEY.to_owned()));
+        let steps = plan_off(&record);
+        assert!(steps.contains(&Step::DeleteValue {
+            key: DIRECTORY_SHELL_KEY.into(),
+            name: String::new()
+        }));
+        // A second pass has nothing to add.
+        assert!(
+            !extend_record::<()>(
+                &mut record,
+                &writes,
+                |_, _| Ok(Before::Absent),
+                |_| Ok(true)
+            )
+            .unwrap()
         );
     }
 
@@ -1509,5 +1617,56 @@ mod tests {
                 name: "DelegateExecute".into()
             }]
         );
+    }
+
+    /// Writes the real HKCU: run by hand with a scratch `APPDATA` and the three keys exported
+    /// (`cargo test -p disk-atlas live_folder_handler -- --ignored`). Turns the handler on and off,
+    /// also from a record an older version saved, and checks every value is back as it was.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "writes the real registry"]
+    fn live_folder_handler_round_trip() {
+        use crate::platform::registry;
+        let appdata = std::env::var("APPDATA").unwrap_or_default();
+        assert!(
+            appdata.contains("disk-atlas-testing"),
+            "set a scratch APPDATA first"
+        );
+        let all = writes(Toggle::Folders, r"C:\x.exe");
+        let snapshot = || -> Vec<_> {
+            all.iter()
+                .map(|w| registry::read_value(&w.key, &w.name).ok().flatten())
+                .collect()
+        };
+        let before = snapshot();
+        let verbs = [DIRECTORY_SHELL_KEY, DRIVE_SHELL_KEY];
+        set_enabled(Toggle::Folders, true).unwrap();
+        assert!(is_enabled(Toggle::Folders));
+        for key in verbs {
+            let (_, data) = registry::read_value(key, "").unwrap().unwrap();
+            assert_eq!(data, sz("open"));
+        }
+        set_enabled(Toggle::Folders, false).unwrap();
+        assert_eq!(snapshot(), before);
+        assert!(!is_enabled(Toggle::Folders));
+        // A record from before the verbs: the three commands only.
+        let mut old = plan_on(
+            &all[..3],
+            |key, name| {
+                registry::read_value(key, name).map(|found| match found {
+                    None => Before::Absent,
+                    Some((kind, data)) => Before::Value { kind, data },
+                })
+            },
+            registry::key_exists,
+        )
+        .unwrap();
+        old.xdg = None;
+        save_record(Toggle::Folders, &old).unwrap();
+        set_enabled(Toggle::Folders, true).unwrap();
+        assert!(load_record(Toggle::Folders).unwrap().values.len() == 5);
+        set_enabled(Toggle::Folders, false).unwrap();
+        assert_eq!(snapshot(), before);
+        assert!(load_record(Toggle::Folders).is_none());
     }
 }
