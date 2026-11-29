@@ -53,7 +53,7 @@ enum Leaving {
 }
 use crate::components::file_row::{
     FileRow, FolderCache, columns, fit_width, folder_cell, kind_cell, modified_cell, name_cell,
-    resizable, resource_cell, row_frame, size_cell,
+    resizable, resource_cell, row_frame, size_cell, wide_row_frame,
 };
 use crate::components::icon_tile::IconTile;
 use crate::components::menu::MenuSlot;
@@ -672,17 +672,11 @@ pub struct Explorer {
     sheet_height: Rc<Cell<Pixels>>,
     /// Byte ranges of the name being drawn that the search terms matched, reused row to row.
     ranges: Vec<Range<usize>>,
-    /// The width of the Folder column as the header last laid it out, read by the rows of the
-    /// same frame: the header is prepainted before the list.
-    folder_width: Rc<Cell<Pixels>>,
-    /// The width of the Name column as the header last laid it out, for the tooltips of names
-    /// that are cut.
+    /// The width of the Name column as the rows last drew it, for the hit test of a press.
     name_width: Rc<Cell<Pixels>>,
-    /// The width of the header's row inside its inset, which the columns share (item 23, 25).
-    row_width: Rc<Cell<Pixels>>,
     /// The positions the list drew last, for fitting a column to its widest visible value.
     visible_rows: Cell<(usize, usize)>,
-    /// Folder paths cut to `folder_width`, for the visible result rows.
+    /// Folder paths cut to the Folder column's width, for the visible result rows.
     folder_cache: FolderCache,
     /// What the Size column of the open folder showed, so a changed number cross-fades.
     size_fades: crate::state::size_fade::SizeFades,
@@ -924,9 +918,7 @@ impl Explorer {
             sheet_motion: None,
             sheet_height: Rc::new(Cell::new(Pixels::ZERO)),
             ranges: Vec::new(),
-            folder_width: Rc::new(Cell::new(Pixels::ZERO)),
             name_width: Rc::new(Cell::new(Pixels::ZERO)),
-            row_width: Rc::new(Cell::new(Pixels::ZERO)),
             visible_rows: Cell::new((0, 0)),
             folder_cache: FolderCache::default(),
             size_fades: Default::default(),
@@ -2327,8 +2319,6 @@ impl Explorer {
         if !in_results {
             self.folder_cache.clear();
         }
-        let folder_width = self.folder_width.get();
-        let name_width = self.name_width.get();
         self.visible_rows.set((range.start, range.end));
         let thumbs = self.thumbnails.read(cx);
         let mut wants = Vec::new();
@@ -2345,6 +2335,8 @@ impl Explorer {
             ListKind::Disk
         };
         let widths = self.layout.read(cx).column_widths(list_kind);
+        let folder_width = widths.of(Col::Folder);
+        self.name_width.set(widths.of(Col::Name));
         let known_here = label_folder
             .as_deref()
             .map(crate::state::pins::known_children)
@@ -2369,8 +2361,7 @@ impl Explorer {
                         .flatten();
                     let file_row =
                         FileRow::new(&row, position, resource_column, listing.local_times())
-                            .widths(widths)
-                            .name_width(name_width);
+                            .widths(widths);
                     let swap = self.size_fades.note(
                         label_folder.as_deref(),
                         row.entry.name,
@@ -3027,7 +3018,9 @@ impl Explorer {
     /// splits a row between taking the item (drag, and the drop of unit B5) and the marquee.
     fn in_name_column(&self, x: Pixels) -> bool {
         let (bounds, _) = self.list_frame();
-        let left = bounds.left() + metrics::ROW_INSET + metrics::ROW_PADDING;
+        // The list may be scrolled sideways: the rows moved with it.
+        let scrolled = self.scroll.0.borrow().base_handle.offset().x;
+        let left = bounds.left() + scrolled + metrics::ROW_INSET + metrics::ROW_PADDING;
         marquee::in_name_column(
             f32::from(x),
             f32::from(left),
@@ -5323,6 +5316,15 @@ impl Explorer {
             }
         }
         // The text plus a hairline of slack, so the fit is not itself cut.
+        let widest = if column == Col::Name {
+            // The icon and the gaps around it, and the label dot, sit in the cell too.
+            widest
+                + f32::from(
+                    Density::default().icon_size() + metrics::ICON_GAP * 2. + metrics::LABEL_DOT,
+                )
+        } else {
+            widest
+        };
         let width = col_widths::fit_target(widest, column);
         self.layout.update(cx, |layout, cx| {
             let write = layout.fit_column(kind, column, width);
@@ -5358,35 +5360,10 @@ impl Explorer {
                 line,
             )
         };
-        let name_width = self.name_width.clone();
-        let name_probe = canvas(
-            move |bounds, _, _| name_width.set(bounds.size.width),
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full();
-        // Records the width the Folder column was given, for the rows to cut their paths to.
-        let folder_width = self.folder_width.clone();
-        let folder_probe = canvas(
-            move |bounds, _, _| folder_width.set(bounds.size.width),
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full();
-        // The room the columns share: the row's width inside its padding.
-        let row_width = self.row_width.clone();
-        let row_probe = canvas(
-            move |bounds, window, _| {
-                // One more frame when the width changed, so the columns use the new room.
-                if row_width.replace(bounds.size.width) != bounds.size.width {
-                    window.refresh();
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full();
-        row_frame()
+        // The header scrolls sideways with the rows below it.
+        let scrolled = self.scroll.0.borrow().base_handle.offset().x;
+        let content = widths.content(in_results, resource_column);
+        wide_row_frame(content)
             .text_size(text::SMALL.size)
             .text_color(colors.ink3)
             .on_mouse_down(
@@ -5398,20 +5375,17 @@ impl Explorer {
             .child(
                 columns(Pixels::ZERO)
                     .relative()
-                    .child(row_probe)
-                    .child(
-                        name_cell()
-                            .relative()
-                            .child(name_probe)
-                            .child(label(SortColumn::Name, "Name")),
-                    )
+                    .left(scrolled)
+                    .child(handle(
+                        Col::Name,
+                        name_cell(widths.of(Col::Name)).child(label(SortColumn::Name, "Name")),
+                    ))
                     .when(in_results, |header| {
-                        header.child(
-                            folder_cell()
-                                .relative()
-                                .child(folder_probe)
+                        header.child(handle(
+                            Col::Folder,
+                            folder_cell(widths.of(Col::Folder))
                                 .child(label(SortColumn::Folder, "Folder")),
-                        )
+                        ))
                     })
                     .child(handle(
                         Col::Modified,
@@ -5478,18 +5452,6 @@ impl Render for Explorer {
                 .rounded(radius::row())
                 .bg(colors.mark)
         });
-        // The columns get only the room the row has: the header measured it last frame, and the
-        // rows and the header both read their widths after this.
-        let row_content = self.row_width.get() - metrics::ROW_PADDING * 2.;
-        if row_content > Pixels::ZERO {
-            let listing = self.listing.read(cx);
-            let room = col_widths::Room::new(
-                f32::from(row_content),
-                listing.in_results(),
-                listing.resource_forks(),
-            );
-            self.layout.update(cx, |layout, _| layout.set_room(room));
-        }
         let listing = self.listing.read(cx);
         let count = listing.len();
         let sort = listing.sort();
@@ -5548,7 +5510,9 @@ impl Render for Explorer {
                 cx.processor(Self::render_tiles),
             )
         } else {
+            // The columns may add up to more than the view: the list scrolls sideways.
             uniform_list("file-list", count, cx.processor(Self::render_rows))
+                .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
         }
         .track_scroll(self.scroll.clone())
         .size_full()

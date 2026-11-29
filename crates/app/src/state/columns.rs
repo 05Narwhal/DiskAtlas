@@ -1,28 +1,14 @@
-// Disk Atlas - A cross-platform filesystem explorer.
-//
-// Copyright (C) 2026 Julian A. Loy.
-//
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
-//
-// See the LICENSE file for the full license text.
-
-//! Widths of the file list's resizable columns (X2 L4, item 24).
+//! Widths of the file list's columns (X2 L4, item 24; Y2 L2, item 21).
 //!
 //! Saved per kind of list as `columns.<kind>.<column>` (a family key of the settings file), as the
 //! default a new window starts with. Each window keeps its own widths in a [`ColumnLayout`] (Y2 L1,
 //! item 19): a drag in one window never moves another.
 //!
-//! The explorer reports how much room the row leaves the resizable columns ([`ColumnLayout::set_room`]). The
-//! widths handed out never add up to more than that, so a narrow pane shrinks the columns (not
-//! below [`MIN_WIDTH`]) instead of pushing them off the right edge, and a divider drag stops
-//! where the Name column would fall below its own minimum (X4 item 23).
+//! Explorer's model (Y2 L2): every column, Name and Folder included, has its own width. The
+//! divider on a column's right edge resizes that column only; the columns after it keep their
+//! widths and move with it, and the total may be wider than the view (the list then scrolls
+//! sideways). A column stops at [`MIN_WIDTH`]. This replaces X4's squeeze of every column into the
+//! row, which made a divider change the wrong column and stretch the Name column instead.
 
 use gpui::{Pixels, px};
 
@@ -46,23 +32,30 @@ impl ListKind {
     }
 }
 
-/// The columns that can be resized. Name and Folder take what is left.
+/// The resizable columns, in the order they are drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Col {
+    Name,
+    /// Search results only.
+    Folder,
     Modified,
     Size,
     Resource,
     Kind,
 }
 
-/// The narrowest any resizable column is dragged to.
-pub const MIN_WIDTH: f32 = 48.;
-/// The widest.
+/// The narrowest any column is dragged to.
+pub const MIN_WIDTH: f32 = 40.;
+/// The widest a Modified, Size, Resource or Kind column is.
 pub const MAX_WIDTH: f32 = 640.;
+/// The widest a Name or Folder column is.
+pub const MAX_TEXT_WIDTH: f32 = 2000.;
 
 impl Col {
     fn key(self) -> &'static str {
         match self {
+            Self::Name => "name",
+            Self::Folder => "folder",
             Self::Modified => "modified",
             Self::Size => "size",
             Self::Resource => "resource",
@@ -73,10 +66,19 @@ impl Col {
     /// The width before anything is saved.
     pub fn default_width(self) -> f32 {
         match self {
+            Self::Name => 320.,
+            Self::Folder => 280.,
             Self::Modified => 128.,
             Self::Size => 96.,
             Self::Resource => 84.,
             Self::Kind => 180.,
+        }
+    }
+
+    fn max_width(self) -> f32 {
+        match self {
+            Self::Name | Self::Folder => MAX_TEXT_WIDTH,
+            _ => MAX_WIDTH,
         }
     }
 
@@ -85,18 +87,22 @@ impl Col {
     }
 }
 
-/// The widths of the four resizable columns of one list.
+const ALL: [Col; 6] = [
+    Col::Name,
+    Col::Folder,
+    Col::Modified,
+    Col::Size,
+    Col::Resource,
+    Col::Kind,
+];
+
+/// The widths of the columns of one list.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Widths([f32; 4]);
+pub struct Widths([f32; 6]);
 
 impl Default for Widths {
     fn default() -> Self {
-        Self([
-            Col::Modified.default_width(),
-            Col::Size.default_width(),
-            Col::Resource.default_width(),
-            Col::Kind.default_width(),
-        ])
+        Self(ALL.map(Col::default_width))
     }
 }
 
@@ -105,46 +111,13 @@ impl Widths {
         px(self.0[column.index()])
     }
 
-    /// The sum of the columns `room` counts.
-    fn total(&self, room: Room) -> f32 {
-        ALL.iter()
-            .filter(|column| room.counts(**column))
-            .map(|column| self.0[column.index()])
-            .sum()
-    }
-
-    /// These widths squeezed into `room`: when they add up to more, every counted column gives
-    /// up the same share of what it has above [`MIN_WIDTH`]; see below for when even that is not enough.
-    fn fitted(mut self, room: Room) -> Self {
-        let total = self.total(room);
-        let headroom: f32 = ALL
+    /// The width of the columns shown and the gaps between them: how wide a row's content is.
+    pub fn content(&self, in_results: bool, resource: bool) -> Pixels {
+        let (count, sum) = ALL
             .iter()
-            .filter(|column| room.counts(**column))
-            .map(|column| self.0[column.index()] - MIN_WIDTH)
-            .sum();
-        let excess = total - room.available;
-        if excess <= 0. {
-            return self;
-        }
-        // Past the minimums there is no room even for them: every column takes an equal share
-        // of what is left, narrower than a column is ever dragged, so each still cuts its own
-        // text to the width it really has.
-        let counted = ALL.iter().filter(|column| room.counts(**column)).count() as f32;
-        let keep = if excess >= headroom {
-            None
-        } else {
-            Some(1. - excess / headroom)
-        };
-        for column in ALL {
-            if room.counts(column) {
-                let width = &mut self.0[column.index()];
-                *width = match keep {
-                    Some(keep) => MIN_WIDTH + (*width - MIN_WIDTH) * keep,
-                    None => room.available / counted,
-                };
-            }
-        }
-        self
+            .filter(|c| shows(**c, in_results, resource))
+            .fold((0usize, 0f32), |(n, w), c| (n + 1, w + self.0[c.index()]));
+        px(sum + f32::from(crate::theme::metrics::COLUMN_GAP) * count.saturating_sub(1) as f32)
     }
 
     fn set(&mut self, column: Col, width: f32) {
@@ -152,37 +125,11 @@ impl Widths {
     }
 }
 
-const ALL: [Col; 4] = [Col::Modified, Col::Size, Col::Resource, Col::Kind];
-
-/// What the row leaves the resizable columns, as the explorer measured it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Room {
-    /// Pixels for all the shown resizable columns together (their gaps already taken out).
-    available: f32,
-    /// Whether the Resource fork column is shown.
-    resource: bool,
-}
-
-impl Room {
-    /// The room in a row `content` pixels wide (inside its padding), with the Name column (and,
-    /// in results, the Folder column) kept at their minimums and the gap between every column taken out.
-    pub fn new(content: f32, in_results: bool, resource: bool) -> Self {
-        let shown = 3 + usize::from(resource) + 1 + usize::from(in_results);
-        let flexible = f32::from(crate::theme::metrics::COLUMN_NAME_MIN)
-            + if in_results {
-                f32::from(crate::theme::metrics::COLUMN_FOLDER_MIN)
-            } else {
-                0.
-            };
-        let gaps = f32::from(crate::theme::metrics::COLUMN_GAP) * (shown - 1) as f32;
-        Self {
-            available: (content - flexible - gaps).max(0.),
-            resource,
-        }
-    }
-
-    fn counts(self, column: Col) -> bool {
-        column != Col::Resource || self.resource
+fn shows(column: Col, in_results: bool, resource: bool) -> bool {
+    match column {
+        Col::Folder => in_results,
+        Col::Resource => resource,
+        _ => true,
     }
 }
 
@@ -195,7 +142,7 @@ pub fn parse(text: Option<&str>, column: Col) -> f32 {
 
 fn clamp(width: f32, column: Col) -> f32 {
     if width.is_finite() {
-        width.clamp(MIN_WIDTH, MAX_WIDTH)
+        width.clamp(MIN_WIDTH, column.max_width())
     } else {
         column.default_width()
     }
@@ -205,7 +152,7 @@ fn setting_key(kind: ListKind, column: Col) -> String {
     format!("columns.{}.{}", kind.key(), column.key())
 }
 
-/// A column's divider being dragged: where the drag began, the pointer's x and the width then.
+/// A column's divider being dragged: where the drag began (the pointer's x and the width then).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Drag {
     kind: ListKind,
@@ -213,12 +160,10 @@ struct Drag {
     anchor: (f32, f32),
 }
 
-/// One window's column widths (Y2 L1, item 19): the widths of the three lists, the room the
-/// explorer measured, and the drag under way. The settings hold only the defaults for new windows.
+/// One window's column widths (Y2 L1, item 19): the widths of the three lists and the drag under way. The settings hold only the defaults for new windows.
 #[derive(Debug, Clone, Default)]
 pub struct ColumnLayout {
     lists: [Widths; 3],
-    room: Option<Room>,
     drag: Option<Drag>,
 }
 
@@ -238,40 +183,14 @@ impl ColumnLayout {
         layout
     }
 
-    /// The widths of the list of `kind` now, squeezed into the room.
+    /// The widths of the list of `kind` now.
     pub fn widths(&self, kind: ListKind) -> Widths {
-        let widths = self.lists[kind as usize];
-        match self.room {
-            Some(room) => widths.fitted(room),
-            None => widths,
-        }
+        self.lists[kind as usize]
     }
 
-    /// The widest `column` of `kind` can be dragged to: what the others leave of the room.
-    fn widest(&self, kind: ListKind, column: Col) -> f32 {
-        let Some(room) = self.room else {
-            return MAX_WIDTH;
-        };
-        let fitted = self.lists[kind as usize].fitted(room);
-        let others = fitted.total(room) - fitted.0[column.index()];
-        (room.available - others).clamp(MIN_WIDTH, MAX_WIDTH)
-    }
-
-    /// The explorer's measure of the room for the columns now. Not set before the first layout,
-    /// and the widths are then unconstrained. True when it changed.
-    pub fn set_room(&mut self, room: Room) -> bool {
-        if self.room == Some(room) {
-            return false;
-        }
-        self.room = Some(room);
-        true
-    }
-
-    /// A drag of the left edge of `column` starts with the pointer at `x`. The width it starts
-    /// from is the one on screen (squeezed into the room).
+    /// A drag of the right edge of `column` starts with the pointer at `x`.
     pub fn begin(&mut self, kind: ListKind, column: Col, x: f32) {
-        let width = f32::from(self.widths(kind).of(column));
-        self.lists[kind as usize].set(column, width);
+        let width = self.lists[kind as usize].0[column.index()];
         self.drag = Some(Drag {
             kind,
             column,
@@ -279,15 +198,14 @@ impl ColumnLayout {
         });
     }
 
-    /// The pointer is at `x`: the column grows as its left edge moves left. True when the width
-    /// changed.
+    /// The pointer is at `x`: the column grows as its right edge moves right and no other column
+    /// changes. True when the width changed.
     pub fn follow(&mut self, x: f32) -> bool {
-        let Some(drag) = self.drag else {
+        let Some(drag) = self.drag.filter(|_| x.is_finite()) else {
             return false;
         };
         let (start, width) = drag.anchor;
-        let room_for = self.widest(drag.kind, drag.column);
-        let next = clamp(width - (x - start), drag.column).min(room_for);
+        let next = clamp(width + (x - start), drag.column);
         let list = &mut self.lists[drag.kind as usize];
         let changed = list.0[drag.column.index()] != next;
         list.0[drag.column.index()] = next;
@@ -319,7 +237,7 @@ impl ColumnLayout {
 
 const KINDS: [ListKind; 3] = [ListKind::Host, ListKind::Disk, ListKind::Results];
 
-/// The width a double click fits `column` to, given the widest text drawn (0 when none was). A
+/// The width a double click fits `column` to, given the widest content drawn (0 when none was). A
 /// column with nothing in it (Kind on a Mac disk) goes back to its default instead of being saved
 /// at the minimum, where it stayed narrow for good (X9 item 7).
 pub fn fit_target(widest: f32, column: Col) -> f32 {
@@ -340,36 +258,84 @@ mod tests {
         assert_eq!(parse(Some("200"), Col::Size), 200.);
         assert_eq!(parse(Some("3"), Col::Size), MIN_WIDTH);
         assert_eq!(parse(Some("1e30"), Col::Size), MAX_WIDTH);
+        assert_eq!(parse(Some("1e30"), Col::Name), MAX_TEXT_WIDTH);
         assert_eq!(parse(Some("NaN"), Col::Kind), 180.);
         assert_eq!(parse(Some("-inf"), Col::Kind), 180.);
         assert_eq!(parse(Some("wide"), Col::Modified), 128.);
     }
 
     #[test]
-    fn a_narrow_row_squeezes_the_columns_and_never_below_the_minimum() {
-        let room = Room {
-            available: 300.,
-            resource: false,
-        };
-        let squeezed = Widths::default().fitted(room);
-        let total = squeezed.total(room);
-        assert!((total - 300.).abs() < 0.01, "{total}");
-        for column in [Col::Modified, Col::Size, Col::Kind] {
-            assert!(f32::from(squeezed.of(column)) >= MIN_WIDTH);
+    fn a_right_edge_drag_resizes_that_column_only() {
+        let mut layout = ColumnLayout::default();
+        let before = layout.widths(ListKind::Host);
+        layout.begin(ListKind::Host, Col::Size, 500.);
+        assert!(layout.follow(530.));
+        let after = layout.widths(ListKind::Host);
+        assert_eq!(after.of(Col::Size), px(126.));
+        // Every other column keeps its width; the ones after it move by the same 30.
+        for column in [Col::Name, Col::Modified, Col::Resource, Col::Kind] {
+            assert_eq!(after.of(column), before.of(column));
         }
-        // Wider than the columns need: nothing changes.
-        let roomy = Room {
-            available: 900.,
-            resource: false,
+        let start = |w: &Widths, column: Col| {
+            let mut x = 0.;
+            for c in ALL {
+                if c == column {
+                    return x;
+                }
+                if shows(c, false, false) {
+                    x += f32::from(w.of(c)) + f32::from(crate::theme::metrics::COLUMN_GAP);
+                }
+            }
+            x
         };
-        assert_eq!(Widths::default().fitted(roomy), Widths::default());
-        // Too narrow for even the minimums: an equal share of what there is.
-        let tiny = Room {
-            available: 60.,
-            resource: true,
-        };
-        let shared = Widths::default().fitted(tiny);
-        assert_eq!(shared.of(Col::Size), px(15.));
+        assert_eq!(start(&after, Col::Kind) - start(&before, Col::Kind), 30.);
+        assert_eq!(start(&after, Col::Size), start(&before, Col::Size));
+        // Dragging left shrinks it back: the direction is the pointer's.
+        assert!(layout.follow(500.));
+        assert_eq!(layout.widths(ListKind::Host), before);
+        // Another list is untouched.
+        assert_eq!(layout.widths(ListKind::Disk), before);
+    }
+
+    #[test]
+    fn the_total_may_exceed_any_view() {
+        let mut layout = ColumnLayout::default();
+        layout.begin(ListKind::Results, Col::Name, 0.);
+        layout.follow(5000.);
+        layout.begin(ListKind::Results, Col::Folder, 0.);
+        layout.follow(5000.);
+        let widths = layout.widths(ListKind::Results);
+        assert_eq!(widths.of(Col::Name), px(MAX_TEXT_WIDTH));
+        assert!(f32::from(widths.content(true, true)) > 4000.);
+        // Columns that are not shown are not counted.
+        assert!(widths.content(false, false) < widths.content(true, true));
+    }
+
+    #[test]
+    fn a_drag_stops_at_the_minimum_and_hostile_pointers_do_nothing() {
+        let mut layout = ColumnLayout::default();
+        layout.begin(ListKind::Host, Col::Kind, 400.);
+        layout.follow(-9000.);
+        assert_eq!(layout.widths(ListKind::Host).of(Col::Kind), px(MIN_WIDTH));
+        let before = layout.widths(ListKind::Host);
+        layout.follow(f32::NAN);
+        assert_eq!(layout.widths(ListKind::Host), before);
+        layout.follow(f32::INFINITY);
+        assert_eq!(layout.widths(ListKind::Host), before);
+        // No drag under way: nothing follows.
+        assert!(!ColumnLayout::default().follow(10.));
+    }
+
+    #[test]
+    fn the_name_column_is_saved_and_read_back() {
+        let mut layout = ColumnLayout::default();
+        layout.begin(ListKind::Host, Col::Name, 100.);
+        layout.follow(250.);
+        let (key, value) = layout.end().expect("a drag was under way");
+        assert_eq!(key, "columns.host.name");
+        assert_eq!(value.as_deref(), Some("470"));
+        assert_eq!(parse(value.as_deref(), Col::Name), 470.);
+        assert_eq!(fit_target(200.2, Col::Name), 203.);
     }
 
     #[test]

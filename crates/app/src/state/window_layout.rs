@@ -28,7 +28,7 @@
 use gpui::{App, Context, Pixels, px};
 
 use crate::components::{pane_resize, sidebar};
-use crate::state::columns::{Col, ColumnLayout, ColumnWrite, ListKind, Room, Widths};
+use crate::state::columns::{Col, ColumnLayout, ColumnWrite, ListKind, Widths};
 use crate::state::order::{SortColumn, SortSpec};
 use crate::state::settings::{SettingValue, Settings};
 use crate::state::view::ViewMode;
@@ -182,11 +182,6 @@ impl WindowLayout {
     /// The widths of the list of `kind`.
     pub fn column_widths(&self, kind: ListKind) -> Widths {
         self.columns.widths(kind)
-    }
-
-    /// The explorer's measure of the room for the columns. True when it changed.
-    pub fn set_room(&mut self, room: Room) -> bool {
-        self.columns.set_room(room)
     }
 
     /// A divider drag starts.
@@ -374,7 +369,7 @@ mod tests {
         a.drag_sidebar(333.);
         a.drag_details(410., 2000.);
         a.begin_column(ListKind::Host, Col::Size, 500.);
-        assert!(a.follow_column(450.));
+        assert!(a.follow_column(550.));
         let mut writes = a.end_drags();
         writes.push(a.flip_hidden());
         writes.push(a.set_details_open(false));

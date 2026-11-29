@@ -45,3 +45,25 @@
 3. Session 2, moment 3 (view/sort defaults): nothing blocks; check formatter spillover into the atlas crates, squash with no trailer, re-check after rebase (settings key table), tell y2-b, the two-window driven check is the spec's done condition (not driven: see Verified).
 
 **L1 done, on `dev`** (fast-forwarded). `WindowLayout` is the API B3 builds on.
+
+## L2 (item 21): Explorer's column resizing
+
+**Cause (read from the code, not traced live):** the handle was on a column's *left* edge (so the divider resized the column to its right), `follow` inverted the direction, Name was `flex_1` and took every change, and X4's squeeze (`fitted`/`widest`/`Room`) re-fitted all columns into the row; Kind's right edge had no handle.
+
+### Done
+- `state/columns.rs`: every column has its own width (`Col::Name`, `Col::Folder` added, keys `columns.<kind>.name`/`.folder`), `begin` anchors on the stored width, `follow` is `width + dx` clamped to 40 px and a max (2000 for Name/Folder), non-finite pointers ignored. `Room`, `set_room`, `fitted`, `widest` and the row/name/folder probes are gone. `Widths::content` gives a row's width.
+- `components/file_row.rs`: `name_cell(width)`, `folder_cell(width)`, `wide_row_frame(content)`; the handle is on the right edge of every cell. `views/explorer.rs`: the file list uses `ListHorizontalSizingBehavior::Unconstrained`, the header is a `wide_row_frame` shifted by the list's x offset, `in_name_column` adds the x offset, a double click on Name adds the icon and gaps. Checked in the GPUI source: Shift+wheel is horizontal on Windows; a stale x offset is reset when the list cannot scroll sideways (icon grid safe).
+
+### Verified
+- 6 `columns` tests (4 new: right-edge drag changes one column and moves the later ones by the delta, total may exceed any view, minimum and hostile pointer, Name saved/read back) plus the hostile-text test; `window_layout` (6, one adjusted for the direction). `cargo check`, clippy `-D warnings` (0 errors), fmt.
+- Screenshot by pid (scratch profile, `columns.host.name = 700`): Name 700 px wide, the other columns pushed right past the view. **Not driven** (T3 held the UI lock): dragging, sideways scroll, double click.
+
+### Hand-check (Julian)
+- Drag a divider (the right edge of a column) both ways: only that column changes, those after it move, nothing else stretches; the list scrolls sideways when the total is wider than the view (Shift+wheel) and the header follows. Double click on Name's divider fits it. Kind has a divider now. The marquee under a sideways scroll is not adjusted (`content_point` ignores x).
+
+### Advisor calls
+1. Before the approach: check GPUI's horizontal list mode first; Explorer's model with fixed Name and Folder widths, delete the squeeze, header follows the x offset.
+2. Moment 3 (shared `explorer.rs`): re-check clippy summary, Shift+wheel and the icon grid's stale x in the GPUI source (both fine), clean up the stray processes and seeded settings.
+
+**L2 done, on `dev` once fast-forwarded** (see the last line of this file).
+

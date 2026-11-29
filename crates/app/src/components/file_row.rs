@@ -69,20 +69,26 @@ pub fn columns(outline: Pixels) -> Div {
         .px(metrics::ROW_PADDING - outline)
 }
 
-/// The Name column: takes what the others leave.
-pub fn name_cell() -> Div {
+/// The Name column, `width` wide.
+pub fn name_cell(width: Pixels) -> Div {
     div()
-        .flex_1()
-        .min_w(metrics::COLUMN_NAME_MIN)
+        .flex_none()
+        .w(width)
         .flex()
         .flex_row()
         .items_center()
         .overflow_hidden()
 }
 
-/// The Folder column of search results: shares the free space with the Name column.
-pub fn folder_cell() -> Div {
-    div().flex_1().min_w(metrics::COLUMN_FOLDER_MIN).truncate()
+/// The Folder column of search results, `width` wide.
+pub fn folder_cell(width: Pixels) -> Div {
+    div().flex_none().w(width).truncate()
+}
+
+/// A row or header frame that is at least as wide as its columns (`content`): in a list that
+/// scrolls sideways the frame grows past the view instead of squeezing them.
+pub fn wide_row_frame(content: Pixels) -> Div {
+    row_frame().min_w(content + metrics::ROW_INSET * 2. + metrics::ROW_PADDING * 2.)
 }
 
 /// What separates the names of a folder path in the Folder column. The listing builds the paths
@@ -241,7 +247,7 @@ pub fn kind_cell(width: Pixels) -> Div {
     div().flex_shrink().min_w_0().w(width).truncate()
 }
 
-/// What a drag of a column's left edge carries.
+/// What a drag of a column's right edge carries.
 pub struct ResizeColumn;
 
 struct NoGhost;
@@ -252,7 +258,7 @@ impl gpui::Render for NoGhost {
     }
 }
 
-/// A header cell with a drag handle on its left edge, in the gap before it.
+/// A header cell with a drag handle on its right edge, in the gap after it.
 pub fn resizable(
     kind: ListKind,
     column: Col,
@@ -267,7 +273,7 @@ pub fn resizable(
         .absolute()
         .top_0()
         .bottom_0()
-        .left(-(metrics::COLUMN_GAP * 0.5 + px(4.)))
+        .right(-(metrics::COLUMN_GAP * 0.5 + px(4.)))
         .w(px(8.))
         .cursor(gpui::CursorStyle::ResizeLeftRight)
         .child(
@@ -288,8 +294,7 @@ pub fn resizable(
         })
         .on_click(handle_click);
     div()
-        .flex_shrink()
-        .min_w_0()
+        .flex_none()
         .w(width)
         .relative()
         .child(cell.w_full())
@@ -395,7 +400,6 @@ pub struct FileRow {
     /// The folder's full path when `folder` was cut: shown in a tooltip.
     folder_full: Option<SharedString>,
     widths: Widths,
-    name_width: Pixels,
     modified: Option<SharedString>,
     size: Option<SharedString>,
     /// The size this row showed a moment ago and a counter that keys the cross-fade to the
@@ -463,7 +467,6 @@ impl FileRow {
             folder: None,
             folder_full: None,
             widths: Widths::default(),
-            name_width: Pixels::ZERO,
             modified: entry
                 .modified
                 .map(|time| SharedString::from(format::date_time_on(time, local_times))),
@@ -519,15 +522,15 @@ impl FileRow {
         self
     }
 
-    /// The width the Name column was given last frame, for the tooltip of a cut name.
-    pub fn name_width(mut self, width: Pixels) -> Self {
-        self.name_width = width;
-        self
-    }
-
     /// The text of `column` in this row, for fitting the column to its widest value.
     pub fn column_text(&self, column: Col) -> &str {
         match column {
+            Col::Name => Some(self.name.as_ref()),
+            Col::Folder => self
+                .folder_full
+                .as_ref()
+                .or(self.folder.as_ref())
+                .map(|text| text.as_ref()),
             Col::Modified => self.modified.as_ref().map(|text| text.as_ref()),
             Col::Size => self.size.as_ref().map(|text| text.as_ref()),
             Col::Resource => self
@@ -755,8 +758,9 @@ impl RenderOnce for FileRow {
         }
 
         let widths = self.widths;
+        let content = widths.content(self.folder.is_some(), self.resource.is_some());
         // A name wider than its cell gets its full text in a tooltip after the hover delay.
-        let name_room = self.name_width
+        let name_room = widths.of(Col::Name)
             - icon_size
             - metrics::ICON_GAP * 2.
             - if self.label > 0 {
@@ -837,7 +841,7 @@ impl RenderOnce for FileRow {
         let drag_source = self.drag_source.take();
         let inner = inner
             .child(
-                name_cell()
+                name_cell(widths.of(Col::Name))
                     .id(("row-name-cell", position))
                     .gap(metrics::ICON_GAP)
                     .child(
@@ -895,7 +899,7 @@ impl RenderOnce for FileRow {
                     }),
             )
             .children(self.folder.map(|folder| {
-                let cell = folder_cell()
+                let cell = folder_cell(widths.of(Col::Folder))
                     .id(("row-folder", position))
                     .text_color(other_color)
                     .child(folder);
@@ -1006,7 +1010,9 @@ impl RenderOnce for FileRow {
             None if self.system || self.dimmed => inner.opacity(metrics::SYSTEM_ITEM_OPACITY),
             None => inner,
         };
-        let mut frame = row_frame().id(("file-row", self.position)).child(inner);
+        let mut frame = wide_row_frame(content)
+            .id(("file-row", self.position))
+            .child(inner);
         if let Some(handler) = self.on_hover {
             frame = frame.on_hover(handler);
         }
