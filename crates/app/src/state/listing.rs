@@ -2170,6 +2170,14 @@ impl Listing {
             .collect()
     }
 
+    /// Whether the row at display `position` is selected. O(1).
+    pub fn is_position_selected(&self, position: usize) -> bool {
+        self.shown
+            .order
+            .get(position)
+            .is_some_and(|&arrival| self.shown.selection.is_selected(arrival))
+    }
+
     /// The display positions of the selected rows, in order, at most `limit` of them.
     pub fn selected_positions(&self, limit: usize) -> Vec<usize> {
         let mut out = Vec::new();

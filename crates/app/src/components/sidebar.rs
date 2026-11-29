@@ -1875,11 +1875,7 @@ impl Sidebar {
                     sidebar.update(cx, |this, cx| {
                         this.begin_reflow(reflow::Kind::Pin, index, cx);
                     });
-                    cx.new(|_| DragGhost {
-                        name: ghost_name.clone(),
-                        glyph: Glyph::Folder,
-                        count: 1,
-                    })
+                    cx.new(|_| DragGhost::plain(ghost_name.clone(), Glyph::Folder, 1))
                 })
             }
             _ => row,
@@ -3001,6 +2997,7 @@ impl Render for Sidebar {
                     })
                     .on_drop(|dragged: &DragPaths, _, cx| {
                         // A folder dropped on the header (or between rows) is pinned.
+                        crate::state::drag_flight::note_drop();
                         for item in dragged.get() {
                             if item.path().is_dir() {
                                 pins::pin(cx, item.path());

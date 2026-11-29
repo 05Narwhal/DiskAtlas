@@ -281,11 +281,13 @@ pub fn accept_drops(
         .on_drag_move(spring_hover::<gpui::ExternalPaths>(key.clone()))
         .on_drag_move(spring_hover::<DragEntries>(key))
         .on_drop(move |dragged: &DragEntries, _, cx| {
+            super::drag_flight::note_drop();
             if let Some(selection) = dragged.get() {
                 DropRequests::push_entries(cx, selection, c.clone());
             }
         })
         .on_drop(move |dragged: &DragPaths, _, cx| {
+            super::drag_flight::note_drop();
             let items = dragged
                 .get()
                 .iter()
@@ -294,6 +296,7 @@ pub fn accept_drops(
             DropRequests::push(cx, items, a.clone());
         })
         .on_drop(move |dropped: &gpui::ExternalPaths, _, cx| {
+            super::drag_flight::note_drop();
             // Rows of a disk dragged from one of our own windows: copy from the source, not the stage.
             if let Some(selection) = crate::state::drag_stage::claim(dropped.paths()) {
                 DropRequests::push_entries(cx, selection, b.clone());
@@ -324,6 +327,7 @@ pub fn accept_bin_drops(element: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gp
         .on_drag_move(spring_hover::<DragPaths>(key.clone()))
         .on_drag_move(spring_hover::<gpui::ExternalPaths>(key))
         .on_drop(move |dragged: &DragPaths, _, cx| {
+            super::drag_flight::note_drop();
             let items = dragged
                 .get()
                 .iter()
@@ -332,6 +336,7 @@ pub fn accept_bin_drops(element: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gp
             DropRequests::push_bin(cx, items);
         })
         .on_drop(move |dropped: &gpui::ExternalPaths, _, cx| {
+            super::drag_flight::note_drop();
             // Rows of a disk dragged from our own windows are staged copies: nothing to delete.
             if crate::state::drag_stage::claim(dropped.paths()).is_none() {
                 DropRequests::push_bin(cx, dropped.paths().to_vec());

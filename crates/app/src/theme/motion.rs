@@ -171,6 +171,14 @@ pub const EMPHASIZED: Timing = Timing {
     easing: Easing::OutQuint,
 };
 
+/// Dragged items gathering into one stack on grab, and spreading back on release (Y2 item 28).
+pub const DRAG_GATHER: Timing = Timing {
+    duration: Duration::from_millis(180),
+    easing: Easing::OutCubic,
+};
+/// Each further item of the stack starts this long after the one before it.
+pub const DRAG_STAGGER: Duration = Duration::from_millis(15);
+
 /// The reduced-motion setting, three positions (2.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ReducedMotion {

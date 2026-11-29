@@ -72,6 +72,7 @@ use crate::state::columns::{self as col_widths, Col, ListKind};
 use crate::state::compress;
 use crate::state::device_access::DeviceAccess;
 use crate::state::dnd::{self, DragEntries, DragPaths};
+use crate::state::drag_flight;
 use crate::state::file_clipboard::{self, Content, FileClipboard, Held, Plan};
 use crate::state::history::History;
 use crate::state::icon_grid;
@@ -2478,6 +2479,7 @@ impl Explorer {
                 .portable_row_folder(position, cx)
                 .is_some_and(|target| target.writer.writable());
             let on_files = cx.listener(move |this, dragged: &DragPaths, window, cx| {
+                crate::state::drag_flight::note_drop();
                 if !this.drop_is_for_row(position, window, cx) {
                     this.drop_paths_here(dragged, window, cx);
                 } else if let Some(target) = this.listing.read(cx).portable_row_folder(position, cx)
@@ -2492,6 +2494,7 @@ impl Explorer {
             });
             let on_external_files =
                 cx.listener(move |this, dropped: &ExternalPaths, window, cx| {
+                    crate::state::drag_flight::note_drop();
                     if !this.drop_is_for_row(position, window, cx) {
                         this.drop_external_here(dropped, window, cx);
                     } else if let Some(target) =
@@ -2520,6 +2523,7 @@ impl Explorer {
         let archive = listing.is_archive_row(position);
         // A drop on the rest of the row, outside its Name column, is for the open folder.
         let on_entries = cx.listener(move |this, dragged: &DragEntries, window, cx| {
+            crate::state::drag_flight::note_drop();
             if !this.drop_is_for_row(position, window, cx) {
                 this.drop_entries_here(dragged, window, cx);
                 return;
@@ -2530,6 +2534,7 @@ impl Explorer {
             }
         });
         let on_archive = cx.listener(move |this, dragged: &DragPaths, window, cx| {
+            crate::state::drag_flight::note_drop();
             if !this.drop_is_for_row(position, window, cx) {
                 this.drop_paths_here(dragged, window, cx);
                 return;
@@ -2540,6 +2545,7 @@ impl Explorer {
             }
         });
         let on_archive_external = cx.listener(move |this, dropped: &ExternalPaths, window, cx| {
+            crate::state::drag_flight::note_drop();
             if !this.drop_is_for_row(position, window, cx) {
                 this.drop_external_here(dropped, window, cx);
                 return;
@@ -2554,6 +2560,7 @@ impl Explorer {
             }
         });
         let on_drop = cx.listener(move |this, dragged: &DragPaths, window, cx| {
+            crate::state::drag_flight::note_drop();
             if !this.drop_is_for_row(position, window, cx) {
                 this.drop_paths_here(dragged, window, cx);
                 return;
@@ -2564,6 +2571,7 @@ impl Explorer {
             }
         });
         let on_external = cx.listener(move |this, dropped: &ExternalPaths, window, cx| {
+            crate::state::drag_flight::note_drop();
             if !this.drop_is_for_row(position, window, cx) {
                 this.drop_external_here(dropped, window, cx);
                 return;
@@ -2623,31 +2631,172 @@ impl Explorer {
                 return None;
             }
             return Some(Box::new(move |element: Stateful<Div>| {
-                element.on_drag(DragEntries::default(), move |dragged, _, _, cx| {
-                    let selection =
-                        this.update(cx, |this, cx| this.drag_start_entries(position, cx));
-                    let count = selection.as_ref().map_or(1, |s| s.items.len().max(1));
-                    dragged.set(selection, name.clone(), glyph);
-                    cx.new(|_| DragGhost {
-                        name: name.clone(),
-                        glyph,
-                        count,
-                    })
-                })
+                element.on_drag(
+                    DragEntries::default(),
+                    move |dragged, offset, window, cx| {
+                        let selection =
+                            this.update(cx, |this, cx| this.drag_start_entries(position, cx));
+                        let count = selection.as_ref().map_or(1, |s| s.items.len().max(1));
+                        dragged.set(selection, name.clone(), glyph);
+                        let flight = this.read(cx).gather_flight(position, offset, window, cx);
+                        DragGhost::rows(name.clone(), glyph, count, flight, cx)
+                    },
+                )
             }));
         }
         Some(Box::new(move |element: Stateful<Div>| {
-            element.on_drag(DragPaths::default(), move |dragged, _, _, cx| {
+            element.on_drag(DragPaths::default(), move |dragged, offset, window, cx| {
                 let paths = this.update(cx, |this, cx| this.drag_start(position, cx));
                 let count = paths.len().max(1);
                 dragged.set(paths, name.clone(), glyph);
-                cx.new(|_| DragGhost {
-                    name: name.clone(),
-                    glyph,
-                    count,
-                })
+                let flight = this.read(cx).gather_flight(position, offset, window, cx);
+                DragGhost::rows(name.clone(), glyph, count, flight, cx)
             })
         }))
+    }
+
+    /// The gather of a drag that starts on `position` (Y2 item 28): the grabbed item and the
+    /// selected rows or tiles in view near it fly from where they sit to the stack at the
+    /// pointer. `offset` is the pointer minus the grabbed element's origin. Work is bounded by
+    /// the rows in view, never by the selection, so the drag starts at once.
+    fn gather_flight(
+        &self,
+        position: usize,
+        offset: Point<Pixels>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<drag_flight::Flight> {
+        let listing = self.listing.read(cx);
+        let icons = self.icons(cx);
+        let item = f32::from(self.item_height(cx)).max(1.);
+        let (top, height) = {
+            let state = self.scroll.0.borrow();
+            (
+                -f32::from(state.base_handle.offset().y),
+                f32::from(state.base_handle.bounds().size.height),
+            )
+        };
+        let first = (top.max(0.) / item).floor() as usize;
+        let last = (((top + height) / item).ceil() as usize).min(first + 512);
+        let columns = self.grid_columns.max(1);
+        let visible = if icons {
+            first * columns..last * columns
+        } else {
+            first..last
+        };
+        let picked = drag_flight::pick(
+            position,
+            visible,
+            |at| listing.is_position_selected(at),
+            drag_flight::MAX_FLYERS,
+        );
+        let pointer = window.mouse_position();
+        let origin = (
+            f32::from(pointer.x - offset.x),
+            f32::from(pointer.y - offset.y),
+        );
+        let (tile, icon) = (Self::tile_side(), f32::from(metrics::ICON));
+        let flyers = picked
+            .into_iter()
+            .filter_map(|at| {
+                let row = listing.row(at)?;
+                let glyph = if row.entry.kind == NodeKind::Directory {
+                    Glyph::Folder
+                } else {
+                    Glyph::from_class(classify_entry(row.entry.name, false, None))
+                };
+                // The icon's spot in its cell: left and centred in a list row, centred at the
+                // top of a tile.
+                let (delta, inset) = if icons {
+                    (
+                        drag_flight::tile_delta(at, position, columns, tile),
+                        ((tile - icon) / 2., (tile - icon) / 2.),
+                    )
+                } else {
+                    (
+                        drag_flight::list_delta(at, position, item),
+                        (0., (item - icon) / 2.),
+                    )
+                };
+                Some(drag_flight::Flyer {
+                    from: (origin.0 + delta.0 + inset.0, origin.1 + delta.1 + inset.1),
+                    glyph,
+                })
+            })
+            .collect::<Vec<_>>();
+        (!flyers.is_empty()).then(|| drag_flight::Flight {
+            start: Instant::now(),
+            window: window.window_handle().window_id(),
+            cursor_offset: (f32::from(offset.x), f32::from(offset.y)),
+            flyers,
+            drops: drag_flight::drops(),
+        })
+    }
+
+    /// The release flight (Y2 item 28): the stack's icons fly back to their rows, or shrink into
+    /// the drop, for as long as it lasts. Never takes input.
+    fn spread_overlay(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let spread = cx.try_global::<drag_flight::Spread>()?.clone();
+        if spread.window != window.window_handle().window_id() {
+            return None;
+        }
+        let elapsed = spread.start.elapsed();
+        if drag_flight::finished(elapsed, spread.icons.len(), false) {
+            cx.remove_global::<drag_flight::Spread>();
+            return None;
+        }
+        window.request_animation_frame();
+        let theme = Theme::get(cx);
+        // The card goes at once, a little faster than the icons.
+        let card_alpha = 1. - drag_flight::progress(elapsed, 0, false).min(1.);
+        let (dx, dy) = crate::components::drag_ghost::card_offset();
+        let mut layers = vec![
+            gpui::deferred(
+                gpui::anchored()
+                    .position(point(px(spread.pointer.0 + dx), px(spread.pointer.1 + dy)))
+                    .child(crate::components::drag_ghost::stack(
+                        &spread.name,
+                        spread.count,
+                        card_alpha,
+                        theme,
+                    )),
+            )
+            .into_any_element(),
+        ];
+        for (index, icon) in spread.icons.iter().enumerate() {
+            let t = drag_flight::progress(elapsed, index, false);
+            let (alpha, scale) = drag_flight::spread_look(spread.kind, t);
+            // The icons behind the front one appear as they leave the stack.
+            let alpha = if index == 0 {
+                alpha
+            } else {
+                alpha * (t / 0.25).min(1.)
+            };
+            let at = (
+                icon.from.0 + (icon.to.0 - icon.from.0) * t,
+                icon.from.1 + (icon.to.1 - icon.from.1) * t,
+            );
+            layers.push(
+                gpui::deferred(
+                    gpui::anchored().position(point(px(0.), px(0.))).child(
+                        div()
+                            .relative()
+                            .size_0()
+                            .child(crate::components::drag_ghost::icon(
+                                icon.glyph, at, scale, alpha, theme,
+                            )),
+                    ),
+                )
+                .into_any_element(),
+            );
+        }
+        Some(
+            div()
+                .absolute()
+                .size_0()
+                .children(layers)
+                .into_any_element(),
+        )
     }
 
     /// What a tile of the icon view hangs on itself: the row's decoration and its drag source.
@@ -2907,6 +3056,7 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        crate::state::drag_flight::note_drop();
         if let Some(dir) = HostPath::folder_of(self.listing.read(cx), cx) {
             self.drop_into(dragged.get(), dir, window, cx);
         } else if let Some(target) = self.listing.read(cx).portable_here(cx) {
@@ -2937,6 +3087,7 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        crate::state::drag_flight::note_drop();
         if let Some(dir) = HostPath::folder_of(self.listing.read(cx), cx) {
             if let Some(selection) = crate::state::drag_stage::claim(dropped.paths()) {
                 self.copy_out_to(selection, dir.path().to_path_buf(), window, cx);
@@ -2959,6 +3110,7 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        crate::state::drag_flight::note_drop();
         let dir = HostPath::folder_of(self.listing.read(cx), cx);
         if let (Some(dir), Some(selection)) = (dir, dragged.get()) {
             self.copy_out_to(selection, dir.path().to_path_buf(), window, cx);
@@ -3313,6 +3465,7 @@ impl Explorer {
         }
         // GPUI's drag ends here: the OS drag loop takes the capture and GPUI never sees the
         // release that would have ended it.
+        crate::state::drag_flight::hand_over();
         cx.stop_active_drag(window);
         self.collapse_on_release = None;
         self.drop_target = None;
@@ -5613,6 +5766,7 @@ impl Render for Explorer {
             .child(list)
             .children(self.marquee_overlay(&colors, cx))
             .children(self.drop_here_overlay(&colors, cx))
+            .children(self.spread_overlay(window, cx))
             .children(toast_view)
             .child(self.compress_sheet.clone())
             .when(icons, |area| {

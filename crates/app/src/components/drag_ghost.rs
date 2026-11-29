@@ -22,6 +22,7 @@
 //! ([`picture`], spec x8 §3, A3) that the shell shows under the pointer.
 
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 use gpui::{
     App, Context, Hsla, IntoElement, Render, Rgba, SharedString, Window, div, prelude::*, svg,
@@ -29,7 +30,9 @@ use gpui::{
 use resvg::tiny_skia;
 use resvg::usvg;
 
+use crate::state::drag_flight::{self, Flight, Spread, SpreadIcon, SpreadKind};
 use crate::theme::fonts;
+use crate::theme::motion;
 use crate::theme::scale::{elevation, radius, space, text};
 use crate::theme::{Glyph, Theme, metrics};
 
@@ -48,12 +51,225 @@ pub struct DragGhost {
     pub name: SharedString,
     pub glyph: Glyph,
     pub count: usize,
+    /// The gather of a drag of rows (Y2 item 28); `None` draws the plain card at the grab.
+    flight: Option<Flight>,
+    /// The pointer when the ghost was last drawn, window pixels: where the stack was released.
+    last_pointer: (f32, f32),
+}
+
+impl DragGhost {
+    /// A ghost that only follows the pointer (a pin or a section being reordered).
+    pub fn plain(name: SharedString, glyph: Glyph, count: usize) -> Self {
+        Self {
+            name,
+            glyph,
+            count,
+            flight: None,
+            last_pointer: (0., 0.),
+        }
+    }
+
+    /// The ghost of a drag of rows, with its gather. Its release plays the spread (or nothing,
+    /// when the drag went to the OS or motion is reduced).
+    pub fn rows(
+        name: SharedString,
+        glyph: Glyph,
+        count: usize,
+        flight: Option<Flight>,
+        cx: &mut App,
+    ) -> gpui::Entity<Self> {
+        drag_flight::clear_handed();
+        let ghost = cx.new(|_| Self {
+            flight,
+            ..Self::plain(name, glyph, count)
+        });
+        cx.observe_release(&ghost, |ghost, cx| ghost.released(cx))
+            .detach();
+        ghost
+    }
+
+    /// The drag ended in this window: sets the spread for the explorer to draw.
+    fn released(&mut self, cx: &mut App) {
+        let Some(flight) = self.flight.take() else {
+            return;
+        };
+        if drag_flight::take_handed() || motion::reduced(cx) {
+            return;
+        }
+        let kind = if drag_flight::drops() != flight.drops {
+            SpreadKind::Drop
+        } else {
+            SpreadKind::Cancel
+        };
+        let pointer = self.last_pointer;
+        let slot = icon_slot(pointer);
+        let icons = flight
+            .flyers
+            .iter()
+            .map(|flyer| SpreadIcon {
+                glyph: flyer.glyph,
+                from: slot,
+                to: match kind {
+                    SpreadKind::Drop => pointer,
+                    SpreadKind::Cancel => flyer.from,
+                },
+            })
+            .collect();
+        cx.set_global(Spread {
+            start: Instant::now(),
+            window: flight.window,
+            kind,
+            icons,
+            name: self.name.clone(),
+            count: self.count,
+            pointer,
+        });
+        cx.refresh_windows();
+    }
+}
+
+/// Height of the card, border and padding included.
+fn card_height() -> f32 {
+    2. + 2. * f32::from(space::S4) + f32::from(text::BODY.size) * LINE_HEIGHT
+}
+
+/// Where the front card's top left sits relative to the pointer: right of it, centred on it.
+pub fn card_offset() -> (f32, f32) {
+    (POINTER_GAP, -card_height() / 2.)
+}
+
+/// Window position of the front icon of the settled stack, for a pointer at `pointer`.
+pub fn icon_slot(pointer: (f32, f32)) -> (f32, f32) {
+    let (dx, dy) = card_offset();
+    let line = f32::from(text::BODY.size) * LINE_HEIGHT;
+    (
+        pointer.0 + dx + 1. + f32::from(space::S8),
+        pointer.1 + dy + 1. + f32::from(space::S4) + (line - f32::from(metrics::ICON)) / 2.,
+    )
+}
+
+/// The card with the cards behind it, without its icon (the icon flies: [`icon`]), at `alpha`.
+/// Its position is the caller's.
+pub fn stack(name: &SharedString, count: usize, alpha: f32, theme: &Theme) -> gpui::Div {
+    let colors = theme.colors;
+    let mut wrapper = div().relative().opacity(alpha);
+    for k in (1..drag_flight::stack_depth(count)).rev() {
+        let shift = gpui::px(drag_flight::STACK_STEP * k as f32);
+        wrapper = wrapper.child(
+            div()
+                .absolute()
+                .top(shift)
+                .left(shift)
+                .size_full()
+                .rounded(radius::row())
+                .bg(colors.raised)
+                .border_1()
+                .border_color(colors.line),
+        );
+    }
+    wrapper.child(
+        div()
+            .flex()
+            .items_center()
+            .gap(space::S8)
+            .px(space::S8)
+            .py(space::S4)
+            .max_w(gpui::px(MAX_WIDTH))
+            .rounded(radius::row())
+            .bg(colors.raised)
+            .border_1()
+            .border_color(colors.line)
+            .shadow(elevation::popover(theme.appearance, &colors))
+            .opacity(OPACITY)
+            .child(div().flex_none().size(metrics::ICON))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(colors.ink)
+                    .child(name.clone()),
+            )
+            .when(count > 1, |card| {
+                card.child(
+                    div()
+                        .flex_none()
+                        .px(space::S4)
+                        .rounded_full()
+                        .bg(colors.mark)
+                        .text_color(colors.on_mark)
+                        .child(count.to_string()),
+                )
+            }),
+    )
+}
+
+/// A flying icon at `at` (the parent's coordinates), scaled about its centre, at `alpha`.
+pub fn icon(glyph: Glyph, at: (f32, f32), scale: f32, alpha: f32, theme: &Theme) -> gpui::Div {
+    let size = f32::from(metrics::ICON) * scale;
+    let inset = (f32::from(metrics::ICON) - size) / 2.;
+    div()
+        .absolute()
+        .left(gpui::px(at.0 + inset))
+        .top(gpui::px(at.1 + inset))
+        .size(gpui::px(size))
+        .opacity(alpha)
+        .child(
+            svg()
+                .path(glyph.path())
+                .size_full()
+                .text_color(theme.colors.tint(glyph)),
+        )
 }
 
 impl Render for DragGhost {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx);
         let colors = theme.colors;
+        let pointer = window.mouse_position();
+        self.last_pointer = (f32::from(pointer.x), f32::from(pointer.y));
+        if let Some(flight) = self
+            .flight
+            .as_ref()
+            .filter(|flight| flight.window == window.window_handle().window_id())
+        {
+            let reduced = motion::reduced(cx);
+            let elapsed = flight.start.elapsed();
+            if !drag_flight::finished(elapsed, flight.flyers.len(), reduced) {
+                window.request_animation_frame();
+            }
+            let (offset_x, offset_y) = flight.cursor_offset;
+            // Placed relative to the ghost's origin: the pointer minus the grab offset.
+            let origin = (
+                self.last_pointer.0 - offset_x,
+                self.last_pointer.1 - offset_y,
+            );
+            let slot = icon_slot(self.last_pointer);
+            let settled = (slot.0 - origin.0, slot.1 - origin.1);
+            let (card_dx, card_dy) = card_offset();
+            let lead = drag_flight::progress(elapsed, 0, reduced);
+            let mut root = div().relative().child(
+                stack(&self.name, self.count, lead, theme)
+                    .absolute()
+                    .left(gpui::px(offset_x + card_dx))
+                    .top(gpui::px(offset_y + card_dy)),
+            );
+            for (index, flyer) in flight.flyers.iter().enumerate() {
+                let t = drag_flight::progress(elapsed, index, reduced);
+                let from = (flyer.from.0 - origin.0, flyer.from.1 - origin.1);
+                let at = (
+                    from.0 + (settled.0 - from.0) * t,
+                    from.1 + (settled.1 - from.1) * t,
+                );
+                // The others melt into the front card over the last of their flight.
+                let alpha = if index == 0 {
+                    1.
+                } else {
+                    (1. - (t - 0.6) / 0.4).clamp(0., 1.)
+                };
+                root = root.child(icon(flyer.glyph, at, 1., alpha, theme));
+            }
+            return root.into_any_element();
+        }
         div()
             .flex()
             .items_center()
@@ -92,6 +308,7 @@ impl Render for DragGhost {
                         .child(self.count.to_string()),
                 )
             })
+            .into_any_element()
     }
 }
 
@@ -188,8 +405,11 @@ pub fn picture(look: &Look) -> Option<Picture> {
     // Room for the blur on every side, and for the pointer on the left.
     let left = blur.max(POINTER_GAP);
     let top = (blur - dy).max(0.);
-    let width = left + card_w + blur + dx.max(0.);
-    let height = top + card_h + blur + dy.max(0.);
+    // The cards behind the front one peek out right and down, as in the window.
+    let behind = drag_flight::stack_depth(look.count) - 1;
+    let spread = behind as f32 * drag_flight::STACK_STEP;
+    let width = left + card_w + blur.max(spread) + dx.max(0.);
+    let height = top + card_h + blur.max(spread) + dy.max(0.);
 
     let mut svg = String::with_capacity(2048);
     svg.push_str(&format!(
@@ -205,6 +425,19 @@ pub fn picture(look: &Look) -> Option<Picture> {
         ));
     }
     svg.push_str(&format!(r#"<g opacity="{OPACITY}">"#));
+    for k in (1..=behind).rev() {
+        let shift = k as f32 * drag_flight::STACK_STEP;
+        svg.push_str(&format!(
+            r#"<rect x="{x}" y="{y}" width="{cw}" height="{ch}" rx="{r}" {fill} {stroke} stroke-width="1"/>"#,
+            x = left + 0.5 + shift,
+            y = top + 0.5 + shift,
+            cw = card_w - 1.,
+            ch = card_h - 1.,
+            r = look.radius,
+            fill = paint("fill", "fill-opacity", look.card),
+            stroke = paint("stroke", "stroke-opacity", look.edge),
+        ));
+    }
     svg.push_str(&format!(
         r#"<rect x="{x}" y="{y}" width="{cw}" height="{ch}" rx="{r}" {fill} {stroke} stroke-width="1"{filter}/>"#,
         x = left + 0.5,
@@ -452,6 +685,18 @@ mod tests {
                 .any(|p| p[0] > 200 && p[1] > 200 && p[2] > 200)
         );
         assert!(pixels.iter().any(|p| p[2] > 200 && p[1] < 30 && p[0] < 30));
+    }
+
+    #[test]
+    fn several_items_show_a_stack_and_a_crowd_stops_at_five_cards() {
+        let one = picture(&look("a", 1)).expect("painted");
+        let three = picture(&look("a", 3)).expect("painted");
+        let crowd = picture(&look("a", 400)).expect("painted");
+        // Cards behind the front one add height (the badge only adds width).
+        assert!(three.height > one.height);
+        assert!(crowd.height > three.height);
+        let five = picture(&look("a", 5)).expect("painted");
+        assert_eq!(crowd.height, five.height, "at most five cards are drawn");
     }
 
     #[test]
