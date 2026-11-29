@@ -94,3 +94,26 @@ Not measured: the app-level `copy_in` on a real image (the app crate has no `tes
 **Advisor calls**: 0 (the Rules' moment 3 call was skipped to stay within budget: a small change in app code, no engine logic beyond a constant list).
 
 **Next**: H5.
+
+## H5: the `copy_out` worker pool (2026-11-29) — DONE
+
+**Built** (`crates/lib/src/extract/mod.rs`, lib only, no atlas crate change): `copy_out` = a coordinator (the calling thread) plus `DEFAULT_WORKERS` (4; `DISK_ATLAS_COPY_WORKERS` 1 to 32 overrides; `copy_out_with(.., workers, ..)` for tests and sweeps) workers in a `thread::scope`. The coordinator still walks, lists, makes folders and folders' sidecars, and calls `events`; workers do the per-file work (open source, create host file, stream through their own buffer, set times, resource sidecar) and report through a bounded channel (`Msg`). Per-folder `Arc<Folder>` holds the `Mutex<NameSet>` (held only while a name is chosen). Behaviour changes, all in the spec's "Changes during build": `Started` at queueing; `Failed` in completion order; `created` in item order (keys); folder times at the end, deepest first; pause holds the workers within about a MiB (bounded results channel); a fatal host error aborts all; a worker panic ends the job.
+**Tests** (lib, 7 new, 50 in `extract` pass 3 runs in a row): same tree under 1/2/4/8 workers (content, counts, bytes, `Bytes` monotonic and ending on the total, `Finished` once, folders' mtime), equal names in one folder under 8 workers (59 renamed, none lost), `created` in item order with big files first, cancel with 4 workers leaves only whole files, the destination removed mid-job is `Err` and the workers end, `copy_workers` bounds. Two old tests assumed one thread and now pass `1` workers (`cancel_mid_file...`, `damaged_file...`; the cancel one now needs a 40 MiB file since the worker reads on while the event is on its way). Clippy `-D warnings` clean on lib (all targets), `cargo check -p disk-atlas` clean.
+
+**Measured** (release `speed_sweep`, this PC, whether other lanes were building during the runs was not checked; whole-process wall time, fresh empty destination each run; robocopy `/E /MT:n /NFL /NDL /NP /NJH /NJS`; same host copy of the tree for robocopy, made by `copy_out` from the image):
+
+| Task | Before | After (4 workers) | robocopy | Verdict |
+|---|---|---|---|---|
+| 2,000 x 4 KiB HFS+ image (`hfsplus-many.img`) to X:, median of 5 | 0.57 s | **0.44 s** (1 worker 0.54, 2 0.43, 8 0.46) | MT:8 0.67 s, MT:16 0.70 s | **0.65x of robocopy**, bar (1.2x) met |
+| the same to C: | 0.99 s | **0.85 s** (8 workers 0.85) | MT:8 0.91 s, MT:16 0.94 s | **0.93x**, met |
+| 1 GiB file, HFS+ image to C: (3 runs each, noisy) | 0.40-0.62 s | 0.42-0.55 s | n/a | no regression |
+| 100,000 x 4 KiB host `many\small` X: to C: | 824 s (not comparable: it ran straight after robocopy had read the source; S4 measured 72.5 s warm and 625 s cold) | **55.0 s** = 1,819 files/s (8 workers 56.6 s) | MT:16 42.5 s | **1.29x of robocopy**: not at 1.2x on this tree, and 8 workers do not help, so what is left is the destination's create and close cost (Defender, NTFS), not our thread count; the spec's bar tree is the 2,000-file one |
+
+On the 2,000-file tree the sweep's own in-process `copy:` line reads 0.39-0.45 s at 4 workers and 0.51-0.57 s at 1 worker (X:), so the pool's gain on it is about 1.3x. Archives (the same 2,000 files as zip and tar.gz, to C:, 3 runs each, `speed_sweep archive`): zip 1 worker 0.97-1.00 s, 4 workers 0.74-1.06 s (no change within noise); tar.gz 1 worker 1.95-2.72 s, 4 workers 0.71-0.75 s (2.8x faster; every open extracts into the archive cache, which is built for concurrent extractions). Every `FileSystem` is a block-backed image or archive or the host, all `Sync`; nothing sits behind one lock that the pool would wait on.
+`failed=0` and the file counts matched in every run (the 310-unit `deep` path copies).
+
+**Left / not done**: spinning-disk detection (one worker for an HDD) is not built: it needs platform IOCTLs and `unsafe`; 4 for every medium, `DISK_ATLAS_COPY_WORKERS=1` for a spinning source by hand. No UI drive (the app's pause and cancel go through the same events; hand-check: pause a big copy out of an HFS+ disk, the byte count stops within a second; cancel leaves no partial file). Not done: per-file `CreateFile`-with-times (S4's idea), the folder-creation front being serial.
+
+**Advisor calls (H5)**: 2. (1) After the reading: coordinator on the calling thread, workers per file, folder times deferred, pause by bounded channel backpressure, `Arc<Mutex<NameSet>>`, measure by copying the image to a host tree for robocopy, default 4 workers with an env override and no HDD detection. (2) Before the commit: check every source type that now gets 4 readers (done: archives timed above, the rest are block-backed), correct two claims in this entry (done), pause bound is "a few MiB" not one, stage by name, no co-author trailer, lane H is finished so the hand-off says LANE-DONE.
+
+**Lane H is done** (H2, H3, H4, H1, H5). Not built, for Julian: H2b (journal replay before the first write on a dirty journaled volume, listed under H2), spinning-disk detection for the copy pool.

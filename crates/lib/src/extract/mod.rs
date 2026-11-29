@@ -37,6 +37,8 @@ use std::fs::{self as host, File, FileTimes, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{CorruptKind, Corruption, Error, IoContext, Location, Result};
@@ -60,8 +62,16 @@ pub const MAX_DEPTH: usize = 128;
 /// number of distinct folders.
 pub const MAX_FOLDER_VISITS: u32 = 16;
 
-/// Bytes read and written per step: the size of the one copy buffer.
+/// Bytes read and written per step: the size of each worker's copy buffer.
 pub const BUFFER_SIZE: usize = 1 << 20;
+
+/// Files copied at once when nothing says otherwise. Four keeps an SSD's
+/// queue busy and a host drive's create and close calls overlapped; whether
+/// the medium is a spinning disk (where one is better) is not detected yet.
+pub const DEFAULT_WORKERS: usize = 4;
+
+/// Most workers a job may use.
+pub const MAX_WORKERS: usize = 32;
 
 /// Most failures kept in [`CopySummary::first_failures`].
 pub const MAX_FIRST_FAILURES: usize = 100;
@@ -249,8 +259,16 @@ pub struct CopySummary {
 /// [`CopyOptions::hidden`] and [`CopyOptions::copy_system_items`]. A file or
 /// folder that cannot be read is reported through `events` and counted, and
 /// the copy goes on. `cancel` is checked before each entry and after each
-/// MiB written; a cancelled job removes the file it was writing and returns
+/// MiB written; a cancelled job removes the files it was writing and returns
 /// `Ok` with [`CopySummary::cancelled`] set.
+///
+/// The calling thread walks the folders, makes them and reports; the files
+/// are copied by a small pool of workers ([`copy_workers`]), so a folder of
+/// small files is not bound by one thread's create and close calls. Events
+/// still all arrive on the calling thread; with several files in flight
+/// their `Failed` events come in completion order, and the paths in
+/// [`CopySummary::created`] stay in item order. A folder's times are set
+/// once every file is written.
 ///
 /// `Err` is only for what ends the whole job: `dest` is not a writable
 /// folder, it vanished, or the host disk is full.
@@ -262,6 +280,19 @@ pub fn copy_out(
     cancel: &AtomicBool,
     events: &mut dyn FnMut(CopyEvent<'_>),
 ) -> Result<CopySummary> {
+    copy_out_with(fs, items, dest, options, cancel, copy_workers(), events)
+}
+
+/// [`copy_out`] with `workers` copying files at once (1 to [`MAX_WORKERS`]).
+pub fn copy_out_with(
+    fs: &dyn FileSystem,
+    items: &[Item],
+    dest: &Path,
+    options: &CopyOptions,
+    cancel: &AtomicBool,
+    workers: usize,
+    events: &mut dyn FnMut(CopyEvent<'_>),
+) -> Result<CopySummary> {
     let dest = host::canonicalize(dest).map_err(|e| Error::io(path_context("opening", dest), e))?;
     let meta = host::metadata(&dest).map_err(|e| Error::io(path_context("opening", &dest), e))?;
     if !meta.is_dir() {
@@ -270,39 +301,107 @@ pub fn copy_out(
             io::Error::from(io::ErrorKind::NotADirectory),
         ));
     }
-    let mut names = NameSet::seeded_from_dir(&dest)
+    let names = NameSet::seeded_from_dir(&dest)
         .map_err(|e| Error::io(path_context("listing", &dest), e))?;
 
-    let mut job = Job {
+    let workers = workers.clamp(1, MAX_WORKERS);
+    let ctx = Ctx {
         fs,
         options,
         cancel,
-        events,
-        dest,
-        buf: vec![0u8; BUFFER_SIZE],
-        summary: CopySummary::default(),
-        reported: 0,
-        visits: HashMap::new(),
-        root: fs.root(),
-        hidden_names: None,
+        abort: AtomicBool::new(false),
+        dest: dest.clone(),
     };
-    for item in items {
-        let flow = job.check_cancel().and_then(|()| job.item(item, &mut names));
-        match flow {
-            Ok(()) => {}
-            Err(Stop::Cancelled) => break,
-            Err(Stop::Fatal(error)) => return Err(error),
+    let top = Arc::new(Folder {
+        host: dest,
+        names: Mutex::new(names),
+    });
+    // Tasks wait a few deep so a worker never idles while the walk lists a
+    // folder; results are bounded so a paused coordinator stops the workers
+    // within a MiB each (the app pauses by holding an event).
+    let (task_tx, task_rx) = mpsc::sync_channel::<Task>(workers.saturating_mul(2));
+    let (msg_tx, msg_rx) = mpsc::sync_channel::<Msg>(workers.saturating_mul(4).max(8));
+    let task_rx = Mutex::new(task_rx);
+
+    let (mut sink, dir_times) = std::thread::scope(|scope| {
+        let ctx = &ctx;
+        let task_rx = &task_rx;
+        for _ in 0..workers {
+            let tx = msg_tx.clone();
+            scope.spawn(move || worker(ctx, task_rx, &tx));
         }
+        drop(msg_tx);
+        let mut job = Job {
+            ctx,
+            sink: Sink {
+                events,
+                abort: &ctx.abort,
+                summary: CopySummary::default(),
+                reported: 0,
+                created: Vec::new(),
+                fatal: None,
+            },
+            tasks: Some(task_tx),
+            results: &msg_rx,
+            dest: top,
+            buf: Vec::new(),
+            seq: 0,
+            dir_times: Vec::new(),
+            visits: HashMap::new(),
+            root: fs.root(),
+            hidden_names: None,
+        };
+        let flow = job.run(items);
+        match flow {
+            Ok(()) | Err(Stop::Aborted) => {}
+            Err(Stop::Cancelled) => job.sink.summary.cancelled = true,
+            Err(Stop::Fatal(error)) => job.sink.set_fatal(error),
+        }
+        // No more tasks: the workers finish what they hold and end. Their
+        // messages are read to the end so none of them blocks on a full
+        // channel (and with it the join at the end of this scope).
+        job.tasks = None;
+        for msg in job.results {
+            job.sink.apply(msg);
+        }
+        (job.sink, job.dir_times)
+    });
+
+    if let Some(error) = sink.fatal.take() {
+        return Err(error);
     }
-    let total_files = job.summary.files;
-    (job.events)(CopyEvent::Finished { total_files });
-    Ok(job.summary)
+    // Every file is written: now the folders' times, deepest first (a
+    // folder is left before the one that holds it).
+    for (path, modified, created) in dir_times {
+        set_dir_times(&path, modified, created);
+    }
+    sink.created.sort_by_key(|(key, _)| *key);
+    sink.summary.created = sink.created.drain(..).map(|(_, path)| path).collect();
+    let total_files = sink.summary.files;
+    (sink.events)(CopyEvent::Finished { total_files });
+    Ok(sink.summary)
+}
+
+/// Files copied at once: [`DEFAULT_WORKERS`], or `DISK_ATLAS_COPY_WORKERS`
+/// (1 to [`MAX_WORKERS`]) for measuring.
+pub fn copy_workers() -> usize {
+    std::env::var("DISK_ATLAS_COPY_WORKERS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .map_or(DEFAULT_WORKERS, |n| n.clamp(1, MAX_WORKERS))
+}
+
+/// Locks `mutex`; a worker that panicked leaves the data as it was.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Why the job stops early.
 enum Stop {
     /// `cancel` was set.
     Cancelled,
+    /// Another thread hit a failure that ends the job; it is in the sink.
+    Aborted,
     /// A failure that ends the whole job.
     Fatal(Error),
 }
@@ -318,6 +417,8 @@ enum StreamError {
     Write(io::Error),
     /// `cancel` was set.
     Cancelled,
+    /// The job is ending because of a failure elsewhere.
+    Aborted,
 }
 
 /// What a file's listing (or metadata) says about it.
@@ -340,12 +441,74 @@ impl<'a> From<DirEntry<'a>> for FileFacts<'a> {
     }
 }
 
+/// A host folder being filled: where it is and which of its names are taken.
+struct Folder {
+    host: PathBuf,
+    names: Mutex<NameSet>,
+}
+
+/// Where a file or folder goes: its folder, and the key that puts the paths
+/// it writes in item order in [`CopySummary::created`].
+struct Place<'p> {
+    folder: &'p Folder,
+    /// Written directly in the destination folder.
+    in_dest: bool,
+    seq: u64,
+}
+
+/// One file for a worker.
+struct Task {
+    folder: Arc<Folder>,
+    /// The file's path on the volume.
+    vol: String,
+    node: NodeId,
+    /// Its name on the volume.
+    name: String,
+    modified: Option<Timestamp>,
+    /// Its metadata, when the caller has it.
+    meta: Option<Metadata>,
+    in_dest: bool,
+    seq: u64,
+}
+
+/// What a worker (or the coordinator's own folder work) reports.
+enum Msg {
+    Failed {
+        path: String,
+        error: Error,
+    },
+    Skipped {
+        path: String,
+        why: Skip,
+    },
+    /// Bytes written.
+    Bytes(u64),
+    /// A file is written whole.
+    Done {
+        renamed: bool,
+    },
+    /// A path written directly in the destination.
+    Created {
+        key: (u64, u8),
+        path: PathBuf,
+    },
+    Cancelled,
+    Fatal(Error),
+}
+
+fn failed(out: &mut dyn FnMut(Msg), vol: &str, error: Error) {
+    out(Msg::Failed {
+        path: vol.to_owned(),
+        error,
+    });
+}
+
 /// A folder to copy or to finish, on the walk's explicit stack.
 enum Frame {
     /// A folder already created on the host, to list and fill.
     Enter {
         node: NodeId,
-        host: PathBuf,
+        folder: Arc<Folder>,
         /// Its path on the volume, from the top-level item.
         vol: String,
         /// 1 for the top-level folder.
@@ -353,7 +516,8 @@ enum Frame {
         modified: Option<Timestamp>,
         created: Option<Timestamp>,
     },
-    /// A folder whose content is all written: leave it and set its times.
+    /// A folder whose content is all queued: leave it (its times are set
+    /// when the job is over).
     Leave {
         node: NodeId,
         host: PathBuf,
@@ -362,624 +526,71 @@ enum Frame {
     },
 }
 
-/// One `copy_out` call.
-struct Job<'a> {
+/// What every thread of one job shares.
+struct Ctx<'a> {
     fs: &'a dyn FileSystem,
     options: &'a CopyOptions,
     cancel: &'a AtomicBool,
-    events: &'a mut dyn FnMut(CopyEvent<'_>),
+    /// Set when a failure ends the job: the workers drop what they hold.
+    abort: AtomicBool,
     /// The canonical destination.
     dest: PathBuf,
-    /// The one copy buffer, [`BUFFER_SIZE`] bytes.
-    buf: Vec<u8>,
+}
+
+/// The calling thread's side of the results: the events, the summary.
+struct Sink<'a> {
+    events: &'a mut dyn FnMut(CopyEvent<'_>),
+    abort: &'a AtomicBool,
     summary: CopySummary,
     /// `summary.bytes` at the last [`CopyEvent::Bytes`].
     reported: u64,
-    /// How many times each folder was entered in this job, for
-    /// [`MAX_FOLDER_VISITS`].
-    visits: HashMap<NodeId, u32>,
-    /// The volume root: its children are "at the root" for
-    /// [`system_item`] and the `.hidden` list.
-    root: NodeId,
-    /// The names of the root's `.hidden` file, read the first time the root
-    /// is listed with [`CopyOptions::hidden`] off; `None` until then.
-    hidden_names: Option<HashSet<String>>,
+    /// Paths written in the destination, with their order keys.
+    created: Vec<((u64, u8), PathBuf)>,
+    /// The first failure that ends the job.
+    fatal: Option<Error>,
 }
 
-impl Job<'_> {
-    /// One selected item, copied into the destination.
-    fn item(&mut self, item: &Item, names: &mut NameSet) -> Flow {
-        let meta = match self.fs.metadata(item.node) {
-            Ok(meta) => meta,
-            Err(error) => {
-                self.fail(&item.name, &error);
-                return Ok(());
-            }
-        };
-        let dest = self.dest.clone();
-        match meta.kind {
-            NodeKind::File => {
-                let facts = FileFacts {
-                    node: item.node,
-                    name: &item.name,
-                    size: meta.size,
-                    modified: meta.modified,
-                };
-                self.file(&dest, names, &item.name, facts, Some(meta), true)
-            }
-            NodeKind::Directory => {
-                let legal = self.host_name(&item.name);
-                let Some((path, chosen, ())) =
-                    self.create_unique(&dest, names, &legal, &item.name, true, |p| {
-                        host::create_dir(p)
-                    })?
-                else {
-                    return Ok(());
-                };
-                self.folder_made(&item.name, &chosen);
-                self.summary.created.push(path.clone());
-                if self.options.forks {
-                    self.sidecar(
-                        &dest,
-                        names,
-                        &chosen,
-                        item.node,
-                        meta.finder_info,
-                        false,
-                        &item.name,
-                        true,
-                    )?;
+impl Sink<'_> {
+    fn apply(&mut self, msg: Msg) {
+        match msg {
+            Msg::Failed { path, error } => self.fail(&path, &error),
+            Msg::Skipped { path, why } => self.skip(&path, why),
+            Msg::Bytes(n) => self.count(n),
+            Msg::Done { renamed } => {
+                self.summary.files = self.summary.files.saturating_add(1);
+                if renamed {
+                    self.summary.renamed = self.summary.renamed.saturating_add(1);
                 }
-                self.walk(Frame::Enter {
-                    node: item.node,
-                    host: path,
-                    vol: item.name.clone(),
-                    depth: 1,
-                    modified: meta.modified,
-                    created: meta.created,
-                })
+                self.flush();
             }
-            NodeKind::Symlink => {
-                self.skip(&item.name, Skip::Symlink);
-                Ok(())
-            }
-            NodeKind::Other => {
-                self.skip(&item.name, Skip::Special);
-                Ok(())
-            }
+            Msg::Created { key, path } => self.created.push((key, path)),
+            Msg::Cancelled => self.summary.cancelled = true,
+            Msg::Fatal(error) => self.set_fatal(error),
         }
     }
 
-    /// Copies a folder tree depth first from `first`, an `Enter` frame for
-    /// a folder that already exists on the host.
-    fn walk(&mut self, first: Frame) -> Flow {
-        let mut stack = vec![first];
-        // Folders from the top-level item down to the one being filled.
-        let mut on_path: HashSet<NodeId> = HashSet::new();
-        let mut batch = DirBatch::new();
-        let mut vol = String::new();
-        let mut children: Vec<Frame> = Vec::new();
-
-        while let Some(frame) = stack.pop() {
-            let (node, folder_host, folder_vol, depth, modified, created) = match frame {
-                Frame::Leave {
-                    node,
-                    host,
-                    modified,
-                    created,
-                } => {
-                    on_path.remove(&node);
-                    set_dir_times(&host, modified, created);
-                    continue;
-                }
-                Frame::Enter {
-                    node,
-                    host,
-                    vol,
-                    depth,
-                    modified,
-                    created,
-                } => (node, host, vol, depth, modified, created),
-            };
-            on_path.insert(node);
-            // The root can only be walked as a selected item: reached again
-            // from inside itself, it is already on the path.
-            let at_root = node == self.root;
-            if at_root && !self.options.hidden && self.hidden_names.is_none() {
-                self.hidden_names = Some(read_hidden_list(self.fs).into_iter().collect());
-            }
-            batch.clear();
-            self.list(node, &folder_vol, &mut batch);
-            let mut names = NameSet::new();
-
-            // Files first. Every entry left out is reported here, once.
-            for entry in batch.iter() {
-                self.check_cancel()?;
-                volume_path(&mut vol, &folder_vol, entry.name);
-                if !self.wanted(&entry, &vol, at_root) {
-                    continue;
-                }
-                match entry.kind {
-                    NodeKind::File => {
-                        self.file(&folder_host, &mut names, &vol, entry.into(), None, false)?;
-                    }
-                    NodeKind::Directory => {}
-                    NodeKind::Symlink => self.skip(&vol, Skip::Symlink),
-                    NodeKind::Other => self.skip(&vol, Skip::Special),
-                }
-            }
-
-            // Then the subfolders: created now, filled after this folder.
-            children.clear();
-            for entry in batch.iter() {
-                if entry.kind != NodeKind::Directory || self.left_out(&entry, at_root).is_some() {
-                    continue;
-                }
-                self.check_cancel()?;
-                volume_path(&mut vol, &folder_vol, entry.name);
-                if depth >= MAX_DEPTH {
-                    self.skip(&vol, Skip::TooDeep);
-                    continue;
-                }
-                if on_path.contains(&entry.node) {
-                    let error = Error::from(Corruption::new(
-                        "folder tree",
-                        Location::Object(entry.node.0),
-                        CorruptKind::Loop {
-                            what: "a folder containing itself",
-                        },
-                    ));
-                    self.fail(&vol, &error);
-                    continue;
-                }
-                let visits = self.visits.entry(entry.node).or_insert(0);
-                if *visits >= MAX_FOLDER_VISITS {
-                    let error = Error::from(Corruption::new(
-                        "folder tree",
-                        Location::Object(entry.node.0),
-                        CorruptKind::Loop {
-                            what: "a folder reached through too many routes",
-                        },
-                    ));
-                    self.fail(&vol, &error);
-                    continue;
-                }
-                *visits = visits.saturating_add(1);
-                let legal = self.host_name(entry.name);
-                let Some((path, chosen, ())) =
-                    self.create_unique(&folder_host, &mut names, &legal, &vol, false, |p| {
-                        host::create_dir(p)
-                    })?
-                else {
-                    continue;
-                };
-                self.folder_made(entry.name, &chosen);
-                let mut times = (entry.modified, None);
-                if self.options.forks {
-                    match self.fs.metadata(entry.node) {
-                        Ok(meta) => {
-                            times = (meta.modified.or(entry.modified), meta.created);
-                            self.sidecar(
-                                &folder_host,
-                                &mut names,
-                                &chosen,
-                                entry.node,
-                                meta.finder_info,
-                                false,
-                                &vol,
-                                false,
-                            )?;
-                        }
-                        Err(error) => self.fail(&vol, &error),
-                    }
-                }
-                children.push(Frame::Enter {
-                    node: entry.node,
-                    host: path,
-                    vol: vol.clone(),
-                    depth: depth.saturating_add(1),
-                    modified: times.0,
-                    created: times.1,
-                });
-            }
-
-            stack.push(Frame::Leave {
-                node,
-                host: folder_host,
-                modified,
-                created,
-            });
-            // Reversed, so the stack hands them out in listing order.
-            stack.extend(children.drain(..).rev());
+    fn set_fatal(&mut self, error: Error) {
+        self.abort.store(true, Ordering::Relaxed);
+        if self.fatal.is_none() {
+            self.fatal = Some(error);
         }
-        Ok(())
-    }
-
-    /// Lists `node` fully into `batch`. A failure is reported for the
-    /// folder; what was listed before it stays in `batch`.
-    fn list(&mut self, node: NodeId, vol: &str, batch: &mut DirBatch) {
-        let mut stream = match self.fs.read_dir(node) {
-            Ok(stream) => stream,
-            Err(error) => {
-                self.fail(vol, &error);
-                return;
-            }
-        };
-        let mut empty_in_a_row: u32 = 0;
-        loop {
-            let before = batch.len();
-            match stream.next_batch(batch, LIST_BATCH) {
-                Ok(DirProgress::Done) => break,
-                Ok(DirProgress::More) if batch.len() == before => {
-                    empty_in_a_row = empty_in_a_row.saturating_add(1);
-                    if empty_in_a_row >= MAX_EMPTY_BATCHES {
-                        let error = Error::from(Corruption::new(
-                            "folder listing",
-                            Location::Object(node.0),
-                            CorruptKind::LimitExceeded {
-                                what: "empty listing batches in a row",
-                                limit: u64::from(MAX_EMPTY_BATCHES),
-                            },
-                        ));
-                        self.fail(vol, &error);
-                        break;
-                    }
-                }
-                Ok(DirProgress::More) => empty_in_a_row = 0,
-                Err(error) => {
-                    self.fail(vol, &error);
-                    break;
-                }
-            }
-        }
-    }
-
-    /// False, with the skip reported, for an entry the options leave out.
-    fn wanted(&mut self, entry: &DirEntry<'_>, vol: &str, at_root: bool) -> bool {
-        match self.left_out(entry, at_root) {
-            None => true,
-            Some(why) => {
-                self.skip(vol, why);
-                false
-            }
-        }
-    }
-
-    /// Why a listed entry stays behind, if it does: hidden first, then
-    /// housekeeping. `at_root` when it is a child of the volume root.
-    /// Selected top-level items never come here.
-    fn left_out(&self, entry: &DirEntry<'_>, at_root: bool) -> Option<Skip> {
-        left_out_by(self.options, self.hidden_names.as_ref(), entry, at_root)
-    }
-
-    /// Copies one file into `dir`, then its sidecar when forks are on.
-    /// `meta` is the file's metadata when the caller has it. `in_dest` for
-    /// a selected item, written directly in the destination.
-    fn file(
-        &mut self,
-        dir: &Path,
-        names: &mut NameSet,
-        vol: &str,
-        facts: FileFacts<'_>,
-        meta: Option<Metadata>,
-        in_dest: bool,
-    ) -> Flow {
-        (self.events)(CopyEvent::Started {
-            name: facts.name,
-            size: facts.size,
-        });
-        let source = match self.fs.open(facts.node, Stream::Data) {
-            Ok(source) => source,
-            Err(error) => {
-                self.fail(vol, &error);
-                return Ok(());
-            }
-        };
-        let legal = self.host_name(facts.name);
-        let Some((path, chosen, mut file)) =
-            self.create_unique(dir, names, &legal, vol, in_dest, create_new)?
-        else {
-            return Ok(());
-        };
-        if let Err(stop) = self.stream_into(&*source, &mut file, &path, vol, in_dest) {
-            return stop;
-        }
-        if chosen != facts.name {
-            self.summary.renamed = self.summary.renamed.saturating_add(1);
-        }
-
-        let meta = match meta {
-            Some(meta) => Some(meta),
-            None if self.options.forks => match self.fs.metadata(facts.node) {
-                Ok(meta) => Some(meta),
-                Err(error) => {
-                    self.fail(vol, &error);
-                    None
-                }
-            },
-            None => None,
-        };
-        let modified = meta.as_ref().and_then(|m| m.modified).or(facts.modified);
-        let created = meta.as_ref().and_then(|m| m.created);
-        if let Some(times) = file_times(modified, created) {
-            // A time the host does not take is left as it is.
-            let _ = file.set_times(times);
-        }
-        drop(file);
-        self.summary.files = self.summary.files.saturating_add(1);
-        if in_dest {
-            self.summary.created.push(path);
-        }
-        if self.options.forks
-            && let Some(meta) = meta
-        {
-            self.sidecar(
-                dir,
-                names,
-                &chosen,
-                facts.node,
-                meta.finder_info,
-                true,
-                vol,
-                in_dest,
-            )?;
-        }
-        Ok(())
-    }
-
-    /// Streams `source` into the new host file `file` at `path`. On any
-    /// failure the host file is removed; `Ok(Err(..))` carries what the
-    /// caller returns.
-    fn stream_into(
-        &mut self,
-        source: &dyn BlockSource,
-        file: &mut File,
-        path: &Path,
-        vol: &str,
-        in_dest: bool,
-    ) -> std::result::Result<(), Flow> {
-        match self.stream(source, file) {
-            Ok(()) => Ok(()),
-            Err(failure) => {
-                // Truncate first so nothing readable stays if removal fails.
-                let _ = file.set_len(0);
-                let _ = host::remove_file(path);
-                Err(match failure {
-                    StreamError::Read(error) => {
-                        self.fail(vol, &error);
-                        Ok(())
-                    }
-                    StreamError::Write(error) => {
-                        self.host_failure(vol, "writing", path, error, in_dest)
-                    }
-                    StreamError::Cancelled => Err(Stop::Cancelled),
-                })
-            }
-        }
-    }
-
-    /// Copies all of `source` into `out` through the copy buffer.
-    fn stream(
-        &mut self,
-        source: &dyn BlockSource,
-        out: &mut File,
-    ) -> std::result::Result<(), StreamError> {
-        let len = source.len();
-        let mut offset: u64 = 0;
-        while let Some(left) = len.checked_sub(offset).filter(|&left| left > 0) {
-            let step = usize::try_from(left).map_or(BUFFER_SIZE, |left| left.min(BUFFER_SIZE));
-            let Some(chunk) = self.buf.get_mut(..step) else {
-                return Err(StreamError::Write(io::Error::other(
-                    "copy buffer too small",
-                )));
-            };
-            source.read_bulk(offset, chunk).map_err(StreamError::Read)?;
-            out.write_all(chunk).map_err(StreamError::Write)?;
-            let step = u64::try_from(step).unwrap_or(u64::MAX);
-            offset = offset.saturating_add(step);
-            self.count(step);
-            if offset < len && self.cancel.load(Ordering::Relaxed) {
-                self.summary.cancelled = true;
-                return Err(StreamError::Cancelled);
-            }
-        }
-        if self.summary.bytes != self.reported {
-            self.reported = self.summary.bytes;
-            (self.events)(CopyEvent::Bytes {
-                total_bytes: self.reported,
-            });
-        }
-        Ok(())
     }
 
     /// Adds `n` written bytes, reporting each MiB.
     fn count(&mut self, n: u64) {
         self.summary.bytes = self.summary.bytes.saturating_add(n);
         if self.summary.bytes.saturating_sub(self.reported) >= MIB {
+            self.flush();
+        }
+    }
+
+    /// Reports the bytes written since the last report.
+    fn flush(&mut self) {
+        if self.summary.bytes != self.reported {
             self.reported = self.summary.bytes;
             (self.events)(CopyEvent::Bytes {
                 total_bytes: self.reported,
             });
-        }
-    }
-
-    /// Writes the AppleDouble sidecar `._<host_name>` in `dir` for `node`,
-    /// when it has a resource fork (files only) or Finder information.
-    #[allow(clippy::too_many_arguments)]
-    fn sidecar(
-        &mut self,
-        dir: &Path,
-        names: &mut NameSet,
-        host_name: &str,
-        node: NodeId,
-        finder_info: Option<[u8; appledouble::FINDER_INFO_LEN]>,
-        is_file: bool,
-        vol: &str,
-        in_dest: bool,
-    ) -> Flow {
-        let fork = if is_file {
-            match self.fs.open(node, Stream::Resource) {
-                Ok(fork) if !fork.is_empty() => Some(fork),
-                Ok(_) | Err(Error::NoSuchStream { .. } | Error::Unsupported(_)) => None,
-                Err(error) => {
-                    self.fail(vol, &error);
-                    return Ok(());
-                }
-            }
-        } else {
-            None
-        };
-        if fork.is_none() && finder_info.is_none() {
-            return Ok(());
-        }
-        let fork_len = fork.as_ref().map_or(0, |fork| fork.len());
-        let Some(header) = appledouble::header(finder_info.as_ref(), fork_len) else {
-            self.skip(vol, Skip::ForkTooLarge);
-            return Ok(());
-        };
-
-        let name = format!("._{host_name}");
-        let fits =
-            names::fits(&name, self.options.rules) && names::fits(&name, HostRules::current());
-        let Some(path) = fits.then(|| join_component(dir, &name)).flatten() else {
-            let error = Error::io(
-                path_context("creating", &dir.join(&name)),
-                io::Error::new(
-                    io::ErrorKind::InvalidFilename,
-                    "the sidecar name is too long",
-                ),
-            );
-            self.fail(vol, &error);
-            return Ok(());
-        };
-        // A renamed sidecar would belong to nothing, so a taken name is a failure.
-        if !names.claim(&name) {
-            let error = Error::io(
-                path_context("creating", &path),
-                io::Error::from(io::ErrorKind::AlreadyExists),
-            );
-            self.fail(vol, &error);
-            return Ok(());
-        }
-        let mut file = match create_new(&path) {
-            Ok(file) => file,
-            Err(error) => return self.host_failure(vol, "creating", &path, error, in_dest),
-        };
-        if let Err(error) = file.write_all(&header) {
-            let _ = host::remove_file(&path);
-            return self.host_failure(vol, "writing", &path, error, in_dest);
-        }
-        if let Some(fork) = fork
-            && let Err(stop) = self.stream_into(&*fork, &mut file, &path, vol, in_dest)
-        {
-            return stop;
-        }
-        if in_dest {
-            self.summary.created.push(path);
-        }
-        Ok(())
-    }
-
-    /// Picks a free name for `legal` in `dir` and makes it with `make`,
-    /// trying the next unique name while the host says it exists. `None`
-    /// when it could not be made (the failure is reported).
-    fn create_unique<T>(
-        &mut self,
-        dir: &Path,
-        names: &mut NameSet,
-        legal: &str,
-        vol: &str,
-        in_dest: bool,
-        make: impl Fn(&Path) -> io::Result<T>,
-    ) -> std::result::Result<Option<(PathBuf, String, T)>, Stop> {
-        let rules = self.options.rules;
-        let host = HostRules::current();
-        let mut chosen = names.unique_for(legal, rules, host);
-        let mut last = None;
-        for _ in 0..MAX_NAME_TRIES {
-            let Some(path) = join_component(dir, &chosen) else {
-                // Not reached: sanitizing under the host's rules leaves one
-                // plain component. Kept so a path can never leave `dir`.
-                let error = Error::io(
-                    path_context("creating", dir),
-                    io::Error::new(io::ErrorKind::InvalidFilename, "not a plain file name"),
-                );
-                self.fail(vol, &error);
-                return Ok(None);
-            };
-            match make(&path) {
-                Ok(made) => return Ok(Some((path, chosen, made))),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    last = Some((path, error));
-                    chosen = names.unique_for(legal, rules, host);
-                }
-                Err(error) => {
-                    self.host_failure(vol, "creating", &path, error, in_dest)?;
-                    return Ok(None);
-                }
-            }
-        }
-        if let Some((path, error)) = last {
-            let error = Error::io(path_context("creating", &path), error);
-            self.fail(vol, &error);
-        }
-        Ok(None)
-    }
-
-    /// `name` made legal under the chosen rules and then under the host's.
-    fn host_name<'n>(&self, name: &'n str) -> Cow<'n, str> {
-        let host = HostRules::current();
-        let named = sanitize(name, self.options.rules);
-        if host == self.options.rules {
-            return named;
-        }
-        match named {
-            Cow::Borrowed(named) => sanitize(named, host),
-            Cow::Owned(named) => Cow::Owned(sanitize(&named, host).into_owned()),
-        }
-    }
-
-    fn folder_made(&mut self, name: &str, chosen: &str) {
-        self.summary.folders = self.summary.folders.saturating_add(1);
-        if chosen != name {
-            self.summary.renamed = self.summary.renamed.saturating_add(1);
-        }
-    }
-
-    /// A host error at `path`: fatal when the disk is full or read-only,
-    /// when the destination itself refuses writes or is gone; otherwise
-    /// reported for `vol` and the copy goes on.
-    fn host_failure(
-        &mut self,
-        vol: &str,
-        op: &'static str,
-        path: &Path,
-        error: io::Error,
-        in_dest: bool,
-    ) -> Flow {
-        let kind = error.kind();
-        let fatal = matches!(
-            kind,
-            io::ErrorKind::StorageFull
-                | io::ErrorKind::QuotaExceeded
-                | io::ErrorKind::ReadOnlyFilesystem
-        ) || (in_dest && kind == io::ErrorKind::PermissionDenied)
-            || !host::metadata(&self.dest).is_ok_and(|meta| meta.is_dir());
-        let error = Error::io(path_context(op, path), error);
-        if fatal {
-            Err(Stop::Fatal(error))
-        } else {
-            self.fail(vol, &error);
-            Ok(())
-        }
-    }
-
-    fn check_cancel(&mut self) -> Flow {
-        if self.cancel.load(Ordering::Relaxed) {
-            self.summary.cancelled = true;
-            Err(Stop::Cancelled)
-        } else {
-            Ok(())
         }
     }
 
@@ -1006,6 +617,765 @@ impl Job<'_> {
             }
         }
         (self.events)(CopyEvent::Skipped { path: vol, why });
+    }
+}
+
+/// One worker: takes files until the queue closes. Its one buffer grows to
+/// the largest step it needs, at most [`BUFFER_SIZE`].
+fn worker(ctx: &Ctx<'_>, tasks: &Mutex<Receiver<Task>>, tx: &SyncSender<Msg>) {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut out = |msg: Msg| {
+        // The coordinator reads until every worker is done, so a failure
+        // here only means it is gone.
+        let _ = tx.send(msg);
+    };
+    loop {
+        // The guard is dropped at the end of this statement: only the wait
+        // for a task is serialized.
+        let next = lock(tasks).recv();
+        let Ok(task) = next else { return };
+        let flow = ctx
+            .check_cancel()
+            .and_then(|()| ctx.file(task, &mut buf, &mut out));
+        match flow {
+            Ok(()) | Err(Stop::Aborted) => {}
+            Err(Stop::Cancelled) => out(Msg::Cancelled),
+            Err(Stop::Fatal(error)) => out(Msg::Fatal(error)),
+        }
+    }
+}
+
+/// One `copy_out` call, on the calling thread.
+struct Job<'a> {
+    ctx: &'a Ctx<'a>,
+    sink: Sink<'a>,
+    /// The queue of files for the workers; `None` once the walk is over.
+    tasks: Option<SyncSender<Task>>,
+    results: &'a Receiver<Msg>,
+    /// The destination folder.
+    dest: Arc<Folder>,
+    /// The buffer for the folders' own sidecars.
+    buf: Vec<u8>,
+    /// The next key for a top-level item.
+    seq: u64,
+    /// Folders left, deepest first: their times are set at the end.
+    dir_times: Vec<(PathBuf, Option<Timestamp>, Option<Timestamp>)>,
+    /// How many times each folder was entered in this job, for
+    /// [`MAX_FOLDER_VISITS`].
+    visits: HashMap<NodeId, u32>,
+    /// The volume root: its children are "at the root" for
+    /// [`system_item`] and the `.hidden` list.
+    root: NodeId,
+    /// The names of the root's `.hidden` file, read the first time the root
+    /// is listed with [`CopyOptions::hidden`] off; `None` until then.
+    hidden_names: Option<HashSet<String>>,
+}
+
+impl Job<'_> {
+    fn run(&mut self, items: &[Item]) -> Flow {
+        for item in items {
+            self.check_cancel()?;
+            self.item(item)?;
+        }
+        Ok(())
+    }
+
+    /// One selected item, copied into the destination.
+    fn item(&mut self, item: &Item) -> Flow {
+        let ctx = self.ctx;
+        let meta = match ctx.fs.metadata(item.node) {
+            Ok(meta) => meta,
+            Err(error) => {
+                self.sink.fail(&item.name, &error);
+                return Ok(());
+            }
+        };
+        let dest = Arc::clone(&self.dest);
+        let seq = self.seq;
+        self.seq = self.seq.saturating_add(1);
+        match meta.kind {
+            NodeKind::File => {
+                let facts = FileFacts {
+                    node: item.node,
+                    name: &item.name,
+                    size: meta.size,
+                    modified: meta.modified,
+                };
+                self.dispatch(&dest, &item.name, facts, Some(meta), true, seq)
+            }
+            NodeKind::Directory => {
+                let legal = ctx.host_name(&item.name);
+                let place = Place {
+                    folder: &dest,
+                    in_dest: true,
+                    seq,
+                };
+                let mut out = |msg| self.sink.apply(msg);
+                let Some((path, chosen, ())) = ctx.create_unique(
+                    &place,
+                    &legal,
+                    &item.name,
+                    |p| host::create_dir(p),
+                    &mut out,
+                )?
+                else {
+                    return Ok(());
+                };
+                self.folder_made(&item.name, &chosen);
+                self.sink.apply(Msg::Created {
+                    key: (seq, 0),
+                    path: path.clone(),
+                });
+                if ctx.options.forks {
+                    let mut out = |msg| self.sink.apply(msg);
+                    ctx.sidecar(
+                        &place,
+                        &chosen,
+                        item.node,
+                        meta.finder_info,
+                        false,
+                        &item.name,
+                        &mut self.buf,
+                        &mut out,
+                    )?;
+                }
+                let folder = Arc::new(Folder {
+                    host: path,
+                    names: Mutex::new(NameSet::new()),
+                });
+                self.walk(Frame::Enter {
+                    node: item.node,
+                    folder,
+                    vol: item.name.clone(),
+                    depth: 1,
+                    modified: meta.modified,
+                    created: meta.created,
+                })
+            }
+            NodeKind::Symlink => {
+                self.sink.skip(&item.name, Skip::Symlink);
+                Ok(())
+            }
+            NodeKind::Other => {
+                self.sink.skip(&item.name, Skip::Special);
+                Ok(())
+            }
+        }
+    }
+
+    /// Copies a folder tree depth first from `first`, an `Enter` frame for
+    /// a folder that already exists on the host.
+    fn walk(&mut self, first: Frame) -> Flow {
+        let ctx = self.ctx;
+        let mut stack = vec![first];
+        // Folders from the top-level item down to the one being filled.
+        let mut on_path: HashSet<NodeId> = HashSet::new();
+        let mut batch = DirBatch::new();
+        let mut vol = String::new();
+        let mut children: Vec<Frame> = Vec::new();
+
+        while let Some(frame) = stack.pop() {
+            let (node, folder, folder_vol, depth, modified, created) = match frame {
+                Frame::Leave {
+                    node,
+                    host,
+                    modified,
+                    created,
+                } => {
+                    on_path.remove(&node);
+                    self.dir_times.push((host, modified, created));
+                    continue;
+                }
+                Frame::Enter {
+                    node,
+                    folder,
+                    vol,
+                    depth,
+                    modified,
+                    created,
+                } => (node, folder, vol, depth, modified, created),
+            };
+            on_path.insert(node);
+            // The root can only be walked as a selected item: reached again
+            // from inside itself, it is already on the path.
+            let at_root = node == self.root;
+            if at_root && !ctx.options.hidden && self.hidden_names.is_none() {
+                self.hidden_names = Some(read_hidden_list(ctx.fs).into_iter().collect());
+            }
+            batch.clear();
+            self.list(node, &folder_vol, &mut batch);
+
+            // Files first. Every entry left out is reported here, once.
+            for entry in batch.iter() {
+                self.check_cancel()?;
+                volume_path(&mut vol, &folder_vol, entry.name);
+                if !self.wanted(&entry, &vol, at_root) {
+                    continue;
+                }
+                match entry.kind {
+                    NodeKind::File => {
+                        self.dispatch(&folder, &vol, FileFacts::from(entry), None, false, 0)?;
+                    }
+                    NodeKind::Directory => {}
+                    NodeKind::Symlink => self.sink.skip(&vol, Skip::Symlink),
+                    NodeKind::Other => self.sink.skip(&vol, Skip::Special),
+                }
+            }
+
+            // Then the subfolders: created now, filled after this folder.
+            children.clear();
+            for entry in batch.iter() {
+                if entry.kind != NodeKind::Directory || self.left_out(&entry, at_root).is_some() {
+                    continue;
+                }
+                self.check_cancel()?;
+                volume_path(&mut vol, &folder_vol, entry.name);
+                if depth >= MAX_DEPTH {
+                    self.sink.skip(&vol, Skip::TooDeep);
+                    continue;
+                }
+                if on_path.contains(&entry.node) {
+                    let error = Error::from(Corruption::new(
+                        "folder tree",
+                        Location::Object(entry.node.0),
+                        CorruptKind::Loop {
+                            what: "a folder containing itself",
+                        },
+                    ));
+                    self.sink.fail(&vol, &error);
+                    continue;
+                }
+                let visits = self.visits.entry(entry.node).or_insert(0);
+                if *visits >= MAX_FOLDER_VISITS {
+                    let error = Error::from(Corruption::new(
+                        "folder tree",
+                        Location::Object(entry.node.0),
+                        CorruptKind::Loop {
+                            what: "a folder reached through too many routes",
+                        },
+                    ));
+                    self.sink.fail(&vol, &error);
+                    continue;
+                }
+                *visits = visits.saturating_add(1);
+                let legal = ctx.host_name(entry.name);
+                let place = Place {
+                    folder: &folder,
+                    in_dest: false,
+                    seq: 0,
+                };
+                let mut out = |msg| self.sink.apply(msg);
+                let Some((path, chosen, ())) =
+                    ctx.create_unique(&place, &legal, &vol, |p| host::create_dir(p), &mut out)?
+                else {
+                    continue;
+                };
+                self.folder_made(entry.name, &chosen);
+                let mut times = (entry.modified, None);
+                if ctx.options.forks {
+                    match ctx.fs.metadata(entry.node) {
+                        Ok(meta) => {
+                            times = (meta.modified.or(entry.modified), meta.created);
+                            let mut out = |msg| self.sink.apply(msg);
+                            ctx.sidecar(
+                                &place,
+                                &chosen,
+                                entry.node,
+                                meta.finder_info,
+                                false,
+                                &vol,
+                                &mut self.buf,
+                                &mut out,
+                            )?;
+                        }
+                        Err(error) => self.sink.fail(&vol, &error),
+                    }
+                }
+                children.push(Frame::Enter {
+                    node: entry.node,
+                    folder: Arc::new(Folder {
+                        host: path,
+                        names: Mutex::new(NameSet::new()),
+                    }),
+                    vol: vol.clone(),
+                    depth: depth.saturating_add(1),
+                    modified: times.0,
+                    created: times.1,
+                });
+            }
+
+            stack.push(Frame::Leave {
+                node,
+                host: folder.host.clone(),
+                modified,
+                created,
+            });
+            // Reversed, so the stack hands them out in listing order.
+            stack.extend(children.drain(..).rev());
+        }
+        Ok(())
+    }
+
+    /// Hands one file to the workers. Waits while the queue is full, and
+    /// reads what the workers report in the meantime.
+    fn dispatch(
+        &mut self,
+        folder: &Arc<Folder>,
+        vol: &str,
+        facts: FileFacts<'_>,
+        meta: Option<Metadata>,
+        in_dest: bool,
+        seq: u64,
+    ) -> Flow {
+        (self.sink.events)(CopyEvent::Started {
+            name: facts.name,
+            size: facts.size,
+        });
+        let mut task = Task {
+            folder: Arc::clone(folder),
+            vol: vol.to_owned(),
+            node: facts.node,
+            name: facts.name.to_owned(),
+            modified: facts.modified,
+            meta,
+            in_dest,
+            seq,
+        };
+        loop {
+            self.check_cancel()?;
+            let Some(tasks) = self.tasks.as_ref() else {
+                return Err(Stop::Aborted);
+            };
+            match tasks.try_send(task) {
+                Ok(()) => return Ok(()),
+                Err(TrySendError::Disconnected(_)) => return Err(Stop::Aborted),
+                Err(TrySendError::Full(back)) => task = back,
+            }
+            // The queue is full: wait for the workers, and report what they say.
+            match self.results.recv_timeout(Duration::from_millis(10)) {
+                Ok(msg) => self.sink.apply(msg),
+                Err(RecvTimeoutError::Timeout) => {}
+                // Every worker is gone (one panicked): nobody takes the task.
+                Err(RecvTimeoutError::Disconnected) => return Err(Stop::Aborted),
+            }
+        }
+    }
+
+    /// Lists `node` fully into `batch`. A failure is reported for the
+    /// folder; what was listed before it stays in `batch`.
+    fn list(&mut self, node: NodeId, vol: &str, batch: &mut DirBatch) {
+        let mut stream = match self.ctx.fs.read_dir(node) {
+            Ok(stream) => stream,
+            Err(error) => {
+                self.sink.fail(vol, &error);
+                return;
+            }
+        };
+        let mut empty_in_a_row: u32 = 0;
+        loop {
+            let before = batch.len();
+            match stream.next_batch(batch, LIST_BATCH) {
+                Ok(DirProgress::Done) => break,
+                Ok(DirProgress::More) if batch.len() == before => {
+                    empty_in_a_row = empty_in_a_row.saturating_add(1);
+                    if empty_in_a_row >= MAX_EMPTY_BATCHES {
+                        let error = Error::from(Corruption::new(
+                            "folder listing",
+                            Location::Object(node.0),
+                            CorruptKind::LimitExceeded {
+                                what: "empty listing batches in a row",
+                                limit: u64::from(MAX_EMPTY_BATCHES),
+                            },
+                        ));
+                        self.sink.fail(vol, &error);
+                        break;
+                    }
+                }
+                Ok(DirProgress::More) => empty_in_a_row = 0,
+                Err(error) => {
+                    self.sink.fail(vol, &error);
+                    break;
+                }
+            }
+        }
+    }
+
+    /// False, with the skip reported, for an entry the options leave out.
+    fn wanted(&mut self, entry: &DirEntry<'_>, vol: &str, at_root: bool) -> bool {
+        match self.left_out(entry, at_root) {
+            None => true,
+            Some(why) => {
+                self.sink.skip(vol, why);
+                false
+            }
+        }
+    }
+
+    /// Why a listed entry stays behind, if it does: hidden first, then
+    /// housekeeping. `at_root` when it is a child of the volume root.
+    /// Selected top-level items never come here.
+    fn left_out(&self, entry: &DirEntry<'_>, at_root: bool) -> Option<Skip> {
+        left_out_by(self.ctx.options, self.hidden_names.as_ref(), entry, at_root)
+    }
+
+    fn folder_made(&mut self, name: &str, chosen: &str) {
+        self.sink.summary.folders = self.sink.summary.folders.saturating_add(1);
+        if chosen != name {
+            self.sink.summary.renamed = self.sink.summary.renamed.saturating_add(1);
+        }
+    }
+
+    /// Reads what the workers have reported, then says whether to go on.
+    fn check_cancel(&mut self) -> Flow {
+        while let Ok(msg) = self.results.try_recv() {
+            self.sink.apply(msg);
+        }
+        if self.sink.fatal.is_some() {
+            return Err(Stop::Aborted);
+        }
+        self.ctx.check_cancel()
+    }
+}
+
+impl Ctx<'_> {
+    /// `Err` when the job is cancelled or ending.
+    fn check_cancel(&self) -> Flow {
+        if self.abort.load(Ordering::Relaxed) {
+            Err(Stop::Aborted)
+        } else if self.cancel.load(Ordering::Relaxed) {
+            Err(Stop::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Copies one file into its folder, then its sidecar when forks are on.
+    fn file(&self, task: Task, buf: &mut Vec<u8>, out: &mut dyn FnMut(Msg)) -> Flow {
+        let Task {
+            folder,
+            vol,
+            node,
+            name,
+            modified,
+            meta,
+            in_dest,
+            seq,
+        } = task;
+        let source = match self.fs.open(node, Stream::Data) {
+            Ok(source) => source,
+            Err(error) => {
+                failed(out, &vol, error);
+                return Ok(());
+            }
+        };
+        let place = Place {
+            folder: &folder,
+            in_dest,
+            seq,
+        };
+        let legal = self.host_name(&name);
+        let Some((path, chosen, mut file)) =
+            self.create_unique(&place, &legal, &vol, create_new, out)?
+        else {
+            return Ok(());
+        };
+        if let Err(stop) = self.stream_into(&*source, &mut file, &path, &vol, in_dest, buf, out) {
+            return stop;
+        }
+
+        let meta = match meta {
+            Some(meta) => Some(meta),
+            None if self.options.forks => match self.fs.metadata(node) {
+                Ok(meta) => Some(meta),
+                Err(error) => {
+                    failed(out, &vol, error);
+                    None
+                }
+            },
+            None => None,
+        };
+        let modified = meta.as_ref().and_then(|m| m.modified).or(modified);
+        let created = meta.as_ref().and_then(|m| m.created);
+        if let Some(times) = file_times(modified, created) {
+            // A time the host does not take is left as it is.
+            let _ = file.set_times(times);
+        }
+        drop(file);
+        out(Msg::Done {
+            renamed: chosen != name,
+        });
+        if in_dest {
+            out(Msg::Created {
+                key: (seq, 0),
+                path,
+            });
+        }
+        if self.options.forks
+            && let Some(meta) = meta
+        {
+            self.sidecar(
+                &place,
+                &chosen,
+                node,
+                meta.finder_info,
+                true,
+                &vol,
+                buf,
+                out,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Streams `source` into the new host file `file` at `path`. On any
+    /// failure the host file is removed; `Err(flow)` is what the caller
+    /// returns.
+    #[allow(clippy::too_many_arguments)]
+    fn stream_into(
+        &self,
+        source: &dyn BlockSource,
+        file: &mut File,
+        path: &Path,
+        vol: &str,
+        in_dest: bool,
+        buf: &mut Vec<u8>,
+        out: &mut dyn FnMut(Msg),
+    ) -> std::result::Result<(), Flow> {
+        match self.stream(source, file, buf, out) {
+            Ok(()) => Ok(()),
+            Err(failure) => {
+                // Truncate first so nothing readable stays if removal fails.
+                let _ = file.set_len(0);
+                let _ = host::remove_file(path);
+                Err(match failure {
+                    StreamError::Read(error) => {
+                        failed(out, vol, error);
+                        Ok(())
+                    }
+                    StreamError::Write(error) => {
+                        self.host_failure(vol, "writing", path, error, in_dest, out)
+                    }
+                    StreamError::Cancelled => Err(Stop::Cancelled),
+                    StreamError::Aborted => Err(Stop::Aborted),
+                })
+            }
+        }
+    }
+
+    /// Copies all of `source` into `file` through `buf`, which grows to the
+    /// step needed (at most [`BUFFER_SIZE`]).
+    fn stream(
+        &self,
+        source: &dyn BlockSource,
+        file: &mut File,
+        buf: &mut Vec<u8>,
+        out: &mut dyn FnMut(Msg),
+    ) -> std::result::Result<(), StreamError> {
+        let len = source.len();
+        let mut offset: u64 = 0;
+        while let Some(left) = len.checked_sub(offset).filter(|&left| left > 0) {
+            let step = usize::try_from(left).map_or(BUFFER_SIZE, |left| left.min(BUFFER_SIZE));
+            if buf.len() < step {
+                buf.resize(step, 0);
+            }
+            let Some(chunk) = buf.get_mut(..step) else {
+                return Err(StreamError::Write(io::Error::other(
+                    "copy buffer too small",
+                )));
+            };
+            source.read_bulk(offset, chunk).map_err(StreamError::Read)?;
+            file.write_all(chunk).map_err(StreamError::Write)?;
+            let step = u64::try_from(step).unwrap_or(u64::MAX);
+            offset = offset.saturating_add(step);
+            out(Msg::Bytes(step));
+            if offset < len {
+                if self.abort.load(Ordering::Relaxed) {
+                    return Err(StreamError::Aborted);
+                }
+                if self.cancel.load(Ordering::Relaxed) {
+                    return Err(StreamError::Cancelled);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes the AppleDouble sidecar `._<host_name>` in the place's folder
+    /// for `node`, when it has a resource fork (files only) or Finder
+    /// information.
+    #[allow(clippy::too_many_arguments)]
+    fn sidecar(
+        &self,
+        place: &Place<'_>,
+        host_name: &str,
+        node: NodeId,
+        finder_info: Option<[u8; appledouble::FINDER_INFO_LEN]>,
+        is_file: bool,
+        vol: &str,
+        buf: &mut Vec<u8>,
+        out: &mut dyn FnMut(Msg),
+    ) -> Flow {
+        let dir = place.folder.host.as_path();
+        let fork = if is_file {
+            match self.fs.open(node, Stream::Resource) {
+                Ok(fork) if !fork.is_empty() => Some(fork),
+                Ok(_) | Err(Error::NoSuchStream { .. } | Error::Unsupported(_)) => None,
+                Err(error) => {
+                    failed(out, vol, error);
+                    return Ok(());
+                }
+            }
+        } else {
+            None
+        };
+        if fork.is_none() && finder_info.is_none() {
+            return Ok(());
+        }
+        let fork_len = fork.as_ref().map_or(0, |fork| fork.len());
+        let Some(header) = appledouble::header(finder_info.as_ref(), fork_len) else {
+            out(Msg::Skipped {
+                path: vol.to_owned(),
+                why: Skip::ForkTooLarge,
+            });
+            return Ok(());
+        };
+
+        let name = format!("._{host_name}");
+        let fits =
+            names::fits(&name, self.options.rules) && names::fits(&name, HostRules::current());
+        let Some(path) = fits.then(|| join_component(dir, &name)).flatten() else {
+            let error = Error::io(
+                path_context("creating", &dir.join(&name)),
+                io::Error::new(
+                    io::ErrorKind::InvalidFilename,
+                    "the sidecar name is too long",
+                ),
+            );
+            failed(out, vol, error);
+            return Ok(());
+        };
+        // A renamed sidecar would belong to nothing, so a taken name is a failure.
+        if !lock(&place.folder.names).claim(&name) {
+            let error = Error::io(
+                path_context("creating", &path),
+                io::Error::from(io::ErrorKind::AlreadyExists),
+            );
+            failed(out, vol, error);
+            return Ok(());
+        }
+        let mut file = match create_new(&path) {
+            Ok(file) => file,
+            Err(error) => {
+                return self.host_failure(vol, "creating", &path, error, place.in_dest, out);
+            }
+        };
+        if let Err(error) = file.write_all(&header) {
+            let _ = host::remove_file(&path);
+            return self.host_failure(vol, "writing", &path, error, place.in_dest, out);
+        }
+        if let Some(fork) = fork
+            && let Err(stop) =
+                self.stream_into(&*fork, &mut file, &path, vol, place.in_dest, buf, out)
+        {
+            return stop;
+        }
+        if place.in_dest {
+            out(Msg::Created {
+                key: (place.seq, 1),
+                path,
+            });
+        }
+        Ok(())
+    }
+
+    /// Picks a free name for `legal` in the place's folder and makes it
+    /// with `make`, trying the next unique name while the host says it
+    /// exists. `None` when it could not be made (the failure is reported).
+    fn create_unique<T>(
+        &self,
+        place: &Place<'_>,
+        legal: &str,
+        vol: &str,
+        make: impl Fn(&Path) -> io::Result<T>,
+        out: &mut dyn FnMut(Msg),
+    ) -> std::result::Result<Option<(PathBuf, String, T)>, Stop> {
+        let dir = place.folder.host.as_path();
+        let rules = self.options.rules;
+        let host = HostRules::current();
+        // The lock is held only while a name is chosen, never across the
+        // host call.
+        let mut chosen = lock(&place.folder.names).unique_for(legal, rules, host);
+        let mut last = None;
+        for _ in 0..MAX_NAME_TRIES {
+            let Some(path) = join_component(dir, &chosen) else {
+                // Not reached: sanitizing under the host's rules leaves one
+                // plain component. Kept so a path can never leave `dir`.
+                let error = Error::io(
+                    path_context("creating", dir),
+                    io::Error::new(io::ErrorKind::InvalidFilename, "not a plain file name"),
+                );
+                failed(out, vol, error);
+                return Ok(None);
+            };
+            match make(&path) {
+                Ok(made) => return Ok(Some((path, chosen, made))),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    last = Some((path, error));
+                    chosen = lock(&place.folder.names).unique_for(legal, rules, host);
+                }
+                Err(error) => {
+                    self.host_failure(vol, "creating", &path, error, place.in_dest, out)?;
+                    return Ok(None);
+                }
+            }
+        }
+        if let Some((path, error)) = last {
+            let error = Error::io(path_context("creating", &path), error);
+            failed(out, vol, error);
+        }
+        Ok(None)
+    }
+
+    /// `name` made legal under the chosen rules and then under the host's.
+    fn host_name<'n>(&self, name: &'n str) -> Cow<'n, str> {
+        let host = HostRules::current();
+        let named = sanitize(name, self.options.rules);
+        if host == self.options.rules {
+            return named;
+        }
+        match named {
+            Cow::Borrowed(named) => sanitize(named, host),
+            Cow::Owned(named) => Cow::Owned(sanitize(&named, host).into_owned()),
+        }
+    }
+
+    /// A host error at `path`: fatal when the disk is full or read-only,
+    /// when the destination itself refuses writes or is gone; otherwise
+    /// reported for `vol` and the copy goes on.
+    fn host_failure(
+        &self,
+        vol: &str,
+        op: &'static str,
+        path: &Path,
+        error: io::Error,
+        in_dest: bool,
+        out: &mut dyn FnMut(Msg),
+    ) -> Flow {
+        let kind = error.kind();
+        let fatal = matches!(
+            kind,
+            io::ErrorKind::StorageFull
+                | io::ErrorKind::QuotaExceeded
+                | io::ErrorKind::ReadOnlyFilesystem
+        ) || (in_dest && kind == io::ErrorKind::PermissionDenied)
+            || !host::metadata(&self.dest).is_ok_and(|meta| meta.is_dir());
+        let error = Error::io(path_context(op, path), error);
+        if fatal {
+            Err(Stop::Fatal(error))
+        } else {
+            failed(out, vol, error);
+            Ok(())
+        }
     }
 }
 
@@ -1229,9 +1599,21 @@ mod tests {
         dest: &Path,
         options: &CopyOptions,
     ) -> (Result<CopySummary>, Log) {
+        run_with(fs, items, dest, options, DEFAULT_WORKERS)
+    }
+
+    fn run_with(
+        fs: &dyn FileSystem,
+        items: &[Item],
+        dest: &Path,
+        options: &CopyOptions,
+        workers: usize,
+    ) -> (Result<CopySummary>, Log) {
         let cancel = AtomicBool::new(false);
         let mut log = Log::default();
-        let result = copy_out(fs, items, dest, options, &cancel, &mut |e| log.record(e));
+        let result = copy_out_with(fs, items, dest, options, &cancel, workers, &mut |e| {
+            log.record(e);
+        });
         (result, log)
     }
 
@@ -1852,17 +2234,19 @@ mod tests {
     #[test]
     fn cancel_mid_file_leaves_no_partial_file() {
         let mut fs = Mock::new();
-        fs.file(1, "big", 2, &vec![7u8; 3 * BUFFER_SIZE + 5]);
+        fs.file(1, "big", 2, &vec![7u8; 40 * BUFFER_SIZE + 5]);
         fs.file(1, "after", 3, b"never");
         let temp = Temp::new("cancel");
         let cancel = AtomicBool::new(false);
         let mut log = Log::default();
-        let summary = copy_out(
+        // One worker: the order of the files is the order of the items.
+        let summary = copy_out_with(
             &fs,
             &[item(2, "big"), item(3, "after")],
             &temp.0,
             &options(false),
             &cancel,
+            1,
             &mut |event| {
                 if let CopyEvent::Bytes { .. } = event {
                     cancel.store(true, Ordering::Relaxed);
@@ -1873,7 +2257,9 @@ mod tests {
         .unwrap();
         assert!(summary.cancelled);
         assert_eq!(summary.files, 0);
-        assert_eq!(log.bytes, vec![BUFFER_SIZE as u64]);
+        // The worker reads on while the event is on its way: a few MiB more, not all.
+        assert_eq!(log.bytes.first(), Some(&(BUFFER_SIZE as u64)));
+        assert!(log.bytes.len() < 40, "{:?}", log.bytes);
         assert_eq!(log.finished, vec![0]);
         assert!(tree(&temp.0).is_empty());
 
@@ -1941,7 +2327,8 @@ mod tests {
             })
             .file(2, "good.txt", 5, b"fine");
         let temp = Temp::new("damaged");
-        let (result, log) = run(&fs, &[item(2, "top")], &temp.0, &options(false));
+        // One worker: failures arrive in listing order.
+        let (result, log) = run_with(&fs, &[item(2, "top")], &temp.0, &options(false), 1);
         let summary = result.unwrap();
         let keys: Vec<String> = tree(&temp.0).into_keys().collect();
         assert_eq!(keys, ["top", "top/good.txt"]);
@@ -2305,6 +2692,193 @@ mod tests {
             system(CREATED)
         );
         assert_eq!(mtime(&temp.0.join("top")), system(MODIFIED));
+    }
+
+    /// A volume of `folders` folders of `per` small files each, plus one file
+    /// of a few MiB in each, and the bytes each file must have on the host.
+    /// Folder `f` is node `10 + f * (per + 2)`.
+    fn crowded_volume(folders: u64, per: u64) -> (Mock, BTreeMap<String, Vec<u8>>) {
+        let mut fs = Mock::new();
+        let mut want = BTreeMap::new();
+        let mut id = 10;
+        for f in 0..folders {
+            let dir = format!("d{f}");
+            let dir_id = id;
+            fs.dir(1, &dir, dir_id);
+            id += 1;
+            for n in 0..per {
+                let name = format!("f{n}.dat");
+                let len = usize::try_from(1 + (f * 7 + n * 13) % 5000).unwrap();
+                let data = vec![u8::try_from((f + n) % 251).unwrap(); len];
+                fs.file(dir_id, &name, id, &data);
+                want.insert(format!("{dir}/{name}"), data);
+                id += 1;
+            }
+            let len = 2 * BUFFER_SIZE + 17 + usize::try_from(f).unwrap();
+            let big = vec![u8::try_from(f + 1).unwrap(); len];
+            fs.file(dir_id, "big.bin", id, &big);
+            want.insert(format!("{dir}/big.bin"), big);
+            id += 1;
+        }
+        (fs, want)
+    }
+
+    fn crowded_items(folders: u64, per: u64) -> Vec<Item> {
+        (0..folders)
+            .map(|f| item(10 + f * (per + 2), &format!("d{f}")))
+            .collect()
+    }
+
+    #[test]
+    fn every_worker_count_copies_the_same_tree() {
+        let (fs, want) = crowded_volume(6, 40);
+        let top = crowded_items(6, 40);
+        for workers in [1, 2, 4, 8] {
+            let temp = Temp::new("pool");
+            let (result, log) = run_with(&fs, &top, &temp.0, &options(false), workers);
+            let summary = result.unwrap();
+            let got: BTreeMap<String, Vec<u8>> = tree(&temp.0)
+                .into_iter()
+                .filter_map(|(k, v)| v.map(|v| (k, v)))
+                .collect();
+            assert_eq!(got, want, "{workers} workers");
+            assert_eq!(summary.files, want.len() as u64);
+            assert_eq!(summary.folders, 6);
+            assert_eq!(summary.failed, 0);
+            let total: u64 = want.values().map(|v| v.len() as u64).sum();
+            assert_eq!(summary.bytes, total);
+            // Progress only goes up and ends on the total; Finished is
+            // sent once, after all of it.
+            assert!(log.bytes.windows(2).all(|w| w[0] < w[1]), "{workers}");
+            assert_eq!(log.bytes.last(), Some(&total));
+            assert_eq!(log.finished, vec![want.len() as u64]);
+            assert_eq!(log.started.len(), want.len());
+            // Every folder has its own time, though its files were written
+            // after it was made (and, with workers, after it was left).
+            for f in 0..6 {
+                let folder = temp.0.join(format!("d{f}"));
+                assert_eq!(mtime(&folder), system(MODIFIED), "{workers} workers");
+            }
+        }
+    }
+
+    #[test]
+    fn equal_names_in_one_folder_each_get_their_own_number() {
+        let mut fs = Mock::new();
+        fs.dir(1, "top", 2);
+        for n in 0..60u64 {
+            // Every name equal once folded; each file says which it is.
+            let name = if n % 2 == 0 { "Same.txt" } else { "SAME.TXT" };
+            fs.file(2, name, 100 + n, format!("file {n}").as_bytes());
+        }
+        let temp = Temp::new("same");
+        let (result, _) = run_with(&fs, &[item(2, "top")], &temp.0, &options(false), 8);
+        let summary = result.unwrap();
+        assert_eq!(summary.failed, 0);
+        assert_eq!(summary.files, 60);
+        assert_eq!(summary.renamed, 59, "all but the first of the equal names");
+        let mut contents: Vec<Vec<u8>> = tree(&temp.0)
+            .into_iter()
+            .filter(|(k, _)| k.starts_with("top/"))
+            .map(|(_, v)| v.unwrap())
+            .collect();
+        contents.sort();
+        let mut expected: Vec<Vec<u8>> = (0..60u64)
+            .map(|n| format!("file {n}").into_bytes())
+            .collect();
+        expected.sort();
+        assert_eq!(contents, expected, "no file lost or overwritten");
+    }
+
+    #[test]
+    fn created_paths_stay_in_item_order_whatever_the_workers_do() {
+        let mut fs = Mock::new();
+        // Big files first: the small ones behind them finish earlier.
+        let mut items = Vec::new();
+        for n in 0..24u64 {
+            let len = if n < 4 { 4 * BUFFER_SIZE } else { 10 };
+            fs.file(1, &format!("item{n:02}"), 10 + n, &vec![1u8; len]);
+            items.push(item(10 + n, &format!("item{n:02}")));
+        }
+        let temp = Temp::new("order");
+        let (result, _) = run_with(&fs, &items, &temp.0, &options(true), 8);
+        let created = result.unwrap().created;
+        let names: Vec<String> = created
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        let expected: Vec<String> = (0..24).map(|n| format!("item{n:02}")).collect();
+        assert_eq!(names, expected);
+    }
+
+    #[test]
+    fn a_cancel_with_workers_leaves_only_whole_files_and_ends() {
+        let (fs, want) = crowded_volume(4, 10);
+        let top = crowded_items(4, 10);
+        let temp = Temp::new("cancel-pool");
+        let cancel = AtomicBool::new(false);
+        let mut seen = 0u32;
+        let summary = copy_out_with(
+            &fs,
+            &top,
+            &temp.0,
+            &options(false),
+            &cancel,
+            4,
+            &mut |event| {
+                if let CopyEvent::Bytes { .. } = event {
+                    seen += 1;
+                    if seen == 3 {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+            },
+        )
+        .unwrap();
+        assert!(summary.cancelled);
+        assert!(summary.files < want.len() as u64);
+        // Whatever is on the host is a file copied whole: none half-written.
+        let mut whole = 0;
+        for (key, content) in tree(&temp.0) {
+            if let Some(content) = content {
+                assert_eq!(want.get(&key), Some(&content), "{key} is partial");
+                whole += 1;
+            }
+        }
+        assert_eq!(whole, summary.files);
+    }
+
+    #[test]
+    fn a_destination_that_vanishes_is_an_error_and_the_workers_end() {
+        let (fs, _) = crowded_volume(3, 30);
+        let top = crowded_items(3, 30);
+        let temp = Temp::new("vanish");
+        let cancel = AtomicBool::new(false);
+        let mut removed = false;
+        let result = copy_out_with(
+            &fs,
+            &top,
+            &temp.0,
+            &options(false),
+            &cancel,
+            4,
+            &mut |event| {
+                if let CopyEvent::Started { .. } = event
+                    && !removed
+                {
+                    removed = true;
+                    host::remove_dir_all(&temp.0).unwrap();
+                }
+            },
+        );
+        assert!(result.is_err(), "the destination is gone");
+        // The folder is made again so `Temp` can remove it.
+        host::create_dir_all(&temp.0).unwrap();
+    }
+
+    #[test]
+    fn copy_workers_is_within_bounds() {
+        assert!((1..=MAX_WORKERS).contains(&copy_workers()));
     }
 
     #[test]

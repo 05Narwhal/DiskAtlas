@@ -22,6 +22,7 @@
 //! cargo run --release -p disk-atlas-lib --example speed_sweep -- index <folder>
 //! cargo run --release -p disk-atlas-lib --example speed_sweep -- copy  <folder> <dest>
 //! cargo run --release -p disk-atlas-lib --example speed_sweep -- hfs   <image>  <dest>
+//! cargo run --release -p disk-atlas-lib --example speed_sweep -- archive <file> <dest>
 //! ```
 //!
 //! `copy` and `hfs` write into `<dest>` (a new folder is made inside it).
@@ -34,6 +35,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+use disk_atlas_lib::archive::{ArchiveFs, ArchiveOptions};
 use disk_atlas_lib::extract::{CopyEvent, CopyOptions, Item, copy_out};
 use disk_atlas_lib::fs::native::NativeFs;
 use disk_atlas_lib::fs::probe::{self, Mount};
@@ -160,6 +162,22 @@ fn main() {
             println!("hfs open+mount: {:.1} ms", ms(t));
             let (n, first, total, items) = list_root(fs.as_ref());
             println!("hfs root list: entries={n} first_page_ms={first:.2} total_ms={total:.2}");
+            copy_all(fs.as_ref(), &items, &dest);
+        }
+        "archive" => {
+            let dest = PathBuf::from(args.get(2).expect("dest"));
+            let t = Instant::now();
+            let opened = image::open(&path).expect("file");
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+            let fs = ArchiveFs::open(
+                Arc::from(opened.source),
+                name.as_deref().unwrap_or(""),
+                ArchiveOptions::default(),
+            )
+            .expect("archive");
+            println!("archive open: {:.1} ms", ms(t));
+            let (n, _, _, items) = list_root(fs.as_ref());
+            println!("archive root: entries={n}");
             copy_all(fs.as_ref(), &items, &dest);
         }
         other => {
