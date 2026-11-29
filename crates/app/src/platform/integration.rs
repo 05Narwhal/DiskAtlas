@@ -69,7 +69,9 @@ impl Toggle {
     /// True when this platform has the switch.
     pub const fn available(self) -> bool {
         match self {
-            Toggle::Folders => cfg!(windows) || cfg!(target_os = "linux"),
+            Toggle::Folders => {
+                cfg!(windows) || cfg!(target_os = "linux") || cfg!(target_os = "macos")
+            }
             // Never offered again: Win+E is the resident process's hook (X4 S1).
             Toggle::WinE => false,
             Toggle::Portal => cfg!(target_os = "linux"),
@@ -133,6 +135,9 @@ pub struct Record {
     /// Linux portal: the `portals.conf` written, what it held before (`None`: it did not exist),
     /// and what was written.
     pub portal: Option<PortalUndo>,
+    /// Linux folder handler: the user's D-Bus activation file for `org.freedesktop.FileManager1`,
+    /// same shape as `portal` (the file's path, what it held before, what was written).
+    pub service: Option<PortalUndo>,
 }
 
 /// The undo of the portals.conf change.
@@ -353,11 +358,12 @@ pub fn serialize(record: &Record) -> String {
     if let Some(xdg) = &record.xdg {
         writeln!(out, "xdg\t{xdg}").ok();
     }
-    if let Some(undo) = &record.portal {
+    for (tag, undo) in [("portal", &record.portal), ("service", &record.service)] {
+        let Some(undo) = undo else { continue };
         let before = undo.before.as_deref().map_or("absent".to_owned(), hex);
         writeln!(
             out,
-            "portal\t{}\t{before}\t{}",
+            "{tag}\t{}\t{before}\t{}",
             hex(undo.path.as_bytes()),
             hex(&undo.written)
         )
@@ -394,15 +400,20 @@ pub fn parse(text: &str) -> Option<Record> {
                 },
             }),
             ["xdg", xdg] => record.xdg = Some((*xdg).to_owned()),
-            ["portal", path, before, written] => {
-                record.portal = Some(PortalUndo {
+            [tag @ ("portal" | "service"), path, before, written] => {
+                let undo = PortalUndo {
                     path: String::from_utf8(unhex(path)?).ok()?,
                     before: match *before {
                         "absent" => None,
                         digits => Some(unhex(digits)?),
                     },
                     written: unhex(written)?,
-                });
+                };
+                if *tag == "portal" {
+                    record.portal = Some(undo);
+                } else {
+                    record.service = Some(undo);
+                }
             }
             _ => return None,
         }
@@ -543,6 +554,90 @@ pub fn conf_candidates(env: impl Fn(&str) -> Option<String>) -> (Vec<PathBuf>, P
         files.push(dir.join("portals.conf"));
     }
     (files, target)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The folder handler's `mimeapps.list` (Linux). Pure.
+
+/// The MIME type of a folder.
+const DIR_MIME: &str = "inode/directory";
+
+/// Where `xdg-mime default` writes: `$XDG_CONFIG_HOME/mimeapps.list`, else `~/.config/...`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn mimeapps_path(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let var = |name: &str| env(name).filter(|value| !value.is_empty());
+    var("XDG_CONFIG_HOME")
+        .filter(|path| path.starts_with('/'))
+        .or_else(|| var("HOME").map(|home| format!("{home}/.config")))
+        .map(|dir| PathBuf::from(dir).join("mimeapps.list"))
+}
+
+/// The entries of the `inode/directory=` line of `[Default Applications]`, with the line's index.
+fn dir_default_line(lines: &[&str]) -> Option<(usize, Vec<String>)> {
+    let mut in_section = false;
+    for (at, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_section = trimmed == "[Default Applications]";
+        } else if in_section
+            && let Some((key, value)) = trimmed.split_once('=')
+            && key.trim() == DIR_MIME
+        {
+            let entries = value
+                .split(';')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .map(str::to_owned)
+                .collect();
+            return Some((at, entries));
+        }
+    }
+    None
+}
+
+/// The first folder handler `content` names under `[Default Applications]`, if it names any.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn mimeapps_folder_default(content: &str) -> Option<String> {
+    let lines: Vec<&str> = content.lines().collect();
+    dir_default_line(&lines).and_then(|(_, entries)| entries.into_iter().next())
+}
+
+/// True when `desktop` is the first (the effective) folder handler in `content`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn mimeapps_names_us(content: &str, desktop: &str) -> bool {
+    mimeapps_folder_default(content).as_deref() == Some(desktop)
+}
+
+/// `content` without `desktop` among the folder handlers. A line left with other handlers keeps
+/// them; a line left empty goes. Everything else stays byte for byte.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn mimeapps_unset(content: &str, desktop: &str) -> String {
+    let lines: Vec<&str> = content.split_inclusive('\n').collect();
+    let plain: Vec<&str> = lines
+        .iter()
+        .map(|line| line.trim_end_matches(['\n', '\r']))
+        .collect();
+    let Some((at, entries)) = dir_default_line(&plain) else {
+        return content.to_owned();
+    };
+    if !entries.iter().any(|entry| entry == desktop) {
+        return content.to_owned();
+    }
+    let rest: Vec<&String> = entries
+        .iter()
+        .filter(|entry| entry.as_str() != desktop)
+        .collect();
+    let mut out = String::with_capacity(content.len());
+    for (index, line) in lines.iter().enumerate() {
+        if index != at {
+            out.push_str(line);
+        } else if !rest.is_empty() {
+            let joined: String = rest.iter().map(|entry| format!("{entry};")).collect();
+            out.push_str(&format!("{DIR_MIME}={joined}"));
+            out.push_str(&line[line.trim_end_matches(['\n', '\r']).len()..]);
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1075,7 +1170,8 @@ mod os {
 
     use super::{
         MAX_CONF_BYTES, PortalUndo, Record, Toggle, conf_candidates, conf_names_us, conf_set,
-        conf_unset, load_record, remove_record, save_record,
+        conf_unset, load_record, mimeapps_folder_default, mimeapps_path, mimeapps_unset,
+        remove_record, save_record,
     };
     use std::path::{Path, PathBuf};
 
@@ -1178,27 +1274,28 @@ mod os {
         result
     }
 
+    /// Puts a file this module changed back: the old bytes while it is as written, else only our
+    /// own entry comes out (`unset`). A file that is no longer text is left alone.
+    fn undo_file(undo: &PortalUndo, unset: impl Fn(&str) -> String) -> Result<(), String> {
+        let io = |error: std::io::Error| format!("could not update {}: {error}", undo.path);
+        let path = PathBuf::from(&undo.path);
+        match read_conf(&path) {
+            Some(now) if now == undo.written => match &undo.before {
+                Some(before) => std::fs::write(&path, before).map_err(io),
+                None => std::fs::remove_file(&path).map_err(io),
+            },
+            Some(now) => match String::from_utf8(now) {
+                Ok(text) => std::fs::write(&path, unset(&text)).map_err(io),
+                Err(_) => Ok(()),
+            },
+            None => Ok(()),
+        }
+    }
+
     fn disable_portal(toggle: Toggle) -> Result<(), String> {
         let io = |error: std::io::Error| format!("could not update portals.conf: {error}");
         match load_record(toggle).and_then(|record| record.portal) {
-            Some(undo) => {
-                let path = PathBuf::from(&undo.path);
-                match read_conf(&path) {
-                    // Untouched since: put the old file back, or remove ours.
-                    Some(now) if now == undo.written => match undo.before {
-                        Some(before) => std::fs::write(&path, before).map_err(io)?,
-                        None => std::fs::remove_file(&path).map_err(io)?,
-                    },
-                    // Changed since: take out only our line. A file that is no longer text is
-                    // left alone rather than rewritten lossily.
-                    Some(now) => {
-                        if let Ok(text) = String::from_utf8(now) {
-                            std::fs::write(&path, conf_unset(&text)).map_err(io)?;
-                        }
-                    }
-                    None => {}
-                }
-            }
+            Some(undo) => undo_file(&undo, conf_unset)?,
             None => {
                 let (_, target) = conf_candidates(env);
                 if let Some(Ok(text)) = read_conf(&target).map(String::from_utf8)
@@ -1212,12 +1309,149 @@ mod os {
         Ok(())
     }
 
+    /// True when `disk-atlas.desktop` is where desktops look for applications.
+    fn desktop_installed() -> bool {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        match env("XDG_DATA_HOME").filter(|dir| dir.starts_with('/')) {
+            Some(dir) => dirs.push(PathBuf::from(dir)),
+            None => dirs.extend(env("HOME").map(|home| PathBuf::from(home).join(".local/share"))),
+        }
+        let system = env("XDG_DATA_DIRS")
+            .filter(|dirs| !dirs.is_empty())
+            .unwrap_or_else(|| "/usr/local/share:/usr/share".to_owned());
+        dirs.extend(
+            system
+                .split(':')
+                .filter(|dir| dir.starts_with('/'))
+                .map(PathBuf::from),
+        );
+        dirs.iter()
+            .any(|dir| dir.join("applications").join(DESKTOP_FILE).is_file())
+    }
+
+    /// Turns the folder handler on: the file `xdg-mime default` writes is kept as it was, so the
+    /// undo restores it whether or not there was an earlier handler.
+    fn enable_folders(toggle: Toggle) -> Result<(), String> {
+        if !desktop_installed() {
+            return Err(format!(
+                "{DESKTOP_FILE} is not installed in any applications folder, so no desktop can use it"
+            ));
+        }
+        let path = mimeapps_path(env)
+            .ok_or_else(|| "no config folder to keep the default handlers in".to_owned())?;
+        // Already recorded once: keep the first record's `before`, or the undo would restore a
+        // file that already names us.
+        let first = load_record(toggle);
+        let before = match first.as_ref().and_then(|record| record.portal.as_ref()) {
+            Some(undo) if Path::new(&undo.path) == path.as_path() => undo.before.clone(),
+            _ => read_conf(&path),
+        };
+        let mut record = Record {
+            xdg: Some(query()?),
+            portal: Some(PortalUndo {
+                path: path.to_string_lossy().into_owned(),
+                before,
+                written: Vec::new(),
+            }),
+            ..Record::default()
+        };
+        // The service file: what was there stays in the record. Best effort; without it
+        // "Show in folder" keeps going to the old file manager, the rest works.
+        if let Some(service) = service_target().zip(service_text()) {
+            let (target, text) = service;
+            let before = match first.as_ref().and_then(|record| record.service.as_ref()) {
+                Some(undo) if Path::new(&undo.path) == target.as_path() => undo.before.clone(),
+                _ => read_conf(&target),
+            };
+            record.service = Some(PortalUndo {
+                path: target.to_string_lossy().into_owned(),
+                before,
+                written: text.into_bytes(),
+            });
+        }
+        save_record(toggle, &record)?;
+        if let Err(error) = set(DESKTOP_FILE) {
+            remove_record(toggle);
+            return Err(error);
+        }
+        if let Some(undo) = record.portal.as_mut() {
+            undo.written = read_conf(&path).unwrap_or_default();
+        }
+        if let Some(undo) = &record.service {
+            let target = PathBuf::from(&undo.path);
+            let written = target
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&target, &undo.written));
+            if written.is_err() {
+                record.service = None;
+            }
+        }
+        save_record(toggle, &record)
+    }
+
+    /// The user's D-Bus activation file for `org.freedesktop.FileManager1`.
+    fn service_target() -> Option<PathBuf> {
+        let data = match env("XDG_DATA_HOME").filter(|dir| dir.starts_with('/')) {
+            Some(dir) => PathBuf::from(dir),
+            None => PathBuf::from(env("HOME")?).join(".local/share"),
+        };
+        Some(data.join("dbus-1/services/org.freedesktop.FileManager1.service"))
+    }
+
+    fn service_text() -> Option<String> {
+        crate::file_manager::activation_file(std::env::current_exe().ok()?.to_str()?)
+    }
+
+    fn disable_folders(toggle: Toggle) -> Result<(), String> {
+        let record = load_record(toggle);
+        // The service file goes first: only our own bytes are removed or put back.
+        if let Some(undo) = record.as_ref().and_then(|record| record.service.as_ref()) {
+            undo_file(undo, str::to_owned)?;
+        }
+        match record.as_ref().and_then(|record| record.portal.as_ref()) {
+            Some(undo) => undo_file(undo, |text| mimeapps_unset(text, DESKTOP_FILE))?,
+            None => {
+                // No record, or one from before this version: take our entry out of the file.
+                if let Some(path) = mimeapps_path(env)
+                    && let Some(Ok(text)) = read_conf(&path).map(String::from_utf8)
+                {
+                    let cleaned = mimeapps_unset(&text, DESKTOP_FILE);
+                    if cleaned != text {
+                        std::fs::write(&path, cleaned).map_err(|error| {
+                            format!("could not update {}: {error}", path.display())
+                        })?;
+                    }
+                }
+            }
+        }
+        // A desktop that keeps its defaults elsewhere (xdg-mime wrote to another file): put the
+        // earlier answer back through xdg-mime itself.
+        if is_enabled(toggle)
+            && let Some(before) = record
+                .and_then(|record| record.xdg)
+                .filter(|before| !before.is_empty() && before != DESKTOP_FILE)
+        {
+            set(&before)?;
+        }
+        remove_record(toggle);
+        Ok(())
+    }
+
     pub fn is_enabled(toggle: Toggle) -> bool {
         if toggle == Toggle::Portal {
             return effective_conf()
                 .is_some_and(|bytes| conf_names_us(&String::from_utf8_lossy(&bytes)));
         }
-        query().is_ok_and(|answer| answer == DESKTOP_FILE)
+        // The user's own list decides when it names a folder handler: `xdg-mime query` does not
+        // read it in a session without a desktop. Otherwise the system's answer stands.
+        let named = mimeapps_path(env)
+            .and_then(|path| read_conf(&path))
+            .and_then(|bytes| mimeapps_folder_default(&String::from_utf8_lossy(&bytes)));
+        match named {
+            Some(desktop) => desktop == DESKTOP_FILE,
+            None => query().is_ok_and(|answer| answer == DESKTOP_FILE),
+        }
     }
 
     pub fn enable(toggle: Toggle) -> Result<(), String> {
@@ -1231,31 +1465,81 @@ mod os {
         if is_enabled(toggle) {
             return Ok(());
         }
-        let record = Record {
-            xdg: Some(query()?),
-            ..Record::default()
-        };
-        save_record(toggle, &record)?;
-        if let Err(error) = set(DESKTOP_FILE) {
-            remove_record(toggle);
-            return Err(error);
-        }
-        Ok(())
+        enable_folders(toggle)
     }
 
     pub fn disable(toggle: Toggle) -> Result<(), String> {
         if toggle == Toggle::Portal {
             return disable_portal(toggle);
         }
+        disable_folders(toggle)
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod os {
+    //! macOS: the file viewer other programs reveal items in (`NSFileViewer`, the user's global
+    //! default that "Show in Finder" calls honour). Built from how other file managers set it; not
+    //! compiled or driven on a Mac yet. The folder handler of `open .` (LaunchServices'
+    //! `public.folder`) is not touched, and the row's help says so.
+    use std::process::Command;
+
+    use super::{Record, Toggle, load_record, remove_record, save_record};
+
+    const BUNDLE: &str = "org.diskatlas.app";
+
+    /// The bundle id of the current file viewer, if one is set.
+    fn read() -> Option<String> {
+        let out = Command::new("defaults")
+            .args(["read", "-g", "NSFileViewer"])
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+            .filter(|id| !id.is_empty())
+    }
+
+    fn run(args: &[&str]) -> Result<(), String> {
+        let status = Command::new("defaults")
+            .args(args)
+            .status()
+            .map_err(|error| format!("defaults is not available: {error}"))?;
+        status
+            .success()
+            .then_some(())
+            .ok_or_else(|| "defaults refused".to_owned())
+    }
+
+    pub fn is_enabled(_: Toggle) -> bool {
+        read().as_deref() == Some(BUNDLE)
+    }
+
+    pub fn enable(toggle: Toggle) -> Result<(), String> {
+        if is_enabled(toggle) {
+            return Ok(());
+        }
+        // The earlier viewer (possibly none) is kept, once, for the undo.
+        if load_record(toggle).is_none() {
+            let record = Record {
+                xdg: Some(read().unwrap_or_default()),
+                ..Record::default()
+            };
+            save_record(toggle, &record)?;
+        }
+        run(&["write", "-g", "NSFileViewer", "-string", BUNDLE]).inspect_err(|_| {
+            remove_record(toggle);
+        })
+    }
+
+    pub fn disable(toggle: Toggle) -> Result<(), String> {
         let before = load_record(toggle).and_then(|record| record.xdg);
-        match before.filter(|before| !before.is_empty() && before != DESKTOP_FILE) {
-            Some(before) => set(&before)?,
-            // xdg-mime has no way to clear a handler; the desktop's own settings do.
+        match before.filter(|before| !before.is_empty() && before != BUNDLE) {
+            Some(before) => run(&["write", "-g", "NSFileViewer", "-string", &before])?,
             None => {
-                return Err(
-                    "there was no earlier handler to put back; choose one in your desktop's settings"
-                        .to_owned(),
-                );
+                if is_enabled(toggle) {
+                    run(&["delete", "-g", "NSFileViewer"])?;
+                }
             }
         }
         remove_record(toggle);
@@ -1263,7 +1547,7 @@ mod os {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod os {
     use super::Toggle;
 
@@ -1423,8 +1707,13 @@ mod tests {
             let record = Record {
                 portal: Some(PortalUndo {
                     path: "/home/j/.config/xdg-desktop-portal/portals.conf".into(),
-                    before,
+                    before: before.clone(),
                     written: b"x\ty\n".to_vec(),
+                }),
+                service: Some(PortalUndo {
+                    path: "/home/j/.local/share/dbus-1/services/a.service".into(),
+                    before,
+                    written: b"[D-BUS Service]\n".to_vec(),
                 }),
                 ..Record::default()
             };
@@ -1453,6 +1742,7 @@ mod tests {
             created: vec!["A".into(), "A\\B".into()],
             xdg: Some("files.desktop".into()),
             portal: None,
+            service: None,
         };
         assert_eq!(parse(&serialize(&record)), Some(record));
         assert_eq!(parse("not a record\n"), None);
@@ -1668,5 +1958,165 @@ mod tests {
         set_enabled(Toggle::Folders, false).unwrap();
         assert_eq!(snapshot(), before);
         assert!(load_record(Toggle::Folders).is_none());
+    }
+
+    #[test]
+    fn mimeapps_unset_takes_out_only_our_entry() {
+        let ours = "disk-atlas.desktop";
+        let only = "[Default Applications]\ntext/plain=a.desktop;\ninode/directory=disk-atlas.desktop;\n[Added Associations]\ninode/directory=disk-atlas.desktop;\n";
+        // The line goes; the same line in another section stays.
+        assert_eq!(
+            mimeapps_unset(only, ours),
+            "[Default Applications]\ntext/plain=a.desktop;\n[Added Associations]\ninode/directory=disk-atlas.desktop;\n"
+        );
+        // Other handlers on the line stay, in order.
+        let shared = "[Default Applications]\ninode/directory=disk-atlas.desktop;files.desktop;\n";
+        assert_eq!(
+            mimeapps_unset(shared, ours),
+            "[Default Applications]\ninode/directory=files.desktop;\n"
+        );
+        // Someone else's line, an empty file, CRLF and a missing final newline.
+        let other = "[Default Applications]\ninode/directory=files.desktop;\n";
+        assert_eq!(mimeapps_unset(other, ours), other);
+        assert_eq!(mimeapps_unset("", ours), "");
+        assert_eq!(
+            mimeapps_unset(
+                "[Default Applications]\r\ninode/directory=disk-atlas.desktop;",
+                ours
+            ),
+            "[Default Applications]\r\n"
+        );
+        assert_eq!(
+            mimeapps_unset(
+                "[Default Applications]\r\ninode/directory=disk-atlas.desktop;files.desktop;\r\n",
+                ours
+            ),
+            "[Default Applications]\r\ninode/directory=files.desktop;\r\n"
+        );
+        assert!(mimeapps_names_us(only, ours));
+        let second = "[Default Applications]\ninode/directory=files.desktop;disk-atlas.desktop;\n";
+        assert!(!mimeapps_names_us(second, ours));
+        assert!(!mimeapps_names_us(
+            "[Added Associations]\ninode/directory=disk-atlas.desktop;\n",
+            ours
+        ));
+    }
+
+    #[test]
+    fn mimeapps_lives_where_xdg_mime_writes() {
+        let env = |home: Option<&'static str>, config: Option<&'static str>| {
+            move |name: &str| match name {
+                "HOME" => home.map(str::to_owned),
+                "XDG_CONFIG_HOME" => config.map(str::to_owned),
+                _ => None,
+            }
+        };
+        assert_eq!(
+            mimeapps_path(env(Some("/home/j"), None)),
+            Some(PathBuf::from("/home/j/.config/mimeapps.list"))
+        );
+        assert_eq!(
+            mimeapps_path(env(Some("/home/j"), Some("/cfg"))),
+            Some(PathBuf::from("/cfg/mimeapps.list"))
+        );
+        // A relative XDG_CONFIG_HOME is ignored, as the spec says.
+        assert_eq!(
+            mimeapps_path(env(Some("/home/j"), Some("cfg"))),
+            Some(PathBuf::from("/home/j/.config/mimeapps.list"))
+        );
+        assert_eq!(mimeapps_path(env(None, None)), None);
+    }
+
+    /// Linux, by hand: `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `MARKER` point into a scratch folder
+    /// (`cargo test -p disk-atlas live_linux_folder_handler -- --ignored`). Installs a user desktop
+    /// entry whose program writes its arguments to `MARKER`, turns the handler on, opens a folder
+    /// with `gio open`, turns it off and checks the files are as they were.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "changes the default folder handler of the scratch XDG folders"]
+    fn live_linux_folder_handler_round_trip() {
+        use std::path::Path;
+        use std::process::Command;
+        let var = |name: &str| std::env::var(name).unwrap_or_default();
+        let (config, data, marker) = (var("XDG_CONFIG_HOME"), var("XDG_DATA_HOME"), var("MARKER"));
+        assert!(
+            config.contains("scratch") && data.contains("scratch") && !marker.is_empty(),
+            "point XDG_CONFIG_HOME, XDG_DATA_HOME (both under a folder named scratch) and MARKER at a scratch folder"
+        );
+        let apps = Path::new(&data).join("applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        let script = Path::new(&data).join("mark.sh");
+        std::fs::write(&script, format!("#!/bin/sh\necho \"$@\" > {marker}\n")).unwrap();
+        Command::new("chmod")
+            .arg("+x")
+            .arg(&script)
+            .status()
+            .unwrap();
+        std::fs::write(
+            apps.join("disk-atlas.desktop"),
+            format!(
+                "[Desktop Entry]\nType=Application\nName=Marker\nExec={} %F\nMimeType=inode/directory;\nTerminal=false\n",
+                script.display()
+            ),
+        )
+        .unwrap();
+        // Another file manager that has the folders now, as on any desktop.
+        std::fs::write(
+            apps.join("files.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Files\nExec=true %F\nMimeType=inode/directory;\nTerminal=false\n",
+        )
+        .unwrap();
+        Command::new("update-desktop-database")
+            .arg(&apps)
+            .status()
+            .unwrap();
+        let list = Path::new(&config).join("mimeapps.list");
+        let folder = std::env::temp_dir();
+        let marker_path = Path::new(&marker);
+        for before in [
+            "[Default Applications]\ninode/directory=files.desktop;\n",
+            "[Default Applications]\ntext/plain=a.desktop;\ninode/directory=files.desktop;\n[Added Associations]\ntext/html=b.desktop;\n",
+        ] {
+            let before = Some(before);
+            match before {
+                Some(text) => std::fs::write(&list, text).unwrap(),
+                None => drop(std::fs::remove_file(&list)),
+            }
+            set_enabled(Toggle::Folders, true).unwrap();
+            assert!(is_enabled(Toggle::Folders));
+            let service =
+                Path::new(&data).join("dbus-1/services/org.freedesktop.FileManager1.service");
+            let text = std::fs::read_to_string(&service).unwrap();
+            assert!(text.contains("--file-manager"), "{text}");
+            // `gio open`; `xdg-open` in WSL hands folders to Windows (its desktop is "wsl").
+            std::fs::remove_file(&marker).ok();
+            Command::new("gio")
+                .arg("open")
+                .arg(&folder)
+                .status()
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let seen = std::fs::read_to_string(&marker).unwrap_or_default();
+            assert!(
+                seen.contains(folder.to_str().unwrap()),
+                "gio: marker holds {seen:?}"
+            );
+            set_enabled(Toggle::Folders, false).unwrap();
+            assert!(!is_enabled(Toggle::Folders));
+            assert!(!service.exists(), "the service file is gone");
+            std::fs::remove_file(&marker).ok();
+            Command::new("gio")
+                .arg("open")
+                .arg(&folder)
+                .status()
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            assert!(!marker_path.exists(), "gio no longer opens the folder here");
+            match before {
+                Some(text) => assert_eq!(std::fs::read_to_string(&list).unwrap(), text),
+                None => assert!(!list.exists(), "the file xdg-mime made is gone"),
+            }
+            assert!(load_record(Toggle::Folders).is_none());
+        }
     }
 }

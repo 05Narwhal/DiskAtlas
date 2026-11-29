@@ -25,6 +25,7 @@ mod app;
 mod assets;
 mod components;
 mod elevation;
+mod file_manager;
 mod format;
 mod frame_trace;
 mod keymap;
@@ -380,6 +381,10 @@ fn main() {
     // `--background` (and `--agent`, its old name from the X3 sign-in entry): claim the instance
     // and open no window; the resident hotkeys and the indexes run from here.
     let background = args.iter().any(single_instance::is_background_flag);
+    // The FileManager1 service ("Show in folder"): no window, no GPUI, no handover (Y2 U3).
+    if args.iter().any(|arg| arg == "--file-manager") {
+        std::process::exit(file_manager::run());
+    }
     // The file-chooser portal backend: no window, no GPUI, no handover to a running window.
     if args.iter().any(|arg| arg == "--portal") {
         std::process::exit(portal::run());

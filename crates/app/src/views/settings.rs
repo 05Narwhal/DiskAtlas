@@ -471,15 +471,19 @@ struct IntegrationDef {
 /// What the folder handler row says it does, in the system's own commands.
 #[cfg(windows)]
 const FOLDERS_HELP: &str = "Folders that programs open (ii ., start ., Open folder) open here. The Recycle Bin and Control Panel stay in File Explorer";
-#[cfg(not(windows))]
-const FOLDERS_HELP: &str = "Folders that programs open (xdg-open ., gio open .) open here";
+#[cfg(target_os = "linux")]
+const FOLDERS_HELP: &str = "Folders that programs open (xdg-open ., gio open .) open here, and so does Show in folder when no other file manager is running";
+#[cfg(target_os = "macos")]
+const FOLDERS_HELP: &str = "Makes Disk Atlas the file viewer other programs reveal items in (untested on a Mac). open . in Terminal is not changed";
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+const FOLDERS_HELP: &str = "Folders that programs open open here";
 
 const INTEGRATIONS: [IntegrationDef; 3] = [
     IntegrationDef {
         toggle: Toggle::Folders,
         label: "Use Disk Atlas as the default file manager",
         help: FOLDERS_HELP,
-        words: "open folders with Disk Atlas folder handler ii Invoke-Item start explorer xdg-open gio open inode/directory",
+        words: "open folders with Disk Atlas folder handler ii Invoke-Item start explorer xdg-open gio open inode/directory Finder reveal show in folder NSFileViewer",
     },
     IntegrationDef {
         toggle: Toggle::WinE,
