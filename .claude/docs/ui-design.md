@@ -46,7 +46,7 @@ Contrast is computed (WCAG relative luminance), against `sheet` unless noted.
 | `line` | `#D5DDDA` | `#2D3C40` | Separators |
 | `ink` | `#15201D` (16.1:1) | `#E4ECE9` (13.7:1) | Text, filled button |
 | `ink2` | `#46534F` (7.8:1) | `#AEBBB7` (8.3:1) | Secondary text |
-| `ink3` | `#55625E` (6.1:1; 4.6:1 on `chrome`, 4.1:1 on `sidebar_hover`) | `#8D9C98` (5.7:1; 4.6:1 on `hover`) | Labels, hints |
+| `ink3` | `#4E5B57` (6.8:1; 5.1:1 on `chrome`, 4.6:1 on `sidebar_hover`) | `#8D9C98` (5.7:1; 4.6:1 on `hover`) | Labels, hints |
 | `mark` | `#2456B8` (white on it 6.8:1) | `#3468CE` (white 5.2:1; 3.1:1 against `sheet`) | Selected row fill |
 | `pin` | `#2456B8` | `#7FA6F0` (6.7:1) | Overprint lines and dots: file pieces, current volume, the selected region |
 | `relief` | `#2B3532` | `#C9D6D2` | Disk strip occupancy shading, drawn at 4 to 80 percent |

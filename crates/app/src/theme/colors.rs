@@ -132,7 +132,7 @@ const DAY: Palette = Palette {
     line: 0xD5DDDA,
     ink: 0x15201D,
     ink2: 0x46534F,
-    ink3: 0x55625E,
+    ink3: 0x4E5B57,
     mark: 0x2456B8,
     pin: 0x2456B8,
     relief: 0x2B3532,
@@ -634,9 +634,9 @@ mod tests {
         near(contrast(night.ink, night.sheet), 13.7);
         near(contrast(day.ink2, day.sheet), 7.8);
         near(contrast(night.ink2, night.sheet), 8.3);
-        near(contrast(day.ink3, day.sheet), 6.1);
+        near(contrast(day.ink3, day.sheet), 6.8);
         near(contrast(night.ink3, night.sheet), 5.7);
-        near(contrast(day.ink3, day.chrome), 4.6);
+        near(contrast(day.ink3, day.chrome), 5.1);
         near(contrast(night.ink3, night.hover), 4.6);
         near(contrast(day.on_mark, day.mark), 6.8);
         near(contrast(night.on_mark, night.mark), 5.2);
@@ -656,12 +656,14 @@ mod tests {
                 pairs.push((label, ink, c.tab_inactive));
             }
             pairs.push(("pin/sheet", c.pin, c.sheet));
-            // The sidebar's hover is a step darker than the sidebar: primary and secondary text
-            // stay readable on it. Labels (`ink3`) are held to 4:1 there, the one pair below 4.5.
-            for (label, ink) in [("ink/sidebar_hover", c.ink), ("ink2/sidebar_hover", c.ink2)] {
+            // The sidebar's hover is a step darker than the sidebar: all text stays readable on it.
+            for (label, ink) in [
+                ("ink/sidebar_hover", c.ink),
+                ("ink2/sidebar_hover", c.ink2),
+                ("ink3/sidebar_hover", c.ink3),
+            ] {
                 pairs.push((label, ink, c.sidebar_hover));
             }
-            assert!(contrast(c.ink3, c.sidebar_hover) >= 4.0, "{name}: ink3 on sidebar_hover");
             for glyph in Glyph::ALL {
                 pairs.push((glyph.label(), c.tint(glyph), c.sheet));
             }
