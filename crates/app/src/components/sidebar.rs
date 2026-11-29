@@ -819,7 +819,7 @@ impl Sidebar {
         colors: &Colors,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let (hover, ink) = (colors.hover, colors.ink);
+        let (hover, ink) = (colors.sidebar_hover, colors.ink);
         div()
             .id(id)
             .flex()
@@ -935,7 +935,7 @@ impl Sidebar {
                     other => pins::pin_icon(other),
                 };
                 let name = pins::display_name(&item);
-                let (hover, ink) = (colors.hover, colors.ink);
+                let (hover, ink) = (colors.sidebar_hover, colors.ink);
                 let add = div()
                     .id(("sidebar-restore-pin", n))
                     .flex()
@@ -1538,9 +1538,9 @@ impl Sidebar {
             .children(detail.map(|detail| detail_text(detail, colors)))
             .children(eject);
         if is_current {
-            row.bg(colors.hover)
+            row.bg(colors.sidebar_hover)
         } else {
-            let (hover, pressed) = (colors.hover, colors.field);
+            let (hover, pressed) = (colors.sidebar_hover, colors.field);
             row.hover(move |style| style.bg(hover))
                 .active(move |style| style.bg(pressed))
         }
@@ -1555,7 +1555,7 @@ impl Sidebar {
         colors: &Colors,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let (hover, pressed) = (colors.hover, colors.field);
+        let (hover, pressed) = (colors.sidebar_hover, colors.field);
         let name = crate::state::labels::name(colour);
         let dot = crate::theme::colors::label_colour(colour).unwrap_or(colors.ink3);
         div()
@@ -1807,7 +1807,7 @@ impl Sidebar {
         colors: &Colors,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let (hover, pressed) = (colors.hover, colors.field);
+        let (hover, pressed) = (colors.sidebar_hover, colors.field);
         let drop_path = path.clone();
         let row = div()
             .id(id)
@@ -1856,7 +1856,7 @@ impl Sidebar {
                     .child(SharedString::from(name.to_owned())),
             );
         let row = if current {
-            row.bg(colors.hover)
+            row.bg(colors.sidebar_hover)
         } else {
             row.hover(move |style| style.bg(hover))
                 .active(move |style| style.bg(pressed))
@@ -1892,7 +1892,7 @@ impl Sidebar {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let to = Location::root(source).child(folder.node, folder.label.clone());
-        let (hover, pressed) = (colors.hover, colors.field);
+        let (hover, pressed) = (colors.sidebar_hover, colors.field);
         div()
             .id(("sidebar-trash-row", index))
             .flex()
@@ -2091,7 +2091,7 @@ impl Sidebar {
             .unwrap_or(holds_current);
         let fold = Fold::Snapshots(volume);
         let frame = self.fold_frame(fold);
-        let hover = colors.hover;
+        let hover = colors.sidebar_hover;
         *next_index += 1;
         let title = div()
             .id(("sidebar-snapshots", *next_index))
@@ -2145,7 +2145,7 @@ impl Sidebar {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let id = snapshot.id;
-        let (hover, pressed) = (colors.hover, colors.field);
+        let (hover, pressed) = (colors.sidebar_hover, colors.field);
         let item = div()
             .id(("sidebar-snapshot", index))
             .flex()
@@ -2296,7 +2296,7 @@ impl Sidebar {
             .iter()
             .map(|span| (span.start, span.len, span.holds(current)))
             .collect();
-        let (hover, pressed) = (colors.hover, colors.field);
+        let (hover, pressed) = (colors.sidebar_hover, colors.field);
         let showing = self.view.read(cx).disk() == Some(id);
         let group = SharedString::from(format!("sidebar-disk-{index}"));
         div()
@@ -2416,7 +2416,7 @@ impl Sidebar {
             .collect::<Vec<_>>()
             .join("\n")
             .into();
-        let hover = colors.hover;
+        let hover = colors.sidebar_hover;
         let row = div()
             .id(("sidebar-others", index))
             .flex()
@@ -2465,7 +2465,7 @@ impl Sidebar {
     ) -> Stateful<Div> {
         let target = source.clone();
         let is_current = current == Some(source.id);
-        let (hover, pressed) = (colors.hover, colors.field);
+        let (hover, pressed) = (colors.sidebar_hover, colors.field);
         let item = div()
             .id(("sidebar-other", index))
             .flex()

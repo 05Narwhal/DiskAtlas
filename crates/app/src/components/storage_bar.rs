@@ -1381,7 +1381,7 @@ fn mode(cx: &gpui::App) -> &'static str {
 /// The color of a piece of the bar, before dimming.
 fn piece_color(piece: Piece, colors: &Colors) -> Hsla {
     match piece {
-        Piece::Kind(class) => colors.tint(Glyph::from_class(class)),
+        Piece::Kind(class) => colors.bar_tint(Glyph::from_class(class)),
         Piece::System => colors.relief.opacity(metrics::STORAGE_SYSTEM_OPACITY),
         Piece::Used => colors.relief.opacity(metrics::STORAGE_USED_OPACITY),
         Piece::NotMeasured => colors.track,

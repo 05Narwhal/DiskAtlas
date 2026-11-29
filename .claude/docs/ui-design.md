@@ -35,17 +35,18 @@ Contrast is computed (WCAG relative luminance), against `sheet` unless noted.
 | Token | Day | Night | Use |
 |---|---|---|---|
 | `desk` | `#C9D2CF` | `#0B1113` | Behind floating windows in mockups only |
-| `chrome` | `#E4EAE8` | `#121A1C` | Window material: top bar, sidebar. Under Mica where available (§1.6) |
+| `chrome` | `#D5DDDA` | `#121A1C` | Window material: top bar, sidebar. Under Mica where available (§1.6) |
 | `sheet` | `#FAFBFA` | `#172124` | Content panel |
 | `raised` | `#FFFFFF` | `#24323A` | Popovers, menus, the selected segment of a segmented control |
 | `field` | `#D9E1DE` | `#1C272A` | Search field, segmented-control track |
-| `hover` | `#EBF0EE` | `#243236` | Hover, current sidebar row |
+| `hover` | `#EBF0EE` | `#243236` | Hover on list rows and controls |
+| `sidebar_hover` | `#C8D2CE` | `#243236` | Hover and current row of the sidebar (a step darker than `chrome`; Y2 B4) |
 | `well` | `#EEF2F0` | `#101719` | Preview wells |
 | `track` | `#E8EDEB` | `#1F2B2F` | Disk strip background, bar tracks |
 | `line` | `#D5DDDA` | `#2D3C40` | Separators |
 | `ink` | `#15201D` (16.1:1) | `#E4ECE9` (13.7:1) | Text, filled button |
 | `ink2` | `#46534F` (7.8:1) | `#AEBBB7` (8.3:1) | Secondary text |
-| `ink3` | `#5E6B67` (5.4:1; 4.6:1 on `chrome`) | `#8D9C98` (5.7:1; 4.6:1 on `hover`) | Labels, hints |
+| `ink3` | `#55625E` (6.1:1; 4.6:1 on `chrome`, 4.1:1 on `sidebar_hover`) | `#8D9C98` (5.7:1; 4.6:1 on `hover`) | Labels, hints |
 | `mark` | `#2456B8` (white on it 6.8:1) | `#3468CE` (white 5.2:1; 3.1:1 against `sheet`) | Selected row fill |
 | `pin` | `#2456B8` | `#7FA6F0` (6.7:1) | Overprint lines and dots: file pieces, current volume, the selected region |
 | `relief` | `#2B3532` | `#C9D6D2` | Disk strip occupancy shading, drawn at 4 to 80 percent |
@@ -63,6 +64,17 @@ Kind tints (all ≥ 4.5:1 on `sheet`, so they also work as text):
 | Audio | `#7A5BB0` | `#B79BE6` | Font | `#6B6158` | `#BFB3A6` |
 | Movie | `#B5582F` | `#EB9A72` | Disk image | `#556B2F` | `#A8BF7A` |
 | Code and data | `#8A6D12` | `#D9B65A` | Other | `#66726F` | `#A7B2AF` |
+
+The storage bar has its own colours per kind (`bar_picture`, `bar_movie`, ... keys; `Colors::bar_tint`), because the bar is a stacked chart and the file-icon tints above fail the dataviz checks as one (chroma, lightness band, colour-blind separation of neighbours). Checked with the dataviz validator on `sheet` and `chrome`, neighbours in the bar's order: day adjacent CVD ΔE ≥ 11.2, normal vision ≥ 16.8; night ≥ 9.8 and ≥ 17.1; every mark ≥ 3:1. Folder and Other share one grey. Change a value there and the validator needs running again.
+
+| Kind | Day | Night | Kind | Day | Night |
+|---|---|---|---|---|---|
+| Pictures | `#8E2959` | `#C680B5` | Archives | `#967611` | `#22865E` |
+| Movies | `#348C50` | `#1172A3` | Disk images | `#0480C6` | `#6790DD` |
+| Audio | `#86430A` | `#8AA33B` | 3D models | `#276525` | `#8D6501` |
+| Documents | `#A860AD` | `#BF515B` | Fonts | `#0C559D` | `#DE7F43` |
+| Applications | `#C45738` | `#27B0B0` | Other | `#66726F` | `#A7B2AF` |
+| Code and data | `#704B9A` | `#895898` | | | |
 
 A kind's wash (icon tile, space-map fill) is its tint at 12 % (day) or 13 % (night) alpha. Kind is never shown by color alone: the glyph or the label always goes with it.
 

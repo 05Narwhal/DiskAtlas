@@ -81,7 +81,8 @@ The keys of `[colors]` are the app's palette:
 | `sheet` | the file list and content panels |
 | `raised` | menus, popovers, the selected segment of a switch |
 | `field` | the search field, buttons, switch tracks |
-| `hover` | hover and the current sidebar row |
+| `hover` | hover on list rows and controls |
+| `sidebar_hover` | hover and the current sidebar row |
 | `well` | preview wells |
 | `track` | disk bars and tracks |
 | `line`, `sheet_edge` | separators and outlines |
@@ -93,6 +94,7 @@ The keys of `[colors]` are the app's palette:
 | `log_error` to `log_trace` | the level colours of the log window |
 | `caption_close_hover` | the Close button under the pointer |
 | `kind_folder`, `kind_document`, `kind_picture`, `kind_audio`, `kind_movie`, `kind_code`, `kind_archive`, `kind_application`, `kind_model`, `kind_font`, `kind_disk_image`, `kind_other` | the tint of each kind of file |
+| `bar_folder`, `bar_document`, `bar_picture`, `bar_audio`, `bar_movie`, `bar_code`, `bar_archive`, `bar_application`, `bar_model`, `bar_font`, `bar_disk_image`, `bar_other` | the colour of each kind on the storage bar (apart from the file icons so that neighbouring segments stay easy to tell apart) |
 | `wash_alpha` | a number, 0 to 1: how strong the tint's background wash is |
 
 `mark` and `pin` mean the selection and where it is on the disk. Use them for nothing else

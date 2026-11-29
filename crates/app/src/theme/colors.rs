@@ -35,8 +35,11 @@ pub struct Colors {
     pub raised: Hsla,
     /// Search field, segmented-control track.
     pub field: Hsla,
-    /// Hover, current sidebar row.
+    /// Hover on list rows and controls.
     pub hover: Hsla,
+    /// Hover and current row of the sidebar. It sits on `chrome`, so it is a step darker than
+    /// `chrome`; `hover` is lighter than that and would barely show there (Y2 B4).
+    pub sidebar_hover: Hsla,
     /// An inactive tab: a step darker than `chrome`, so it reads against the title bar. The
     /// active tab is `chrome` itself and joins the toolbar.
     pub tab_inactive: Hsla,
@@ -75,6 +78,8 @@ pub struct Colors {
     pub caption_close_hover: Hsla,
     /// Tint per kind glyph, indexed by `Glyph`; read through [`Colors::tint`].
     kind_tints: [Hsla; 12],
+    /// Colour per kind on the storage bar, indexed by `Glyph`; read through [`Colors::bar_tint`].
+    bar_tints: [Hsla; 12],
     /// Alpha of a kind's wash: 12 percent by day, 13 by night.
     wash_alpha: f32,
 }
@@ -87,6 +92,7 @@ struct Palette {
     raised: u32,
     field: u32,
     hover: u32,
+    sidebar_hover: u32,
     tab_inactive: u32,
     well: u32,
     track: u32,
@@ -107,23 +113,26 @@ struct Palette {
     sheet_edge: u32,
     /// In `Glyph::ALL` order.
     kinds: [u32; 12],
+    /// The storage bar's own palette, in `Glyph::ALL` order (see [`Colors::bar_tint`]).
+    bar: [u32; 12],
     wash_alpha: f32,
 }
 
 const DAY: Palette = Palette {
     desk: 0xC9D2CF,
-    chrome: 0xE4EAE8,
+    chrome: 0xD5DDDA,
     sheet: 0xFAFBFA,
     raised: 0xFFFFFF,
     field: 0xD9E1DE,
     hover: 0xEBF0EE,
-    tab_inactive: 0xD3DBD8,
+    sidebar_hover: 0xC8D2CE,
+    tab_inactive: 0xC3CCC8,
     well: 0xEEF2F0,
     track: 0xE8EDEB,
     line: 0xD5DDDA,
     ink: 0x15201D,
     ink2: 0x46534F,
-    ink3: 0x5E6B67,
+    ink3: 0x55625E,
     mark: 0x2456B8,
     pin: 0x2456B8,
     relief: 0x2B3532,
@@ -141,6 +150,12 @@ const DAY: Palette = Palette {
         0x4E7487, 0x2F6DA8, 0x2C7D5F, 0x7A5BB0, 0xB5582F, 0x8A6D12, 0x7D5F45, 0x4A55B8, 0x127C8A,
         0x6B6158, 0x556B2F, 0x66726F,
     ],
+    // Validated with the dataviz checks on `sheet` and `chrome`: adjacent CVD >= 11.2, normal
+    // vision >= 16.8, contrast >= 3:1. Folder and Other fold into one grey.
+    bar: [
+        0x66726F, 0xA860AD, 0x8E2959, 0x86430A, 0x348C50, 0x704B9A, 0x967611, 0xC45738, 0x276525,
+        0x0C559D, 0x0480C6, 0x66726F,
+    ],
     wash_alpha: 0.12,
 };
 
@@ -151,6 +166,7 @@ const NIGHT: Palette = Palette {
     raised: 0x24323A,
     field: 0x1C272A,
     hover: 0x243236,
+    sidebar_hover: 0x243236,
     tab_inactive: 0x0C1315,
     well: 0x101719,
     track: 0x1F2B2F,
@@ -172,6 +188,11 @@ const NIGHT: Palette = Palette {
     kinds: [
         0x8EB4C6, 0x7FB0E3, 0x6FC3A0, 0xB79BE6, 0xEB9A72, 0xD9B65A, 0xC4A285, 0x9AA3F0, 0x5CC6D3,
         0xBFB3A6, 0xA8BF7A, 0xA7B2AF,
+    ],
+    // As for day: adjacent CVD >= 9.8, normal vision >= 17.1, contrast >= 3:1.
+    bar: [
+        0xA7B2AF, 0xBF515B, 0xC680B5, 0x8AA33B, 0x1172A3, 0x895898, 0x22865E, 0x27B0B0, 0x8D6501,
+        0xDE7F43, 0x6790DD, 0xA7B2AF,
     ],
     wash_alpha: 0.13,
 };
@@ -348,6 +369,7 @@ impl Colors {
             raised: c(p.raised),
             field: c(p.field),
             hover: c(p.hover),
+            sidebar_hover: c(p.sidebar_hover),
             tab_inactive: c(p.tab_inactive),
             well: c(p.well),
             track: c(p.track),
@@ -369,6 +391,7 @@ impl Colors {
             sheet_edge: c(p.sheet_edge),
             caption_close_hover: c(0xC42B1C),
             kind_tints: p.kinds.map(c),
+            bar_tints: p.bar.map(c),
             wash_alpha: p.wash_alpha,
         }
     }
@@ -393,6 +416,11 @@ impl Colors {
             .unwrap_or("kind_other")
     }
 
+    /// The key of a kind's colour on the storage bar: `bar_folder`, `bar_picture`, ...
+    pub fn bar_key(glyph: Glyph) -> String {
+        Self::kind_key(glyph).replacen("kind_", "bar_", 1)
+    }
+
     /// Sets the colour a theme file's `[colors]` key names. `false` when the key is unknown.
     pub fn set(&mut self, key: &str, colour: Hsla) -> bool {
         let slot = match key {
@@ -402,6 +430,7 @@ impl Colors {
             "raised" => &mut self.raised,
             "field" => &mut self.field,
             "hover" => &mut self.hover,
+            "sidebar_hover" => &mut self.sidebar_hover,
             "tab_inactive" => &mut self.tab_inactive,
             "well" => &mut self.well,
             "track" => &mut self.track,
@@ -423,13 +452,19 @@ impl Colors {
             "sheet_edge" => &mut self.sheet_edge,
             "caption_close_hover" => &mut self.caption_close_hover,
             _ => {
-                let Some(glyph) = Glyph::ALL
+                if let Some(glyph) = Glyph::ALL
                     .into_iter()
                     .find(|glyph| Self::kind_key(*glyph) == key)
-                else {
+                {
+                    &mut self.kind_tints[glyph as usize]
+                } else if let Some(glyph) = Glyph::ALL
+                    .into_iter()
+                    .find(|glyph| Self::bar_key(*glyph) == key)
+                {
+                    &mut self.bar_tints[glyph as usize]
+                } else {
                     return false;
-                };
-                &mut self.kind_tints[glyph as usize]
+                }
             }
         };
         *slot = colour;
@@ -443,6 +478,10 @@ impl Colors {
         for (slot, to) in kind_tints.iter_mut().zip(other.kind_tints) {
             *slot = m(*slot, to);
         }
+        let mut bar_tints = self.bar_tints;
+        for (slot, to) in bar_tints.iter_mut().zip(other.bar_tints) {
+            *slot = m(*slot, to);
+        }
         Colors {
             desk: m(self.desk, other.desk),
             chrome: m(self.chrome, other.chrome),
@@ -450,6 +489,7 @@ impl Colors {
             raised: m(self.raised, other.raised),
             field: m(self.field, other.field),
             hover: m(self.hover, other.hover),
+            sidebar_hover: m(self.sidebar_hover, other.sidebar_hover),
             tab_inactive: m(self.tab_inactive, other.tab_inactive),
             well: m(self.well, other.well),
             track: m(self.track, other.track),
@@ -471,6 +511,7 @@ impl Colors {
             sheet_edge: m(self.sheet_edge, other.sheet_edge),
             caption_close_hover: m(self.caption_close_hover, other.caption_close_hover),
             kind_tints,
+            bar_tints,
             wash_alpha: self.wash_alpha + (other.wash_alpha - self.wash_alpha) * t.clamp(0., 1.),
         }
     }
@@ -542,6 +583,13 @@ impl Colors {
         self.kind_tints[glyph as usize]
     }
 
+    /// The colour of a kind on the storage bar. The bar is a stacked chart, where neighbours must
+    /// tell apart under colour-blind vision too, so it has its own set and leaves `tint` (the file
+    /// icons) alone. Kind is never shown by colour alone: the legend names every segment.
+    pub fn bar_tint(&self, glyph: Glyph) -> Hsla {
+        self.bar_tints[glyph as usize]
+    }
+
     /// The wash of a kind (icon tile, space-map fill): its tint at 12 percent (day) or 13
     /// percent (night) alpha.
     pub fn wash(&self, glyph: Glyph) -> Hsla {
@@ -586,7 +634,7 @@ mod tests {
         near(contrast(night.ink, night.sheet), 13.7);
         near(contrast(day.ink2, day.sheet), 7.8);
         near(contrast(night.ink2, night.sheet), 8.3);
-        near(contrast(day.ink3, day.sheet), 5.4);
+        near(contrast(day.ink3, day.sheet), 6.1);
         near(contrast(night.ink3, night.sheet), 5.7);
         near(contrast(day.ink3, day.chrome), 4.6);
         near(contrast(night.ink3, night.hover), 4.6);
@@ -608,6 +656,12 @@ mod tests {
                 pairs.push((label, ink, c.tab_inactive));
             }
             pairs.push(("pin/sheet", c.pin, c.sheet));
+            // The sidebar's hover is a step darker than the sidebar: primary and secondary text
+            // stay readable on it. Labels (`ink3`) are held to 4:1 there, the one pair below 4.5.
+            for (label, ink) in [("ink/sidebar_hover", c.ink), ("ink2/sidebar_hover", c.ink2)] {
+                pairs.push((label, ink, c.sidebar_hover));
+            }
+            assert!(contrast(c.ink3, c.sidebar_hover) >= 4.0, "{name}: ink3 on sidebar_hover");
             for glyph in Glyph::ALL {
                 pairs.push((glyph.label(), c.tint(glyph), c.sheet));
             }
@@ -670,5 +724,42 @@ mod tests {
         assert!((day.wash(Glyph::Folder).a - 0.12).abs() < 1e-6);
         assert!((night.wash(Glyph::Folder).a - 0.13).abs() < 1e-6);
         assert_eq!(day.wash(Glyph::Font).h, day.tint(Glyph::Font).h);
+    }
+
+    /// The bar's palette is the one the dataviz validator passed (neighbours tell apart under
+    /// colour-blind vision, 3:1 on the surfaces); a change here needs that check run again.
+    #[test]
+    fn the_bar_palette_is_marks_on_the_surfaces() {
+        for (name, c) in [("day", Colors::day()), ("night", Colors::night())] {
+            for glyph in Glyph::ALL {
+                for ground in [c.sheet, c.chrome] {
+                    let ratio = contrast(c.bar_tint(glyph), ground);
+                    assert!(ratio >= 3.0, "{name}: bar {} is {ratio:.2}:1", glyph.label());
+                }
+            }
+            // No two kinds that sit side by side on the bar share a colour.
+            let order = [
+                Glyph::Picture,
+                Glyph::Movie,
+                Glyph::Audio,
+                Glyph::Document,
+                Glyph::Application,
+                Glyph::Code,
+                Glyph::Archive,
+                Glyph::DiskImage,
+                Glyph::Model3d,
+                Glyph::Font,
+                Glyph::Other,
+            ];
+            for pair in order.windows(2) {
+                assert_ne!(c.bar_tint(pair[0]), c.bar_tint(pair[1]), "{name}: {pair:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_bar_leaves_the_file_icon_tints_alone() {
+        assert_eq!(Colors::day().tint(Glyph::Picture), rgb(0x2C7D5F).into());
+        assert_eq!(Colors::night().tint(Glyph::Picture), rgb(0x6FC3A0).into());
     }
 }
