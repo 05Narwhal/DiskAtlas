@@ -399,9 +399,13 @@ impl SettingsView {
             let (a, b) = (picked.l, probe.mark.l);
             custom && (a - b).abs() > 0.04
         };
+        // One fixed box: the note is always laid out (hidden when not needed), so the pill's
+        // width and the column's height do not change with the colour (y2 U2).
         let preview = div()
             .flex()
             .flex_col()
+            .flex_none()
+            .w(px(160.))
             .gap(space::S8)
             .child(
                 div()
@@ -422,19 +426,17 @@ impl SettingsView {
                     .text_color(colors.pin)
                     .child("A pinned folder"),
             )
-            .when(nudged, |column| {
-                column.child(
-                    div()
-                        .max_w(px(160.))
-                        .text_size(text::SMALL.size)
-                        .text_color(colors.ink2)
-                        .child(if night {
-                            "Adjusted to stay readable on the dark theme"
-                        } else {
-                            "Adjusted to stay readable on the light theme"
-                        }),
-                )
-            });
+            .child(
+                div()
+                    .text_size(text::SMALL.size)
+                    .text_color(colors.ink2)
+                    .opacity(if nudged { 1. } else { 0. })
+                    .child(if night {
+                        "Adjusted to stay readable on the dark theme"
+                    } else {
+                        "Adjusted to stay readable on the light theme"
+                    }),
+            );
 
         div()
             .flex()

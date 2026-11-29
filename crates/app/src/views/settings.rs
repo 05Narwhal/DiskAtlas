@@ -1915,7 +1915,7 @@ impl SettingsView {
         &self,
         shown: &[(Section, usize)],
         current: Section,
-        window: &Window,
+        window: &mut Window,
         colors: Colors,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -1937,7 +1937,7 @@ impl SettingsView {
             .children(shown.iter().enumerate().map(|(index, (section, count))| {
                 let section = *section;
                 let selected = section == current;
-                div()
+                let row = div()
                     .id(("settings-section", index))
                     .flex()
                     .flex_row()
@@ -1954,8 +1954,6 @@ impl SettingsView {
                             transparent_black()
                         },
                     )
-                    .when(selected, |row| row.bg(colors.hover))
-                    .when(!selected, |row| row.hover(|style| style.bg(colors.hover)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.select_section(section, cx);
@@ -1984,7 +1982,21 @@ impl SettingsView {
                                 .text_color(colors.ink3)
                                 .child(count.to_string()),
                         )
-                    })
+                    });
+                if selected {
+                    row.bg(colors.hover).into_any_element()
+                } else {
+                    // The hover fades in and out (y2 U2).
+                    crate::components::hover_tween::hover_tween(
+                        row,
+                        "settings-section-hover",
+                        index,
+                        gpui::transparent_black(),
+                        colors.hover,
+                        window,
+                        cx,
+                    )
+                }
             }))
     }
 

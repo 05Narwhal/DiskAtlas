@@ -226,6 +226,7 @@ fn install(data: Arc<ThemeData>, transparency: bool, cx: &mut App) {
         return;
     }
     let from = previous.map(|t| t.colors);
+    let was_background = previous.map(Theme::window_background);
     let mut theme = Theme::from_data(data.clone(), transparency);
     let font_notes = fonts::activate(&data.fonts, cx);
     theme.warnings.extend(font_notes);
@@ -241,14 +242,17 @@ fn install(data: Arc<ThemeData>, transparency: bool, cx: &mut App) {
     if let Some(from) = fade {
         theme.colors = from;
     }
+    let background = theme.window_background();
     cx.set_global(theme);
-    refresh_backgrounds(cx);
+    // Only a change of material touches the window: re-applying the same blur makes the
+    // compositor drop it for a moment (y2 U2, item 12).
+    refresh_backgrounds(cx, was_background != Some(background));
     cx.refresh_windows();
     if let Some(from) = fade {
         if motion::reduced(cx) {
             settle(&data, cx);
         } else {
-            fade_in(from, data, cx);
+            fade_in(from, target, data, cx);
         }
     }
 }
@@ -278,7 +282,7 @@ fn settle(data: &Arc<ThemeData>, cx: &mut App) {
 }
 
 /// Moves the palette from `from` to the theme's own, one step per frame.
-fn fade_in(from: Colors, data: Arc<ThemeData>, cx: &mut App) {
+fn fade_in(from: Colors, target: Colors, data: Arc<ThemeData>, cx: &mut App) {
     let timing = motion::QUICK;
     let started = Instant::now();
     cx.spawn(async move |cx| {
@@ -301,7 +305,9 @@ fn fade_in(from: Colors, data: Arc<ThemeData>, cx: &mut App) {
                     settle(&data, cx);
                     return false;
                 }
-                let mixed = from.mixed(&data.colors, eased);
+                // Toward the palette the window will settle on (veiled with glass), so the glass
+                // alpha never climbs toward opaque mid-fade and hides the blur (y2 U2).
+                let mixed = from.mixed(&target, eased);
                 cx.update_global::<Theme, _>(|theme, _| theme.colors = mixed);
                 cx.refresh_windows();
                 true
@@ -315,12 +321,14 @@ fn fade_in(from: Colors, data: Arc<ThemeData>, cx: &mut App) {
 }
 
 /// Applies the glass state and the matching window icon to every open window, without a restart.
-fn refresh_backgrounds(cx: &mut App) {
+fn refresh_backgrounds(cx: &mut App, background_changed: bool) {
     let background = window_background(cx);
     let appearance = cx.try_global::<Theme>().map(|theme| theme.appearance);
     for handle in cx.windows() {
         let _ = handle.update(cx, |_, window, _| {
-            window.set_background_appearance(background);
+            if background_changed {
+                window.set_background_appearance(background);
+            }
             // The window icon follows the theme: the light logo in Day, the dark one in Night.
             if let Some(appearance) = appearance {
                 crate::platform::window_icon::apply(window, appearance);
