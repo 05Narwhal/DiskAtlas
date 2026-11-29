@@ -49,6 +49,7 @@ pub mod resident;
 #[allow(dead_code)] // Stubs (x1 §6.6) filled in W3 and W7; lanes E and Q call them.
 pub mod shell;
 pub mod single_instance;
+pub mod tab_ghost;
 pub mod upload;
 pub mod virtual_files;
 pub mod volume;

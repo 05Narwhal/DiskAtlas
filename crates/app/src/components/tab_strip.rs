@@ -41,14 +41,16 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnimationExt, AnyElement, Bounds, ClickEvent, Context, Div, EventEmitter, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
-    ScrollWheelEvent, SharedString, Stateful, Window, anchored, canvas, deferred, div, point,
-    prelude::*, px, svg,
+    AnimationExt, AnyElement, AnyWindowHandle, Bounds, ClickEvent, Context, Div, Entity,
+    EventEmitter, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, Render, ScrollWheelEvent, SharedString, Stateful, Window, anchored, canvas, deferred,
+    div, point, prelude::*, px, svg,
 };
 
 use crate::assets::icon;
-use crate::state::tab_drag::{DRAG_START, lefts, slot_for, torn};
+use crate::components::tab_ghost::{self, TabGhost};
+use crate::platform::tab_ghost as ghost_window;
+use crate::state::tab_drag::{DRAG_START, ghost_origin, lefts, slot_for, torn};
 use crate::state::tab_scroll::{self, WheelStep};
 use crate::state::tabs::TabId;
 use crate::theme::{
@@ -196,6 +198,25 @@ struct Drag {
     /// How much of its slot is held open: 1 in the strip, 0 once torn off.
     open: Ease,
     torn: bool,
+    /// Whether the pointer is outside the window: the lifted tab is then a window of its own.
+    outside: bool,
+    /// The slot it was lifted from, for Esc.
+    origin: usize,
+}
+
+/// The window that follows the pointer while the tab is outside its window (item 6).
+struct Ghost {
+    window: AnyWindowHandle,
+    view: Entity<TabGhost>,
+    hwnd: ghost_window::Handle,
+    /// Whether it is on screen.
+    shown: bool,
+    /// Where its top left was put last (physical screen pixels).
+    placed: Option<(i32, i32)>,
+    /// A trace of the moves (rule 5): how many, the time they took together, the longest.
+    moves: u32,
+    spent: Duration,
+    worst: Duration,
 }
 
 /// Where the overflowing strip is scrolled to: always a snap point, reached by a tween.
@@ -228,6 +249,13 @@ pub struct TabStrip {
     layout: Rc<RefCell<Layout>>,
     press: Option<Press>,
     drag: Option<Drag>,
+    /// The window under the lifted tab once it has left its window, and whether one is being made.
+    ghost: Option<Ghost>,
+    ghost_pending: bool,
+    /// Esc while a tab is lifted puts it back; held for the drag only.
+    escape: Option<gpui::Subscription>,
+    /// Where the ghost's top left belongs for the pointer now (physical screen pixels).
+    ghost_at: Option<(i32, i32)>,
     menu: Option<(TabId, Point<Pixels>)>,
     scroll: Scroll,
     /// The arrows' presence, 0 (none) to 1 (both shown).
@@ -259,6 +287,10 @@ impl TabStrip {
             layout: Rc::new(RefCell::new(Layout::default())),
             press: None,
             drag: None,
+            ghost: None,
+            ghost_pending: false,
+            escape: None,
+            ghost_at: None,
             menu: None,
             scroll: Scroll::default(),
             arrows: Ease::new(0.0, 0.0, true),
@@ -351,6 +383,8 @@ impl TabStrip {
             .is_some_and(|drag| !live.contains(&drag.id))
         {
             self.drag = None;
+            self.escape = None;
+            self.close_ghost(cx);
         }
         if self
             .press
@@ -419,7 +453,7 @@ impl TabStrip {
         });
     }
 
-    fn pointer_moved(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn pointer_moved(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         if self.drag.is_none()
             && let Some(press) = &self.press
         {
@@ -437,7 +471,19 @@ impl TabStrip {
                 width: self.width_of(press.id),
                 open: Ease::new(1.0, 1.0, self.reduced),
                 torn: false,
+                outside: false,
+                origin: self
+                    .items
+                    .iter()
+                    .position(|item| item.id == press.id)
+                    .unwrap_or(0),
             });
+            // The window-level key listener is not on the focus path, so ask for every keystroke.
+            self.escape = Some(cx.observe_keystrokes(|strip, event, _, cx| {
+                if event.keystroke.key == "escape" {
+                    strip.cancel_drag(cx);
+                }
+            }));
         }
         let Some(mut drag) = self.drag.take() else {
             return;
@@ -446,7 +492,11 @@ impl TabStrip {
         let strip = self.layout.borrow().strip;
         let top = f32::from(strip.origin.y);
         let bottom = top + f32::from(strip.size.height);
-        let now_torn = torn(f32::from(at.y), top, bottom);
+        // Out of the window the tab is a window of its own: that is a tear-off however near the
+        // strip's row the pointer left.
+        let outside = Self::is_outside(at, window);
+        drag.outside = outside;
+        let now_torn = torn(f32::from(at.y), top, bottom) || outside;
         if now_torn != drag.torn {
             let from = drag.open.at(Instant::now());
             drag.open = Ease::new(from, if now_torn { 0.0 } else { 1.0 }, self.reduced);
@@ -473,21 +523,258 @@ impl TabStrip {
                 cx.emit(TabRequest::Move(drag.id, slot));
             }
         }
+        self.follow(&drag, window, cx);
         self.drag = Some(drag);
+        cx.notify();
+    }
+
+    /// Whether `at` (window coordinates) is outside the window's content.
+    fn is_outside(at: Point<Pixels>, window: &Window) -> bool {
+        let viewport = window.viewport_size();
+        at.x < Pixels::ZERO
+            || at.y < Pixels::ZERO
+            || at.x > viewport.width
+            || at.y > viewport.height
+    }
+
+    /// Keeps the window under the lifted tab with the pointer: made (hidden) once the tab is torn
+    /// off, shown while the pointer is outside the window, hidden when it comes back.
+    fn follow(&mut self, drag: &Drag, window: &Window, cx: &mut Context<Self>) {
+        if !ghost_window::supported() || !drag.torn {
+            return;
+        }
+        // The window's top left so that the plate sits where the tab was held, in physical pixels.
+        let bounds = window.bounds();
+        let scale = window.scale_factor();
+        let target = ghost_origin(
+            (f32::from(bounds.origin.x), f32::from(bounds.origin.y)),
+            (f32::from(drag.pointer.x), f32::from(drag.pointer.y)),
+            (f32::from(drag.grab.x), f32::from(drag.grab.y)),
+            tab_ghost::margin(),
+            scale,
+        );
+        self.ghost_at = Some(target);
+        let Some(ghost) = self.ghost.as_mut() else {
+            if !self.ghost_pending {
+                self.open_ghost(drag, bounds.origin, scale, cx);
+            }
+            return;
+        };
+        if drag.outside {
+            if !ghost.shown {
+                ghost.view.update(cx, |view, cx| view.show(cx));
+            }
+            if !ghost.shown || ghost.placed != Some(target) {
+                Self::place_ghost(ghost.hwnd, target, !ghost.shown, cx);
+                ghost.shown = true;
+                ghost.placed = Some(target);
+            }
+        } else if ghost.shown {
+            let hwnd = ghost.hwnd;
+            cx.spawn(async move |this, cx| {
+                if Self::still_ghost(&this, hwnd, cx) {
+                    ghost_window::hide(hwnd);
+                }
+            })
+            .detach();
+            ghost.shown = false;
+            ghost.placed = None;
+        }
+    }
+
+    /// Whether the strip still holds the ghost window `hwnd`: a native call made later from a task
+    /// must not reach a window that has gone, whose handle the system may give to another.
+    fn still_ghost(
+        this: &gpui::WeakEntity<Self>,
+        hwnd: ghost_window::Handle,
+        cx: &mut gpui::AsyncApp,
+    ) -> bool {
+        this.update(cx, |strip, _| {
+            strip.ghost.as_ref().is_some_and(|ghost| ghost.hwnd == hwnd)
+        })
+        .unwrap_or(false)
+    }
+
+    /// Moves (and, first time, shows) the ghost's window, timed (rule 5). The system sends the
+    /// window move and size messages at once and GPUI answers them by borrowing the app, which is
+    /// borrowed while an event is handled: so the call is made from a task, outside the event.
+    fn place_ghost(hwnd: ghost_window::Handle, at: (i32, i32), show: bool, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            if !Self::still_ghost(&this, hwnd, cx) {
+                return;
+            }
+            let started = Instant::now();
+            ghost_window::place(hwnd, at.0, at.1, show);
+            let took = started.elapsed();
+            this.update(cx, |strip, _| {
+                if let Some(ghost) = strip.ghost.as_mut() {
+                    ghost.moves += 1;
+                    ghost.spent += took;
+                    ghost.worst = ghost.worst.max(took);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Makes the ghost's window, hidden, off this event: it is opened and made non-activating
+    /// before it is first shown (see `platform::tab_ghost`).
+    fn open_ghost(
+        &mut self,
+        drag: &Drag,
+        origin: Point<Pixels>,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item) = self.items.iter().find(|item| item.id == drag.id) else {
+            return;
+        };
+        self.ghost_pending = true;
+        let (title, icon, width) = (item.title.clone(), item.icon, drag.width);
+        let margin = px(tab_ghost::margin());
+        let at = point(
+            origin.x + drag.pointer.x - drag.grab.x - margin,
+            origin.y + drag.pointer.y - drag.grab.y - margin,
+        );
+        // GPUI gives a window that is not shown yet its default size: set the real one (physical
+        // pixels, on the monitor the drag began on) along with the style.
+        let logical = TabGhost::window_size(width);
+        let physical = (
+            (f32::from(logical.width) * scale).round() as i32,
+            (f32::from(logical.height) * scale).round() as i32,
+        );
+        let this = cx.entity();
+        cx.defer(move |cx| {
+            let made = TabGhost::open(cx, at, title, icon, width).and_then(|(handle, view)| {
+                let hwnd = handle
+                    .update(cx, |_, window, _| ghost_window::handle_of(window))
+                    .ok()
+                    .flatten();
+                if hwnd.is_none() {
+                    handle
+                        .update(cx, |_, window, _| window.remove_window())
+                        .ok();
+                }
+                Some((handle.into(), view, hwnd?))
+            });
+            // The style and size calls send the window messages that GPUI answers by borrowing
+            // the app, which is borrowed here: they are made from a task, before the first show.
+            cx.spawn(async move |cx| {
+                if let Some((_, _, hwnd)) = &made {
+                    ghost_window::prepare(*hwnd, physical);
+                }
+                this.update(cx, |strip, cx| strip.ghost_made(made, cx)).ok();
+            })
+            .detach();
+        });
+    }
+
+    /// The ghost's window exists: keep it while the drag lasts, else close it.
+    fn ghost_made(
+        &mut self,
+        made: Option<(AnyWindowHandle, Entity<TabGhost>, ghost_window::Handle)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.ghost_pending = false;
+        let Some((window, view, hwnd)) = made else {
+            return;
+        };
+        let ghost = Ghost {
+            window,
+            view,
+            hwnd,
+            shown: false,
+            placed: None,
+            moves: 0,
+            spent: Duration::ZERO,
+            worst: Duration::ZERO,
+        };
+        if self.drag.is_none() {
+            Self::remove_ghost(ghost, cx);
+            return;
+        }
+        self.ghost = Some(ghost);
+        // The pointer may be outside already and still: show it without waiting for a move.
+        let outside = self.drag.as_ref().is_some_and(|drag| drag.outside);
+        if outside && let (Some(ghost), Some(at)) = (self.ghost.as_mut(), self.ghost_at) {
+            ghost.view.update(cx, |view, cx| view.show(cx));
+            ghost.shown = true;
+            ghost.placed = Some(at);
+            Self::place_ghost(ghost.hwnd, at, true, cx);
+        }
+        cx.notify();
+    }
+
+    /// Hides the ghost and closes its window.
+    fn close_ghost(&mut self, cx: &mut Context<Self>) {
+        self.ghost_at = None;
+        if let Some(ghost) = self.ghost.take() {
+            Self::remove_ghost(ghost, cx);
+        }
+    }
+
+    fn remove_ghost(ghost: Ghost, cx: &mut Context<Self>) {
+        if ghost.moves > 0 {
+            tracing::info!(
+                moves = ghost.moves,
+                mean_us = ghost.spent.as_micros() / u128::from(ghost.moves),
+                worst_us = ghost.worst.as_micros(),
+                "tab ghost: SetWindowPos per pointer move"
+            );
+        }
+        let (window, hwnd) = (ghost.window, ghost.hwnd);
+        cx.spawn(async move |_, cx| {
+            ghost_window::hide(hwnd);
+            cx.update(|cx| {
+                window
+                    .update(cx, |_, window, _| window.remove_window())
+                    .ok();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Esc during a drag: the tab goes back to the slot it was lifted from.
+    fn cancel_drag(&mut self, cx: &mut Context<Self>) {
+        self.press = None;
+        self.escape = None;
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        self.close_ghost(cx);
+        if let Some(index) = self.items.iter().position(|item| item.id == drag.id)
+            && index != drag.origin
+        {
+            cx.emit(TabRequest::Move(drag.id, drag.origin));
+        }
+        // Settle: from where the tab was held into the slot it was lifted from.
+        let widths: Vec<f32> = self
+            .items
+            .iter()
+            .map(|item| self.width_of(item.id))
+            .collect();
+        let content = self.layout.borrow().content;
+        if let Some(slot) = lefts(&widths, f32::from(space::S4)).get(drag.origin)
+            && !self.reduced
+        {
+            let held = f32::from(drag.pointer.x - drag.grab.x);
+            let slot = slot + f32::from(content.origin.x);
+            self.slides
+                .insert(drag.id, Ease::new(held - slot, 0.0, false));
+        }
         cx.notify();
     }
 
     fn pointer_released(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         self.press = None;
+        self.escape = None;
         let Some(drag) = self.drag.take() else {
             return;
         };
-        let viewport = window.viewport_size();
-        let outside = at.x < Pixels::ZERO
-            || at.y < Pixels::ZERO
-            || at.x > viewport.width
-            || at.y > viewport.height;
-        if drag.torn || outside {
+        self.close_ghost(cx);
+        if drag.torn || Self::is_outside(at, window) {
             cx.emit(TabRequest::Drop {
                 id: drag.id,
                 at,
@@ -546,6 +833,31 @@ impl TabStrip {
             to,
             ease: ((from - to).abs() > 0.5).then(|| Ease::new(from, to, self.reduced)),
         };
+    }
+
+    /// The wheel over the tabs or the gaps between them.
+    fn wheel_scrolled(
+        &mut self,
+        event: &ScrollWheelEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.overflow {
+            return;
+        }
+        // A vertical wheel scrolls the strip too; down or right goes towards the end.
+        let delta = event.delta.pixel_delta(window.line_height());
+        let amount = if delta.x.abs() > delta.y.abs() {
+            delta.x
+        } else {
+            delta.y
+        };
+        cx.stop_propagation();
+        let dir = self.wheel.push(-f32::from(amount));
+        if dir != 0 {
+            self.step_scroll(dir);
+            cx.notify();
+        }
     }
 
     /// The arrows and the wheel: one tab towards `dir` (negative: left).
@@ -737,9 +1049,13 @@ impl TabStrip {
             .when_some(fill, |tab, fill| tab.bg(fill))
             .overflow_hidden()
             .cursor_pointer()
-            // The row under the strip is a window drag layer, so a tab takes the pointer, but
-            // lets the wheel through to the strip's scroll.
-            .block_mouse_except_scroll()
+            // The row under the strip is a window drag layer (the system's caption), so a tab must
+            // end the hit test with `occlude`: `block_mouse_except_scroll` leaves the caption in
+            // it and a press on a tab moves the window. The wheel is handled here for that reason.
+            .occlude()
+            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+                this.wheel_scrolled(event, window, cx);
+            }))
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                 this.hover.insert(id, *over);
                 cx.notify();
@@ -1049,7 +1365,11 @@ impl Render for TabStrip {
         let scrolled = if overflow { self.scroll.at(now) } else { 0.0 };
         busy |= overflow && self.scroll.ease.is_some_and(|ease| ease.running(now));
 
+        if self.drag.is_none() && self.ghost.is_some() {
+            self.close_ghost(cx);
+        }
         let dragged = self.drag.as_ref().map(|drag| drag.id);
+        let ghost_shown = self.ghost.as_ref().is_some_and(|ghost| ghost.shown);
         let mut children: Vec<AnyElement> = Vec::new();
         let mut lifted = None;
         for item in &self.items {
@@ -1058,7 +1378,10 @@ impl Render for TabStrip {
             {
                 busy |= drag.open.running(now);
                 children.push(self.placeholder(item.id, drag.width * drag.open.at(now)));
-                lifted = Some(self.lifted(drag, item.title.clone(), item.icon, colors, cx));
+                // The window under the pointer stands for the tab while it is outside.
+                if !(drag.outside && ghost_shown) {
+                    lifted = Some(self.lifted(drag, item.title.clone(), item.icon, colors, cx));
+                }
                 continue;
             }
             let offset = self.slides.get(&item.id).map_or(0.0, |ease| ease.at(now));
@@ -1164,11 +1487,14 @@ impl Render for TabStrip {
                     return;
                 }
                 let moved = this.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase.capture() {
-                        moved.update(cx, |strip, cx| strip.pointer_moved(event.position, cx));
+                        moved.update(cx, |strip, cx| {
+                            strip.pointer_moved(event.position, window, cx)
+                        });
                     }
                 });
+
                 let released = this.clone();
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                     if phase.capture() && event.button == MouseButton::Left {
@@ -1242,22 +1568,7 @@ impl Render for TabStrip {
             .h_full()
             .overflow_hidden()
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
-                if !this.overflow {
-                    return;
-                }
-                // A vertical wheel scrolls the strip too; down or right goes towards the end.
-                let delta = event.delta.pixel_delta(window.line_height());
-                let amount = if delta.x.abs() > delta.y.abs() {
-                    delta.x
-                } else {
-                    delta.y
-                };
-                cx.stop_propagation();
-                let dir = this.wheel.push(-f32::from(amount));
-                if dir != 0 {
-                    this.step_scroll(dir);
-                    cx.notify();
-                }
+                this.wheel_scrolled(event, window, cx);
             }))
             .child(viewport_canvas)
             .child(row);

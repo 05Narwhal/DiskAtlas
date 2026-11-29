@@ -68,6 +68,29 @@ pub fn on_strip(point: (f32, f32), origin: (f32, f32), size: (f32, f32), bar: f3
         && point.1 < origin.1 + bar.min(size.1)
 }
 
+/// Where the top left of the window that follows a lifted tab goes, in physical screen pixels:
+/// the plate sits where the tab was held, `margin` inside the window. `window` is the source
+/// window's origin and `pointer` the pointer in its coordinates (both logical, so the pointer may
+/// be negative or past the window's size), `grab` where on the tab it was held, `scale` the
+/// source window's scale factor.
+pub fn ghost_origin(
+    window: (f32, f32),
+    pointer: (f32, f32),
+    grab: (f32, f32),
+    margin: f32,
+    scale: f32,
+) -> (i32, i32) {
+    let at = |origin: f32, pointer: f32, grab: f32| {
+        // Rounded half away from zero, as the system's own conversion; saturating, so a wild
+        // value from the platform is a far-away window and not a panic.
+        ((origin + pointer - grab - margin) * scale).round() as i32
+    };
+    (
+        at(window.0, pointer.0, grab.0),
+        at(window.1, pointer.1, grab.1),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,6 +117,19 @@ mod tests {
         assert!(torn(-41.0, 0.0, 40.0));
         assert!(!torn(79.0, 0.0, 40.0));
         assert!(torn(81.0, 0.0, 40.0));
+    }
+
+    #[test]
+    fn the_ghost_sits_with_its_plate_under_the_held_point() {
+        // A 1.5x screen: window at (100, 50), pointer 40 px left of the window and 300 below,
+        // held 20 px in and 10 down on the tab, 12 px of margin around the plate.
+        assert_eq!(
+            ghost_origin((100.0, 50.0), (-40.0, 300.0), (20.0, 10.0), 12.0, 1.5),
+            (42, 492)
+        );
+        // Hostile platform values are numbers, not panics.
+        let far = ghost_origin((0.0, 0.0), (f32::MAX, f32::NAN), (0.0, 0.0), 0.0, 2.0);
+        assert_eq!(far, (i32::MAX, 0));
     }
 
     #[test]
