@@ -88,7 +88,7 @@ impl DragEntries {
 
 /// Drops that landed on a part of the window that is not the explorer (a breadcrumb crumb, a
 /// sidebar row). The explorer owns the transfer queue, so it drains this when it changes.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct DropRequests {
     seq: u64,
     pending: Vec<(Vec<PathBuf>, PathBuf)>,
@@ -96,6 +96,8 @@ pub struct DropRequests {
     entries: Vec<(crate::state::transfers::Selection, PathBuf)>,
     /// Host items dropped on the Recycle Bin row.
     bins: Vec<Vec<PathBuf>>,
+    /// Rows of a writable disk dropped on the Recycle Bin row: they go to the disk's own bin.
+    disk_bins: Vec<crate::state::transfers::Selection>,
 }
 
 impl gpui::Global for DropRequests {}
@@ -106,17 +108,33 @@ impl DropRequests {
         if items.is_empty() {
             return;
         }
-        let mut requests = cx
-            .try_global::<Self>()
-            .map_or_else(Self::default, |held| Self {
-                seq: held.seq,
-                pending: held.pending.clone(),
-                entries: held.entries.clone(),
-                bins: held.bins.clone(),
-            });
+        let mut requests = cx.try_global::<Self>().cloned().unwrap_or_default();
         requests.seq = requests.seq.wrapping_add(1);
         requests.bins.push(items);
         cx.set_global(requests);
+    }
+
+    /// Queues rows of a writable disk for its own bin and wakes the explorer.
+    pub fn push_disk_bin(cx: &mut gpui::App, selection: crate::state::transfers::Selection) {
+        let mut requests = cx.try_global::<Self>().cloned().unwrap_or_default();
+        requests.seq = requests.seq.wrapping_add(1);
+        requests.disk_bins.push(selection);
+        cx.set_global(requests);
+    }
+
+    /// Takes the queued disk-bin drops, without waking anyone.
+    pub fn take_disk_bins(cx: &mut gpui::App) -> Vec<crate::state::transfers::Selection> {
+        if cx
+            .try_global::<Self>()
+            .is_none_or(|held| held.disk_bins.is_empty())
+        {
+            return Vec::new();
+        }
+        let mut taken = Vec::new();
+        gpui::BorrowAppContext::update_global::<Self, _>(cx, |held, _| {
+            taken = std::mem::take(&mut held.disk_bins);
+        });
+        taken
     }
 
     /// Takes the queued bin drops, without waking anyone.
@@ -139,14 +157,7 @@ impl DropRequests {
         if items.is_empty() {
             return;
         }
-        let mut requests = cx
-            .try_global::<Self>()
-            .map_or_else(Self::default, |held| Self {
-                seq: held.seq,
-                pending: held.pending.clone(),
-                entries: held.entries.clone(),
-                bins: held.bins.clone(),
-            });
+        let mut requests = cx.try_global::<Self>().cloned().unwrap_or_default();
         requests.seq = requests.seq.wrapping_add(1);
         requests.pending.push((items, target));
         cx.set_global(requests);
@@ -158,14 +169,7 @@ impl DropRequests {
         selection: crate::state::transfers::Selection,
         target: PathBuf,
     ) {
-        let mut requests = cx
-            .try_global::<Self>()
-            .map_or_else(Self::default, |held| Self {
-                seq: held.seq,
-                pending: held.pending.clone(),
-                entries: held.entries.clone(),
-                bins: held.bins.clone(),
-            });
+        let mut requests = cx.try_global::<Self>().cloned().unwrap_or_default();
         requests.seq = requests.seq.wrapping_add(1);
         requests.entries.push((selection, target));
         cx.set_global(requests);
@@ -308,8 +312,9 @@ pub fn accept_drops(
 
 /// Makes `element` (the sidebar's Recycle Bin row) take drops of host rows and files from other
 /// programs: they go to the bin as Delete does (Y2 item 27). Held over, the bin opens. Rows of a
-/// disk, an image or an archive cannot go there yet (a writable foreign volume's own bin is
-/// H3's); the row shows "not allowed" and the drop does nothing.
+/// disk open for writing go to that disk's own bin (H3, a rename); rows of a read-only disk, an
+/// image without a writer, an archive or a phone: the row shows "not allowed" and the drop does
+/// nothing.
 pub fn accept_bin_drops(element: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
     use super::spring::Key;
     use gpui::prelude::*;
@@ -320,12 +325,37 @@ pub fn accept_bin_drops(element: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gp
         .drag_over::<gpui::ExternalPaths>(move |style, _, window, cx| {
             spring_style(style, &k2, window, cx)
         })
-        .drag_over::<DragEntries>(move |style, _, _, _| {
-            let _ = &k3;
-            style.cursor(gpui::CursorStyle::OperationNotAllowed)
+        .drag_over::<DragEntries>(move |style, dragged, window, cx| {
+            if dragged
+                .get()
+                .is_some_and(|selection| selection.bin.is_some())
+            {
+                spring_style(style, &k3, window, cx)
+            } else {
+                style.cursor(gpui::CursorStyle::OperationNotAllowed)
+            }
         })
         .on_drag_move(spring_hover::<DragPaths>(key.clone()))
-        .on_drag_move(spring_hover::<gpui::ExternalPaths>(key))
+        .on_drag_move(spring_hover::<gpui::ExternalPaths>(key.clone()))
+        .on_drag_move({
+            let hover = spring_hover::<DragEntries>(key);
+            move |event: &gpui::DragMoveEvent<DragEntries>, window, cx| {
+                // A disk that cannot take the drop never opens the bin.
+                if event
+                    .drag(cx)
+                    .get()
+                    .is_some_and(|selection| selection.bin.is_some())
+                {
+                    hover(event, window, cx);
+                }
+            }
+        })
+        .on_drop(move |dragged: &DragEntries, _, cx| {
+            super::drag_flight::note_drop();
+            if let Some(selection) = dragged.get().filter(|selection| selection.bin.is_some()) {
+                DropRequests::push_disk_bin(cx, selection);
+            }
+        })
         .on_drop(move |dragged: &DragPaths, _, cx| {
             super::drag_flight::note_drop();
             let items = dragged
@@ -507,6 +537,35 @@ mod tests {
         );
         // A sibling whose name only starts the same is not a descendant.
         assert!(decide(&a, &p("/a/bc"), true, false).is_ok());
+    }
+
+    /// Y2 D5: rows dropped on the Recycle Bin row wait in their own queue; queueing one kind
+    /// never loses another, and each is taken once.
+    #[gpui::test]
+    fn each_kind_of_bin_drop_waits_in_its_own_queue(cx: &mut gpui::TestAppContext) {
+        use crate::state::transfers::{Place, Selection};
+        use disk_atlas_lib::fs::native::NativeFs;
+        let fs = NativeFs::new(std::env::temp_dir(), "Scratch").expect("folder opens");
+        let selection = Selection {
+            fs: std::sync::Arc::new(fs),
+            items: Vec::new(),
+            total_bytes: None,
+            resource_forks: false,
+            from: Place {
+                device: String::new(),
+                label: "Scratch".to_owned(),
+            },
+            options: disk_atlas_lib::extract::CopyOptions::default(),
+            bin: None,
+        };
+        cx.update(|cx| {
+            DropRequests::push_bin(cx, vec![p("/a/b")]);
+            DropRequests::push_disk_bin(cx, selection);
+            assert_eq!(DropRequests::take_disk_bins(cx).len(), 1);
+            assert!(DropRequests::take_disk_bins(cx).is_empty());
+            assert_eq!(DropRequests::take_bins(cx), vec![vec![p("/a/b")]]);
+            assert!(DropRequests::take_bins(cx).is_empty());
+        });
     }
 
     #[test]

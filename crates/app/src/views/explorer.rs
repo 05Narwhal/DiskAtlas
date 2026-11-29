@@ -836,6 +836,9 @@ impl Explorer {
                         this.recycle(items, window, cx);
                     }
                 }
+                for selection in dnd::DropRequests::take_disk_bins(cx) {
+                    this.trash_dropped(selection, window, cx);
+                }
             }),
             cx.observe_global_in::<SpringState>(window, |this, window, cx| {
                 if let Some(key) = SpringState::take_fired(cx, window.window_handle().window_id()) {
@@ -3899,6 +3902,38 @@ impl Explorer {
                 )),
                 ..OpOutcome::default()
             },
+        });
+    }
+
+    /// Rows of a disk dropped on the sidebar's Recycle Bin row: they move into that disk's own bin,
+    /// as Delete does (`trash_on_device`). The row only takes them when the disk is open for
+    /// writing, so a drop that arrives without a route does nothing.
+    fn trash_dropped(
+        &mut self,
+        selection: crate::state::transfers::Selection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(route) = selection.bin.clone() else {
+            return;
+        };
+        let rows: Vec<_> = selection
+            .items
+            .iter()
+            .map(|item| (item.node, item.name.clone()))
+            .collect();
+        let label = selection.from.label;
+        self.run_op(window, cx, move || {
+            match route.writer.trash(route.dir, &rows) {
+                Ok(()) => OpOutcome::default(),
+                Err(error) => OpOutcome {
+                    error: Some(format!(
+                        "Could not move to the bin of {label}: {}. Shift+Delete deletes for good.",
+                        crate::state::sources::write_error_text(&error)
+                    )),
+                    ..OpOutcome::default()
+                },
+            }
         });
     }
 

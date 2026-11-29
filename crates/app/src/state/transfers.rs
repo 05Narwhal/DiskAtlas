@@ -609,6 +609,18 @@ pub struct Selection {
     /// What the drag stage and the virtual files (Explorer's paste and drop) copy with: the
     /// engine's defaults until [`Selection::with_options_of`] sets the session's choices.
     pub options: CopyOptions,
+    /// Where a drop on the Recycle Bin row sends these rows: the volume's own bin (H3), through
+    /// its writer, from the folder shown. `None` when the volume is not open for writing or has no
+    /// bin (a phone, an archive).
+    pub bin: Option<BinRoute>,
+}
+
+/// How rows of a writable volume reach that volume's own bin.
+#[derive(Clone)]
+pub struct BinRoute {
+    pub writer: PortableWriter,
+    /// The folder the rows are in (the engine refuses rows already inside the bin).
+    pub dir: NodeId,
 }
 
 impl Selection {
@@ -641,6 +653,15 @@ impl Selection {
             device: listing.sources().read(cx).device_of(source),
             label: info.name.to_string(),
         };
+        let bin = listing
+            .sources()
+            .read(cx)
+            .writer_of(source)
+            .filter(|writer| writer.can_trash())
+            .map(|writer| BinRoute {
+                writer: writer.clone(),
+                dir: location.node(),
+            });
         Some(Self {
             fs,
             items,
@@ -648,6 +669,7 @@ impl Selection {
             resource_forks: info.resource_forks,
             from,
             options: CopyOptions::default(),
+            bin,
         })
     }
 
@@ -2421,6 +2443,7 @@ mod tests {
                 label: "Source".to_owned(),
             },
             options: CopyOptions::default(),
+            bin: None,
         };
         (dir, selection)
     }
