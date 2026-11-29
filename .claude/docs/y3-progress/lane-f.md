@@ -49,4 +49,5 @@
 - unverified: the udisks2 path (`Block.OpenDevice` with `flags` = `O_SYNC | O_EXCL`, `Unmount`, `Mount`) built, not run (WSL has no systemd/udisks2); udisks may reject the `flags` option -> hand-check
 - unverified: the kernel's `O_EXCL` refusal (a mounted partition while opening the whole disk) was not tested apart from our own mount check; the direct-open AccessDenied path for a non-root user was not run -> hand-check
 - unverified: `cargo test --workspace` and the app were not run after this change (lib only), and the new guard path `check_writable_with` has no macOS APFS test -> Z
-- missing: Linux and macOS disk listing (`device::list`) and the app wiring (Unmount button, macOS unmount in the confirmation flow, remount on Turn writing off) -> Julian e1129185927dd6
+- missing: the app wiring of `mounted_volumes`, `unmount` and `mount` (Unmount button on Linux, macOS unmount in the confirmation flow, remount on Turn writing off) -> S3 (Julian e1129185927dd6: "S3 adds the wiring")
+- missing: Linux and macOS disk listing (`device::list` returns no disks there) -> Julian e1129185927dd6 (accepted: "listing stays lane D")
