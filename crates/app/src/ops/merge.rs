@@ -209,7 +209,7 @@ pub fn merge_dir(
         }
         let dest = to.join(&name);
         if !exists(&dest) {
-            place(&source, &dest, moving, watch)?;
+            place(&source, &dest, moving, None, watch)?;
             continue;
         }
         let dest_is_dir = dest.symlink_metadata().is_ok_and(|meta| meta.is_dir());
@@ -221,27 +221,43 @@ pub fn merge_dir(
             }
             continue;
         }
+        // A file meeting a folder (or the reverse) is never replaced: that would bin a whole
+        // folder (or put a folder over a file). The incoming item arrives beside it instead.
+        let mixed = meta.is_dir() != dest_is_dir;
         match resolve.rule_for(&dest) {
             Conflict::Skip => {}
             Conflict::KeepBoth => {
                 let free = to.join(unique_name(to, &name.to_string_lossy()));
-                place(&source, &free, moving, watch)?;
+                place(&source, &free, moving, None, watch)?;
+            }
+            Conflict::Replace if mixed => {
+                let free = to.join(unique_name(to, &name.to_string_lossy()));
+                place(&source, &free, moving, None, watch)?;
             }
             Conflict::Replace => {
                 resolve.guard_replace(&dest)?;
-                ask(watch, Copying::Between)?;
-                crate::platform::com_thread::run(|| trash::delete(&dest))
-                    .map_err(|error| io::Error::other(error.to_string()))?;
-                place(&source, &dest, moving, watch)?;
+                place(&source, &dest, moving, Some(&dest), watch)?;
             }
         }
     }
     Ok(())
 }
 
-/// Puts `source` at the free place `dest`: a rename, a copy, or across volumes a move.
-fn place(source: &Path, dest: &Path, moving: bool, watch: &mut Watch<'_>) -> io::Result<()> {
+/// Puts `source` at the place `dest`: a rename, a copy, or across volumes a move. `bin` is an
+/// existing file to send to the Recycle Bin first; it goes only after the last chance to cancel
+/// before the copy, so a cancel never leaves the old file binned and nothing in its place.
+fn place(
+    source: &Path,
+    dest: &Path,
+    moving: bool,
+    bin: Option<&Path>,
+    watch: &mut Watch<'_>,
+) -> io::Result<()> {
     ask(watch, Copying::Between)?;
+    if let Some(old) = bin {
+        crate::platform::com_thread::run(|| trash::delete(old))
+            .map_err(|error| io::Error::other(error.to_string()))?;
+    }
     let folder = source.symlink_metadata()?.is_dir();
     if moving {
         match std::fs::rename(source, dest) {
@@ -397,5 +413,22 @@ mod tests {
             std::fs::read(dst.join("src").join("sub").join("b.txt")).unwrap(),
             b"old b"
         );
+    }
+
+    #[test]
+    fn replace_never_bins_a_folder_for_a_file_of_the_same_name() {
+        let temp = Temp::new("merge-mixed");
+        let (src, dst) = (temp.0.join("src"), temp.0.join("dst"));
+        write(&src.join("x"), b"a file");
+        write(&dst.join("x").join("inside.txt"), b"precious");
+        let mut resolve = Resolve::from(Conflict::Replace);
+        resolve.merge = true;
+        merge_dir(&src, &dst, false, &resolve, &mut |_| true).unwrap();
+        assert_eq!(
+            std::fs::read(dst.join("x").join("inside.txt")).unwrap(),
+            b"precious",
+            "the folder is still there"
+        );
+        assert_eq!(std::fs::read(dst.join("x (2)")).unwrap(), b"a file");
     }
 }
