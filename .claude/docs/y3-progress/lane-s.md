@@ -51,13 +51,13 @@ Worktree `.worktrees/y3-s`, branch `y3-s-secure`. Order: S1, S2 (after N3 is on 
 
 **Not built, by Julian's answer (after N3):** the `$Secure` plan carried out on a volume (needs N2's index insert), `Ntfs::set_security`, the create hook that replaces N3's `SecurityFor`, the re-inherit walk through the transfer queue, the Properties editing controls and their confirmation. The pure pieces they need are done and tested.
 
-**Advisor calls**: 2 (after the reading: the dependency and the order of work; before the commit: the build workaround, the 0x50 tests, the design note, the Open block). Questions to Julian: e1129174623661 (answered: resume after N3), e1129180357fc7 (a node with a 0x50 attribute: store in `$Secure` and upgrade, or rewrite in place), and the hold of lane S (below).
+**Advisor calls**: 2 (after the reading: the dependency and the order of work; before the commit: the build workaround, the 0x50 tests, the design note, the Open block). Questions to Julian: e1129174623661 (answered: resume after N3), e1129180357fc7 (a node with a 0x50 attribute: answered, move to `$Secure` and upgrade the record), and the hold of lane S (below).
 
 **Crate commits.** `atlas-ntfs` `main` (own repo), by pathspec: `src/attr.rs`, `src/lib.rs`, `src/node.rs`, `src/security.rs`, `src/security/`. Julian's `Cargo.toml` and `fuzz/Cargo.toml` bumps stay out.
 
 **Open.**
 - missing: the `$Secure` plan carried out on a volume, `Ntfs::set_security`, the create hook replacing `SecurityFor`, the re-inherit walk, the Properties editing controls with their confirmation -> Julian e1129174623661
-- missing: `set_security` for a node that has a 0x50 attribute instead of a security id (the root of a Windows-formatted volume) -> Julian e1129180357fc7
+- missing: `set_security` for a node that has a 0x50 attribute instead of a security id (the root of a Windows-formatted volume): Julian decided e1129180357fc7 "move to `$Secure` and upgrade the record" (store the descriptor in `$Secure`, grow `$STANDARD_INFORMATION` to 72 bytes, drop the 0x50 attribute) -> Julian e1129174623661
 - unverified: our Permissions wording against `icacls` on the same folders (S1 item, still not compared; needs the elevated queue) -> chkdsk
 - unverified: inheritance checked against only two inherited children of Windows-made volumes; no-propagate, file-only and CREATOR OWNER-on-a-file shapes not seen (needs our writer to make the images) -> Julian e1129174623661
 - unverified: the Permissions section on screen, dark and light and at 640 px, with the longer "(inherited from <folder>)" values and greyed rows -> Z
