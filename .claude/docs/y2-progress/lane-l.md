@@ -65,5 +65,5 @@
 1. Before the approach: check GPUI's horizontal list mode first; Explorer's model with fixed Name and Folder widths, delete the squeeze, header follows the x offset.
 2. Moment 3 (shared `explorer.rs`): re-check clippy summary, Shift+wheel and the icon grid's stale x in the GPUI source (both fine), clean up the stray processes and seeded settings.
 
-**L2 done, on `dev` once fast-forwarded** (see the last line of this file).
+**L2 done, on `dev`** (fast-forwarded after a rebase; `cargo check` clean).
 
