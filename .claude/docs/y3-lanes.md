@@ -1,4 +1,4 @@
-# Y3 plan (draft): four lanes for the NTFS and APFS writers
+# Y3 plan: four lanes for the NTFS and APFS writers
 
 **From unit A0 (Opus, 2026-11-28); reviewed by Julian 2026-11-29 (end of this file).** Designs: `design/y3-ntfs-write.md` (lanes F, N, S) and `design/y3-apfs-write.md` (lanes A, F). Julian's answers are in each design's §0. Y3 starts **after Y2's unit Z** (it builds on Y2's Experimental gate H1, `trash_dir` H3, the conflict flow D3 and `WindowLayout` L1). Four **Sonnet sessions in parallel with the Opus advisor**, each lane in its own worktree, kept running by `tools/lanes` (a supervisor script and a Haiku manager, from Y3 on).
 
