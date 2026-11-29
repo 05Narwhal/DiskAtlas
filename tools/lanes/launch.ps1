@@ -47,6 +47,28 @@ $prompt = $template
 if ($Resume) { $prompt = "$prompt $($p.Prompts.Resume)" }
 $prompt = $prompt.Replace('{lane}', $Lane).Replace('{lower}', $lower).Replace('{unit}', $Unit).Replace('{doc}', $p.PlanDoc).Replace('{progress}', $p.Progress)
 
+# What earlier hand-offs carried to this unit (supervise.ps1's gate writes the ledger). The first final unit also
+# gets every item owned by hand-check (and the plan's other GateOwners), to resolve or put on the hand-check list.
+$owners = @($Unit)
+if ($isFinal -and $Unit -eq @($p.Final.Units)[0]) { $owners += @($p.GateOwners) }
+$carried = @(Read-JsonLines $p.Ledger | Where-Object { $_.owner -and $owners -contains $_.owner })
+if ($carried.Count) {
+    $list = ($carried | Select-Object -First 20 | ForEach-Object {
+            $t = "$($_.text)"; if ($t.Length -gt 220) { $t = $t.Substring(0, 220) + '…' }
+            "($($_.kind), from $($_.from), owner $($_.owner)) $t" }) -join ' ;; '
+    $more = if ($carried.Count -gt 20) { " (and $($carried.Count - 20) more in $($p.Ledger))" } else { '' }
+    $prompt = "$prompt Carried to you by earlier hand-offs, each to finish or to list again in your Open block with a new owner: $list$more."
+}
+# Julian's questions from this pane that are still open: their answers arrive in this session.
+$pane = Get-PaneName $p $(if ($isFinal) { $p.Final.Pane } else { $Lane })
+$asked = @(Get-JulianOpen $p $pane)
+if ($asked.Count) {
+    $q = ($asked | ForEach-Object { "$($_.id) ($($_.unit)): $($_.text)" }) -join ' ;; '
+    $prompt = "$prompt Questions to Julian from this lane are still open; the answer arrives here as '[Julian via manager, re <id> ...]', so act on it when it comes: $q."
+}
+# The status says this session has started, so the supervisor reads a later HANDOFF as this session's own.
+try { & ordo status "WORKING $Unit" 2>&1 | Out-Null } catch { }
+
 $model = if (@($p.OpusUnits) -contains $Unit) { 'opus' } else { $p.Model }
 # --remote-control: every session is also reachable from the Claude app / claude.ai/code.
 claude --model $model --effort $p.Effort[$Unit] -n $name "--remote-control=$name" $prompt

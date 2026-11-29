@@ -6,7 +6,7 @@
 |---|---|---|---|
 | **F** foundation and platforms | `.worktrees/y3-f` / `y3-f-found` | NTFS §2 (shared interface), §8, §9, §10.2; APFS §8; `tools/y3/` | F0 F1 F2 F3 F4 |
 | **N** NTFS writer | `.worktrees/y3-n` / `y3-n-ntfs` | NTFS §3 to §6, §10.1, §10.3 | N0 N1 N2 N3 N4 N5 N6 |
-| **S** NTFS security, bin, app | `.worktrees/y3-s` / `y3-s-secure` | NTFS §7, §11 | S1 S2 S3 |
+| **S** NTFS security, bin, app | `.worktrees/y3-s` / `y3-s-secure` | NTFS §7, §11 (with §11.1, the global Recycle Bin) | S1 S2 S3 S4 |
 | **A** APFS writer | `.worktrees/y3-a` / `y3-a-apfs` | APFS §2 to §7, §9, §10 | A1 A2 A3 A4 A5 A6 A7 |
 
 All four start together. The dependencies below are rebases, not waits, except where a unit says "after".
@@ -15,7 +15,7 @@ All four start together. The dependencies below are rebases, not waits, except w
 
 As Y2 (`y2-lanes.md` "Model and advisor"), unchanged: **Sonnet 5.5 with `/advisor opus`**, called only at the three moments (after the reading before choosing an approach, after the same failure twice, before the commit of engine, `unsafe` or shared-file changes), about 3 calls per unit. Subagents: none by default; one at a time, never Opus, "Do not consult the advisor" in every brief.
 
-Most Y3 units are engine units where a subtle mistake corrupts a disk, so the commit-time advisor call (moment 3) is **required for every unit in lanes N and A** and for F1, F4 and S2, with the diff summary and the crash-cut and checker results. Julian may choose an Opus lead session for N2 and A3 (the index writer and the copy-on-write commit, the two hardest units); the table marks them.
+Most Y3 units are engine units where a subtle mistake corrupts a disk, so the commit-time advisor call (moment 3) is **required for every unit in lanes N and A** and for F1, F4, S2 and S4, with the diff summary and the crash-cut and checker results. Julian may choose an Opus lead session for N2 and A3 (the index writer and the copy-on-write commit, the two hardest units); the table marks them.
 
 ## Rules for every session
 
@@ -33,6 +33,20 @@ As Y2's "Rules for every session", with these changes. Where Y2's rules use `ord
   - **Julian, mid-work**: anything only Julian can answer, look at or run (a design choice, a screenshot to judge, the chkdsk queue, an elevated script) goes through `& "$env:DISK_ATLAS_LANES\ask.ps1" -Kind question|decide|review|run -Text "<one self-contained line>" [-Options "A|B|C"] [-Blocking]`. Not blocked: go on with the next unblocked work. Blocked: `-Blocking`, then end your turn. The answer arrives as a message `[Julian via manager, re <id>] …`; after a blocking one set `ordo status "WORKING <unit>"` again. The only phone notification you send yourself is the unit-done one at the end of a session (as Y2); never wait in a loop.
   - **Messages you may get**: `[supervisor] …` (you ended a turn without a hand-off, or an error was retried: do what it says), `[manager] …` (a fix or a broadcast), `[Julian via manager] …` (Julian's word). A prompt that ends with "The previous session of unit X ended without a hand-off" is a resume: git status and your progress file first, then finish only what is missing.
   - **Long steps**: run long builds and tests in the background or with a timeout; a step with no visible change for 45 min is reported as stalled.
+  - **The Open block (the hand-off check).** Your unit's progress entry (a `## ` heading that names the unit) ends with an Open block, at the start of a line:
+    ```
+    **Open.** none
+    ```
+    or one item per line, each with its kind and its owner:
+    ```
+    **Open.**
+    - missing: <spec'd but not built, or a target missed> -> <a later unit of the plan that builds it | Julian e1129...>
+    - unverified: <built but not driven or not checked> -> <a later unit | Z | hand-check | chkdsk | Julian e1129...>
+    ```
+    `missing` work never goes to `Z` or `hand-check`: if no later unit builds it, finish it, or ask Julian (`ask.ps1 -Kind decide`) and give his event id as the owner. `Julian <id>` only after he accepted it. Before your hand-off status the supervisor checks the entry: no entry or no Open block, an item with no valid owner, or "none" while the note says something is not done, not driven, pending, under a target or a guess, holds the hand-off and asks Julian (Fix now / Move / Accept). Fix now comes to you as a message: fix it in the same session, rewrite the Open block, commit, fast-forward, and set the status again. Items with an owner are put into that unit's prompt ("Carried to you…"): finish each one, or list it again in your own Open block.
+  - **The branch before the status.** Your branch must be on `dev` (rebased and fast-forwarded) before `HANDOFF` or `LANE-DONE`, or the supervisor holds the hand-off and tells you. If the fast-forward is blocked, say why as a `missing` item.
+  - **Never message the manager or another pane yourself**: everything for Julian goes through `ask.ps1`. A question you ask in your last unit holds your `LANE-DONE` until Julian answers (so the answer reaches you); an open question at a `HANDOFF` goes into the next unit's prompt, and its answer comes to that session.
+  - **More work after `LANE-DONE`** (Julian or the manager asks): set `ordo status "WORKING <unit or what it is>"` first, write a new `## ` progress entry with its Open block for it, and set `LANE-DONE` again at the end. The supervisor judges the lane again.
 - **Stop and ask Julian** (`ask.ps1 -Kind decide`, then the next unblocked work): a measurement contradicts the design; chkdsk or `apfsck` rejects something the design says is valid and the advisor agrees the design is wrong; a real disk contradicts APFS §7.3; a GPUI patch; anything that would write a real disk.
 
 ```
@@ -54,10 +68,11 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: <medium | high>
 | `trash_dir` (Y2 H3) | S (NTFS variant) | A uses the HFS+ rule for APFS (one arm) |
 | `state/sources/writing.rs`, the confirmation texts | S | A7 adds the APFS lines after S3 is on `dev` |
 | Properties views | S | nobody else |
+| The Recycle Bin view, `state/recycle.rs`, `fs/bin.rs` listing and restore, `atlas-dsstore` (new, S4) | S | A's APFS `trash_dir` arm is one line in `fs/bin.rs`, rebased |
 | Transfer queue copy path | S (S3: streams, attributes, links) | A7 adds the clone call site after S3 |
 | `tools/y3/` | F | others add test images to the queue only |
 
-Order inside lanes: **F** does F0, then F1 (first to `dev`: N3, S2 and A3 rebase on it), then F2, F3, F4. **N**: N0, N1, N2 need nothing from F; N3 after F1 is on `dev`. **S**: S1 needs nothing; S2 after N3 is on `dev`; S3 after S2. **A**: A1, A2 need nothing; A3 after F1 is on `dev`.
+Order inside lanes: **F** does F0, then F1 (first to `dev`: N3, S2 and A3 rebase on it), then F2, F3, F4. **N**: N0, N1, N2 need nothing from F; N3 after F1 is on `dev`. **S**: S1 needs nothing; S2 after N3 is on `dev`; S3 after S2; S4 after S3 (APFS rows appear once A's bin arm is on `dev`; S4 does not wait for it). **A**: A1, A2 need nothing; A3 after F1 is on `dev`.
 
 ## Start prompts
 
@@ -84,6 +99,7 @@ The lanes run on `tools/lanes` with `tools/y3/plan.psd1` (lanes, units, efforts,
 | **S1** | `$Secure` reader, descriptor model, `FileSystem::security`, the Permissions tab read-only | NTFS §7.1, 7.4 | high |
 | S2 | `$Secure` writing, inheritance on create, `set_security`, the editor, re-inherit below (after N3) | NTFS §7.2–7.4 | high |
 | S3 | The NTFS bin, Enable writing for NTFS, the confirmation, the copy-path carry (after S2) | NTFS §7.5, §11 | high |
+| S4 | The global Recycle Bin: every open disk's bin merged with the host's, the Drive column, Empty with one confirmation, Finder's put-back on Mac deletes, `atlas-dsstore` (after S3) | NTFS §11.1 | high |
 | **A1** | Measurements; the space manager writer and internal pool | APFS §4.3, §5.1, §5.4 | high |
 | A2 | B-tree writer, object map with snapshot retention | APFS §5.2, 5.3 | high |
 | A3 | Transactions, copy-on-write, checkpoints, commit, writable mount and refusals, `check` (**Opus lead suggested**) | APFS §3, §4, §9.1 | high |
@@ -94,7 +110,9 @@ The lanes run on `tools/lanes` with `tools/y3/plan.psd1` (lanes, units, efforts,
 
 ## Unit Z: when all four lanes are done
 
-One Sonnet session (medium) on `dev` in the main checkout: `cargo fmt --all --check`, workspace clippy `-D warnings`, `cargo test --workspace` once, `graphify update .`, **a last chkdsk queue for Julian with one image per NTFS feature and the `apfsck` run of every APFS harness**, dark and light screenshots of each changed screen (the Permissions tab, the confirmations), the docs site (as Y2's Z: NTFS and APFS write behind Experimental, **preview** deploy, link to Julian), then `y3-progress/hand-check.md` for Julian: one line per NTFS feature of §0 on a VHD in Windows, BitLocker on a Windows-made VHD, macOS NTFS and the Mac APFS run as "not driven" lines, and APFS "stays Experimental until a Mac run". It updates the roadmap's Y3 entry and removes the Y3 worktrees once Julian says so. Progress file `y3-progress/lane-z.md`; hand-off at 80k as Y2's Z.
+One Sonnet session (medium) on `dev` in the main checkout: `cargo fmt --all --check`, workspace clippy `-D warnings`, `cargo test --workspace` once, `graphify update .`, **a last chkdsk queue for Julian with one image per NTFS feature and the `apfsck` run of every APFS harness**, dark and light screenshots of each changed screen (the Permissions tab, the confirmations), the docs site (as Y2's Z: NTFS and APFS write behind Experimental, **preview** deploy, link to Julian), then the carried items (see below), then `y3-progress/hand-check.md` for Julian: one line per NTFS feature of §0 on a VHD in Windows, BitLocker on a Windows-made VHD, macOS NTFS and the Mac APFS run as "not driven" lines, and APFS "stays Experimental until a Mac run". It updates the roadmap's Y3 entry and removes the Y3 worktrees once Julian says so. Progress file `y3-progress/lane-z.md`; hand-off at 80k as Y2's Z.
+
+**The final check (every plan from Y3 on).** Z's prompt lists every item the hand-off checks carried to Z, `hand-check` or `chkdsk` (from `X:\disk-atlas-testing\y3-run\open-items.jsonl`). Z resolves each: an `unverified` one is driven now or becomes a line of `hand-check.md`; a `missing` one that reached Z is finished now if it is small, else Z asks Julian (`ask.ps1 -Kind decide`) and does not hide it in the hand-check list. Z (or Z2) ends with an Open block whose items may go only to `hand-check`, `chkdsk` or `Julian <id>`. At the last final unit's `LANE-DONE` the supervisor checks that every lane branch is on `dev` and that Open block, writes `X:\disk-atlas-testing\y3-runinal-check.md` (branches, every carried item with its trail, open events), and sends Julian one review event with the counts. Y3 is done when Julian answers it "Done".
 
 ## Open points for Julian's review of this draft
 

@@ -12,13 +12,16 @@ param(
     [Parameter(Mandatory)][string]$Text,
     [string[]]$Options = @(),
     [switch]$Blocking,
-    [string]$Plan = $env:DISK_ATLAS_PLAN
+    [string]$Plan = $env:DISK_ATLAS_PLAN,
+    # The manager files a lane's question for it (a lane that messaged the manager directly): -Pane y3-d -Unit D4.
+    [string]$Pane = '', [string]$Unit = ''
 )
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lanes.psm1') -Force
 $p = Import-Plan $Plan
-$lane = $env:DISK_ATLAS_LANE; $unit = $env:DISK_ATLAS_UNIT
-$pane = if ($lane) { Get-PaneName $p $lane } else { $env:ORDO_PANE }
+$lane = $env:DISK_ATLAS_LANE; $unit = if ($Unit) { $Unit } else { $env:DISK_ATLAS_UNIT }
+$pane = if ($Pane) { $Pane } elseif ($lane -and $lane -ne 'M') { Get-PaneName $p $lane } else { $env:ORDO_PANE }
+if ($Pane) { $Blocking = $false }                     # the status belongs to the lane's pane, not the manager's
 $Options = @($Options | ForEach-Object { $_ -split '\|' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })   # "A|B" works through pwsh -File too
 if ($Options.Count -gt 4) { throw 'At most 4 options (Julian can always answer in his own words).' }
 $id = Add-Event $p $Kind $pane $Text @{ unit = $unit; options = $Options; blocking = [bool]$Blocking }

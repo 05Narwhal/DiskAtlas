@@ -15,19 +15,37 @@ Import-Module (Join-Path $PSScriptRoot 'lanes.psm1') -Force
 $p = Import-Plan $Plan
 $pat = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'patterns.psd1')
 $launch = Join-Path $PSScriptRoot 'launch.ps1'
-$poll = 15; $idleMin = 8; $stallMin = 45; $maxResumes = 2
+$poll = 15; $idleMin = 8; $stallMin = 45; $maxResumes = 2; $holdMin = 15
+# One supervisor per plan: a second one (a relaunch typed into a pane whose supervisor was only busy) exits.
+$mutex = [System.Threading.Mutex]::new($false, "Local\disk-atlas-super-$($p.Name)")
+if (-not $DryRun) {
+    $own = try { $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $true }
+    if (-not $own) {
+        $other = if (Test-Path $p.Pid) { (Get-Content $p.Pid -Raw).Trim() } else { '?' }
+        Write-Log $p "another supervisor already runs for $($p.Name) (pid $other): this one exits"
+        exit 0
+    }
+    Set-Content -Path $p.Pid -Value $PID
+}
 $state = Read-State $p
 $ordoFails = 0; $lowMemAt = [datetime]::MinValue
 $now = Get-Date
 
+function New-PaneDefaults {
+    @{ seen = -1; holds = @{}; doneAt = ''; reopened = $false; lastPass = ''; qlog = '' }
+}
 function Get-Ps([string]$pane) {
     if (-not $state.panes.ContainsKey($pane)) {
         $state.panes[$pane] = @{ unit = ''; launchId = 0; launchedAt = (Get-Date).ToString('o'); handled = ''; done = $false
             resumes = @(); nudged = -1; compacted = -1; lastNorm = ''; lastChange = (Get-Date).ToString('o')
             apiTries = 0; waitUntil = ''; waitWhy = ''; raised = @{}; deferSince = '' }
     }
-    $state.panes[$pane]
+    $ps = $state.panes[$pane]
+    $d = New-PaneDefaults
+    foreach ($k in $d.Keys) { if (-not $ps.ContainsKey($k)) { $ps[$k] = $d[$k] } }   # state from an older supervisor
+    $ps
 }
+function Beat { if (-not $DryRun) { Set-Content -Path $p.Heartbeat -Value (Get-Date).ToString('o') } }
 function Since([string]$iso) { if (-not $iso) { return [timespan]::MaxValue }; (Get-Date) - [datetime]$iso }
 function Send([string]$pane, [string]$text) {
     if ($DryRun) { Write-Log $p "[dry] send $pane : $text"; return $true }
@@ -56,7 +74,7 @@ function Restart-Unit([string]$pane, [string]$lane, [string]$unit, [bool]$resume
         [void](Send $pane '/exit')
         $back = $false
         for ($i = 0; $i -lt 9 -and -not $DryRun; $i++) {
-            Start-Sleep -Seconds 10
+            Start-Sleep -Seconds 10; Beat            # this wait is up to 90 s: keep the heartbeat alive
             $f = Get-Foregrounds
             if ($f -and $f[$pane] -eq 'shell') { $back = $true; break }
             if ($i -eq 4) { [void](Send $pane '/exit') }
@@ -68,8 +86,134 @@ function Restart-Unit([string]$pane, [string]$lane, [string]$unit, [bool]$resume
     if ($resume) { $ps.resumes = @(@($ps.resumes) + (Get-Date).ToString('o')) }
     $ps.unit = $unit; $ps.launchId = [int]$ps.launchId + 1; $ps.launchedAt = (Get-Date).ToString('o'); $ps.done = $false
     $ps.nudged = -1; $ps.compacted = -1; $ps.apiTries = 0; $ps.waitUntil = ''; $ps.lastChange = (Get-Date).ToString('o'); $ps.raised = @{}
+    $ps.holds = @{}; $ps.reopened = $false
     Write-Log $p "$pane  $unit launched$(if ($resume) { ' (resume)' })"
     $true
+}
+
+function Hold($pane, $ps, [string]$check, [string]$key, [string]$laneMsg, [string]$eventText, [string[]]$options) {
+    # One reason a hand-off waits. The lane gets $laneMsg once (when given). Julian gets a 'decide' event (marked
+    # gate) at once when there is no lane message, else after $holdMin min. An answer starting with Proceed,
+    # Accept or Move lifts the hold for this key; any other answer (Fix now, Wait) went to the lane, and the hold
+    # waits for the key to change (the lane's fix), asking again after $holdMin min. Returns 'lifted:<answer>' or 'hold'.
+    if (-not $ps.holds.ContainsKey($check) -or $ps.holds[$check].key -ne $key) {
+        $ps.holds[$check] = @{ key = $key; since = (Get-Date).ToString('o'); event = ''; asked = 0; lifted = '' }
+        if ($laneMsg) { [void](Send $pane $laneMsg) }
+        Write-Log $p "$pane  hand-off of $($ps.unit) held ($check)$(if ($laneMsg) { ', lane told' })"
+    }
+    $h = $ps.holds[$check]
+    if ($h.lifted) { return "lifted:$($h.lifted)" }
+    if ($h.event) {
+        $a = Get-Answer $p $h.event
+        if ($null -eq $a) { return 'hold' }
+        if ($a -match '^\s*(Proceed|Accept|Move)') { $h.lifted = $a; Write-Log $p "$pane  hold ($check) lifted: $a"; return "lifted:$a" }
+        $h.event = ''; $h.since = (Get-Date).ToString('o'); return 'hold'
+    }
+    if (($h.asked -eq 0 -and -not $laneMsg) -or (Since $h.since).TotalMinutes -gt $holdMin) {
+        $h.since = (Get-Date).ToString('o')
+        if ($DryRun) { Write-Log $p "[dry] gate event $pane ($check): $eventText"; return 'hold' }
+        $h.event = Add-Event $p 'decide' $pane $eventText @{ unit = $ps.unit; options = $options; gate = $check }
+        $h.asked = [int]$h.asked + 1
+    }
+    'hold'
+}
+
+function Test-HandOff([string]$pane, [string]$lane, $ps, [string]$next, [bool]$isDone) {
+    # $true when the hand-off (HANDOFF $next, or LANE-DONE when $isDone) may go ahead. The checks, in order:
+    # the session's turn has ended; LANE-DONE has no open question of Julian's (its /clear would lose the answer's
+    # context; a HANDOFF carries them into the next prompt instead, launch.ps1); the branch is on dev; the progress
+    # entry has an Open block whose items all have a valid owner, and does not hide unfinished work (Test-UnitGate).
+    $tail = Read-Pane $pane 40
+    if ($null -eq $tail) { return $false }
+    if (@('running', 'permission', 'background') -contains (Get-PaneKind $tail $pat)) { return $false }
+    $unit = $ps.unit
+    $finals = @(if ($p.Final) { $p.Final.Units })
+    $isFinalUnit = $finals -contains $unit
+    $isLast = $isFinalUnit -and $isDone -and $unit -eq $finals[-1]
+
+    if ($isDone) {
+        $q = @(Get-JulianOpen $p $pane)
+        if ($q.Count) {
+            $k = ($q.id -join ',')
+            if ($ps.qlog -ne $k) { $ps.qlog = $k; Write-Log $p "$pane  LANE-DONE waits for Julian's answer to $k" }
+            return $false
+        }
+    }
+
+    $branches = if ($isLast) { @($p.LaneOrder | ForEach-Object { $p.Lanes[$_].Branch }) } elseif ($isFinalUnit) { @() } else { @($p.Lanes[$lane].Branch) }
+    $off = @($branches | Where-Object { $_ -and -not (Test-OnDev $p $_) })
+    if ($off.Count) {
+        $heads = ($off | ForEach-Object { (& git -C $p.Repo rev-parse --short $_ 2>$null) }) -join ','
+        $msg = "[supervisor] $($off -join ', ') has commits that are not on $($p.DevBranch). Rebase on $($p.DevBranch) and fast-forward it from the main checkout as the Rules say (if that is blocked, write why as a 'missing' item in your Open block and commit), then set your status again."
+        $h = Hold $pane $ps 'merge' "$($ps.launchId)|$heads" $msg "$($p.Title) $lane ${unit}: the hand-off waits because $($off -join ', ') is not on $($p.DevBranch), and the lane has not merged it in $holdMin min." @('Wait', 'Proceed anyway')
+        if ($h -eq 'hold') { return $false }
+    }
+
+    $file = Get-ProgressFile $p $lane $unit
+    $entry = if ($ps.reopened) { Get-UnitEntry $file '' } else { Get-UnitEntry $file $unit }
+    if ($ps.reopened -and $entry -and $entry.Hash -eq $ps.lastPass) { $entry = $null }   # no entry for the new work
+    $ledger = @(Read-JsonLines $p.Ledger)
+    $passed = @($ledger | Where-Object { $_.pass } | ForEach-Object { $_.pass })
+    $g = Test-UnitGate $p $unit $entry $next $passed -Last:$isLast
+    $target = if ($next) { $next } elseif ($finals.Count) { $finals[0] } else { 'hand-check' }
+    $how = ''
+    if (@('noentry', 'noopen') -contains $g.Status) {
+        $what = if ($g.Status -eq 'noentry') { "no entry for $unit (a '## ' heading that names it)" } else { "no '**Open.**' block in its $unit entry" }
+        $key = "$($ps.launchId)|$($g.Status)|$(if ($entry) { $entry.Hash })"
+        $h = Hold $pane $ps 'progress' $key "[supervisor] Your progress file $file has $what. Add it as the Rules say (Open lists every missing or unverified item with its owner, or says none), commit, then set your status again." "$($p.Title) $lane ${unit}: the progress file still has $what." @('Wait', 'Proceed anyway')
+        if ($h -eq 'hold') { return $false }
+        $how = $h.Substring(7)
+    } elseif ($g.Status -eq 'gate') {
+        $more = if ($g.Problems.Count -gt 3) { " | (+$($g.Problems.Count - 3) more in $file)" } else { '' }
+        $text = "$($p.Title) $lane $unit hands off with unfinished work: " + (($g.Problems | Select-Object -First 3) -join ' | ') + $more +
+            ". Fix now = this session fixes it and hands off again; Move = carried into $target's prompt; Accept = closed as is."
+        $opts = if ($isLast) { @('Fix now', 'Accept as is') } else { @('Fix now', "Move to $target", 'Accept as is') }
+        $h = Hold $pane $ps 'progress' "$($ps.launchId)|gate|$($entry.Hash)" '' $text $opts
+        if ($h -eq 'hold') { return $false }
+        $how = $h.Substring(7)
+    }
+
+    # Passed: the ledger carries every owned item on (launch.ps1 puts them into the owner's prompt).
+    $ev = if ($ps.holds.ContainsKey('progress')) { $ps.holds.progress.event } else { '' }
+    $moved = $how -match '^\s*Move'
+    foreach ($it in $g.Items) {
+        $owner = if ($it.ok) { $it.owner } elseif ($moved) { $target } else { "accepted $ev" }
+        Add-JsonLine $p.Ledger ([ordered]@{ time = (Get-Date -Format 's'); from = $unit; pane = $pane; kind = $it.kind; text = $it.text; owner = $owner })
+    }
+    if ($g.Items.Count -eq 0 -and $g.Status -eq 'gate') {
+        foreach ($pr in $g.Problems) {
+            $owner = if ($moved) { $target } else { "accepted $ev" }
+            Add-JsonLine $p.Ledger ([ordered]@{ time = (Get-Date -Format 's'); from = $unit; pane = $pane; kind = 'note'; text = $pr; owner = $owner })
+        }
+    }
+    Add-JsonLine $p.Ledger ([ordered]@{ time = (Get-Date -Format 's'); pass = $unit; pane = $pane; hash = $(if ($entry) { $entry.Hash }); how = $(if ($how) { $how } else { 'clean' }) })
+    if ($entry) { $ps.lastPass = $entry.Hash }
+    Write-Log $p "$pane  $unit passed its hand-off check$(if ($how) { " ($how)" })"
+    if ($isLast -and -not $DryRun) { Write-FinalCheck }
+    $true
+}
+
+function Write-FinalCheck {
+    # The plan's last check, after its last final unit: branches, every item the lanes carried, open events,
+    # in one file, and one review event for Julian.
+    $items = @(Read-JsonLines $p.Ledger | Where-Object { $_.owner })
+    $out = @("# $($p.Title) final check, $(Get-Date -Format 'yyyy-MM-dd HH:mm')", '', '## Lane branches')
+    $offN = 0
+    foreach ($l in $p.LaneOrder) {
+        $b = $p.Lanes[$l].Branch; $on = Test-OnDev $p $b; if (-not $on) { $offN++ }
+        $out += "- ${b}: $(if ($on) { "on $($p.DevBranch)" } else { "NOT on $($p.DevBranch)" })"
+    }
+    $out += '', '## Items carried by the hand-off checks (kind, text, from unit -> owner)'
+    foreach ($it in $items) { $out += "- [$($it.kind)] $($it.text) ($($it.from) -> $($it.owner))" }
+    $open = @(Get-OpenEvents $p | Where-Object { $_.kind -ne 'info' })
+    $out += '', "## Open events: $($open.Count)"
+    foreach ($e in $open) { $out += "- $($e.id) $($e.kind) $($e.pane) $($e.unit): $($e.text)" }
+    Set-Content -Path $p.FinalCheck -Value $out -Encoding utf8
+    $hc = @($items | Where-Object { @($p.GateOwners) -contains $_.owner }).Count
+    $acc = @($items | Where-Object { $_.owner -like 'accepted*' -or $_.owner -like 'Julian *' }).Count
+    $rest = $items.Count - $hc - $acc
+    $br = if ($offN) { "$offN lane branch(es) NOT on $($p.DevBranch)" } else { "every lane branch on $($p.DevBranch)" }
+    [void](Add-Event $p 'review' '' "$($p.Title) final check: $br; $hc item(s) for your hand-check, $acc accepted, $rest carried through later units, $($open.Count) other open event(s). Full list: $($p.FinalCheck)" @{ unit = 'final'; options = @('Done', 'Not yet') })
 }
 function Get-ResetTime([string]$text) {
     if ($text -notmatch $pat.ResetTime) { return $null }
@@ -83,7 +227,7 @@ function Get-ResetTime([string]$text) {
 
 Write-Log $p "supervisor started$(if ($DryRun) { ' (dry run)' }) for $($p.PlanFile)"
 while ($true) {
-    Set-Content -Path $p.Heartbeat -Value (Get-Date).ToString('o')
+    Beat
     $st = Get-Statuses; $fg = Get-Foregrounds
     if ($null -eq $st -or $null -eq $fg) {
         $ordoFails++
@@ -110,23 +254,53 @@ while ($true) {
         $ps = Get-Ps $pane
         $s = "$($st[$pane])".Trim(); $f = $fg[$pane]
         if (-not $ps.unit -and $s -match '^(WORKING|ASK)\s+([A-Z]\d+\w*)') { $ps.unit = $Matches[2] }
+        if ($s -match '^(WORKING|ASK)') {
+            $ps.seen = $ps.launchId                               # this session has started (launch.ps1 sets WORKING)
+            if ($ps.done) {                                       # more work after LANE-DONE: judged again when it ends
+                $ps.done = $false; $ps.reopened = $true; $ps.holds = @{}
+                Write-Log $p "$pane  working again after LANE-DONE: reopened"
+                if ($state.finalStarted) { Raise-Once $ps "reopen-$($ps.doneAt)" 'info' $pane "Lane $lane is working again after LANE-DONE, and the final unit has already started" @{ push = $true } }
+            }
+        }
 
         if ($s -match '^HANDOFF\s+(\S+)') {
             $next = $Matches[1]
             # The key holds the launch id of the session that set it: a restart of this script never repeats or
-            # skips a hand-off, and the next unit's own HANDOFF (after its launch) is a new key.
-            if ($ps.handled -ne "$s|$($ps.launchId)" -and $ps.handled -ne "$s|$([int]$ps.launchId - 1)") {
-                $key = "$s|$($ps.launchId)"
+            # skips a hand-off. The HANDOFF that launched this session still shows until launch.ps1 sets WORKING
+            # ($stale); once this session has shown WORKING, any HANDOFF is its own, even one naming its own unit
+            # (a part 2: "HANDOFF U3" from U3).
+            $mine = "$s|$($ps.launchId)"
+            $stale = $ps.handled -eq "$s|$([int]$ps.launchId - 1)" -and $ps.seen -ne $ps.launchId
+            if ($ps.handled -ne $mine -and -not $stale) {
                 $nl = Get-LaneOfUnit $p $next
-                if (-not $nl) { $ps.handled = $key; Raise-Once $ps "badunit-$next" 'failure' $pane "Handed off to '$next', which is not a unit of the plan"; continue }
-                if (Restart-Unit $pane $nl $next $false $fg) { $ps.handled = $key }
+                if (-not $nl) { $ps.handled = $mine; Raise-Once $ps "badunit-$next" 'failure' $pane "Handed off to '$next', which is not a unit of the plan"; continue }
+                if (-not (Test-HandOff $pane $lane $ps $next $false)) { continue }   # held: the lane or Julian has it
+                if (Restart-Unit $pane $nl $next $false $fg) { $ps.handled = $mine }
                 continue
             }
-            # Already launched. The status stays HANDOFF until the new session sets WORKING: after 2 minutes the
-            # health checks below judge it (a failed launch shows as a shell, a silent session as idle).
+            if ($stale -and (Since $ps.launchedAt).TotalMinutes -gt 5 -and $fg[$pane] -eq 'node') {
+                Raise-Once $ps "nostart-$next" 'failure' $pane "The launch of $next was sent over 5 min ago, but the session has not set WORKING (status still '$s')" @{ tail = (Bottom "$(Read-Pane $pane 25)" 12) }
+            }
+            # Otherwise already launched: after 2 minutes the health checks below judge it (a failed launch shows
+            # as a shell, a silent session as idle).
         }
         if ($s -match 'LANE-DONE') {
-            if (-not $ps.done) { $ps.done = $true; [void](Send $pane '/clear'); Write-Log $p "$pane  LANE-DONE, cleared" }
+            if ($ps.done) {
+                # The status can stay LANE-DONE while the lane works on (the manager or Julian asked for more): a
+                # running turn reopens it, and it is checked again when it ends.
+                if ((Since $ps.doneAt).TotalSeconds -gt 90) {
+                    $t = Read-Pane $pane 40
+                    if ($t -and (Get-PaneKind $t $pat) -eq 'running') {
+                        $ps.done = $false; $ps.reopened = $true; $ps.holds = @{}
+                        Write-Log $p "$pane  running again after LANE-DONE: reopened"
+                        if ($state.finalStarted) { Raise-Once $ps "reopen-$($ps.doneAt)" 'info' $pane "Lane $lane is working again after LANE-DONE, and the final unit has already started" @{ push = $true } }
+                    }
+                }
+                continue
+            }
+            if (-not (Test-HandOff $pane $lane $ps '' $true)) { continue }
+            $ps.done = $true; $ps.doneAt = (Get-Date).ToString('o'); $ps.reopened = $false
+            [void](Send $pane '/clear'); Write-Log $p "$pane  LANE-DONE, cleared"
             continue
         }
         if ($s -match '^PAUSED') { continue }                     # Julian paused it: left alone until resumed

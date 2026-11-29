@@ -19,6 +19,11 @@ function Import-Plan([string]$Path) {
     $p.State = Join-Path $p.Data 'state.json'
     $p.Heartbeat = Join-Path $p.Data 'heartbeat.txt'
     $p.Delivered = Join-Path $p.Data 'delivered.txt'
+    $p.Pid = Join-Path $p.Data 'supervisor.pid'
+    $p.Ledger = Join-Path $p.Data 'open-items.jsonl'    # every Open item a passed hand-off carried on (gate)
+    $p.FinalCheck = Join-Path $p.Data 'final-check.md'
+    if (-not $p.DevBranch) { $p.DevBranch = 'dev' }
+    if (-not $p.GateOwners) { $p.GateOwners = @('hand-check') }   # non-unit owners an "unverified" item may have
     $p
 }
 
@@ -123,6 +128,114 @@ function Get-PaneKind([string]$tail, $pat) {
     if ($b8 -match $pat.ApiError) { return 'apierror' }
     if ($b8 -match $pat.Background) { return 'background' }
     'idle'
+}
+
+function Get-Answer($plan, [string]$id) {
+    # The answer or resolution an event got, or $null while it is open.
+    $a = @(Read-JsonLines $plan.Answers | Where-Object { $_.id -eq $id }) | Select-Object -Last 1
+    if (-not $a) { return $null }
+    if ($a.answer) { "$($a.answer)" } else { "$($a.resolved)" }
+}
+$script:JulianKinds = @('question', 'decide', 'review', 'run', 'permission')
+function Get-JulianOpen($plan, [string]$pane) {
+    # Julian's open events raised from this pane (not the supervisor's own gate events).
+    @(Get-OpenEvents $plan | Where-Object { $_.pane -eq $pane -and $script:JulianKinds -contains $_.kind -and -not $_.gate })
+}
+
+# ---- the hand-off gate: a unit may hand off only when its progress entry says what it left open. ----
+# Every unit's progress entry ends with an Open block (the lane rules in README.md):
+#   **Open.** none
+# or
+#   **Open.**
+#   - missing: <spec'd but not built, or a target missed> -> <a later unit of the plan | Julian e1129...>
+#   - unverified: <built but not driven or checked> -> <any later unit | Z | hand-check | Julian e1129...>
+function Get-ProgressFile($plan, [string]$lane, [string]$unit) {
+    $isFinal = $plan.Final -and @($plan.Final.Units) -contains $unit
+    if ($isFinal) { return (Join-Path $plan.Repo (Join-Path $plan.Progress 'lane-z.md')) }
+    $wt = Join-Path $plan.Repo ".worktrees\$($plan.Name)-$($lane.ToLower())"
+    $base = if (Test-Path $wt) { $wt } else { $plan.Repo }
+    Join-Path $base (Join-Path $plan.Progress "lane-$($lane.ToLower()).md")
+}
+function Get-UnitEntry([string]$path, [string]$unit) {
+    # The progress entry from the last "## " heading that names $unit (or, with $unit empty, the last "## "
+    # heading) to the end of the file. $null when there is none.
+    if (-not (Test-Path $path)) { return $null }
+    $lines = @(Get-Content $path -Encoding utf8)
+    $rx = if ($unit) { "^##\s.*\b$([regex]::Escape($unit))\b" } else { '^##\s' }
+    for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+        if ($lines[$i] -match $rx) {
+            $body = if ($i + 1 -le $lines.Count - 1) { $lines[($i + 1)..($lines.Count - 1)] -join "`n" } else { '' }
+            $text = "$($lines[$i])`n$body"
+            $hash = (Get-FileHash -InputStream ([IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($text))) -Algorithm MD5).Hash.Substring(0, 10)
+            return [pscustomobject]@{ Heading = $lines[$i]; Body = $body; Hash = $hash }
+        }
+    }
+    $null
+}
+$script:Unfinished = '\*\*(Left|Not done|Not driven|Still open|To do)\b|\bnot (yet )?(done|driven|built|wired|compiled|tested|fixed|finished|merged)\b|\bleft ?over\b|\bfollow-?up\b|\bpending\b|\buntested\b|\b(under|below|misses|missed|short of) the [\w .:/-]{0,30}(target|budget)\b|\b(under|below|short of) \d+(\.\d+)?(:1| ?%| ?ms)?(?!\w)|\bTODO\b|\bstill (missing|open|to do)\b|\bnot on dev\b|\bplease (look|check|confirm)\b|\bto confirm\b|\bguess(es|ed)?\b'
+function Test-UnitGate($plan, [string]$unit, $entry, [string]$next, [string[]]$passed = @(), [switch]$Last) {
+    # Judges a unit's progress entry. Returns Status ok | noentry | noopen | gate, the parsed Items and the
+    # Problems (one line each). $next: the unit it hands off to ('' after the lane's last unit). $passed: units
+    # whose gate already passed (an item cannot go back to them). -Last: the plan's last final unit (strict).
+    $r = [pscustomobject]@{ Status = 'ok'; Items = @(); Problems = @() }
+    if (-not $entry) { $r.Status = 'noentry'; return $r }
+    $lines = @($entry.Body -split "`n")
+    $at = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match '^\*\*Open\.\*\*') { $at = $i } }
+    if ($at -lt 0) { $r.Status = 'noopen'; return $r }
+    $finals = @(if ($plan.Final) { $plan.Final.Units })
+    $units = @($plan.Lanes.Values | ForEach-Object { $_.Units }) + $finals
+    $isFinal = $finals -contains $unit
+    $blockEnd = $at
+    for ($j = $at + 1; $j -lt $lines.Count; $j++) {
+        $l = $lines[$j]
+        if ($l -match '^\s*[-*]\s+(.+?)\s*$') { $blockEnd = $j; $r.Items += $Matches[1]; continue }
+        if (-not $l.Trim() -and $r.Items.Count -eq 0) { continue }
+        break
+    }
+    $parsed = @()
+    foreach ($it in $r.Items) {
+        if ($it -notmatch '^(?<k>missing|unverified)\s*:\s*(?<t>.+?)\s*(->|→)\s*(?<o>\S.*?)\s*$') {
+            $r.Problems += "not in the form 'missing|unverified: <what> -> <owner>': $it"; continue
+        }
+        $k = $Matches['k']; $t = $Matches['t']; $o = $Matches['o']
+        $ok = $false
+        if ($o -match '^Julian\s+e\d{10,}\w*$') { $ok = $true }                  # Julian accepted it (event id)
+        elseif ($units -contains $o) {
+            $okUnit = ($passed -notcontains $o -or $o -eq $next) -and ($o -ne $unit -or $o -eq $next)
+            if ($k -eq 'missing') { $ok = $okUnit -and ($finals -notcontains $o) -and -not $isFinal }
+            else { $ok = $okUnit -and -not $Last }
+        }
+        elseif (@($plan.GateOwners) -contains $o) { $ok = ($k -eq 'unverified') }
+        if (-not $ok) {
+            $why = if ($k -eq 'missing') { 'missing work may go only to a later unit that builds it, or to Julian''s accept' } else { 'not a later unit, Z, or ' + (@($plan.GateOwners) -join '/') }
+            $r.Problems += "${k}: $t -> $o ($why)"
+        }
+        $parsed += [pscustomobject]@{ kind = $k; text = $t; owner = $o; ok = $ok }
+    }
+    $r.Items = $parsed
+    $first = ($lines[$at] -replace '^\*\*Open\.\*\*', '').Trim()
+    if ($r.Items.Count -eq 0 -and $first -notmatch '^none\b') { $r.Problems += "the Open block has no items and does not say 'none'" }
+    if ($r.Items.Count -eq 0) {
+        # Backstop: "none", yet the note says something is unfinished.
+        $rest = @($lines | Select-Object -First $at) + @(if ($blockEnd + 1 -lt $lines.Count) { $lines[($blockEnd + 1)..($lines.Count - 1)] })
+        $rest = @($entry.Heading) + $rest
+        foreach ($l in $rest) {
+            if ($l -match $script:Unfinished) {
+                $s = $l.Trim(); if ($s.Length -gt 140) { $s = $s.Substring(0, 140) + '…' }
+                $r.Problems += "Open says none, but the note says: $s"
+            }
+        }
+    }
+    if ($r.Problems.Count) { $r.Status = 'gate' }
+    $r
+}
+function Test-OnDev($plan, [string]$branch) {
+    # $true when $branch has nothing that dev lacks (or does not exist yet). git exits 1 for "not an ancestor".
+    & git -C $plan.Repo rev-parse --verify --quiet "refs/heads/$branch" 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) { return $true }
+    & git -C $plan.Repo merge-base --is-ancestor $branch $plan.DevBranch 2>$null
+    $LASTEXITCODE -ne 1
 }
 
 function Get-FreeMemGB {

@@ -25,6 +25,10 @@ From A0 (2026-11-28):
 - **chkdsk:** lanes queue written images; Julian runs `tools\y3\check-ntfs.ps1` elevated at checkpoints (§10.2). Until a report exists, a unit is "done pending chkdsk".
 - **WSL root** (`wsl -d kali-linux -u root`) is allowed for installs (apfsprogs, ntfs-3g upgraded from 2022.10 to 2026.9) and for loop devices.
 
+From the Y2 manager review (2026-11-29):
+
+- **A global Recycle Bin** like Windows Explorer's, in Y3 (§11.1, unit S4): the host bin plus every open disk's bin (read-only disks greyed), one merged list with a Drive column, Empty Recycle Bin empties all of them after one confirmation, and Mac deletes write Finder's put-back record so Restore knows the original folder.
+
 ## §1 Where the code lives (rule 10)
 
 | Crate | Gets |
@@ -323,6 +327,26 @@ A new file or folder gets the descriptor Windows would compute from its parent (
 - Properties: the Permissions tab (§7.4); Streams (exists) gains delete and "save as" with writing on.
 - Delete on a writable NTFS volume goes to its bin (§7.5); everything else as for HFS (Y2).
 
+### 11.1 The global Recycle Bin (lane S, unit S4; Julian, 2026-11-29)
+
+Like Windows Explorer's Recycle Bin, which merges every drive's `$Recycle.Bin`, the sidebar's Recycle Bin view merges **every bin Disk Atlas can see**: the host bin (what `trash::os_limited::list` lists today) plus the bin of **every disk, image or partition open in Disk Atlas** whose format has one (`trash_dir`: HFS, HFS+, HFSX, NTFS; APFS once lane A's arm is on `dev`, with no change in S4). Julian's four answers:
+
+1. **Which bins**: host + every open disk. A disk opened read-only shows its bin items **greyed**, with Restore and Delete disabled and the reason "Enable writing on <disk> to restore or delete". A disk that closes drops its rows; one that opens, or whose writing is turned on, adds or enables them (the view listens to the sources' events, no polling).
+2. **Layout**: one merged list, like Explorer, with the usual bin columns (Name, Original location, Date deleted, Size, Kind) plus a new **Drive** column: "This PC" or the host volume (`C:`) for host items, the disk's sidebar name for the others. Drive sorts and groups like any column (the existing group-by).
+3. **Empty Recycle Bin** empties every bin it can, after **one confirmation** that lists each bin with its item count and size ("This PC: 41 items, 2.3 GB · Mac Disk: 6 items, 120 MB · Archive.img: read-only, skipped"). Cancel is the default. Right-clicking a Drive group header (or the disk's sidebar row) offers "Empty this disk's bin" with the same confirmation for that one disk.
+4. **Restore on Mac disks: write Finder's put-back record.** A delete to the bin on HFS+, HFSX (and APFS, through the same `move_to_trash` arm) also writes the item's put-back entry (`ptbL`, the parent folder's path from the volume root; `ptbN`, the original name) into the `.DS_Store` of the `.Trashes/<uid>` folder, as Finder does, so both Disk Atlas and a real Mac's "Put Back" restore it. Items binned before this change, or by a tool that left no record, restore to the volume's top folder (the view says "Original location: unknown").
+
+**Engine** (`disk-atlas-lib` `fs/bin.rs`, beside `trash_dir`; blocking, `&self`, rule 3):
+- `list_bin(fs) -> Result<Vec<BinEntry>>`: one entry per binned item: node, name in the bin, original name and folder (or unknown), deletion time (or unknown), size of a file or `None` for a folder (the view's folder size comes from the existing folder-size path). NTFS: each `$I` record (parsed by the existing `mac/trash.rs` `parse_recycle_record`, every length validated, rule 2) paired with its `$R` item; an `$I` without `$R` or an `$R` without `$I` is listed with what is known. HFS+/HFSX/APFS: the items of **every** `.Trashes/<uid>` folder, joined with that folder's `.DS_Store` put-back records (the existing `ds_store` reader); the deletion time is the put-back's if it has one, else the time the rename set on the item (S4 measures which field the rename changes on each format and writes it under "Changes during build"). Classic HFS: the `Trash` folder's items, origin unknown. Bounded: at most 100,000 entries per bin, then `Error::unsupported("the bin has more than 100,000 items")`.
+- `restore_from_bin(fs, entries, on_clash)`: a rename back to the original folder (missing folders made again, as Finder and Windows do), then the `$I` file removed (NTFS) or the put-back entry dropped (Mac). A name already taken goes through the existing conflict flow (Y2 D3: Replace / Skip / Keep both). No copy, rule 11.
+- `empty_bin(fs, entries)`: each item removed for good (recursive), then its `$I` file or put-back entry; streams progress like Delete. Both are writes: only on a volume open for writing, only after the confirmation (rule 1).
+- **The `.DS_Store` writer** goes into a new crate **`atlas-dsstore`** (rule 10: it stands on its own), which takes the reader from `disk-atlas-lib` `mac/ds_store.rs` and adds the writer: it reads every record, adds or drops the `ptbL`/`ptbN` records, and writes a fresh file (header, buddy allocator, the B-tree as one leaf or more), never patching in place. Hostile-input tests on the reader as now; the writer round-trips every `.DS_Store` fixture, and our reader reads its output back. A Mac's Finder reading the record is a "not driven" line for Julian's hand-check (no Mac here).
+
+**App** (the Recycle Bin view and `state/recycle.rs`, owner S):
+- Each bin is listed on the background executor, host and disks in parallel, and the rows arrive in batches (rules 4 and 11). The first rows' time, with a 10,000-item host bin and two disk bins, is measured and written in the progress file (rule 5).
+- Restore, Delete for good and Empty work across a mixed selection: each item goes to its own bin's path (host items through the existing host path, disk items through the volume's writer, under the same write lock as other disk writes). The toast and undo follow Delete's: a restore can be undone by binning the item again.
+- Dark and light screenshots: the merged view with host rows, a writable disk's rows and a read-only disk's greyed rows, and the Empty confirmation.
+
 ## §12 Units
 
 | Unit | Lane | Builds | Checks |
@@ -339,6 +363,7 @@ A new file or folder gets the descriptor Windows would compute from its parent (
 | S1 | S | `security`: the `$Secure` reader, the descriptor model, `FileSystem::security`; the Permissions tab, read-only | Unit tests; screenshot of the tab on a Windows-made VHD |
 | S2 | S | `$Secure` writing, inheritance on create (wired into N3's create path), `set_security`, the editor and "replace all child permissions" (after N3 on `dev`) | `icacls` comparison in the queue; `ntfssecaudit` |
 | S3 | S | The NTFS bin (`$I`/`$R`, missing bin created), the app's Enable writing for NTFS, the confirmation, the copy-path carry of §11 | Windows lists and restores the item (queue); screenshots |
+| S4 | S | The global Recycle Bin (§11.1): `list_bin`, `restore_from_bin`, `empty_bin`; `atlas-dsstore` (reader moved, writer new) and the put-back record on HFS+ deletes; the merged view with the Drive column, greyed read-only rows, Empty with one confirmation (after S3) | Unit and hostile tests; restore and empty on an HFS+ image and an NTFS VHD (`fsck.hfsplus`, queue: Windows lists what is left); first-rows timing; screenshots |
 | F2 | F | Fixed VHD images; the helper guard for NTFS and BitLocker partitions | Guard refusal tests (wrong type, mounted, unknown disk) |
 | F3 | F | macOS `authopen` + DiskArbitration target (compile, "not driven"); Linux udisks2 + direct target | Loop-device run in WSL as root |
 | F4 | F | BitLocker reading proven on Windows-made VHDs (4 methods), then `BitLockerTarget` and its refusals | Hashes match; writes through it pass chkdsk after `Unlock-BitLocker` |
