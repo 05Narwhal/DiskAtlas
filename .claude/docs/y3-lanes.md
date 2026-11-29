@@ -1,6 +1,6 @@
 # Y3 plan (draft): four lanes for the NTFS and APFS writers
 
-**Draft from unit A0 (Opus, 2026-11-28), for Julian's review.** Designs: `design/y3-ntfs-write.md` (lanes F, N, S) and `design/y3-apfs-write.md` (lanes A, F). Julian's answers are in each design's §0. Y3 starts **after Y2's unit Z** (it builds on Y2's Experimental gate H1, `trash_dir` H3, the conflict flow D3 and `WindowLayout` L1). Four **Sonnet sessions in parallel with the Opus advisor**, each lane in its own worktree, kept running by `tools/lanes` (a supervisor script and a Haiku manager, from Y3 on).
+**From unit A0 (Opus, 2026-11-28); reviewed by Julian 2026-11-29 (end of this file).** Designs: `design/y3-ntfs-write.md` (lanes F, N, S) and `design/y3-apfs-write.md` (lanes A, F). Julian's answers are in each design's §0. Y3 starts **after Y2's unit Z** (it builds on Y2's Experimental gate H1, `trash_dir` H3, the conflict flow D3 and `WindowLayout` L1). Four **Sonnet sessions in parallel with the Opus advisor**, each lane in its own worktree, kept running by `tools/lanes` (a supervisor script and a Haiku manager, from Y3 on).
 
 | Lane | Worktree / branch | Owns | Units |
 |---|---|---|---|
@@ -114,8 +114,8 @@ One Sonnet session (medium) on `dev` in the main checkout: `cargo fmt --all --ch
 
 **The final check (every plan from Y3 on).** Z's prompt lists every item the hand-off checks carried to Z, `hand-check` or `chkdsk` (from `X:\disk-atlas-testing\y3-run\open-items.jsonl`). Z resolves each: an `unverified` one is driven now or becomes a line of `hand-check.md`; a `missing` one that reached Z is finished now if it is small, else Z asks Julian (`ask.ps1 -Kind decide`) and does not hide it in the hand-check list. Z (or Z2) ends with an Open block whose items may go only to `hand-check`, `chkdsk` or `Julian <id>`. At the last final unit's `LANE-DONE` the supervisor checks that every lane branch is on `dev` and that Open block, writes `X:\disk-atlas-testing\y3-runinal-check.md` (branches, every carried item with its trail, open events), and sends Julian one review event with the counts. Y3 is done when Julian answers it "Done".
 
-## Open points for Julian's review of this draft
+## Julian's review of the draft (2026-11-29)
 
-- The **AFP stream mapping** (Mac Finder info and resource forks stored as `AFP_AfpInfo` / `AFP_Resource` streams on NTFS, and back on APFS): NTFS §11, APFS §6.4. Keep it, or drop forks on copies to NTFS as Windows' own copy does?
-- **Opus leads for N2 and A3**, or Sonnet + advisor throughout as Y2.
-- **Four lanes** with N as the long one (7 units). Splitting N further would put two sessions in `atlas-ntfs::write` at once; this draft does not.
+- **AFP stream mapping: kept** (NTFS §11, APFS §6.4): Finder info and resource forks travel as `AFP_AfpInfo` / `AFP_Resource` streams.
+- **Four lanes as drafted**, with S4 (the global Recycle Bin, NTFS §11.1) added to lane S.
+- **Opus leads for N2 and A3:** not chosen yet; `OpusUnits` in `tools/y3/plan.psd1` stays empty (Sonnet + advisor) until Julian says otherwise.
