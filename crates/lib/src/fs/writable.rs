@@ -18,7 +18,7 @@
 //! Writing is a separate call, never a flag on [`probe::mount`](super::probe::mount):
 //! [`mount_writable`] takes a [`BlockTarget`] and the [`Content`] the probe
 //! found, and returns a volume whose [`FileSystem::writer`] is `Some`.
-//! [`open_image_writable`] makes the target for a raw disk image. A writable
+//! [`open_image_writable`] makes the target for a raw disk image, a fixed VHD or a raw UDIF DMG. A writable
 //! target must not be wrapped in a read cache (it would hide the writes).
 //!
 //! Formats with no writer, and writable formats in a shape the writer
@@ -40,7 +40,7 @@ use crate::fs::probe::Content;
 use crate::fs::{FileSystem, hfs, hfsplus};
 use crate::image::{self, ImageFormat};
 use crate::io::block::{BlockTarget, WritableSlice};
-use crate::io::file::FileTarget;
+use crate::io::file::{FileSource, FileTarget};
 
 /// Mounts the volume in `target` for writing, as what `content` names (from
 /// [`probe`](super::probe::probe) on the same bytes).
@@ -81,27 +81,71 @@ pub fn mount_writable(
     }
 }
 
-/// Opens the raw disk image at `path` for writing, and returns the
-/// `len` bytes at `start` (the whole file when `start` is 0 and `len` is the
-/// file's length, a [`WritableSlice`] otherwise). Offsets of the result start
-/// at 0 at `start`.
+/// True for the image formats [`open_image_writable`] can open: raw images,
+/// fixed VHDs and raw-chunk UDIF DMGs. The app asks this before it opens
+/// anything; the open itself can still refuse one image of these formats (a
+/// dynamic VHD, a compressed or checksummed DMG) with its own reason.
+#[must_use]
+pub fn image_format_writable(format: ImageFormat) -> bool {
+    matches!(
+        format,
+        ImageFormat::Raw | ImageFormat::Vhd | ImageFormat::Udif
+    )
+}
+
+/// Says whether [`open_image_writable`] would accept the image at `path`, and
+/// returns its format; the refusal is the error it would return. Opens the
+/// file for reading only, so the app can ask before the user is asked to
+/// confirm, and so an image that is refused never gets a write handle.
+pub fn image_write_check(path: &Path) -> Result<ImageFormat> {
+    let format = image::detect(path)?;
+    match format {
+        ImageFormat::Raw => {}
+        ImageFormat::Vhd => {
+            image::vhd::VhdTarget::check(&FileSource::open(path)?)?;
+        }
+        ImageFormat::Udif => {
+            image::udif::UdifTarget::check(Arc::new(FileSource::open(path)?))?;
+        }
+        _ => {
+            return Err(Error::ReadOnly {
+                reason: "this image format is read-only".into(),
+            });
+        }
+    }
+    Ok(format)
+}
+
+/// Opens the disk image at `path` for writing, and returns the `len` bytes
+/// at `start` of its disk (the whole disk when `start` is 0 and `len` is its
+/// length, a [`WritableSlice`] otherwise). Offsets of the result start at 0
+/// at `start`.
 ///
-/// Only raw images (the file is the disk, with or without a partition map)
-/// can be written. Every other image format fails with
-/// [`Error::ReadOnly`] ("this image format is read-only"): raw-chunk UDIF
-/// DMGs are left for a later unit. The file is opened with a read-only share
-/// mode on Windows, so no other handle can write it.
+/// Writable images (Y3 F2):
+///
+/// - a raw image: the file is the disk, with or without a partition map;
+/// - a fixed VHD: the data area before the footer; the footer is never
+///   reachable ([`VhdTarget`](image::vhd::VhdTarget));
+/// - a UDIF DMG whose chunks are all raw and that carries no checksum: the
+///   property list and the trailer are never written
+///   ([`UdifTarget`](image::udif::UdifTarget)).
+///
+/// Every other image fails with [`Error::ReadOnly`] and a reason ("this image
+/// format is read-only" for a format with no writer). The file is opened with
+/// a read-only share mode on Windows, so no other handle can write it.
 pub fn open_image_writable(path: &Path, start: u64, len: u64) -> Result<Arc<dyn BlockTarget>> {
-    if image::detect(path)? != ImageFormat::Raw {
-        return Err(Error::ReadOnly {
-            reason: "this image format is read-only".into(),
-        });
-    }
+    // Read-only first: no write handle exists for an image that is refused.
+    let format = image_write_check(path)?;
     let file: Arc<dyn BlockTarget> = Arc::new(FileTarget::open(path)?);
-    if start == 0 && len == file.len() {
-        return Ok(file);
+    let disk: Arc<dyn BlockTarget> = match format {
+        ImageFormat::Vhd => Arc::new(image::vhd::VhdTarget::new(file)?),
+        ImageFormat::Udif => Arc::new(image::udif::UdifTarget::new(file)?),
+        _ => file,
+    };
+    if start == 0 && len == disk.len() {
+        return Ok(disk);
     }
-    Ok(Arc::new(WritableSlice::new(file, start, len)?))
+    Ok(Arc::new(WritableSlice::new(disk, start, len)?))
 }
 
 /// Seconds to add to UTC to get this machine's local time now, for classic
@@ -311,6 +355,134 @@ mod tests {
             (map.partitions[0].start, map.partitions[0].len),
             (start, len)
         );
+    }
+
+    /// A VHD footer (big-endian) of `disk_type` for a disk of `size` bytes,
+    /// with a valid checksum.
+    fn vhd_footer(size: u64, disk_type: u32) -> Vec<u8> {
+        let mut f = vec![0u8; 512];
+        f[..8].copy_from_slice(b"conectix");
+        f[8..12].copy_from_slice(&2u32.to_be_bytes());
+        f[12..16].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        f[16..24].copy_from_slice(&u64::MAX.to_be_bytes());
+        f[40..48].copy_from_slice(&size.to_be_bytes());
+        f[48..56].copy_from_slice(&size.to_be_bytes());
+        f[60..64].copy_from_slice(&disk_type.to_be_bytes());
+        let sum = !f.iter().fold(0u32, |s, b| s.wrapping_add(u32::from(*b)));
+        f[64..68].copy_from_slice(&sum.to_be_bytes());
+        f
+    }
+
+    #[test]
+    fn a_fixed_vhd_is_written_through_and_its_footer_is_never_touched() {
+        use crate::fs::hfsplus::test_blank::{Blank, blank};
+        use atlas_fs_core::fs::NewTimes;
+
+        let volume = blank(&Blank::default());
+        let mut file = volume.clone();
+        let footer = vhd_footer(volume.len() as u64, 2);
+        file.extend_from_slice(&footer);
+        let path = temp_path("fixed.vhd");
+        std::fs::write(&path, &file).unwrap();
+
+        let target = open_image_writable(&path, 0, volume.len() as u64).unwrap();
+        assert_eq!(target.len(), volume.len() as u64);
+        // The disk is the data area: a write at its end is refused.
+        assert!(target.write_at(target.len() - 1, b"xy").is_err());
+        let fs = mount_writable(target, Content::HfsPlus, 0).unwrap();
+        let writer = fs.writer().unwrap();
+        writer
+            .create_dir(fs.root(), "in-a-vhd", &NewTimes::default())
+            .unwrap();
+        writer.close().unwrap();
+        drop(fs);
+
+        let after = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(after.len(), file.len());
+        assert_eq!(after[volume.len()..], footer[..], "the footer changed");
+        assert_ne!(
+            after[..volume.len()],
+            volume[..],
+            "the volume was not written"
+        );
+    }
+
+    #[test]
+    fn dynamic_vhds_and_a_vhd_with_a_wrong_size_are_refused() {
+        let data = vec![0u8; 4096];
+        for (name, size, disk_type) in [
+            ("dyn.vhd", 4096, 3),
+            ("big.vhd", 8192, 2),
+            ("odd.vhd", 4095, 2),
+        ] {
+            let mut file = data.clone();
+            file.extend_from_slice(&vhd_footer(size, disk_type));
+            let path = temp_path(name);
+            std::fs::write(&path, &file).unwrap();
+            assert!(open_image_writable(&path, 0, 4096).is_err(), "{name}");
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_raw_chunk_dmg_is_written_through_and_a_compressed_one_is_refused() {
+        use atlas_dmg::udif::tests::{Block, ChunkSpec, build, pattern};
+
+        let raw = build(
+            &[Block {
+                first: 0,
+                chunks: vec![
+                    ChunkSpec::raw(0, pattern(4 * 512, 1)),
+                    ChunkSpec::raw(4, pattern(4 * 512, 2)),
+                ],
+            }],
+            8,
+        );
+        let path = temp_path("raw.dmg");
+        std::fs::write(&path, &raw.bytes).unwrap();
+        let target = open_image_writable(&path, 0, 8 * 512).unwrap();
+        target.write_at(4 * 512 - 2, b"WXYZ").unwrap();
+        target.flush().unwrap();
+        drop(target);
+        // A partition-sized slice of the disk works too.
+        let slice = open_image_writable(&path, 4 * 512, 4 * 512).unwrap();
+        let mut got = [0u8; 2];
+        slice.read_at(0, &mut got).unwrap();
+        assert_eq!(&got, b"YZ");
+        drop(slice);
+        let after = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let mut want = raw.bytes.clone();
+        want[4 * 512 - 2..4 * 512 + 2].copy_from_slice(b"WXYZ");
+        assert_eq!(after, want, "only the four bytes changed");
+
+        let zlib = build(
+            &[Block {
+                first: 0,
+                chunks: vec![ChunkSpec::zlib(0, pattern(4 * 512, 3))],
+            }],
+            4,
+        );
+        let path = temp_path("zlib.dmg");
+        std::fs::write(&path, &zlib.bytes).unwrap();
+        assert!(matches!(
+            open_image_writable(&path, 0, 4 * 512),
+            Err(Error::ReadOnly { .. })
+        ));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn only_raw_vhd_and_udif_images_count_as_writable_formats() {
+        for (format, writable) in [
+            (ImageFormat::Raw, true),
+            (ImageFormat::Vhd, true),
+            (ImageFormat::Udif, true),
+            (ImageFormat::Vhdx, false),
+        ] {
+            assert_eq!(image_format_writable(format), writable, "{format:?}");
+        }
     }
 
     #[test]

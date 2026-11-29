@@ -229,9 +229,11 @@ impl BlockSource for DeviceSource {
 
 /// Opens `len` bytes at `start` of the disk at `path` for reading and
 /// writing, after the guard in [`write_guard`] has accepted the range: it
-/// must be exactly one Apple HFS partition of the disk's own partition map
-/// (or the whole disk, when it has no map and an HFS signature), and no
-/// Windows volume may have an extent on the disk. The refusal is
+/// must be exactly one partition of the disk's own partition map that is
+/// Apple HFS, NTFS or BitLocker (basic data type, with the volume's
+/// signature) or APFS (with the container signature), or the whole disk when
+/// it has no map and an HFS signature, and no Windows volume may have an
+/// extent on the disk. The refusal is
 /// [`Error::ReadOnly`](crate::error::Error::ReadOnly) with the reason.
 ///
 /// The handle is opened with write-through caching. Windows only; elsewhere

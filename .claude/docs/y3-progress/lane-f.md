@@ -22,3 +22,18 @@
 **Open.**
 - missing: the app's delete path (`state/hfs_writer.rs`) calls `remove_name(parent, name)` instead of `remove` where `WriteSupport::links` is allowed (the trait default cannot count names) -> S3
 - unverified: `cargo clippy --workspace` in disk-atlas not run: the workspace cannot compile while lane A's uncommitted `atlas-apfs` (`write/btree.rs`, missing `omap`) is mid-edit; no WriteSupport literal exists in the app, so nothing there should break -> Z
+
+## F2: fixed VHD and raw UDIF images writable; the guard for NTFS, BitLocker and APFS partitions (2026-11-29)
+
+**Done.**
+- `atlas-vhd` `VhdTarget` (fixed disks only; the footer is out of reach) and `atlas-dmg` `UdifTarget` (raw, gap-free, non-overlapping, checksum-free images; property list and trailer never written), each with a read-only `check`. Built in sibling worktrees on `y3-f2` and fast-forwarded into `main` (`atlas-vhd` `aaf8a54`, `atlas-dmg` `3fffc4f`); both crates pass tests, `clippy --all-targets -D warnings` and `fmt`; `atlas-sparsebundle` still passes. The two fuzz targets also open and write through the new targets (compiled, not run).
+- `disk-atlas-lib`: `fs::writable::image_write_check` and `open_image_writable` for Raw, fixed VHD and raw UDIF (a refused image never gets a write handle); the app's preflight calls the check. The end-to-end test mounts an HFS+ volume inside a fixed VHD, writes a folder, and the footer bytes are identical afterwards.
+- The helper guard: `WriteKind`, the content head (NTFS or BitLocker OEM id at byte 3, `NXSB` at byte 32), 10 new guard tests (wrong type, FAT or exFAT in the same type, near-miss signatures, MBR types, mounted, unknown disk, off-by-one ranges, damaged map, unread head). Service description updated. `writable_formats()` still lists HFS only, so no NTFS or APFS device or image gets a write handle before N3 and A3.
+- Julian decided e1129181351731: a checksummed DMG stays read-only (recorded in the design). Advisor moment 3 held before the fast-forward; it found the `mish` checksum type at byte 64 (not 60) and the preflight regression, both fixed.
+- Checks: `cargo clippy --workspace --all-targets --all-features -D warnings` clean; lib `writable` and `write_guard` tests, the app's `preflight` test and the helper tests pass. This also settles F1's open clippy item (lane A's `atlas-apfs` compiles again).
+
+**Open.**
+- unverified: a raw DMG written by `UdifTarget` was not attached on a Mac (`hdiutil attach`), and the claim that macOS verifies checksums is from documentation, not measured -> hand-check
+- unverified: the helper guard was not driven against a real offline NTFS, BitLocker or APFS partition on a physical disk (only pure and in-memory tests) -> hand-check
+- unverified: a fixed VHD that Windows made (`New-VHD -Fixed`) was not opened by `VhdTarget` (check-ntfs `-Make` has not been run) -> chkdsk
+- unverified: the `VhdTarget` / `UdifTarget` additions to the two fuzz targets compiled only, not run -> Z

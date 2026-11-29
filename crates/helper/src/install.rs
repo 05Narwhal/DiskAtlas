@@ -38,7 +38,7 @@ use crate::pipe::Descriptor;
 use crate::service::SERVICE_NAME;
 
 const ERROR_SERVICE_DOES_NOT_EXIST: i32 = 1060;
-const DESCRIPTION: &str = "Gives Disk Atlas read access to disks, and write access to Apple disks you enable writing for. Starts when Disk Atlas asks and stops when it closes.";
+const DESCRIPTION: &str = "Gives Disk Atlas read access to disks, and write access to Apple disks, and to NTFS, BitLocker and APFS volumes Windows has not mounted, that you enable writing for. Starts when Disk Atlas asks and stops when it closes.";
 
 /// The service's own access list: SYSTEM and Administrators full, interactive
 /// and service logons may query, and the installing user may start it (and

@@ -206,10 +206,14 @@ fn open_disk_read(
 fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Preflight {
     let mut found = Preflight::default();
     if target.group == SourceGroup::DiskImages
-        && let Ok(format) = image::detect(&target.path)
-        && format != image::ImageFormat::Raw
+        && let Err(refusal) = disk_atlas_lib::fs::writable::image_write_check(&target.path)
+        && matches!(refusal, Error::ReadOnly { .. })
     {
-        found.refused = Some("This image format is read-only".to_owned());
+        let mut text = write_error_text(&refusal);
+        if let Some(first) = text.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        found.refused = Some(text);
         return found;
     }
     if target.format == "HFS" {
