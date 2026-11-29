@@ -125,6 +125,8 @@ pub mod size {
     pub const MODAL_WIDE: Pixels = px(720.);
     /// Height of one row of the conflict chooser.
     pub const CHOOSER_ROW: Pixels = px(44.);
+    /// Side of the thumbnail in a row of the conflict chooser.
+    pub const CHOOSER_THUMB: Pixels = px(32.);
     /// Most rows of the conflict chooser shown before it scrolls.
     pub const CHOOSER_ROWS: usize = 6;
     /// Side of a checkbox.

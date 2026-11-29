@@ -382,6 +382,8 @@ pub enum Copying<'a> {
     Made(&'a Path),
     /// A merge moved an item: where it was and where it is.
     Relocated(&'a Path, &'a Path),
+    /// A merge sent the file at this path to the Recycle Bin to make room for the incoming one.
+    Replaced(&'a Path),
 }
 
 /// Whoever watches a copy.

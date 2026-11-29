@@ -122,6 +122,8 @@ impl Facts {
 /// A name that is taken: the incoming item and what is in the way.
 #[derive(Debug, Clone)]
 pub struct Clash {
+    /// The incoming file or folder.
+    pub from: PathBuf,
     pub to: PathBuf,
     pub incoming: Facts,
     pub existing: Facts,
@@ -178,6 +180,7 @@ pub fn scan(items: &[HostPath], dir: &HostPath) -> Scan {
             found.clashes.push(Clash {
                 incoming: Facts::of(&from),
                 existing: Facts::of(&to),
+                from,
                 to,
             });
         }
@@ -257,6 +260,9 @@ fn place(
     if let Some(old) = bin {
         crate::platform::com_thread::run(|| trash::delete(old))
             .map_err(|error| io::Error::other(error.to_string()))?;
+        // The old file is in the bin now: undo must bring it back. A stop here is ignored; the
+        // next step asks again.
+        let _ = watch(Copying::Replaced(old));
     }
     let folder = source.symlink_metadata()?.is_dir();
     if moving {

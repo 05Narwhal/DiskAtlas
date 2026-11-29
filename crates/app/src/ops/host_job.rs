@@ -54,6 +54,8 @@ pub struct Done {
     pub moved: Vec<(PathBuf, PathBuf)>,
     /// The new items of either kind, in order, for the selection afterwards.
     pub made: Vec<PathBuf>,
+    /// The files a Replace sent to the Recycle Bin, by the path they had (and the new file has).
+    pub replaced: Vec<PathBuf>,
     /// Files and folders written by copying.
     pub entries: u64,
     /// The watcher stopped the job.
@@ -159,6 +161,7 @@ pub fn run(
         // What a merge made or moved inside folders that were there already.
         let mut made_inside: Vec<PathBuf> = Vec::new();
         let mut moved_inside: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut replaced_inside: Vec<PathBuf> = Vec::new();
         let mut entries = 0u64;
         let mut stopped = false;
         let mut hear = |what: Copying<'_>| {
@@ -189,6 +192,10 @@ pub fn run(
                     moved_inside.push((from.to_path_buf(), to.to_path_buf()));
                     true
                 }
+                Copying::Replaced(path) => {
+                    replaced_inside.push(path.to_path_buf());
+                    true
+                }
                 Copying::Folder => {
                     entries = entries.saturating_add(1);
                     true
@@ -212,6 +219,7 @@ pub fn run(
         done.copied.extend(made_inside.iter().cloned());
         done.made.extend(made_inside);
         done.moved.extend(moved_inside);
+        done.replaced.extend(replaced_inside);
         match result {
             Ok(Some(to)) => {
                 if op == HostOp::Move {

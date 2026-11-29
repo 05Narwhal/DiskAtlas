@@ -36,15 +36,19 @@
 //!   lines such as the existing and the new file's size and date), a "Do this for all"
 //!   checkbox (read the answer with [`checked`]) and a Details disclosure for an error's text.
 
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 
 use gpui::{
     AnimationExt, App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, Global,
-    InteractiveElement, IntoElement, KeyBinding, ParentElement, PromptButton, PromptHandle,
-    PromptLevel, PromptResponse, Render, RenderablePromptHandle, ScrollStrategy, SharedString,
-    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, px, uniform_list,
+    ImageSource, InteractiveElement, IntoElement, KeyBinding, ObjectFit, ParentElement,
+    PromptButton, PromptHandle, PromptLevel, PromptResponse, Render, RenderImage,
+    RenderablePromptHandle, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage as _, UniformListScrollHandle, Window, div, img, px, uniform_list,
 };
 
 use super::conflict_list::{Chooser, Move, Picks};
@@ -56,6 +60,9 @@ use crate::theme::{
 
 /// The key context of the modal.
 const MODAL: &str = "Modal";
+
+/// The long side, in pixels, of the chooser's thumbnails (twice the slot, for sharp screens).
+const THUMB_EDGE: u32 = 64;
 
 /// How much of the window the veil hides, at its fullest.
 const VEIL: f32 = 0.72;
@@ -253,6 +260,9 @@ struct Modal {
     cursor: (isize, usize),
     scroll: UniformListScrollHandle,
     visible: Range<usize>,
+    /// The chooser's thumbnails by path (`None`: the shell has none), and those being made.
+    thumbs: HashMap<PathBuf, Option<Arc<RenderImage>>>,
+    thumbs_asked: HashSet<PathBuf>,
     /// The button chosen while the modal fades out; input is ignored meanwhile.
     leaving: Option<usize>,
 }
@@ -296,6 +306,8 @@ impl Modal {
             cursor: (0, 0),
             scroll: UniformListScrollHandle::new(),
             visible: 0..0,
+            thumbs: HashMap::new(),
+            thumbs_asked: HashSet::new(),
             leaving: None,
         }
     }
@@ -489,6 +501,64 @@ impl Modal {
             .child(if on { "\u{2713}" } else { "" })
     }
 
+    /// Starts the shell's thumbnail of every file of the rows in `range` that has none yet. The
+    /// UI thread reads no disk: a background task makes each and the grid is told when it is in.
+    fn load_thumbs(&mut self, chooser: &Chooser, range: Range<usize>, cx: &mut Context<Self>) {
+        let wanted: Vec<PathBuf> = range
+            .filter_map(|row| chooser.rows.get(row))
+            .flat_map(|row| [&row.incoming_path, &row.existing_path])
+            .flatten()
+            .filter(|path| !self.thumbs_asked.contains(*path))
+            .cloned()
+            .collect();
+        if wanted.is_empty() {
+            return;
+        }
+        self.thumbs_asked.extend(wanted.iter().cloned());
+        cx.spawn(async move |this, cx| {
+            for path in wanted {
+                let asked = path.clone();
+                let image = cx
+                    .background_spawn(async move {
+                        crate::platform::shell::thumbnail(&asked, THUMB_EDGE)
+                            .and_then(crate::state::thumbnails::render_image)
+                            .map(|(image, _)| image)
+                    })
+                    .await;
+                if this
+                    .update(cx, |this, cx| {
+                        this.thumbs.insert(path, image);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The thumbnail slot of one side: the picture when it is in, else an empty tile (a folder
+    /// has none).
+    fn thumb(&self, path: &Option<PathBuf>, tile: gpui::Hsla) -> gpui::AnyElement {
+        let slot = div()
+            .flex_none()
+            .size(size::CHOOSER_THUMB)
+            .rounded(radius::mark())
+            .overflow_hidden();
+        match path.as_ref().and_then(|path| self.thumbs.get(path)) {
+            Some(Some(image)) => slot
+                .child(
+                    img(ImageSource::Render(Arc::clone(image)))
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                )
+                .into_any_element(),
+            _ => slot.bg(tile).into_any_element(),
+        }
+    }
+
     /// The visible rows of the chooser's list.
     fn clash_rows(
         &mut self,
@@ -501,6 +571,7 @@ impl Modal {
         let Some(chooser) = self.extras.chooser.clone() else {
             return Vec::new();
         };
+        self.load_thumbs(&chooser, range.clone(), cx);
         range
             .filter_map(|row| {
                 let data = chooser.rows.get(row)?;
@@ -525,6 +596,14 @@ impl Modal {
                         .cursor_pointer()
                         .when(here, |cell| cell.bg(colors.well))
                         .child(self.tick(on, here, cx))
+                        .child(self.thumb(
+                            if column == 0 {
+                                &data.incoming_path
+                            } else {
+                                &data.existing_path
+                            },
+                            colors.well,
+                        ))
                         .child(
                             div()
                                 .flex()

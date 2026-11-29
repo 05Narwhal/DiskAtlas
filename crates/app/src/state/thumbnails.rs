@@ -1019,7 +1019,7 @@ fn read_icns(fs: &dyn FileSystem, file: NodeId, never: &AtomicBool) -> Option<Ic
 }
 
 /// Turns a shrunk picture into the texture GPUI draws, and its cost in bytes.
-fn render_image(small: image::RgbaImage) -> Option<(Arc<RenderImage>, u64)> {
+pub(crate) fn render_image(small: image::RgbaImage) -> Option<(Arc<RenderImage>, u64)> {
     let (width, height) = (small.width(), small.height());
     let mut pixels = small.into_raw();
     // GPUI draws BGRA.

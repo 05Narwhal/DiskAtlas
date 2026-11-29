@@ -424,6 +424,8 @@ fn clash_row(
         incoming: clash_side(&clash.incoming),
         existing: clash_side(&clash.existing),
         same: clash.incoming.same_as(&clash.existing),
+        incoming_path: (!clash.incoming.dir).then(|| clash.from.clone()),
+        existing_path: (!clash.existing.dir).then(|| clash.to.clone()),
     }
 }
 

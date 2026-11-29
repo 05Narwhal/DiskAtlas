@@ -50,6 +50,13 @@ pub enum Step {
     },
     /// Items that were at these paths went to the Recycle Bin.
     Trashed { originals: Vec<PathBuf> },
+    /// `inner` (a copy or a move) put new files over old ones, and the old ones went to the
+    /// Recycle Bin: `binned` are the paths they had, which the new files have now. Undo takes
+    /// `inner` back and then brings the old files out of the bin; redo bins them again first.
+    Replaced {
+        inner: Box<Step>,
+        binned: Vec<PathBuf>,
+    },
     /// The sidebar changed from `before` to `after`. Applied on the UI thread by the caller.
     Sidebar {
         label: &'static str,
@@ -71,6 +78,29 @@ impl Step {
             Self::Copied { label, .. } => label,
             Self::Trashed { .. } => "Delete",
             Self::Sidebar { label, .. } => label,
+            Self::Replaced { inner, .. } => inner.label(),
+        }
+    }
+
+    /// This step, remembering which of `replaced` it put a new file over (the paths in its own
+    /// moves and copies); unchanged when none.
+    pub fn with_replaced(self, replaced: &[PathBuf]) -> Self {
+        let binned: Vec<PathBuf> = replaced
+            .iter()
+            .filter(|path| match &self {
+                Self::Moved { pairs } => pairs.iter().any(|(_, to)| to == *path),
+                Self::Copied { created, .. } => created.contains(path),
+                _ => false,
+            })
+            .cloned()
+            .collect();
+        if binned.is_empty() {
+            self
+        } else {
+            Self::Replaced {
+                inner: Box::new(self),
+                binned,
+            }
         }
     }
 
@@ -118,6 +148,12 @@ impl Step {
                 }
                 restore(originals)
             }
+            Self::Replaced { inner, binned } => {
+                // The old files are the newest bin entries now; the new files go there next.
+                let old = pick(binned)?;
+                inner.undo()?;
+                restore_picked(old)
+            }
             Self::Sidebar { .. } => Ok(()),
         }
     }
@@ -145,6 +181,18 @@ impl Step {
             // The copies went to the bin on undo; bring them back.
             Self::Copied { created, .. } => restore(created),
             Self::Trashed { originals } => send_to_bin(originals),
+            Self::Replaced { inner, binned } => match &**inner {
+                // The new copies are in the bin: note them, bin the old files, bring the copies.
+                Self::Copied { created, .. } => {
+                    let new = pick(created)?;
+                    send_to_bin(binned)?;
+                    restore_picked(new)
+                }
+                _ => {
+                    send_to_bin(binned)?;
+                    inner.redo()
+                }
+            },
             Self::Sidebar { .. } => Ok(()),
         }
     }
@@ -214,11 +262,29 @@ fn relocate(from: &Path, to: &Path) -> std::io::Result<()> {
 
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn restore(originals: &[PathBuf]) -> Result<(), String> {
-    crate::platform::com_thread::run(|| restore_inner(originals))
+    restore_picked(pick(originals)?)
+}
+
+/// Bin entries chosen with [`pick`].
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+type Picked = Vec<trash::TrashItem>;
+
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+fn restore_picked(chosen: Picked) -> Result<(), String> {
+    crate::platform::com_thread::run(|| {
+        trash::os_limited::restore_all(chosen).map_err(|error| error.to_string())
+    })
+}
+
+/// The newest bin entry of each of `originals`: chosen before anything else is binned, so a
+/// file binned later under the same path is not mistaken for it.
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+fn pick(originals: &[PathBuf]) -> Result<Picked, String> {
+    crate::platform::com_thread::run(|| pick_inner(originals))
 }
 
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
-fn restore_inner(originals: &[PathBuf]) -> Result<(), String> {
+fn pick_inner(originals: &[PathBuf]) -> Result<Picked, String> {
     let items = trash::os_limited::list().map_err(|error| error.to_string())?;
     // The newest bin entry per original path: what was just deleted.
     let mut chosen = Vec::new();
@@ -237,11 +303,24 @@ fn restore_inner(originals: &[PathBuf]) -> Result<(), String> {
             }
         }
     }
-    trash::os_limited::restore_all(chosen).map_err(|error| error.to_string())
+    Ok(chosen)
 }
 
 #[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
+type Picked = ();
+
+#[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
 fn restore(_originals: &[PathBuf]) -> Result<(), String> {
+    Err("Restore it from the Trash in Finder.".to_owned())
+}
+
+#[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
+fn pick(_originals: &[PathBuf]) -> Result<Picked, String> {
+    Err("Restore it from the Trash in Finder.".to_owned())
+}
+
+#[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
+fn restore_picked(_chosen: Picked) -> Result<(), String> {
     Err("Restore it from the Trash in Finder.".to_owned())
 }
 
@@ -305,6 +384,106 @@ mod tests {
     fn folder(n: u32) -> Step {
         Step::NewFolder {
             path: PathBuf::from(n.to_string()),
+        }
+    }
+
+    #[test]
+    fn a_step_remembers_only_the_replaced_paths_it_made() {
+        let copied = Step::Copied {
+            created: vec![PathBuf::from("d/a"), PathBuf::from("d/b")],
+            label: "Copy",
+        };
+        let moved = Step::Moved {
+            pairs: vec![(PathBuf::from("s/c"), PathBuf::from("d/c"))],
+        };
+        let replaced = [PathBuf::from("d/b"), PathBuf::from("d/c")];
+        let step = copied.clone().with_replaced(&replaced);
+        assert_eq!(step.label(), "Copy");
+        assert_eq!(
+            step,
+            Step::Replaced {
+                inner: Box::new(copied.clone()),
+                binned: vec![PathBuf::from("d/b")]
+            }
+        );
+        assert!(
+            matches!(moved.clone().with_replaced(&replaced), Step::Replaced { binned, .. } if binned == [PathBuf::from("d/c")])
+        );
+        assert_eq!(copied.clone().with_replaced(&[]), copied);
+    }
+
+    /// Replace a file by copying and by moving, undo and redo, against the real Recycle Bin: the
+    /// old file comes back with its own bytes, and the new one takes its place again on redo.
+    #[cfg(windows)]
+    #[test]
+    fn undo_of_a_replace_brings_the_binned_file_back() {
+        use crate::ops::merge::{Resolve, merge_dir};
+        use crate::ops::{Conflict, Copying};
+        for moving in [false, true] {
+            let temp = Temp::new(if moving {
+                "undo-rep-move"
+            } else {
+                "undo-rep-copy"
+            });
+            let tag = format!("atlas-undo-replace-{}-{moving}.txt", std::process::id());
+            let (from, to) = (temp.0.join("from"), temp.0.join("to"));
+            std::fs::create_dir_all(&from).unwrap();
+            std::fs::create_dir_all(&to).unwrap();
+            std::fs::write(from.join(&tag), b"new").unwrap();
+            std::fs::write(to.join(&tag), b"old").unwrap();
+            let mut resolve = Resolve::from(Conflict::Replace);
+            resolve.merge = true;
+            let (mut replaced, mut made, mut relocated) = (Vec::new(), Vec::new(), Vec::new());
+            merge_dir(&from, &to, moving, &resolve, &mut |what| {
+                match what {
+                    Copying::Replaced(path) => replaced.push(path.to_path_buf()),
+                    Copying::Made(path) => made.push(path.to_path_buf()),
+                    Copying::Relocated(a, b) => relocated.push((a.to_path_buf(), b.to_path_buf())),
+                    _ => {}
+                }
+                true
+            })
+            .unwrap();
+            assert_eq!(replaced, [to.join(&tag)]);
+            assert_eq!(std::fs::read(to.join(&tag)).unwrap(), b"new");
+            let step = if moving {
+                Step::Moved { pairs: relocated }
+            } else {
+                Step::Copied {
+                    created: made,
+                    label: "Copy",
+                }
+            }
+            .with_replaced(&replaced);
+            step.undo().unwrap();
+            assert_eq!(
+                std::fs::read(to.join(&tag)).unwrap(),
+                b"old",
+                "moving: {moving}"
+            );
+            if moving {
+                assert_eq!(std::fs::read(from.join(&tag)).unwrap(), b"new");
+            }
+            step.redo().unwrap();
+            assert_eq!(
+                std::fs::read(to.join(&tag)).unwrap(),
+                b"new",
+                "moving: {moving}"
+            );
+            step.undo().unwrap();
+            assert_eq!(
+                std::fs::read(to.join(&tag)).unwrap(),
+                b"old",
+                "moving: {moving}"
+            );
+            // Leave nothing of the test in the bin.
+            let _ = crate::platform::com_thread::run(|| {
+                let mine: Vec<_> = trash::os_limited::list()?
+                    .into_iter()
+                    .filter(|item| item.name.to_string_lossy() == tag)
+                    .collect();
+                trash::os_limited::purge_all(mine)
+            });
         }
     }
 

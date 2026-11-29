@@ -923,6 +923,11 @@ fn host_finished(job: &Job, items: &[HostPath], op: HostOp, done: &host_job::Don
             },
         });
     }
+    // The files a Replace binned: undo brings them back after it takes the new ones away.
+    let steps = steps
+        .into_iter()
+        .map(|step| step.with_replaced(&done.replaced))
+        .collect::<Vec<_>>();
     let mut folders = vec![job.dest.clone()];
     // A move changes where the items were too; a duplicate is made beside each item.
     if op != HostOp::Copy {

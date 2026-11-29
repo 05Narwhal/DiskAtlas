@@ -19,6 +19,7 @@
 //! window: what each combination of ticks means, the header boxes, "Skip N files with the same
 //! date and size", and the keyboard cursor.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use gpui::SharedString;
@@ -40,6 +41,9 @@ pub struct Row {
     pub existing: Side,
     /// Same size and modified time on both sides.
     pub same: bool,
+    /// Where each side is on disk, for its thumbnail; `None` for a folder.
+    pub incoming_path: Option<PathBuf>,
+    pub existing_path: Option<PathBuf>,
 }
 
 /// What the second step is asked to show, and where it leaves the answer.
