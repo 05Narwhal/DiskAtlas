@@ -38,22 +38,34 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnimationExt, AnyElement, Bounds, ClickEvent, Context, Div, EventEmitter, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, SharedString,
-    Stateful, Window, anchored, canvas, deferred, div, point, prelude::*, px, svg,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
+    ScrollWheelEvent, SharedString, Stateful, Window, anchored, canvas, deferred, div, point,
+    prelude::*, px, svg,
 };
 
 use crate::assets::icon;
 use crate::state::tab_drag::{DRAG_START, lefts, slot_for, torn};
+use crate::state::tab_scroll::{self, WheelStep};
 use crate::state::tabs::TabId;
 use crate::theme::{
     Colors, Icon, Theme, metrics,
     motion::{self, Tween},
     scale::{elevation, radius, size, space, text},
 };
+
+/// How near a viewport edge a dragged tab scrolls the strip, and how often it steps.
+const EDGE_ZONE: f32 = 24.0;
+const EDGE_PERIOD: Duration = Duration::from_millis(300);
+
+/// The strip's height: from the row's top padding down to its bottom edge, so the active plate
+/// joins the toolbar below and the viewport's clip does not cut that join.
+fn strip_height() -> f32 {
+    (f32::from(size::TAB_BAR) + f32::from(size::CONTROL)) / 2.0
+}
 
 /// One tab as the strip shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,6 +173,10 @@ struct Closing {
 #[derive(Default)]
 struct Layout {
     strip: Bounds<Pixels>,
+    /// The clip the tabs scroll in.
+    viewport: Bounds<Pixels>,
+    /// The row of tabs inside it, shifted left by the scroll.
+    content: Bounds<Pixels>,
     tabs: HashMap<TabId, Bounds<Pixels>>,
 }
 
@@ -182,6 +198,19 @@ struct Drag {
     torn: bool,
 }
 
+/// Where the overflowing strip is scrolled to: always a snap point, reached by a tween.
+#[derive(Debug, Clone, Copy, Default)]
+struct Scroll {
+    to: f32,
+    ease: Option<Ease>,
+}
+
+impl Scroll {
+    fn at(&self, now: Instant) -> f32 {
+        self.ease.map_or(self.to, |ease| ease.at(now))
+    }
+}
+
 /// The tabs and the `+` button.
 pub struct TabStrip {
     items: Vec<TabItem>,
@@ -200,6 +229,16 @@ pub struct TabStrip {
     press: Option<Press>,
     drag: Option<Drag>,
     menu: Option<(TabId, Point<Pixels>)>,
+    scroll: Scroll,
+    /// The arrows' presence, 0 (none) to 1 (both shown).
+    arrows: Ease,
+    /// Whether the tabs are past their least width and the strip scrolls.
+    overflow: bool,
+    wheel: WheelStep,
+    /// The active tab changed: scroll it into view once the arrows have settled.
+    reveal: bool,
+    /// When a dragged tab last scrolled the strip at an edge.
+    edge_at: Option<Instant>,
     reduced: bool,
     /// Whether the last frame was still moving: one frame more follows, to measure the rest.
     was_busy: bool,
@@ -221,6 +260,12 @@ impl TabStrip {
             press: None,
             drag: None,
             menu: None,
+            scroll: Scroll::default(),
+            arrows: Ease::new(0.0, 0.0, true),
+            overflow: false,
+            wheel: WheelStep::default(),
+            reveal: false,
+            edge_at: None,
             reduced: false,
             was_busy: false,
             started: false,
@@ -291,6 +336,10 @@ impl TabStrip {
                     tween: Tween::new(now, motion::timing_for(motion::QUICK, false)),
                 });
             }
+        }
+        let active = |items: &[TabItem]| items.iter().find(|item| item.active).map(|item| item.id);
+        if active(&self.items) != active(&items) {
+            self.reveal = true;
         }
         let live: HashSet<TabId> = items.iter().map(|item| item.id).collect();
         self.hover.retain(|id, _| live.contains(id));
@@ -417,7 +466,8 @@ impl TabStrip {
                     }
                 })
                 .collect();
-            let left = f32::from(at.x - drag.grab.x - strip.origin.x);
+            // Relative to the row of tabs, which the scroll has shifted.
+            let left = f32::from(at.x - drag.grab.x - self.layout.borrow().content.origin.x);
             let slot = slot_for(&widths, f32::from(space::S4), index, left);
             if slot != index {
                 cx.emit(TabRequest::Move(drag.id, slot));
@@ -481,14 +531,91 @@ impl TabStrip {
                     .flex_none()
                     .text_color(ink),
             )
+            // GPUI's `truncate` clips with no ellipsis (Y2 B1); this shapes again per layout.
             .child(
-                div()
+                crate::components::middle_text::end_line(title)
                     .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(ink)
-                    .child(title),
+                    .text_color(ink),
             )
+    }
+
+    /// Scrolls to the snap point `to`, tweened from where the strip shows now.
+    fn scroll_to(&mut self, to: f32) {
+        let from = self.scroll.at(Instant::now());
+        self.scroll = Scroll {
+            to,
+            ease: ((from - to).abs() > 0.5).then(|| Ease::new(from, to, self.reduced)),
+        };
+    }
+
+    /// The arrows and the wheel: one tab towards `dir` (negative: left).
+    fn step_scroll(&mut self, dir: i32) {
+        let view = f32::from(self.layout.borrow().viewport.size.width);
+        let to = tab_scroll::step(
+            self.scroll.to,
+            dir,
+            self.items.len(),
+            f32::from(size::TAB_WIDTH_MIN),
+            f32::from(space::S4),
+            view,
+        );
+        self.scroll_to(to);
+    }
+
+    /// One scroll arrow, `a` of the way in.
+    fn arrow(
+        &self,
+        dir: i32,
+        enabled: bool,
+        a: f32,
+        colors: Colors,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (path, id) = if dir < 0 {
+            (icon::BACK, "tab-arrow-left")
+        } else {
+            (icon::FORWARD, "tab-arrow-right")
+        };
+        let button = div()
+            .id(id)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(size::TAB_ARROW)
+            .h(size::TAB_NEW)
+            .rounded(radius::row())
+            .child(
+                svg()
+                    .path(path)
+                    .size(metrics::ICON_SMALL)
+                    .text_color(if enabled { colors.ink2 } else { colors.ink3 }),
+            );
+        let button = if enabled {
+            button
+                .cursor_pointer()
+                .hover(|style| style.bg(colors.hover))
+                .active(|style| style.bg(colors.field))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.step_scroll(dir);
+                    cx.notify();
+                }))
+        } else {
+            button
+        };
+        // The slot grows from nothing, so the tabs make room as the arrows fade in. It takes the
+        // pointer: the row under it is a window drag layer.
+        div()
+            .id(("tab-arrow-slot", usize::from(dir > 0)))
+            .flex()
+            .flex_none()
+            .items_center()
+            .overflow_hidden()
+            .w(px(f32::from(size::TAB_ARROW) * a))
+            .h(size::CONTROL)
+            .opacity(a)
+            .occlude()
+            .child(button)
     }
 
     /// Records where `id` was drawn, for the next frame's reading.
@@ -511,6 +638,7 @@ impl TabStrip {
         &self,
         item: &TabItem,
         offset: f32,
+        overflow: bool,
         colors: Colors,
         reduced: bool,
         cx: &mut Context<Self>,
@@ -546,7 +674,19 @@ impl TabStrip {
         };
 
         let group = SharedString::from(format!("tab-{}", id.0));
-        let close_visible = item.active || hovered;
+        // A narrow tab has no room for a close button at rest: it shows on hover only, over the
+        // title's end with the tab's own fill behind it.
+        let narrow = overflow || self.width_of(id) < f32::from(size::TAB_NARROW);
+        let close_visible = if narrow {
+            hovered
+        } else {
+            item.active || hovered
+        };
+        let close_fill = if item.active {
+            colors.chrome
+        } else {
+            hover_fill
+        };
         let close = div()
             .id(("tab-close", id.0))
             .flex()
@@ -578,11 +718,18 @@ impl TabStrip {
             .left(px(offset))
             .flex()
             .flex_row()
-            .flex_shrink()
             .items_center()
             .gap(space::S8)
-            .w(size::TAB_WIDTH)
-            .min_w(size::TAB_WIDTH_MIN)
+            .map(|tab| {
+                if overflow {
+                    // Past the least width the tabs stop shrinking and the strip scrolls.
+                    tab.flex_none().w(size::TAB_WIDTH_MIN)
+                } else {
+                    tab.flex_shrink()
+                        .w(size::TAB_WIDTH)
+                        .min_w(size::TAB_WIDTH_MIN)
+                }
+            })
             .h(size::CONTROL)
             .pl(space::S12)
             .pr(space::S4)
@@ -590,7 +737,9 @@ impl TabStrip {
             .when_some(fill, |tab, fill| tab.bg(fill))
             .overflow_hidden()
             .cursor_pointer()
-            .occlude()
+            // The row under the strip is a window drag layer, so a tab takes the pointer, but
+            // lets the wheel through to the strip's scroll.
+            .block_mouse_except_scroll()
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                 this.hover.insert(id, *over);
                 cx.notify();
@@ -635,10 +784,22 @@ impl TabStrip {
                 colors,
             ))
             // Absent, not transparent, while hidden: a button nobody can see takes no click.
-            .child(if close_visible {
-                close.into_any_element()
-            } else {
-                div().flex_none().size(size::TAB_CLOSE).into_any_element()
+            .child(match (close_visible, narrow) {
+                (true, true) => div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .flex()
+                    .items_center()
+                    .pr(space::S4)
+                    .pl(space::S4)
+                    .bg(close_fill)
+                    .child(close)
+                    .into_any_element(),
+                (true, false) => close.into_any_element(),
+                (false, true) => div().into_any_element(),
+                (false, false) => div().flex_none().size(size::TAB_CLOSE).into_any_element(),
             })
     }
 
@@ -668,7 +829,17 @@ impl TabStrip {
         let theme = Theme::get(cx);
         let mut left = f32::from(drag.pointer.x - drag.grab.x - strip.origin.x);
         if !drag.torn {
-            left = left.clamp(0.0, (f32::from(strip.size.width) - drag.width).max(0.0));
+            // Within the viewport while the strip scrolls, else within the strip.
+            let (from, room) = if self.overflow {
+                let view = self.layout.borrow().viewport;
+                (
+                    f32::from(view.origin.x - strip.origin.x),
+                    f32::from(view.size.width),
+                )
+            } else {
+                (0.0, f32::from(strip.size.width))
+            };
+            left = left.clamp(from, from + (room - drag.width).max(0.0));
         }
         let top = f32::from(drag.pointer.y - drag.grab.y - strip.origin.y);
         deferred(
@@ -803,6 +974,81 @@ impl Render for TabStrip {
         self.slides.retain(|_, ease| ease.running(now));
         busy |= !self.closing.is_empty() || !self.slides.is_empty();
 
+        // Overflow: the tabs do not fit at their least width. The arrows' share is added back to
+        // the viewport, or the arrows appearing would shrink it and flip the mode again.
+        let (n, min, gap) = (
+            self.items.len(),
+            f32::from(size::TAB_WIDTH_MIN),
+            f32::from(space::S4),
+        );
+        let view = f32::from(self.layout.borrow().viewport.size.width);
+        let arrow_w = f32::from(size::TAB_ARROW);
+        let arrows_in = self.arrows.at(now);
+        // Unmeasured (the first frame) is not overflow.
+        let overflow =
+            view > 0.0 && tab_scroll::overflows(n, min, gap, view + 2.0 * arrow_w * arrows_in);
+        if overflow != self.overflow {
+            self.overflow = overflow;
+            self.arrows = Ease::new(arrows_in, if overflow { 1.0 } else { 0.0 }, reduced);
+            if !overflow {
+                self.scroll = Scroll::default();
+            }
+            // The tabs change width this frame; measure them again next.
+            busy = true;
+        }
+        let arrows_busy = self.arrows.running(now);
+        busy |= arrows_busy;
+        if overflow && !arrows_busy {
+            // The viewport, the count or the active tab changed: rest on a snap point again.
+            let to = tab_scroll::snap(self.scroll.to, n, min, gap, view);
+            let to = match self.items.iter().position(|item| item.active) {
+                Some(index) if self.reveal => tab_scroll::reveal(to, index, n, min, gap, view),
+                _ => to,
+            };
+            self.reveal = false;
+            if (to - self.scroll.to).abs() > 0.5 {
+                self.scroll_to(to);
+            }
+        } else if !overflow && !arrows_busy {
+            self.reveal = false;
+        }
+        // A tab dragged to an edge scrolls the strip a tab at a time, also with the pointer
+        // still.
+        let edge = self
+            .drag
+            .as_ref()
+            .filter(|drag| !drag.torn)
+            .and_then(|drag| {
+                let viewport = self.layout.borrow().viewport;
+                let (left, right) = (
+                    f32::from(viewport.origin.x),
+                    f32::from(viewport.origin.x + viewport.size.width),
+                );
+                let x = f32::from(drag.pointer.x);
+                if x < left + EDGE_ZONE {
+                    Some(-1)
+                } else if x > right - EDGE_ZONE {
+                    Some(1)
+                } else {
+                    None
+                }
+            });
+        match edge.filter(|_| overflow && !arrows_busy) {
+            Some(dir) => {
+                busy = true;
+                if self
+                    .edge_at
+                    .is_none_or(|at| now.saturating_duration_since(at) >= EDGE_PERIOD)
+                {
+                    self.edge_at = Some(now);
+                    self.step_scroll(dir);
+                }
+            }
+            None => self.edge_at = None,
+        }
+        let scrolled = if overflow { self.scroll.at(now) } else { 0.0 };
+        busy |= overflow && self.scroll.ease.is_some_and(|ease| ease.running(now));
+
         let dragged = self.drag.as_ref().map(|drag| drag.id);
         let mut children: Vec<AnyElement> = Vec::new();
         let mut lifted = None;
@@ -816,12 +1062,17 @@ impl Render for TabStrip {
                 continue;
             }
             let offset = self.slides.get(&item.id).map_or(0.0, |ease| ease.at(now));
-            let tab = self.tab(item, offset, colors, reduced, cx);
+            let tab = self.tab(item, offset, overflow, colors, reduced, cx);
             // A new tab grows in from nothing. The key is the tab's own, so the element ids under
             // it stay the same for its life.
             let growing = self.fresh.get(&item.id).is_some_and(|since| {
                 since.elapsed() <= motion::STANDARD.duration.saturating_mul(2)
             });
+            let to_width = if overflow {
+                min
+            } else {
+                f32::from(size::TAB_WIDTH)
+            };
             children.push(if growing {
                 div()
                     .flex()
@@ -829,10 +1080,8 @@ impl Render for TabStrip {
                     .flex_shrink()
                     .overflow_hidden()
                     .child(tab)
-                    .with_animation(("tab-grow", item.id.0), grow.clone(), |frame, t| {
-                        frame
-                            .w(px(motion::lerp(0.0, f32::from(size::TAB_WIDTH), t)))
-                            .opacity(t)
+                    .with_animation(("tab-grow", item.id.0), grow.clone(), move |frame, t| {
+                        frame.w(px(motion::lerp(0.0, to_width, t))).opacity(t)
                     })
                     .into_any_element()
             } else {
@@ -862,14 +1111,14 @@ impl Render for TabStrip {
 
         // The plate: under the active tab (or the slot of the dragged one), sliding from where it
         // was after a switch.
-        let strip = self.layout.borrow().strip;
+        let content = self.layout.borrow().content;
         let target = self
             .items
             .iter()
             .find(|item| item.active)
             .and_then(|item| self.layout.borrow().tabs.get(&item.id).copied())
             .map(|bounds| Span {
-                left: f32::from(bounds.origin.x - strip.origin.x),
+                left: f32::from(bounds.origin.x - content.origin.x),
                 width: f32::from(bounds.size.width),
             });
         let shown = target.map(|target| match self.plate {
@@ -897,9 +1146,7 @@ impl Render for TabStrip {
                 .left(px(span.left))
                 .w(px(span.width))
                 // Down to the row's bottom edge, so the active tab joins the toolbar below it.
-                .h(px(
-                    (f32::from(size::TAB_BAR) + f32::from(size::CONTROL)) / 2.
-                ))
+                .h(px(strip_height()))
                 .rounded_t(radius::row())
                 .bg(colors.chrome)
         });
@@ -943,6 +1190,87 @@ impl Render for TabStrip {
             .menu
             .map(|(id, at)| self.context_menu(id, at, window, colors, cx));
 
+        // The tabs sit in a row that the viewport clips; the scroll moves the row.
+        let content_layout = Rc::clone(&self.layout);
+        let content_canvas = canvas(
+            move |bounds, _, _| {
+                content_layout.borrow_mut().content = bounds;
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        let row = div()
+            .id("tab-row-inner")
+            .relative()
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(space::S4)
+            .left(px(-scrolled))
+            .map(|row| {
+                if overflow {
+                    row.flex_none()
+                        .w(px(tab_scroll::content_width(n, min, gap)))
+                } else {
+                    row.flex_shrink().min_w_0()
+                }
+            })
+            .child(content_canvas)
+            .children(plate)
+            .children(children);
+        let viewport_layout = Rc::clone(&self.layout);
+        let viewport_canvas = canvas(
+            move |bounds, _, _| {
+                viewport_layout.borrow_mut().viewport = bounds;
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        let viewport = div()
+            .id("tab-viewport")
+            .relative()
+            .flex()
+            .flex_row()
+            .flex_shrink()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+                if !this.overflow {
+                    return;
+                }
+                // A vertical wheel scrolls the strip too; down or right goes towards the end.
+                let delta = event.delta.pixel_delta(window.line_height());
+                let amount = if delta.x.abs() > delta.y.abs() {
+                    delta.x
+                } else {
+                    delta.y
+                };
+                cx.stop_propagation();
+                let dir = this.wheel.push(-f32::from(amount));
+                if dir != 0 {
+                    this.step_scroll(dir);
+                    cx.notify();
+                }
+            }))
+            .child(viewport_canvas)
+            .child(row);
+
+        let max = tab_scroll::max_offset(n, min, gap, view);
+        let arrows = (arrows_in > 0.001 || overflow).then(|| {
+            (
+                self.arrow(-1, self.scroll.to > 0.5, arrows_in, colors, cx),
+                self.arrow(1, self.scroll.to < max - 0.5, arrows_in, colors, cx),
+            )
+        });
+        let (left_arrow, right_arrow) = arrows.unzip();
+
         div()
             .id("tab-strip")
             .relative()
@@ -950,31 +1278,43 @@ impl Render for TabStrip {
             .flex_row()
             .flex_shrink()
             .min_w_0()
-            .h(size::CONTROL)
-            .items_center()
-            .gap(space::S4)
+            .h(px(strip_height()))
+            // The row centres this: its top margin makes the strip end at the row's bottom edge.
+            .mt(size::TAB_BAR - px(strip_height()))
+            .items_start()
             .child(strip_canvas)
-            .children(plate)
-            .children(children)
+            .children(left_arrow)
+            .child(viewport)
+            .children(right_arrow)
             .child(
                 div()
-                    .id("tab-new")
                     .flex()
                     .flex_none()
                     .items_center()
-                    .justify_center()
-                    .size(size::TAB_NEW)
-                    .rounded(radius::row())
-                    .cursor_pointer()
-                    .occlude()
-                    .hover(|style| style.bg(colors.hover))
-                    .active(|style| style.bg(colors.field))
-                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(TabRequest::New)))
+                    .h(size::CONTROL)
+                    .ml(space::S4)
                     .child(
-                        svg()
-                            .path(icon::PLUS)
-                            .size(metrics::ICON_SMALL)
-                            .text_color(colors.ink2),
+                        div()
+                            .id("tab-new")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(size::TAB_NEW)
+                            .rounded(radius::row())
+                            .cursor_pointer()
+                            .occlude()
+                            .hover(|style| style.bg(colors.hover))
+                            .active(|style| style.bg(colors.field))
+                            .on_click(
+                                cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(TabRequest::New)),
+                            )
+                            .child(
+                                svg()
+                                    .path(icon::PLUS)
+                                    .size(metrics::ICON_SMALL)
+                                    .text_color(colors.ink2),
+                            ),
                     ),
             )
             .children(lifted)

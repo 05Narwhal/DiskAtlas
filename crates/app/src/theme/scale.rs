@@ -86,10 +86,14 @@ pub mod size {
     pub const TOP_BAR: Pixels = px(48.);
     /// The tab strip row above the top bar (y1 item 14).
     pub const TAB_BAR: Pixels = px(40.);
-    /// A tab's width when there is room, and the least it shrinks to.
-    pub const TAB_WIDTH: Pixels = px(220.);
+    /// A tab's width when there is room (Explorer's, y2 item 16).
+    pub const TAB_WIDTH: Pixels = px(240.);
     /// The narrowest a tab gets before the strip stops shrinking it.
     pub const TAB_WIDTH_MIN: Pixels = px(96.);
+    /// Below this width a tab shows its close button only on hover.
+    pub const TAB_NARROW: Pixels = px(120.);
+    /// The scroll arrows' width at either end of an overflowing strip.
+    pub const TAB_ARROW: Pixels = px(24.);
     /// Empty drag area kept between the last tab (and the `+`) and the window controls.
     pub const TAB_DRAG_GAP: Pixels = px(48.);
     /// A tab's close button.
