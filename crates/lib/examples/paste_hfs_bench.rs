@@ -44,7 +44,9 @@ fn fill(path: &Path, len: u64) {
         return;
     }
     let mut file = File::create(path).expect("create host file");
-    let chunk: Vec<u8> = (0..1 << 20).map(|i: u32| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    let chunk: Vec<u8> = (0..1 << 20)
+        .map(|i: u32| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
     let mut left = len;
     while left > 0 {
         let n = usize::try_from(left.min(chunk.len() as u64)).expect("chunk");
@@ -53,10 +55,14 @@ fn fill(path: &Path, len: u64) {
     }
 }
 
-fn fresh(path: &Path, bytes: u64) -> Arc<dyn FileSystem> {
+fn fresh(path: &Path, bytes: u64, journaled: bool) -> Arc<dyn FileSystem> {
     let total_blocks = u32::try_from(bytes / 4096).expect("size");
     let image = blank(&Blank {
         total_blocks,
+        journal: journaled.then(|| atlas_hfsplus::test_blank::BlankJournal {
+            size: 8 << 20,
+            ..atlas_hfsplus::test_blank::BlankJournal::default()
+        }),
         ..Blank::default()
     });
     File::create(path)
@@ -67,8 +73,28 @@ fn fresh(path: &Path, bytes: u64) -> Arc<dyn FileSystem> {
     mount_writable(Arc::clone(&target), content, local_utc_offset_secs()).expect("mount")
 }
 
-fn paste(fs: &dyn FileSystem, from: &Path, names: &[String]) -> u64 {
+fn paste(fs: &dyn FileSystem, from: &Path, names: &[String], batched: bool) -> u64 {
     let w = fs.writer().expect("writer");
+    let mut bytes = 0;
+    if batched {
+        // As the app's `copy_in` does: one commit for many files.
+        w.batch(&mut |b| {
+            bytes = paste_with(b, fs, from, names);
+            Ok(())
+        })
+        .expect("batch");
+    } else {
+        bytes = paste_with(w, fs, from, names);
+    }
+    bytes
+}
+
+fn paste_with(
+    w: &dyn disk_atlas_lib::fs::FileSystemWrite,
+    fs: &dyn FileSystem,
+    from: &Path,
+    names: &[String],
+) -> u64 {
     let mut bytes = 0;
     for name in names {
         let path = from.join(name);
@@ -102,9 +128,9 @@ fn main() {
     }
     let image = dir.join("bench.img");
 
-    let fs = fresh(&image, (big_mib << 20) + (64 << 20));
+    let fs = fresh(&image, (big_mib << 20) + (64 << 20), false);
     let t = Instant::now();
-    let bytes = paste(fs.as_ref(), &dir, &["big.bin".to_owned()]);
+    let bytes = paste(fs.as_ref(), &dir, &["big.bin".to_owned()], true);
     fs.writer().expect("writer").close().expect("close");
     let e = t.elapsed();
     println!(
@@ -113,13 +139,25 @@ fn main() {
     );
     drop(fs);
 
-    let fs = fresh(&image, 256 << 20);
-    let t = Instant::now();
-    let bytes = paste(fs.as_ref(), &dir.join("small"), &small_names);
-    fs.writer().expect("writer").close().expect("close");
-    let e = t.elapsed();
-    println!(
-        "small: {small} files, {bytes} bytes in {e:?} ({:.0} files/s)",
-        small as f64 / e.as_secs_f64()
-    );
+    for (journaled, batched) in [(false, false), (false, true), (true, false), (true, true)] {
+        let fs = fresh(&image, 256 << 20, journaled);
+        let t = Instant::now();
+        let bytes = paste(fs.as_ref(), &dir.join("small"), &small_names, batched);
+        fs.writer().expect("writer").close().expect("close");
+        let e = t.elapsed();
+        println!(
+            "small ({}, {}): {small} files, {bytes} bytes in {e:?} ({:.0} files/s)",
+            if journaled {
+                "journaled 8 MiB"
+            } else {
+                "plain"
+            },
+            if batched {
+                "batched"
+            } else {
+                "one commit each"
+            },
+            small as f64 / e.as_secs_f64()
+        );
+    }
 }

@@ -224,70 +224,69 @@ impl HfsWriter {
         self.dirty.store(true, Ordering::Release);
         let mut made: Vec<Option<NodeId>> = Vec::with_capacity(plan.items.len());
         let mut done = 0u64;
-        for (index, item) in plan.items.iter().enumerate() {
-            let name = names.get(index).map_or("", String::as_str);
-            let parent = match item.parent {
-                None => Some(dir),
-                Some(p) => made.get(p).copied().flatten(),
-            };
-            let Some(parent) = parent.filter(|_| !skipped.get(index).copied().unwrap_or(true))
-            else {
-                report.skipped_names = report.skipped_names.saturating_add(1);
-                made.push(None);
-                continue;
-            };
-            let report_progress = |bytes: u64, files: u64| {
-                progress(CopyInProgress {
-                    bytes_done: bytes,
-                    total_bytes: plan.bytes,
-                    files_done: files,
-                    current: name,
-                })
-            };
-            if !report_progress(done, report.files) {
-                return Err(Error::Cancelled);
-            }
-            let node = if item.is_dir {
-                let node = writer.create_dir(parent, name, &NewTimes::default())?;
-                report.folders = report.folders.saturating_add(1);
-                node
-            } else {
-                let file =
-                    File::open(&item.path).map_err(|e| host_error("opening", &item.path, e))?;
-                let modified = file
-                    .metadata()
-                    .and_then(|md| md.modified())
-                    .ok()
-                    .map(Timestamp::from_system_time);
-                let times = NewTimes {
-                    created: None,
-                    modified,
+        // One commit for many files, not one per file (`FileSystemWrite::batch`): what is
+        // finished when a cancel or an error ends the loop is committed too.
+        writer.batch(&mut |w| {
+            for (index, item) in plan.items.iter().enumerate() {
+                let name = names.get(index).map_or("", String::as_str);
+                let parent = match item.parent {
+                    None => Some(dir),
+                    Some(p) => made.get(p).copied().flatten(),
                 };
-                let mut reader = BufReader::with_capacity(256 * 1024, file);
-                let (base, files) = (done, report.files);
-                let node = writer.create_file(
-                    parent,
-                    name,
-                    &mut reader,
-                    item.size,
-                    &times,
-                    &mut |sent| {
-                        if report_progress(base.saturating_add(sent), files) {
-                            ControlFlow::Continue(())
-                        } else {
-                            ControlFlow::Break(())
-                        }
-                    },
-                )?;
-                done = done.saturating_add(item.size);
-                report.files = report.files.saturating_add(1);
-                node
-            };
-            if item.parent.is_none() {
-                report.names.push(name.to_owned());
+                let Some(parent) = parent.filter(|_| !skipped.get(index).copied().unwrap_or(true))
+                else {
+                    report.skipped_names = report.skipped_names.saturating_add(1);
+                    made.push(None);
+                    continue;
+                };
+                let report_progress = |bytes: u64, files: u64| {
+                    progress(CopyInProgress {
+                        bytes_done: bytes,
+                        total_bytes: plan.bytes,
+                        files_done: files,
+                        current: name,
+                    })
+                };
+                if !report_progress(done, report.files) {
+                    return Err(Error::Cancelled);
+                }
+                let node = if item.is_dir {
+                    let node = w.create_dir(parent, name, &NewTimes::default())?;
+                    report.folders = report.folders.saturating_add(1);
+                    node
+                } else {
+                    let file =
+                        File::open(&item.path).map_err(|e| host_error("opening", &item.path, e))?;
+                    let modified = file
+                        .metadata()
+                        .and_then(|md| md.modified())
+                        .ok()
+                        .map(Timestamp::from_system_time);
+                    let times = NewTimes {
+                        created: None,
+                        modified,
+                    };
+                    let mut reader = BufReader::with_capacity(256 * 1024, file);
+                    let (base, files) = (done, report.files);
+                    let node =
+                        w.create_file(parent, name, &mut reader, item.size, &times, &mut |sent| {
+                            if report_progress(base.saturating_add(sent), files) {
+                                ControlFlow::Continue(())
+                            } else {
+                                ControlFlow::Break(())
+                            }
+                        })?;
+                    done = done.saturating_add(item.size);
+                    report.files = report.files.saturating_add(1);
+                    node
+                };
+                if item.parent.is_none() {
+                    report.names.push(name.to_owned());
+                }
+                made.push(Some(node));
             }
-            made.push(Some(node));
-        }
+            Ok(())
+        })?;
         report.bytes = done;
         Ok(report)
     }

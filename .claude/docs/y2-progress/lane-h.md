@@ -54,17 +54,30 @@ Worktree `.worktrees/y2-h`, branch `y2-h-hfs`. Order: H2, H3, H1 (after U1 on `d
 
 **Next**: H4 (paste into a writable HFS volume). H1 waits for Y2 U1 on `dev`.
 
-## H4: paste into a writable HFS volume (2026-11-28) — PARTLY DONE, usage limit hit
+## H4: paste into a writable HFS volume (2026-11-28 / 2026-11-29) — DONE
 
-**Found (no code needed for the paste itself)**: the path already exists end to end: `Plan::HostToPhone` -> `copy_to_device` -> `HfsWriter::copy_in` -> `create_file` -> `write_new_fork`, streamed through a 256 KiB reader, no staging, under the "Enable writing" confirmation.
+**Found**: the paste path already existed end to end (`Plan::HostToPhone` -> `copy_to_device` -> `HfsWriter::copy_in` -> `create_file` -> `write_new_fork`, a 256 KiB reader, no staging, under the "Enable writing" confirmation). The slow part was one commit per file (~5 flushes plus a re-mount for the reader).
 
-**Measured** (release, `crates/lib/examples/paste_hfs_bench.rs`, scratch `X:\disk-atlas-testing\h4`, plain HFS+, engine-level loop like `copy_in`): 1 GiB file in **1.82 s (591 MB/s)**; 2,000 x 4 KiB files in the root in **8.4 s (238 files/s)**. The small-file cost is the per-file commit in `atlas-hfsplus` (`transact` -> `commit`: ~5 flushes plus a re-`mount` for the reader, per file).
+**Built**
+- `atlas-fs-core` (`26356e9`): `FileSystemWrite::batch(&self, f)`, default runs `f` on a forwarding wrapper (`Forward`; every new defaulted trait method must be forwarded there, noted in the code).
+- `atlas-hfsplus` (`1f5a8ec`): `HfsPlusWrite::batch` hands the closure a `Batch` whose `create_dir`, `create_dir_as` and `create_file` defer their commit (`transact_with(defer)`; `Volume.pending`, `pending_snap`). Committed at: the batch's end (always, also after an error or a cancel), any other call (rename, remove, overwrite, `write_support`, `close`), 256 creations, a quarter of the journal's room in dirty bytes (journaled), and before a file of 32 MiB or more (so the folder listing does not wait on a long copy). A pending commit that wrote nothing (journal cannot hold it) puts all pending creations back and returns the error; one that wrote something sets `failed` as before. A failed operation inside a batch rolls back only itself.
+- App: `HfsWriter::copy_in` runs its loop inside `writer.batch(...)`.
+- Tests (`atlas-hfsplus`, 7 new): 1,002 files in 4-8 commits and checker-clean on plain and HFSX, journaled batch split by a 96 KiB ring, cancel mid-batch, refused names between good files, other calls commit first, failing commit at the end refuses what follows, a pending commit the journal cannot hold rolls back 40 pending creations (catalog split and growth) and the writer carries on. Ignored `write_batch_fsck_images`.
+- **`fsck.hfsplus -fn` in WSL**: `batch-plain.img` and `batch-hfsx.img` (three batches of 700 files and 2 folders, catalog grown from 3 nodes) both "appear to be OK", rc 0 (`X:\disk-atlas-testingsck-h4`).
 
-**Plan settled with the advisor (call 1), not built**
-- `atlas-fs-core`: default method `FileSystemWrite::batch(&self, f: &mut dyn FnMut(&dyn FileSystemWrite) -> Result<()>) -> Result<()>` (default `f(self)`), so the shared working copies stay green.
-- `atlas-hfsplus`: `HfsPlusWrite::batch` passes a thin `Batch` wrapper whose `create_dir` / `create_file` use `transact_with(defer = true)`; `Volume.pending` counts deferred ops. Any ordinary trait call, `close`, and the end of `batch` commit everything pending (a commit already commits all dirty state). Cap by op count (~256) and, on a journaled volume, by estimated transaction size (dirty tree nodes x node size + dirty bitmap pieces) <= `room()/4`, committing *before* the next op when over. A failed deferred commit with disk touched sets `failed`; `batch` returns the closure's error first, else the commit error, else `failed`. Cancel: the cancelled file rolls back to its own snapshot, the batch end commits the finished files.
-- App: `HfsWriter::copy_in` wraps its loop in `writer.batch(...)`.
-- Tests wanted: many files in one batch read back plus `fsck.hfsplus -fn` (plain and HFSX); cancel mid-batch; flush failure at batch end; journal split with `limit_room`; layout `many/a` + `many/b` (1,000 each), plain and journaled; timing from an `#[ignore]` test in `hfs_writer.rs`; a plain host copy of `big.bin` on X: as the 591 MB/s reference.
-- Classic HFS (`atlas-hfs`) keeps the default (per-file commit) for now.
+**Measured** (release, `crates/lib/examples/paste_hfs_bench.rs`, scratch `X:\disk-atlas-testing\h4`, engine loop like `copy_in`, other lanes were building at the same time so absolute numbers are noisy):
 
-**Left**: everything under "Plan" above (no engine or app code written yet; the atlas working copies are untouched). Only the bench example and this note are committed. Advisor calls: 1 (after the reading); moment 3 (before commit) still due for the engine change.
+| Paste | Before | After (batched) |
+|---|---|---|
+| 2,000 x 4 KiB files in the root, plain HFS+ | 11.9 s (168 files/s) | 0.46 s (4,344 files/s), 26x |
+| the same, journaled with an 8 MiB journal | 11.4 s (176 files/s) | 0.47 s (4,271 files/s), 24x |
+| 1 GiB file, plain | 1.23 s (867 MB/s; earlier run 1.82 s, 591 MB/s) | not changed by batching |
+
+The 1 GiB number is warm-cache and varies 591-873 MB/s between runs; a same-volume `Copy-Item` of the same file on X: took 0.54 s (1,970 MB/s, also cache-hot). The paste into the image is about 2.3x slower than the host copy: **not at parity**, and not part of H4's bar. Left for a later session: the 1 GiB path is the extent allocation plus a 256 KiB `BufReader` into `write_at` (a profile is needed before changing it).
+Not measured: the app-level `copy_in` on a real image (the app crate has no `test-util` dev-dependency on `atlas-hfsplus`); the 2,000-file tree of `make_big_hfs` as nested folders (the engine test covers `many/sub` layouts).
+
+**Visible change**: while a paste runs, new items show in the listing in steps of up to 256 (or when a 32 MiB file starts), not one by one; the progress counter is unaffected.
+
+**Advisor calls (H4)**: 2. (1) After the reading: batch design above. (2) Before the commit: asked for the multi-op rollback test (added), honest measurements (recorded), the journaled run (added), the `Forward` comment (added). Suggested returning the flush error rather than `Cancelled` when the final flush fails: not done (the writer then refuses everything and the next operation says why).
+
+**Also this session**: a `where Self: Sized` compile break in `atlas-fs-core` (an uncommitted half-edit seen by lanes L and T) was fixed within minutes (`Forward`), both lanes told.
