@@ -263,6 +263,20 @@ pub fn check_writable(
     start: u64,
     len: u64,
 ) -> Result<()> {
+    check_writable_with(source, disk, volumes, start, len, true)
+}
+
+/// [`check_writable`] with the choice of accepting an APFS partition. macOS
+/// devices say `false`: macOS mounts and writes APFS disks itself (Y3 F3,
+/// APFS design §8, images only).
+pub fn check_writable_with(
+    source: &dyn BlockSource,
+    disk: &Path,
+    volumes: &[VolumeEntry],
+    start: u64,
+    len: u64,
+    allow_apfs: bool,
+) -> Result<()> {
     let refuse = |reason: &'static str| Error::ReadOnly {
         reason: reason.into(),
     };
@@ -297,6 +311,15 @@ pub fn check_writable(
                 }
                 _ => &[],
             };
+            if !allow_apfs
+                && entries
+                    .iter()
+                    .any(|e| e.start == start && e.len == len && e.kind == WriteKind::Apfs)
+            {
+                return Err(refuse(
+                    "macOS writes APFS disks itself: use Finder or diskutil, not Disk Atlas",
+                ));
+            }
             check_write_range(
                 layout,
                 on_disk,

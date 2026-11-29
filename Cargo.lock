@@ -2185,11 +2185,13 @@ dependencies = [
  "notify",
  "quick-xml 0.41.0",
  "rayon",
+ "rustix 1.1.6",
  "serde_json",
  "sevenz-rust2",
  "tar",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
+ "zbus",
  "zip",
  "zstd",
 ]

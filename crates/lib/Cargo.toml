@@ -88,5 +88,17 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Time",
 ] }
 
+[target.'cfg(unix)'.dependencies]
+# Raw devices on Linux and macOS (Y3 F3, `io/device/posix.rs`): the open flags (O_EXCL, O_SYNC) as
+# typed bits, and on macOS the descriptor that `authopen` sends back over a socket (SCM_RIGHTS),
+# received as an owned fd so this crate needs no `unsafe`. MIT OR Apache-2.0, 1.1.6 (already in
+# the lock through gpui's dependencies), maintained.
+rustix = { version = "1", features = ["fs", "net"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# `Block.OpenDevice`, `Filesystem.Unmount` and `Filesystem.Mount` of udisks2 (`io/device/udisks.rs`),
+# blocking API only; the same workspace dependency the app's portal service uses.
+zbus.workspace = true
+
 [lints]
 workspace = true

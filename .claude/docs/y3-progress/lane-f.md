@@ -37,3 +37,16 @@
 - unverified: the helper guard was not driven against a real offline NTFS, BitLocker or APFS partition on a physical disk (only pure and in-memory tests) -> hand-check
 - unverified: a fixed VHD that Windows made (`New-VHD -Fixed`) was not opened by `VhdTarget` (check-ntfs `-Make` has not been run) -> chkdsk
 - unverified: the `VhdTarget` / `UdifTarget` additions to the two fuzz targets compiled only, not run -> Z
+
+## F3: Linux and macOS write targets (2026-11-29)
+
+**Done** (the engine side). `disk-atlas-lib` `io/device/`: `device::open` and `open_writable` on Linux and macOS (read-only look, the guard, then the write handle; a refusal never gets a write handle), `mounted_volumes`, `unmount`, `mount`. Linux: sysfs geometry, mounted/swap/holder check that fails closed, `O_EXCL | O_SYNC`, udisks2 (`OpenDevice`, `Unmount`, `Mount`) when the direct open is denied. macOS: `authopen` (no `-w`, see the design), `diskutil`, APFS refused on devices. Dependencies: `rustix` (unix), `zbus` (Linux). Design notes under "Changes during build" (F3).
+- Driven: Linux loop-device run in WSL as root (`tools/y3/f3-loop-test.sh`): opens, writes stay in range, refusals, mounted refusal. 60 `io::device` tests pass on Windows (the pure parsers: mountinfo, swaps, `mount`, plist, authopen arguments); Linux `clippy` clean for `crates/lib`; Windows clippy clean; macOS **type-checks** (`cargo check --target x86_64-apple-darwin` with the C compiler stubbed for the `-sys` build scripts), never run.
+- Advisor moment 1 held (the plan; its points 1-8 followed). Moment 3 (before the fast-forward) not held: the session was stopped at 88% usage; the Linux path is `unsafe`-free and the shared guard change is `check_writable_with`.
+
+**Open.**
+- unverified: the macOS target (`authopen`, `diskutil`, the `SCM_RIGHTS` receive) was only type-checked, never run on a Mac -> hand-check
+- unverified: the udisks2 path (`Block.OpenDevice` with `flags` = `O_SYNC | O_EXCL`, `Unmount`, `Mount`) built, not run (WSL has no systemd/udisks2); udisks may reject the `flags` option -> hand-check
+- unverified: the kernel's `O_EXCL` refusal (a mounted partition while opening the whole disk) was not tested apart from our own mount check; the direct-open AccessDenied path for a non-root user was not run -> hand-check
+- unverified: `cargo test --workspace` and the app were not run after this change (lib only), and the new guard path `check_writable_with` has no macOS APFS test -> Z
+- missing: Linux and macOS disk listing (`device::list`) and the app wiring (Unmount button, macOS unmount in the confirmation flow, remount on Turn writing off) -> Julian e1129185927dd6

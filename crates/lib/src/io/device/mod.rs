@@ -32,6 +32,12 @@ use crate::io::block::{BlockSource, BlockTarget};
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(unix, test))]
+mod mounts;
+#[cfg(unix)]
+mod posix;
+#[cfg(target_os = "linux")]
+mod udisks;
 #[cfg(target_os = "windows")]
 mod windows;
 
@@ -164,7 +170,11 @@ pub fn open(path: &Path) -> Result<DeviceSource> {
     {
         windows::open(path).map(|inner| DeviceSource { inner })
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(unix)]
+    {
+        posix::open(path).map(|inner| DeviceSource { inner })
+    }
+    #[cfg(not(any(target_os = "windows", unix)))]
     {
         let _ = path;
         Err(crate::error::Error::unsupported(
@@ -186,40 +196,43 @@ pub struct DeviceSource {
 #[cfg(target_os = "windows")]
 type Inner = windows::Device;
 
+#[cfg(unix)]
+type Inner = posix::Source;
+
 /// No device can be opened on this platform yet, so no value exists.
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", unix)))]
 #[derive(Debug)]
 enum Inner {}
 
 impl BlockSource for DeviceSource {
     fn len(&self) -> u64 {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", unix))]
         {
             self.inner.len()
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", unix)))]
         {
             match self.inner {}
         }
     }
 
     fn sector_size(&self) -> u32 {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", unix))]
         {
             self.inner.sector_size()
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", unix)))]
         {
             match self.inner {}
         }
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", unix))]
         {
             self.inner.read_at(offset, buf)
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", unix)))]
         {
             let _ = (offset, buf);
             match self.inner {}
@@ -236,8 +249,16 @@ impl BlockSource for DeviceSource {
 /// extent on the disk. The refusal is
 /// [`Error::ReadOnly`](crate::error::Error::ReadOnly) with the reason.
 ///
-/// The handle is opened with write-through caching. Windows only; elsewhere
-/// this is unsupported. Offsets of the returned target start at 0 at `start`.
+/// The handle is opened with write-through caching. Offsets of the returned
+/// target start at 0 at `start`.
+///
+/// **Windows** goes through the helper (the guard also refuses a disk with a
+/// Windows volume on it). **Linux and macOS** (Y3 F3) refuse while any volume
+/// of the disk is mounted ([`mounted_volumes`], [`unmount`]), read the disk
+/// read-only for the guard first, and then open it for writing: on Linux with
+/// `O_EXCL | O_SYNC` (or through udisks2 when the user may not open it), on
+/// macOS through `authopen`, which asks for the password. macOS refuses an
+/// APFS partition (macOS writes those itself).
 pub fn open_writable(path: &Path, start: u64, len: u64) -> Result<WritableDevice> {
     #[cfg(target_os = "windows")]
     {
@@ -247,11 +268,75 @@ pub fn open_writable(path: &Path, start: u64, len: u64) -> Result<WritableDevice
         windows::open_writable(path, start, len, source.sector_size())
             .map(|inner| WritableDevice { inner })
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(unix)]
+    {
+        posix::open_writable(path, start, len).map(|inner| WritableDevice { inner })
+    }
+    #[cfg(not(any(target_os = "windows", unix)))]
     {
         let _ = (path, start, len);
         Err(crate::error::Error::unsupported(
             "writing to physical disks on this platform",
+        ))
+    }
+}
+
+/// A volume of a disk that the host has mounted (Linux and macOS).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MountedVolume {
+    /// The device node of the partition (or the disk), such as `/dev/sdb1`.
+    pub device: PathBuf,
+    /// Where the host mounted it, when it says.
+    pub mount_point: Option<PathBuf>,
+}
+
+/// The volumes of the disk at `path` (`/dev/sdb`, `/dev/disk4`) that the host
+/// has mounted, for an "Unmount it first" button. Linux also counts swap and
+/// devices held by LVM, RAID or encryption in the refusal of [`open_writable`],
+/// but lists here only what is mounted. An error means the answer is unknown.
+/// Empty on Windows, whose volumes keep going through Windows.
+pub fn mounted_volumes(path: &Path) -> Result<Vec<MountedVolume>> {
+    #[cfg(unix)]
+    {
+        posix::mounted_volumes(path)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(Vec::new())
+    }
+}
+
+/// Unmounts one volume (`/dev/sdb1`, `/dev/disk4s2`) without forcing:
+/// Linux through udisks2 (polkit asks for the password), macOS through
+/// `diskutil unmount`. A volume that is busy is an error.
+pub fn unmount(volume: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        posix::unmount(volume)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = volume;
+        Err(crate::error::Error::unsupported(
+            "unmounting on this platform",
+        ))
+    }
+}
+
+/// Mounts a volume again, after "Turn writing off"; the mount point the host
+/// chose (empty when it does not say).
+pub fn mount(volume: &Path) -> Result<PathBuf> {
+    #[cfg(unix)]
+    {
+        posix::mount(volume)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = volume;
+        Err(crate::error::Error::unsupported(
+            "mounting on this platform",
         ))
     }
 }
@@ -266,40 +351,43 @@ pub struct WritableDevice {
 #[cfg(target_os = "windows")]
 type WritableInner = windows::WritableDevice;
 
+#[cfg(unix)]
+type WritableInner = posix::Writable;
+
 /// No device can be opened for writing on this platform, so no value exists.
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", unix)))]
 #[derive(Debug)]
 enum WritableInner {}
 
 impl BlockSource for WritableDevice {
     fn len(&self) -> u64 {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", unix))]
         {
             self.inner.len()
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", unix)))]
         {
             match self.inner {}
         }
     }
 
     fn sector_size(&self) -> u32 {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", unix))]
         {
             self.inner.sector_size()
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", unix)))]
         {
             match self.inner {}
         }
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", unix))]
         {
             self.inner.read_at(offset, buf)
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", unix)))]
         {
             let _ = (offset, buf);
             match self.inner {}
@@ -309,11 +397,11 @@ impl BlockSource for WritableDevice {
 
 impl BlockTarget for WritableDevice {
     fn write_at(&self, offset: u64, buf: &[u8]) -> Result<()> {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", unix))]
         {
             self.inner.write_at(offset, buf)
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", unix)))]
         {
             let _ = (offset, buf);
             match self.inner {}
@@ -321,11 +409,11 @@ impl BlockTarget for WritableDevice {
     }
 
     fn flush(&self) -> Result<()> {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", unix))]
         {
             self.inner.flush()
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", unix)))]
         {
             match self.inner {}
         }
@@ -551,11 +639,11 @@ mod tests {
 
     #[cfg(not(target_os = "windows"))]
     #[test]
-    fn unsupported_elsewhere() {
+    fn nothing_listed_and_missing_devices_fail() {
         assert!(list().unwrap().is_empty());
         assert!(host_volumes().unwrap().is_empty());
-        let err = open(Path::new("/dev/disk0")).unwrap_err();
-        assert!(matches!(err, Error::Unsupported(_)), "{err:?}");
+        let err = open(Path::new("/dev/definitely-not-a-disk")).unwrap_err();
+        assert!(!matches!(err, Error::AccessDenied { .. }), "{err:?}");
     }
 
     /// Maps this machine's drive letters to disks. Run with `--nocapture` to
