@@ -429,16 +429,19 @@ fn gather(root: &std::path::Path) -> Vec<Row> {
     let started = Instant::now();
     let measure_group = |group: Group| -> Option<Row> {
         let mut cut = false;
+        // One budget for the whole group, not one per folder.
+        let group_start = Instant::now();
         let folders: Vec<(PathBuf, u64)> = cleanup::folders(group, &dirs, root)
             .into_iter()
             .map(|path| {
                 // Temp and caches count what a clean-up would take, so the number in the modal is
                 // what moves; Disk Atlas's own folders go whole. A folder with millions of files
                 // stops at `BUDGET` and counts "at least" (rule 11: the block never waits long).
+                let left = BUDGET.saturating_sub(group_start.elapsed());
                 let (bytes, stopped) = if group == Group::DiskAtlas {
-                    cleanup::measure_within(std::slice::from_ref(&path), BUDGET)
+                    cleanup::measure_within(std::slice::from_ref(&path), left)
                 } else {
-                    cleanup::measure_takeable_within(&path, &own, now, Some(BUDGET))
+                    cleanup::measure_takeable_within(&path, &own, now, Some(left))
                 };
                 cut |= stopped;
                 (path, bytes)
@@ -462,22 +465,27 @@ fn gather(root: &std::path::Path) -> Vec<Row> {
             lower_bound: cut,
         })
     };
-    let mut rows: Vec<Row> = std::thread::scope(|scope| {
+    // The groups and the bin's listing run side by side.
+    let (mut rows, bin) = std::thread::scope(|scope| {
         let handles: Vec<_> = [Group::Temp, Group::Caches, Group::DiskAtlas]
             .into_iter()
             .map(|group| scope.spawn(move || measure_group(group)))
             .collect();
-        handles
+        let bin_handle = scope.spawn(|| {
+            let bin = cleanup::bin_of(root);
+            tracing::debug!(
+                ms = started.elapsed().as_millis() as u64,
+                "storage tips: bin listed"
+            );
+            bin
+        });
+        let rows: Vec<Row> = handles
             .into_iter()
             .filter_map(|handle| handle.join().ok().flatten())
-            .collect()
+            .collect();
+        (rows, bin_handle.join().ok())
     });
-    let bin = cleanup::bin_of(root);
-    tracing::debug!(
-        ms = started.elapsed().as_millis() as u64,
-        "storage tips: bin listed"
-    );
-    if let Ok(bin) = bin
+    if let Some(Ok(bin)) = bin
         && !bin.ids.is_empty()
     {
         rows.push(Row {
