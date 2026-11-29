@@ -42,3 +42,6 @@
 ### Advisor calls
 1. Before the approach: one `Entity<WindowLayout>` per window, kill the four globals, keep view mode and sort where they live and seed new windows from default keys; the Settings window's "Show hidden items" toggle sets only the default for new windows (literal spec).
 2. Moment 3 (diff review): wiring sound; squash the commits with no trailer, run the Workspace-constructing tests before the fast-forward, write the spec lines. Session over budget: hand off with NEXT: L1.
+3. Session 2, moment 3 (view/sort defaults): nothing blocks; check formatter spillover into the atlas crates, squash with no trailer, re-check after rebase (settings key table), tell y2-b, the two-window driven check is the spec's done condition (not driven: see Verified).
+
+**L1 done, on `dev`** (fast-forwarded). `WindowLayout` is the API B3 builds on.
