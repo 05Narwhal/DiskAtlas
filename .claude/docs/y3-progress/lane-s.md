@@ -1,0 +1,37 @@
+# Lane S progress (Y3)
+
+Worktree `.worktrees/y3-s`, branch `y3-s-secure`. Order: S1, S2 (after N3 is on `dev`), S3, S4.
+
+## S1: `$Secure` reader, descriptor model, `FileSystem::security`, the Permissions section, read-only (2026-11-29)
+
+**Done**
+
+- **`atlas-fs-core`** (`fs.rs`): `FileSystem::security(&self, node) -> Result<Option<Arc<[u8]>>>`, default `Ok(None)`, exactly the signature of the design's §2. **F1 must not add it again**; its commit is `c3def5c` on the crate's `main`, committed alone by pathspec while lane F was still on F0. Moment 3 for it was the advisor's note at the start of the unit.
+- **`atlas-ntfs`** (`src/security.rs`, new; `pub mod security`):
+  - The model: `Sid` (parse, text both ways, `to_bytes`, `well_known_name` from Microsoft's well-known list), `Descriptor` (control bits, owner, group, DACL, SACL), `AclSlot` (`Absent`, `Null`, `Acl`: a NULL DACL is not an absent one), `Acl`, `Ace` (plain, object and unknown types kept; object, callback, compound and unknown types are `AceKind::Special`), `rights::{map_generic, Simple}` (the Security tab's sets: 0x1F01FF, 0x1301BF, 0x1200A9, 0x120089, 0x100116) and `hash` (the documented rotate-and-add).
+  - Rule 2: revision 1 and `SELF_RELATIVE` required, every offset at least 20 and inside the buffer, ACL revision 2 to 4, ACL size inside the buffer, ACE count at most 1,820, ACE size at least 4 and a multiple of 4 and inside the ACL, SID sub-authorities at most 15, descriptor at most 256 KiB. No arithmetic or indexing outside the checked helpers.
+  - `$Secure`: `Secure::locate(id)` (the `$SII` view index, `ULONG` collation required), `descriptor(id)` (the `$SDS` entry checked against the `$SII` data: header hash, id, offset and length, the descriptor's hash, and that it parses; the first valid of the copy and its mirror 256 KiB later), `check(id)` (both copies compared, for the checker of N3).
+  - `Ntfs::security(node)`: the node's `$STANDARD_INFORMATION` security id (the 72-byte form only; `StdInfo.security_id`), `$Secure` opened once and the descriptors cached (1,024, cleared when full). A node with no id, id 0 or an id `$SII` does not have: `Ok(None)`. An id with no usable `$Secure`: an error.
+  - `index::lookup_view` (a descent of any view index with a key comparator and the entry's data, depth-bounded), `index::COLLATION_ULONG`, `Tree::collation`; `node::Node` gains `sii_root` and `sii_alloc`.
+- **Tests** (`atlas-ntfs`, 22 new, `cargo test --lib` 46 pass): valid (descriptor parse, NULL vs absent DACL, inherited and protected bits, object and unknown ACEs, simple rights, hash, SID text), malformed and hostile (revision, not self-relative, offsets outside, truncation at every length, hostile ACL and ACE fields, every single-byte change of the test descriptors, an oversized descriptor, `$SII` entries that lie about offset and id, a header that disagrees with the index, a wrong collation, a missing `$SDS`, a damaged first copy falling back to the mirror, both copies damaged, `$SII` pointing back at itself, no `$Secure`). The test volume is `test_volume::secured::secured()` (new file; `test_volume.rs` gets one line): `$Secure` with `$SDS` (mirror 256 KiB after, a hole between), `$SII` as a root and two `INDX` blocks, and security ids on six files.
+- **Fuzz**: a new target `ntfs_security` (the descriptor and SID parsers) with seeds (`write_fuzz_seeds` writes the three test descriptors), `ntfs_mount` now also asks `security` for every node it walks, and a `ntfs-secured` seed volume.
+- **App** (`state/permissions.rs`, new): `permissions_with_security` builds the Permissions section of a volume that hands out descriptors: Owner, Group, Inheritance (on / off for a protected DACL), one row per allow and deny entry as the Security tab words it ("Allow: Modify", "Deny: Special", "(inherited)"), then an Advanced group with every entry raw (type, trustee, mask in hex, applies to, inherited). The read runs on the background executor after the existing synchronous rows (`state/properties.rs`: one `spawn_section` for non-host sources). Principals are well-known names or `S-1-5-21-...` text. 4 tests.
+- Checks run: `atlas-ntfs` `cargo test --lib` (46 pass, 2 ignored: the seeds writer and the Windows-made read), `cargo clippy --all-targets -- -D warnings` (clean), `cargo fmt`; fuzz crate `cargo check`. App: `cargo clippy -p disk-atlas --all-targets -- -D warnings` clean, `cargo test -p disk-atlas --bin disk-atlas -- permissions state::properties` 37 pass. The `atlas-ntfs` commit is `768c7ab` on that crate's `main` (not pushed).
+
+**Verified on a Windows-made volume (read-only).** `atlas-ntfs` has an ignored test (`windows_made`, `ATLAS_NTFS_WINDOWS_IMAGE=<fixed VHD>`) that mounts the volume, asks `security` of every node it walks and `Secure::check` of every id. On `X:\disk-atlas-testing\y3-basescl-folders.vhd` (made by Windows, 4 KiB clusters): 6 of 6 nodes have a descriptor that parses, 12 ids checked, both copies valid and identical, so the documented hash, the `$SDS` entry layout, the `$SII` data and the mirror at +256 KiB agree with what Windows wrote. Only read; nothing was written to the image.
+
+**Review fixes before the commit (advisor, moment 3).** `rights::map_generic` maps the generic write bit to `FILE_GENERIC_WRITE` (0x120116, with `READ_CONTROL`), not the Security tab's Write set (0x100116); an entry that only passes down to the items inside a folder (`INHERIT_ONLY`, as CREATOR OWNER on most folders) is no longer shown as a permission of the folder itself: the basic rows leave it, with an "Other entries" count, to Advanced.
+
+**Checked, not changed.** No `FileSystem` wrapper that forwards `xattrs` or `read_xattr` exists for NTFS (only `SidecarFs`, for Mac sidecar files), so `security` reaches the app's Properties through the mounted `Ntfs` itself.
+
+**Advisor calls**: 2. After the reading (shared crate checkouts and commit by pathspec, add `FileSystem::security` now, `$SII` is a view index, fuzz target, Permissions row set); before the commit (the write mask, the wrappers, the Windows-made check, the inherit-only rows, the Open block).
+
+**Crate commits.** `atlas-ntfs` and `atlas-fs-core` are their own git repos. S committed straight onto their `main` (`atlas-ntfs` `768c7ab`, `atlas-fs-core` `c3def5c`), by pathspec, so Julian's uncommitted version bumps in `Cargo.toml` and `fuzz/Cargo.toml` stayed out (the fuzz `Cargo.toml` got only the `ntfs_security` `[[bin]]` hunk). Lane N works in `Libraries/Rust/atlas-ntfs-y3n` on `y3-n-ntfs` and meets these as a rebase before its fast-forward (overlaps: `lib.rs`, `node.rs`, `attr.rs`, `test_volume.rs`).
+
+**Open.**
+- missing: greyed inherited rows and "Inherited from <folder>" in the Permissions section (needs the walk up the parents) -> S2
+- missing: names for local and domain accounts (`LookupAccountSidW`, the lane's one `unsafe`); they show as `S-1-5-21-...` until then -> S2
+- missing: the rows grouped by principal as the Security tab shows them (one row per entry today, the entries raw in Advanced) -> S2
+- unverified: our rows compared with `icacls` output for the same folders of `acl-folders.vhd` (the descriptors read back on that volume; the wording was not compared) -> S2
+- unverified: the Permissions section on screen, dark and light and at 640 px, was never driven (no running window) -> Z
+- unverified: the `ntfs_security` and extended `ntfs_mount` fuzz targets are built and checked, not run (Linux or macOS, nightly) -> Z

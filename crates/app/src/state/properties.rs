@@ -49,6 +49,7 @@ use crate::state::facts::{
     scheme_name, several_items, subtitle, volume_sections, xattrs_with_mac,
 };
 use crate::state::label_sync;
+use crate::state::permissions::permissions_with_security;
 use crate::state::labels;
 use crate::state::listing::{Listing, Reach};
 use crate::state::meta::{MetaProviders, MetaRequest, Offer, PROVIDED_IDS};
@@ -1854,6 +1855,16 @@ impl Properties {
                 SectionId::Permissions,
                 permissions_item(&metadata, None),
             );
+            // A volume that keeps Windows security descriptors (NTFS) adds the owner and the
+            // access list, read off the UI thread; the rows above show meanwhile.
+            let (fs, metadata) = (Arc::clone(&fs), Arc::clone(&metadata));
+            let folder = metadata.kind == NodeKind::Directory;
+            self.spawn_section(cx, SectionId::Permissions, move || {
+                let security = fs
+                    .security(node)
+                    .map_err(|error| read_error("permissions", &error));
+                permissions_with_security(&metadata, &security, folder)
+            });
         }
         if !host && !browsable {
             let (fs, metadata) = (Arc::clone(&fs), Arc::clone(&metadata));

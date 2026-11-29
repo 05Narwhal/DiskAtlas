@@ -51,6 +51,7 @@ pub mod meta;
 pub mod navigation;
 pub mod order;
 pub mod path_input;
+pub mod permissions;
 pub mod picture_meta;
 pub mod pins;
 pub mod portable;
