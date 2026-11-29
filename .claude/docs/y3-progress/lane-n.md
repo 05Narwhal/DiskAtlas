@@ -42,3 +42,21 @@ Advisor calls: (1) after reading: alloc local until F1, pin `$MFT`'s first exten
 - missing: `write::alloc`'s `Bits` moves onto F1's `atlas-fs-core` `alloc::Bitmap`, or stays with a stated reason (design deviation line) -> N3
 - unverified: records, attribute lists and a grown `$MFT` are checked by our reader only; no image written yet, so no `ntfsfix` or chkdsk run -> N3
 - unverified: mount-time cost of the free-record probe on a big, old volume (rule 5), carried from N0 -> N3
+## N2: the index B+ tree writer, four collations
+
+Built in `atlas-ntfs` (`write::index`, `write::index_tests`; commits `fed6f0f`, `9a3269b` on `y3-n-ntfs`, fast-forwarded into `atlas-ntfs` `main`; `cargo check --workspace` in Disk Atlas passes against it). Details and measurements: design "Changes during build" (N2 lines).
+
+- `IndexWriter`: insert (`Added` / `Exists` / `FoldCollision`), replace, remove (predecessor replacement, emptied leaves freed with their separator reinserted, a delete that overflows a node splits it or pushes the root down, the root takes a single small block back), get, `find_folded`, entries, `check` (order, every interior entry has a sub-node, one leaf depth, block bits against reachable blocks), `finish` (blocks children first, fresh fixups, root, index bitmap, `blocks_total`, freed VCNs withheld until `finish`). `$I30` (fold by `$UpCase`, then units), `$SII` (u32), `$SDH` (hash, id), `$R`/`$O` (32-bit words). Reader refactor in `index.rs`: `check_block`, `parse_root` (no second parser).
+- Tests (22 new, 181 in the crate, clippy `-D warnings` and fmt clean): collation order incl. the `$R` word-order trap, fold collisions, POSIX `a`/`A`, a random model test against a `BTreeMap` in four block / VCN-unit shapes with `check()` after every batch and a reopen from the bytes, the rare delete paths counted (predecessor 563 times, emptied-with-predecessor 61, delete overflow reached), grow-then-drain collapse to a small index with every bit freed, view indexes read back by the reader's `lookup_view`, fixups / flags / sequence numbers, hostile blocks (400 rounds of bit flips, cuts, a sub-node outside the allocation, a live block free in the bitmap, a torn stride, a wrong VCN, a node that mixes leaf and interior entries).
+- Measured on Windows (ignored test, six F0 VHDs, read only): all `$I30`, `$SDH`, `$SII` indexes re-encode byte for byte (padding after a name key aside); Windows starts 4 KiB blocks' entries at 0x58 and the writer does too.
+- Rule 5: 200,000 sorted inserts 267 ms, finish 37 ms, 100,000 removes 179 ms (release).
+
+Advisor calls: (1) after the reading: a model-based test with counters for the rare paths, collations by 32-bit words, the interior-entry invariant (emptied blocks reinsert their separator), the seam with N3, the validation shared with the reader; (2) before the commit: the fold-only order I had introduced broke POSIX `a`/`A` folders (false "not in order" from `check`, a delete of the wrong name), so the order is fold then units again, exact operations are exact, `find_folded` is new, with a regression test; the other notes went into the design.
+
+**Open.**
+- unverified: trees deeper than the root plus one block have been read by no outside checker (`ntfsfix`, chkdsk): interior blocks with flag 0x01, our 0x58 blocks, half-full shapes and the collapse; every measured Windows index has at most one leaf block. This is the fill test of design §12 against chkdsk -> N3 (its first image with a multi-level folder goes into the queue)
+- missing: the commit order of an index change: new blocks before the record that holds the root (the reverse of §4.3 step 3 read literally; design N2 note) -> N3
+- unverified: the layout of `$R` / `$O` entries without data, and the reader's `lookup_view` rejecting a data offset of 0 -> N4
+- missing: carried from N1, unchanged: `write::alloc`'s `Bits` moves onto F1's `alloc::Bitmap` or stays with a stated reason -> N3
+- unverified: carried from N1: records, attribute lists and a grown `$MFT` are checked by our reader only (no image written yet) -> N3
+- unverified: carried from N0 and N1: mount-time cost of the free-record probe on a big, old volume (rule 5) -> N3
