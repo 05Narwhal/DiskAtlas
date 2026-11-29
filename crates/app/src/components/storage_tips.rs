@@ -23,12 +23,13 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use gpui::{
-    ClickEvent, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::*, px,
+    ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::*, px,
 };
 
 use super::modal::{self, Extras, Fact};
 use crate::format;
+use crate::keymap::{BUTTON, controls};
 use crate::state::cleanup::{self, Dirs, Disposal, Group, Outcome};
 use crate::state::navigation::{Location, Navigation};
 use crate::state::sources::{SourceId, SourceKind, Sources};
@@ -41,6 +42,9 @@ use crate::theme::{
 /// Height of the heading line and of one row, for the details' open and close motion.
 const HEADING: f32 = 20.0;
 const ROW: f32 = 28.0;
+
+/// The longest one folder is measured; a bigger one is "at least" what was counted.
+const BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// One group found on the drive.
 #[derive(Clone)]
@@ -78,6 +82,8 @@ pub struct StorageTips {
     note: Option<(Group, SharedString)>,
     entrance: Option<motion::Entrance>,
     work: Option<Task<()>>,
+    /// The tab stops of each row's Open and Clean up, kept so focus survives a repaint.
+    focus: Vec<(FocusHandle, FocusHandle)>,
 }
 
 impl StorageTips {
@@ -99,6 +105,7 @@ impl StorageTips {
             note: None,
             entrance: None,
             work: None,
+            focus: Vec::new(),
         }
     }
 
@@ -293,22 +300,37 @@ impl StorageTips {
             format::size(row.bytes)
         )
         .into();
-        let button = |id: &'static str, label: &'static str, enabled: bool| {
+        let ink = colors.ink;
+        // A button with a tab stop, a ring on keyboard focus, and Enter or Space to press it.
+        let button = |id: &'static str, label: &'static str, enabled: bool, focus: &FocusHandle| {
             div()
                 .id((id, index))
+                .key_context(BUTTON)
+                .track_focus(focus)
                 .flex_none()
                 .px(space::S8)
                 .h(px(ROW - 6.0))
                 .flex()
                 .items_center()
                 .rounded(radius::row())
+                .border_1()
+                .border_color(gpui::transparent_black())
                 .bg(colors.field)
                 .text_color(if enabled { colors.ink } else { colors.ink3 })
                 .when(enabled, |b| {
                     b.cursor_pointer().hover(|s| s.bg(colors.hover))
                 })
+                .focus(move |style| {
+                    crate::theme::keyboard_only(style, |style| style.border_color(ink))
+                })
                 .child(label)
         };
+        let (open_focus, clean_focus) = self.focus.get(index).cloned().unwrap_or_else(|| {
+            (
+                cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
+            )
+        });
         let note = self
             .note
             .as_ref()
@@ -331,18 +353,27 @@ impl StorageTips {
                     .child(note.unwrap_or_default()),
             )
             .child(
-                button("tip-open", "Open", true)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open(group, cx))),
+                button("tip-open", "Open", true, &open_focus)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open(group, cx)))
+                    .on_action(
+                        cx.listener(move |this, _: &controls::Press, _, cx| this.open(group, cx)),
+                    ),
             )
             .child(
                 button(
                     "tip-clean",
                     if busy { "Cleaning…" } else { "Clean up" },
                     !busy && self.busy.is_none(),
+                    &clean_focus,
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.clean(group, window, cx);
-                })),
+                }))
+                .on_action(cx.listener(
+                    move |this, _: &controls::Press, window, cx| {
+                        this.clean(group, window, cx);
+                    },
+                )),
             )
     }
 }
@@ -350,6 +381,12 @@ impl StorageTips {
 impl Render for StorageTips {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure(false, cx);
+        while self.focus.len() < self.rows.len() {
+            self.focus.push((
+                cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
+            ));
+        }
         let colors = Theme::get(cx).colors;
         let frame = self.entrance.and_then(|e| e.at(Instant::now()));
         if frame.is_some() {
@@ -389,28 +426,40 @@ fn gather(root: &std::path::Path) -> Vec<Row> {
     let dirs = Dirs::current();
     let own = cleanup::own_folders();
     let now = std::time::SystemTime::now();
+    let started = Instant::now();
     let measure_group = |group: Group| -> Option<Row> {
+        let mut cut = false;
         let folders: Vec<(PathBuf, u64)> = cleanup::folders(group, &dirs, root)
             .into_iter()
             .map(|path| {
                 // Temp and caches count what a clean-up would take, so the number in the modal is
-                // what moves; Disk Atlas's own folders go whole.
-                let bytes = if group == Group::DiskAtlas {
-                    cleanup::measure(std::slice::from_ref(&path))
+                // what moves; Disk Atlas's own folders go whole. A folder with millions of files
+                // stops at `BUDGET` and counts "at least" (rule 11: the block never waits long).
+                let (bytes, stopped) = if group == Group::DiskAtlas {
+                    cleanup::measure_within(std::slice::from_ref(&path), BUDGET)
                 } else {
-                    cleanup::measure_takeable(&path, &own, now)
+                    cleanup::measure_takeable_within(&path, &own, now, Some(BUDGET))
                 };
+                cut |= stopped;
                 (path, bytes)
             })
             .filter(|(_, bytes)| *bytes > 0)
             .collect();
         let bytes = folders.iter().map(|(_, b)| *b).sum();
+        tracing::debug!(
+            group = group.label(),
+            folders = folders.len(),
+            bytes,
+            cut,
+            ms = started.elapsed().as_millis() as u64,
+            "storage tips measured"
+        );
         (bytes > 0).then_some(Row {
             group,
             folders,
             ids: Vec::new(),
             bytes,
-            lower_bound: false,
+            lower_bound: cut,
         })
     };
     let mut rows: Vec<Row> = std::thread::scope(|scope| {
@@ -423,7 +472,12 @@ fn gather(root: &std::path::Path) -> Vec<Row> {
             .filter_map(|handle| handle.join().ok().flatten())
             .collect()
     });
-    if let Ok(bin) = cleanup::bin_of(root)
+    let bin = cleanup::bin_of(root);
+    tracing::debug!(
+        ms = started.elapsed().as_millis() as u64,
+        "storage tips: bin listed"
+    );
+    if let Ok(bin) = bin
         && !bin.ids.is_empty()
     {
         rows.push(Row {

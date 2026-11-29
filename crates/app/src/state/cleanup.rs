@@ -221,20 +221,54 @@ pub fn folders(group: Group, dirs: &Dirs, root: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Bytes in `folders`, not following links; counts at most [`MAX_ENTRIES`] entries.
-pub fn measure(folders: &[PathBuf]) -> u64 {
-    let mut seen = 0;
-    folders.iter().map(|f| size_of(f, &mut seen)).sum()
+/// How far a measuring has gone: how many entries it has seen, and when it must stop. A walk past
+/// either limit stops where it is, and the bytes it returns are then "at least".
+struct Walk {
+    seen: usize,
+    deadline: Option<std::time::Instant>,
+    cut: bool,
 }
 
-fn size_of(folder: &Path, seen: &mut usize) -> u64 {
+impl Walk {
+    fn new(budget: Option<std::time::Duration>) -> Self {
+        Self {
+            seen: 0,
+            deadline: budget.map(|b| std::time::Instant::now() + b),
+            cut: false,
+        }
+    }
+
+    /// Counts one entry; true when the walk must stop.
+    fn step(&mut self) -> bool {
+        self.seen += 1;
+        // The clock is read once per 256 entries, not per entry.
+        if self.seen > MAX_ENTRIES
+            || (self.seen.is_multiple_of(256)
+                && self
+                    .deadline
+                    .is_some_and(|d| std::time::Instant::now() >= d))
+        {
+            self.cut = true;
+        }
+        self.cut
+    }
+}
+
+/// Bytes in `folders`, not following links, stopping after `budget` or [`MAX_ENTRIES`] entries; the
+/// flag says it stopped early, so the bytes are "at least".
+pub fn measure_within(folders: &[PathBuf], budget: std::time::Duration) -> (u64, bool) {
+    let mut walk = Walk::new(Some(budget));
+    let bytes = folders.iter().map(|f| size_of(f, &mut walk)).sum();
+    (bytes, walk.cut)
+}
+
+fn size_of(folder: &Path, walk: &mut Walk) -> u64 {
     let Ok(entries) = fs::read_dir(folder) else {
         return 0;
     };
     let mut total = 0u64;
     for entry in entries.flatten() {
-        *seen += 1;
-        if *seen > MAX_ENTRIES {
+        if walk.step() {
             break;
         }
         // `DirEntry::metadata` does not follow links and costs nothing extra on Windows.
@@ -245,7 +279,7 @@ fn size_of(folder: &Path, seen: &mut usize) -> u64 {
             continue;
         }
         if meta.is_dir() {
-            total = total.saturating_add(size_of(&entry.path(), seen));
+            total = total.saturating_add(size_of(&entry.path(), walk));
         } else {
             total = total.saturating_add(meta.len());
         }
@@ -315,17 +349,24 @@ pub fn children(folders: &[PathBuf], own: &[PathBuf], now: std::time::SystemTime
         .collect()
 }
 
-/// Bytes a clean-up of `folder` would move: the size of its takeable children.
-pub fn measure_takeable(folder: &Path, own: &[PathBuf], now: std::time::SystemTime) -> u64 {
-    let mut seen = 0;
-    children(std::slice::from_ref(&folder.to_path_buf()), own, now)
+/// Bytes a clean-up of `folder` would move (the size of its takeable children), stopping after
+/// `budget` when there is one; the flag says it stopped early ("at least").
+pub fn measure_takeable_within(
+    folder: &Path,
+    own: &[PathBuf],
+    now: std::time::SystemTime,
+    budget: Option<std::time::Duration>,
+) -> (u64, bool) {
+    let mut walk = Walk::new(budget);
+    let bytes = children(std::slice::from_ref(&folder.to_path_buf()), own, now)
         .iter()
         .map(|child| match fs::symlink_metadata(child) {
-            Ok(meta) if meta.is_dir() => size_of(child, &mut seen),
+            Ok(meta) if meta.is_dir() => size_of(child, &mut walk),
             Ok(meta) => meta.len(),
             Err(_) => 0,
         })
-        .sum()
+        .sum();
+    (bytes, walk.cut)
 }
 
 /// The children of `folders` without a filter: what the old folder-size test counts.
@@ -476,8 +517,32 @@ mod tests {
         fs::create_dir_all(dir.join("sub")).unwrap();
         fs::write(dir.join("a"), [0u8; 10]).unwrap();
         fs::write(dir.join("sub").join("b"), [0u8; 5]).unwrap();
-        assert_eq!(measure(std::slice::from_ref(&dir)), 15);
+        assert_eq!(
+            measure_within(
+                std::slice::from_ref(&dir),
+                std::time::Duration::from_secs(60)
+            ),
+            (15, false)
+        );
         assert_eq!(all_children(std::slice::from_ref(&dir)).len(), 2);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_measuring_past_its_budget_stops_and_says_so() {
+        let dir = std::env::temp_dir().join(format!("da-budget-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..600 {
+            fs::write(dir.join(format!("f{i}")), [0u8; 1]).unwrap();
+        }
+        let folders = std::slice::from_ref(&dir);
+        // No budget left: it stops at the first clock check, short of the 600 bytes.
+        let (bytes, cut) = measure_within(folders, std::time::Duration::ZERO);
+        assert!(cut && bytes < 600, "{bytes} {cut}");
+        // An ample budget counts everything and does not say "at least".
+        let (bytes, cut) = measure_within(folders, std::time::Duration::from_secs(60));
+        assert_eq!((bytes, cut), (600, false));
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -513,7 +578,7 @@ mod tests {
         let mut taken_sorted = taken.clone();
         taken_sorted.sort();
         assert_eq!(taken_sorted, expected);
-        let sized = measure_takeable(&dir, &own, now);
+        let sized = measure_takeable_within(&dir, &own, now, None).0;
         assert_eq!(sized, if cfg!(unix) { 10 } else { 13 });
         fs::remove_dir_all(&dir).unwrap();
     }
