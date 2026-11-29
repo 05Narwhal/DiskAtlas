@@ -2470,7 +2470,7 @@ impl SettingsView {
                             .text_size(text::SMALL.size)
                             .text_color(colors.ink2)
                             .line_clamp(2)
-                            .child(def.help),
+                            .child(def.help_text()),
                     ),
             )
             .child(

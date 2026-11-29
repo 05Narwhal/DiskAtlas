@@ -26,6 +26,13 @@
 //! [`Error::ReadOnly`] and a reason for the user.
 
 use std::path::Path;
+
+/// The volume formats that have a writer, by the names [`probe`](super::probe) gives them.
+/// The Experimental setting lists these; NTFS and APFS join when their writers pass their checks.
+#[must_use]
+pub fn writable_formats() -> &'static [&'static str] {
+    &["HFS", "HFS+", "HFSX"]
+}
 use std::sync::Arc;
 
 use crate::error::{Error, Result};

@@ -1843,6 +1843,14 @@ impl Sources {
         let cache = Arc::new(ChunkCache::new(DEFAULT_BUDGET));
         let archive_cache: Arc<OnceLock<Option<Arc<ExtractionCache>>>> = Arc::new(OnceLock::new());
 
+        // Y2 item 15: Experimental switched off turns writing off on every volume.
+        cx.observe_global::<crate::state::settings::Settings>(|this, cx| {
+            if !writing::experimental_on(cx) && !this.writing.is_empty() {
+                this.disable_all_writing(cx);
+            }
+        })
+        .detach();
+
         // Probing drive letters can be slow, so the home folder gets its own, quicker task.
         let home_task = cx.spawn(async move |this, cx| {
             let home = cx

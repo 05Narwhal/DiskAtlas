@@ -126,6 +126,27 @@ pub enum SettingKind {
     Hidden,
 }
 
+impl SettingDef {
+    /// The help line. "Experimental features" names the formats the engine can write.
+    #[must_use]
+    pub fn help_text(&self) -> &'static str {
+        static EXPERIMENTAL: std::sync::LazyLock<&'static str> = std::sync::LazyLock::new(|| {
+            let names = disk_atlas_lib::fs::writable::writable_formats().join(", ");
+            Box::leak(
+                format!(
+                    "Lets Disk Atlas offer writing to the disks it reads itself ({names} today). Off, those volumes stay read-only"
+                )
+                .into_boxed_str(),
+            )
+        });
+        if self.key == "experimental.enabled" {
+            *EXPERIMENTAL
+        } else {
+            self.help
+        }
+    }
+}
+
 /// One setting.
 #[derive(Debug, Clone, Copy)]
 pub struct SettingDef {
@@ -279,7 +300,8 @@ pub static SETTINGS: &[SettingDef] = &[
         "experimental.enabled",
         Section::General,
         "Experimental features",
-        "Lets Disk Atlas offer writing to disks it reads itself: HFS and HFS+ volumes today, other formats as their writers pass their checks. Off, those volumes stay read-only",
+        // Shown through `SettingDef::help_text`, which names the formats the engine can write.
+        "Lets Disk Atlas offer writing to the disks it reads itself. Off, those volumes stay read-only",
         false,
     ),
     // Appearance
@@ -1311,6 +1333,15 @@ fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn experimental_is_off_by_default_and_its_help_names_the_writable_formats() {
+        let def = super::def("experimental.enabled").expect("the row exists");
+        assert!(matches!(def.kind, SettingKind::Bool { default: false }));
+        for name in disk_atlas_lib::fs::writable::writable_formats() {
+            assert!(def.help_text().contains(name), "{name}");
+        }
+    }
+
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 

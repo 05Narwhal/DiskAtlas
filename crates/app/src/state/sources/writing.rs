@@ -37,8 +37,7 @@ use super::{
     device, image, mount_volume, open_through_helper, probe_content,
 };
 
-/// The volume formats that have a writer.
-const WRITABLE_FORMATS: [&str; 3] = ["HFS", "HFS+", "HFSX"];
+use disk_atlas_lib::fs::writable::writable_formats;
 
 /// What a volume under write carries besides its source.
 pub(super) struct Writing {
@@ -46,6 +45,12 @@ pub(super) struct Writing {
     pub(super) writer: PortableWriter,
     /// What the bytes held when writing was turned on, to mount them read-only again.
     content: Content,
+}
+
+/// True while the "Experimental features" setting is on (it gates every write path).
+pub fn experimental_on(cx: &App) -> bool {
+    cx.try_global::<crate::state::settings::Settings>()
+        .is_some_and(|settings| settings.bool_of("experimental.enabled"))
 }
 
 /// What the volume menu offers for writing.
@@ -95,9 +100,12 @@ pub fn write_offer(facts: &OfferFacts<'_>) -> WriteOffer {
     }
     if !facts
         .format
-        .is_some_and(|format| WRITABLE_FORMATS.contains(&format))
+        .is_some_and(|format| writable_formats().contains(&format))
     {
-        return WriteOffer::Blocked("Disk Atlas writes HFS, HFS+ and HFSX volumes only".into());
+        return WriteOffer::Blocked(format!(
+            "Disk Atlas writes {} volumes only",
+            writable_formats().join(", ")
+        ));
     }
     match facts.group {
         SourceGroup::DiskImages => WriteOffer::Enable,
@@ -315,12 +323,25 @@ impl Sources {
         self.writing.contains_key(&id)
     }
 
+    /// Switches writing off on every volume that has it: the Experimental setting went off.
+    /// Goes through the same close path as "Turn writing off".
+    pub fn disable_all_writing(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<SourceId> = self.writing.keys().copied().collect();
+        for id in ids {
+            self.disable_writing(id, cx);
+        }
+    }
+
     /// What the volume menu offers for `id`.
     pub fn write_offer(&self, id: SourceId, cx: &App) -> Option<WriteOffer> {
         let source = self.source(id)?;
         let SourceKind::Volume { disk, .. } = source.kind else {
             return None;
         };
+        // Item 15: with Experimental off, writing is not offered at all.
+        if !experimental_on(cx) {
+            return None;
+        }
         let group = self.disk(disk)?.group;
         Some(write_offer(&OfferFacts {
             format: source.format.as_ref().map(SharedString::as_str),
@@ -339,7 +360,7 @@ impl Sources {
             return None;
         };
         let disk: &Disk = self.disk(disk)?;
-        let format = WRITABLE_FORMATS.into_iter().find(|name| {
+        let format = writable_formats().iter().copied().find(|name| {
             source
                 .format
                 .as_ref()

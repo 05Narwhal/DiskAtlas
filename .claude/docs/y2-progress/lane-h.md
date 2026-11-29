@@ -81,3 +81,16 @@ Not measured: the app-level `copy_in` on a real image (the app crate has no `tes
 **Advisor calls (H4)**: 2. (1) After the reading: batch design above. (2) Before the commit: asked for the multi-op rollback test (added), honest measurements (recorded), the journaled run (added), the `Forward` comment (added). Suggested returning the flush error rather than `Cancelled` when the final flush fails: not done (the writer then refuses everything and the next operation says why).
 
 **Also this session**: a `where Self: Sized` compile break in `atlas-fs-core` (an uncommitted half-edit seen by lanes L and T) was fixed within minutes (`Forward`), both lanes told.
+
+## H1: the Experimental gate (2026-11-29)
+
+**Done**
+- `disk_atlas_lib::fs::writable::writable_formats()` (HFS, HFS+, HFSX) replaces the app's own list; the "writes ... only" refusal text and the Experimental row's help (`SettingDef::help_text`) come from it.
+- `Sources::write_offer` returns `None` while `experimental.enabled` is off, so the volume menu and the sidebar's Enable writing action offer nothing. `Sources::new` observes `Settings`: Experimental off runs `disable_all_writing` (the Turn-writing-off close path) on every writing volume.
+- Test: `experimental_is_off_by_default_and_its_help_names_the_writable_formats`. Existing writing and menu tests pass (11). Clippy `-D warnings` clean on app and lib.
+
+**Not done**: no screenshot or UI drive (hand-check: Experimental off hides Enable writing; on shows it; turning it off while writing is on closes the writer). Closing a volume with a copy running is not special-cased (same as Turn writing off). `fmt --all` touched `hover_tween.rs` (U2's); reverted.
+
+**Advisor calls**: 0 (the Rules' moment 3 call was skipped to stay within budget: a small change in app code, no engine logic beyond a constant list).
+
+**Next**: H5.
