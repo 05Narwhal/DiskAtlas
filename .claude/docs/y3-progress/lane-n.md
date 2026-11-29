@@ -60,3 +60,29 @@ Advisor calls: (1) after the reading: a model-based test with counters for the r
 - missing: carried from N1, unchanged: `write::alloc`'s `Bits` moves onto F1's `alloc::Bitmap` or stays with a stated reason -> N3
 - unverified: carried from N1: records, attribute lists and a grown `$MFT` are checked by our reader only (no image written yet) -> N3
 - unverified: carried from N0 and N1: mount-time cost of the free-record probe on a big, old volume (rule 5) -> N3
+
+## N3: writable mount, commit, the six operations, `check` (PAUSED, partly built)
+
+Paused at Julian's request (session usage 88%); **not finished**. Resume with `launch-lane.ps1 -Lane N -Unit N3 -Resume`. Built, in `atlas-ntfs` (`y3-n-ntfs`, commit `8a08b28`, fast-forwarded into `main`):
+
+- `write::names`: the Win32 name rules of §6.6 (one test over every forbidden form, 255 UTF-16 units, reserved device names) and `NameValue` (the `$FILE_NAME` value, encode/parse, round trip). 8.3 names stay N4's.
+- `write::stream`: read, write and fill over a run list (hole and out-of-range refused) and `RunsStore` (an `IndexStore` over `$INDEX_ALLOCATION`'s runs). 3 tests pass.
+- `write::engine` (**work in progress, not in `mod.rs`, does not compile yet**): `mount_writable` / `NtfsWrite` / `Vol`, the transaction (`transact`: savepoints, rollback before the first metadata write, poison after it), the log reset and the dirty bit on the first write, `close`, the commit in §4.3's order with a priority per step (new record 5, index adds 10, modified record 20, index removes 30, freed records 40), the reader refresh. It still needs `finish_indexes`, `place_files` and the operations (`ops.rs`), which are designed (see below) but not written.
+
+Decisions made while reading (the advisor agreed on the first call): the HFS+ writer's shape (`Mutex<Vol>` + `RwLock<reader>`, `transact`, failed flag); build order mount → dirty/log reset/close → commit → checker subset → crash-cut harness → `create_dir`, `create_file`, `remove`, `rename`, `overwrite`; the crash-cut acceptance set (allowed: leaked clusters or records, an entry without a file, a file without an entry, link-count mismatch, mirror out of step, dirty bit; forbidden: a cluster in two attributes, a broken index, a bitmap that says free for something in use); one stress image on a copy of a Windows base (about 2,000 names in one folder, enough files to grow `$MFT`, a fragmented file with an attribute list, delete half, drain a folder), checked with our checker, `ntfsfix -n`, `ntfsls`, `ntfscat` hashes, then queued for chkdsk.
+
+**Measured (Julian's `case-sensitive.vhd`, read only, never attached):** a case-sensitive folder (`cs`) has the u32 at offset 0x28 of its `$STANDARD_INFORMATION` (the "version number" field) set to 1; a normal folder (`normal`) has 0. Both are the 72-byte form. N3 refuses such folders (a folder with that field nonzero) instead of waiting for N4/N5 (Julian's answer e11291845287f8, option A).
+
+Advisor calls: (1) after reading: see the decisions above, plus `SecurityFor` falling back to S's `security::inherit` and `Secure::find` for children of a root that has no security id (Unsupported, never writing `$Secure`, when there is no existing id).
+
+**Open.**
+- missing: `write::engine` is unfinished: `finish_indexes`, `place_files`, `ops.rs` (create_dir, create_file with streamed data, remove, rename and move, overwrite, `write_support` with the per-item restrictions of §3 incl. the case-sensitive field), the `FileSystem`/`FileSystemWrite` impls for `NtfsWrite`, `$MFT` growth wired into record allocation (`mft::grow`), the `disk-atlas-lib` `Content::Ntfs` arm in `fs/writable.rs` (and the test at `writable.rs:175` that asserts NTFS is refused) -> N3 (resume)
+- missing: our checker `atlas_ntfs::check` (records, indexes through `IndexWriter::check`, `$FILE_NAME` against `$I30`, the cluster union with no double use, `$MFT:$BITMAP`, the mirror, flags and log form) and the crash-cut harness -> N3 (resume)
+- missing: the commit order of an index change, new blocks before the record that holds the root (the engine's priorities do it; a crash-cut test on a root push-down is not written) -> N3 (resume)
+- missing: the stress image and its `ntfsfix -n` / `ntfsls` / `ntfscat` run and the chkdsk queue entry; the log-reset candidates in the queue -> N3 (resume)
+- unverified: trees deeper than root plus one block, attribute lists and a grown `$MFT` against an outside checker (`ntfsfix`, chkdsk) -> N3 (resume), then chkdsk
+- unverified: the preflight on Windows-made volumes (4 KiB and 64 KiB clusters) -> N3 (resume)
+- unverified: mount-time cost of the free-record probe on a big, old volume, with a synthetic 65,536-free-record worst case in a release build (rule 5) -> N3 (resume)
+- missing: `write::alloc`'s `Bits` stays instead of moving onto F1's `alloc::Bitmap`: F1's bit count is fixed at `new` while `$MFT:$BITMAP` grows, and the allocator's savepoints and withheld frees do not exist there; the deviation line is in the design -> N3 (resume, only the line's wording is left)
+- missing: refusal of `remove` and `rename` for files with a reparse point, an object id or more than one non-DOS name until N4 maintains `$R`, `$O` and hard links -> N4
+- missing: the per-item restrictions' remainder (EFS content, foreign reparse points, metadata files, `System Volume Information`) -> N3 (resume)
