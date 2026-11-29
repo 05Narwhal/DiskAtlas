@@ -67,3 +67,23 @@
 
 **L2 done, on `dev`** (fast-forwarded after a rebase; `cargo check` clean).
 
+
+## L3 (items 7, 26, 22): path box click, search delete, Quick Look full screen
+
+### Done
+- Item 7: `Breadcrumb::on_edit` (click on the bar that is not a segment and not a drag) wired to `TitleBar::edit_path`. X9 B2 had removed it for the window drag; guarded with the drag's `press` state.
+- Item 26: `Listing::selected_hit_entries`, `drop_hits` (uses `Hits::retain`), `ListingEvent::HitsDeleted`, Search trims `last.hits`; `OpOutcome.gone` set by Recycle and permanent delete.
+- Item 22: `quick_look_fullscreen` command, `Scope::QuickLook`, Mac preset override `ctrl-cmd-f`; hard-coded bindings removed. 1 new keybinds test (7 pass).
+
+### Verified
+- `cargo check`, clippy `-D warnings`, fmt, `keybinds` tests. **Not driven** (no screenshot, no UI lock taken): clicking the empty space, deleting a hit, Settings → Keyboard row.
+
+### Hand-check (Julian)
+- Click the empty part of the path box and its padding: the path becomes a field with the path selected; dragging the same space still moves the window; clicking a crumb navigates.
+- Search, select a hit, Delete (and Shift+Delete): it leaves the results at once, and typing another letter does not bring it back.
+- Settings → Keyboard: "Quick Look full screen" (F11); in Quick Look F11 toggles.
+
+### Advisor calls
+1. Moment 3: guard the click against a finished window drag; Search's base must lose the deleted hits (event); write the cause lines; Win+Ctrl+F note.
+
+**L3 done, on `dev`** (see below).

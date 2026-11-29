@@ -34,6 +34,8 @@ pub enum Scope {
     App,
     /// Only while the file list has focus.
     List,
+    /// Only while the Quick Look panel has focus.
+    QuickLook,
 }
 
 impl Scope {
@@ -42,6 +44,7 @@ impl Scope {
         match self {
             Scope::App => None,
             Scope::List => Some(keymap::FILE_LIST),
+            Scope::QuickLook => Some(keymap::QUICK_LOOK),
         }
     }
 }
@@ -135,6 +138,7 @@ fn overrides(preset: Preset, id: &str) -> Option<&'static [&'static str]> {
         (Preset::Linux, "tab_7") => &["alt-7"],
         (Preset::Linux, "tab_8") => &["alt-8"],
         (Preset::Linux, "tab_last") => &["alt-9"],
+        (Preset::Mac, "quick_look_fullscreen") => &["ctrl-cmd-f"],
         (Preset::Mac, "go_back") => &["secondary-["],
         (Preset::Mac, "go_forward") => &["secondary-]"],
         (Preset::Mac, "go_up") => &["secondary-up"],
@@ -377,6 +381,14 @@ pub static COMMANDS: &[Command] = &[
         ["space"],
         List,
         quick_look::Toggle
+    ),
+    command!(
+        "quick_look_fullscreen",
+        "Files",
+        "Quick Look full screen",
+        ["f11"],
+        QuickLook,
+        quick_look::ToggleFullscreen
     ),
     command!(
         "new_tab",
@@ -943,6 +955,17 @@ mod tests {
         assert_eq!(chord_of(&k("space")).as_deref(), Some("space"));
         assert_eq!(chord_of(&k("pagedown")).as_deref(), Some("pagedown"));
         assert_eq!(chord_of(&k("alt-escape")), None);
+    }
+
+    #[test]
+    fn quick_look_full_screen_is_f11_and_ctrl_cmd_f_on_the_mac_preset() {
+        let full = command("quick_look_fullscreen").unwrap();
+        assert_eq!(full.scope, Scope::QuickLook);
+        assert_eq!(defaults_for(full, Preset::Windows), vec!["f11".to_owned()]);
+        assert_eq!(defaults_for(full, Preset::Linux), vec!["f11".to_owned()]);
+        let mac = defaults_for(full, Preset::Mac);
+        assert_eq!(mac.len(), 1);
+        assert!(mac[0].ends_with('f') && mac[0].contains("cmd"));
     }
 
     #[test]

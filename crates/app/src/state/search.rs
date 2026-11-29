@@ -283,6 +283,22 @@ impl Search {
                     // A navigation ended the search; the listing has already left the results.
                     ListingEvent::ResultsDropped => this.end(cx),
                     ListingEvent::CursorMoved => {}
+                    // The base the next keystroke narrows from loses them too, so a deleted
+                    // file does not come back before the index has caught up.
+                    ListingEvent::HitsDeleted(gone) => {
+                        if let Some(last) = this.last.as_mut() {
+                            let gone: std::collections::HashSet<u32> =
+                                gone.iter().copied().collect();
+                            let keep: Vec<u32> = last
+                                .hits
+                                .by_entry()
+                                .iter()
+                                .copied()
+                                .filter(|entry| !gone.contains(entry))
+                                .collect();
+                            last.hits = Arc::new(last.hits.retain(&keep));
+                        }
+                    }
                 },
             ),
             // The first listing goes first: a build held back for it starts when it is done.

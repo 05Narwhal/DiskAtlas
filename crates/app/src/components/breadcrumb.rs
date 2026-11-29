@@ -45,12 +45,16 @@ type SelectHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 /// What a right press on a segment does: gets the segment's depth and the pointer's place.
 type ContextHandler = Rc<dyn Fn(usize, Point<Pixels>, &mut Window, &mut App)>;
 
+/// What a click on the bar's own space (not on a segment) does.
+type EditHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// The breadcrumb: one segment per folder of the path, root first.
 #[derive(IntoElement)]
 pub struct Breadcrumb {
     names: Vec<SharedString>,
     on_select: SelectHandler,
     on_context_menu: Option<ContextHandler>,
+    on_edit: Option<EditHandler>,
     window_drag: bool,
     drop_targets: Vec<Option<std::path::PathBuf>>,
     /// The segment that is an archive: it shows the archive glyph before its name.
@@ -68,6 +72,7 @@ impl Breadcrumb {
             names,
             on_select: Rc::new(on_select),
             on_context_menu: None,
+            on_edit: None,
             window_drag: false,
             drop_targets: Vec::new(),
             archive_at: None,
@@ -86,9 +91,16 @@ impl Breadcrumb {
         self
     }
 
-    /// The empty part of the bar drags the window. A click there does nothing.
+    /// The empty part of the bar drags the window (a click there is `on_edit`'s).
     pub fn window_drag(mut self) -> Self {
         self.window_drag = true;
+        self
+    }
+
+    /// A click anywhere in the bar that is not a clickable segment (the empty space, the
+    /// padding, the chevrons, the current folder) calls this: it turns the path into a field.
+    pub fn on_edit(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_edit = Some(Rc::new(handler));
         self
     }
 
@@ -368,8 +380,18 @@ impl RenderOnce for Breadcrumb {
         };
 
         let window_drag = self.window_drag;
+        let on_edit = self.on_edit.clone();
         div()
             .id("crumb-bar")
+            .when_some(on_edit, |bar, on_edit| {
+                // A press that became a window drag is not a click: the drag cleared `press`.
+                let press = press.clone();
+                bar.on_click(move |_, window, cx| {
+                    if press.update(cx, |origin, _| origin.take()).is_some() {
+                        on_edit(window, cx);
+                    }
+                })
+            })
             .when(window_drag, |bar| {
                 // The empty part is a client area; a press that moves
                 // past the drag threshold hands the window to the system (X3 items 6, 21).

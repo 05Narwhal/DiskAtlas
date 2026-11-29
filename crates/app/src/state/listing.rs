@@ -169,6 +169,8 @@ pub enum ListingEvent {
     CursorMoved,
     /// A navigation while results were shown dropped them: the search is over.
     ResultsDropped,
+    /// Hits were taken out of the results because their files were deleted: the entries.
+    HitsDeleted(Vec<u32>),
 }
 
 impl EventEmitter<ListingEvent> for Listing {}
@@ -2193,6 +2195,48 @@ impl Listing {
             }
         }
         out
+    }
+
+    /// Search results: the index entries of the selected hits (empty outside results).
+    pub fn selected_hit_entries(&self) -> Vec<u32> {
+        if self.results.is_none() {
+            return Vec::new();
+        }
+        self.shown
+            .order
+            .iter()
+            .copied()
+            .filter(|&entry| self.shown.selection.is_selected(entry))
+            .collect()
+    }
+
+    /// Search results: takes the hits `gone` (index entries) out at once, because the files were
+    /// deleted here. The index catches up with the disk only at its next refresh (10 s to
+    /// 2 min), and the results would show the files until then. Tells the search, which narrows
+    /// from its own hits. Only reads memory.
+    pub fn drop_hits(&mut self, gone: &[u32], cx: &mut Context<Self>) {
+        let Some(results) = self.results.as_ref() else {
+            return;
+        };
+        let RowSource::Index(index) = &self.shown.rows else {
+            return;
+        };
+        if gone.is_empty() {
+            return;
+        }
+        let list = gone.to_vec();
+        let gone: HashSet<u32> = gone.iter().copied().collect();
+        let keep: Vec<u32> = results
+            .hits
+            .by_entry()
+            .iter()
+            .copied()
+            .filter(|entry| !gone.contains(entry))
+            .collect();
+        let hits = Arc::new(results.hits.retain(&keep));
+        let (index, terms) = (Arc::clone(index), Arc::clone(&results.terms));
+        self.show_results(index, hits, terms, cx);
+        cx.emit(ListingEvent::HitsDeleted(list));
     }
 
     /// The node ids of the selected rows, in display order, at most `limit` of them. In search

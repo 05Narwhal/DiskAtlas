@@ -654,6 +654,7 @@ impl Render for TitleBar {
         };
 
         let this = cx.entity();
+        let edit_bar = this.clone();
         let on_crumb_menu =
             move |depth: usize, at: Point<Pixels>, window: &mut Window, cx: &mut App| {
                 this.update(cx, |bar, cx| bar.open_crumb_menu(depth, at, window, cx));
@@ -725,6 +726,9 @@ impl Render for TitleBar {
                     .archive_at(archive_at)
                     .drop_targets(self.crumb_host_paths(cx))
                     .on_context_menu(on_crumb_menu)
+                    .on_edit(move |window, cx| {
+                        edit_bar.update(cx, |bar, cx| bar.edit_path(window, cx));
+                    })
                     .window_drag()
                     .into_any_element()
             })

@@ -835,9 +835,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-tab", quick_look::NextTab, None),
         KeyBinding::new("ctrl-shift-tab", quick_look::PreviousTab, None),
         KeyBinding::new("secondary-g", quick_look::GoToByte, None),
-        KeyBinding::new("f11", quick_look::ToggleFullscreen, Some(QUICK_LOOK)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("ctrl-cmd-f", quick_look::ToggleFullscreen, Some(QUICK_LOOK)),
+        // Quick Look's full screen key is the rebindable command `quick_look_fullscreen`
+        // (F11; Ctrl+Cmd+F in the macOS preset), bound with the others in `keybinds`.
     ]);
     // Escape and Ctrl+W close any auxiliary window. Quick Look's own Escape and Space (below) are in
     // a deeper context, and GPUI tries the deepest matching context first, so they win there.

@@ -609,6 +609,8 @@ struct OpOutcome {
     /// The step an undo (`false`) or a redo (`true`) just did: once it worked it goes to the
     /// other side of the history.
     history: Option<(Step, bool)>,
+    /// Search hits (index entries) the operation deleted: they leave the results at once.
+    gone: Vec<u32>,
 }
 
 pub struct Explorer {
@@ -885,7 +887,7 @@ impl Explorer {
                 |this, _listing, event: &ListingEvent, cx| match event {
                     ListingEvent::CursorMoved => this.reveal_cursor(cx),
                     // `Search` resets on this; the list has nothing to do.
-                    ListingEvent::ResultsDropped => {}
+                    ListingEvent::ResultsDropped | ListingEvent::HitsDeleted(_) => {}
                 },
             ),
         ];
@@ -3636,7 +3638,10 @@ impl Explorer {
             Some(text) => self.show_toast(text, cx),
             None => self.dismiss_toast(cx),
         }
-        self.listing.update(cx, |listing, cx| listing.refresh(cx));
+        self.listing.update(cx, |listing, cx| {
+            listing.drop_hits(&outcome.gone, cx);
+            listing.refresh(cx)
+        });
         cx.notify();
     }
 
@@ -4453,8 +4458,12 @@ impl Explorer {
             cx,
         );
         self.after_prompt(answer, window, cx, move |this, window, cx| {
+            let hits = this.listing.read(cx).selected_hit_entries();
             this.run_op(window, cx, move || match ops::delete_permanently(&items) {
-                Ok(()) => OpOutcome::default(),
+                Ok(()) => OpOutcome {
+                    gone: hits,
+                    ..OpOutcome::default()
+                },
                 Err(error) => OpOutcome {
                     error: Some(error),
                     ..OpOutcome::default()
@@ -4489,6 +4498,7 @@ impl Explorer {
     /// delete of what is left; what the bin did take stays undoable.
     fn recycle(&mut self, items: Vec<HostPath>, window: &mut Window, cx: &mut Context<Self>) {
         self.ops_notice = None;
+        let hits = self.listing.read(cx).selected_hit_entries();
         cx.spawn_in(window, async move |this, cx| {
             let background = items.clone();
             let result = cx
@@ -4508,6 +4518,7 @@ impl Explorer {
                                 originals: paths_of(&items),
                             }],
                             toast,
+                            gone: hits,
                             ..OpOutcome::default()
                         },
                         cx,
