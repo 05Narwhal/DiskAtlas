@@ -13,7 +13,6 @@
 //
 // See the LICENSE file for the full license text.
 
-
 //! A tweened hover (y2 U2). GPUI's `.hover()` switches at once; [`hover_tween`] cross-fades the
 //! background between its resting and hovered colour over `motion::QUICK` (at once with reduced
 //! motion). Use it for buttons, rows and tabs.
@@ -22,8 +21,8 @@
 //! until the pointer has first crossed the element, so a freshly drawn element never flashes.
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Hsla, InteractiveElement, IntoElement,
-    Stateful, StatefulInteractiveElement, Styled, Window,
+    Animation, AnimationExt, AnyElement, App, Hsla, InteractiveElement, IntoElement, Stateful,
+    StatefulInteractiveElement, Styled, Window,
 };
 
 use crate::theme::colors::mix;

@@ -170,7 +170,7 @@ fn main() {
             let opened = image::open(&path).expect("file");
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
             let fs = ArchiveFs::open(
-                Arc::from(opened.source),
+                opened.source,
                 name.as_deref().unwrap_or(""),
                 ArchiveOptions::default(),
             )
