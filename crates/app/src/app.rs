@@ -48,6 +48,7 @@ use crate::keymap::workspace::{
 };
 use crate::keymap::{context, file_list, pick, quick_look};
 use crate::state::settings::{SettingValue, Settings};
+use crate::state::window_layout::WindowLayout;
 use crate::state::{
     goto,
     index_store::IndexStore,
@@ -168,6 +169,9 @@ pub struct Workspace {
     transfers: Entity<Transfers>,
     details: Entity<Details>,
     details_visible: bool,
+    /// This window's layout (Y2 L1): widths, the preview's state, the hidden-item switches and the
+    /// disk bar's expansion. Changes are saved as defaults for windows opened later.
+    layout: Entity<WindowLayout>,
     /// The details pane opening or closing (`r1-redesign.md` 2.2); `None` at rest.
     details_motion: Option<Disclosure>,
     quick_look: Entity<QuickLook>,
@@ -189,7 +193,12 @@ impl Workspace {
         } = Shared::get_or_create(cx);
         let navigation = cx.new(|_| Navigation::new());
         sources.update(cx, |sources, _| sources.track_navigation(&navigation));
+        let layout = cx.new(|cx| WindowLayout::current(cx));
         let listing = cx.new(|cx| Listing::new(navigation.clone(), sources.clone(), cx));
+        listing.update(cx, |listing, cx| listing.follow_layout(layout.clone(), cx));
+        // A new window starts with the sort the last window chose (Y2 L1).
+        let start_sort = layout.read(cx).start_sort();
+        listing.update(cx, |listing, cx| listing.set_sort(start_sort, cx));
         // Search and Sizes are per window for now: they hold this window's query and listing (P7
         // splits the index store out).
         let search = cx.new(|cx| {
@@ -201,6 +210,7 @@ impl Workspace {
                 cx,
             )
         });
+        search.update(cx, |search, cx| search.follow_layout(layout.clone(), cx));
         let sizes = cx.new(|cx| {
             Sizes::new(
                 sources.clone(),
@@ -224,6 +234,10 @@ impl Workspace {
         let search_field =
             cx.new(|cx| SearchField::new(search.clone(), listing.clone(), navigation.clone(), cx));
         let view_state = cx.new(|cx| ViewState::new(sources.clone(), navigation.clone(), cx));
+        let start_mode = layout.read(cx).start_mode();
+        if start_mode != ViewMode::List {
+            view_state.update(cx, |view, cx| view.set_mode(start_mode, cx));
+        }
         let tab_strip = cx.new(|_| TabStrip::new());
         tab_strip.update(cx, |strip, cx| {
             strip.set_items(
@@ -286,6 +300,7 @@ impl Workspace {
                 listing.clone(),
                 view_state.clone(),
                 disk_strip,
+                layout.clone(),
                 cx,
             )
         });
@@ -299,6 +314,7 @@ impl Workspace {
                 search.clone(),
                 filter_row.clone(),
                 transfers.clone(),
+                layout.clone(),
                 window,
                 cx,
             )
@@ -317,10 +333,16 @@ impl Workspace {
         let details =
             cx.new(|cx| Details::new(listing.clone(), quick_look.clone(), transfers.clone(), cx));
         let close_guard = confirm_quit_while_copying(transfers.clone(), window, cx);
-        // The details pane starts visible, and its preview well follows the selection.
-        quick_look.update(cx, |quick_look, cx| quick_look.set_peek(true, None, cx));
+        // The details pane opens as the saved default says, and its preview well follows the
+        // selection.
+        let details_visible = layout.read(cx).details_open();
+        quick_look.update(cx, |quick_look, cx| {
+            quick_look.set_peek(details_visible, None, cx)
+        });
+        explorer.update(cx, |explorer, _| explorer.details_shown = details_visible);
 
         let mut subscriptions = Vec::new();
+        subscriptions.push(cx.observe(&layout, |_, _, cx| cx.notify()));
 
         // The last folder shown on the host is what "Last location" opens at (X3 Z13).
         subscriptions.push(cx.observe(&navigation, |this, navigation, cx| {
@@ -583,7 +605,8 @@ impl Workspace {
             statusbar,
             transfers,
             details,
-            details_visible: true,
+            details_visible,
+            layout,
             details_motion: None,
             quick_look,
             quick_look_window: QuickLookWindow::default(),
@@ -621,13 +644,17 @@ impl Workspace {
 
     /// Ctrl+Shift+. and the View menu: flips `show_hidden`.
     fn toggle_hidden(&mut self, _: &ToggleHidden, _: &mut Window, cx: &mut Context<Self>) {
-        flip(cx, "show_hidden");
+        self.layout.update(cx, |layout, cx| {
+            let write = layout.flip_hidden();
+            layout.save(write, cx);
+        });
     }
 
     /// Ctrl+1: the folder as a list.
     fn show_list(&mut self, _: &ShowList, window: &mut Window, cx: &mut Context<Self>) {
         self.view_state
             .update(cx, |view, cx| view.set_mode(ViewMode::List, cx));
+        self.remember_mode(ViewMode::List, cx);
         window.focus(&self.explorer.focus_handle(cx));
     }
 
@@ -635,7 +662,17 @@ impl Workspace {
     fn show_icons(&mut self, _: &ShowIcons, window: &mut Window, cx: &mut Context<Self>) {
         self.view_state
             .update(cx, |view, cx| view.set_mode(ViewMode::Icons, cx));
+        self.remember_mode(ViewMode::Icons, cx);
         window.focus(&self.explorer.focus_handle(cx));
+    }
+
+    /// Saves the mode chosen here as the default for windows opened later.
+    fn remember_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
+        self.layout.update(cx, |layout, cx| {
+            if let Some(write) = layout.set_mode(mode) {
+                layout.save(write, cx);
+            }
+        });
     }
 
     /// Ctrl+3: the folder as the space map.
@@ -743,7 +780,10 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        flip(cx, "show_system_items");
+        self.layout.update(cx, |layout, cx| {
+            let write = layout.flip_system();
+            layout.save(write, cx);
+        });
     }
 
     /// The View menu: flips `show_system_volumes`.
@@ -994,6 +1034,10 @@ impl Workspace {
     pub fn toggle_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.details_visible = !self.details_visible;
         let visible = self.details_visible;
+        self.layout.update(cx, |layout, cx| {
+            let write = layout.set_details_open(visible);
+            layout.save(write, cx);
+        });
         self.explorer
             .update(cx, |explorer, _| explorer.details_shown = visible);
         self.details_motion = Some(Disclosure::new(
@@ -1132,7 +1176,10 @@ impl Render for Workspace {
         if self.details_visible || details_frame.is_some() {
             let (extent, opacity) =
                 details_frame.map_or((1.0, 1.0), |frame| (frame.extent, frame.opacity));
-            let pane = crate::components::pane_resize::width(window.viewport_size().width, cx);
+            let pane = self
+                .layout
+                .read(cx)
+                .details_width(window.viewport_size().width);
             content = content.child(
                 div()
                     .flex_none()
@@ -1141,7 +1188,10 @@ impl Render for Workspace {
                     .h_full()
                     .overflow_hidden()
                     .opacity(opacity)
-                    .child(crate::components::pane_resize::handle(&colors))
+                    .child(crate::components::pane_resize::handle(
+                        &colors,
+                        self.layout.clone(),
+                    ))
                     .child(
                         div()
                             .w(pane)
@@ -1264,32 +1314,39 @@ impl Render for Workspace {
             )
             .bg(colors.chrome)
             .map(crate::theme::track_input)
-            .on_drag_move(
-                |event: &gpui::DragMoveEvent<crate::components::sidebar::ResizeSidebar>,
-                 window,
-                 cx| {
-                    crate::components::sidebar::follow_drag(event, window, cx);
-                },
-            )
-            .on_drag_move(
-                |event: &gpui::DragMoveEvent<crate::components::pane_resize::ResizePane>,
-                 window,
-                 cx| {
-                    crate::components::pane_resize::follow_drag(event, window, cx);
-                },
-            )
-            .on_drag_move(
-                |event: &gpui::DragMoveEvent<crate::components::file_row::ResizeColumn>,
-                 window,
-                 cx| {
-                    crate::state::columns::follow(f32::from(event.event.position.x), cx);
-                    window.refresh();
-                },
-            )
-            .on_mouse_up(MouseButton::Left, |_, _, cx| {
-                crate::components::sidebar::persist_width(cx);
-                crate::components::pane_resize::persist(cx);
-                crate::state::columns::persist(cx);
+            .on_drag_move({
+                let layout = self.layout.clone();
+                move |event: &gpui::DragMoveEvent<crate::components::sidebar::ResizeSidebar>,
+                      _,
+                      cx| {
+                    let x = f32::from(event.event.position.x);
+                    layout.update(cx, |layout, cx| layout.follow_sidebar(x, cx));
+                }
+            })
+            .on_drag_move({
+                let layout = self.layout.clone();
+                move |event: &gpui::DragMoveEvent<crate::components::pane_resize::ResizePane>,
+                      window,
+                      cx| {
+                    let window_width = f32::from(window.viewport_size().width);
+                    let width = window_width - f32::from(event.event.position.x);
+                    layout.update(cx, |layout, cx| {
+                        layout.follow_details(width, window_width, cx)
+                    });
+                }
+            })
+            .on_drag_move({
+                let layout = self.layout.clone();
+                move |event: &gpui::DragMoveEvent<crate::components::file_row::ResizeColumn>,
+                      _,
+                      cx| {
+                    let x = f32::from(event.event.position.x);
+                    layout.update(cx, |layout, cx| layout.follow_column_to(x, cx));
+                }
+            })
+            .on_mouse_up(MouseButton::Left, {
+                let layout = self.layout.clone();
+                move |_, _, cx| layout.update(cx, |layout, cx| layout.finish_drags(cx))
             })
             .text_color(colors.ink)
             .font(fonts::ui_font())
@@ -1305,10 +1362,13 @@ impl Render for Workspace {
                         div()
                             .flex_none()
                             .relative()
-                            .w(crate::components::sidebar::width(cx))
+                            .w(self.layout.read(cx).sidebar_width())
                             .h_full()
                             .child(self.sidebar.clone())
-                            .child(crate::components::sidebar::resize_handle(&colors)),
+                            .child(crate::components::sidebar::resize_handle(
+                                &colors,
+                                self.layout.clone(),
+                            )),
                     )
                     .child(
                         div()

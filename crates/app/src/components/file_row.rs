@@ -258,6 +258,7 @@ pub fn resizable(
     column: Col,
     width: Pixels,
     cell: Div,
+    layout: gpui::Entity<crate::state::window_layout::WindowLayout>,
     handle_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     line: Hsla,
 ) -> Div {
@@ -281,7 +282,8 @@ pub fn resizable(
         )
         .hover(move |style| style.bg(line.opacity(0.35)))
         .on_drag(ResizeColumn, move |_, _, window, cx| {
-            crate::state::columns::begin(kind, column, f32::from(window.mouse_position().x), cx);
+            let x = f32::from(window.mouse_position().x);
+            layout.update(cx, |layout, _| layout.begin_column(kind, column, x));
             cx.new(|_| NoGhost)
         })
         .on_click(handle_click);

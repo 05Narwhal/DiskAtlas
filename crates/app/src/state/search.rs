@@ -43,6 +43,7 @@ use super::search_tags::{Chip, SearchScope, Spec};
 use super::settings::Settings;
 use super::sources::{Source, SourceId, SourceKind, Sources};
 use super::visibility::Visibility;
+use super::window_layout::WindowLayout;
 
 /// How often the UI side reads a running build's entry count.
 pub(super) const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
@@ -227,6 +228,8 @@ pub struct Search {
     elsewhere_cancel: Arc<AtomicBool>,
     elsewhere_generation: u64,
     elsewhere_task: Option<Task<()>>,
+    /// The window's layout, whose hidden-items switch the filter follows (Y2 L1).
+    layout: Option<Entity<WindowLayout>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -323,6 +326,7 @@ impl Search {
             elsewhere_cancel: Arc::default(),
             elsewhere_generation: 0,
             elsewhere_task: None,
+            layout: None,
             _subscriptions: subscriptions,
         };
         search.report(cx);
@@ -410,9 +414,20 @@ impl Search {
         self.run_query(cx);
     }
 
+    /// Follows `layout`'s hidden-items switch instead of the settings'.
+    pub fn follow_layout(&mut self, layout: Entity<WindowLayout>, cx: &mut Context<Self>) {
+        self._subscriptions
+            .push(cx.observe(&layout, |this, _, cx| this.follow_show_hidden(cx)));
+        self.layout = Some(layout);
+        self.follow_show_hidden(cx);
+    }
+
     /// The `show_hidden` setting changed: the Hidden items filter of a search under way follows it.
     fn follow_show_hidden(&mut self, cx: &mut Context<Self>) {
-        let now = Visibility::current(cx).show_hidden;
+        let now = match &self.layout {
+            Some(layout) => layout.read(cx).visibility().show_hidden,
+            None => Visibility::current(cx).show_hidden,
+        };
         if now == self.show_hidden {
             return;
         }

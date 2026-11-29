@@ -16,14 +16,14 @@
 //! The width of the right preview pane, dragged by its left edge like the sidebar (X4 item 13).
 //!
 //! Saved as `details.width`. The pane is at least [`MIN_WIDTH`] and at most half the window; the
-//! width being dragged lives in a global until the button goes up.
+//! width is this window's own ([`crate::state::window_layout::WindowLayout`]) and is saved as the default for new windows.
 
 use gpui::{
-    App, AppContext, Context, CursorStyle, Div, DragMoveEvent, Global, InteractiveElement,
-    IntoElement, Pixels, Render, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
+    AppContext, Context, CursorStyle, Div, Entity, InteractiveElement, IntoElement, Render,
+    Stateful, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use crate::state::settings::{SettingValue, Settings};
+use crate::state::window_layout::WindowLayout;
 use crate::theme::Colors;
 use crate::theme::scale::size;
 
@@ -32,15 +32,8 @@ pub const MIN_WIDTH: f32 = 240.;
 /// How wide the drag handle's hit area is.
 const HANDLE: f32 = 8.;
 
-const KEY: &str = "details.width";
-
-#[derive(Clone, Copy)]
-struct LiveWidth(f32);
-
-impl Global for LiveWidth {}
-
 /// The default width, before anything is saved and after a double click on the handle.
-fn default_width() -> f32 {
+pub fn default_width() -> f32 {
     f32::from(size::DETAILS)
 }
 
@@ -62,34 +55,6 @@ pub fn saved_width(text: Option<&str>) -> f32 {
         .unwrap_or_else(default_width)
 }
 
-/// The width of the pane now in a window `window` wide: the dragged one, else the saved one.
-pub fn width(window: Pixels, cx: &App) -> Pixels {
-    let live = cx.try_global::<LiveWidth>().map(|live| live.0);
-    let width = live.unwrap_or_else(|| saved_width(Settings::get(cx).text_of(KEY)));
-    px(clamp(width, f32::from(window)))
-}
-
-fn set_live(width: f32, window: f32, cx: &mut App) {
-    cx.set_global(LiveWidth(clamp(width, window)));
-}
-
-/// Writes the dragged width to the settings once the drag is over.
-pub fn persist(cx: &mut App) {
-    let Some(live) = cx.try_global::<LiveWidth>().map(|live| live.0) else {
-        return;
-    };
-    cx.remove_global::<LiveWidth>();
-    let saved = saved_width(Settings::get(cx).text_of(KEY));
-    if (live - saved).abs() >= 0.5 {
-        let text = if (live - default_width()).abs() < 0.5 {
-            String::new()
-        } else {
-            format!("{live:.0}")
-        };
-        Settings::set(cx, KEY, SettingValue::Text(text));
-    }
-}
-
 /// What a drag of the handle carries.
 pub struct ResizePane;
 
@@ -103,7 +68,7 @@ impl Render for NoGhost {
 }
 
 /// The handle on the pane's left edge. It sits inside the edge and takes no layout.
-pub fn handle(colors: &Colors) -> Stateful<Div> {
+pub fn handle(colors: &Colors, layout: Entity<WindowLayout>) -> Stateful<Div> {
     let line = colors.line;
     div()
         .id("details-resize")
@@ -115,23 +80,15 @@ pub fn handle(colors: &Colors) -> Stateful<Div> {
         .cursor(CursorStyle::ResizeLeftRight)
         .hover(move |style| style.bg(line.opacity(0.5)))
         .on_drag(ResizePane, |_, _, _, cx| cx.new(|_| NoGhost))
-        .on_click(|event, window, cx| {
+        .on_click(move |event, window, cx| {
             if event.click_count() == 2 {
-                set_live(default_width(), f32::from(window.viewport_size().width), cx);
-                persist(cx);
+                let window_width = f32::from(window.viewport_size().width);
+                layout.update(cx, |layout, cx| {
+                    layout.follow_details(default_width(), window_width, cx);
+                    layout.finish_drags(cx);
+                });
             }
         })
-}
-
-/// Follows the pointer while the handle is dragged; the pane ends at the window's right edge.
-pub fn follow_drag(event: &DragMoveEvent<ResizePane>, window: &mut Window, cx: &mut App) {
-    let window_width = f32::from(window.viewport_size().width);
-    set_live(
-        window_width - f32::from(event.event.position.x),
-        window_width,
-        cx,
-    );
-    window.refresh();
 }
 
 #[cfg(test)]

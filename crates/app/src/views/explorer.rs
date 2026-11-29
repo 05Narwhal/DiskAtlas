@@ -88,6 +88,7 @@ use crate::state::spring::{self, Key as SpringKey, SpringState};
 use crate::state::thumbnails::{self, Key, Origin, Thumbnails, Wait, Want};
 use crate::state::transfers::{self, Finished, Place, Spec, Transfers, TransfersEvent, Work};
 use crate::state::view::{ViewEvent, ViewMode, ViewState};
+use crate::state::window_layout::WindowLayout;
 use crate::theme::Glyph;
 use crate::theme::{
     Colors, Theme, metrics,
@@ -615,6 +616,8 @@ pub struct Explorer {
     filter_row: Entity<FilterRow>,
     /// The details pane is open (set by the window), for the Preview button.
     pub details_shown: bool,
+    /// This window's layout: the column widths and the hidden-item switches (Y2 L1).
+    layout: Entity<WindowLayout>,
     /// Width of the command bar, as the last frame measured it.
     bar_width: Rc<Cell<Pixels>>,
     /// The command bar's buttons that went into its "more" menu, as the last frame laid out.
@@ -746,6 +749,7 @@ impl Explorer {
         search: Entity<Search>,
         filter_row: Entity<FilterRow>,
         transfers: Entity<Transfers>,
+        layout: Entity<WindowLayout>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -780,6 +784,7 @@ impl Explorer {
             cx.observe(&compress_sheet, |_, _, cx| cx.notify()),
             cx.subscribe(&search, |_, _, _: &SearchEvent, cx| cx.notify()),
             cx.observe(&thumbnails, |_, _, cx| cx.notify()),
+            cx.observe(&layout, |_, _, cx| cx.notify()),
             cx.observe_global_in::<dnd::DropRequests>(window, |this, window, cx| {
                 for (items, target) in dnd::DropRequests::take(cx) {
                     let items = items.into_iter().map(HostPath::external).collect();
@@ -871,6 +876,7 @@ impl Explorer {
             search,
             filter_row,
             details_shown: true,
+            layout,
             bar_width: Rc::new(Cell::new(Pixels::ZERO)),
             bar_hidden: Vec::new(),
             bar_motion: None,
@@ -1376,7 +1382,7 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let visibility = crate::state::visibility::Visibility::current(cx);
+        let visibility = self.layout.read(cx).visibility();
         let state = MenuState {
             built: BUILT,
             can_paste: false,
@@ -1609,6 +1615,7 @@ impl Explorer {
             };
             listing.set_sort(spec, cx);
         });
+        self.remember_sort(cx);
     }
 
     fn sort_direction(&mut self, descending: bool, cx: &mut Context<Self>) {
@@ -1618,6 +1625,22 @@ impl Explorer {
                 ..listing.sort()
             };
             listing.set_sort(spec, cx);
+        });
+        self.remember_sort(cx);
+    }
+
+    /// Saves the folder sort chosen here as the default for windows opened later. Search results
+    /// keep their own order and write nothing.
+    fn remember_sort(&mut self, cx: &mut Context<Self>) {
+        let listing = self.listing.read(cx);
+        if listing.in_results() {
+            return;
+        }
+        let sort = listing.sort();
+        self.layout.update(cx, |layout, cx| {
+            if let Some(write) = layout.set_sort(sort) {
+                layout.save(write, cx);
+            }
         });
     }
 
@@ -2281,7 +2304,7 @@ impl Explorer {
         } else {
             ListKind::Disk
         };
-        let widths = col_widths::widths(list_kind, cx);
+        let widths = self.layout.read(cx).column_widths(list_kind);
         let known_here = label_folder
             .as_deref()
             .map(crate::state::pins::known_children)
@@ -3846,7 +3869,7 @@ impl Explorer {
 
     /// The menu state the bar's Sort and View menus are built from.
     fn bar_menu_state(&self, cx: &App) -> MenuState {
-        let visibility = crate::state::visibility::Visibility::current(cx);
+        let visibility = self.layout.read(cx).visibility();
         MenuState {
             built: BUILT,
             can_paste: false,
@@ -4856,6 +4879,7 @@ impl Explorer {
                 listing.toggle_sort(column, cx);
             }
         });
+        self.remember_sort(cx);
     }
 
     /// "Clear filters": drops the filters and returns focus to the list.
@@ -5161,7 +5185,11 @@ impl Explorer {
             }
         }
         // The text plus a hairline of slack, so the fit is not itself cut.
-        col_widths::set_now(kind, column, col_widths::fit_target(widest, column), cx);
+        let width = col_widths::fit_target(widest, column);
+        self.layout.update(cx, |layout, cx| {
+            let write = layout.fit_column(kind, column, width);
+            layout.save(write, cx);
+        });
         cx.notify();
     }
 
@@ -5175,7 +5203,7 @@ impl Explorer {
     ) -> Div {
         let label = |column, text| self.header_label(column, text, sort, colors, cx);
         let kind = self.list_kind(cx);
-        let widths = col_widths::widths(kind, cx);
+        let widths = self.layout.read(cx).column_widths(kind);
         let line = colors.line;
         let handle = |column: Col, cell: Div| {
             resizable(
@@ -5183,6 +5211,7 @@ impl Explorer {
                 column,
                 widths.of(column),
                 cell,
+                self.layout.clone(),
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     if event.click_count() == 2 {
                         this.fit_column(column, window, cx);
@@ -5321,7 +5350,7 @@ impl Render for Explorer {
                 listing.in_results(),
                 listing.resource_forks(),
             );
-            col_widths::set_room(room, cx);
+            self.layout.update(cx, |layout, _| layout.set_room(room));
         }
         let listing = self.listing.read(cx);
         let count = listing.len();
@@ -5417,12 +5446,12 @@ impl Render for Explorer {
                 }
             },
         ))
-        .on_drag_move(
-            cx.listener(|this, event: &gpui::DragMoveEvent<ExternalPaths>, window, cx| {
+        .on_drag_move(cx.listener(
+            |this, event: &gpui::DragMoveEvent<ExternalPaths>, window, cx| {
                 let id = window.window_handle().window_id();
                 this.drag_over_list(event.bounds, event.event.position, id, cx);
-            }),
-        )
+            },
+        ))
         .on_drop(cx.listener(|this, dragged: &DragPaths, window, cx| {
             this.drop_paths_here(dragged, window, cx);
         }))

@@ -15,15 +15,16 @@
 
 //! Widths of the file list's resizable columns (X2 L4, item 24).
 //!
-//! Saved per kind of list as `columns.<kind>.<column>` (a family key of the settings file). The
-//! width being dragged lives in a process-wide global until the button goes up.
+//! Saved per kind of list as `columns.<kind>.<column>` (a family key of the settings file), as the
+//! default a new window starts with. Each window keeps its own widths in a [`ColumnLayout`] (Y2 L1,
+//! item 19): a drag in one window never moves another.
 //!
-//! The explorer reports how much room the row leaves the resizable columns ([`set_room`]). The
+//! The explorer reports how much room the row leaves the resizable columns ([`ColumnLayout::set_room`]). The
 //! widths handed out never add up to more than that, so a narrow pane shrinks the columns (not
 //! below [`MIN_WIDTH`]) instead of pushing them off the right edge, and a divider drag stops
 //! where the Name column would fall below its own minimum (X4 item 23).
 
-use gpui::{App, Global, Pixels, px};
+use gpui::{Pixels, px};
 
 use crate::state::settings::Settings;
 
@@ -185,16 +186,6 @@ impl Room {
     }
 }
 
-impl Global for Room {}
-
-/// The explorer's measure of the room for the columns now. Not set before the first layout, and
-/// the widths are then unconstrained.
-pub fn set_room(room: Room, cx: &mut App) {
-    if cx.try_global::<Room>() != Some(&room) {
-        cx.set_global(room);
-    }
-}
-
 /// A saved or dragged width in range; the default for text that is not a finite number.
 pub fn parse(text: Option<&str>, column: Col) -> f32 {
     text.and_then(|text| text.trim().parse::<f32>().ok())
@@ -214,111 +205,119 @@ fn setting_key(kind: ListKind, column: Col) -> String {
     format!("columns.{}.{}", kind.key(), column.key())
 }
 
-/// A width being dragged: the list, the column and the width now.
-#[derive(Clone, Copy)]
-struct Live {
+/// A column's divider being dragged: where the drag began, the pointer's x and the width then.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Drag {
     kind: ListKind,
     column: Col,
-    width: f32,
-    /// Where the drag began: the pointer's x and the width then. `None` for a set width.
-    anchor: Option<(f32, f32)>,
+    anchor: (f32, f32),
 }
 
-impl Global for Live {}
+/// One window's column widths (Y2 L1, item 19): the widths of the three lists, the room the
+/// explorer measured, and the drag under way. The settings hold only the defaults for new windows.
+#[derive(Debug, Clone, Default)]
+pub struct ColumnLayout {
+    lists: [Widths; 3],
+    room: Option<Room>,
+    drag: Option<Drag>,
+}
 
-/// The widths of the list of `kind` now: saved ones, with a dragged one on top.
-pub fn widths(kind: ListKind, cx: &App) -> Widths {
-    let settings = Settings::get(cx);
-    let mut widths = Widths::default();
-    for column in [Col::Modified, Col::Size, Col::Resource, Col::Kind] {
-        let text = settings.dynamic(&setting_key(kind, column));
-        widths.set(column, parse(text, column));
+/// A width to save as the default for new windows: the family key and its text (`None` removes it).
+pub type ColumnWrite = (String, Option<String>);
+
+impl ColumnLayout {
+    /// The widths the settings hold now: what a window opened now starts with.
+    pub fn from_settings(settings: &Settings) -> Self {
+        let mut layout = Self::default();
+        for kind in KINDS {
+            for column in ALL {
+                let text = settings.dynamic(&setting_key(kind, column));
+                layout.lists[kind as usize].set(column, parse(text, column));
+            }
+        }
+        layout
     }
-    if let Some(live) = cx.try_global::<Live>().copied()
-        && live.kind == kind
-    {
-        widths.set(live.column, live.width);
+
+    /// The widths of the list of `kind` now, squeezed into the room.
+    pub fn widths(&self, kind: ListKind) -> Widths {
+        let widths = self.lists[kind as usize];
+        match self.room {
+            Some(room) => widths.fitted(room),
+            None => widths,
+        }
     }
-    match cx.try_global::<Room>() {
-        Some(room) => widths.fitted(*room),
-        None => widths,
+
+    /// The widest `column` of `kind` can be dragged to: what the others leave of the room.
+    fn widest(&self, kind: ListKind, column: Col) -> f32 {
+        let Some(room) = self.room else {
+            return MAX_WIDTH;
+        };
+        let fitted = self.lists[kind as usize].fitted(room);
+        let others = fitted.total(room) - fitted.0[column.index()];
+        (room.available - others).clamp(MIN_WIDTH, MAX_WIDTH)
+    }
+
+    /// The explorer's measure of the room for the columns now. Not set before the first layout,
+    /// and the widths are then unconstrained. True when it changed.
+    pub fn set_room(&mut self, room: Room) -> bool {
+        if self.room == Some(room) {
+            return false;
+        }
+        self.room = Some(room);
+        true
+    }
+
+    /// A drag of the left edge of `column` starts with the pointer at `x`. The width it starts
+    /// from is the one on screen (squeezed into the room).
+    pub fn begin(&mut self, kind: ListKind, column: Col, x: f32) {
+        let width = f32::from(self.widths(kind).of(column));
+        self.lists[kind as usize].set(column, width);
+        self.drag = Some(Drag {
+            kind,
+            column,
+            anchor: (x, width),
+        });
+    }
+
+    /// The pointer is at `x`: the column grows as its left edge moves left. True when the width
+    /// changed.
+    pub fn follow(&mut self, x: f32) -> bool {
+        let Some(drag) = self.drag else {
+            return false;
+        };
+        let (start, width) = drag.anchor;
+        let room_for = self.widest(drag.kind, drag.column);
+        let next = clamp(width - (x - start), drag.column).min(room_for);
+        let list = &mut self.lists[drag.kind as usize];
+        let changed = list.0[drag.column.index()] != next;
+        list.0[drag.column.index()] = next;
+        changed
+    }
+
+    /// The drag is over: the width to save as the default, if one was under way.
+    pub fn end(&mut self) -> Option<ColumnWrite> {
+        let drag = self.drag.take()?;
+        Some(self.write_of(drag.kind, drag.column))
+    }
+
+    /// Sets a width at once (the double click that fits a column) and gives what to save.
+    pub fn set_now(&mut self, kind: ListKind, column: Col, width: f32) -> ColumnWrite {
+        self.lists[kind as usize].set(column, width);
+        self.write_of(kind, column)
+    }
+
+    fn write_of(&self, kind: ListKind, column: Col) -> ColumnWrite {
+        let width = self.lists[kind as usize].0[column.index()];
+        let value = if (width - column.default_width()).abs() < 0.5 {
+            None
+        } else {
+            Some(format!("{width:.0}"))
+        };
+        (setting_key(kind, column), value)
     }
 }
 
-/// The widest `column` of `kind` can be dragged to: what the others leave of the room.
-fn widest(kind: ListKind, column: Col, cx: &App) -> f32 {
-    let Some(room) = cx.try_global::<Room>().copied() else {
-        return MAX_WIDTH;
-    };
-    let settings = Settings::get(cx);
-    let mut saved = Widths::default();
-    for other in ALL {
-        saved.set(
-            other,
-            parse(settings.dynamic(&setting_key(kind, other)), other),
-        );
-    }
-    let saved = saved.fitted(room);
-    let others = saved.total(room) - saved.0[column.index()];
-    (room.available - others).clamp(MIN_WIDTH, MAX_WIDTH)
-}
-
-/// Follows a drag: the column is `width` wide until [`persist`].
-pub fn set_live(kind: ListKind, column: Col, width: f32, cx: &mut App) {
-    cx.set_global(Live {
-        kind,
-        column,
-        width: clamp(width, column),
-        anchor: None,
-    });
-}
-
-/// A drag of the left edge of `column` starts with the pointer at `x`.
-pub fn begin(kind: ListKind, column: Col, x: f32, cx: &mut App) {
-    let width = f32::from(widths(kind, cx).of(column));
-    cx.set_global(Live {
-        kind,
-        column,
-        width,
-        anchor: Some((x, width)),
-    });
-}
-
-/// The pointer is at `x`: the column grows as its left edge moves left.
-pub fn follow(x: f32, cx: &mut App) {
-    let Some(live) = cx.try_global::<Live>().copied() else {
-        return;
-    };
-    let Some((start, width)) = live.anchor else {
-        return;
-    };
-    let room_for = widest(live.kind, live.column, cx);
-    cx.set_global(Live {
-        width: clamp(width - (x - start), live.column).min(room_for),
-        ..live
-    });
-}
-
-/// Writes the dragged width to the settings once the drag is over.
-pub fn persist(cx: &mut App) {
-    let Some(Live {
-        kind,
-        column,
-        width,
-        ..
-    }) = cx.try_global::<Live>().copied()
-    else {
-        return;
-    };
-    cx.remove_global::<Live>();
-    let key = setting_key(kind, column);
-    let value = if (width - column.default_width()).abs() < 0.5 {
-        None
-    } else {
-        Some(format!("{width:.0}"))
-    };
-    Settings::set_dynamic(cx, &key, value);
-}
+const KINDS: [ListKind; 3] = [ListKind::Host, ListKind::Disk, ListKind::Results];
 
 /// The width a double click fits `column` to, given the widest text drawn (0 when none was). A
 /// column with nothing in it (Kind on a Mac disk) goes back to its default instead of being saved
@@ -329,12 +328,6 @@ pub fn fit_target(widest: f32, column: Col) -> f32 {
     } else {
         column.default_width()
     }
-}
-
-/// Sets and saves a width at once (the double click that fits a column).
-pub fn set_now(kind: ListKind, column: Col, width: f32, cx: &mut App) {
-    set_live(kind, column, width, cx);
-    persist(cx);
 }
 
 #[cfg(test)]

@@ -643,7 +643,8 @@ pub static SETTINGS: &[SettingDef] = &[
     hidden("command_bar.collapsed", Section::Advanced),
     // "yes" once Home and the Recycle Bin were put in the pinned list (X2 L3).
     hidden("sidebar.pins_v2", Section::Advanced),
-    // The sidebar width in pixels, 180 to 420; absent for the default.
+    // The sidebar width in pixels, 180 to 420; absent for the default. Since Y2 L1 the default for
+    // new windows: every window keeps its own width.
     hidden("sidebar.width", Section::Advanced),
     // The right preview pane's width in pixels, 240 up to half the window; absent for 300.
     hidden("details.width", Section::Advanced),
@@ -666,8 +667,16 @@ pub static SETTINGS: &[SettingDef] = &[
     hidden("ql_subtitle_lang", Section::Advanced),
     hidden("history.folders", Section::Advanced),
     hidden("history.files", Section::Advanced),
-    // "on" while the disk view's header is collapsed to one line.
+    // Not written since Y2 L1: the disk view's header is open or closed per window and is not saved
+    // (an old file may still hold it).
     hidden("disk_view.header_collapsed", Section::Advanced),
+    // "off" while new windows open with the preview pane closed; absent for open (Y2 L1).
+    hidden("details.open", Section::Advanced),
+    // The view mode and the folder sort new windows open with: "icons" (absent is the list), and
+    // "<column> <asc|desc>" (absent is name ascending). Written by Ctrl+1/Ctrl+2 and a header
+    // click in one window; the map and search results never write them (Y2 L1).
+    hidden("view.mode", Section::Advanced),
+    hidden("sort.order", Section::Advanced),
     hidden("window.quick_look", Section::Advanced),
     hidden("window.settings", Section::Advanced),
     hidden("window.properties", Section::Advanced),

@@ -44,6 +44,7 @@ use crate::state::settings::Settings;
 use crate::state::sizes::Sizes;
 use crate::state::sources::{Availability, SourceId, SourceKind, Sources, SourcesEvent};
 use crate::state::view::ViewState;
+use crate::state::window_layout::WindowLayout;
 use crate::theme::{
     Colors, Theme,
     glyphs::Glyph,
@@ -627,10 +628,7 @@ struct Model {
     is_disk: bool,
 }
 
-/// The storage bar view.
-/// The settings key of the header's collapsed state ("on" when collapsed).
-pub const HEADER_COLLAPSED_KEY: &str = "disk_view.header_collapsed";
-
+/// The storage bar view. Whether its header is open lives in the window's layout (Y2 L1, item 20).
 pub struct StorageBar {
     /// The header opening or closing, while it does.
     collapse_motion: Option<motion::Disclosure>,
@@ -643,6 +641,8 @@ pub struct StorageBar {
     view: Entity<ViewState>,
     /// Layout mode's drawing (`r1-redesign.md` 3.3), kept as it was.
     disk_strip: Entity<DiskStrip>,
+    /// This window's layout: the sidebar width and whether the header is open.
+    layout: Entity<WindowLayout>,
     focus: FocusHandle,
     /// The piece the pointer is on; the others of its partition dim.
     hover: Option<Piece>,
@@ -787,6 +787,7 @@ impl StorageBar {
         listing: Entity<Listing>,
         view: Entity<ViewState>,
         disk_strip: Entity<DiskStrip>,
+        layout: Entity<WindowLayout>,
         cx: &mut Context<Self>,
     ) -> Self {
         let tips = {
@@ -794,6 +795,7 @@ impl StorageBar {
             cx.new(|cx| super::storage_tips::StorageTips::new(sources, navigation, view, cx))
         };
         let subscriptions = vec![
+            cx.observe(&layout, |_, _, cx| cx.notify()),
             cx.observe(&sources, |_, _, cx| cx.notify()),
             cx.observe(&navigation, |_, _, cx| cx.notify()),
             cx.observe(&sizes, |_, _, cx| cx.notify()),
@@ -817,6 +819,7 @@ impl StorageBar {
             listing,
             view,
             disk_strip,
+            layout,
             focus: cx.focus_handle().tab_stop(true),
             hover: None,
             cursor: 0,
@@ -1425,7 +1428,7 @@ impl Render for StorageBar {
         let reduced = motion::reduced(cx);
         // The bar spans the content panel: the window less the sidebar and the side padding.
         let width = f32::from(window.viewport_size().width)
-            - f32::from(crate::components::sidebar::width(cx))
+            - f32::from(self.layout.read(cx).sidebar_width())
             - 2.0 * f32::from(space::S16);
         let mut laid = layout(&model.bars, width);
         if self.animate(&model, &mut laid, reduced, window) {
@@ -1629,9 +1632,7 @@ impl Render for StorageBar {
         };
 
         // Collapsed until the user opens it (Z5).
-        let collapsed = !crate::state::settings::Settings::get(cx)
-            .text_of(HEADER_COLLAPSED_KEY)
-            .is_some_and(|v| v == "off");
+        let collapsed = !self.layout.read(cx).disk_header_open();
         let reveal = self.collapse_motion.and_then(|m| m.at(Instant::now()));
         if reveal.is_some() {
             window.request_animation_frame();
@@ -1712,13 +1713,11 @@ impl Render for StorageBar {
                     Instant::now(),
                     motion::reduced(cx),
                 ));
-                crate::state::settings::Settings::set(
-                    cx,
-                    HEADER_COLLAPSED_KEY,
-                    crate::state::settings::SettingValue::Text(
-                        if collapsed { "off" } else { "on" }.into(),
-                    ),
-                );
+                // Per window and not saved (Y2 L1, item 20).
+                this.layout.update(cx, |layout, cx| {
+                    layout.set_disk_header_open(collapsed);
+                    cx.notify();
+                });
                 cx.notify();
             }));
 

@@ -52,6 +52,7 @@ use super::sizes::{
 };
 use super::sources::{Availability, SourceId, SourceKind, Sources, SourcesEvent};
 use super::visibility::{Rule, Visibility};
+use super::window_layout::WindowLayout;
 
 /// The row the cursor lands on after a load: the one asked for, else the remembered one, but only
 /// for a re-read of the same folder. Arriving from another folder selects nothing (y1 item 1).
@@ -646,6 +647,9 @@ pub struct Listing {
     revealed: Option<(SourceId, NodeId)>,
     /// The switches `shown` was last made under.
     visibility: Visibility,
+    /// The window's layout, whose hidden-item switches this listing follows (Y2 L1). `None`:
+    /// the settings' own (tests).
+    layout: Option<Entity<WindowLayout>>,
     /// The live size tree of each host source that has one (the app's `Sizes` hands them over).
     hosts: HashMap<SourceId, Arc<HostSizes>>,
     /// True while the folder rows may still gain handles into the host tree: some were not in it
@@ -725,6 +729,7 @@ impl Listing {
             resort_timer: None,
             revealed: None,
             visibility: Visibility::current(cx),
+            layout: None,
             hosts: HashMap::new(),
             live_pending: false,
             live_resolving: false,
@@ -806,7 +811,7 @@ impl Listing {
             .as_ref()
             .map(|location| (location.source(), location.node()));
         Rule {
-            visibility: Visibility::current(cx),
+            visibility: self.current_visibility(cx),
             at_root: self
                 .location
                 .as_ref()
@@ -851,11 +856,28 @@ impl Listing {
         self.rebuild_order(cx);
     }
 
+    /// The two switches now: this window's (Y2 L1), else the settings'.
+    fn current_visibility(&self, cx: &App) -> Visibility {
+        match &self.layout {
+            Some(layout) => layout.read(cx).visibility(),
+            None => Visibility::current(cx),
+        }
+    }
+
+    /// Follows `layout`'s switches instead of the settings': a change in another window no longer
+    /// reaches this one.
+    pub fn follow_layout(&mut self, layout: Entity<WindowLayout>, cx: &mut Context<Self>) {
+        self._subscriptions
+            .push(cx.observe(&layout, |this, _, cx| this.visibility_changed(cx)));
+        self.layout = Some(layout);
+        self.visibility_changed(cx);
+    }
+
     /// A setting changed: when the two switches did, the folder is filtered again. Results are
     /// not (the engine query takes the setting when the search runs), and the folder put aside
     /// behind them is brought up to date when they are left.
     fn visibility_changed(&mut self, cx: &mut Context<Self>) {
-        let now = Visibility::current(cx);
+        let now = self.current_visibility(cx);
         if now == self.visibility {
             return;
         }
@@ -1893,9 +1915,9 @@ impl Listing {
             return;
         };
         match restored {
-            Restored::Shown if self.shown.rule.visibility != Visibility::current(cx) => {
+            Restored::Shown if self.shown.rule.visibility != self.current_visibility(cx) => {
                 // A switch changed while the results were shown.
-                self.visibility = Visibility::current(cx);
+                self.visibility = self.current_visibility(cx);
                 self.rebuild_order(cx);
             }
             Restored::Shown => {

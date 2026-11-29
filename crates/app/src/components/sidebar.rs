@@ -68,6 +68,7 @@ use crate::state::sources::{
 };
 use crate::state::sources::{SourcesEvent, WriteOffer, confirm_text};
 use crate::state::view::ViewState;
+use crate::state::window_layout::WindowLayout;
 use crate::theme::Glyph;
 use crate::theme::{
     Colors, Theme, metrics,
@@ -3508,52 +3509,11 @@ const HANDLE: f32 = 8.;
 const LINE_WIDTH: f32 = 3.;
 const LINE_INSET: f32 = 1.;
 
-/// The width of the sidebar while it is dragged, shared by every window of the process.
-#[derive(Clone, Copy)]
-struct LiveWidth(f32);
-
-impl gpui::Global for LiveWidth {}
-
 /// The saved width: `sidebar.width`, clamped; the default when absent or not a number.
 pub fn saved_width(text: Option<&str>) -> f32 {
     text.and_then(|text| text.trim().parse::<f32>().ok())
         .filter(|width| width.is_finite())
         .map_or(DEFAULT_WIDTH, |width| width.clamp(MIN_WIDTH, MAX_WIDTH))
-}
-
-/// The width of the sidebar now: the dragged one, else the saved one.
-pub fn width(cx: &gpui::App) -> Pixels {
-    let live = cx.try_global::<LiveWidth>().map(|live| live.0);
-    gpui::px(live.unwrap_or_else(|| saved_width(Settings::get(cx).text_of("sidebar.width"))))
-}
-
-fn set_live_width(width: f32, cx: &mut gpui::App) {
-    let width = if width.is_finite() {
-        width.clamp(MIN_WIDTH, MAX_WIDTH)
-    } else {
-        DEFAULT_WIDTH
-    };
-    cx.set_global(LiveWidth(width));
-}
-
-/// Writes the dragged width to the settings once the drag is over.
-pub fn persist_width(cx: &mut gpui::App) {
-    let Some(live) = cx.try_global::<LiveWidth>().map(|live| live.0) else {
-        return;
-    };
-    let saved = saved_width(Settings::get(cx).text_of("sidebar.width"));
-    if (live - saved).abs() >= 0.5 {
-        let text = if (live - DEFAULT_WIDTH).abs() < 0.5 {
-            String::new()
-        } else {
-            format!("{live:.0}")
-        };
-        Settings::set(
-            cx,
-            "sidebar.width",
-            crate::state::settings::SettingValue::Text(text),
-        );
-    }
 }
 
 /// What a drag of the handle carries.
@@ -3569,7 +3529,7 @@ impl Render for NoGhost {
 }
 
 /// The drag handle on the sidebar's right edge. It sits inside the edge and takes no layout.
-pub fn resize_handle(colors: &Colors) -> Stateful<Div> {
+pub fn resize_handle(colors: &Colors, layout: gpui::Entity<WindowLayout>) -> Stateful<Div> {
     let line = colors.line;
     div()
         .id("sidebar-resize")
@@ -3596,22 +3556,14 @@ pub fn resize_handle(colors: &Colors) -> Stateful<Div> {
                 .group_hover("sidebar-resize", move |style| style.bg(line.opacity(0.6))),
         )
         .on_drag(ResizeSidebar, |_, _, _, cx| cx.new(|_| NoGhost))
-        .on_click(|event, _, cx| {
+        .on_click(move |event, _, cx| {
             if event.click_count() == 2 {
-                set_live_width(DEFAULT_WIDTH, cx);
-                persist_width(cx);
+                layout.update(cx, |layout, cx| {
+                    layout.follow_sidebar(DEFAULT_WIDTH, cx);
+                    layout.finish_drags(cx);
+                });
             }
         })
-}
-
-/// Follows the pointer while the handle is dragged; the sidebar starts at the window's left edge.
-pub fn follow_drag(
-    event: &gpui::DragMoveEvent<ResizeSidebar>,
-    window: &mut Window,
-    cx: &mut gpui::App,
-) {
-    set_live_width(f32::from(event.event.position.x), cx);
-    window.refresh();
 }
 
 #[cfg(test)]
