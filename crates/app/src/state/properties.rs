@@ -49,11 +49,11 @@ use crate::state::facts::{
     scheme_name, several_items, subtitle, volume_sections, xattrs_with_mac,
 };
 use crate::state::label_sync;
-use crate::state::permissions::permissions_with_security;
 use crate::state::labels;
 use crate::state::listing::{Listing, Reach};
 use crate::state::meta::{MetaProviders, MetaRequest, Offer, PROVIDED_IDS};
 use crate::state::navigation::{Crumb, Location, Navigation};
+use crate::state::permissions::{Ancestor, Lookup, permissions_with_security};
 use crate::state::search::Search;
 use crate::state::settings::{SettingValue, Settings};
 use crate::state::sizes::Sizes;
@@ -715,6 +715,30 @@ fn read_error(what: &str, error: &Error) -> SharedString {
         Error::Unsupported(_) => "This volume does not say.".into(),
         other => format!("The {what} could not be read ({other}).").into(),
     }
+}
+
+/// Folders above an item whose descriptors are read to name where an inherited entry came from.
+const MAX_ANCESTORS: usize = 32;
+
+/// The descriptors of the folders in `above` (nearest first), for "inherited from". A folder that
+/// has none or whose descriptor is damaged is left out of the walk; the list stops at the first
+/// read error, since the rows then say "inherited" without a name.
+fn ancestors_of(fs: &dyn FileSystem, above: &[(NodeId, String)]) -> Vec<Ancestor> {
+    use disk_atlas_lib::fs::ntfs::security::Descriptor;
+    let mut out = Vec::new();
+    for (node, name) in above {
+        let Ok(Some(raw)) = fs.security(*node) else {
+            break;
+        };
+        let Ok(descriptor) = Descriptor::parse(&raw) else {
+            break;
+        };
+        out.push(Ancestor {
+            name: name.clone(),
+            descriptor,
+        });
+    }
+    out
 }
 
 /// The Windows attributes read-only, hidden and system.
@@ -1859,11 +1883,33 @@ impl Properties {
             // access list, read off the UI thread; the rows above show meanwhile.
             let (fs, metadata) = (Arc::clone(&fs), Arc::clone(&metadata));
             let folder = metadata.kind == NodeKind::Directory;
+            // The folders above the item, nearest first, name where an inherited entry came from.
+            let above: Vec<(NodeId, String)> = from
+                .as_ref()
+                .map(|from| {
+                    from.crumbs()
+                        .iter()
+                        .rev()
+                        .take(MAX_ANCESTORS)
+                        .map(|crumb| (crumb.node, crumb.name.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
             self.spawn_section(cx, SectionId::Permissions, move || {
                 let security = fs
                     .security(node)
                     .map_err(|error| read_error("permissions", &error));
-                permissions_with_security(&metadata, &security, folder)
+                let mut lookup = Lookup {
+                    ancestors: ancestors_of(fs.as_ref(), &above),
+                    ..Lookup::default()
+                };
+                if let Ok(Some(raw)) = &security
+                    && let Ok(descriptor) =
+                        disk_atlas_lib::fs::ntfs::security::Descriptor::parse(raw)
+                {
+                    lookup.name_trustees(&descriptor, crate::platform::accounts::account_name);
+                }
+                permissions_with_security(&metadata, &security, folder, &lookup)
             });
         }
         if !host && !browsable {

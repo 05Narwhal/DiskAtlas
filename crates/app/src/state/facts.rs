@@ -47,6 +47,8 @@ pub struct Fact {
     pub goes_to: Option<FactLink>,
     /// The value is still being worked out: drawn in `ink3`.
     pub running: bool,
+    /// The row does not belong to the item itself (an inherited permission): drawn in `ink3`.
+    pub muted: bool,
     /// The tag as the file names it, shown on hover (EXIF details).
     pub hint: Option<SharedString>,
     /// A group head of the picture details: the label alone, no value.
@@ -73,6 +75,7 @@ impl Fact {
             copy: None,
             goes_to: None,
             running: false,
+            muted: false,
             hint: None,
             heading: false,
         }
@@ -108,6 +111,13 @@ impl Fact {
     #[must_use]
     pub fn linking(mut self, link: FactLink) -> Self {
         self.goes_to = Some(link);
+        self
+    }
+
+    /// `self` drawn greyed, for a value that comes from elsewhere (an inherited permission).
+    #[must_use]
+    pub fn muted(mut self) -> Self {
+        self.muted = true;
         self
     }
 

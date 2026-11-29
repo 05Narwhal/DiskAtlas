@@ -16,6 +16,7 @@
 //! Small questions to the operating system that GPUI 0.2.2 does not answer. Each is blocking and
 //! runs on the background executor.
 
+pub mod accounts;
 pub mod clipboard;
 pub mod com_thread;
 pub mod console;

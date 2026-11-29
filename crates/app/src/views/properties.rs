@@ -341,7 +341,7 @@ impl PropertiesView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let copy: SharedString = fact.copy.clone().unwrap_or_else(|| fact.value.clone());
-        let ink = if fact.running {
+        let ink = if fact.running || fact.muted {
             colors.ink3
         } else {
             colors.ink

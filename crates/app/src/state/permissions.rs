@@ -18,9 +18,11 @@
 //! parent, one row per access control entry as the Security tab words them, and an Advanced group
 //! with every entry raw (type, trustee, mask in hex, applies to).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use disk_atlas_lib::fs::Metadata;
+use disk_atlas_lib::fs::ntfs::security::edit::{self, SCOPE_BITS};
 use disk_atlas_lib::fs::ntfs::security::{
     Ace, AceKind, AclSlot, Descriptor, Sid, ace_flags, control, rights,
 };
@@ -28,12 +30,71 @@ use gpui::SharedString;
 
 use crate::state::facts::{Fact, SectionState, permissions_item};
 
+/// What the rows need besides the descriptor: the folders above the item and the names this
+/// computer gives accounts.
+#[derive(Default)]
+pub struct Lookup {
+    /// The folders above the item, its parent first.
+    pub ancestors: Vec<Ancestor>,
+    /// Account names by SID text (`S-1-5-21-...`), for the SIDs this computer can name.
+    pub accounts: HashMap<String, String>,
+}
+
+impl Lookup {
+    /// Asks `name_of` for the name of every trustee of `descriptor` and of the ancestors that
+    /// Windows' well-known list does not name; the ones it cannot name stay as text. At most
+    /// [`MAX_NAMED`] distinct SIDs are asked about.
+    pub fn name_trustees(
+        &mut self,
+        descriptor: &Descriptor,
+        name_of: impl Fn(&Sid) -> Option<String>,
+    ) {
+        let own = std::iter::once(descriptor);
+        let above = self.ancestors.iter().map(|a| &a.descriptor);
+        let mut found: Vec<(String, String)> = Vec::new();
+        let mut asked = 0usize;
+        for d in own.chain(above) {
+            let acl_sids = [&d.dacl, &d.sacl]
+                .into_iter()
+                .filter_map(|slot| slot.acl())
+                .flat_map(|acl| acl.aces.iter().filter_map(|a| a.sid.as_ref()));
+            for sid in d.owner.iter().chain(d.group.iter()).chain(acl_sids) {
+                if sid.well_known_name().is_some() || asked >= MAX_NAMED {
+                    continue;
+                }
+                let text = sid.to_string();
+                if self.accounts.contains_key(&text) || found.iter().any(|(t, _)| *t == text) {
+                    continue;
+                }
+                asked = asked.saturating_add(1);
+                if let Some(name) = name_of(sid) {
+                    found.push((text, name));
+                }
+            }
+        }
+        self.accounts.extend(found);
+    }
+}
+
+/// Most distinct SIDs asked of the operating system for one Permissions section.
+const MAX_NAMED: usize = 64;
+
+/// A folder above the item, whose own descriptor tells where an inherited entry came from.
+pub struct Ancestor {
+    /// The folder's name, for "inherited from".
+    pub name: String,
+    /// What the folder's descriptor says.
+    pub descriptor: Descriptor,
+}
+
 /// The section when the volume can hand out a descriptor: the rows `permissions_item` makes, then
 /// the security rows. A volume with no descriptor for the item (`Ok(None)`) keeps the first alone.
+/// `lookup` holds the folders above the item (its parent first) and the account names.
 pub fn permissions_with_security(
     md: &Metadata,
     security: &Result<Option<Arc<[u8]>>, SharedString>,
     folder: bool,
+    lookup: &Lookup,
 ) -> SectionState {
     let mut rows = match permissions_item(md, None) {
         SectionState::Ready(rows) => rows,
@@ -43,7 +104,7 @@ pub fn permissions_with_security(
         Err(text) => return SectionState::Failed(text.clone()),
         Ok(None) => {}
         Ok(Some(raw)) => match Descriptor::parse(raw) {
-            Ok(descriptor) => rows.extend(security_facts(&descriptor, folder)),
+            Ok(descriptor) => rows.extend(security_facts(&descriptor, folder, lookup)),
             Err(_) => rows.push(Fact::new(
                 "Access list",
                 "The security descriptor on the disk is damaged.",
@@ -58,13 +119,18 @@ pub fn permissions_with_security(
 }
 
 /// The name Windows shows for `sid`: well-known ones by name, the rest as `S-1-5-21-...`.
-fn principal(sid: &Sid) -> String {
-    sid.well_known_name()
-        .map_or_else(|| sid.to_string(), str::to_owned)
+fn principal(sid: &Sid, lookup: &Lookup) -> String {
+    sid.well_known_name().map_or_else(
+        || {
+            let text = sid.to_string();
+            lookup.accounts.get(&text).cloned().unwrap_or(text)
+        },
+        str::to_owned,
+    )
 }
 
-fn principal_of(sid: Option<&Sid>) -> String {
-    sid.map_or_else(|| "(none)".to_owned(), principal)
+fn principal_of(sid: Option<&Sid>, lookup: &Lookup) -> String {
+    sid.map_or_else(|| "(none)".to_owned(), |sid| principal(sid, lookup))
 }
 
 /// The rights of a mask in the Security tab's words.
@@ -112,15 +178,16 @@ fn kind_word(ace: &Ace) -> &'static str {
 }
 
 /// The rows for a descriptor: owner, group, inheritance, the entries, then the Advanced group.
-pub fn security_facts(descriptor: &Descriptor, folder: bool) -> Vec<Fact> {
+pub fn security_facts(descriptor: &Descriptor, folder: bool, lookup: &Lookup) -> Vec<Fact> {
+    let ancestors = lookup.ancestors.as_slice();
     let mut rows = vec![
-        Fact::new("Owner", principal_of(descriptor.owner.as_ref())).copying(
+        Fact::new("Owner", principal_of(descriptor.owner.as_ref(), lookup)).copying(
             descriptor
                 .owner
                 .as_ref()
                 .map_or_else(String::new, ToString::to_string),
         ),
-        Fact::new("Group", principal_of(descriptor.group.as_ref())).copying(
+        Fact::new("Group", principal_of(descriptor.group.as_ref(), lookup)).copying(
             descriptor
                 .group
                 .as_ref()
@@ -148,24 +215,53 @@ pub fn security_facts(descriptor: &Descriptor, folder: bool) -> Vec<Fact> {
             }
             // An entry of a special kind, or one that only passes on to the items inside the
             // folder (CREATOR OWNER on most folders), is not a permission of this item: the basic
-            // view leaves it to Advanced, as Windows does.
-            let mut elsewhere = 0usize;
-            for ace in &acl.aces {
-                if ace.kind() == AceKind::Special || ace.flags & ace_flags::INHERIT_ONLY != 0 {
-                    elsewhere = elsewhere.saturating_add(1);
+            // view leaves it to Advanced, as Windows does. The allow and deny entries of one
+            // principal with the same origin and scope are one row, as the Security tab shows them.
+            let elsewhere = acl
+                .aces
+                .iter()
+                .filter(|ace| {
+                    !matches!(ace.kind(), AceKind::Allow | AceKind::Deny)
+                        || ace.flags & ace_flags::INHERIT_ONLY != 0
+                })
+                .count();
+            let chain: Vec<&Descriptor> = ancestors.iter().map(|a| &a.descriptor).collect();
+            for row in edit::rows(acl) {
+                if row.scope & ace_flags::INHERIT_ONLY != 0 {
                     continue;
                 }
-                let mut value = format!("{}: {}", kind_word(ace), rights_text(ace.mask));
-                if ace.inherited() {
-                    value.push_str(" (inherited)");
+                let mut parts = Vec::new();
+                if row.allow != 0 {
+                    parts.push(format!("Allow: {}", rights_text(row.allow)));
                 }
-                rows.push(
-                    Fact::new(principal_of(ace.sid.as_ref()), value).copying(
-                        ace.sid
-                            .as_ref()
-                            .map_or_else(String::new, ToString::to_string),
-                    ),
-                );
+                if row.deny != 0 {
+                    parts.push(format!("Deny: {}", rights_text(row.deny)));
+                }
+                if parts.is_empty() {
+                    continue;
+                }
+                let mut value = parts.join(", ");
+                if row.inherited {
+                    let from = acl
+                        .aces
+                        .iter()
+                        .filter(|a| {
+                            a.inherited()
+                                && a.sid.as_ref() == Some(&row.sid)
+                                && a.flags & SCOPE_BITS == row.scope
+                        })
+                        .find_map(|a| edit::inherited_from(a, &chain, folder))
+                        .and_then(|i| ancestors.get(i));
+                    match from {
+                        Some(folder) => {
+                            value.push_str(&format!(" (inherited from {})", folder.name));
+                        }
+                        None => value.push_str(" (inherited)"),
+                    }
+                }
+                let fact =
+                    Fact::new(principal(&row.sid, lookup), value).copying(row.sid.to_string());
+                rows.push(if row.inherited { fact.muted() } else { fact });
             }
             if elsewhere > 0 {
                 rows.push(Fact::new(
@@ -178,7 +274,7 @@ pub fn security_facts(descriptor: &Descriptor, folder: bool) -> Vec<Fact> {
     rows.push(Fact::head("Advanced"));
     if let Some(acl) = descriptor.dacl.acl() {
         for (index, ace) in acl.aces.iter().enumerate() {
-            let who = principal_of(ace.sid.as_ref());
+            let who = principal_of(ace.sid.as_ref(), lookup);
             let mut value = if ace.kind() == AceKind::Special {
                 format!("type 0x{:02X}, mask 0x{:08X}", ace.ty, ace.mask)
             } else {
@@ -266,7 +362,7 @@ mod tests {
             ],
             control::DACL_PROTECTED,
         );
-        let rows = security_facts(&d, true);
+        let rows = security_facts(&d, true, &Lookup::default());
         assert_eq!(value(&rows, "Owner"), Some("Administrators"));
         assert_eq!(value(&rows, "SYSTEM"), Some("Allow: Full control"));
         assert_eq!(
@@ -289,7 +385,7 @@ mod tests {
     fn a_file_has_no_applies_to_scope_and_unknown_sids_show_as_text() {
         let who = sid("S-1-5-21-1004336348-1177238915-682003330-1001");
         let d = descriptor(&[ace_bytes(ace_type::ALLOWED, 0, rights::MODIFY, &who)], 0);
-        let rows = security_facts(&d, false);
+        let rows = security_facts(&d, false, &Lookup::default());
         assert_eq!(value(&rows, &who.to_string()), Some("Allow: Modify"));
         assert!(value(&rows, "Entry 1").unwrap().ends_with("This file"));
         assert!(value(&rows, "Inheritance").unwrap().starts_with("On"));
@@ -311,7 +407,7 @@ mod tests {
             ],
             0,
         );
-        let rows = security_facts(&d, true);
+        let rows = security_facts(&d, true, &Lookup::default());
         assert!(value(&rows, "CREATOR OWNER").is_none_or(|v| !v.starts_with("Allow")));
         assert_eq!(value(&rows, "Everyone"), Some("Allow: Read"));
         assert!(value(&rows, "Other entries").unwrap().starts_with('1'));
@@ -330,7 +426,7 @@ mod tests {
         ace.extend_from_slice(&0x20u32.to_le_bytes());
         ace.extend_from_slice(&0u32.to_le_bytes());
         ace.extend_from_slice(&s);
-        let rows = security_facts(&descriptor(&[ace], 0), true);
+        let rows = security_facts(&descriptor(&[ace], 0), true, &Lookup::default());
         assert!(value(&rows, "Everyone").is_none());
         assert!(value(&rows, "Entry 1").unwrap().starts_with("type 0x05"));
     }
@@ -377,26 +473,112 @@ mod tests {
         assert_eq!(Descriptor::parse(&raw).unwrap(), d);
         let shared: Arc<[u8]> = Arc::from(raw);
 
-        let SectionState::Ready(rows) = permissions_with_security(&md, &Ok(Some(shared)), false)
+        let SectionState::Ready(rows) =
+            permissions_with_security(&md, &Ok(Some(shared)), false, &Lookup::default())
         else {
             panic!("a descriptor gives rows");
         };
         assert_eq!(value(&rows, "Everyone"), Some("Allow: Read"));
         // No descriptor, no rows from this volume: the section stays out of the window.
         assert!(matches!(
-            permissions_with_security(&md, &Ok(None), false),
+            permissions_with_security(&md, &Ok(None), false, &Lookup::default()),
             SectionState::Absent
         ));
         // A damaged one is said, not hidden; a failed read is a failed section.
         let bad: Arc<[u8]> = Arc::from(vec![9u8; 40]);
-        let SectionState::Ready(rows) = permissions_with_security(&md, &Ok(Some(bad)), false)
+        let SectionState::Ready(rows) =
+            permissions_with_security(&md, &Ok(Some(bad)), false, &Lookup::default())
         else {
             panic!("a damaged descriptor still says so");
         };
         assert!(value(&rows, "Access list").unwrap().contains("damaged"));
         assert!(matches!(
-            permissions_with_security(&md, &Err("no".into()), false),
+            permissions_with_security(&md, &Err("no".into()), false, &Lookup::default()),
             SectionState::Failed(_)
         ));
+    }
+    #[test]
+    fn allow_and_deny_of_one_principal_are_one_row_and_inherited_ones_name_their_folder() {
+        let oi_ci = ace_flags::OBJECT_INHERIT | ace_flags::CONTAINER_INHERIT;
+        let users = sid("S-1-5-32-545");
+        let parent = descriptor(
+            &[ace_bytes(
+                ace_type::ALLOWED,
+                oi_ci,
+                rights::READ_EXECUTE,
+                &users,
+            )],
+            0,
+        );
+        let child = descriptor(
+            &[
+                ace_bytes(ace_type::DENIED, 0, 0x2, &sid("S-1-1-0")),
+                ace_bytes(ace_type::ALLOWED, 0, rights::READ, &sid("S-1-1-0")),
+                ace_bytes(
+                    ace_type::ALLOWED,
+                    oi_ci | ace_flags::INHERITED,
+                    rights::READ_EXECUTE,
+                    &users,
+                ),
+            ],
+            control::DACL_AUTO_INHERITED,
+        );
+        let above = Lookup {
+            ancestors: vec![Ancestor {
+                name: "Projects".to_owned(),
+                descriptor: parent,
+            }],
+            ..Lookup::default()
+        };
+        let rows = security_facts(&child, true, &above);
+        assert_eq!(
+            value(&rows, "Everyone"),
+            Some("Allow: Read, Deny: Special"),
+            "one row for the principal"
+        );
+        let users_row = rows.iter().find(|f| f.label.as_ref() == "Users").unwrap();
+        assert_eq!(
+            users_row.value.as_ref(),
+            "Allow: Read & execute (inherited from Projects)"
+        );
+        assert!(users_row.muted, "inherited rows are greyed");
+        assert!(
+            !rows
+                .iter()
+                .find(|f| f.label.as_ref() == "Everyone")
+                .unwrap()
+                .muted
+        );
+    }
+    #[test]
+    fn an_account_this_computer_can_name_shows_by_name_and_the_rest_as_text() {
+        let known = sid("S-1-5-21-1-2-3-1001");
+        let other = sid("S-1-5-21-1-2-3-1002");
+        let d = descriptor(
+            &[
+                ace_bytes(ace_type::ALLOWED, 0, rights::MODIFY, &known),
+                ace_bytes(ace_type::ALLOWED, 0, rights::READ, &other),
+            ],
+            0,
+        );
+        let mut lookup = Lookup::default();
+        let asked = std::cell::Cell::new(0);
+        lookup.name_trustees(&d, |s| {
+            asked.set(asked.get() + 1);
+            (*s == known).then(|| "PC-julian".to_owned())
+        });
+        // Administrators (the owner) is well known and not asked about.
+        assert_eq!(asked.get(), 2);
+        let rows = security_facts(&d, false, &lookup);
+        assert_eq!(value(&rows, "PC-julian"), Some("Allow: Modify"));
+        assert_eq!(value(&rows, &other.to_string()), Some("Allow: Read"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_system_can_name_system_and_not_a_made_up_domain_account() {
+        use crate::platform::accounts::account_name;
+        assert!(account_name(&sid("S-1-5-18")).is_some_and(|n| n.contains("SYSTEM")));
+        assert_eq!(account_name(&sid("S-1-5-21-11-22-33-4444")), None);
     }
 }

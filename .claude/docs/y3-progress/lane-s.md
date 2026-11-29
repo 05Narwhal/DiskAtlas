@@ -35,3 +35,30 @@ Worktree `.worktrees/y3-s`, branch `y3-s-secure`. Order: S1, S2 (after N3 is on 
 - unverified: our rows compared with `icacls` output for the same folders of `acl-folders.vhd` (the descriptors read back on that volume; the wording was not compared) -> S2
 - unverified: the Permissions section on screen, dark and light and at 640 px, was never driven (no running window) -> Z
 - unverified: the `ntfs_security` and extended `ntfs_mount` fuzz targets are built and checked, not run (Linux or macOS, nightly) -> Z
+
+## S2: `$Secure` writing, inheritance, editing: the pure half and the reading half (2026-11-29)
+
+**S2 is split.** N3 (the writable mount) and F1 (`set_security`, `alloc`) are not on `dev` (it has only N0 and F0), and S2 is "after N3". Julian answered "Resume S2 after N3" (e1129174623661). The previous session built the pure security layer and left it uncommitted; this session checked it, wired in its tests (the S2 test file was not compiled into the crate, so its 38 tests had never run), fixed it, measured it on Windows-made volumes, finished the read side of the Properties section and committed.
+
+**Done**
+
+- **`atlas-ntfs`** (`src/security/`, new, all pure, no writing): `encode` (descriptor and ACL to bytes, canonical order; a parsed descriptor encodes to the bytes it came from), `inherit` (`inherit` for a new file or folder: the split into an effective and an inherit-only ACE, CREATOR OWNER and GROUP, generic mapping, no-propagate; `reinherit` for a child when its parent changes), `edit` (the rows grouped by principal, set rights, remove a principal, change owner, disable inheritance keeping or dropping the inherited entries, enable it again, `inherited_from`), `store` (the plan of an `$SDS` entry, its mirror and its `$SII` and `$SDH` entries: placement in 256 KiB blocks, hash, id; `Secure::scan_sds`, `store_state`, `locate_sdh`, `find`). `Node` reads `$SDH`; `Secure` holds its tree.
+- **A measurement that corrects S1.** A Windows-formatted root has **no security id**: its `$STANDARD_INFORMATION` is the 48-byte form and the record carries a `$SECURITY_DESCRIPTOR` (0x50) attribute. `Ntfs::security` now reads it (resident only, parsed first). Without it the root's Permissions showed nothing.
+- **Measured read-only on five Windows-made volumes** (ignored test `inheritance_matches_what_windows_wrote`): `encode(parse(d))` equals Windows' bytes for every descriptor; `inherit(root, folder)` reproduces, ACE for ACE and in order, the inherited entries Windows wrote on `shared` of `acl-folders.vhd` and on the bin folder of `recycle-item.vhd` (only these two inherited children exist: a small sample, said in the design).
+- **Crate checks**: `cargo test --lib` 116 pass, 4 ignored; `clippy --all-targets -D warnings` clean (the new files had 15 findings, fixed: unchecked indexing and arithmetic, `unreachable!`); `cargo fmt`; fuzz crate `cargo check`. New tests: a parent whose inheritance doubles past the 1,820-ACE limit is an error, not a wrap; the 0x50 fallback (valid, damaged, hostile, non-resident). One S2 test had a wrong expectation (`place_entry` near a block end) and was corrected to what the layout rules say.
+- **App**: the Permissions section groups the allow and deny entries of one principal into one row, greys inherited rows (`Fact::muted`) and names the folder an entry came from (`edit::inherited_from` over up to 32 ancestors, read on the background executor from the request's crumbs); account names come from `LookupAccountSidW` (`platform/accounts.rs`, the lane's one `unsafe`, `// SAFETY:` written; other systems show `S-1-5-21-...`). 12 tests in `permissions`, app `clippy -D warnings` clean, `state::properties` and `facts` tests pass.
+- **Build note.** Lane A's `atlas-apfs` checkout was mid-edit (a `mod` without its file), so the app was compiled against a snapshot of `atlas-apfs` HEAD through a temporary change of the root `Cargo.toml`, reverted before the commit (the snapshot worktree is removed).
+
+**Not built, by Julian's answer (after N3):** the `$Secure` plan carried out on a volume (needs N2's index insert), `Ntfs::set_security`, the create hook that replaces N3's `SecurityFor`, the re-inherit walk through the transfer queue, the Properties editing controls and their confirmation. The pure pieces they need are done and tested.
+
+**Advisor calls**: 2 (after the reading: the dependency and the order of work; before the commit: the build workaround, the 0x50 tests, the design note, the Open block). Questions to Julian: e1129174623661 (answered: resume after N3), e1129180357fc7 (a node with a 0x50 attribute: store in `$Secure` and upgrade, or rewrite in place), and the hold of lane S (below).
+
+**Crate commits.** `atlas-ntfs` `main` (own repo), by pathspec: `src/attr.rs`, `src/lib.rs`, `src/node.rs`, `src/security.rs`, `src/security/`. Julian's `Cargo.toml` and `fuzz/Cargo.toml` bumps stay out.
+
+**Open.**
+- missing: the `$Secure` plan carried out on a volume, `Ntfs::set_security`, the create hook replacing `SecurityFor`, the re-inherit walk, the Properties editing controls with their confirmation -> Julian e1129174623661
+- missing: `set_security` for a node that has a 0x50 attribute instead of a security id (the root of a Windows-formatted volume) -> Julian e1129180357fc7
+- unverified: our Permissions wording against `icacls` on the same folders (S1 item, still not compared; needs the elevated queue) -> chkdsk
+- unverified: inheritance checked against only two inherited children of Windows-made volumes; no-propagate, file-only and CREATOR OWNER-on-a-file shapes not seen (needs our writer to make the images) -> Julian e1129174623661
+- unverified: the Permissions section on screen, dark and light and at 640 px, with the longer "(inherited from <folder>)" values and greyed rows -> Z
+- unverified: the `ntfs_security` and extended `ntfs_mount` fuzz targets are built, not run (Linux or macOS, nightly) -> Z
