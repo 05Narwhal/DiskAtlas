@@ -14,7 +14,7 @@ $launch = Join-Path $PSScriptRoot 'launch.ps1'
 if ($Fresh) {
     $old = Join-Path $p.Data ("archive-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
     New-Item -ItemType Directory -Force $old | Out-Null
-    foreach ($f in $p.Events, $p.Answers, $p.State, $p.Delivered, $p.Log) { if (Test-Path $f) { Move-Item $f $old } }
+    foreach ($f in $p.Events, $p.Answers, $p.State, $p.Delivered, $p.Log, $p.Ledger, $p.FinalCheck, $p.Pid, $p.Heartbeat) { if (Test-Path $f) { Move-Item $f $old } }
 }
 
 $map = [ordered]@{}

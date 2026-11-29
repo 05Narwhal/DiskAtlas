@@ -30,8 +30,8 @@ if ($Left) {
             $p.Lanes[$l].Branch, $(if (Test-OnDev $p $p.Lanes[$l].Branch) { 'on dev' } else { 'NOT on dev' }), $(if ($holds) { ", held: $holds" })
     }
     "final started: $([bool]$sv.finalStarted)"
-    $open = @(Get-OpenEvents $p | Where-Object { $_.kind -ne 'info' })
-    "open events: $($open.Count)"; foreach ($e in $open) { '  {0} {1} {2} {3}: {4}' -f $e.id, $e.kind, $e.pane, $e.unit, $e.text }
+    $openEv = @(Get-OpenEvents $p | Where-Object { $_.kind -ne 'info' })   # not $open: that is the -Open switch
+    "open events: $($openEv.Count)"; foreach ($e in $openEv) { '  {0} {1} {2} {3}: {4}' -f $e.id, $e.kind, $e.pane, $e.unit, $e.text }
     $items = @(Read-JsonLines $p.Ledger | Where-Object { $_.owner })
     "carried items: $($items.Count)"; foreach ($it in $items) { '  [{0}] {1} ({2} -> {3})' -f $it.kind, $it.text, $it.from, $it.owner }
     if (Test-Path $p.FinalCheck) { "final check: $($p.FinalCheck)" }
