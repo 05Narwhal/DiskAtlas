@@ -129,7 +129,8 @@ Worktree `.worktrees/y3-s`, branch `y3-s-secure`. Order: S1, S2 (after N3 is on 
 
 **Open.**
 - missing: the NTFS bin write (`move_to_trash` refuses a Windows bin; `$I` created with the rename; creating a missing `$RECYCLE.BIN` and the user's folder), Enable writing for NTFS (`writable_formats()`, the `Content::Ntfs` arm, the BitLocker sentence), the copy-path carry of design §11 -> Julian e1130063616c46
-- missing: undo of a restore, folder sizes in the bin, a Drive group header, a Mac deletion time -> Julian e1130130302ee6
+- missing: undo of a restore (deleting the item again puts it back), a Drive group header ("Empty this disk's bin" and the sortable Drive column stand in), a Mac deletion time (Finder records none) -> Julian e1130130302ee6 (accepted as is)
+- missing: folder sizes in the bin (an optional small unit later, on the existing folder-size machinery, if Julian wants it) -> Julian e1130130302ee6 (accepted as is)
 - unverified: the merged view with a writable disk's rows (restore, delete, empty through the app on an HFS+ image and the clash prompt) and at 640 px was not driven; restore and empty ran through the engine only -> Z
 - unverified: Finder's reading of the put-back record and of a `.DS_Store` this crate wrote (`ptbL` without slashes, nodes of one size) -> hand-check
 - unverified: the chkdsk reports of `s4-bin-restore` and `s4-bin-empty` -> chkdsk
