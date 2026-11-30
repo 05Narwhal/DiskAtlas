@@ -59,6 +59,8 @@ rayon.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# SHA-256 of the files written in the ignored BitLocker queue test (Y3 N3); the workspace version.
+sha2.workspace = true
 atlas-hfsplus = { workspace = true, features = ["test-util"] }
 atlas-fat = { workspace = true, features = ["test-util"] }
 atlas-exfat = { workspace = true, features = ["test-util"] }

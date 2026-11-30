@@ -217,3 +217,71 @@ fn windows_bitlocker_volumes_unlock_writable_mount_ntfs_and_pass_its_checks() {
         assert!(mem.snapshot() == disk[at..at + len], "{path}");
     }
 }
+
+/// Y3 N3: writes into copies of the Windows-made BitLocker bases through the
+/// encrypting target and the NTFS writer, and queues them for chkdsk with
+/// `Unlock-BitLocker`: `Y3_N3_BASES`, `Y3_N3_QUEUE` and `Y3_N3_PASSWORD`.
+#[test]
+#[ignore = "needs the Windows-made BitLocker bases: set Y3_N3_BASES, Y3_N3_QUEUE, Y3_N3_PASSWORD"]
+fn write_ntfs_through_bitlocker_into_copies_of_windows_bases() {
+    use std::ops::ControlFlow;
+
+    use crate::fs::NewTimes;
+    use crate::io::block::WritableSlice;
+    let (Ok(bases), Ok(queue), Ok(password)) = (
+        std::env::var("Y3_N3_BASES"),
+        std::env::var("Y3_N3_QUEUE"),
+        std::env::var("Y3_N3_PASSWORD"),
+    ) else {
+        return;
+    };
+    for base in ["bitlocker-aes128", "bitlocker-xtsaes256"] {
+        let src = std::path::Path::new(&bases).join(format!("{base}.vhd"));
+        let dst = std::path::Path::new(&queue).join(format!("n3-{base}.vhd"));
+        std::fs::copy(&src, &dst).expect("copies the base");
+        let disk = std::fs::read(&dst).expect("reads");
+        let at = (0..disk.len().min(64 << 20) / 512)
+            .map(|i| i * 512)
+            .find(|&o| disk.get(o + 3..o + 11) == Some(b"-FVE-FS-"))
+            .expect("a BitLocker boot sector");
+        let gpt = &disk[512..1024];
+        let entries = u64::from_le_bytes(gpt[72..80].try_into().unwrap()) as usize * 512;
+        let size = u32::from_le_bytes(gpt[84..88].try_into().unwrap()) as usize;
+        let len = (0..u32::from_le_bytes(gpt[80..84].try_into().unwrap()) as usize)
+            .find_map(|i| {
+                let e = &disk[entries + i * size..entries + (i + 1) * size];
+                let first = u64::from_le_bytes(e[32..40].try_into().unwrap()) as usize;
+                let last = u64::from_le_bytes(e[40..48].try_into().unwrap()) as usize;
+                (first * 512 == at).then(|| (last - first + 1) * 512)
+            })
+            .expect("its GPT entry");
+        drop(disk);
+        let whole = Arc::new(crate::io::file::FileTarget::open(&dst).expect("opens"));
+        let part = Arc::new(WritableSlice::new(whole, at as u64, len as u64).expect("slice"));
+        let unlocked = crate::fs::writable::unlock_bitlocker_writable(part, &password).unwrap();
+        let fs = crate::fs::writable::mount_bitlocker_writable(unlocked).unwrap();
+        let w = fs.writer().expect("a writer");
+        let dir = w.create_dir(fs.root(), "Written by Disk Atlas", &NewTimes::default()).unwrap();
+        let mut files = Vec::new();
+        for (name, n, seed) in [("note.txt", 30usize, 1u8), ("data.bin", 700_000, 2)] {
+            let bytes: Vec<u8> = (0..n).map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed)).collect();
+            w.create_file(dir, name, &mut &bytes[..], n as u64, &NewTimes::default(), &mut |_| ControlFlow::Continue(()))
+                .unwrap();
+            files.push((format!("Written by Disk Atlas/{name}"), bytes));
+        }
+        w.close().unwrap();
+        let entries: Vec<String> = files
+            .iter()
+            .map(|(p, b)| {
+                use sha2::{Digest, Sha256};
+                let hex: String = Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect();
+                format!("{{ \"path\": \"{p}\", \"size\": {}, \"sha256\": \"{hex}\" }}", b.len())
+            })
+            .collect();
+        let json = format!(
+            "{{\n  \"name\": \"n3-{base}\",\n  \"unit\": \"N3\",\n  \"note\": \"NTFS written through atlas-bitlocker's BitLockerTarget into a copy of {base}\",\n  \"password\": \"{password}\",\n  \"files\": [\n    {}\n  ]\n}}\n",
+            entries.join(",\n    ")
+        );
+        std::fs::write(dst.with_extension("expect.json"), json).unwrap();
+    }
+}

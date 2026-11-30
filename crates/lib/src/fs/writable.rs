@@ -95,6 +95,21 @@ pub fn unlock_bitlocker_writable_with_limits(
     })
 }
 
+/// Mounts the NTFS volume inside an unlocked BitLocker volume for writing:
+/// the writer's preflight runs under BitLocker (the all-`0x57` backup boot
+/// sector is accepted and BitLocker's reserved space must be in use).
+/// Writes go through the encrypting target. Nothing is written by the mount.
+pub fn mount_bitlocker_writable(unlocked: UnlockedWritable) -> Result<Arc<dyn FileSystem>> {
+    let opts = atlas_ntfs::write::WriteOptions {
+        under_bitlocker: Some(unlocked.reserved),
+        ..atlas_ntfs::write::WriteOptions::default()
+    };
+    Ok(Arc::new(atlas_ntfs::write::mount_writable(
+        unlocked.target,
+        opts,
+    )?))
+}
+
 /// Mounts the volume in `target` for writing, as what `content` names (from
 /// [`probe`](super::probe::probe) on the same bytes).
 ///
