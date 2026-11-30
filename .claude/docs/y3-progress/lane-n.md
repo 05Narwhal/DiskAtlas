@@ -102,3 +102,10 @@ Namespace-0 / any-case-8.3 behaviour (departs from §6.6): decided to keep what 
 - unverified: cost of `dos::volume_makes_dos_names` on a big old volume (at most 65 folders of 4,096 entries; rule 5) -> N4
 - unverified: Windows' hash for the 5th and later short names is not reproduced (valid and unique, which is all chkdsk checks) -> chkdsk
 - unverified: a rooted junction or a junction to a volume GUID path is refused (`junction_value` takes a drive-letter path or a `\??\` path); no Windows measurement of the GUID form -> N4
+
+## N5: LZNT1 compressor, compressed and sparse writes, `set_attributes` (in progress)
+
+Stub written early (the previous session of N5 ended without a hand-off). In `atlas-ntfs` (sibling worktree `atlas-ntfs-y3n`, branch `y3-n-ntfs`): `write::lznt1` (compressor, round trip through the reader's decompressor), `write::data` (plain, sparse and compressed streaming, 16-cluster units, batches compressed on up to 8 threads), `create_file_with`, `set_attributes`, `overwrite` of compressed and sparse files; tests in `write::data_tests`. Still to do this session: the checker's invariants, Windows header equality, throughput, WSL tools, queue images, the design notes, the Open block.
+
+**Open.** (stub, to be rewritten at the end of the session)
+- missing: everything after the first commits listed above -> N5
