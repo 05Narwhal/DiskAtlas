@@ -67,4 +67,4 @@
 - missing: N3's `check` (§10.1) must accept the `0x57` backup boot sector of a BitLocker volume and never write it; `ntfsfix -n` runs of lanes N, S and Z on BitLocker images show "alternate boot sector BAD" by design -> N3 (resume)
 - missing: the app's unlock-then-enable-writing flow for a BitLocker volume (password prompt, "Enable writing" on the unlocked NTFS) -> S3
 - unverified: only Windows 11, a password protector, 4 KiB clusters, 512-byte sectors and full encryption were measured. Not measured: 64 KiB clusters, 4Kn disks, used-space-only encryption, older Windows, BitLocker To Go, a recovery-password unlock on a real volume -> hand-check
-- unverified: whether the `0x57` acceptance stays global in lane N's preflight or is scoped to BitLocker volumes -> Julian e1130070553c44
+- unverified: whether the `0x57` acceptance stays global in lane N's preflight or is scoped to BitLocker volumes -> Julian e1130070553c44 (advisor recommendation sent as e1130070942521: scope it to BitLocker)
