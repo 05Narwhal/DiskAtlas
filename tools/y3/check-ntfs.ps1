@@ -108,6 +108,8 @@ function Invoke-Chkdsk([string]$VolRoot) {
 # ---------- content checks ----------
 function Test-Content($root, $e, $fail, $log) {
     $rootNoSlash = $root.TrimEnd('\')
+    # A drive that appeared after this session started is not a PSDrive yet: Test-Path and Get-Item say 'Cannot find drive' or 'missing'.
+    if ($root -match '^([A-Za-z]):\\?$' -and -not (Get-PSDrive -Name $Matches[1] -ErrorAction SilentlyContinue)) { New-PSDrive -Name $Matches[1] -PSProvider FileSystem -Root ('{0}:\' -f $Matches[1]) -Scope Script | Out-Null }
     foreach ($rel in @($e.absent)) {
         if ($rel -and (Test-Path -LiteralPath (Join-Path $rootNoSlash ($rel -replace '/', '\')))) { $fail.Add("absent: '$rel' exists") }
     }
