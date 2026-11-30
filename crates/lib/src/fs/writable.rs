@@ -102,7 +102,7 @@ pub fn unlock_bitlocker_writable_with_limits(
 /// stores local time (see [`local_utc_offset_secs`]). HFS+ and HFSX store
 /// UTC and ignore it. Nothing is written to `target` by the mount.
 ///
-/// Everything but HFS, HFS+ and HFSX fails with [`Error::ReadOnly`]. The
+/// Everything but HFS, HFS+, HFSX and NTFS fails with [`Error::ReadOnly`]. The
 /// writer's own refusals (see its mount) pass through as the same error.
 pub fn mount_writable(
     target: Arc<dyn BlockTarget>,
@@ -117,6 +117,10 @@ pub fn mount_writable(
         Content::HfsPlus | Content::Hfsx => {
             let opts = hfsplus::write::WriteOptions::new(utc_offset_secs);
             Ok(Arc::new(hfsplus::write::mount_writable(target, opts)?))
+        }
+        Content::Ntfs => {
+            let opts = atlas_ntfs::write::WriteOptions::default();
+            Ok(Arc::new(atlas_ntfs::write::mount_writable(target, opts)?))
         }
         Content::HfsWrapped => Err(Error::ReadOnly {
             reason: "the volume is inside an HFS wrapper: writing to it is not supported".into(),
