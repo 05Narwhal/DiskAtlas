@@ -1128,4 +1128,39 @@ mod tests {
             }
         }
     }
+
+    /// Rule 5: how long listing, restoring and emptying take on a bin of 10,000 items.
+    /// `cargo test -p disk-atlas-lib --lib --release bin_of_ten_thousand -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, prints timings"]
+    #[allow(clippy::print_stdout)]
+    fn bin_of_ten_thousand_items_is_listed_fast() {
+        use std::time::Instant;
+        let spec = Blank {
+            total_blocks: 20_000,
+            ..Blank::default()
+        };
+        let fs = mount(Content::HfsPlus, &spec);
+        let fs = fs.as_ref();
+        let docs = dir(fs, fs.root(), "Docs");
+        let from = path(&["Docs"]);
+        let mut items = Vec::new();
+        for i in 0..10_000 {
+            let name = format!("file {i:05}.txt");
+            items.push((file(fs, docs, &name, b"x"), name));
+        }
+        let started = Instant::now();
+        let moved = trash_from(fs, docs, &from, &items);
+        println!("bin 10,000 items + put-back records: {:?}", started.elapsed());
+        assert!(moved.put_back);
+        let started = Instant::now();
+        let entries = list_bin(fs).unwrap();
+        println!("list_bin: {:?} ({} entries)", started.elapsed(), entries.len());
+        assert_eq!(entries.len(), 10_000);
+        assert!(entries.iter().all(|e| e.original_folder.is_some()));
+        let started = Instant::now();
+        let restored = restore_from_bin(fs, &entries, &mut keep, &remover(fs), &mut go).unwrap();
+        println!("restore 10,000: {:?}", started.elapsed());
+        assert_eq!(restored.len(), 10_000);
+    }
 }

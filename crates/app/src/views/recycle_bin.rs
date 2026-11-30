@@ -820,15 +820,19 @@ impl Render for RecycleBinView {
             Self::delete_selected,
             cx,
         );
-        let this_disk = self.button(
-            "bin-empty-disk",
-            Icon::Delete,
-            "Empty this disk's bin",
-            disk && !self.busy,
-            colors,
-            Self::empty_this_disk,
-            cx,
-        );
+        // Only while the selection is on one disk: its button would not fit beside the others
+        // at 640 px otherwise.
+        let this_disk = disk.then(|| {
+            self.button(
+                "bin-empty-disk",
+                Icon::Delete,
+                "Empty this disk's bin",
+                !self.busy,
+                colors,
+                Self::empty_this_disk,
+                cx,
+            )
+        });
         let empty = self.button(
             "bin-empty",
             Icon::Delete,
@@ -851,6 +855,7 @@ impl Render for RecycleBinView {
                     .flex_none()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
                     .gap(space::S8)
                     .px(space::S16)
@@ -858,15 +863,16 @@ impl Render for RecycleBinView {
                     .pb(space::S8)
                     .child(
                         div()
-                            .flex_1()
+                            .flex_none()
                             .text_size(text::HEADING.size)
                             .font_weight(text::HEADING.weight)
                             .text_color(colors.ink)
                             .child(title),
                     )
+                    .child(div().flex_1())
                     .child(restore)
                     .child(delete)
-                    .child(this_disk)
+                    .children(this_disk)
                     .child(empty),
             )
             .children(note.map(|note| {

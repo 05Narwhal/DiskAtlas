@@ -287,6 +287,9 @@ pub fn volume_bins(sources: &Sources, cx: &App) -> Vec<VolumeBin> {
                     Some(format!("Enable writing on {label} to restore or delete"))
                 }
                 (None, Some(WriteOffer::Blocked(text))) => Some(text),
+                (None, None) if !super::sources::experimental_on(cx) => Some(format!(
+                    "Turn on Experimental in Settings, then enable writing on {label}"
+                )),
                 (None, _) => Some(format!("{label} is read-only")),
             };
             VolumeBin {
