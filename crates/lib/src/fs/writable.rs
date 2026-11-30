@@ -51,9 +51,11 @@ pub struct UnlockedWritable {
     pub target: Arc<dyn BlockTarget>,
     /// Byte ranges of the decrypted volume that BitLocker owns (its three
     /// metadata blocks and the stored copy of the first sectors). The file
-    /// system inside must have them marked used: for NTFS, call
-    /// `Ntfs::check_reserved_in_use` after mounting and refuse writing when it
-    /// fails.
+    /// system inside must have them marked used: for NTFS, mount it over
+    /// `target` and call `Ntfs::check_writable_under_bitlocker(&reserved)`
+    /// instead of `check_writable` (it accepts the all-`0x57` backup boot
+    /// sector BitLocker leaves and checks the reserved space), and refuse
+    /// writing when it fails.
     pub reserved: Vec<std::ops::Range<u64>>,
 }
 

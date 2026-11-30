@@ -208,10 +208,11 @@ fn windows_bitlocker_volumes_unlock_writable_mount_ntfs_and_pass_its_checks() {
         let source: Source = unlocked.target.clone();
         assert_eq!(probe::probe(&*source).unwrap(), Content::Ntfs, "{path}");
         let fs = ntfs::mount(source).unwrap();
-        fs.check_writable()
-            .unwrap_or_else(|e| panic!("{path}: preflight: {e}"));
-        fs.check_reserved_in_use(&unlocked.reserved)
-            .unwrap_or_else(|e| panic!("{path}: reserved: {e}"));
+        // The plain preflight refuses BitLocker's 0x57 backup sector; the
+        // under-BitLocker one (with the reserved-space check) accepts it.
+        assert!(fs.check_writable().is_err(), "{path}");
+        fs.check_writable_under_bitlocker(&unlocked.reserved)
+            .unwrap_or_else(|e| panic!("{path}: under BitLocker: {e}"));
         // The mount and the checks wrote nothing.
         assert!(mem.snapshot() == disk[at..at + len], "{path}");
     }
