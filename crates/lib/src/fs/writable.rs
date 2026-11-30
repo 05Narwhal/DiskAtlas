@@ -42,6 +42,57 @@ use crate::image::{self, ImageFormat};
 use crate::io::block::{BlockTarget, WritableSlice};
 use crate::io::file::{FileSource, FileTarget};
 
+/// A BitLocker volume unlocked for writing (Y3 F4): the decrypted volume as a
+/// writable target, and what BitLocker keeps in it.
+pub struct UnlockedWritable {
+    /// The decrypted volume. Writes are encrypted with the volume key;
+    /// a write into [`UnlockedWritable::reserved`] is refused and fails the
+    /// target.
+    pub target: Arc<dyn BlockTarget>,
+    /// Byte ranges of the decrypted volume that BitLocker owns (its three
+    /// metadata blocks and the stored copy of the first sectors). The file
+    /// system inside must have them marked used: for NTFS, call
+    /// `Ntfs::check_reserved_in_use` after mounting and refuse writing when it
+    /// fails.
+    pub reserved: Vec<std::ops::Range<u64>>,
+}
+
+/// Unlocks the BitLocker volume in `target` with a password or a recovery
+/// password and returns it writable.
+///
+/// Nothing is written. [`Error::ReadOnly`] (with a reason for the user) when
+/// the volume must stay read-only: not fully encrypted (a conversion is in
+/// progress or paused), or a layout this writer does not know.
+/// [`Error::WrongPassword`] for a secret that opens nothing. The caller has
+/// already passed the helper's guard for the device or the image's
+/// `image_write_check`: a volume that is not writable there never gets a
+/// target.
+pub fn unlock_bitlocker_writable(
+    target: Arc<dyn BlockTarget>,
+    secret: &str,
+) -> Result<UnlockedWritable> {
+    unlock_bitlocker_writable_with_limits(
+        target,
+        secret,
+        crate::crypt::bitlocker::Limits::default(),
+    )
+}
+
+/// [`unlock_bitlocker_writable`] with other key-stretch [`Limits`](crate::crypt::bitlocker::Limits)
+/// (a test volume stretches 16 rounds, Windows 1,048,576).
+pub fn unlock_bitlocker_writable_with_limits(
+    target: Arc<dyn BlockTarget>,
+    secret: &str,
+    limits: crate::crypt::bitlocker::Limits,
+) -> Result<UnlockedWritable> {
+    let volume = crate::crypt::bitlocker::open_writable_with_limits(target, limits)?;
+    let target = volume.unlock_target(secret)?;
+    Ok(UnlockedWritable {
+        target,
+        reserved: volume.reserved_ranges(),
+    })
+}
+
 /// Mounts the volume in `target` for writing, as what `content` names (from
 /// [`probe`](super::probe::probe) on the same bytes).
 ///

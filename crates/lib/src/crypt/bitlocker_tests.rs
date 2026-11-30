@@ -114,3 +114,105 @@ fn unlock_goes_through_the_probe_and_the_ntfs_reader() {
         Some(Error::WrongPassword)
     ));
 }
+
+// ------------------------------------------------------------------- writing
+
+use crate::fs::writable::unlock_bitlocker_writable_with_limits;
+use crate::io::block::MemTarget;
+
+#[test]
+fn a_bitlocker_volume_unlocks_writable_and_its_writes_read_back() {
+    for method in [img::METHOD_XTS128, img::METHOD_CBC256] {
+        let built = img::build(&Spec::new(method));
+        let mem = Arc::new(MemTarget::new(built.image));
+        let unlocked = unlock_bitlocker_writable_with_limits(mem.clone(), PASSWORD, FAST).unwrap();
+        assert!(unlocked.reserved.len() >= 3);
+        unlocked.target.write_at(100, b"written").unwrap();
+        // A second, independent reader over the bytes on the medium.
+        let again = bitlocker::open_with_limits(mem_source(mem.snapshot()), FAST)
+            .unwrap()
+            .unlock_source(PASSWORD)
+            .unwrap();
+        let mut got = [0u8; 7];
+        again.read_at(100, &mut got).unwrap();
+        assert_eq!(&got, b"written");
+        // A write into BitLocker's own space is refused.
+        let first = unlocked.reserved[0].start;
+        assert!(matches!(
+            unlocked.target.write_at(first, &[0]).unwrap_err(),
+            Error::ReadOnly { .. }
+        ));
+    }
+}
+
+#[test]
+fn a_partly_encrypted_or_wrongly_unlocked_volume_gets_no_writable_target() {
+    let mut spec = Spec::new(img::METHOD_XTS128);
+    spec.encrypted_len = 65_536;
+    let mem = Arc::new(MemTarget::new(img::build(&spec).image));
+    assert!(matches!(
+        unlock_bitlocker_writable_with_limits(mem, PASSWORD, FAST)
+            .err()
+            .unwrap(),
+        Error::ReadOnly { .. }
+    ));
+    let mem = Arc::new(MemTarget::new(
+        img::build(&Spec::new(img::METHOD_XTS128)).image,
+    ));
+    assert!(matches!(
+        unlock_bitlocker_writable_with_limits(mem, "wrong", FAST)
+            .err()
+            .unwrap(),
+        Error::WrongPassword
+    ));
+}
+
+fn mem_source(bytes: Vec<u8>) -> Source {
+    mem(bytes)
+}
+
+/// The whole chain on volumes Windows made (Y3 F4): unlock writable, mount the
+/// NTFS inside over the target, pass the writer's preflight, find BitLocker's
+/// reserved space marked used. `Y3_F4_VHDS` (a `;` list of fixed VHDs with a
+/// GPT) and `Y3_F4_PASSWORD`. Works on copies in memory; nothing on disk is
+/// written.
+#[test]
+#[ignore = "needs Windows-made BitLocker VHDs: set Y3_F4_VHDS and Y3_F4_PASSWORD"]
+fn windows_bitlocker_volumes_unlock_writable_mount_ntfs_and_pass_its_checks() {
+    use crate::fs::ntfs;
+    let Ok(list) = std::env::var("Y3_F4_VHDS") else {
+        return;
+    };
+    let password = std::env::var("Y3_F4_PASSWORD").expect("Y3_F4_PASSWORD");
+    for path in list.split(';').filter(|p| !p.is_empty()) {
+        let disk = std::fs::read(path).expect("reads the VHD");
+        let at = (0..disk.len().min(64 << 20) / 512)
+            .map(|i| i * 512)
+            .find(|&o| disk.get(o + 3..o + 11) == Some(b"-FVE-FS-"))
+            .expect("a BitLocker boot sector");
+        // The GPT entry that starts there gives the length.
+        let gpt = &disk[512..1024];
+        let entries = u64::from_le_bytes(gpt[72..80].try_into().unwrap()) as usize * 512;
+        let size = u32::from_le_bytes(gpt[84..88].try_into().unwrap()) as usize;
+        let len = (0..u32::from_le_bytes(gpt[80..84].try_into().unwrap()) as usize)
+            .find_map(|i| {
+                let e = &disk[entries + i * size..entries + (i + 1) * size];
+                let first = u64::from_le_bytes(e[32..40].try_into().unwrap()) as usize;
+                let last = u64::from_le_bytes(e[40..48].try_into().unwrap()) as usize;
+                (first * 512 == at).then(|| (last - first + 1) * 512)
+            })
+            .expect("its GPT entry");
+        let mem = Arc::new(MemTarget::new(disk[at..at + len].to_vec()));
+        let unlocked =
+            crate::fs::writable::unlock_bitlocker_writable(mem.clone(), &password).unwrap();
+        let source: Source = unlocked.target.clone();
+        assert_eq!(probe::probe(&*source).unwrap(), Content::Ntfs, "{path}");
+        let fs = ntfs::mount(source).unwrap();
+        fs.check_writable()
+            .unwrap_or_else(|e| panic!("{path}: preflight: {e}"));
+        fs.check_reserved_in_use(&unlocked.reserved)
+            .unwrap_or_else(|e| panic!("{path}: reserved: {e}"));
+        // The mount and the checks wrote nothing.
+        assert!(mem.snapshot() == disk[at..at + len], "{path}");
+    }
+}
