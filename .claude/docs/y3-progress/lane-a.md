@@ -115,3 +115,45 @@ To rerun the oracle: `ATLAS_APFS_IMAGES=X:\disk-atlas-testing\y3-a ATLAS_APFS_OU
 - unverified: the checker's record checks, the name hash for non-ASCII names outside the refused ranges (24 names in the experiment) and the reserve refusal on a Mac-written volume (none exists here) -> hand-check
 - unverified: the reaper refusal (`nr_rlcount != 0`) on a Mac-written container (carried from A3) -> hand-check
 - unverified: the object map's snapshot retention, the snapshot blocks in the checker, Mac-written queue trees of more than one level (carried from A3) -> A6
+
+## A5: hard links, symlinks, xattrs, sparse, the xattr carry (2026-11-30)
+
+**Where.** `atlas-apfs` (sibling repo, branch `main`, owner: lane A alone): commits `9c46737` (symbolic links, attributes, sparse files, AFP mapping), `0305c31` (hard links), `fce7eea` (hard-link crash cuts under `apfsck`, `caseless` replaced by a pinned fold table), `8e3d9e5` (folders with directory statistics are not changed). The A5 session ended without writing this entry or the design notes; **unit A6's session reconstructed them** from the commits, the tests and the code (the design's "Changes during build", "A5, what was built"), and committed `8e3d9e5`, which the A5 session had left uncommitted (137 tests passed with it).
+
+**Built.** Symbolic links (`S_IFLNK`, the target in the embedded `com.apple.fs.symlink` attribute), embedded and stream extended attributes, sparse files (`NewFile.holes`), `AFP_AfpInfo` / `AFP_Resource` mapped to Finder information and the resource fork, hard links through sibling link and sibling map records (rename and remove keep them), the checker's link, attribute and sparse checks, the fold table replacing `caseless` (`atlas-apfs` now depends on `unicode-normalization` only), the directory-statistics refusal.
+
+**Checks.** The suite as of the end of A6 (below); `apfsck` silent on the hard-link crash cuts and on the fold-table experiments (the commit messages).
+
+**Julian (answered via the manager, 2026-11-30).** e1130123130c63: accept the refusal of containers with a volume reserve for Y3. e113019111215f: accept the refusal of folders that keep directory statistics for Y3. e1130123130b8f (`caseless`): superseded by the pinned fold table.
+
+**Open.**
+- missing: writing and keeping exact the directory statistics of folders with `INODE_MAINTAIN_DIR_STATS` (design 6.1), refused for Y3 -> Julian e113019111215f
+- missing: volume reserves (`sm_fs_reserve_*`, 5.1), a container with one is refused for Y3 -> Julian e1130123130c63
+- missing: names with polytonic Greek letters (hashed volumes) and letters newer than Unicode 10 (case-insensitive volumes) are refused instead of written; keeping the refusal was the recommendation (e113012313053d), Julian's reply was not seen by this session -> Julian e1130122725967
+- unverified: the name hash for non-ASCII names outside the refused ranges, and the checker's record checks, on a Mac-written volume (none exists here) -> hand-check
+- unverified: the reaper refusal (`nr_rlcount != 0`) on a Mac-written container (carried from A3) -> hand-check
+- unverified: `VolumeWrite` commits the open transaction before every read, a checkpoint per listing during a copy; not timed against rule 11, nor the checker's and the space manager's block loops (carried from A4) -> A7
+
+## A6: clones, snapshots kept (2026-11-30)
+
+**Where.** `atlas-apfs` (sibling repo, branch `main`, owner: lane A alone): commits `8e3d9e5` (A5's directory-statistics refusal, see above), `dcd543b` (clones), and the snapshot commit after it (UPDATE records, checker walk, snapshot fixture); nothing pushed. The `26.0.3-a` bump in `fuzz/Cargo.toml` is still not mine. New: `write/clone.rs`, `write/snapshot.rs` (test only); changed: `write/files.rs` (`extref_adjust` replaces release and retain), `check.rs`, `check_records.rs`, `write/volume.rs` (`clone_file`, `write_support().clone`), `write/omap.rs` (`record_snapshot`, test only). `disk-atlas-lib` builds against it.
+
+**Built.**
+- `clone_file`: a copy that shares the blocks (`write/clone.rs`): own private id and inode flags, the file extent records byte for byte (holes too), the stream record, stream attributes as streams of their own, one more reference per extent; files only; a refused clone changes nothing; room, share cap and record cap are checked first. `FileSystemWrite::clone_file` and `write_support().clone` are on for files.
+- **Snapshots kept, with the design corrected by a measurement:** removing or overwriting data born before a snapshot, and cloning it, are recorded in the live extent reference tree as UPDATE records (owner ~0, count = the delta); nothing a snapshot reaches is freed. `apfsck` rejects the design's "nothing is recorded" ("bad reference count"); see the design's "Changes during build", A6. Clones of pre-snapshot data are therefore allowed.
+- The checker walks snapshots: metadata records, each snapshot's extent reference tree, its superblock copy, the object map's snapshot tree, the three counts; the shape of UPDATE records.
+- `write/snapshot.rs`: a test fixture that takes a snapshot as the Reference describes it, measured against `apfsck` (nonzero `inum`; no extent reference tree, object map or snapshot tree in the snapshot's superblock copy; the volume's allocation count one lower).
+
+**Measured** (design, A6 entries): the UPDATE form above (owner and count variants), the snapshot fixture's shape, the clone timing (4,096 extent records 8.7 ms against 11.6 ms to write the same 8 MiB to a memory target; a dense 32 MiB file 0.23 ms).
+
+**Checks.** `cargo test` in `atlas-apfs`: 154 passed, 35 ignored; clippy `-D warnings` and fmt clean. Tests per building block: clone valid (flags, sharing, removal of either side in both orders, overwrite of either side, a chain of clones, attributes, stream attributes, holes, an empty file), malformed and hostile (folders, links, a taken name, a bad name, a damaged extent record, a missing source: nothing changes), crash cuts of clone and of the changes around clones; snapshots: read back, the checker, 120 files created so file-system tree nodes split, removal and overwrite of everything the snapshot holds, a second snapshot, clones born before and after a snapshot removed in both orders, crash cuts of remove, clone, overwrite and create on a volume with a snapshot. **`apfsck` (WSL) silent** on all of them, every crash cut included; with the old rule restored by a test switch, our checker says "reached but marked free" and `apfsck` "bad reference count" (both are sensitive). The whole `--ignored` set was re-run after the change: all 35 ignored tests pass with `apfsck` silent (three need `ATLAS_APFS_IMAGES` and `ATLAS_APFS_OUT`, see A1 and A2).
+
+**To rerun** (`cargo test --lib <name> -- --ignored --test-threads=1` in `atlas-apfs`, WSL with `apfsck`): `write::fs::tests::crash_cuts::real_clones_pass_apfsck_at_every_cut`, `real_changes_on_a_volume_with_a_snapshot_pass_apfsck_at_every_cut`, `write::snapshot::tests::real` (the fixture, the scenario, the broken scenario), `write::clone::tests::timing_a_clone_against_a_copy` (`--release --nocapture`). **Any output from `apfsck` is a failure.**
+
+**Notes for later units.** A7: `FileSystemWrite::clone_file(node, parent, name)` exists; the transfer queue's call site (a copy within one writable APFS volume) is A7's after S3, and a refused clone (`Unsupported`: a link, or a file with more than 16,384 records; `IsADirectory` for a folder) falls back to a copy. A clone costs a tree insert per extent record (about 2 microseconds in memory).
+
+**Open.**
+- missing: the transfer queue's clone call site (a copy within one APFS volume calls `clone_file`; folders and links fall back to copy) -> A7
+- unverified: snapshots here are our reading of the Reference as `apfsck` accepts it (a fixture); no Mac-made container with snapshots exists, so macOS's own UPDATE and snapshot records, whether it records anything beyond the delta form, and the volume's allocation count with snapshots (which of the four blocks the fixture takes is left out of the count) are unmeasured; our checker does not compare the UPDATE counts against the snapshot trees (`apfsck` does) -> hand-check
+- unverified: Mac-written free queue trees of more than one level, and the object map's retention against a Mac-written container (carried from A1, A2 and A4; against `apfsck` on the fixture it is now verified) -> hand-check
+- unverified: `VolumeWrite` commits before every read, not timed (carried from A5) -> A7
