@@ -235,6 +235,43 @@ impl PortableWriter {
         each!(self, fs => fs.delete(nodes))
     }
 
+    /// Rows of this volume can be copied to a folder of the same volume by sharing their
+    /// blocks (APFS clones). Never waits on the volume.
+    pub fn can_copy_within(&self) -> bool {
+        match &self.backend {
+            Backend::Hfs(fs) => fs.can_copy_within(),
+            _ => false,
+        }
+    }
+
+    /// Copies rows of the volume (node and name) into the folder `dir` of the same volume:
+    /// files by cloning where the volume can. `progress` returns false to cancel. Blocking.
+    pub fn copy_within(
+        &self,
+        dir: NodeId,
+        items: &[(NodeId, String)],
+        progress: &dyn Fn(CopyingIn) -> bool,
+    ) -> Result<CopiedIn, Error> {
+        let Backend::Hfs(fs) = &self.backend else {
+            return Err(Error::unsupported("copying within a phone or camera"));
+        };
+        let progress = |p: CopyInProgress<'_>| {
+            progress(CopyingIn {
+                bytes_done: p.bytes_done,
+                total_bytes: p.total_bytes,
+                files_done: p.files_done,
+            })
+        };
+        let report = fs.copy_within(dir, items, &progress)?;
+        Ok(CopiedIn {
+            files: report.files,
+            folders: report.folders,
+            bytes: report.bytes,
+            skipped_links: report.skipped_links,
+            skipped_names: report.skipped_names,
+        })
+    }
+
     /// Copies host files and folders into `dir`; `progress` returns false to cancel. Blocking.
     pub fn copy_in(
         &self,

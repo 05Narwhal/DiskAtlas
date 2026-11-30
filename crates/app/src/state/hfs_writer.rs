@@ -32,8 +32,8 @@ use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 use disk_atlas_lib::error::{Error, Result};
 use disk_atlas_lib::fs::bin_items::{BinEntry, Clash, Restored};
 use disk_atlas_lib::fs::{
-    Allowed, DirBatch, DirProgress, FileSystem, FileSystemWrite, NewTimes, NodeId, NodeKind,
-    Timestamp, WriteSupport,
+    Allowed, DirBatch, DirProgress, EntryFlags, FileAttributes, FileSystem, FileSystemWrite,
+    LinkKind, NewTimes, NodeId, NodeKind, Timestamp, WriteSupport,
 };
 
 use crate::platform::upload::{
@@ -395,6 +395,219 @@ impl HfsWriter {
         Ok(report)
     }
 
+    /// The volume can copy rows to a folder of its own without reading them out: it shares the
+    /// blocks of a file (`clone_file`). Never waits on the volume's data.
+    pub fn can_copy_within(&self) -> bool {
+        // Cloning is a property of a file (`write_support(file).clone`); a volume offers the copy
+        // where its files share blocks: APFS. HFS+ would lose forks in a plain copy.
+        self.writable() && self.fs.info().format == Some("APFS")
+    }
+
+    /// Copies `items` (node and name, rows of this volume) into the folder `dir` of the same
+    /// volume (`y3-apfs-write.md` section 10): a file shares its blocks with the original
+    /// (`clone_file`, instant) and is read and written through only when the volume cannot
+    /// share it; a folder is made and walked; a link or special file is left out and counted.
+    /// Extended attributes go with a file and a folder. A name that is taken becomes "name (2)".
+    /// `progress` returns false to cancel (finished items stay, the result is
+    /// `Error::Cancelled`). The copies are committed when this returns.
+    pub fn copy_within(
+        &self,
+        dir: NodeId,
+        items: &[(NodeId, String)],
+        progress: &dyn Fn(CopyInProgress<'_>) -> bool,
+    ) -> Result<CopyInReport> {
+        let (_gate, writer) = self.write()?;
+        Self::allowed(writer, dir, |support| &support.create)?;
+        let mut taken = folded_names(self.fs.as_ref(), dir)?;
+        let mut total = 0u64;
+        for (node, _) in items {
+            total = total.saturating_add(self.fs.metadata(*node)?.size.unwrap_or(0));
+        }
+        let mut walk = Within {
+            report: CopyInReport::default(),
+            total,
+            skip: HashSet::new(),
+            entries: 0,
+            progress,
+        };
+        self.dirty.store(true, Ordering::Release);
+        writer.batch(&mut |w| {
+            for (node, name) in items {
+                let name = free_name(&taken, name).ok_or_else(|| {
+                    limit_error("tries for a free name", u64::from(MAX_NAME_TRIES))
+                })?;
+                taken.insert(fold(&name));
+                self.within_node(w, *node, &name, dir, 0, &mut walk)?;
+                walk.report.names.push(name);
+            }
+            Ok(())
+        })?;
+        Ok(walk.report)
+    }
+
+    fn within_node(
+        &self,
+        w: &dyn FileSystemWrite,
+        node: NodeId,
+        name: &str,
+        parent: NodeId,
+        depth: usize,
+        walk: &mut Within<'_>,
+    ) -> Result<()> {
+        if depth > MAX_DEPTH {
+            return Err(limit_error("folder depth in one copy", MAX_DEPTH as u64));
+        }
+        walk.entries += 1;
+        if walk.entries > MAX_ENTRIES {
+            return Err(limit_error("items in one copy", MAX_ENTRIES as u64));
+        }
+        let md = self.fs.metadata(node)?;
+        let times = NewTimes {
+            created: md.created,
+            modified: md.modified,
+        };
+        match md.kind {
+            // A folder copied into itself meets its own copy while walking: the copy is not
+            // copied again.
+            NodeKind::Directory if walk.skip.contains(&node) => Ok(()),
+            NodeKind::Directory => {
+                let made = w.create_dir(parent, name, &times)?;
+                walk.skip.insert(made);
+                if md.flags.contains(EntryFlags::HIDDEN) {
+                    let _ = w.set_attributes(made, FileAttributes(FileAttributes::HIDDEN));
+                }
+                walk.report.folders = walk.report.folders.saturating_add(1);
+                self.carry_xattrs(w, node, made);
+                for (child, child_name) in self.children(node)? {
+                    self.within_node(w, child, &child_name, made, depth + 1, walk)?;
+                }
+                Ok(())
+            }
+            NodeKind::File => {
+                if !(walk.progress)(CopyInProgress {
+                    bytes_done: walk.report.bytes,
+                    total_bytes: walk.total,
+                    files_done: walk.report.files,
+                    current: name,
+                }) {
+                    return Err(Error::Cancelled);
+                }
+                let size = md.size.unwrap_or(0);
+                let made = match w.clone_file(node, parent, name) {
+                    Ok(made) => made,
+                    // The volume cannot share this file (too many pieces, a kind of file it
+                    // does not clone): its bytes are read and written.
+                    Err(Error::Unsupported(_)) => {
+                        let source = self.fs.open(node, disk_atlas_lib::fs::Stream::Data)?;
+                        let mut reader = BlockReader { source, pos: 0 };
+                        let base = walk.report.bytes;
+                        let (total, files, progress) =
+                            (walk.total, walk.report.files, walk.progress);
+                        let made =
+                            w.create_file(parent, name, &mut reader, size, &times, &mut |sent| {
+                                if progress(CopyInProgress {
+                                    bytes_done: base.saturating_add(sent),
+                                    total_bytes: total,
+                                    files_done: files,
+                                    current: name,
+                                }) {
+                                    ControlFlow::Continue(())
+                                } else {
+                                    ControlFlow::Break(())
+                                }
+                            })?;
+                        self.carry_xattrs(w, node, made);
+                        made
+                    }
+                    Err(other) => return Err(other),
+                };
+                let _ = made;
+                walk.report.files = walk.report.files.saturating_add(1);
+                walk.report.bytes = walk.report.bytes.saturating_add(size);
+                Ok(())
+            }
+            NodeKind::Symlink => {
+                let made = md.link_target.as_deref().map(|target| {
+                    w.create_link(
+                        parent,
+                        name,
+                        target,
+                        LinkKind::Symlink { directory: false },
+                        &times,
+                    )
+                });
+                match made {
+                    Some(Ok(_)) => {
+                        walk.report.files = walk.report.files.saturating_add(1);
+                    }
+                    Some(Err(Error::Unsupported(_))) | None => {
+                        walk.report.skipped_links = walk.report.skipped_links.saturating_add(1);
+                    }
+                    Some(Err(other)) => return Err(other),
+                }
+                Ok(())
+            }
+            _ => {
+                walk.report.skipped_links = walk.report.skipped_links.saturating_add(1);
+                Ok(())
+            }
+        }
+    }
+
+    /// The entries of the folder `dir`, as (node, name). Bounded by [`MAX_CHILDREN`].
+    fn children(&self, dir: NodeId) -> Result<Vec<(NodeId, String)>> {
+        let mut out = Vec::new();
+        let mut stream = self.fs.read_dir(dir)?;
+        let mut batch = DirBatch::new();
+        let mut empty = 0u32;
+        loop {
+            batch.clear();
+            let progress = stream.next_batch(&mut batch, BATCH)?;
+            if batch.is_empty() && progress == DirProgress::More {
+                empty += 1;
+                if empty > MAX_EMPTY_BATCHES {
+                    return Err(limit_error(
+                        "empty batches in one folder",
+                        u64::from(MAX_EMPTY_BATCHES),
+                    ));
+                }
+            } else {
+                empty = 0;
+            }
+            for entry in batch.iter() {
+                if out.len() >= MAX_CHILDREN {
+                    return Err(limit_error("entries in one folder", MAX_CHILDREN as u64));
+                }
+                out.push((entry.node, entry.name.to_owned()));
+            }
+            if progress == DirProgress::Done {
+                return Ok(out);
+            }
+        }
+    }
+
+    /// Copies the extended attributes of `from` to `to`, best effort: a copy without one is
+    /// still a copy of the data (a volume that stores none says `Unsupported`).
+    fn carry_xattrs(&self, w: &dyn FileSystemWrite, from: NodeId, to: NodeId) {
+        const MAX_VALUE: usize = 16 << 20;
+        let Ok(names) = self.fs.xattrs(from) else {
+            return;
+        };
+        for info in names {
+            if let Ok(Some(value)) = self.fs.read_xattr(from, &info.name, MAX_VALUE)
+                && let Err(error) = w.write_xattr(
+                    to,
+                    &info.name,
+                    &mut value.as_slice(),
+                    value.len() as u64,
+                    &mut |_| ControlFlow::Continue(()),
+                )
+            {
+                tracing::debug!(%error, name = %info.name, "an attribute was not copied");
+            }
+        }
+    }
+
     /// Writes everything out and marks the volume cleanly unmounted, after the operations
     /// already running end. From then on every operation is refused. A failed close leaves
     /// writing on. Closing twice is a no-op.
@@ -423,6 +636,41 @@ impl Drop for HfsWriter {
         {
             tracing::warn!(%error, "closing a written volume on drop failed");
         }
+    }
+}
+
+/// What a copy within one volume carries from item to item.
+struct Within<'a> {
+    report: CopyInReport,
+    /// Bytes of the top-level files, for the progress.
+    total: u64,
+    /// The folders this copy made: met again in the walk, they are not copied again.
+    skip: HashSet<NodeId>,
+    entries: usize,
+    progress: &'a dyn Fn(CopyInProgress<'_>) -> bool,
+}
+
+/// A file of the volume as a reader, straight from its blocks.
+struct BlockReader {
+    source: Arc<dyn disk_atlas_lib::io::block::BlockSource>,
+    pos: u64,
+}
+
+impl std::io::Read for BlockReader {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.source.len().saturating_sub(self.pos);
+        let n = usize::try_from(left).unwrap_or(usize::MAX).min(out.len());
+        let Some(buf) = out.get_mut(..n) else {
+            return Ok(0);
+        };
+        if n == 0 {
+            return Ok(0);
+        }
+        self.source
+            .read_bulk(self.pos, buf)
+            .map_err(std::io::Error::other)?;
+        self.pos = self.pos.saturating_add(n as u64);
+        Ok(n)
     }
 }
 
@@ -1014,5 +1262,59 @@ mod tests {
             .unwrap();
         assert_eq!(mem.log().last().map(String::as_str), Some("remove dir"));
         assert!(mem.nodes.lock().unwrap().is_empty());
+    }
+
+    /// A copy within an APFS volume (the fixture container): a file is cloned, a folder
+    /// walked, a link kept, a taken name numbered, and the result is a clean container.
+    #[test]
+    fn copy_within_an_apfs_volume_clones_files_and_walks_folders() {
+        use disk_atlas_lib::fs::{LinkKind, NewTimes};
+        let write = disk_atlas_lib::fs::writable::mount_apfs_writable(
+            atlas_apfs::testing::fixture_target(),
+        )
+        .unwrap();
+        let fs: Arc<dyn FileSystem> = write.volume(0).unwrap();
+        let w = HfsWriter::new(Arc::clone(&fs)).unwrap();
+        assert!(w.can_copy_within());
+        let wr = fs.writer().unwrap();
+        let t = NewTimes::default();
+        let root = fs.root();
+        let docs = wr.create_dir(root, "Docs", &t).unwrap();
+        let body = b"some bytes";
+        wr.create_file(docs, "a.txt", &mut &body[..], 10, &t, &mut |_| {
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+        wr.create_link(
+            docs,
+            "ln",
+            "a.txt",
+            LinkKind::Symlink { directory: false },
+            &t,
+        )
+        .unwrap();
+        let report = w
+            .copy_within(root, &[(docs, "Docs".to_owned())], &|_| true)
+            .unwrap();
+        assert_eq!(report.names, ["Docs (2)"]);
+        assert_eq!(report.folders, 1);
+        assert_eq!(report.files, 2); // the file and the link
+        let copy = fs.lookup(root, "Docs (2)").unwrap().unwrap();
+        let file = fs.lookup(copy, "a.txt").unwrap().unwrap();
+        let src = fs.open(file, disk_atlas_lib::fs::Stream::Data).unwrap();
+        let mut got = vec![0u8; 10];
+        src.read_at(0, &mut got).unwrap();
+        assert_eq!(&got, body);
+        assert!(fs.lookup(copy, "ln").unwrap().is_some());
+        // A folder copied into itself does not run away.
+        let again = w
+            .copy_within(docs, &[(docs, "Docs".to_owned())], &|_| true)
+            .unwrap();
+        assert_eq!(again.folders, 1);
+        // Cancelling stops with what is finished kept.
+        let cancelled = w.copy_within(root, &[(docs, "Docs".to_owned())], &|_| false);
+        assert!(matches!(cancelled, Err(Error::Cancelled)));
+        write.finish().unwrap();
+        assert!(write.check().unwrap().is_clean());
     }
 }

@@ -279,7 +279,7 @@ fn windows_target(fs: &dyn FileSystem) -> TrashTarget {
 /// Make the answer when deleting, not at mount: the first delete may have to make the folder.
 pub fn trash_dir(fs: &dyn FileSystem) -> TrashTarget {
     match fs.info().format {
-        Some("HFS+" | "HFSX") => mac_target(fs),
+        Some("HFS+" | "HFSX" | "APFS") => mac_target(fs),
         Some("HFS") => match fs.lookup(fs.root(), "Trash") {
             Ok(Some(folder)) if is_folder(fs, folder) => TrashTarget::Existing {
                 kind: BinKind::Mac,
@@ -568,6 +568,34 @@ mod tests {
         assert!(out.ends_with(" 12"));
         let astral = "\u{1F600}".repeat(200);
         assert!(numbered(&astral, 2, false).encode_utf16().count() <= 255);
+    }
+
+    #[test]
+    fn an_apfs_volume_gets_the_mac_bin_rule() {
+        use crate::fs::apfs::test_container::{ContainerBuilder, VolumeSpec};
+        use crate::fs::probe::Mount;
+        use crate::fs::VolumeState;
+        use crate::io::block::{BlockSource, MemSource};
+        let image = ContainerBuilder::new()
+            .volumes(vec![VolumeSpec::new("Data")])
+            .build()
+            .image;
+        let source: Arc<dyn BlockSource> = Arc::new(MemSource::new(image));
+        let Some(Mount::Container(mut volumes)) =
+            crate::fs::probe::mount(source, Content::Apfs).unwrap()
+        else {
+            panic!("expected a container");
+        };
+        let VolumeState::Ready(fs) = volumes.remove(0).state else {
+            panic!("the volume does not mount");
+        };
+        assert_eq!(fs.info().format, Some("APFS"));
+        let TrashTarget::Create { kind, parent, steps } = trash_dir(fs.as_ref()) else {
+            panic!("expected a bin to be made");
+        };
+        assert_eq!(kind, BinKind::Mac);
+        assert_eq!(parent, fs.root());
+        assert_eq!(steps[0].name, ".Trashes");
     }
 
     #[test]

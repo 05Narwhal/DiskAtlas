@@ -1829,6 +1829,8 @@ pub struct Sources {
     /// The volumes writing is on for, with their writers (X9 C6b). The source's filesystem of such
     /// a volume is the writable mount.
     writing: writing::Writers,
+    /// The APFS containers open for writing, one writer each.
+    apfs_containers: writing::Containers,
     /// The volumes writing is being turned on or off for.
     write_busy: writing::Busy,
     /// Closes the writers when the app quits.
@@ -2114,6 +2116,7 @@ impl Sources {
             opening: None,
             navigations: Vec::new(),
             writing: writing::Writers::new(),
+            apfs_containers: writing::Containers::new(),
             write_busy: writing::Busy::new(),
             _quit: cx.on_app_quit(|this, cx| this.close_on_quit(cx)),
             _tasks: {

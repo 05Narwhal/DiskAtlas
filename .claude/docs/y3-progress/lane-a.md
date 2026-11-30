@@ -160,3 +160,27 @@ To rerun the oracle: `ATLAS_APFS_IMAGES=X:\disk-atlas-testing\y3-a ATLAS_APFS_OU
 - unverified: Mac-written free queue trees of more than one level, and the object map's retention against a Mac-written container (carried from A1, A2 and A4; against `apfsck` on the fixture it is now verified) -> hand-check
 - unverified: the Reference calls `om_snapshot_tree_oid` a virtual object id; the fixture and the checker treat it as physical, which `apfsck` accepted: a Mac-made container may differ -> hand-check
 - unverified: `VolumeWrite` commits before every read, not timed (carried from A5) -> A7
+
+## A7: engine and app wiring, the fuzz target, mac-check.sh (2026-11-30)
+
+**Where.** `atlas-apfs` (sibling repo, branch `main`, owner: lane A alone): commits `b52c1f5`, `96ac3d2`, `d2a3db8`, `4a69293`, `ab49c9a`; nothing pushed. The `26.0.3-a` bump in `fuzz/Cargo.toml`, uncommitted since A1, went in with `4a69293` (as A4 did with `Cargo.toml`); `target-b/` is still not mine. The app side is this branch (`y3-a-apfs`): `disk-atlas-lib` (`fs/writable.rs`, `fs/bin.rs`), `disk-atlas` (`state/sources/writing.rs`, `hfs_writer.rs`, `portable.rs`, `transfers.rs`, `sources.rs`, `views/explorer.rs`), `tools/y3/mac-check.sh`, the design notes ("Changes during build", A7) and `performance.md`. New dev-dependency of the app: `atlas-apfs` with `test-util` (already a workspace crate, rule 7 not engaged).
+
+**Built.**
+- Engine: `write_check` (the refusals by reading only), `ApfsWrite::read_volume` and `finish`, `VolumeWrite::batch` committing at its end, a one-volume mount per checkpoint, `fuzzing::write_sequence` and `testing::fixture_target` (feature `test-util`).
+- Library: `writable_formats()` has `"APFS"`; `mount_apfs_writable`, `apfs_write_check`, `apfs_pick_volume`; the `Content::Apfs` arm of `mount_writable` is a `ReadOnly` that points at the container entry (one writer per container needs more than one `FileSystem`); `trash_dir` has the APFS arm.
+- App: "Enable writing…" on APFS volumes (behind Experimental), the greyed reason and the snapshots line from `write_check`, the confirmation with the three sentences of design section 10, one container writer shared by its volumes (`ContainerHandle`, `Closer`), siblings reading through the writer, a once-a-second `commit_if_due` for open containers, eject and quit through the same close. Copy within one volume: a paste of volume rows into a folder of the same APFS volume is a job in the queue; files are cloned, folders walked, links kept, xattrs and the hidden flag carried, a taken name numbered.
+- `apfs_write` fuzz target, `tools/y3/mac-check.sh` and the Mac queue (`write::macqueue`).
+
+**Measured** (design, A7): open for writing 0.1 to 3.5 ms from 64 MiB to 8 TiB; 300 files in a batch 0.07 to 0.18 ms a file; the same with a listing after every file 7 to 10.7 ms a file (one checkpoint per listing); our checker 2.1 s on 8 TiB (the app never runs it).
+
+**Checks.** `atlas-apfs`: 160 passed (+3 `write_sequence`), clippy `-D warnings` and fmt clean. App: the `writing` and `copy_within` tests pass (the whole workspace test run is Z's); clippy for `disk-atlas-lib` and `disk-atlas` `--all-targets -D warnings` clean. **Fuzz: 60 s of `apfs_write` in WSL, 675 runs (about 11 a second: each run mounts, writes, checks and reads a container), no crash, no hang**; the 60 s are short for that speed, a longer run belongs to the checkpoint fuzz batch. **UI run (`shot.ps1` by pid, scratch profile `y3-a`, a copy of `a7-small.img`):** the image opens as "T, APFS"; the menu offers "Enable writing…" with Experimental on (not without); the confirmation reads as designed; with writing on, a Ctrl+C and Ctrl+V of `hello clone.txt` in the volume made `hello clone (2).txt` (22 bytes, shown at once); "Turn writing off" mounted the volume read-only again with both files; **`apfsck` on the image afterwards: silent.** Screenshots in `X:\disk-atlas-testing\y3-a\shot*.png` (dark only).
+
+**Julian.** e113020520793c (decide, not blocking): accept that a listing taken during a copy commits a checkpoint first (7 to 10 ms here), or build a reader of the uncommitted state.
+
+**Open.**
+- missing: a listing during a copy commits one checkpoint per listing (measured 7 to 10 ms in WSL; a batch costs 0.07 to 0.18 ms a file and nothing lists during a job); Julian decides to accept or to build a reader of the uncommitted state -> Julian e113020520793c
+- unverified: `tools/y3/mac-check.sh` (written and its listing checked on Linux, never run on a Mac; the `.expect.json` queue is made and `apfsck` is silent on it), and APFS writing stays Experimental until a Mac run is clean -> hand-check
+- unverified: a container with more than one volume under write (siblings through `read_volume`, the shared writer closing with the last volume): tested with the one-volume fixture and a registry test that counts two volumes of one writer; no two-volume container that the writer accepts exists here (`mkapfs` makes one) -> hand-check
+- unverified: the checkpoint's flush cost on a real USB disk (every number is ext4 in WSL) -> hand-check
+- unverified: dark and light screenshots of the APFS confirmation and the "Writing on" state (this run has the dark ones) -> Z
+- unverified: the Mac-only items carried as hand-check by A3 to A6 stay with their owners (reaper refusal, name hash outside the refused ranges, snapshots and UPDATE records from macOS, Mac-written queue trees) -> hand-check

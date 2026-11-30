@@ -759,6 +759,9 @@ pub enum Work {
         source: SourceId,
         dir: NodeId,
         sources: Vec<PathBuf>,
+        /// Rows of the same volume (node and name) copied into `dir` instead of host files:
+        /// a file shares its blocks where the volume can (APFS clones).
+        within: Vec<(NodeId, String)>,
     },
     /// Copy, move or duplicate host items; the destination is the folder they go into (for a
     /// duplicate, the folder they are in).
@@ -789,7 +792,10 @@ impl Work {
         let count = match self {
             Self::Copy { items, .. } | Self::Stage { items, .. } => items.len(),
             Self::Extract { .. } => 0,
-            Self::Compress { sources, .. } | Self::CopyIn { sources, .. } => sources.len(),
+            Self::Compress { sources, .. } => sources.len(),
+            Self::CopyIn {
+                sources, within, ..
+            } => sources.len() + within.len(),
             Self::Host { items, .. } => items.len(),
         };
         count as u64
@@ -1145,8 +1151,9 @@ impl Launch {
                 writer,
                 dir,
                 sources,
+                within,
                 ..
-            } => self.copy_in(writer, *dir, sources),
+            } => self.copy_in(writer, *dir, sources, within),
             Work::Host {
                 items,
                 op,
@@ -1229,6 +1236,7 @@ impl Launch {
         writer: &PortableWriter,
         dir: NodeId,
         sources: &[PathBuf],
+        within: &[(NodeId, String)],
     ) -> Result<Outcome, String> {
         let done_files = std::cell::Cell::new(0u64);
         let total_sent = std::cell::Cell::new(0u64);
@@ -1243,7 +1251,12 @@ impl Launch {
             self.tx.send(Msg::Bytes(p.bytes_done)).ok();
             gate(&self.cancel, &self.pause)
         };
-        match writer.copy_in(dir, sources, &progress) {
+        let copied = if within.is_empty() {
+            writer.copy_in(dir, sources, &progress)
+        } else {
+            writer.copy_within(dir, within, &progress)
+        };
+        match copied {
             Ok(report) => Ok(Outcome::Copied(summary_of(report))),
             Err(EngineError::Cancelled) => {
                 let mut summary = CopySummary::default();

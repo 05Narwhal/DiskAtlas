@@ -25,8 +25,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use disk_atlas_lib::fs::writable::{local_utc_offset_secs, mount_writable, open_image_writable};
+use disk_atlas_lib::fs::writable::{
+    ApfsWrite, apfs_pick_volume, apfs_write_check, local_utc_offset_secs, mount_apfs_writable,
+    mount_writable, open_image_writable,
+};
 use disk_atlas_lib::io::block::BlockTarget;
 use gpui::App;
 
@@ -48,6 +53,75 @@ pub(super) struct Writing {
     /// Volumes the host had mounted that were unmounted to write the disk (Linux, macOS), to
     /// mount again when writing is turned off.
     remount: Vec<PathBuf>,
+    /// The APFS container this volume is written through (one writer for all its volumes).
+    pub(super) container: Option<Arc<ContainerHandle>>,
+    /// See [`Closer`].
+    counted: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// An APFS container open for writing (Y3 A7, `y3-apfs-write.md` section 2): one writer for
+/// all the volumes of the container, shared by the sources that have writing on.
+pub(super) struct ContainerHandle {
+    pub(super) write: ApfsWrite,
+    /// Volumes with writing on; the container is closed when the last one is turned off.
+    open: AtomicUsize,
+    /// Host volumes unmounted to write the disk (Linux, macOS), mounted again after the close.
+    remount: Mutex<Vec<PathBuf>>,
+    /// Sibling volumes that read through the writer meanwhile, to go back to a read mount.
+    siblings: Mutex<Vec<SourceId>>,
+}
+
+impl ContainerHandle {
+    /// Commits what the open transaction holds if it has been open long enough.
+    pub(super) fn commit_if_due(&self) -> EngineResult<()> {
+        self.write.commit_if_due().map(|_| ())
+    }
+
+    fn unlocked<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        lock.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// How a volume under write is closed: its own writer, then the container's when it was the
+/// last volume with writing on.
+#[derive(Clone)]
+pub(crate) struct Closer {
+    writer: PortableWriter,
+    container: Option<Arc<ContainerHandle>>,
+    /// The volume has been taken off the container's count (a retry must not count it twice).
+    counted: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Closer {
+    /// Writes everything out. Blocking.
+    pub(crate) fn close(&self) -> EngineResult<()> {
+        self.writer.close()?;
+        let Some(container) = &self.container else {
+            return Ok(());
+        };
+        if self.counted.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        if container.open.fetch_sub(1, Ordering::AcqRel) == 1
+            && let Err(error) = container.write.finish()
+        {
+            container.open.fetch_add(1, Ordering::AcqRel);
+            self.counted.store(false, Ordering::Release);
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+impl Writing {
+    fn closer(&self) -> Closer {
+        Closer {
+            writer: self.writer.clone(),
+            container: self.container.clone(),
+            counted: Arc::clone(&self.counted),
+        }
+    }
 }
 
 /// True while the "Experimental features" setting is on (it gates every write path).
@@ -170,9 +244,33 @@ pub fn confirm_text_ntfs(label: &str, unmount: Option<&str>) -> (String, String)
     )
 }
 
+/// The question and the detail of the alert before writing to an APFS volume is enabled
+/// (`y3-apfs-write.md` section 10). `snapshots` is true when the volume has snapshots.
+pub fn confirm_text_apfs(label: &str, snapshots: bool, unmount: Option<&str>) -> (String, String) {
+    let mut detail = String::from(
+        "Disk Atlas will change this disk. Back it up first.\n\n\
+         APFS keeps the last saved state if the disk is removed while writing: changes from \
+         the last second may be lost.\n\n\
+         Apple\u{2019}s own check (First Aid) has not yet signed off this writer.",
+    );
+    if snapshots {
+        detail.push_str("\n\nSnapshots on this volume are kept unchanged.");
+    }
+    if let Some(note) = unmount {
+        detail.push_str("\n\n");
+        detail.push_str(note);
+    }
+    (
+        format!("Enable writing to \u{201c}{label}\u{201d}?"),
+        detail,
+    )
+}
+
 /// The alert for the volume `found` describes.
 pub fn confirm_text_for(label: &str, found: &Preflight) -> (String, String) {
-    if found.ntfs {
+    if found.apfs {
+        confirm_text_apfs(label, found.snapshots, found.unmount)
+    } else if found.ntfs {
         confirm_text_ntfs(label, found.unmount)
     } else {
         confirm_text(label, found.journaled)
@@ -227,6 +325,10 @@ pub struct Preflight {
     pub refused: Option<String>,
     /// The volume is NTFS: the confirmation names its log and has no journal line.
     pub ntfs: bool,
+    /// The volume is APFS: the confirmation says what a lost second means.
+    pub apfs: bool,
+    /// The APFS volume has snapshots (they are kept unchanged).
+    pub snapshots: bool,
     /// The platform's note about unmounting the disk, for a volume on a disk.
     pub unmount: Option<&'static str>,
 }
@@ -273,6 +375,16 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
         found.refused = ntfs_refusal(target, helper);
         return found;
     }
+    if target.format == "APFS" {
+        found.apfs = true;
+        if target.group == SourceGroup::Disks {
+            found.unmount = unmount_note();
+        }
+        let (refused, snapshots) = apfs_refusal(target, helper);
+        found.refused = refused;
+        found.snapshots = snapshots;
+        return found;
+    }
     if target.format == "HFS" {
         // Classic HFS has no journal.
         found.journaled = Some(false);
@@ -316,11 +428,132 @@ fn ntfs_refusal(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Opt
     }
 }
 
-/// Opens the volume for writing and mounts it. Blocking.
-fn open_for_writing(
+/// Why an APFS volume cannot be written (the writer's own refusals, run over a read-only view
+/// of the container), and whether it has snapshots. Reads only. `None` when it passes or the
+/// container could not be looked at (the open itself then says why). Blocking.
+fn apfs_refusal(
     target: &WriteTarget,
     helper: Option<Arc<HelperSession>>,
-) -> EngineResult<(Arc<dyn FileSystem>, Content, Vec<PathBuf>)> {
+) -> (Option<String>, bool) {
+    use disk_atlas_lib::io::block::Slice;
+    let Some(source) = open_disk_read(&target.path, target.group, helper).ok() else {
+        return (None, false);
+    };
+    let Ok(volume) = Slice::new(source, target.start, target.len) else {
+        return (None, false);
+    };
+    let volume: Arc<dyn BlockSource> = Arc::new(volume);
+    let capital = |mut text: String| {
+        if let Some(first) = text.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        text
+    };
+    let found = match apfs_write_check(Arc::clone(&volume)) {
+        Ok(found) => found,
+        Err(error) => return (Some(capital(write_error_text(&error))), false),
+    };
+    let index = match apfs_pick_volume(&found, &target.label) {
+        Ok(index) => index,
+        Err(error) => return (Some(capital(write_error_text(&error))), false),
+    };
+    if let Some(reason) = found.get(index).and_then(|v| v.refusal.clone()) {
+        return (Some(capital(reason)), false);
+    }
+    let snapshots = disk_atlas_lib::fs::apfs::mount(volume)
+        .ok()
+        .and_then(|volumes| volumes.into_iter().nth(index))
+        .and_then(|volume| match volume.state {
+            disk_atlas_lib::fs::VolumeState::Ready(fs) => fs.snapshots().ok(),
+            _ => None,
+        })
+        .is_some_and(|list| !list.is_empty());
+    (None, snapshots)
+}
+
+/// What opening an APFS volume for writing gives back.
+struct ApfsOpened {
+    handle: Arc<ContainerHandle>,
+    /// The volume, written through the container's writer.
+    fs: Arc<dyn FileSystem>,
+    /// The siblings that now read through the writer, by source.
+    siblings: Vec<(SourceId, Arc<dyn FileSystem>)>,
+    /// The container was opened by this call.
+    new: bool,
+}
+
+/// Opens one volume of an APFS container for writing, opening the container when `existing` is
+/// `None`. The siblings (the other volumes of the container, by source id and label) are given
+/// read views through the writer, so that they never read blocks the writer has since reused.
+/// A refusal (container or volume) leaves the disk as it was found. Blocking.
+fn open_apfs_for_writing(
+    target: &WriteTarget,
+    helper: Option<Arc<HelperSession>>,
+    existing: Option<Arc<ContainerHandle>>,
+    siblings: &[(SourceId, String)],
+) -> EngineResult<ApfsOpened> {
+    let (handle, new) = match existing {
+        Some(handle) => (handle, false),
+        None => {
+            let (bytes, unmounted) = open_target_bytes(target, helper)?;
+            match mount_apfs_writable(bytes) {
+                Ok(write) => (
+                    Arc::new(ContainerHandle {
+                        write,
+                        open: AtomicUsize::new(0),
+                        remount: Mutex::new(unmounted),
+                        siblings: Mutex::new(Vec::new()),
+                    }),
+                    true,
+                ),
+                Err(error) => {
+                    remount(&unmounted);
+                    return Err(error);
+                }
+            }
+        }
+    };
+    let opened = apfs_pick_volume(handle.write.volumes(), &target.label)
+        .and_then(|index| handle.write.volume(index));
+    let fs: Arc<dyn FileSystem> = match opened {
+        Ok(volume) => volume,
+        Err(error) => {
+            if new {
+                // Nothing was changed: the disk goes back to the host as it was found.
+                let _ = handle.write.finish();
+                let unmounted = std::mem::take(&mut *ContainerHandle::unlocked(&handle.remount));
+                remount(&unmounted);
+            }
+            return Err(error);
+        }
+    };
+    handle.open.fetch_add(1, Ordering::AcqRel);
+    let mut views = Vec::new();
+    if new {
+        for (id, label) in siblings {
+            let Ok(index) = apfs_pick_volume(handle.write.volumes(), label) else {
+                continue;
+            };
+            if let Ok(view) = handle.write.read_volume(index) {
+                views.push((*id, view as Arc<dyn FileSystem>));
+            }
+        }
+    }
+    Ok(ApfsOpened {
+        handle,
+        fs,
+        siblings: views,
+        new,
+    })
+}
+
+/// Opens the bytes of the volume for writing: an image, a disk through the helper (Windows) or
+/// directly (Linux, macOS, where the host's mounts of the disk are unmounted first and
+/// returned). Nothing is written. Blocking.
+fn open_target_bytes(
+    target: &WriteTarget,
+    helper: Option<Arc<HelperSession>>,
+) -> EngineResult<(Arc<dyn BlockTarget>, Vec<PathBuf>)> {
     #[allow(unused_mut)] // only the Linux and macOS arm fills it
     let mut unmounted = Vec::new();
     let bytes: Arc<dyn BlockTarget> = match target.group {
@@ -352,6 +585,15 @@ fn open_for_writing(
             });
         }
     };
+    Ok((bytes, unmounted))
+}
+
+/// Opens the volume for writing and mounts it. Blocking.
+fn open_for_writing(
+    target: &WriteTarget,
+    helper: Option<Arc<HelperSession>>,
+) -> EngineResult<(Arc<dyn FileSystem>, Content, Vec<PathBuf>)> {
+    let (bytes, unmounted) = open_target_bytes(target, helper)?;
     let opened = probe_content(&*bytes).and_then(|content| {
         Ok((
             mount_writable(bytes, content, local_utc_offset_secs())?,
@@ -445,11 +687,68 @@ fn reopen_read_only(
     })
 }
 
+/// Volumes of a container mounted read-only, by the label the sidebar gives each.
+type LabelledVolumes = Vec<(String, Arc<dyn FileSystem>)>;
+
+/// What turning writing off for an APFS volume left behind.
+enum Closed {
+    /// Other volumes of the container are still under write: this one reads through the writer.
+    StillOpen(Arc<dyn FileSystem>),
+    /// The container is closed: every volume, mounted read-only from the disk again, by label.
+    Whole(LabelledVolumes),
+}
+
+/// Mounts the APFS container read-only again, from fresh bytes (a new cache key, so nothing
+/// read before the writes is served): every volume it holds, by the label the sidebar gives
+/// it. Blocking.
+fn reopen_apfs_read_only(
+    target: &WriteTarget,
+    helper: Option<Arc<HelperSession>>,
+    cache: &Arc<disk_atlas_lib::io::cache::ChunkCache>,
+    merge_sidecars: bool,
+) -> Result<LabelledVolumes, String> {
+    let base =
+        open_disk_read(&target.path, target.group, helper).map_err(|e| write_error_text(&e))?;
+    let base = cached(base, cache, "disk").map_err(|why| match why {
+        Availability::Failed(text) => text.to_string(),
+        _ => "The disk could not be read.".to_owned(),
+    })?;
+    let plan = VolumePlan {
+        label: target.label.to_string(),
+        start: target.start,
+        len: target.len,
+        format: Content::Apfs.format_name(),
+        content: Content::Apfs,
+        system: target.system,
+    };
+    let volumes: LabelledVolumes = mount_volume(&base, plan)
+        .into_iter()
+        .filter_map(|volume| {
+            let fs = volume.fs?;
+            Some((
+                volume.plan.label,
+                if merge_sidecars {
+                    SidecarFs::wrap(fs)
+                } else {
+                    fs
+                },
+            ))
+        })
+        .collect();
+    if volumes.is_empty() {
+        return Err("The volume could not be mounted read-only again.".to_owned());
+    }
+    Ok(volumes)
+}
+
 /// A set of ids in flight, so a second click does nothing.
 pub(super) type Busy = HashSet<SourceId>;
 
 /// The writers of the volumes under write.
 pub(super) type Writers = HashMap<SourceId, Writing>;
+
+/// The APFS containers open for writing, by disk and the start of the container on it.
+pub(super) type Containers = HashMap<(PathBuf, u64), Arc<ContainerHandle>>;
 
 impl Sources {
     /// The write side of the storage or volume `id`: a phone's or camera's, or the one of a
@@ -555,6 +854,10 @@ impl Sources {
             return;
         };
         let helper = DeviceAccess::live_session(cx);
+        if target.format == "APFS" {
+            self.enable_apfs(id, target, helper, cx);
+            return;
+        }
         self.write_busy.insert(id);
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -610,6 +913,8 @@ impl Sources {
                 writer,
                 content,
                 remount,
+                container: None,
+                counted: Arc::default(),
             },
         );
         self.swap_fs_in_windows(id, &fs, cx);
@@ -631,7 +936,11 @@ impl Sources {
         let (Some(writing), Some(target)) = (self.writing.get(&id), self.write_target(id)) else {
             return;
         };
-        let (writer, content) = (writing.writer.clone(), writing.content);
+        if writing.container.is_some() {
+            self.disable_apfs(id, target, cx);
+            return;
+        }
+        let (writer, content) = (writing.closer(), writing.content);
         let helper = DeviceAccess::live_session(cx);
         let cache = Arc::clone(&self.cache);
         let merge_sidecars = cx
@@ -695,6 +1004,318 @@ impl Sources {
         cx.notify();
     }
 
+    /// The other volumes of the container `id` is a volume of: same disk, same start, each
+    /// with the label it is picked by. Snapshots and unreadable volumes are left out.
+    fn apfs_siblings(&self, id: SourceId) -> Vec<(SourceId, String)> {
+        let Some(source) = self.source(id) else {
+            return Vec::new();
+        };
+        let SourceKind::Volume { disk, start, .. } = source.kind else {
+            return Vec::new();
+        };
+        self.items
+            .iter()
+            .filter(|other| other.id != id && other.snapshot.is_none())
+            .filter(|other| other.availability.is_browsable())
+            .filter(|other| {
+                matches!(other.kind,
+                    SourceKind::Volume { disk: d, start: s, .. } if d == disk && s == start)
+            })
+            .map(|other| (other.id, other.label.to_string()))
+            .collect()
+    }
+
+    /// Forgets the containers no volume under write uses any more.
+    fn prune_containers(&mut self) {
+        let writing = &self.writing;
+        self.apfs_containers.retain(|_, handle| {
+            writing
+                .values()
+                .any(|w| w.container.as_ref().is_some_and(|c| Arc::ptr_eq(c, handle)))
+        });
+    }
+
+    /// Turns writing on for an APFS volume: the container opens once, all its volumes share
+    /// the writer, and the other volumes read through it from then on.
+    fn enable_apfs(
+        &mut self,
+        id: SourceId,
+        target: WriteTarget,
+        helper: Option<Arc<HelperSession>>,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (target.path.clone(), target.start);
+        let siblings = self.apfs_siblings(id);
+        let mut family: Vec<SourceId> = siblings.iter().map(|(sibling, _)| *sibling).collect();
+        family.push(id);
+        // One writer per container: while one volume is being turned on or off, its siblings
+        // wait (the offer says "Working on it").
+        if family.iter().any(|one| self.write_busy.contains(one)) {
+            return;
+        }
+        let existing = self.apfs_containers.get(&key).cloned();
+        self.write_busy.extend(family.iter().copied());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let label = target.label.clone();
+            let opened = cx
+                .background_executor()
+                .spawn(async move { open_apfs_for_writing(&target, helper, existing, &siblings) })
+                .await;
+            this.update(cx, |this, cx| {
+                for one in &family {
+                    this.write_busy.remove(one);
+                }
+                match opened {
+                    Ok(opened) => this.finish_enable_apfs(id, key, opened, cx),
+                    Err(error) => {
+                        tracing::warn!(%error, "writing could not be enabled");
+                        cx.emit(SourcesEvent::Notice {
+                            text: format!(
+                                "Could not enable writing to \u{201c}{label}\u{201d}: {}",
+                                write_error_text(&error)
+                            ),
+                            failed: true,
+                        });
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_enable_apfs(
+        &mut self,
+        id: SourceId,
+        key: (PathBuf, u64),
+        opened: ApfsOpened,
+        cx: &mut Context<Self>,
+    ) {
+        let ApfsOpened {
+            handle,
+            fs,
+            siblings,
+            new,
+        } = opened;
+        let writer = PortableWriter::hfs(Arc::clone(&fs));
+        let source_is_there = self.items.iter().any(|source| source.id == id);
+        let Some(writer) = writer.filter(|_| source_is_there) else {
+            // The disk went away while it opened, or the volume has no write side: it was
+            // never written to. Close the container again if this call opened it.
+            if handle.open.fetch_sub(1, Ordering::AcqRel) == 1 {
+                if let Err(error) = handle.write.finish() {
+                    tracing::warn!(%error, "closing an APFS container that was not used failed");
+                }
+                let unmounted = std::mem::take(&mut *ContainerHandle::unlocked(&handle.remount));
+                cx.background_executor()
+                    .spawn(async move { self::remount(&unmounted) })
+                    .detach();
+            }
+            return;
+        };
+        let was_empty = self.apfs_containers.is_empty();
+        if new {
+            self.apfs_containers.insert(key, Arc::clone(&handle));
+        }
+        if let Some(source) = self.items.iter_mut().find(|source| source.id == id) {
+            source.fs = Arc::clone(&fs);
+        }
+        let label = self
+            .source(id)
+            .map(|source| source.label.clone())
+            .unwrap_or_default();
+        self.writing.insert(
+            id,
+            Writing {
+                writer,
+                content: Content::Apfs,
+                remount: Vec::new(),
+                container: Some(Arc::clone(&handle)),
+                counted: Arc::default(),
+            },
+        );
+        self.swap_fs_in_windows(id, &fs, cx);
+        for (sibling, view) in siblings {
+            if let Some(source) = self.items.iter_mut().find(|source| source.id == sibling) {
+                source.fs = Arc::clone(&view);
+                ContainerHandle::unlocked(&handle.siblings).push(sibling);
+                self.swap_fs_in_windows(sibling, &view, cx);
+            }
+        }
+        if was_empty {
+            self.start_apfs_commits(cx);
+        }
+        cx.emit(SourcesEvent::WritingChanged);
+        cx.emit(SourcesEvent::Notice {
+            text: format!("Writing is on for \u{201c}{label}\u{201d}."),
+            failed: false,
+        });
+        cx.notify();
+    }
+
+    /// Commits the open transactions of the containers under write once a second (design
+    /// section 2: after 1 second of open changes), so that a single rename or new folder is on
+    /// the disk soon without anything waiting for it. Ends when no container is open.
+    fn start_apfs_commits(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let Ok(handles) = this.update(cx, |this, _| {
+                    this.apfs_containers.values().cloned().collect::<Vec<_>>()
+                }) else {
+                    break;
+                };
+                if handles.is_empty() {
+                    break;
+                }
+                cx.background_executor()
+                    .spawn(async move {
+                        for handle in handles {
+                            if let Err(error) = handle.commit_if_due() {
+                                tracing::warn!(%error, "committing an APFS container failed");
+                            }
+                        }
+                    })
+                    .await;
+            }
+        })
+        .detach();
+    }
+
+    /// Turns writing off for an APFS volume. The last volume of a container closes the
+    /// container (commit, then the volumes read from the disk again); another one goes back
+    /// to a read view through the writer that stays open.
+    fn disable_apfs(&mut self, id: SourceId, target: WriteTarget, cx: &mut Context<Self>) {
+        let Some(writing) = self.writing.get(&id) else {
+            return;
+        };
+        let (closer, Some(handle)) = (writing.closer(), writing.container.clone()) else {
+            return;
+        };
+        let siblings = self.apfs_siblings(id);
+        let mut family: Vec<SourceId> = siblings.iter().map(|(sibling, _)| *sibling).collect();
+        family.push(id);
+        if family.iter().any(|one| self.write_busy.contains(one)) {
+            return;
+        }
+        let helper = DeviceAccess::live_session(cx);
+        let cache = Arc::clone(&self.cache);
+        let merge_sidecars = cx
+            .try_global::<crate::state::settings::Settings>()
+            .is_none_or(|settings| settings.bool_of("merge_sidecars"));
+        self.write_busy.extend(family.iter().copied());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let label = target.label.clone();
+            let done = cx
+                .background_executor()
+                .spawn(async move {
+                    closer.close().map_err(|e| write_error_text(&e))?;
+                    if handle.open.load(Ordering::Acquire) > 0 {
+                        // Other volumes of the container stay under write: this one reads
+                        // through the writer.
+                        let index = apfs_pick_volume(handle.write.volumes(), &target.label)
+                            .map_err(|e| write_error_text(&e))?;
+                        let view = handle
+                            .write
+                            .read_volume(index)
+                            .map_err(|e| write_error_text(&e))?;
+                        Ok(Closed::StillOpen(view as Arc<dyn FileSystem>))
+                    } else {
+                        reopen_apfs_read_only(&target, helper, &cache, merge_sidecars)
+                            .map(Closed::Whole)
+                    }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                for one in &family {
+                    this.write_busy.remove(one);
+                }
+                match done {
+                    Ok(closed) => this.finish_disable_apfs(id, closed, cx),
+                    Err(text) => {
+                        cx.emit(SourcesEvent::Notice {
+                            text: format!(
+                                "Could not turn writing off for \u{201c}{label}\u{201d}: {text}"
+                            ),
+                            failed: true,
+                        });
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_disable_apfs(&mut self, id: SourceId, closed: Closed, cx: &mut Context<Self>) {
+        let label = self
+            .source(id)
+            .map(|source| source.label.clone())
+            .unwrap_or_default();
+        let Some(writing) = self.writing.remove(&id) else {
+            return;
+        };
+        let mut changed = vec![id];
+        match closed {
+            Closed::StillOpen(view) => self.put_fs(id, view, cx),
+            Closed::Whole(volumes) => {
+                let handle = writing.container.clone();
+                let siblings = handle
+                    .as_ref()
+                    .map(|h| std::mem::take(&mut *ContainerHandle::unlocked(&h.siblings)))
+                    .unwrap_or_default();
+                for one in std::iter::once(id).chain(siblings.iter().copied()) {
+                    let name = self.source(one).map(|source| source.label.to_string());
+                    let found = volumes
+                        .iter()
+                        .find(|(on, _)| Some(on) == name.as_ref())
+                        .map(|(_, fs)| Arc::clone(fs));
+                    if let Some(fs) = found {
+                        self.put_fs(one, fs, cx);
+                    }
+                }
+                changed.extend(siblings);
+                if let Some(handle) = handle {
+                    let unmounted =
+                        std::mem::take(&mut *ContainerHandle::unlocked(&handle.remount));
+                    if !unmounted.is_empty() {
+                        // The writer's last handle goes first: only then can the host mount
+                        // the volumes it lost to the write.
+                        cx.background_executor()
+                            .spawn(async move { self::remount(&unmounted) })
+                            .detach();
+                    }
+                }
+            }
+        }
+        drop(writing);
+        self.prune_containers();
+        cx.emit(SourcesEvent::WritingChanged);
+        for one in changed {
+            // The volume changed under its search index: it is built again.
+            cx.emit(SourcesEvent::VolumeWritten(one));
+        }
+        cx.emit(SourcesEvent::Notice {
+            text: format!("Writing is off for \u{201c}{label}\u{201d}."),
+            failed: false,
+        });
+        cx.notify();
+    }
+
+    /// Gives the source `id` the filesystem `fs` and points its windows at it.
+    fn put_fs(&mut self, id: SourceId, fs: Arc<dyn FileSystem>, cx: &mut Context<Self>) {
+        if let Some(source) = self.items.iter_mut().find(|source| source.id == id) {
+            source.fs = Arc::clone(&fs);
+            self.swap_fs_in_windows(id, &fs, cx);
+        }
+    }
+
     /// Points every window that shows `id` at its new filesystem, and has it list its folder
     /// again.
     fn swap_fs_in_windows(
@@ -716,13 +1337,14 @@ impl Sources {
 
     /// Takes the writers of the volumes of `disk` out of the list, for a closing that is done
     /// by the caller on the background executor (eject).
-    pub(super) fn take_writers_of(&mut self, ids: &[SourceId]) -> Vec<PortableWriter> {
+    pub(super) fn take_writers_of(&mut self, ids: &[SourceId]) -> Vec<Closer> {
         let mut taken = Vec::new();
         for id in ids {
             if let Some(writing) = self.writing.remove(id) {
-                taken.push(writing.writer);
+                taken.push(writing.closer());
             }
         }
+        self.prune_containers();
         taken
     }
 
@@ -738,14 +1360,20 @@ impl Sources {
         let writings: Vec<Writing> = self.writing.drain().map(|(_, writing)| writing).collect();
         let task = (!writings.is_empty()).then(|| {
             cx.background_executor().spawn(async move {
-                for Writing {
-                    writer, remount, ..
-                } in writings
-                {
-                    if let Err(error) = writer.close() {
+                for writing in writings {
+                    let closer = writing.closer();
+                    if let Err(error) = closer.close() {
                         tracing::warn!(%error, "closing a volume on quit failed");
                     }
-                    drop(writer);
+                    let mut remount = writing.remount;
+                    if let Some(container) = &writing.container
+                        && container.open.load(Ordering::Acquire) == 0
+                    {
+                        remount.append(&mut ContainerHandle::unlocked(&container.remount));
+                    }
+                    drop(closer);
+                    drop(writing.container);
+                    drop(writing.writer);
                     self::remount(&remount);
                 }
             })
@@ -766,6 +1394,96 @@ pub(super) fn forget(writers: &mut Writers, ids: &[SourceId]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn apfs_handle() -> Arc<ContainerHandle> {
+        let write = mount_apfs_writable(atlas_apfs::testing::fixture_target()).unwrap();
+        Arc::new(ContainerHandle {
+            write,
+            open: AtomicUsize::new(0),
+            remount: Mutex::new(Vec::new()),
+            siblings: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// A volume of `handle` under write, as `finish_enable_apfs` makes one.
+    fn apfs_writing(handle: &Arc<ContainerHandle>) -> (Writing, Arc<dyn FileSystem>) {
+        let fs: Arc<dyn FileSystem> = handle.write.volume(0).unwrap();
+        handle.open.fetch_add(1, Ordering::AcqRel);
+        let writing = Writing {
+            writer: PortableWriter::hfs(Arc::clone(&fs)).unwrap(),
+            content: Content::Apfs,
+            remount: Vec::new(),
+            container: Some(Arc::clone(handle)),
+            counted: Arc::default(),
+        };
+        (writing, fs)
+    }
+
+    #[test]
+    fn the_container_closes_with_its_last_volume_and_a_retry_counts_once() {
+        let handle = apfs_handle();
+        let (first, fs) = apfs_writing(&handle);
+        let (second, _) = apfs_writing(&handle);
+        assert_eq!(handle.open.load(Ordering::Acquire), 2);
+        let root = fs.root();
+        let make = |name: &str| {
+            fs.writer()
+                .unwrap()
+                .create_dir(root, name, &disk_atlas_lib::fs::NewTimes::default())
+        };
+        assert!(make("before").is_ok());
+        // The first volume off leaves the container open for the other.
+        first.closer().close().unwrap();
+        first.closer().close().unwrap(); // a retry counts once
+        assert_eq!(handle.open.load(Ordering::Acquire), 1);
+        assert!(make("while the other is on").is_ok());
+        // The last one finishes the container: nothing writes after it.
+        second.closer().close().unwrap();
+        assert_eq!(handle.open.load(Ordering::Acquire), 0);
+        assert!(make("after").is_err());
+        // What was written is on the disk as it was committed.
+        let report = handle.write.check().unwrap();
+        assert!(report.is_clean(), "{report:?}");
+    }
+
+    #[test]
+    fn the_apfs_confirmation_says_what_a_lost_second_means() {
+        let (question, detail) = confirm_text_apfs("Backup", false, None);
+        assert!(question.contains("Backup"));
+        assert!(detail.contains("changes from the last second may be lost"));
+        assert!(detail.contains("First Aid"));
+        assert!(!detail.contains("Snapshots"));
+        let (_, with) = confirm_text_apfs("Backup", true, Some("macOS will unmount the disk."));
+        assert!(with.contains("Snapshots on this volume are kept unchanged"));
+        assert!(with.ends_with("macOS will unmount the disk."));
+        let found = Preflight {
+            apfs: true,
+            snapshots: true,
+            ..Preflight::default()
+        };
+        assert_eq!(
+            confirm_text_for("Backup", &found).1,
+            with.replace(
+                "
+
+macOS will unmount the disk.",
+                ""
+            )
+        );
+    }
+
+    #[test]
+    fn apfs_volumes_of_images_and_helped_disks_are_offered_writing() {
+        assert!(writable_formats().contains(&"APFS"));
+        assert_eq!(
+            write_offer(&facts(Some("APFS"), SourceGroup::DiskImages)),
+            WriteOffer::Enable
+        );
+        assert_eq!(
+            write_offer(&facts(Some("APFS"), SourceGroup::ThisComputer)),
+            WriteOffer::Blocked("Only a disk or a disk image can be written".into())
+        );
+    }
 
     fn facts(format: Option<&str>, group: SourceGroup) -> OfferFacts<'_> {
         OfferFacts {

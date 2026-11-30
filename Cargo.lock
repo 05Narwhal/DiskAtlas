@@ -2090,6 +2090,7 @@ version = "26.0.1-alpha"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
+ "atlas-apfs",
  "chrono",
  "cpal",
  "csv",

@@ -28,10 +28,62 @@
 use std::path::Path;
 
 /// The volume formats that have a writer, by the names [`probe`](super::probe) gives them.
-/// The Experimental setting lists these; NTFS and APFS join when their writers pass their checks.
+/// The Experimental setting lists these; NTFS joins when its writer passes its checks. APFS is
+/// here from Y3 A7, written through [`mount_apfs_writable`] (one writer per container) and
+/// kept behind Experimental until Apple's own check has run on a Mac.
 #[must_use]
 pub fn writable_formats() -> &'static [&'static str] {
-    &["HFS", "HFS+", "HFSX"]
+    &["HFS", "HFS+", "HFSX", "APFS"]
+}
+
+pub use atlas_apfs::{ApfsWrite, WriteVolume as ApfsWriteVolume};
+
+/// Opens the APFS container in `target` for writing: one writer for every volume in it
+/// (`y3-apfs-write.md` section 2). Volumes come from [`ApfsWrite::volume`]. Nothing is written
+/// by the mount. A container that must stay read-only is [`Error::ReadOnly`] with the reason.
+pub fn mount_apfs_writable(target: Arc<dyn BlockTarget>) -> Result<ApfsWrite> {
+    atlas_apfs::mount_writable(target, atlas_apfs::WriteOptions::default())
+}
+
+/// Which volume of an APFS container a sidebar entry named `label` is. The sidebar carries the
+/// volume's name (or, for a volume with no name, the partition's), so the match is by name;
+/// two volumes with one name cannot be told apart and none is chosen
+/// ([`Error::ReadOnly`] with the reason), because writing the wrong one is the worst outcome.
+pub fn apfs_pick_volume(volumes: &[ApfsWriteVolume], label: &str) -> Result<usize> {
+    let label = label.trim();
+    let named: Vec<usize> = volumes
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| v.name.trim() == label)
+        .map(|(i, _)| i)
+        .collect();
+    let candidates = if named.is_empty() {
+        volumes
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.name.trim().is_empty())
+            .map(|(i, _)| i)
+            .collect()
+    } else {
+        named
+    };
+    match candidates.as_slice() {
+        [one] => Ok(*one),
+        [] => Err(Error::ReadOnly {
+            reason: "this volume is not in the container any more".into(),
+        }),
+        _ => Err(Error::ReadOnly {
+            reason: "two volumes of this container have the same name: rename one on a Mac".into(),
+        }),
+    }
+}
+
+/// What the writer says about the APFS container in `source` and each volume (in the order of
+/// [`ApfsWrite::volumes`]), by reading only. For the question before writing is enabled.
+pub fn apfs_write_check(
+    source: Arc<dyn crate::io::block::BlockSource>,
+) -> Result<Vec<ApfsWriteVolume>> {
+    atlas_apfs::write_check(source)
 }
 use std::sync::Arc;
 
@@ -137,6 +189,9 @@ pub fn mount_writable(
             let opts = atlas_ntfs::write::WriteOptions::default();
             Ok(Arc::new(atlas_ntfs::write::mount_writable(target, opts)?))
         }
+        Content::Apfs => Err(Error::ReadOnly {
+            reason: "an APFS container is opened with mount_apfs_writable, one writer for all its volumes".into(),
+        }),
         Content::HfsWrapped => Err(Error::ReadOnly {
             reason: "the volume is inside an HFS wrapper: writing to it is not supported".into(),
         }),
@@ -279,6 +334,35 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    fn apfs_volumes(names: &[&str]) -> Vec<ApfsWriteVolume> {
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| ApfsWriteVolume {
+                name: (*name).to_owned(),
+                oid: 1026 + i as u64,
+                refusal: None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_apfs_volume_is_picked_by_name_and_never_guessed() {
+        let volumes = apfs_volumes(&["Macintosh HD", "Data", "", "Data"]);
+        assert_eq!(apfs_pick_volume(&volumes, "Macintosh HD").unwrap(), 0);
+        assert_eq!(apfs_pick_volume(&volumes, " Macintosh HD ").unwrap(), 0);
+        // A nameless volume takes the partition's label, when it is the only nameless one.
+        assert_eq!(apfs_pick_volume(&volumes, "Disk 3 partition 2").unwrap(), 2);
+        // Two volumes called Data: neither is chosen.
+        assert!(matches!(
+            apfs_pick_volume(&volumes, "Data"),
+            Err(Error::ReadOnly { .. })
+        ));
+        assert!(apfs_pick_volume(&[], "x").is_err());
+        let two_unnamed = apfs_volumes(&["", ""]);
+        assert!(apfs_pick_volume(&two_unnamed, "x").is_err());
+    }
     use crate::io::block::MemTarget;
 
     fn temp_path(name: &str) -> PathBuf {
@@ -288,7 +372,6 @@ mod tests {
     #[test]
     fn other_formats_and_wrapped_volumes_are_refused_with_a_reason() {
         for content in [
-            Content::Ntfs,
             Content::Fat,
             Content::Apfs,
             Content::HfsWrapped,

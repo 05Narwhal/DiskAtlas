@@ -83,6 +83,8 @@ zbus.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+# The APFS fixture container for the tests of the writer registry (Y3 A7); already a workspace crate.
+atlas-apfs = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -3896,15 +3896,17 @@ impl Explorer {
         }
         let (writer, from, label) = (target.writer, target.dir, target.label);
         let from_path = target.path;
-        self.run_op(window, cx, move || match writer.trash(from, Some(&from_path), &rows) {
-            Ok(()) => OpOutcome::default(),
-            Err(error) => OpOutcome {
-                error: Some(format!(
-                    "Could not move to the bin of {label}: {}. Shift+Delete deletes for good.",
-                    crate::state::sources::write_error_text(&error)
-                )),
-                ..OpOutcome::default()
-            },
+        self.run_op(window, cx, move || {
+            match writer.trash(from, Some(&from_path), &rows) {
+                Ok(()) => OpOutcome::default(),
+                Err(error) => OpOutcome {
+                    error: Some(format!(
+                        "Could not move to the bin of {label}: {}. Shift+Delete deletes for good.",
+                        crate::state::sources::write_error_text(&error)
+                    )),
+                    ..OpOutcome::default()
+                },
+            }
         });
     }
 
@@ -4008,6 +4010,44 @@ impl Explorer {
                 source: target.source,
                 dir: target.dir,
                 sources: paths,
+                within: Vec::new(),
+            },
+            dest: std::path::PathBuf::from(target.label.replace(['/', '\\'], " ")),
+            total_bytes: None,
+            resource_forks: false,
+            origin: Some(window.window_handle()),
+            place: Some(place),
+        };
+        self.transfers
+            .update(cx, |transfers, cx| transfers.enqueue_spec(spec, cx));
+        cx.notify();
+    }
+
+    /// Rows of a writable volume pasted into a folder of the same volume: a job in the footer's
+    /// queue. A file shares its blocks with the original where the volume can (APFS: instant).
+    fn copy_within_volume(
+        &mut self,
+        rows: Vec<(NodeId, String)>,
+        target: PortableTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if rows.is_empty() || !self.can_write_device(&target, cx) {
+            return;
+        }
+        self.ops_notice = None;
+        let sources = self.listing.read(cx).sources().clone();
+        let place = Place {
+            device: sources.read(cx).device_of(target.source),
+            label: target.label.to_string(),
+        };
+        let spec = Spec {
+            work: Work::CopyIn {
+                writer: target.writer,
+                source: target.source,
+                dir: target.dir,
+                sources: Vec::new(),
+                within: rows,
             },
             dest: std::path::PathBuf::from(target.label.replace(['/', '\\'], " ")),
             total_bytes: None,
@@ -4734,6 +4774,23 @@ impl Explorer {
     fn paste(&mut self, into_selected: bool, window: &mut Window, cx: &mut Context<Self>) {
         let dest = self.paste_dest(into_selected, cx);
         let held = FileClipboard::held(cx);
+        // Rows of a volume into a folder of that same volume, when it shares blocks (APFS):
+        // a copy within the volume, instant for files.
+        if let (PasteDest::Phone(target), Some(Content::Volume { selection, source })) = (
+            &dest,
+            FileClipboard::current(cx).map(|record| &record.content),
+        ) && *source == target.source
+            && target.writer.can_copy_within()
+        {
+            let rows: Vec<(NodeId, String)> = selection
+                .items
+                .iter()
+                .map(|item| (item.node, item.name.clone()))
+                .collect();
+            let target = target.clone();
+            self.copy_within_volume(rows, target, window, cx);
+            return;
+        }
         match file_clipboard::plan(held, dest.kind(), portable::READ_ONLY_WRITE) {
             Plan::Nothing => {}
             Plan::Refuse(words) => {

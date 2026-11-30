@@ -262,3 +262,7 @@ $env:DA_USN_DRIVE='C'; cargo test -p disk-atlas-lib --release --lib usn_enumerat
 - `criterion` benchmarks in `crates/lib/benches` for: B-tree leaf iteration, directory listing, index build, query over a synthetic million-name index, UDIF chunk reads.
 - `tracing` spans around every user-visible operation, with a debug overlay or log line showing the last operation's time.
 - A change that claims a speedup reports before and after numbers from the same machine.
+
+### APFS writing (Y3 A7, 2026-11-30)
+
+Release build, WSL ext4, sparse copies of the A3 images, `atlas-apfs` `write::timing` (`cargo test --release --lib write::timing -- --ignored --nocapture`, images in `ATLAS_APFS_TIME_IMGS`). Open for writing: 0.1 ms (64 MiB, 1 GiB), 0.2 ms (20 GiB), 0.7 ms (2 TiB), 3.5 ms (8 TiB). 300 small files in one batch: 22 to 55 ms. The same 300 with the folder listed after each file: 7.1 to 10.7 ms a file (every listing first commits one checkpoint; fsync-bound, the medium here is ext4 on a WSL disk). A settled listing: 0.2 to 0.4 ms. Not measured: a real USB disk. Details: `design/y3-apfs-write.md` "Changes during build", A7.
