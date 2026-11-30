@@ -184,6 +184,18 @@ impl PortableWriter {
         }
     }
 
+    /// Deletes `items` (node and name) of the folder `parent` for good. A volume that has hard
+    /// links removes the name picked; the others delete by node. Blocking.
+    pub fn delete_in(&self, parent: NodeId, items: &[(NodeId, String)]) -> Result<(), Error> {
+        match &self.backend {
+            Backend::Hfs(fs) => fs.delete_in(parent, items),
+            _ => {
+                let nodes: Vec<NodeId> = items.iter().map(|(node, _)| *node).collect();
+                self.delete(&nodes)
+            }
+        }
+    }
+
     /// Deletes `nodes` for good. Blocking.
     pub fn delete(&self, nodes: &[NodeId]) -> Result<(), Error> {
         each!(self, fs => fs.delete(nodes))

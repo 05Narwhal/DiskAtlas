@@ -72,8 +72,10 @@ pub fn parse_recycle_record(bytes: &[u8]) -> Result<RecycleRecord> {
                 .and_then(<[u8]>::first_chunk::<4>)
                 .map(|chunk| u32::from_le_bytes(*chunk))
                 .ok_or_else(|| truncated(WHAT, 24, 4, bytes.len() as u64))?;
-            // The notes do not say whether the count includes the closing zero:
-            // the first zero unit or the count ends the path, whichever is first.
+            // The count includes the closing zero (measured on a bin Windows 11
+            // made: 13 characters, count 14, Y3 S3), and the first zero unit
+            // or the count ends the path, whichever is first, so a count that
+            // lies in either direction cannot read past the path.
             (
                 28,
                 usize::try_from(count)

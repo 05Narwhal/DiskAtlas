@@ -62,3 +62,29 @@ Worktree `.worktrees/y3-s`, branch `y3-s-secure`. Order: S1, S2 (after N3 is on 
 - unverified: inheritance checked against only two inherited children of Windows-made volumes; no-propagate, file-only and CREATOR OWNER-on-a-file shapes not seen (needs our writer to make the images) -> Julian e1129174623661
 - unverified: the Permissions section on screen, dark and light and at 640 px, with the longer "(inherited from <folder>)" values and greyed rows -> Z
 - unverified: the `ntfs_security` and extended `ntfs_mount` fuzz targets are built, not run (Linux or macOS, nightly) -> Z
+
+## S3: the NTFS bin's format, delete by name, the NTFS confirmation, F3's wiring (the N3-independent half) (2026-11-30)
+
+**S3 is split, as S2 was.** N3 (the writable NTFS mount) is paused and does not compile (`write::engine` is not in `mod.rs`), so nothing can write an NTFS volume yet: the bin's writes, Enable writing for NTFS, the chkdsk check and the copy-path carry wait for it. Julian answered "Independent parts now" (e1130063616c46). The previous session of this unit left nothing (both crates and the worktree were clean, no S3 entry, no question asked).
+
+**Done**
+
+- **Carried from F0/F1, `remove_name` in the delete path.** `HfsWriter::delete_in(parent, items)` (also `PortableWriter::delete_in`, called by the explorer's Shift+Delete / delete on a device) removes a file with `remove_name(parent, name)` where `write_support(node).links` is allowed, else `remove`; folders always by `remove`; names are collected only on a volume with links. `delete(nodes)` stays (no names known, `remove`). 3 new tests on a fake volume with hard-link names (a linked file listed once per name, links off, `delete` without names), and the old one adapted.
+- **Measured on Windows' bin** (read only, `recycle-item.vhd`): `$I` v2 layout with the unit count **including** the closing zero, attributes (0x20 `$I`/`$R`, 0x6 the two folders, 0x26 `desktop.ini`), the `desktop.ini` text, the `$R`/`$I` name rule, and the descriptors of `$RECYCLE.BIN`, the user's folder, `$I` and `$R`. All in the design's "Changes during build" (S3 lines).
+- **`atlas-ntfs` `recycle`** (new, top-level, commit `ebf9b14` on that repo's `main`, by pathspec; not pushed): `Info` (encode v2, parse v1 and v2), `token`, `pair_names`, `data_name`, `extension`, `drive_letter`, `original_path`, constants, `DESKTOP_INI`, `container_descriptor` and `user_descriptor`. 5 tests, **our `$I` bytes and both folder descriptors equal what Windows wrote, byte for byte** (fixtures from the measurement); hostile `$I` input (every cut, every single-byte change, an unknown version, a lying count, an empty path); the ignored measurement test. `cargo test --lib recycle` passes; clippy on the new file is clean (the crate's other findings are in lane N's `write/names.rs` and `write/stream.rs`, not touched; my `cargo fmt` reformatted those two files in the shared tree once, and I restored them).
+- **App**: the NTFS confirmation (`confirm_text_ntfs`, `confirm_text_for`: the log sentence, the unmount note under macOS and Linux) and the NTFS preflight (mounts read-only, runs N0's `check_writable`, its text is the refusal). Dormant until N3 puts NTFS into `writable_formats()`. 1 test.
+- **F3's wiring** (Julian e1129185927dd6): on Linux and macOS "Enable writing" unmounts the disk's mounted volumes after the confirmation, opens the disk with `device::open_writable` and mounts them again on a failure; "Turn writing off" mounts them again after the writer is closed. The offer needs no helper off Windows. See the design note for the deviation (no separate Unmount button) and for why it is **not compiled** here (`cfg(not(windows))`).
+- `lib` `mac/trash.rs`: the comment on the `$I` unit count now says what was measured.
+
+**Advisor calls**: 2 (after the reading: the split, the order of work, F3's item; before the commit: `move_to_trash` would have renamed items into a Windows bin with no `$I` record, so it now refuses a Windows bin; the Unix arm moved into a function every system compiles; quitting mounts the volumes again; the Open block). Questions to Julian: e1130063616c46 (answered: independent parts now).
+
+**Crate commit.** `atlas-ntfs` `ebf9b14` on its `main`, by pathspec (`src/recycle.rs`, one line of `src/lib.rs`), Julian's version bumps untouched; lane N rebases over one `pub mod` line.
+
+**Open.**
+- missing: the NTFS bin write: `$I` created with the rename to `$R` in one `batch`, the original path from the crumbs, the drive letter from the newest `$I`, the token seed (`move_to_trash` refuses a Windows bin until then) -> Julian e1130063616c46
+- missing: creating a missing `$RECYCLE.BIN` and the user's folder (needs `set_attributes` from N5 and `set_security` from S2's second half; the descriptors and `desktop.ini` bytes are ready in `recycle`) -> Julian e1130063616c46
+- missing: the copy-path carry of design §11: streams, attributes, times, sparse ranges, compression, links, the AFP stream mapping (host stream enumeration on Windows needs a new `unsafe`, for the lead's approval) -> Julian e1130063616c46
+- missing: Enable writing for NTFS itself (`writable_formats()` and the `Content::Ntfs` arm are N3's) and the BitLocker sentence of the confirmation (F4's target) -> Julian e1130063616c46
+- missing: "Windows lists and restores the item" and the chkdsk queue entry for the bin (nothing writes a bin yet) -> Julian e1130063616c46
+- unverified: the NTFS confirmation and preflight are dormant and were never seen on screen (dark and light) -> Z
+- unverified: F3's wiring (unmount, open, mount again, on quit too) was never run on Linux or macOS, and a job that still holds the filesystem may keep the device busy so that the remount only logs a warning -> hand-check

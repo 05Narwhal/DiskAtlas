@@ -45,6 +45,9 @@ pub(super) struct Writing {
     pub(super) writer: PortableWriter,
     /// What the bytes held when writing was turned on, to mount them read-only again.
     content: Content,
+    /// Volumes the host had mounted that were unmounted to write the disk (Linux, macOS), to
+    /// mount again when writing is turned off.
+    remount: Vec<PathBuf>,
 }
 
 /// True while the "Experimental features" setting is on (it gates every write path).
@@ -109,7 +112,8 @@ pub fn write_offer(facts: &OfferFacts<'_>) -> WriteOffer {
     }
     match facts.group {
         SourceGroup::DiskImages => WriteOffer::Enable,
-        SourceGroup::Disks if facts.helper => WriteOffer::Enable,
+        // Windows writes a disk through the helper; Linux and macOS open it themselves (Y3 F3).
+        SourceGroup::Disks if facts.helper || !cfg!(windows) => WriteOffer::Enable,
         SourceGroup::Disks => WriteOffer::Blocked("Allow access to disks first".into()),
         SourceGroup::ThisComputer | SourceGroup::Archives => {
             WriteOffer::Blocked("Only a disk or a disk image can be written".into())
@@ -132,6 +136,47 @@ pub fn confirm_text(label: &str, journaled: Option<bool>) -> (String, String) {
              macOS\u{2019}s own disk check has not yet signed this writer off."
         ),
     )
+}
+
+/// The note about unmounting a disk another system has mounted (Y3 F3), for the
+/// confirmation: macOS and Linux unmount the disk while writing is on and mount it again
+/// when it is turned off. `None` where the host mounts nothing that is in the way.
+pub fn unmount_note() -> Option<&'static str> {
+    if cfg!(target_os = "macos") {
+        Some("macOS will unmount the disk while writing is on.")
+    } else if cfg!(target_os = "linux") {
+        Some("The disk will be unmounted while writing is on.")
+    } else {
+        None
+    }
+}
+
+/// The question and the detail of the alert before writing to an NTFS volume is enabled
+/// (design section 11): the log is not used, so a disk removed too early is checked by Windows.
+/// `unmount` is the platform's note about unmounting, when the volume is on a disk.
+pub fn confirm_text_ntfs(label: &str, unmount: Option<&str>) -> (String, String) {
+    let mut detail = String::from(
+        "Disk Atlas will change this disk. Back it up first.\n\n\
+         Disk Atlas does not use NTFS\u{2019}s log: if the disk is removed while writing, \
+         Windows checks it the next time it is connected.",
+    );
+    if let Some(note) = unmount {
+        detail.push_str("\n\n");
+        detail.push_str(note);
+    }
+    (
+        format!("Enable writing to \u{201c}{label}\u{201d}?"),
+        detail,
+    )
+}
+
+/// The alert for the volume `found` describes.
+pub fn confirm_text_for(label: &str, found: &Preflight) -> (String, String) {
+    if found.ntfs {
+        confirm_text_ntfs(label, found.unmount)
+    } else {
+        confirm_text(label, found.journaled)
+    }
 }
 
 /// The attributes bit that marks a journaled HFS+ or HFSX volume.
@@ -180,6 +225,10 @@ pub struct Preflight {
     pub journaled: Option<bool>,
     /// Why writing cannot work at all, found without opening anything for writing.
     pub refused: Option<String>,
+    /// The volume is NTFS: the confirmation names its log and has no journal line.
+    pub ntfs: bool,
+    /// The platform's note about unmounting the disk, for a volume on a disk.
+    pub unmount: Option<&'static str>,
 }
 
 /// Opens the disk or image at `path` for reading, as the app first did. Blocking.
@@ -216,6 +265,14 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
         found.refused = Some(text);
         return found;
     }
+    if target.format == "NTFS" {
+        found.ntfs = true;
+        if target.group == SourceGroup::Disks {
+            found.unmount = unmount_note();
+        }
+        found.refused = ntfs_refusal(target, helper);
+        return found;
+    }
     if target.format == "HFS" {
         // Classic HFS has no journal.
         found.journaled = Some(false);
@@ -235,13 +292,40 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
     found
 }
 
+/// Why an NTFS volume cannot be written, found by mounting it read-only and running the
+/// writer's own refusals (`Ntfs::check_writable`: version, flags, an unclean log, hibernation,
+/// the mirror and the rest). `None` when it passes, or when the volume could not be looked at
+/// (the open itself then says why). Blocking.
+fn ntfs_refusal(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Option<String> {
+    use disk_atlas_lib::io::block::Slice;
+    let source = open_disk_read(&target.path, target.group, helper).ok()?;
+    let volume = Slice::new(source, target.start, target.len).ok()?;
+    let ntfs = match disk_atlas_lib::fs::ntfs::mount(Arc::new(volume)) {
+        Ok(ntfs) => ntfs,
+        Err(error) => return Some(format!("The volume could not be read: {error}")),
+    };
+    match ntfs.check_writable() {
+        Ok(()) => None,
+        Err(error) => {
+            let mut text = write_error_text(&error);
+            if let Some(first) = text.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            Some(text)
+        }
+    }
+}
+
 /// Opens the volume for writing and mounts it. Blocking.
 fn open_for_writing(
     target: &WriteTarget,
     helper: Option<Arc<HelperSession>>,
-) -> EngineResult<(Arc<dyn FileSystem>, Content)> {
+) -> EngineResult<(Arc<dyn FileSystem>, Content, Vec<PathBuf>)> {
+    #[allow(unused_mut)] // only the Linux and macOS arm fills it
+    let mut unmounted = Vec::new();
     let bytes: Arc<dyn BlockTarget> = match target.group {
         SourceGroup::DiskImages => open_image_writable(&target.path, target.start, target.len)?,
+        #[cfg(windows)]
         SourceGroup::Disks => {
             let session = helper.ok_or_else(|| Error::ReadOnly {
                 reason: "Allow access to disks first".into(),
@@ -252,15 +336,79 @@ fn open_for_writing(
                 .ok_or_else(|| Error::unsupported("a disk path that is not text"))?;
             Arc::new(session.open_device_writable(path, target.start, target.len)?)
         }
+        // Linux and macOS (Y3 F3): the host's mounts of the disk are in the way, so they are
+        // unmounted here (the confirmation said so) and mounted again when writing is turned
+        // off. A volume that is busy stops the enable with the host's own words.
+        #[cfg(not(windows))]
+        SourceGroup::Disks => {
+            let _ = &helper;
+            let (opened, taken) = open_disk_direct(target)?;
+            unmounted = taken;
+            opened
+        }
         SourceGroup::ThisComputer | SourceGroup::Archives => {
             return Err(Error::ReadOnly {
                 reason: "only a disk or a disk image can be written".into(),
             });
         }
     };
-    let content = probe_content(&*bytes)?;
-    let fs = mount_writable(bytes, content, local_utc_offset_secs())?;
-    Ok((fs, content))
+    let opened = probe_content(&*bytes).and_then(|content| {
+        Ok((
+            mount_writable(bytes, content, local_utc_offset_secs())?,
+            content,
+        ))
+    });
+    match opened {
+        Ok((fs, content)) => Ok((fs, content, unmounted)),
+        Err(error) => {
+            // The disk goes back to the host as it was found.
+            remount(&unmounted);
+            Err(error)
+        }
+    }
+}
+
+/// Opens the disk of `target` for writing without the helper (Linux and macOS): its mounted
+/// volumes are unmounted first and returned for mounting again; on a failure they are mounted
+/// again here. Compiled on every system so that it is type-checked everywhere, used only off
+/// Windows.
+#[cfg_attr(windows, allow(dead_code))]
+fn open_disk_direct(target: &WriteTarget) -> EngineResult<(Arc<dyn BlockTarget>, Vec<PathBuf>)> {
+    let unmounted = unmount_for_writing(&target.path)?;
+    match device::open_writable(&target.path, target.start, target.len) {
+        Ok(device) => Ok((Arc::new(device), unmounted)),
+        Err(error) => {
+            remount(&unmounted);
+            Err(error)
+        }
+    }
+}
+
+/// Unmounts every volume of the disk `path` that the host has mounted, and returns them for
+/// mounting again. One that cannot be unmounted (busy) is an error, and the ones already
+/// unmounted are mounted again.
+#[cfg_attr(windows, allow(dead_code))]
+fn unmount_for_writing(path: &std::path::Path) -> EngineResult<Vec<PathBuf>> {
+    let mut done: Vec<PathBuf> = Vec::new();
+    for volume in device::mounted_volumes(path)? {
+        match device::unmount(&volume.device) {
+            Ok(()) => done.push(volume.device),
+            Err(error) => {
+                remount(&done);
+                return Err(error);
+            }
+        }
+    }
+    Ok(done)
+}
+
+/// Mounts `volumes` again, each as the host chooses; a failure is logged and the rest go on.
+fn remount(volumes: &[PathBuf]) {
+    for volume in volumes {
+        if let Err(error) = device::mount(volume) {
+            tracing::warn!(%error, volume = %volume.display(), "mounting the volume again failed");
+        }
+    }
 }
 
 /// Mounts the volume read-only again, from fresh bytes (a new cache key, so nothing that was
@@ -418,7 +566,9 @@ impl Sources {
             this.update(cx, |this, cx| {
                 this.write_busy.remove(&id);
                 match opened {
-                    Ok((fs, content)) => this.finish_enable(id, fs, content, cx),
+                    Ok((fs, content, unmounted)) => {
+                        this.finish_enable(id, fs, content, unmounted, cx)
+                    }
                     Err(error) => {
                         tracing::warn!(%error, "writing could not be enabled");
                         cx.emit(SourcesEvent::Notice {
@@ -442,6 +592,7 @@ impl Sources {
         id: SourceId,
         fs: Arc<dyn FileSystem>,
         content: Content,
+        remount: Vec<PathBuf>,
         cx: &mut Context<Self>,
     ) {
         let Some(writer) = PortableWriter::hfs(Arc::clone(&fs)) else {
@@ -453,7 +604,14 @@ impl Sources {
         };
         let label = source.label.clone();
         source.fs = Arc::clone(&fs);
-        self.writing.insert(id, Writing { writer, content });
+        self.writing.insert(
+            id,
+            Writing {
+                writer,
+                content,
+                remount,
+            },
+        );
         self.swap_fs_in_windows(id, &fs, cx);
         cx.emit(SourcesEvent::WritingChanged);
         cx.emit(SourcesEvent::Notice {
@@ -517,7 +675,15 @@ impl Sources {
         let label = source.label.clone();
         source.fs = Arc::clone(&fs);
         // The writer is closed: letting go of it here does no writing.
-        self.writing.remove(&id);
+        // The writer is closed and its handle goes with it; only then can the host mount the
+        // volumes it lost to the write (Linux, macOS). Mounting may wait on the host: not here.
+        if let Some(Writing { remount, .. }) = self.writing.remove(&id)
+            && !remount.is_empty()
+        {
+            cx.background_executor()
+                .spawn(async move { self::remount(&remount) })
+                .detach();
+        }
         self.swap_fs_in_windows(id, &fs, cx);
         cx.emit(SourcesEvent::WritingChanged);
         // The volume changed under its search index: it is built again.
@@ -566,17 +732,21 @@ impl Sources {
         &mut self,
         cx: &mut Context<Self>,
     ) -> impl Future<Output = ()> + use<> {
-        let writers: Vec<PortableWriter> = self
-            .writing
-            .values()
-            .map(|writing| writing.writer.clone())
-            .collect();
-        let task = (!writers.is_empty()).then(|| {
+        // The writings leave the list, so that the writers' last references end in the task:
+        // the host can mount the disk's volumes again (Linux, macOS) only after the handle
+        // is gone. Nothing reads them after quitting.
+        let writings: Vec<Writing> = self.writing.drain().map(|(_, writing)| writing).collect();
+        let task = (!writings.is_empty()).then(|| {
             cx.background_executor().spawn(async move {
-                for writer in writers {
+                for Writing {
+                    writer, remount, ..
+                } in writings
+                {
                     if let Err(error) = writer.close() {
                         tracing::warn!(%error, "closing a volume on quit failed");
                     }
+                    drop(writer);
+                    self::remount(&remount);
                 }
             })
         });
@@ -665,6 +835,39 @@ mod tests {
         let (_, unknown) = confirm_text("Backup", None);
         assert!(unknown.contains("could not be read"));
         assert!(!unknown.contains("recovered by the journal"));
+    }
+
+    #[test]
+    fn the_ntfs_question_names_the_log_and_never_the_journal() {
+        let found = Preflight {
+            ntfs: true,
+            unmount: Some("macOS will unmount the disk while writing is on."),
+            ..Preflight::default()
+        };
+        let (title, detail) = confirm_text_for("Archive", &found);
+        assert_eq!(title, "Enable writing to \u{201c}Archive\u{201d}?");
+        assert!(detail.contains("Back it up first"));
+        assert!(detail.contains("does not use NTFS\u{2019}s log"));
+        assert!(detail.contains("Windows checks it the next time it is connected"));
+        assert!(detail.contains("macOS will unmount the disk"));
+        assert!(!detail.contains("journal"));
+        let (_, image) = confirm_text_for(
+            "Archive",
+            &Preflight {
+                ntfs: true,
+                ..Preflight::default()
+            },
+        );
+        assert!(!image.contains("unmount"));
+        // An HFS+ volume keeps its own text.
+        let (_, hfs) = confirm_text_for(
+            "Backup",
+            &Preflight {
+                journaled: Some(true),
+                ..Preflight::default()
+            },
+        );
+        assert!(hfs.contains("recovered by the journal"));
     }
 
     #[test]

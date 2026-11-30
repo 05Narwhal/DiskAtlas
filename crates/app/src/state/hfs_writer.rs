@@ -143,29 +143,60 @@ impl HfsWriter {
 
     /// Deletes `nodes` and what is in them, children first. The walk is bounded; nothing is
     /// removed when the tree is too large. Stops at the first refusal: what was removed stays
-    /// removed.
+    /// removed. The items have no known folder or name here, so they go by `remove`;
+    /// [`HfsWriter::delete_in`] can remove one name of a file that has several.
     pub fn delete(&self, nodes: &[NodeId]) -> Result<()> {
-        if nodes.is_empty() {
+        let tops: Vec<Top> = nodes.iter().map(|&node| Top { node, name: None }).collect();
+        self.delete_tops(&tops)
+    }
+
+    /// Deletes `items` (node and name), which are in `parent`, and what is in them, as
+    /// [`HfsWriter::delete`] does. On a volume whose files can have several names
+    /// (`WriteSupport::links`) a file goes by `remove_name(parent, name)`, so that only the name
+    /// the person picked goes: the trait's default `remove_name` cannot count names.
+    pub fn delete_in(&self, parent: NodeId, items: &[(NodeId, String)]) -> Result<()> {
+        let tops: Vec<Top> = items
+            .iter()
+            .map(|(node, name)| Top {
+                node: *node,
+                name: Some((parent, name.clone())),
+            })
+            .collect();
+        self.delete_tops(&tops)
+    }
+
+    fn delete_tops(&self, tops: &[Top]) -> Result<()> {
+        if tops.is_empty() {
             return Ok(());
         }
         let (_gate, writer) = self.write()?;
         let root = self.fs.root();
-        if nodes.contains(&root) {
+        if tops.iter().any(|top| top.node == root) {
             return Err(Error::ReadOnly {
                 reason: "the top folder of the volume cannot be deleted".into(),
             });
         }
         // Every item picked is checked before the first is removed, so a refusal for the last
         // one does not come after the others are gone.
-        for &node in nodes {
-            Self::allowed(writer, node, |support| &support.remove)?;
+        for top in tops {
+            Self::allowed(writer, top.node, |support| &support.remove)?;
         }
-        let order = delete_order(self.fs.as_ref(), nodes)?;
+        // Names are collected (an allocation each) only on a volume that has hard links.
+        let linked = matches!(writer.write_support(root).links, Allowed::Yes);
+        let order = delete_order(self.fs.as_ref(), tops, linked)?;
         self.dirty.store(true, Ordering::Release);
         // Discovery order has every folder before what is in it: backwards removes the contents
         // first.
-        for node in order.iter().rev() {
-            writer.remove(*node)?;
+        for item in order.iter().rev() {
+            match &item.name {
+                Some((parent, name))
+                    if !item.dir
+                        && matches!(writer.write_support(item.node).links, Allowed::Yes) =>
+                {
+                    writer.remove_name(*parent, name)?;
+                }
+                _ => writer.remove(item.node)?,
+            }
         }
         Ok(())
     }
@@ -322,20 +353,39 @@ impl Drop for HfsWriter {
     }
 }
 
-/// The nodes to remove for a delete of `nodes`, every folder before what is in it. Bounded by
-/// [`MAX_ENTRIES`] and by a visited set, so a loop in a damaged folder tree ends.
-fn delete_order(fs: &dyn FileSystem, nodes: &[NodeId]) -> Result<Vec<NodeId>> {
-    let mut order: Vec<NodeId> = Vec::new();
+/// One item picked for deleting: its node and, when known, the folder it is in and its name.
+struct Top {
+    node: NodeId,
+    name: Option<(NodeId, String)>,
+}
+
+/// One node to remove, with the folder and name it was found under when they were asked for.
+struct Doomed {
+    node: NodeId,
+    dir: bool,
+    name: Option<(NodeId, String)>,
+}
+
+/// What to remove for a delete of `tops`, every folder before what is in it. Bounded by
+/// [`MAX_ENTRIES`] and by a visited set, so a loop in a damaged folder tree ends. `names` asks
+/// for the folder and name of what is found inside the folders; a file is then listed once per
+/// name it has in the tree (a hard link has several), a folder once.
+fn delete_order(fs: &dyn FileSystem, tops: &[Top], names: bool) -> Result<Vec<Doomed>> {
+    let mut order: Vec<Doomed> = Vec::new();
     let mut seen: HashSet<NodeId> = HashSet::new();
     let mut folders: Vec<NodeId> = Vec::new();
-    for &node in nodes {
-        if !seen.insert(node) {
+    for top in tops {
+        if !seen.insert(top.node) {
             continue;
         }
-        let kind = fs.metadata(node)?.kind;
-        order.push(node);
-        if kind == NodeKind::Directory {
-            folders.push(node);
+        let dir = fs.metadata(top.node)?.kind == NodeKind::Directory;
+        order.push(Doomed {
+            node: top.node,
+            dir,
+            name: top.name.clone(),
+        });
+        if dir {
+            folders.push(top.node);
         }
     }
     let mut batch = DirBatch::new();
@@ -361,11 +411,17 @@ fn delete_order(fs: &dyn FileSystem, nodes: &[NodeId]) -> Result<Vec<NodeId>> {
                 if order.len() >= MAX_ENTRIES {
                     return Err(limit_error("items in one delete", MAX_ENTRIES as u64));
                 }
-                if seen.insert(entry.node) {
-                    order.push(entry.node);
-                    if entry.kind == NodeKind::Directory {
-                        folders.push(entry.node);
-                    }
+                let dir = entry.kind == NodeKind::Directory;
+                if (dir || !names) && !seen.insert(entry.node) {
+                    continue;
+                }
+                order.push(Doomed {
+                    node: entry.node,
+                    dir,
+                    name: names.then(|| (folder, entry.name.to_owned())),
+                });
+                if dir {
+                    folders.push(entry.node);
                 }
             }
             if progress == DirProgress::Done {
@@ -460,6 +516,10 @@ mod tests {
         next: Mutex<u64>,
         /// Names `check_name` refuses.
         bad: &'static str,
+        /// The volume has hard links (`WriteSupport::links` is allowed).
+        links: bool,
+        /// Extra names of a node: (parent, name, node).
+        aliases: Mutex<Vec<(u64, String, u64)>>,
     }
 
     impl Mem {
@@ -469,6 +529,8 @@ mod tests {
                 log: Mutex::new(Vec::new()),
                 next: Mutex::new(100),
                 bad,
+                links: false,
+                aliases: Mutex::new(Vec::new()),
             };
             Arc::new(mem)
         }
@@ -557,6 +619,14 @@ mod tests {
                 .filter(|(_, (parent, _, _))| *parent == dir.0)
                 .map(|(id, (_, name, dir))| (*id, name.clone(), *dir))
                 .collect();
+            kids.extend(
+                self.aliases
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(parent, _, _)| *parent == dir.0)
+                    .map(|(_, name, node)| (*node, name.clone(), false)),
+            );
             kids.sort();
             Ok(Box::new(Stream(kids)))
         }
@@ -567,7 +637,33 @@ mod tests {
 
     impl FileSystemWrite for Mem {
         fn write_support(&self, _node: NodeId) -> WriteSupport {
-            WriteSupport::all()
+            let mut support = WriteSupport::all();
+            if self.links {
+                support.links = Allowed::Yes;
+            }
+            support
+        }
+        fn remove_name(&self, parent: NodeId, name: &str) -> Result<()> {
+            if !self.links {
+                return Err(Error::unsupported("removing one name of a linked item"));
+            }
+            let mut aliases = self.aliases.lock().unwrap();
+            let mut nodes = self.nodes.lock().unwrap();
+            if let Some(at) = aliases
+                .iter()
+                .position(|(p, n, _)| *p == parent.0 && n == name)
+            {
+                aliases.remove(at);
+            } else {
+                let id = nodes
+                    .iter()
+                    .find(|(_, (p, n, _))| *p == parent.0 && n == name)
+                    .map(|(id, _)| *id)
+                    .ok_or(Error::NotFound { node: parent.0 })?;
+                nodes.remove(&id);
+            }
+            self.log.lock().unwrap().push(format!("remove_name {name}"));
+            Ok(())
         }
         fn create_dir(&self, parent: NodeId, name: &str, _times: &NewTimes) -> Result<NodeId> {
             self.log.lock().unwrap().push(format!("dir {name}"));
@@ -652,10 +748,11 @@ mod tests {
         let inner = mem.add(top, "inner", true);
         mem.add(inner, "leaf.txt", false);
         mem.add(top, "a.txt", false);
-        let order = delete_order(mem.as_ref(), &[NodeId(top), NodeId(top)]).unwrap();
+        let tops = [NodeId(top), NodeId(top)].map(|node| Top { node, name: None });
+        let order = delete_order(mem.as_ref(), &tops, false).unwrap();
         assert_eq!(order.len(), 4);
-        assert_eq!(order[0], NodeId(top));
-        let position = |id: u64| order.iter().position(|n| n.0 == id).unwrap();
+        assert_eq!(order[0].node, NodeId(top));
+        let position = |id: u64| order.iter().position(|n| n.node.0 == id).unwrap();
         assert!(position(top) < position(inner));
         let w = writer(&mem);
         w.delete(&[NodeId(top)]).unwrap();
@@ -767,5 +864,82 @@ mod tests {
         let idle = Mem::new("#");
         drop(writer(&idle));
         assert!(idle.log().is_empty());
+    }
+
+    /// A volume with hard links: `links` allowed, a folder `dir` with the file `one.txt`.
+    fn linked() -> (Arc<Mem>, u64, u64) {
+        let mem = Mem::new("\u{0}");
+        let mem = Arc::new(Mem {
+            links: true,
+            nodes: Mutex::new(mem.nodes.lock().unwrap().clone()),
+            log: Mutex::new(Vec::new()),
+            next: Mutex::new(100),
+            bad: mem.bad,
+            aliases: Mutex::new(Vec::new()),
+        });
+        let dir = mem.add(2, "dir", true);
+        let file = mem.add(dir, "one.txt", false);
+        (mem, dir, file)
+    }
+
+    #[test]
+    fn where_files_have_several_names_a_delete_removes_the_name_picked() {
+        let (mem, dir, file) = linked();
+        let sub = mem.add(dir, "sub", true);
+        mem.add(sub, "inner.txt", false);
+        // A second name of the file, in the folder `sub`.
+        mem.aliases
+            .lock()
+            .unwrap()
+            .push((sub, "two.txt".to_owned(), file));
+        let w = writer(&mem);
+        // The top-level file goes by name.
+        w.delete_in(NodeId(dir), &[(NodeId(file), "one.txt".to_owned())])
+            .unwrap();
+        assert_eq!(mem.log(), ["remove_name one.txt"]);
+        let before = mem.log().len();
+        // The folder's files go by name (the linked file once per name), folders by `remove`.
+        w.delete_in(NodeId(2), &[(NodeId(dir), "dir".to_owned())])
+            .unwrap();
+        let log = &mem.log()[before..];
+        assert_eq!(
+            log.iter().filter(|l| l.starts_with("remove_name")).count(),
+            2
+        );
+        assert!(log.contains(&"remove_name two.txt".to_owned()));
+        assert!(log.contains(&"remove_name inner.txt".to_owned()));
+        assert!(log.contains(&"remove sub".to_owned()));
+        assert_eq!(log.last().map(String::as_str), Some("remove dir"));
+    }
+
+    #[test]
+    fn without_links_a_delete_uses_remove_for_every_node() {
+        let mem = Mem::new("\u{0}");
+        let dir = mem.add(2, "dir", true);
+        mem.add(dir, "a.txt", false);
+        mem.add(dir, "b.txt", false);
+        let w = writer(&mem);
+        w.delete_in(NodeId(2), &[(NodeId(dir), "dir".to_owned())])
+            .unwrap();
+        assert!(mem.log().iter().all(|l| !l.starts_with("remove_name")));
+        assert_eq!(mem.log().len(), 3);
+        let again = Mem::new("\u{0}");
+        let only = again.add(2, "x.txt", false);
+        let w2 = writer(&again);
+        w2.delete_in(NodeId(2), &[(NodeId(only), "x.txt".to_owned())])
+            .unwrap();
+        assert_eq!(again.log(), ["remove x.txt"]);
+    }
+
+    #[test]
+    fn delete_without_names_uses_remove_even_where_links_are_allowed() {
+        let (mem, dir, file) = linked();
+        let w = writer(&mem);
+        w.delete(&[NodeId(file)]).unwrap();
+        assert_eq!(mem.log(), ["remove one.txt"]);
+        w.delete_in(NodeId(2), &[(NodeId(dir), "dir".to_owned())])
+            .unwrap();
+        assert_eq!(mem.log().last().map(String::as_str), Some("remove dir"));
+        assert!(mem.nodes.lock().unwrap().is_empty());
     }
 }

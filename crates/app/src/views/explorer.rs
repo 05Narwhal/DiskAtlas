@@ -3960,7 +3960,7 @@ impl Explorer {
             cx.notify();
             return;
         }
-        let (nodes, names): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+        let names: Vec<String> = rows.iter().map(|(_, name)| name.clone()).collect();
         let (question, detail) = portable::delete_prompt(&names, &target.label);
         let answer = window.prompt(
             gpui::PromptLevel::Critical,
@@ -3969,9 +3969,9 @@ impl Explorer {
             &["Delete", "Cancel"],
             cx,
         );
-        let writer = target.writer;
+        let (writer, parent) = (target.writer, target.dir);
         self.after_prompt(answer, window, cx, move |this, window, cx| {
-            this.run_op(window, cx, move || match writer.delete(&nodes) {
+            this.run_op(window, cx, move || match writer.delete_in(parent, &rows) {
                 Ok(()) => OpOutcome::default(),
                 Err(error) => OpOutcome {
                     error: Some(format!(

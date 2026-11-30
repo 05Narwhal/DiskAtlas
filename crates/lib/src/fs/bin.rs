@@ -24,7 +24,8 @@
 //! Choices made here, not in the spec (Changes during build, H3):
 //! - `.Trashes` is made root:wheel `d-wx-wx-wt` (mode 1333); `<uid>` is `<uid>:staff` `drwx------`.
 //! - Classic HFS has no `.Trashes`: its bin is a `Trash` folder in the root, when one exists.
-//! - NTFS only chooses; a `$RECYCLE.BIN` is never made until the Y3 writer exists.
+//! - NTFS only chooses; a `$RECYCLE.BIN` is never made until the Y3 writer exists, and
+//!   [`move_to_trash`] refuses a Windows bin until S3 writes the `$I` record beside the item.
 
 use crate::error::{Error, Result};
 use crate::fs::{
@@ -358,6 +359,14 @@ pub fn move_to_trash(
         TrashTarget::Create { kind, .. } => (*kind, None),
         TrashTarget::Unavailable(reason) => return Err(Error::unsupported(reason.clone())),
     };
+    // A Windows bin needs its `$I` record beside the `$R` item or Explorer never lists what
+    // was moved in: until S3's bin writer exists (waiting for N3), a delete there is refused
+    // before anything is renamed.
+    if kind == BinKind::Windows {
+        return Err(Error::unsupported(
+            "the Recycle Bin of an NTFS volume cannot be written yet: delete for good instead",
+        ));
+    }
     let container = match kind {
         BinKind::Mac => fs.lookup(root, ".Trashes").ok().flatten(),
         BinKind::Windows => fs.lookup(root, "$RECYCLE.BIN").ok().flatten(),

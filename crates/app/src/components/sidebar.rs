@@ -66,7 +66,7 @@ use crate::state::sources::{
     Availability, Disk, DiskId, Source, SourceGroup, SourceId, SourceKind, Sources, SystemKind,
     is_quiet_role,
 };
-use crate::state::sources::{SourcesEvent, WriteOffer, confirm_text};
+use crate::state::sources::{SourcesEvent, WriteOffer, confirm_text_for};
 use crate::state::view::ViewState;
 use crate::state::window_layout::WindowLayout;
 use crate::theme::Glyph;
@@ -1226,7 +1226,7 @@ impl Sidebar {
                     });
                     return;
                 }
-                let (question, detail) = confirm_text(&label, found.journaled);
+                let (question, detail) = confirm_text_for(&label, &found);
                 // Cancel comes first: it is the default button and Escape.
                 let answer = window.prompt(
                     gpui::PromptLevel::Warning,
