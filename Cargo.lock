@@ -569,6 +569,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-dsstore"
+version = "26.0.3-a"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "atlas-exfat"
 version = "26.0.3-a"
 dependencies = [
@@ -2170,6 +2177,7 @@ dependencies = [
  "atlas-btrfs",
  "atlas-dc42",
  "atlas-dmg",
+ "atlas-dsstore",
  "atlas-exfat",
  "atlas-fat",
  "atlas-fs-core",
@@ -2199,6 +2207,7 @@ dependencies = [
  "rustix 1.1.6",
  "serde_json",
  "sevenz-rust2",
+ "sha2 0.10.9",
  "tar",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",

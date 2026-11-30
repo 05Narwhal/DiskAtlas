@@ -96,6 +96,9 @@ pub struct Trashed {
     pub folder: NodeId,
     /// The names the items have in the bin, in the order given.
     pub names: Vec<String>,
+    /// Whether Finder's put-back records were written into the bin's `.DS_Store` (Mac bins,
+    /// when the folder the items came from was given).
+    pub put_back: bool,
 }
 
 /// One listed entry: node, name, whether it is a folder, modification time.
@@ -134,7 +137,7 @@ fn newest<'a>(entries: impl Iterator<Item = &'a Listed>) -> Option<&'a Listed> {
 }
 
 /// A folder name that is a user ID: digits only, no sign, no leading zero, fits `u32`.
-fn uid_of(name: &str) -> Option<u32> {
+pub(super) fn uid_of(name: &str) -> Option<u32> {
     let uid: u32 = name.parse().ok()?;
     (uid.to_string() == name).then_some(uid)
 }
@@ -153,7 +156,7 @@ pub fn choose_uid_folder(
 }
 
 /// A Windows SID folder name: `S-1-` and then digits and dashes only.
-fn is_sid(name: &str) -> bool {
+pub(super) fn is_sid(name: &str) -> bool {
     name.strip_prefix("S-1-").is_some_and(|rest| {
         !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit() || b == b'-')
     })
@@ -210,7 +213,7 @@ fn mac_steps(uid: u32, with_container: bool) -> Vec<BinStep> {
     steps
 }
 
-fn is_folder(fs: &dyn FileSystem, node: NodeId) -> bool {
+pub(super) fn is_folder(fs: &dyn FileSystem, node: NodeId) -> bool {
     fs.metadata(node)
         .is_ok_and(|md| matches!(md.kind, NodeKind::Directory))
 }
@@ -291,7 +294,7 @@ pub fn trash_dir(fs: &dyn FileSystem) -> TrashTarget {
 
 /// `name` and a free-name candidate: "name 2", "name 3" (before the extension of a file, as
 /// Finder does). The name is cut first so the suffix always fits.
-fn numbered(name: &str, n: u32, is_dir: bool) -> String {
+pub(super) fn numbered(name: &str, n: u32, is_dir: bool) -> String {
     let (stem, ext) = if is_dir {
         (name, "")
     } else {
@@ -347,6 +350,20 @@ fn make_steps(
 pub fn move_to_trash(
     fs: &dyn FileSystem,
     from: NodeId,
+    items: &[(NodeId, String)],
+) -> Result<Trashed> {
+    move_to_trash_from(fs, from, None, items)
+}
+
+/// [`move_to_trash`] that also writes Finder's put-back record of each item into the bin's
+/// `.DS_Store`, when the bin is a Mac one and `from_path` (the folder names from the volume's
+/// top folder to `from`) is given. One rewrite of the store after the last rename; a store
+/// that exists and does not parse is left alone (the items then restore to the top folder).
+/// Failing to write the records does not undo the moves: [`Trashed::put_back`] says.
+pub fn move_to_trash_from(
+    fs: &dyn FileSystem,
+    from: NodeId,
+    from_path: Option<&[String]>,
     items: &[(NodeId, String)],
 ) -> Result<Trashed> {
     let writer = fs.writer().ok_or_else(|| Error::ReadOnly {
@@ -421,7 +438,22 @@ pub fn move_to_trash(
         writer.rename(node, folder, &candidate)?;
         names.push(candidate);
     }
-    Ok(Trashed { folder, names })
+    let mut put_back = false;
+    if let (BinKind::Mac, Some(path)) = (kind, from_path) {
+        let place = path.join("/");
+        let add: Vec<(&str, String, &str)> = names
+            .iter()
+            .zip(items)
+            .map(|(bin_name, (_, original))| (bin_name.as_str(), place.clone(), original.as_str()))
+            .collect();
+        put_back =
+            super::bin_items::rewrite_put_backs(fs, writer, folder, &[], &add).unwrap_or(false);
+    }
+    Ok(Trashed {
+        folder,
+        names,
+        put_back,
+    })
 }
 
 #[cfg(test)]
