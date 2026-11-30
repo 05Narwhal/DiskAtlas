@@ -261,12 +261,23 @@ fn write_ntfs_through_bitlocker_into_copies_of_windows_bases() {
         let unlocked = crate::fs::writable::unlock_bitlocker_writable(part, &password).unwrap();
         let fs = crate::fs::writable::mount_bitlocker_writable(unlocked).unwrap();
         let w = fs.writer().expect("a writer");
-        let dir = w.create_dir(fs.root(), "Written by Disk Atlas", &NewTimes::default()).unwrap();
+        let dir = w
+            .create_dir(fs.root(), "Written by Disk Atlas", &NewTimes::default())
+            .unwrap();
         let mut files = Vec::new();
         for (name, n, seed) in [("note.txt", 30usize, 1u8), ("data.bin", 700_000, 2)] {
-            let bytes: Vec<u8> = (0..n).map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed)).collect();
-            w.create_file(dir, name, &mut &bytes[..], n as u64, &NewTimes::default(), &mut |_| ControlFlow::Continue(()))
-                .unwrap();
+            let bytes: Vec<u8> = (0..n)
+                .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed))
+                .collect();
+            w.create_file(
+                dir,
+                name,
+                &mut &bytes[..],
+                n as u64,
+                &NewTimes::default(),
+                &mut |_| ControlFlow::Continue(()),
+            )
+            .unwrap();
             files.push((format!("Written by Disk Atlas/{name}"), bytes));
         }
         w.close().unwrap();
@@ -274,8 +285,14 @@ fn write_ntfs_through_bitlocker_into_copies_of_windows_bases() {
             .iter()
             .map(|(p, b)| {
                 use sha2::{Digest, Sha256};
-                let hex: String = Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect();
-                format!("{{ \"path\": \"{p}\", \"size\": {}, \"sha256\": \"{hex}\" }}", b.len())
+                let hex: String = Sha256::digest(b)
+                    .iter()
+                    .map(|x| format!("{x:02x}"))
+                    .collect();
+                format!(
+                    "{{ \"path\": \"{p}\", \"size\": {}, \"sha256\": \"{hex}\" }}",
+                    b.len()
+                )
             })
             .collect();
         let json = format!(
