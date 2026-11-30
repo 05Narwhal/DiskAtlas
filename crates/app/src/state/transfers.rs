@@ -621,6 +621,8 @@ pub struct BinRoute {
     pub writer: PortableWriter,
     /// The folder the rows are in (the engine refuses rows already inside the bin).
     pub dir: NodeId,
+    /// The folder names from the volume's top folder down to `dir` (put-back records).
+    pub path: Vec<String>,
 }
 
 impl Selection {
@@ -661,6 +663,7 @@ impl Selection {
             .map(|writer| BinRoute {
                 writer: writer.clone(),
                 dir: location.node(),
+                path: location.path_names(),
             });
         Some(Self {
             fs,

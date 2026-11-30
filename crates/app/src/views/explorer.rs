@@ -3895,7 +3895,8 @@ impl Explorer {
             return;
         }
         let (writer, from, label) = (target.writer, target.dir, target.label);
-        self.run_op(window, cx, move || match writer.trash(from, &rows) {
+        let from_path = target.path;
+        self.run_op(window, cx, move || match writer.trash(from, Some(&from_path), &rows) {
             Ok(()) => OpOutcome::default(),
             Err(error) => OpOutcome {
                 error: Some(format!(
@@ -3926,7 +3927,7 @@ impl Explorer {
             .collect();
         let label = selection.from.label;
         self.run_op(window, cx, move || {
-            match route.writer.trash(route.dir, &rows) {
+            match route.writer.trash(route.dir, Some(&route.path), &rows) {
                 Ok(()) => OpOutcome::default(),
                 Err(error) => OpOutcome {
                     error: Some(format!(

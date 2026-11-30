@@ -120,6 +120,9 @@ pub struct PortableTarget {
     pub label: gpui::SharedString,
     /// The folder.
     pub dir: NodeId,
+    /// The names of the folders from the storage's top folder down to `dir`, for the bin's
+    /// put-back records.
+    pub path: Vec<String>,
 }
 
 /// One row as the list draws it.
@@ -2285,6 +2288,7 @@ impl Listing {
             writer: writer.clone(),
             label: source.label.clone(),
             dir: location.node(),
+            path: location.path_names(),
         })
     }
 
@@ -2295,9 +2299,14 @@ impl Listing {
             return None;
         }
         let node = row.entry.node;
-        self.portable_here(cx).map(|target| PortableTarget {
-            dir: node,
-            ..target
+        self.portable_here(cx).map(|target| {
+            let mut path = target.path;
+            path.push(row.entry.name.to_owned());
+            PortableTarget {
+                dir: node,
+                path,
+                ..target
+            }
         })
     }
 

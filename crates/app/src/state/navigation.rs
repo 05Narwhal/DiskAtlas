@@ -110,6 +110,16 @@ impl Location {
         &self.crumbs
     }
 
+    /// The names of the folders below the source's top folder, outermost first (the first
+    /// crumb is the top folder itself).
+    pub fn path_names(&self) -> Vec<String> {
+        self.crumbs
+            .iter()
+            .skip(1)
+            .map(|crumb| crumb.name.to_string())
+            .collect()
+    }
+
     /// The folder itself.
     pub fn node(&self) -> NodeId {
         self.current.node

@@ -13,16 +13,20 @@
 //
 // See the LICENSE file for the full license text.
 
-//! The Recycle Bin view (`x1-explorer-parity.md` 3.5): the system's bin listed with Name,
-//! Original location, Date deleted and Size, and Restore, Delete permanently and Empty Recycle
-//! Bin. It replaces the folder in the main area while the sidebar's row is chosen.
+//! The Recycle Bin view (`x1-explorer-parity.md` 3.5, `y3-ntfs-write.md` 11.1): the host's bin
+//! and the bin of every open disk in one list, with Name, Original location, Drive, Date
+//! deleted and Size, and Restore, Delete permanently and Empty Recycle Bin. A disk open
+//! read-only shows its rows greyed with the reason; Restore and Delete leave them alone. It
+//! replaces the folder in the main area while the sidebar's row is chosen.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+use std::ops::ControlFlow;
 use std::time::Instant;
 
 use disk_atlas_lib::fs::Timestamp;
+use disk_atlas_lib::fs::bin_items::{BinEntry, Clash};
 use gpui::{
     AnimationExt, AnyElement, ClickEvent, Context, Div, Entity, IntoElement, MouseButton,
     ParentElement, Render, SharedString, Stateful, Subscription, UniformListScrollHandle, Window,
@@ -30,7 +34,8 @@ use gpui::{
 };
 
 use crate::format;
-use crate::state::recycle::{self, BinRow};
+use crate::state::recycle::{self, BinRow, Origin, SortColumn, VolumeBin};
+use crate::state::sources::{Sources, SourcesEvent};
 use crate::state::view::ViewState;
 use crate::theme::motion::{self, Entrance};
 use crate::theme::scale::{Density, radius, size, space, text};
@@ -43,10 +48,25 @@ enum Phase {
     Failed(SharedString),
 }
 
+/// A question the background job asks the person: a name is taken, what now?
+type ClashAsk = (String, String, async_channel::Sender<Clash>);
+
 /// The Recycle Bin.
 pub struct RecycleBinView {
+    sources: Entity<Sources>,
+    /// Every row of every bin, in the order of `sort`.
     rows: Vec<BinRow>,
+    /// What each bin last said: the host's, and each open volume's.
+    parts: Vec<(Origin, Result<Vec<BinRow>, String>)>,
+    /// The volumes listed at the last load, for the actions.
+    volumes: Vec<VolumeBin>,
+    /// Bins still being listed.
+    pending: usize,
+    /// Bumped by every load: a bin that answers for an older load is dropped.
+    generation: u64,
     phase: Phase,
+    /// The column rows are sorted by, and whether it is ascending.
+    sort: (SortColumn, bool),
     /// Ids of the selected items.
     selected: HashSet<OsString>,
     /// A change is being made; the buttons wait.
@@ -63,26 +83,48 @@ pub struct RecycleBinView {
 }
 
 impl RecycleBinView {
-    /// Lists the bin whenever `view` opens it.
-    pub fn new(view: Entity<ViewState>, cx: &mut Context<Self>) -> Self {
-        let subscriptions = vec![cx.observe(&view, |this, view, cx| {
-            let shown = view.read(cx).recycle();
-            if shown && !this.was_shown {
-                this.entrance = Some(Entrance::new(
-                    motion::FOLDER_SLIDE,
-                    motion::STANDARD,
-                    Instant::now(),
-                    motion::reduced(cx),
-                ));
-                this.phase = Phase::Loading;
-                this.reload(cx);
-            }
-            this.was_shown = shown;
-            cx.notify();
-        })];
+    /// Lists the bins whenever `view` opens the Recycle Bin, and again when a disk opens,
+    /// closes or has its writing turned on or off.
+    pub fn new(view: Entity<ViewState>, sources: Entity<Sources>, cx: &mut Context<Self>) -> Self {
+        let subscriptions = vec![
+            cx.observe(&view, |this, view, cx| {
+                let shown = view.read(cx).recycle();
+                if shown && !this.was_shown {
+                    this.entrance = Some(Entrance::new(
+                        motion::FOLDER_SLIDE,
+                        motion::STANDARD,
+                        Instant::now(),
+                        motion::reduced(cx),
+                    ));
+                    this.phase = Phase::Loading;
+                    this.reload(cx);
+                }
+                this.was_shown = shown;
+                cx.notify();
+            }),
+            cx.subscribe(&sources, |this, _, event: &SourcesEvent, cx| {
+                let relevant = matches!(
+                    event,
+                    SourcesEvent::Changed
+                        | SourcesEvent::Replaced { .. }
+                        | SourcesEvent::Removed(_)
+                        | SourcesEvent::WritingChanged
+                );
+                // A change in progress lists again by itself when it ends.
+                if relevant && this.was_shown && !this.busy {
+                    this.reload(cx);
+                }
+            }),
+        ];
         Self {
+            sources,
             rows: Vec::new(),
+            parts: Vec::new(),
+            volumes: Vec::new(),
+            pending: 0,
+            generation: 0,
             phase: Phase::Loading,
+            sort: (SortColumn::Date, false),
             selected: HashSet::new(),
             busy: false,
             scroll: UniformListScrollHandle::new(),
@@ -93,35 +135,103 @@ impl RecycleBinView {
         }
     }
 
-    /// Reads the bin again on the background executor.
+    /// Lists every bin on the background executor, the host's and each open volume's side by
+    /// side; the rows arrive bin by bin.
     fn reload(&mut self, cx: &mut Context<Self>) {
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        let volumes = recycle::volume_bins(self.sources.read(cx), cx);
+        // What a bin that is gone said goes with it; the rest stays until it answers again.
+        self.parts.retain(|(origin, _)| {
+            matches!(origin, Origin::Host)
+                || volumes
+                    .iter()
+                    .any(|bin| *origin == Origin::Volume(bin.source))
+        });
+        self.volumes = volumes.clone();
+        self.pending = volumes.len().saturating_add(1);
+        self.rebuild();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async { recycle::load() })
+                .spawn(async { recycle::load_host() })
                 .await;
             this.update(cx, |this, cx| {
-                match result {
-                    Ok(rows) => {
-                        let present: HashSet<&OsString> = rows.iter().map(|row| &row.id).collect();
-                        this.selected.retain(|id| present.contains(id));
-                        this.rows = rows;
-                        this.phase = Phase::Ready;
-                    }
-                    Err(error) => {
-                        this.rows.clear();
-                        this.phase = Phase::Failed(error.into());
-                    }
-                }
-                this.busy = false;
-                cx.notify();
+                this.arrived(generation, Origin::Host, result, cx)
             })
             .ok();
         })
         .detach();
+        for bin in volumes {
+            cx.spawn(async move |this, cx| {
+                let source = bin.source;
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { recycle::load_volume(&bin) })
+                    .await;
+                this.update(cx, |this, cx| {
+                    this.arrived(generation, Origin::Volume(source), result, cx)
+                })
+                .ok();
+            })
+            .detach();
+        }
+        cx.notify();
     }
 
-    /// Runs `job` in the background, then lists the bin again; a failure shows in its place.
+    /// One bin's rows came in.
+    fn arrived(
+        &mut self,
+        generation: u64,
+        origin: Origin,
+        result: Result<Vec<BinRow>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if generation != self.generation {
+            return;
+        }
+        match self.parts.iter_mut().find(|(known, _)| *known == origin) {
+            Some(part) => part.1 = result,
+            None => self.parts.push((origin, result)),
+        }
+        self.pending = self.pending.saturating_sub(1);
+        self.rebuild();
+        if self.pending == 0 {
+            let errors = self.errors();
+            self.phase = if self.rows.is_empty() && !errors.is_empty() {
+                Phase::Failed(errors.join(" ").into())
+            } else {
+                Phase::Ready
+            };
+            self.busy = false;
+        }
+        cx.notify();
+    }
+
+    /// What the bins that could not be listed said.
+    fn errors(&self) -> Vec<String> {
+        self.parts
+            .iter()
+            .filter_map(|(_, result)| result.as_ref().err().cloned())
+            .collect()
+    }
+
+    /// The rows of every bin that answered, in the chosen order.
+    fn rebuild(&mut self) {
+        let mut rows: Vec<BinRow> = self
+            .parts
+            .iter()
+            .filter_map(|(_, result)| result.as_ref().ok())
+            .flatten()
+            .cloned()
+            .collect();
+        recycle::sort_by(&mut rows, self.sort.0, self.sort.1);
+        let present: HashSet<&OsString> = rows.iter().map(|row| &row.id).collect();
+        self.selected.retain(|id| present.contains(id));
+        self.rows = rows;
+    }
+
+    /// Runs `job` in the background, then lists the bins again; a failure shows in its place.
     fn change(
         &mut self,
         cx: &mut Context<Self>,
@@ -142,65 +252,259 @@ impl RecycleBinView {
         .detach();
     }
 
-    fn selected_ids(&self) -> Vec<OsString> {
+    /// The selected rows that can be acted on: not those of a disk open read-only.
+    fn selected_rows(&self) -> Vec<BinRow> {
         self.rows
             .iter()
-            .filter(|row| self.selected.contains(&row.id))
-            .map(|row| row.id.clone())
+            .filter(|row| self.selected.contains(&row.id) && row.locked.is_none())
+            .cloned()
             .collect()
     }
 
-    fn restore(&mut self, cx: &mut Context<Self>) {
-        let ids = self.selected_ids();
-        if !ids.is_empty() && !self.busy {
-            self.change(cx, move || recycle::restore(&ids));
+    /// Why a selected row cannot be acted on, for the line under the title.
+    fn locked_reason(&self) -> Option<String> {
+        self.rows
+            .iter()
+            .filter(|row| self.selected.contains(&row.id))
+            .find_map(|row| row.locked.clone())
+    }
+
+    /// The volume of `origin`, as listed at the last load.
+    fn volume_of(&self, origin: &Origin) -> Option<VolumeBin> {
+        let Origin::Volume(source) = origin else {
+            return None;
+        };
+        self.volumes
+            .iter()
+            .find(|bin| bin.source == *source)
+            .cloned()
+    }
+
+    /// Rows split into the host's ids and each volume's entries.
+    fn split(&self, rows: &[BinRow]) -> (Vec<OsString>, Vec<(VolumeBin, Vec<BinEntry>)>) {
+        let mut host = Vec::new();
+        let mut volumes: Vec<(VolumeBin, Vec<BinEntry>)> = Vec::new();
+        for row in rows {
+            match &row.origin {
+                Origin::Host => host.push(row.id.clone()),
+                origin => {
+                    let (Some(bin), Some(entry)) = (self.volume_of(origin), row.entry.clone())
+                    else {
+                        continue;
+                    };
+                    match volumes
+                        .iter_mut()
+                        .find(|(known, _)| known.source == bin.source)
+                    {
+                        Some((_, entries)) => entries.push(entry),
+                        None => volumes.push((bin, vec![entry])),
+                    }
+                }
+            }
         }
+        (host, volumes)
+    }
+
+    fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.selected_rows();
+        if rows.is_empty() || self.busy {
+            return;
+        }
+        let (host, volumes) = self.split(&rows);
+        // A name that is taken where the item goes back asks the person, from the job: the job
+        // sends the question here and waits for the answer.
+        let (ask, asked) = async_channel::unbounded::<ClashAsk>();
+        cx.spawn_in(window, async move |_, cx| {
+            while let Ok((name, drive, reply)) = asked.recv().await {
+                let answer = cx
+                    .update(|window, cx| {
+                        window.prompt(
+                            gpui::PromptLevel::Warning,
+                            &format!("\u{201c}{name}\u{201d} already exists"),
+                            Some(&format!(
+                                "Something with that name is already where it was on {drive}."
+                            )),
+                            &["Replace", "Keep both", "Skip"],
+                            cx,
+                        )
+                    })
+                    .ok();
+                let pick = match answer {
+                    Some(receiver) => receiver.await.ok(),
+                    None => None,
+                };
+                let verdict = match pick {
+                    Some(0) => Clash::Replace,
+                    Some(1) => Clash::KeepBoth,
+                    _ => Clash::Skip,
+                };
+                reply.send(verdict).await.ok();
+            }
+        })
+        .detach();
+        self.change(cx, move || {
+            let mut errors = Vec::new();
+            if !host.is_empty() {
+                errors.extend(recycle::restore(&host).err());
+            }
+            for (bin, entries) in &volumes {
+                let label = bin.label.clone();
+                let ask = ask.clone();
+                let mut on_clash = move |_: &BinEntry, name: &str| {
+                    let (reply, answer) = async_channel::bounded::<Clash>(1);
+                    if ask
+                        .send_blocking((name.to_owned(), label.clone(), reply))
+                        .is_err()
+                    {
+                        return Clash::Skip;
+                    }
+                    answer.recv_blocking().unwrap_or(Clash::Skip)
+                };
+                let result = recycle::restore_volume(bin, entries, &mut on_clash, &mut |_| {
+                    ControlFlow::Continue(())
+                });
+                errors.extend(result.err().map(|error| format!("{}: {error}", bin.label)));
+            }
+            drop(ask);
+            if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(errors.join(" "))
+            }
+        });
     }
 
     fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ids = self.selected_ids();
-        if ids.is_empty() || self.busy {
+        let rows = self.selected_rows();
+        if rows.is_empty() || self.busy {
             return;
         }
-        let question = if ids.len() == 1 {
+        let question = if rows.len() == 1 {
             "Delete this item permanently?".to_owned()
         } else {
-            format!("Delete {} items permanently?", ids.len())
+            format!("Delete {} items permanently?", rows.len())
         };
+        let (host, volumes) = self.split(&rows);
         self.ask(
             &question,
+            None,
             "Delete permanently",
             window,
             cx,
             move |this, cx| {
-                this.change(cx, move || recycle::purge(&ids));
+                this.change(cx, move || remove_for_good(&host, &volumes));
             },
         );
     }
 
+    /// Empties every bin that can be, after one question that lists each.
     fn empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.rows.is_empty() || self.busy {
+        let rows: Vec<BinRow> = self
+            .rows
+            .iter()
+            .filter(|row| row.locked.is_none())
+            .cloned()
+            .collect();
+        if rows.is_empty() || self.busy {
             return;
         }
+        let summary = recycle::empty_summary(&recycle::empty_lines(&self.rows));
         let question = format!("Empty the {}?", bin_name());
-        self.ask(&question, "Empty", window, cx, |this, cx| {
-            this.change(cx, recycle::empty);
-        });
+        let (host, volumes) = self.split(&rows);
+        let host_has_rows = !host.is_empty();
+        self.ask(
+            &question,
+            Some(&summary),
+            "Empty",
+            window,
+            cx,
+            move |this, cx| {
+                this.change(cx, move || {
+                    let mut errors = Vec::new();
+                    if host_has_rows {
+                        errors.extend(recycle::empty().err());
+                    }
+                    errors.extend(remove_volumes(&volumes).err());
+                    if errors.is_empty() {
+                        Ok(())
+                    } else {
+                        Err(errors.join(" "))
+                    }
+                });
+            },
+        );
     }
 
-    /// An alert with `label` as its first button; `then` runs when that one is chosen.
+    /// Empties the bin of the disk the selected row is on, after the same question.
+    fn empty_this_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(origin) = self.selected_volume_origin() else {
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        let rows: Vec<BinRow> = self
+            .rows
+            .iter()
+            .filter(|row| row.origin == origin && row.locked.is_none())
+            .cloned()
+            .collect();
+        if rows.is_empty() {
+            return;
+        }
+        let summary = recycle::empty_summary(&recycle::empty_lines(&rows));
+        let question = format!("Empty the bin of {}?", rows[0].drive);
+        let (_, volumes) = self.split(&rows);
+        self.ask(
+            &question,
+            Some(&summary),
+            "Empty",
+            window,
+            cx,
+            move |this, cx| {
+                this.change(cx, move || remove_volumes(&volumes));
+            },
+        );
+    }
+
+    /// The disk of the selected rows, when they are all on one that can be emptied.
+    fn selected_volume_origin(&self) -> Option<Origin> {
+        let mut found: Option<Origin> = None;
+        for row in self
+            .rows
+            .iter()
+            .filter(|row| self.selected.contains(&row.id) && row.locked.is_none())
+        {
+            if !matches!(row.origin, Origin::Volume(_)) {
+                return None;
+            }
+            match &found {
+                Some(origin) if *origin != row.origin => return None,
+                _ => found = Some(row.origin.clone()),
+            }
+        }
+        found
+    }
+
+    /// An alert with `label` as its first button; `then` runs when that one is chosen. Cancel is
+    /// the button Enter takes (the modal's safe button).
     fn ask(
         &mut self,
         question: &str,
+        detail: Option<&str>,
         label: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
+        let detail = match detail {
+            Some(lines) => format!("{lines}. This cannot be undone."),
+            None => "This cannot be undone.".to_owned(),
+        };
         let answer = window.prompt(
             gpui::PromptLevel::Critical,
             question,
-            Some("This cannot be undone."),
+            Some(&detail),
             &[label, "Cancel"],
             cx,
         );
@@ -224,6 +528,23 @@ impl RecycleBinView {
         cx.notify();
     }
 
+    /// A click on a column header: sort by it, or turn the order round when it is the one.
+    fn click_column(&mut self, column: SortColumn, cx: &mut Context<Self>) {
+        self.sort = if self.sort.0 == column {
+            (column, !self.sort.1)
+        } else {
+            (
+                column,
+                matches!(
+                    column,
+                    SortColumn::Name | SortColumn::Place | SortColumn::Drive
+                ),
+            )
+        };
+        self.rebuild();
+        cx.notify();
+    }
+
     fn render_rows(
         &mut self,
         range: std::ops::Range<usize>,
@@ -235,8 +556,13 @@ impl RecycleBinView {
             .filter_map(|index| {
                 let row = self.rows.get(index)?;
                 let selected = self.selected.contains(&row.id);
+                let locked = row.locked.is_some();
                 let id = row.id.clone();
                 let (hover, fill) = (colors.hover, colors.field);
+                let date = row
+                    .deleted
+                    .map(|secs| format::date_time(Timestamp::from_unix(secs, 0)))
+                    .unwrap_or_default();
                 Some(
                     cells(
                         div()
@@ -244,16 +570,17 @@ impl RecycleBinView {
                             .h(Density::default().row_height())
                             .px(metrics::ROW_PADDING)
                             .cursor_pointer()
-                            .text_color(colors.ink)
+                            .text_color(if locked { colors.ink3 } else { colors.ink })
                             .when(selected, |row| row.bg(fill))
                             .when(!selected, |row| row.hover(move |style| style.bg(hover)))
                             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                                 this.click_row(id.clone(), event.modifiers().secondary(), cx);
                             })),
-                        row.name.clone().into(),
-                        row.parent.to_string_lossy().into_owned().into(),
-                        format::date_time(Timestamp::from_unix(row.deleted, 0)).into(),
-                        recycle::size_text(row.size).into(),
+                        text_cell(row.name.clone()),
+                        text_cell(row.place_text()),
+                        text_cell(row.drive.clone()),
+                        text_cell(date),
+                        text_cell(recycle::size_text(row.size)),
                     )
                     .into_any_element(),
                 )
@@ -266,7 +593,7 @@ impl RecycleBinView {
         &self,
         id: &'static str,
         icon: Icon,
-        label: &'static str,
+        label: impl Into<SharedString>,
         enabled: bool,
         colors: Colors,
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
@@ -309,7 +636,7 @@ impl RecycleBinView {
                     .size(metrics::MENU_CHECK_WIDTH)
                     .text_color(colors.ink2),
             )
-            .child(label);
+            .child(label.into());
         if changes == 0 {
             return button
                 .opacity(if enabled { 1.0 } else { dimmed })
@@ -325,6 +652,27 @@ impl RecycleBinView {
             })
             .into_any_element()
     }
+
+    /// A column header: its name, an arrow when the rows are sorted by it, and a click that sorts.
+    fn header_cell(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        column: SortColumn,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let arrow = match (self.sort.0 == column, self.sort.1) {
+            (true, true) => " \u{2191}",
+            (true, false) => " \u{2193}",
+            _ => "",
+        };
+        div()
+            .id(id)
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.click_column(column, cx)))
+            .child(format!("{title}{arrow}"))
+            .into_any_element()
+    }
 }
 
 /// The platform's name for the bin.
@@ -336,28 +684,71 @@ fn bin_name() -> &'static str {
     }
 }
 
-/// Lays `row` out as the four columns.
+/// Removes the volumes' entries for good, the bins one after the other.
+fn remove_volumes(volumes: &[(VolumeBin, Vec<BinEntry>)]) -> Result<(), String> {
+    let mut errors = Vec::new();
+    for (bin, entries) in volumes {
+        let result = recycle::empty_volume(bin, entries, &mut |_| ControlFlow::Continue(()));
+        errors.extend(result.err().map(|error| format!("{}: {error}", bin.label)));
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join(" "))
+    }
+}
+
+/// Delete permanently on a mixed selection: the host's items through the system, each volume's
+/// through its writer.
+fn remove_for_good(
+    host: &[OsString],
+    volumes: &[(VolumeBin, Vec<BinEntry>)],
+) -> Result<(), String> {
+    let mut errors = Vec::new();
+    if !host.is_empty() {
+        errors.extend(recycle::purge(host).err());
+    }
+    errors.extend(remove_volumes(volumes).err());
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join(" "))
+    }
+}
+
+/// A cell of plain text.
+fn text_cell(text: impl Into<SharedString>) -> AnyElement {
+    div()
+        .w_full()
+        .truncate()
+        .child(text.into())
+        .into_any_element()
+}
+
+/// Lays `row` out as the five columns.
 fn cells(
     row: Stateful<Div>,
-    name: SharedString,
-    place: SharedString,
-    date: SharedString,
-    size: SharedString,
+    name: AnyElement,
+    place: AnyElement,
+    drive: AnyElement,
+    date: AnyElement,
+    size: AnyElement,
 ) -> Stateful<Div> {
-    let cell = |width: f32, text: SharedString| {
+    let cell = |width: f32, content: AnyElement| {
         div()
             .flex_none()
             .w(relative(width))
             .pr(space::S8)
-            .child(div().w_full().truncate().child(text))
+            .child(content)
     };
     row.w_full()
         .flex()
         .flex_row()
         .items_center()
-        .child(cell(0.30, name))
-        .child(cell(0.30, place))
-        .child(cell(0.24, date))
+        .child(cell(0.25, name))
+        .child(cell(0.23, place))
+        .child(cell(0.14, drive))
+        .child(cell(0.22, date))
         .child(cell(0.16, size))
 }
 
@@ -372,15 +763,31 @@ impl Render for RecycleBinView {
         } else {
             self.entrance = None;
         }
-        let any_selected = !self.selected.is_empty();
-        let has_rows = !self.rows.is_empty();
-        let title = format!("{} · {}", bin_name(), format::items(self.rows.len()));
+        let any_selected = !self.selected_rows().is_empty();
+        let has_rows = self.rows.iter().any(|row| row.locked.is_none());
+        let disk = self.selected_volume_origin().is_some();
+        let title = format!("{} \u{b7} {}", bin_name(), format::items(self.rows.len()));
+        let empty_text: SharedString = if recycle::HOST_SUPPORTED {
+            format!("The {} is empty", bin_name()).into()
+        } else {
+            "The Mac's own Trash is in Finder. No open disk has anything in its bin.".into()
+        };
         let message: Option<SharedString> = match &self.phase {
             Phase::Loading => None,
             Phase::Failed(error) => Some(error.clone()),
-            Phase::Ready if !has_rows => Some(format!("The {} is empty", bin_name()).into()),
+            Phase::Ready if self.rows.is_empty() => Some(empty_text),
             Phase::Ready => None,
         };
+        // One line under the title: why the selected row cannot be changed, else what could
+        // not be listed.
+        let note: Option<SharedString> = self
+            .locked_reason()
+            .or_else(|| {
+                (!self.rows.is_empty())
+                    .then(|| self.errors().first().cloned())
+                    .flatten()
+            })
+            .map(Into::into);
         let header = cells(
             div()
                 .id("bin-columns")
@@ -389,10 +796,11 @@ impl Render for RecycleBinView {
                 .text_size(text::SMALL_BOLD.size)
                 .font_weight(text::SMALL_BOLD.weight)
                 .text_color(colors.ink3),
-            "Name".into(),
-            "Original location".into(),
-            "Date deleted".into(),
-            "Size".into(),
+            self.header_cell("bin-col-name", "Name", SortColumn::Name, cx),
+            self.header_cell("bin-col-place", "Original location", SortColumn::Place, cx),
+            self.header_cell("bin-col-drive", "Drive", SortColumn::Drive, cx),
+            self.header_cell("bin-col-date", "Date deleted", SortColumn::Date, cx),
+            self.header_cell("bin-col-size", "Size", SortColumn::Size, cx),
         );
         let restore = self.button(
             "bin-restore",
@@ -400,7 +808,7 @@ impl Render for RecycleBinView {
             "Restore",
             any_selected && !self.busy,
             colors,
-            |this, _, cx| this.restore(cx),
+            Self::restore,
             cx,
         );
         let delete = self.button(
@@ -410,6 +818,15 @@ impl Render for RecycleBinView {
             any_selected && !self.busy,
             colors,
             Self::delete_selected,
+            cx,
+        );
+        let this_disk = self.button(
+            "bin-empty-disk",
+            Icon::Delete,
+            "Empty this disk's bin",
+            disk && !self.busy,
+            colors,
+            Self::empty_this_disk,
             cx,
         );
         let empty = self.button(
@@ -449,8 +866,18 @@ impl Render for RecycleBinView {
                     )
                     .child(restore)
                     .child(delete)
+                    .child(this_disk)
                     .child(empty),
             )
+            .children(note.map(|note| {
+                div()
+                    .flex_none()
+                    .px(space::S16)
+                    .pb(space::S8)
+                    .text_size(text::SMALL_BOLD.size)
+                    .text_color(colors.ink3)
+                    .child(note)
+            }))
             .child(header)
             .child(
                 div()

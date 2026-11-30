@@ -285,8 +285,9 @@ impl Workspace {
         let map_view = cx.new(|cx| SpaceMapView::new(space_map.clone(), view_state.clone(), cx));
         let disk_view =
             cx.new(|cx| DiskView::new(sources.clone(), view_state.clone(), map_view.clone(), cx));
-        let recycle_view =
-            cx.new(|cx| crate::views::recycle_bin::RecycleBinView::new(view_state.clone(), cx));
+        let recycle_view = cx.new(|cx| {
+            crate::views::recycle_bin::RecycleBinView::new(view_state.clone(), sources.clone(), cx)
+        });
         let strip =
             cx.new(|cx| Strip::new(sources.clone(), navigation.clone(), listing.clone(), cx));
         let disk_strip =
@@ -570,15 +571,24 @@ impl Workspace {
             cx.new(|cx| PickerBar::new(listing.clone(), explorer.downgrade(), window, cx))
         });
 
-        // Debug builds: DISK_ATLAS_OPEN_IMAGE=<path> opens a disk image at start, so a screenshot
-        // run needs no file dialog.
+        // Debug builds: DISK_ATLAS_OPEN_IMAGE=<path>[;<path>...] opens disk images at start, so a
+        // screenshot run needs no file dialog, and DISK_ATLAS_OPEN_RECYCLE=1 shows the Recycle
+        // Bin. Neither enables writing.
         if cfg!(debug_assertions)
             && mode == Mode::Normal
-            && let Some(path) = std::env::var_os("DISK_ATLAS_OPEN_IMAGE")
+            && let Some(paths) = std::env::var_os("DISK_ATLAS_OPEN_IMAGE")
         {
-            sources.update(cx, |sources, cx| {
-                sources.open_image(std::path::PathBuf::from(path), cx);
-            });
+            for path in std::env::split_paths(&paths) {
+                sources.update(cx, |sources, cx| {
+                    sources.open_image(path, cx);
+                });
+            }
+        }
+        if cfg!(debug_assertions)
+            && mode == Mode::Normal
+            && std::env::var_os("DISK_ATLAS_OPEN_RECYCLE").is_some()
+        {
+            view_state.update(cx, |view, cx| view.show_recycle(cx));
         }
 
         Self {

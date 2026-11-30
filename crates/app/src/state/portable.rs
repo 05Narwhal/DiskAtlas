@@ -17,10 +17,12 @@
 //! keeps for its writes, and the words and rules around them. WPD exists only on Windows; the
 //! iPhone backend (AFC, 3.7) everywhere. The rest of the app needs no `cfg`.
 
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use disk_atlas_lib::error::Error;
+use disk_atlas_lib::fs::bin_items::{BinEntry, Clash, Restored};
 use disk_atlas_lib::fs::{FileSystem, NodeId};
 
 use super::hfs_writer::HfsWriter;
@@ -177,9 +179,41 @@ impl PortableWriter {
     }
 
     /// Moves `items` (node and name) of the folder `from` into the volume's own bin. Blocking.
-    pub fn trash(&self, from: NodeId, items: &[(NodeId, String)]) -> Result<(), Error> {
+    /// `from_path` (the folder names from the top folder down to `from`) lets a Mac volume write
+    /// Finder's put-back records.
+    pub fn trash(
+        &self,
+        from: NodeId,
+        from_path: Option<&[String]>,
+        items: &[(NodeId, String)],
+    ) -> Result<(), Error> {
         match &self.backend {
-            Backend::Hfs(fs) => fs.trash(from, items),
+            Backend::Hfs(fs) => fs.trash(from, from_path, items),
+            _ => Err(Error::unsupported("a bin on this storage")),
+        }
+    }
+
+    /// Puts bin `entries` back. Blocking; see `HfsWriter::restore_from_bin`.
+    pub fn restore_from_bin(
+        &self,
+        entries: &[BinEntry],
+        on_clash: &mut dyn FnMut(&BinEntry, &str) -> Clash,
+        progress: &mut dyn FnMut(usize) -> ControlFlow<()>,
+    ) -> Result<Vec<Restored>, Error> {
+        match &self.backend {
+            Backend::Hfs(fs) => fs.restore_from_bin(entries, on_clash, progress),
+            _ => Err(Error::unsupported("a bin on this storage")),
+        }
+    }
+
+    /// Removes bin `entries` for good. Blocking; see `HfsWriter::empty_bin`.
+    pub fn empty_bin(
+        &self,
+        entries: &[BinEntry],
+        progress: &mut dyn FnMut(usize) -> ControlFlow<()>,
+    ) -> Result<usize, Error> {
+        match &self.backend {
+            Backend::Hfs(fs) => fs.empty_bin(entries, progress),
             _ => Err(Error::unsupported("a bin on this storage")),
         }
     }

@@ -30,6 +30,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 
 use disk_atlas_lib::error::{Error, Result};
+use disk_atlas_lib::fs::bin_items::{BinEntry, Clash, Restored};
 use disk_atlas_lib::fs::{
     Allowed, DirBatch, DirProgress, FileSystem, FileSystemWrite, NewTimes, NodeId, NodeKind,
     Timestamp, WriteSupport,
@@ -170,6 +171,12 @@ impl HfsWriter {
             return Ok(());
         }
         let (_gate, writer) = self.write()?;
+        self.delete_locked(writer, tops)
+    }
+
+    /// [`HfsWriter::delete_tops`] with the gate already held by the caller (a run that deletes
+    /// as a step of its own: emptying a bin, putting an item back over a name).
+    fn delete_locked(&self, writer: &dyn FileSystemWrite, tops: &[Top]) -> Result<()> {
         let root = self.fs.root();
         if tops.iter().any(|top| top.node == root) {
             return Err(Error::ReadOnly {
@@ -208,13 +215,79 @@ impl HfsWriter {
 
     /// Moves `items` (node and name), which are in `from`, into the volume's own bin: a rename
     /// each, no copy (`disk_atlas_lib::fs::bin`). Makes the bin folder when the disk has none.
-    pub fn trash(&self, from: NodeId, items: &[(NodeId, String)]) -> Result<()> {
+    ///
+    /// `from_path` is the names of the folders from the volume's top folder down to `from`: with
+    /// it a Mac volume's bin gets Finder's put-back record of each item, so that Finder and
+    /// Disk Atlas both put the item back where it was.
+    pub fn trash(
+        &self,
+        from: NodeId,
+        from_path: Option<&[String]>,
+        items: &[(NodeId, String)],
+    ) -> Result<()> {
         if items.is_empty() {
             return Ok(());
         }
         let (_gate, _writer) = self.write()?;
         self.dirty.store(true, Ordering::Release);
-        disk_atlas_lib::fs::bin::move_to_trash(self.fs.as_ref(), from, items).map(|_| ())
+        disk_atlas_lib::fs::bin::move_to_trash_from(self.fs.as_ref(), from, from_path, items)
+            .map(|_| ())
+    }
+
+    /// Puts `entries` of the volume's bin back (`disk_atlas_lib::fs::bin_items`): `on_clash`
+    /// answers for a name that is taken, `progress` gets the index of the entry about to go.
+    pub fn restore_from_bin(
+        &self,
+        entries: &[BinEntry],
+        on_clash: &mut dyn FnMut(&BinEntry, &str) -> Clash,
+        progress: &mut dyn FnMut(usize) -> ControlFlow<()>,
+    ) -> Result<Vec<Restored>> {
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (_gate, writer) = self.write()?;
+        self.dirty.store(true, Ordering::Release);
+        let remove = |parent: NodeId, items: &[(NodeId, String)]| {
+            let tops: Vec<Top> = items
+                .iter()
+                .map(|(node, name)| Top {
+                    node: *node,
+                    name: Some((parent, name.clone())),
+                })
+                .collect();
+            self.delete_locked(writer, &tops)
+        };
+        disk_atlas_lib::fs::bin_items::restore_from_bin(
+            self.fs.as_ref(),
+            entries,
+            on_clash,
+            &remove,
+            progress,
+        )
+    }
+
+    /// Removes `entries` of the volume's bin for good. How many went.
+    pub fn empty_bin(
+        &self,
+        entries: &[BinEntry],
+        progress: &mut dyn FnMut(usize) -> ControlFlow<()>,
+    ) -> Result<usize> {
+        if entries.is_empty() {
+            return Ok(0);
+        }
+        let (_gate, writer) = self.write()?;
+        self.dirty.store(true, Ordering::Release);
+        let remove = |parent: NodeId, items: &[(NodeId, String)]| {
+            let tops: Vec<Top> = items
+                .iter()
+                .map(|(node, name)| Top {
+                    node: *node,
+                    name: Some((parent, name.clone())),
+                })
+                .collect();
+            self.delete_locked(writer, &tops)
+        };
+        disk_atlas_lib::fs::bin_items::empty_bin(self.fs.as_ref(), entries, &remove, progress)
     }
 
     /// Copies host files and folders into `dir`; `progress` returns false to cancel (the file

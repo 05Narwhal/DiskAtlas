@@ -1006,4 +1006,126 @@ mod tests {
         let refused = empty_bin(&native, &none, &|_, _| Ok(()), &mut go);
         assert!(matches!(refused, Err(Error::ReadOnly { .. })));
     }
+
+    /// Windows' own bin (`recycle-item.vhd`, `DISK_ATLAS_RECYCLE_IMAGE`): lists it, then in two
+    /// copies of the image restores and empties it through the NTFS writer, and checks each with
+    /// `atlas_ntfs::check`. With `DISK_ATLAS_QUEUE_DIR` set the two results are written there
+    /// as fixed VHDs for Windows' chkdsk (`s4-bin-restore.vhd`, `s4-bin-empty.vhd`).
+    #[test]
+    #[ignore = "needs a Windows-made NTFS image with a binned item (DISK_ATLAS_RECYCLE_IMAGE)"]
+    #[allow(clippy::print_stdout)]
+    fn windows_bin_lists_restores_and_empties() {
+        let Some(path) = std::env::var_os("DISK_ATLAS_RECYCLE_IMAGE") else {
+            return;
+        };
+        let image = std::fs::read(path).unwrap();
+        let at = (0..image.len() / 512)
+            .map(|sector| sector * 512)
+            .find(|&o| image.get(o + 3..o + 11) == Some(b"NTFS    ".as_slice()))
+            .expect("no NTFS boot sector");
+        // A fixed VHD ends with a 512-byte footer that is never written.
+        let end = image.len() - 512;
+        for scenario in ["restore", "empty"] {
+            let target = Arc::new(MemTarget::new(image[at..end].to_vec()));
+            let as_target: Arc<dyn BlockTarget> = target.clone();
+            let fs = mount_writable(as_target, Content::Ntfs, 0).unwrap();
+            let fs = fs.as_ref();
+            let entries = list_bin(fs).unwrap();
+            for entry in &entries {
+                println!("{entry:?}");
+            }
+            assert!(!entries.is_empty(), "the image has a binned item");
+            assert!(entries.iter().all(|e| e.name != "desktop.ini"));
+            let item = entries.iter().find(|e| e.record.is_some()).unwrap();
+            assert!(item.node.is_some() && item.deleted.is_some());
+            assert!(item.original_name.is_some(), "the $I path was read");
+            if scenario == "restore" {
+                let restored =
+                    restore_from_bin(fs, &entries, &mut keep, &remover(fs), &mut go).unwrap();
+                assert_eq!(restored.len(), entries.len());
+                let name = item.original_name.as_deref().unwrap();
+                let folder = folder_at(
+                    fs,
+                    fs.writer().unwrap(),
+                    item.original_folder.as_deref().unwrap_or(&[]),
+                )
+                .unwrap();
+                let back = fs.lookup(folder, name).unwrap().expect("the item is back");
+                let source = fs.open(back, Stream::Data).unwrap();
+                let mut bytes = vec![0u8; source.len() as usize];
+                source.read_at(0, &mut bytes).unwrap();
+                println!("restored {name}: {bytes:?}");
+            } else {
+                let count = empty_bin(fs, &entries, &remover(fs), &mut go).unwrap();
+                assert_eq!(count, entries.len());
+            }
+            assert!(list_bin(fs).unwrap().is_empty());
+            fs.writer().unwrap().close().unwrap();
+            let after = target.snapshot();
+            let report =
+                atlas_ntfs::check::check(Arc::new(crate::io::block::MemSource::new(after.clone())));
+            assert!(report.is_clean(), "{scenario}: {:?}", report.problems);
+            if let Some(dir) = std::env::var_os("DISK_ATLAS_QUEUE_DIR") {
+                let mut out = image.clone();
+                out[at..end].copy_from_slice(&after);
+                let file = std::path::Path::new(&dir).join(format!("s4-bin-{scenario}.vhd"));
+                std::fs::write(file, out).unwrap();
+            }
+        }
+    }
+
+    /// Writes images after deletes with put-back records, a restore, and an empty, for
+    /// `fsck.hfsplus -fn` (WSL, hfsprogs):
+    /// `DISK_ATLAS_FSCK_DIR=... cargo test -p disk-atlas-lib --lib write_bin_item_fsck_images -- --ignored`.
+    #[test]
+    #[ignore = "writes files; run with a checker"]
+    fn write_bin_item_fsck_images() {
+        let Some(dir_var) = std::env::var_os("DISK_ATLAS_FSCK_DIR") else {
+            return;
+        };
+        let out = std::path::PathBuf::from(dir_var);
+        std::fs::create_dir_all(&out).unwrap();
+        for (label, (spec, content)) in [
+            ("plain", (Blank::default(), Content::HfsPlus)),
+            ("hfsx", hfsx()),
+        ] {
+            for scenario in ["binned", "restored", "emptied"] {
+                let target = Arc::new(MemTarget::new(blank(&spec)));
+                let as_target: Arc<dyn BlockTarget> = target.clone();
+                let fs = mount_writable(as_target, content, 0).unwrap();
+                let fs = fs.as_ref();
+                let docs = dir(fs, fs.root(), "Docs");
+                let from = path(&["Docs"]);
+                for round in 0..3u8 {
+                    let mut items = Vec::new();
+                    for i in 0..20 {
+                        let name = format!("file {i}.txt");
+                        items.push((file(fs, docs, &name, &[round; 3000]), name));
+                    }
+                    let folder = dir(fs, docs, "Stuff");
+                    file(fs, folder, "inner.txt", b"inner");
+                    items.push((folder, "Stuff".into()));
+                    trash_from(fs, docs, &from, &items);
+                }
+                let entries = list_bin(fs).unwrap();
+                assert_eq!(entries.len(), 63);
+                match scenario {
+                    "restored" => {
+                        remover(fs)(fs.root(), &[(docs, "Docs".into())]).unwrap();
+                        restore_from_bin(fs, &entries, &mut keep, &remover(fs), &mut go).unwrap();
+                    }
+                    "emptied" => {
+                        empty_bin(fs, &entries, &remover(fs), &mut go).unwrap();
+                    }
+                    _ => {}
+                }
+                fs.writer().unwrap().close().unwrap();
+                std::fs::write(
+                    out.join(format!("bin-item-{label}-{scenario}.img")),
+                    target.snapshot(),
+                )
+                .unwrap();
+            }
+        }
+    }
 }
