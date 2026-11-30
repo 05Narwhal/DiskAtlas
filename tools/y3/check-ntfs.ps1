@@ -214,7 +214,7 @@ function Test-OneImage([IO.FileInfo]$Vhd) {
             if ($chk.Exit -ne 0) { $fail.Add("chkdsk exit code $($chk.Exit) (0 = clean)") }
             Test-Content $root $e $fail $log
         }
-        catch { $fail.Add("check script error: $($_.Exception.Message)") }
+        catch { $fail.Add("check script error: $($_.Exception.Message) at $(($_.InvocationInfo.PositionMessage -replace '\s+', ' '))") }
         finally {
             if ($attached) { try { Dismount-DiskImage -ImagePath $attached | Out-Null } catch { Write-Warning "could not dismount ${attached}: $_" } }
             if ($copy -and (Test-Path $copy)) { Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue }
