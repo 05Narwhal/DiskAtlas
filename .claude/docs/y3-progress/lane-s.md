@@ -108,3 +108,30 @@ Worktree `.worktrees/y3-s`, branch `y3-s-secure`. Order: S1, S2 (after N3 is on 
 - missing: `list_bin`, `restore_from_bin`, `empty_bin`, the put-back write in `move_to_trash`, `mac/ds_store.rs` as a layer over `atlas-dsstore`, the merged Recycle Bin view, Empty with one confirmation, the first-rows timing and screenshots: S4 resumes as one unit once N3 is on `dev` -> Julian e1130072037677
 - unverified: `atlas-dsstore`'s output was never read by a Finder (no Mac here): `ptbL`'s exact form, zeroed unknown bytes, nodes of one size, a page-size field other than 0x1000, non-ASCII name order -> hand-check
 - unverified: the `dsstore_roundtrip` fuzz target is built (`cargo check`), not run (Linux or macOS, nightly) -> Z
+
+## S4 (resumed): the global Recycle Bin, built as one piece now that N3 is on `dev` (2026-11-30)
+
+**Resume.** The previous session of this unit ended on its "waits for N3" entry above (nothing uncommitted: worktree clean, `atlas-dsstore` committed `7b5b215`). N3 is on `dev`, so this session built everything the first entry listed under "Not done". `writable_formats()` still lists no NTFS (S3's carried item), so NTFS rows are listed but greyed in the app.
+
+**Done**
+
+- **Engine** (`disk-atlas-lib`, `fs/bin_items.rs`, new): `list_bin` (HFS+/HFSX every `.Trashes/<uid>` with Finder's put-back from the `.DS_Store`; classic HFS `Trash`; NTFS every SID folder with `$I` (the one `atlas_ntfs::recycle::Info` parser) paired with `$R`; 100,000-entry bound; `.DS_Store`, `._*` and `desktop.ini` left out), `restore_from_bin` (original folder made again when missing, a taken name goes to the caller's Replace / Keep both / Skip, rename then record, one `.DS_Store` rewrite per bin), `empty_bin` (item then record, one rewrite, cancel between items), hostile path rules, never overwriting a store that does not parse. `bin.rs`: `move_to_trash_from` writes Finder's `ptbL`/`ptbN` records. `mac/ds_store.rs` is now a layer over `atlas-dsstore` (workspace dependency added, in `publish-all.sh`).
+- **App**: the Recycle Bin view merges the host's bin with every open volume's (listed side by side on the background executor, rows arrive bin by bin, reload on `Changed`, `Replaced`, `Removed`, `WritingChanged`), a Drive column, sortable headers, a greyed row with the reason for a disk open read-only, Restore / Delete permanently on a mixed selection (host through the system, each volume through its writer under the write gate: `HfsWriter::restore_from_bin`, `empty_bin`), Empty with one alert that lists each bin and skips read-only ones (Cancel the default), "Empty this disk's bin" while the selection is on one disk, a prompt when a restore finds the name taken. The explorer's delete passes the folder path so a Mac delete writes the put-back record.
+- **Checks.** `cargo test -p disk-atlas-lib --lib bin` 20 pass (7 new in `bin_items`: sound or unknown paths, delete leaves a record and restore follows it on HFS+ and HFSX, no record restores to the top folder, a taken name by choice, hostile records and a damaged store left alone, empty and cancel, no bin), app tests 1,392 pass (3 new in `recycle`: every sort, the Empty lines, "Unknown"); `clippy --workspace --all-targets -D warnings` clean on this lane's code (the three `atlas-apfs` warnings are lane A's). **Outside checkers**: six HFS+/HFSX images (binned, restored, emptied, put-back stores in the bin) pass `fsck.hfsplus -fn`; on Windows' own `recycle-item.vhd` (copied in memory) the NTFS writer lists, restores and empties the bin and `atlas_ntfs::check` is clean; the two results are queued for chkdsk (`s4-bin-restore`, `s4-bin-empty`).
+- **Screenshots** (debug build, dark and light, scratch profile, no write to any image, the host's bin untouched): the merged view with host rows, a read-only HFS+ image's greyed rows and Windows' own NTFS bin row, the note under the title, and the Empty confirmation in light (cancelled with its Cancel button). Not seen: a writable disk's rows (Enable writing needs the confirmation by hand), 640 px.
+- **Timing** (debug, in memory): `list_bin` 62 ms for a 10,000-item bin, put-back for 10,000 items 0.80 s, restore of 10,000 1.18 s. The host's bin was not timed (see the design note).
+
+**Design deviations** are listed under "Changes during build" (S4 resumed): no group-by, no undo of a restore, no folder sizes, no Mac deletion time (Finder's record has none).
+
+**Advisor calls**: 2 (after the reading: the order of work, the hostile paths, the crash order, the remover, the `ptbL` form; before the commit: see the hand-off message). Questions to Julian: e113012102084e (S3's carried NTFS items), e1130130302ee6 (what S4 did not build).
+
+**Crate commits.** None new: `atlas-dsstore` is unchanged (`7b5b215`); the lane's commits are in this repo only.
+
+**Open.**
+- missing: the NTFS bin write (`move_to_trash` refuses a Windows bin; `$I` created with the rename; creating a missing `$RECYCLE.BIN` and the user's folder), Enable writing for NTFS (`writable_formats()`, the `Content::Ntfs` arm, the BitLocker sentence), the copy-path carry of design §11 -> Julian e1130063616c46
+- missing: undo of a restore, folder sizes in the bin, a Drive group header, a Mac deletion time -> Julian e1130130302ee6
+- unverified: the merged view with a writable disk's rows (restore, delete, empty through the app on an HFS+ image and the clash prompt) and at 640 px was not driven; restore and empty ran through the engine only -> Z
+- unverified: Finder's reading of the put-back record and of a `.DS_Store` this crate wrote (`ptbL` without slashes, nodes of one size) -> hand-check
+- unverified: the chkdsk reports of `s4-bin-restore` and `s4-bin-empty` -> chkdsk
+- unverified: the host's bin of 10,000 items (first rows' time) and the engine timings in a release build -> Z
+- unverified: the `dsstore_roundtrip` fuzz target is built (`cargo check`), not run (Linux or macOS, nightly) -> Z
