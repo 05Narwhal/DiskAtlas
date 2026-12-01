@@ -114,3 +114,30 @@ Z2 passed its hand-off check at 21:41. At 21:45 the supervisor logged this pane 
 NEXT: none (Y3 final check: Julian answers the review event "Done")
 MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 ```
+
+## Z3: the leftovers, driven (2026-12-01, Julian via the lane manager)
+
+Julian asked for every leftover as one unit. The manager's list was partly stale (N7 is not held: its cause is fixed, all four lane branches are on `dev`), so Z3 did what was really open.
+
+- **N7's last open item, closed with a Windows-made image.** `check-ntfs.ps1 -Make` now also makes `compressed-tiny` (a compressed folder with tiny, small and copied-in files, written by Windows). A raw scan of its MFT records: Windows puts `$DATA` flag `0x0001` on a **resident** file inside a compressed folder (`tiny.txt`, `small.txt`, the copied-in file), `0x0` on a plain one, and `$STANDARD_INFORMATION` `0x820` (archive + compressed) on them: what the engine writes since N7.
+- **macOS and Linux compile.** `platform/host_facts.rs` and its tests build and pass clippy `-D warnings` for `x86_64-apple-darwin` and `x86_64-unknown-linux-gnu` in a stub crate (the `mac_streams` branch compiled for the first time). `afp_info` now writes the backup date `0x80000000` like Samba's `vfs_fruit` and the test pins every field of the 60 bytes. The layout comes from the `vfs_fruit` patch notes, not from a Mac.
+- **Driven in the running app** (debug build, scratch `APPDATA`, scratch image copies; driver `tools/y3/drive-app.ps1`; shots in `X:\disk-atlas-testing\y3-z3\shots`, dark and light). Each result image was then queued for Windows' check, all **CLEAN with event 55: 0**:
+  - `z3-app-copy`: NTFS Enable writing (confirmation in dark and light), a host folder pasted in (12 items: a stream, a hard-linked pair, a symlink, a junction), the Permissions editor (Everyone added by typed name, owner Administrators, push-down confirmation, "Changed the permissions of 10 items"), Turn writing off; the file stage passes hashes, the stream, links 2, the reparse tags and `icacls` `Everyone:(OI)(CI)(RX)`.
+  - `z3-bitlocker`: wrong password message, unlock, Enable writing (confirmation says the disk stays encrypted, then the password strip), two files in, Turn writing off keeps the volume unlocked.
+  - `z3-bin-delete`, `z3-bin-restore-empty`: delete to a Windows-made bin, the merged Recycle Bin view, Restore, "Empty this disk's bin" (confirmation scoped to 1 item; the host bin kept its other items); the second image was closed while writing was still on and is still CLEAN.
+  - Properties and the Permissions editor in light; Properties at 360 and 640 px (dark): no clipping, no `)` wrap.
+- **Fixed, found while driving:** a long note under the file list ("Could not move to the bin of base-4k: this volume has no Recycle Bin, ...") was cut at the row's edge and lost "Shift+Delete deletes for good". Hovering the note now shows all of it (`views/explorer.rs`, seen in a screenshot).
+- **Fuzz (item 4):** nothing to rerun: the last change to `atlas-ntfs` (20:52, `fb50be1`) and to the app's engine code (18:44) came before Z's runs of `ntfs_mount`, `ntfs_security`, `ntfs_write`, `dsstore_roundtrip`, `vhd`, `udif` and `apfs_write` (ledger 6 and 7); `atlas-apfs` and the other formats have no commit after those runs.
+- **Seen, not fixed (no change needed or out of scope):** the password strip label is cut ("Enter the password of bitlocker-ae..."); the volume chips still shorten to "Writin..." (hand-check 30). A posted click on a sidebar pinned row opens the customizer in the driver only; a real click opens the row (the hold clock is a driver artifact, see the header of `drive-app.ps1`).
+- **Left (hand-check, rows updated):** cancel of a running walk, the keyboard path, the editor at 360 px, the merged bin at 640 px and in light, the clash prompt, the idle timer, the 10,000-item bin, the Mac and Linux runs. The docs preview and `hand-check.md` are for Julian's review at the end.
+- Julian's clipboard was overwritten by the driver (it pasted host files and a test password through it).
+
+**Open.**
+- unverified: cancel of a running permission walk, the keyboard path, the editor at 360 px, the merged bin at 640 px and in light, the clash prompt, the idle timer -> hand-check
+- unverified: macOS and Linux host runs, a Mac reading `AFP_AfpInfo` / `AFP_Resource` -> hand-check
+- unverified: the docs preview (unchanged since Z2) and `hand-check.md` review -> Julian at the end
+
+```
+NEXT: none (Y3 final check: Julian answers the review event "Done")
+MODEL: sonnet   ADVISOR: opus   EFFORT: medium
+```

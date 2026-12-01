@@ -460,8 +460,10 @@ fn mac_streams(path: &Path) -> Vec<HostStream> {
 }
 
 /// The 60-byte `AFP_AfpInfo` stream around 32 bytes of Finder info: the signature `AFP\0`, the
-/// version 0x00010000, the file id and backup date (zero), the Finder info at offset 16, then
-/// 6 bytes of ProDOS info and 6 reserved bytes (zero). `None` for Finder info that is all zero
+/// version 0x00010000, the file id (zero), the backup date 0x80000000 ("never backed up", what
+/// Samba's `vfs_fruit` writes for a new `AfpInfo`), the Finder info at offset 16, then 6 bytes of
+/// ProDOS info and 6 reserved bytes (zero). The layout is from the `vfs_fruit` patch notes (size
+/// 0x3c, signature and version big-endian), not measured on a Mac. `None` for Finder info that is all zero
 /// (nothing to keep) or not 32 bytes.
 #[cfg(any(target_os = "macos", test))]
 fn afp_info(finder_info: &[u8]) -> Option<Vec<u8>> {
@@ -471,6 +473,7 @@ fn afp_info(finder_info: &[u8]) -> Option<Vec<u8>> {
     let mut stream = vec![0u8; 60];
     stream[0..4].copy_from_slice(b"AFP\0");
     stream[4..8].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    stream[12..16].copy_from_slice(&0x8000_0000u32.to_be_bytes());
     stream[16..48].copy_from_slice(finder_info);
     Some(stream)
 }
@@ -715,6 +718,9 @@ mod tests {
         let stream = afp_info(&info).unwrap();
         assert_eq!(stream.len(), 60);
         assert_eq!(&stream[..8], b"AFP\0\0\x01\0\0");
+        assert_eq!(&stream[8..12], &[0; 4], "file id");
+        assert_eq!(&stream[12..16], &[0x80, 0, 0, 0], "backup date: never");
+        assert_eq!(&stream[48..], &[0; 12], "ProDOS info and reserved");
         assert_eq!(&stream[16..48], &info);
         assert_eq!(afp_info(&[0u8; 32]), None);
         assert_eq!(afp_info(&info[..31]), None);

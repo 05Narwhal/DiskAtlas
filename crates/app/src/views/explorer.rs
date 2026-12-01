@@ -6138,7 +6138,18 @@ impl Render for Explorer {
                     columns(Pixels::ZERO)
                         .text_size(text::SMALL.size)
                         .text_color(colors.ink3)
-                        .child(div().truncate().child(text)),
+                        // A note longer than the row is cut at its edge, and its last words
+                        // are often the next step: hovering shows all of it (Z3).
+                        .child({
+                            let full = text.clone();
+                            div()
+                                .id("explorer-note")
+                                .truncate()
+                                .tooltip(move |_, cx| {
+                                    crate::components::sidebar::tooltip(full.clone(), cx)
+                                })
+                                .child(text)
+                        }),
                 )
             }));
 

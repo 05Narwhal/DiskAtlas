@@ -45,7 +45,7 @@ All writing stays behind Settings → Experimental features: off, foreign volume
 | 18 | A container with two volumes under write: eject and quit close both; the same-name refusal. |
 | 19 | The checkpoint's flush cost on a real USB disk (every number is ext4 in WSL). |
 | 20 | Finder reads the put-back record and the `.DS_Store` Disk Atlas wrote. |
-| 21 | `platform/host_facts.rs` builds on macOS. |
+| 21 | `platform/host_facts.rs` builds on macOS: Z3 compiled it and its tests for `x86_64-apple-darwin` (stub crate with `xattr` and `rustix`, clippy `-D warnings` clean, the `mac_streams` branch included), so only the whole app on a Mac is left. The 60-byte `AFP_AfpInfo` layout matches Samba's `vfs_fruit` notes (size 0x3c, signature and version big-endian, backup date 0x80000000 as of Z3) but was never read on a Mac (see 14 to 15b). |
 
 ## Linux (**not driven**)
 
@@ -53,17 +53,17 @@ All writing stays behind Settings → Experimental features: off, foreign volume
 |---|---|
 | 22 | udisks2 path (`OpenDevice` with `O_SYNC \| O_EXCL`, `Unmount`, `Mount`), unmount before writing and remount on turning off and on quit (a running job may keep the device busy). |
 | 23 | The kernel's `O_EXCL` refusal for a mounted partition, and the access-denied path for a non-root user. |
-| 24 | The app builds on Linux with `platform/host_facts.rs` (only a stub crate was run). |
+| 24 | The app builds on Linux with `platform/host_facts.rs`: the file was compiled and clippy-checked for `x86_64-unknown-linux-gnu` in a stub crate (Z3); the whole app was not. |
 
 ## Repository
 
 | # | Check |
 |---|---|
 | 25 | The `atlas-ntfs` version bump to 26.0.3-a is uncommitted, so a committed `atlas-ntfs` does not resolve the committed `atlas-fs-core`. |
-| 26 | Not seen: a long idle in the NTFS app flow (the idle timer that turns writing off), copy in through the app's UI, delete to the bin, restore, empty (all ran through the engine and the queue images, never driven by clicks on a window). |
-| 27 | Not driven: the BitLocker flow in the app (unlock, the offer, the confirmation, Enable writing, write, turn off), dark and light. Its images (`s5-app-bitlocker-*`) are CLEAN in Windows. |
-| 28 | Not driven: the Permissions editor's push-down job, add by typed name, owner change, cancel a running walk, keyboard path, and the Properties window at 360 px and at 640 px (the window opened at 422 px; the ) of a bracketed name never wrapped in the rows seen). |
-| 29 | Not driven: the merged Recycle Bin with a writable disk's rows (restore, delete, empty, the clash prompt) and at 640 px; the bin of 10,000 items (first rows' time) needs a big bin and was not built on your real one. |
+| 26 | Z3 drove in the running app (dark, scratch profile, scratch image copies): Enable writing on an NTFS volume, a host folder pasted in (streams, hard link, symlink, junction), delete to the volume's bin, the merged Recycle Bin view, Restore, "Empty this disk's bin" (scoped confirmation: 1 item, the host bin untouched), Turn writing off. Windows' check of each result is CLEAN with event 55: 0 (`z3-app-copy`, `z3-bin-delete`, `z3-bin-restore-empty`). Still not seen: a long idle (the idle timer that turns writing off) and the bin of the real host (Empty on it was left alone on purpose). |
+| 27 | Z3 drove the BitLocker flow in the app (dark): wrong password message, unlock, Enable writing with its confirmation ("The disk stays encrypted"), the password asked again, two files pasted in, Turn writing off keeps the volume unlocked. `z3-bitlocker` is CLEAN in Windows (file stage with a stream), event 55: 0. Light was not driven for BitLocker (its confirmation shares the NTFS one, seen in light). |
+| 28 | Z3 drove the Permissions editor in the app (dark): add by typed name (Everyone), Make owner (Administrators), Apply, the push-down confirmation, "Changed the permissions of 10 items", the Properties window at 360 and 640 px (no `)` wrap, no clipping), the editor and Properties in light. `z3-app-copy` is CLEAN in Windows with `icacls` showing `Everyone:(OI)(CI)(RX)`. Not driven: cancel of a running walk, the keyboard path, the editor at 360 px. |
+| 29 | Merged Recycle Bin: driven at the default width (dark) with a writable disk's rows: restore, empty this disk's bin. Not driven: at 640 px, the clash prompt, light; the bin of 10,000 items (first rows' time) needs a big bin and was not built on your real one. |
 | 30 | Seen once: the sidebar row of a volume with writing on shortens to "Writin…" and "N…" / "AP…" at the default sidebar width. Decide if that is acceptable. |
 | 31 | Not measured: `` with `` on a volume, the journal cost per operation, the mount cost of the free-record probe on a big old volume, and an attribute list on the fragmented-file image as chkdsk sees it (no such image is in the queue). |
 | 32 | `check-ntfs.ps1` only looks for `icacls` lines, not that old entries are gone after a permission walk; compare `icacls` before and after by hand (row 6). |

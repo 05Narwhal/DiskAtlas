@@ -337,6 +337,17 @@ function Invoke-Make {
         1..200 | ForEach-Object { 'compressible line' } | Set-Content "$L\comp\text.txt"
         compact /c "$L\comp\text.txt" | Out-Null
     }
+    # (Z3, N7's last open item) small files made by Windows inside a compressed folder: what flags does Windows put on a
+    # resident $DATA? Read by the engine afterwards (atlas-ntfs ignored test), never by this script.
+    New-BaseVhd 'compressed-tiny' 4 {
+        param($L)
+        New-Item -ItemType Directory "$L\comp" | Out-Null
+        compact /c "$L\comp" | Out-Null
+        Set-Content "$L\comp\tiny.txt" 'x'
+        Set-Content "$L\comp\small.txt" ('compressible line' * 20)
+        Set-Content "$L\plain-tiny.txt" 'x'
+        Copy-Item "$L\plain-tiny.txt" "$L\comp\moved-in.txt"
+    }
     New-BaseVhd '8dot3-on' 4 { param($L) fsutil 8dot3name set $L 0 | Out-Null; Set-Content "$L\A Long File Name.txt" 'x' }
     New-BaseVhd '8dot3-off' 4 { param($L) fsutil 8dot3name set $L 1 | Out-Null; Set-Content "$L\A Long File Name.txt" 'x' }
     New-BaseVhd 'usn-on' 4 { param($L) fsutil usn createjournal m=1048576 a=65536 $L | Out-Null; Set-Content "$L\u.txt" 'u'; Remove-Item "$L\u.txt" }
