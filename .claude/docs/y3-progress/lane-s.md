@@ -371,3 +371,38 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: S5 (the manager relaunches; by hand: tools\y3\launch-lane.ps1 -Lane S -Unit S5)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## S5, part 8: the permissions editor (2026-12-01)
+
+**Done** (app repo only; no change to `atlas-ntfs`)
+
+- `state/permissions_edit.rs` (the model), `views/permissions_editor.rs` (the window), `HfsWriter::set_security` / `set_security_below`, `Work::Permissions` in the transfer queue, `account_sid`. Design "Changes during build" (S5 part 8).
+- **Checks:** `cargo test -p disk-atlas` 1,412 pass, 12 ignored; the two ignored real-volume tests pass (one new: set, pass on, replace, idle close waits for a walk, our checker clean); clippy `-p disk-atlas -D warnings`; fmt.
+- **Seen on screen** (debug build, scratch profile, scratch copy of `acl-folders`, windows driven by handle): the NTFS "Enable writing" confirmation (dark); Properties with the button (dark and light); the editor on a folder (dark and light) and on the top folder (light); the "Replace" confirmation on the top folder, then the queue job ran ("3 items") and an open Properties window re-read itself. The scratch profile's settings were restored.
+- **Julian:** "Replace" on a top folder as Windows does, said in the confirmation (e1201171130cd5). No Claude co-author from now on; the 158-commit strip and the force push of `dev` were run by Julian and checked (0 such lines on branches and remotes in the app and 10 `atlas-*` repos). **Commit ids quoted in earlier entries have changed** (part 7's `90ea3c6` is now `31d7d1c`; old tips under `refs/backup/`).
+- **Closed:** e1201165108d49 (the four S5 images are CLEAN), e1201170324571 (the strip), part 7's editor item.
+
+**Advisor calls**: 3 (after the reading: order of work, the root question; before the commit: the top folder was unreachable, `has_children`, `peUse`, non-canonical lists; at the end).
+
+**Julian, 2026-12-01: do not start lane Z** (still holds).
+
+**For the next S5 session.** The rest of the copy carry (§11): host sparse ranges (a new `unsafe`), accessed and changed times, a folder's modification date; then check what a copy from a volume opened in Disk Atlas into NTFS carries. Nothing else of S5 is left; ask through `ask.ps1` before `LANE-DONE` so Z does not start.
+
+**Open.**
+- missing: the rest of the copy carry: host sparse ranges, accessed and changed times, a folder's modification date -> S5
+- missing: NTFS streams and links in the copy path, and the AFP stream mapping: they need N4's operations (`link`, `create_link`, `write_xattr`), never built -> Julian e1130064908225
+- unverified: what a copy from a volume opened in Disk Atlas (not a host folder) into NTFS carries -> S5
+- unverified: in the editor, not driven in the app: a single-item Apply, the push-down confirmation and its job, adding by a typed name, owner change, cancelling a running walk, the keyboard path, the 360 px minimum width -> Z
+- unverified: Windows' check only looks for `icacls` lines, not that the old entries are gone after a walk -> Z
+- unverified: the BitLocker flow in the running app (unlock, the offer, the confirmation's new sentence, the strip's "Enable writing", write, turn off), dark and light -> Z
+- unverified: writing a BitLocker partition of a physical disk -> hand-check
+- unverified: NTFS writing driven in the running app (copy in, the idle timer, delete to the bin, restore and empty; the confirmation in light), dark and light -> Z
+- unverified: Windows Explorer listing and restoring an item Disk Atlas binned, and the `$I` size of a binned folder against Windows' -> hand-check
+- unverified: F3's unmount wiring never run on Linux or macOS -> hand-check
+- unverified: the `ntfs_security`, `ntfs_mount` and `ntfs_write` fuzz targets not run after S5 -> Z
+- unverified: the `atlas-ntfs` version bump to 26.0.3-a is uncommitted, and a committed `atlas-ntfs` does not resolve the committed `atlas-fs-core` 26.0.3-a -> hand-check
+
+```
+NEXT: S5 (the manager relaunches; by hand: tools\y3\launch-lane.ps1 -Lane S -Unit S5)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
