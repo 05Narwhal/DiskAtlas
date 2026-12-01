@@ -32,9 +32,10 @@ use std::time::{Duration, Instant};
 
 use disk_atlas_lib::error::{Error, Result};
 use disk_atlas_lib::fs::bin_items::{BinEntry, Clash, Restored};
+use disk_atlas_lib::fs::ntfs::security::below::{Below, BelowReport, apply_below};
 use disk_atlas_lib::fs::{
-    Allowed, DirBatch, DirProgress, EntryFlags, FileAttributes, FileSystem, FileSystemWrite,
-    LinkKind, NewFile, NewTimes, NodeId, NodeKind, Timestamp, WriteSupport,
+    Allowed, ApplySecurity, DirBatch, DirProgress, EntryFlags, FileAttributes, FileSystem,
+    FileSystemWrite, LinkKind, NewFile, NewTimes, NodeId, NodeKind, Timestamp, WriteSupport,
 };
 
 use crate::platform::upload::{
@@ -173,6 +174,31 @@ impl HfsWriter {
     pub fn delete(&self, nodes: &[NodeId]) -> Result<()> {
         let tops: Vec<Top> = nodes.iter().map(|&node| Top { node, name: None }).collect();
         self.delete_tops(&tops)
+    }
+
+    /// Gives `node` alone the permissions `descriptor`, an NTFS security descriptor
+    /// (`y3-ntfs-write.md` 7.4). A volume that keeps no such descriptors refuses.
+    pub fn set_security(&self, node: NodeId, descriptor: &[u8]) -> Result<()> {
+        let (_gate, writer) = self.write()?;
+        Self::allowed(writer, node, |support| &support.security)?;
+        self.dirty.store(true, Ordering::Release);
+        writer.set_security(node, descriptor, ApplySecurity::ThisItem)
+    }
+
+    /// Gives `folder` the permissions `descriptor` and everything below it what follows from
+    /// them ([`apply_below`]). The volume stays held for the whole walk, so the idle close and
+    /// "Turn writing off" wait for it. `progress` may stop it: what was written stays.
+    pub fn set_security_below(
+        &self,
+        folder: NodeId,
+        descriptor: &[u8],
+        mode: Below,
+        progress: &mut dyn FnMut(&BelowReport) -> ControlFlow<()>,
+    ) -> Result<BelowReport> {
+        let (_gate, writer) = self.write()?;
+        Self::allowed(writer, folder, |support| &support.security)?;
+        self.dirty.store(true, Ordering::Release);
+        apply_below(self.fs.as_ref(), writer, folder, descriptor, mode, progress)
     }
 
     /// Deletes `items` (node and name), which are in `parent`, and what is in them, as
@@ -1710,6 +1736,92 @@ mod tests {
             .unwrap();
         assert_eq!(removed, 1);
         assert!(ours().is_empty());
+        writer.close().unwrap();
+        let report = disk_atlas_lib::fs::ntfs::check::check(Arc::new(
+            disk_atlas_lib::io::block::MemSource::new(target.snapshot()),
+        ));
+        assert!(report.is_clean(), "{:?}", report.problems);
+    }
+
+    /// Permissions through the app's writer, on a copy of a Windows-made volume in memory.
+    #[test]
+    #[ignore = "needs the Windows-made bases: set DISK_ATLAS_NTFS_BASES"]
+    fn permissions_are_set_on_an_item_and_passed_on_below_a_folder() {
+        use disk_atlas_lib::fs::ntfs::security::{Descriptor, Sid, ace_flags, rights};
+        use disk_atlas_lib::io::block::{BlockTarget, MemTarget};
+
+        let Some(bases) = std::env::var_os("DISK_ATLAS_NTFS_BASES") else {
+            return;
+        };
+        let image = std::fs::read(std::path::Path::new(&bases).join("recycle-item.vhd")).unwrap();
+        let at = (0..image.len() / 512)
+            .map(|sector| sector * 512)
+            .find(|&o| image.get(o + 3..o + 11) == Some(b"NTFS    ".as_slice()))
+            .unwrap();
+        let target = Arc::new(MemTarget::new(image[at..image.len() - 512].to_vec()));
+        let as_target: Arc<dyn BlockTarget> = target.clone();
+        let fs = disk_atlas_lib::fs::writable::mount_writable(
+            as_target,
+            disk_atlas_lib::fs::probe::Content::Ntfs,
+            0,
+        )
+        .unwrap();
+        let writer = HfsWriter::new(Arc::clone(&fs)).expect("mounted for writing");
+        let folder = writer.create_folder(fs.root(), "shared").unwrap();
+        let sub = writer.create_folder(folder, "sub").unwrap();
+        let leaf = writer.create_folder(sub, "leaf").unwrap();
+
+        let read = |node| Descriptor::parse(&fs.security(node).unwrap().unwrap()).unwrap();
+        let everyone = Sid::parse_str("S-1-1-0").unwrap();
+        let rights_of = |node, inherited: bool| {
+            read(node)
+                .dacl
+                .acl()
+                .unwrap()
+                .aces
+                .iter()
+                .filter(|a| a.sid.as_ref() == Some(&everyone) && a.inherited() == inherited)
+                .map(|a| rights::map_generic(a.mask))
+                .fold(0, |all, mask| all | mask)
+        };
+
+        // One item alone, read back through the same mount.
+        let mut own = read(leaf);
+        own.set_rights(&everyone, true, rights::READ, 0);
+        writer.set_security(leaf, &own.to_bytes().unwrap()).unwrap();
+        assert_eq!(rights_of(leaf, false), rights::READ);
+
+        // Passed on: the children take the new entry and keep their own.
+        let mut top = read(folder);
+        top.set_rights(
+            &everyone,
+            true,
+            rights::MODIFY,
+            ace_flags::OBJECT_INHERIT | ace_flags::CONTAINER_INHERIT,
+        );
+        let top = top.to_bytes().unwrap();
+        let mut idle_closed = None;
+        let report = writer
+            .set_security_below(folder, &top, Below::Propagate, &mut |_| {
+                // The walk holds the volume: the idle timer must not clean it mid-way.
+                idle_closed = Some(writer.close_if_idle(Duration::ZERO).unwrap());
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+        assert_eq!((report.changed, report.skipped), (2, 0), "{report:?}");
+        assert_eq!(idle_closed, Some(false));
+        assert_eq!(rights_of(leaf, true), rights::MODIFY);
+        assert_eq!(rights_of(leaf, false), rights::READ);
+
+        // Replaced: the child's own entry goes.
+        writer
+            .set_security_below(folder, &top, Below::Replace, &mut |_| {
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+        assert_eq!(rights_of(leaf, false), 0);
+        assert_eq!(rights_of(leaf, true), rights::MODIFY);
+
         writer.close().unwrap();
         let report = disk_atlas_lib::fs::ntfs::check::check(Arc::new(
             disk_atlas_lib::io::block::MemSource::new(target.snapshot()),

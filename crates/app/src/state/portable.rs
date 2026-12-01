@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use disk_atlas_lib::error::Error;
 use disk_atlas_lib::fs::bin_items::{BinEntry, Clash, Restored};
+use disk_atlas_lib::fs::ntfs::security::below::{Below, BelowReport};
 use disk_atlas_lib::fs::{FileSystem, NodeId};
 
 use super::hfs_writer::HfsWriter;
@@ -235,6 +236,28 @@ impl PortableWriter {
                 let nodes: Vec<NodeId> = items.iter().map(|(node, _)| *node).collect();
                 self.delete(&nodes)
             }
+        }
+    }
+
+    /// [`HfsWriter::set_security`]: only a volume keeps permissions. Blocking.
+    pub fn set_security(&self, node: NodeId, descriptor: &[u8]) -> Result<(), Error> {
+        match &self.backend {
+            Backend::Hfs(fs) => fs.set_security(node, descriptor),
+            _ => Err(Error::unsupported("permissions on this storage")),
+        }
+    }
+
+    /// [`HfsWriter::set_security_below`]. Blocking.
+    pub fn set_security_below(
+        &self,
+        folder: NodeId,
+        descriptor: &[u8],
+        mode: Below,
+        progress: &mut dyn FnMut(&BelowReport) -> ControlFlow<()>,
+    ) -> Result<BelowReport, Error> {
+        match &self.backend {
+            Backend::Hfs(fs) => fs.set_security_below(folder, descriptor, mode, progress),
+            _ => Err(Error::unsupported("permissions on this storage")),
         }
     }
 
