@@ -5,6 +5,8 @@
     pwsh -File tools\y3\check-ntfs.ps1                 check the queue
     pwsh -File tools\y3\check-ntfs.ps1 -Make           first: create the base VHDs
     pwsh -File tools\y3\check-ntfs.ps1 -ValidateOnly   no admin, no mounting: validate the queue's expect.json files
+    pwsh -File tools\y3\check-ntfs.ps1 -ReadWrite      check a COPY attached read-write, then the same copy read-only
+                                                      (-Keep leaves the copy in <queue>\work for a look)
 
 .DESCRIPTION
   THE QUEUE CONTRACT (for lanes N, S and A that add images)
@@ -27,6 +29,9 @@
     "links" is the hard-link count, "icacls" lines must each appear in icacls output, "usn" reasons must
     appear in `fsutil usn readjournal`.
   * chkdsk is judged by its exit code (0 = clean), never by its text, so a non-English Windows works.
+  * (N7) chkdsk exit 0 is not enough: every NTFS event 55 (corruption discovered) the System log gets between the
+    attach and 3 s after the dismount fails the image. result.json has the count in "events55".
+  * (N7) -ReadWrite writes <name>.rw.report.txt and <name>.rw.result.json; it leaves the read-only reports alone.
 
   THE READ-ONLY ATTACH DECISION (F0; also recorded in the design's "Changes during build")
   Each image is attached read-only and checked with `chkdsk <volume>` (no /f, no /r, never a repair).
@@ -42,6 +47,8 @@ param(
     [switch]$Make,
     [switch]$ValidateOnly,
     [switch]$Force,
+    [switch]$ReadWrite,
+    [switch]$Keep,
     [string]$Only = '',
     [string]$Root = 'X:\disk-atlas-testing',
     [string]$Queue = '',
@@ -116,12 +123,16 @@ function Test-Content($root, $e, $fail, $log) {
     foreach ($f in @($e.files)) {
         if (-not $f) { continue }
         $p = Join-Path $rootNoSlash ($f.path -replace '/', '\')
-        $it = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
-        if (-not $it) { $fail.Add("missing: $($f.path)"); continue }
+        # Why it is not there matters: "not found" and 0x80070570 (corrupt) are different bugs.
+        try { $it = Get-Item -LiteralPath $p -Force -ErrorAction Stop }
+        catch { $fail.Add(('missing: {0} (0x{1:X8} {2})' -f $f.path, $_.Exception.HResult, $_.Exception.Message)); continue }
         if ($null -ne $f.size -and -not $it.PSIsContainer -and $it.Length -ne $f.size) { $fail.Add("size: $($f.path) is $($it.Length), expected $($f.size)") }
         if ($f.sha256 -and -not $it.PSIsContainer) {
-            $h = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash
-            if ($h -ne $f.sha256.ToUpper()) { $fail.Add("sha256: $($f.path) is $h") }
+            try {
+                $h = (Get-FileHash -LiteralPath $p -Algorithm SHA256 -ErrorAction Stop).Hash
+                if ($h -ne $f.sha256.ToUpper()) { $fail.Add("sha256: $($f.path) is $h") }
+            }
+            catch { $fail.Add(('unreadable: {0} (0x{1:X8} {2})' -f $f.path, $_.Exception.HResult, $_.Exception.Message)) }
         }
         foreach ($a in @($f.attributes)) {
             if ($a -and -not (($it.Attributes.ToString() -split ',\s*') -contains $a)) { $fail.Add("attribute: $($f.path) lacks $a (has $($it.Attributes))") }
@@ -168,58 +179,93 @@ function Add-SummaryLine([string]$Name, [string]$Status, [string]$Detail) {
 }
 
 # ---------- one image ----------
+# NTFS event 55 ("a corruption was discovered") since $Since. Events trail the dismount, so wait first.
+function Get-Event55([datetime]$Since) {
+    Start-Sleep -Seconds 3
+    $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = @('Ntfs', 'Microsoft-Windows-Ntfs'); Id = 55; StartTime = $Since } -ErrorAction SilentlyContinue)
+    $kinds = @($ev | ForEach-Object {
+            $d = @{}
+            ([xml]$_.ToXml()).Event.EventData.Data | ForEach-Object { $d[$_.Name] = $_.'#text' }
+            "drive=$($d.DriveName) verb=$($d.Verb) line=$($d.SourceLine) tag=$($d.SourceTag) info=$($d.AdditionalInfo)"
+        } | Group-Object | ForEach-Object { "$($_.Count)x $($_.Name)" })
+    [pscustomobject]@{ Count = $ev.Count; Kinds = $kinds }
+}
+# Attach, unlock, chkdsk and (unless -NoContent) the file stage; always dismounts. Returns the chkdsk result.
+function Test-Attached([string]$Path, [bool]$ReadOnly, $e, $fail, $log, [string]$Label, [switch]$NoContent) {
+    $attached = $false
+    try {
+        Assert-UnderQueue $Path
+        if ($ReadOnly) { Mount-DiskImage -ImagePath $Path -Access ReadOnly -StorageType VHD | Out-Null }
+        else { Mount-DiskImage -ImagePath $Path -StorageType VHD | Out-Null }
+        $attached = $true
+        $v = Get-VhdVolume $Path
+        if ($e.password) {
+            $log.Add('BitLocker VHD: unlocked with the password from expect.json')
+            Unlock-BitLocker -MountPoint $v.Volume.UniqueId -Password (ConvertTo-SecureString $e.password -AsPlainText -Force) -ErrorAction Stop | Out-Null
+            $v = Get-VhdVolume $Path
+        }
+        if (-not $ReadOnly -and -not $v.Volume.DriveLetter) { $v.Partition | Add-PartitionAccessPath -AssignDriveLetter; $v = Get-VhdVolume $Path }
+        $root = Get-VolumeRoot $v
+        $chk = Invoke-Chkdsk $root
+        # chkdsk that could not run on a read-only volume is the caller's fallback, not a verdict.
+        if ($ReadOnly -and $chk.Exit -eq 3 -and $chk.Lines -lt 8) { return $chk }
+        if ($chk.Exit -ne 0) { $fail.Add("${Label}chkdsk exit code $($chk.Exit) (0 = clean)") }
+        if (-not $NoContent) { Test-Content $root $e $fail $log }
+        return $chk
+    }
+    finally {
+        if ($attached) { try { Dismount-DiskImage -ImagePath $Path | Out-Null } catch { Write-Warning "could not dismount ${Path}: $_" } }
+    }
+}
 function Test-OneImage([IO.FileInfo]$Vhd) {
     $name = [IO.Path]::GetFileNameWithoutExtension($Vhd.Name)
     $expectPath = Join-Path $Vhd.DirectoryName "$name.expect.json"
-    $report = Join-Path $Vhd.DirectoryName "$name.report.txt"
-    $result = Join-Path $Vhd.DirectoryName "$name.result.json"
+    $stem = if ($ReadWrite) { "$name.rw" } else { $name }
+    $report = Join-Path $Vhd.DirectoryName "$stem.report.txt"
+    $result = Join-Path $Vhd.DirectoryName "$stem.result.json"
     $fail = [System.Collections.Generic.List[string]]::new()
     $log = [System.Collections.Generic.List[string]]::new()
-    $path = 'read-only attach'
+    $path = if ($ReadWrite) { 'read-write COPY, then the same copy read-only' } else { 'read-only attach' }
     $chk = $null
+    $events = $null
     if (-not (Test-Path $expectPath)) { $fail.Add('no expect.json beside the VHD (the queue contract needs one)') }
     else { foreach ($p in @(Test-Expect $expectPath $name)) { $fail.Add("expect.json: $p") } }
     $e = $null
     if ($fail.Count -eq 0) { $e = Get-Content $expectPath -Raw | ConvertFrom-Json }
     if ($e) {
-        $attached = $null
         $copy = $null
+        $since = Get-Date
         try {
             Assert-UnderQueue $Vhd.FullName
-            Mount-DiskImage -ImagePath $Vhd.FullName -Access ReadOnly -StorageType VHD | Out-Null
-            $attached = $Vhd.FullName
-            $v = Get-VhdVolume $Vhd.FullName
-            if ($e.password) {
-                $log.Add('BitLocker VHD: unlocked with the password from expect.json')
-                Unlock-BitLocker -MountPoint $v.Volume.UniqueId -Password (ConvertTo-SecureString $e.password -AsPlainText -Force) -ErrorAction Stop | Out-Null
-                $v = Get-VhdVolume $Vhd.FullName
+            $needCopy = [bool]$ReadWrite
+            if (-not $ReadWrite) {
+                $chk = Test-Attached $Vhd.FullName $true $e $fail $log ''
+                if ($chk.Exit -eq 3 -and $chk.Lines -lt 8) {
+                    # chkdsk could not run on the read-only volume: check a read-write COPY (still never /f).
+                    $path = 'read-write COPY (the read-only attach could not run chkdsk)'
+                    $needCopy = $true
+                }
             }
-            $root = Get-VolumeRoot $v
-            $chk = Invoke-Chkdsk $root
-            if ($chk.Exit -eq 3 -and $chk.Lines -lt 8) {
-                # chkdsk could not run on the read-only volume: check a read-write COPY (still never /f).
-                $path = 'read-write COPY (the read-only attach could not run chkdsk)'
-                Dismount-DiskImage -ImagePath $attached | Out-Null
-                $attached = $null
+            if ($needCopy) {
                 New-Item -ItemType Directory -Force $Work | Out-Null
                 $copy = Join-Path $Work $Vhd.Name
                 Assert-UnderQueue $copy
                 Copy-Item -LiteralPath $Vhd.FullName -Destination $copy -Force
                 Set-ItemProperty -LiteralPath $copy -Name IsReadOnly -Value $false
-                Mount-DiskImage -ImagePath $copy -StorageType VHD | Out-Null
-                $attached = $copy
-                $v = Get-VhdVolume $copy
-                if (-not $v.Volume.DriveLetter) { $v.Partition | Add-PartitionAccessPath -AssignDriveLetter; $v = Get-VhdVolume $copy }
-                $root = Get-VolumeRoot $v
-                $chk = Invoke-Chkdsk $root
+                $chk = Test-Attached $copy $false $e $fail $log ''
+                if ($ReadWrite) {
+                    # What Windows left behind after its own read-write mount.
+                    $after = Test-Attached $copy $true $e $fail $log 'after the read-write mount: ' -NoContent
+                    if ($after.Exit -eq 3 -and $after.Lines -lt 8) { $fail.Add('after the read-write mount: chkdsk could not run read-only') }
+                    $log.Add("chkdsk after the read-write mount: exit $($after.Exit)")
+                }
             }
-            if ($chk.Exit -ne 0) { $fail.Add("chkdsk exit code $($chk.Exit) (0 = clean)") }
-            Test-Content $root $e $fail $log
         }
         catch { $fail.Add("check script error: $($_.Exception.Message) at $(($_.InvocationInfo.PositionMessage -replace '\s+', ' '))") }
         finally {
-            if ($attached) { try { Dismount-DiskImage -ImagePath $attached | Out-Null } catch { Write-Warning "could not dismount ${attached}: $_" } }
-            if ($copy -and (Test-Path $copy)) { Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue }
+            $events = Get-Event55 $since
+            if ($events.Count -gt 0) { $fail.Add("event 55: $($events.Count) NTFS corruption event(s)"); foreach ($k in $events.Kinds) { $log.Add("event 55: $k") } }
+            if ($copy -and (Test-Path $copy) -and -not $Keep) { Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue }
         }
     }
     $status = if ($fail.Count -eq 0) { 'CLEAN' } else { 'FAILED' }
@@ -228,9 +274,10 @@ function Test-OneImage([IO.FileInfo]$Vhd) {
         @('', '--- notes ---') + @($log) + @('', '--- chkdsk output ---', $chkText)
     Set-Content -LiteralPath $report -Value $lines -Encoding utf8
     $chkExit = if ($chk) { $chk.Exit } else { $null }
-    [pscustomobject]@{ name = $name; status = $status; path = $path; chkdskExit = $chkExit; failures = @($fail); at = (Get-Date -Format o) } |
+    $count55 = if ($events) { $events.Count } else { $null }
+    [pscustomobject]@{ name = $name; status = $status; path = $path; chkdskExit = $chkExit; events55 = $count55; failures = @($fail); at = (Get-Date -Format o) } |
         ConvertTo-Json | Set-Content -LiteralPath $result -Encoding utf8
-    Add-SummaryLine $name $status "($path; $($fail.Count) failure(s))"
+    Add-SummaryLine $stem $status "($path; $($fail.Count) failure(s); event 55: $count55)"
     return ($status -eq 'CLEAN')
 }
 
@@ -324,7 +371,7 @@ $n = 0
 foreach ($vhd in (Get-ChildItem $Queue -Filter *.vhd -File | Sort-Object Name)) {
     $name = [IO.Path]::GetFileNameWithoutExtension($vhd.Name)
     if ($Only -and $name -ne $Only) { continue }
-    $rep = Join-Path $Queue "$name.report.txt"
+    $rep = Join-Path $Queue $(if ($ReadWrite) { "$name.rw.report.txt" } else { "$name.report.txt" })
     if (-not $Force -and (Test-Path $rep) -and (Get-Item $rep).LastWriteTime -gt $vhd.LastWriteTime) { continue }
     $n++
     if (-not (Test-OneImage $vhd)) { $bad++ }
