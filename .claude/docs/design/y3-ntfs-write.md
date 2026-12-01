@@ -6,7 +6,7 @@ Spec: `y2-formats-tabs-drag.md` §0.2 (the answers marked Y3) and §8 A0. Plan: 
 
 **Intent.** NTFS volumes that Windows does not have mounted (images, VHDs, raw unmounted partitions, unlocked BitLocker volumes, and every NTFS disk on macOS and Linux) become writable with everything a Windows user expects to survive: streams, links, compression, sparse files, the USN journal, 8.3 names, permissions and the Recycle Bin.
 
-**Non-goals.** Writing records to `$LogFile` (Julian, A0: the log is reset, §4). Formatting, resizing or defragmenting. Creating or changing EFS-encrypted content. Transactional NTFS. Quota accounting (§6.9). NTFS 1.x and 3.0 volumes (read-only). Writing to a volume the host OS has mounted (Windows: through Windows, as today; macOS and Linux: unmounted first, §8).
+**Non-goals.** Writing records to `$LogFile` (Julian, A0; §4: from N7 the log is not written at all). Formatting, resizing or defragmenting. Creating or changing EFS-encrypted content. Transactional NTFS. Quota accounting (§6.9). NTFS 1.x and 3.0 volumes (read-only). Writing to a volume the host OS has mounted (Windows: through Windows, as today; macOS and Linux: unmounted first, §8).
 
 ## §0 Julian's answers
 
@@ -21,6 +21,7 @@ From Y2 (2026-11-28, kept for A0):
 From A0 (2026-11-28):
 
 - **`$LogFile`: reset to a clean empty log when writing starts, the volume's dirty bit set while writing, crash-safe write order.** A crash means chkdsk on the next Windows mount, never corruption. Our own log records are a later stage, not Y3.
+  **Changed in N7 (Julian, e1201111153ef3): the log is not reset.** A clean log is left exactly as it is (§4.1).
 - **Unlocked BitLocker volumes are writable in Y3** (§9): `atlas-bitlocker` gets an encrypting target.
 - **chkdsk:** lanes queue written images; Julian runs `tools\y3\check-ntfs.ps1` elevated at checkpoints (§10.2). Until a report exists, a unit is "done pending chkdsk".
 - **WSL root** (`wsl -d kali-linux -u root`) is allowed for installs (apfsprogs, ntfs-3g upgraded from 2022.10 to 2026.9) and for loop devices.
@@ -117,15 +118,15 @@ Per item (`write_support` says why, the app shows it when the action runs):
 
 ## §4 Crash safety without the log
 
-### 4.1 `$LogFile`: the clean check and the reset (`write::logfile`)
+### 4.1 `$LogFile`: the clean check; the log is never written (`write::logfile`)
 
 The reader parses the two restart pages (`RSTR`, or `CHKD` after chkdsk, at offset 0 and at the system page size), with fixups, and the restart area of the newer valid one: LFS version (1.1 or 2.0), `client_in_use_list`, `flags`. **Clean** is: the restart area's "volume is clean" flag (0x0002) is set, or no client is in use (`client_in_use_list == 0xFFFF`), or the whole log is the reset form below. Anything else, and any damage, is not clean (refusal in §3).
 
-**The reset** is the first write of the first operation, before the dirty bit: the log becomes the form Windows itself treats as "empty, initialise on next mount". ntfs-3g's documentation describes filling the log with `0xFF`; Windows may also accept clean restart pages with the rest `0xFF`. **N0 measures which form Windows accepts without a repair**: a Windows-formatted VHD, each candidate written by a test tool, attached by Julian's check script, `chkdsk` read-only and a read-write mount followed by a second chkdsk. The accepted form is written down here under "Changes during build" and is the only one the writer uses. A log already in that form is not rewritten.
+**The log is never written (N7, Julian e1201111153ef3; replaces the reset this section had).** The mount refuses a log that is not clean, and the writer adds no log records, so a clean log stays byte for byte as it was: nothing in it can be replayed over our changes. Every other form measured is rejected by Windows ("Changes during build", N7). A log that already is all `0xFF` (`mkntfs`, `ntfsfix`, ntfs-3g) is left too: Windows initialises it on its next read-write mount, and until then a read-only Windows attach of such a volume shows no files, with or without our writes.
 
 ### 4.2 Dirty and clean
 
-- The first operation, after the reset: set `VOLUME_IS_DIRTY` (0x0001) in `$Volume`'s `$VOLUME_INFORMATION`, write record 3 and its `$MFTMirr` copy, flush. Windows' boot-time autochk and the next mount then run chkdsk if we never clear it.
+- The first operation: set `VOLUME_IS_DIRTY` (0x0001) in `$Volume`'s `$VOLUME_INFORMATION`, write record 3 and its `$MFTMirr` copy, flush. Windows' boot-time autochk and the next mount then run chkdsk if we never clear it.
 - `close()`: flush everything, clear the dirty bit (record 3 and the mirror), flush. As on HFS (X9 §3.4), the engine calls `close()` when the volume closes **and after 2 seconds with no operation**.
 - A commit that fails part-way marks the writer failed (X9 C3a): every later operation and `close()` say `ReadOnly`, the dirty bit stays set.
 
@@ -161,7 +162,7 @@ Every multi-sector structure (records, `INDX` blocks, restart pages) is written 
 
 ### 5.3 The record encoder (`write::record`)
 
-- Header for NTFS 3.1: `FILE`, update sequence at 0x30, `$LogFile` LSN 0 (the log is reset), sequence number, link count, first attribute offset, flags (in use, directory, and 0x04/0x08 for `$Extend` index records), bytes used, bytes allocated, base record reference, next attribute id, the record's own number at 0x2C.
+- Header for NTFS 3.1: `FILE`, update sequence at 0x30, `$LogFile` LSN (kept on a rewritten record, 0 on a new one: no log record is ours), sequence number, link count, first attribute offset, flags (in use, directory, and 0x04/0x08 for `$Extend` index records), bytes used, bytes allocated, base record reference, next attribute id, the record's own number at 0x2C.
 - Attributes **sorted by type, then name (by `$UpCase`), then value for `$FILE_NAME`** as Windows orders them, ids unique in the record, the end marker `0xFFFFFFFF`, every attribute 8-byte aligned.
 - `$STANDARD_INFORMATION` in the 72-byte NTFS 3.x form: four times, attributes, owner id 0, **security id** (§7), quota charged 0, **USN** (§6.7).
 - `$FILE_NAME`: parent reference, four times, allocated and real size, attributes (including 0x10000000 for folders), reparse tag when the file is a reparse point, name length, namespace (§6.6).
@@ -306,7 +307,7 @@ A new file or folder gets the descriptor Windows would compute from its parent (
 - space: `$Bitmap` = the union of every non-resident attribute's clusters plus the boot sectors, no cluster in two attributes; `$MFT:$BITMAP` = in-use records;
 - `$Secure`: both `$SDS` copies equal, `$SII` and `$SDH` match `$SDS`, every security id in use exists;
 - `$R` entries = the reparse points, `$O` entries = the object ids;
-- `$MFTMirr` = the first records of `$MFT`; the backup boot sector; the `$Volume` flags after `close()` (not dirty), `$LogFile` in the reset or clean form.
+- `$MFTMirr` = the first records of `$MFT`; the backup boot sector; the `$Volume` flags after `close()` (not dirty), `$LogFile` in a clean form (§4.1).
 
 ### 10.2 The outside checkers
 
@@ -499,3 +500,18 @@ Order and owners: `../y3-lanes.md`.
   - **Not a PowerShell drive problem.** The N5 explanation above does not hold: with an ISO mounted after `pwsh` started (no elevation), `Join-Path` and `Get-Item` on the new letter work without `New-PSDrive`, and Julian's run had N5's line and still reported every file missing.
   - **Not known:** which structure the driver objects to; whether a read-write attach is reported too (every attach was read-only); that the events are what makes the file stage report "missing" (same images, not shown). Two things seen and not examined: the engine's `$LogFile` is 0xFF throughout where Windows' base has `RSTR` pages, and record 39, rewritten by the restore, carries LSN 0x106fcb (`write/record.rs`: 0 after the reset).
   - **chkdsk exit 0 alone is not evidence that Windows accepts an image**; a later check should also count events 55 for its time window.
+- **N7, the cause of event 55 (2026-12-01): the log reset.** Method: copies of `base-4k` that each differ from it in one thing (`X:\disk-atlas-testing\y3-n7\q1..q3`, `atlas-ntfs` `write::n7_tests`), checked by the admin lane with `check-ntfs.ps1`, read-only and, with `-ReadWrite`, on a read-write copy.
+
+  | image | read-only attach | read-write copy, then read-only |
+  |---|---|---|
+  | untouched | 0 events | not run |
+  | only `$Volume` set dirty and clean by our encoder | 0 events | not run |
+  | only `$LogFile` filled `0xFF` | **46 events, every file "not found"** (Windows' own too) | 0 events |
+  | restart pages kept, the rest `0xFF` | 0 events | **1 event** (line 2554, info 0x19) |
+  | our create/remove, log `0xFF` (the old writer) | **51 events, every file "not found"** | not run |
+  | our create/remove, original log (what the writer does now), closed or cut off before `close` | 0 events, all files read back | 0 events, all files read back |
+
+  So the structures the writer makes were never the problem. A read-only mount cannot initialise a `0xFF` log and then reports the whole volume as corrupt, while `chkdsk` (which reads the volume itself) says clean. §4.1 is changed accordingly, with Julian's yes (e1201111153ef3). After the read-write mount of the `0xFF` image Windows had written ordinary restart pages (clean flag, one client, version 1.1).
+  - **The 63 "Bad FRS" events (line 2219, record 0) of 2026-11-30 07:47 are stale:** the `n3-*` images were rewritten at 07:49 and their 08:02 check has only line 2554.
+  - **A second finding of the same check, fixed:** a file small enough to stay resident in a compressed folder had the compressed bit in `$STANDARD_INFORMATION` and its names but not on `$DATA`, and Windows reported it as not compressed. Resident `$DATA` now carries attribute flag `0x0001` (create, overwrite, `set_attributes` both ways). That Windows itself sets the flag on resident data was not seen on a Windows-made file; Windows reads ours as compressed.
+  - **`tools/y3/check-ntfs.ps1` (lane F's file, edited by lane N under unit N7):** counts event 55 from the attach to 3 s after the dismount and fails the image on any (`events55` in `result.json`); a missing or unreadable file keeps its HResult and message; `-ReadWrite` (reports `<name>.rw.*`) and `-Keep`.

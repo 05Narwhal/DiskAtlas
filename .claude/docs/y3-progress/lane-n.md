@@ -146,3 +146,24 @@ Advisor calls: (1) after the reading and the dumps: the cumulative-reason findin
 - unverified: the write path for a `$Q` index with `$INDEX_ALLOCATION` (many owner ids): the same index writer as `$SII`, but no volume has one -> Z
 - unverified: the BitLocker bases through the journal probes (`BitLockerTarget`), and the cost per operation of the extra journal record and `$J` write (rule 5; one `$J` write and one record 39 per commit) -> Z
 - missing: journal events for the N4 operations (`link`, `remove_name`, `create_link`, `write_xattr`, `remove_xattr`, reparse and object-id changes) -> Julian e1130064908225
+
+## N7: Windows accepts what the engine writes (the cause of event 55: the `$LogFile` reset)
+
+Built in `atlas-ntfs` (sibling worktree `atlas-ntfs-y3n`, branch `y3-n-ntfs`, commit `90ce88e`, fast-forwarded into `main`); the check script, design notes and this entry on `dev`. Method, table and decisions: design "Changes during build" (N7 lines).
+
+- **Cause, measured with one-change copies of a Windows base:** the writer filled `$LogFile` with `0xFF`. A read-only Windows attach of that alone logs 46 events and every file is "not found", Windows' own included; chkdsk still says clean. A read-write attach initialises the log and is clean. Everything else the writer does passes (the same operations with the original log back: 0 events, all files read). Keeping only the restart pages is rejected too (1 event on a read-write attach).
+- **Fix (Julian, e1201111153ef3: "Leave the clean log untouched"; replaces the A0 reset):** `ensure_dirty` sets the dirty bit only; the log is never written. The mount's refusal of an unclean log is unchanged.
+- **Second finding, fixed:** a resident file in a compressed folder had no compressed flag on `$DATA`, so Windows showed it as not compressed. Create, overwrite and `set_attributes` set it now.
+- **`tools/y3/check-ntfs.ps1`** (lane F's file, edited under this unit, commit `889f42e`): event 55 counted per image (any fails it, `events55` in `result.json`), the reason of a missing file, `-ReadWrite` and `-Keep`.
+- Tests: 267 in the crate (new: the log is byte for byte unchanged after operations on both clean forms; the resident flag both ways), clippy `-D warnings` and fmt clean; the crash cuts run over the untouched log. `write::n7_tests` keeps the image makers.
+- Windows (admin lane): all ten rebuilt images (`n3-*` with both BitLocker ones through `BitLockerTarget`, `n5-*`, `n6-*`) are CLEAN with 0 events and a passing file stage, **read-only and on a read-write copy**. ntfs-3g (WSL): `ntfsfix -n` clean, all 32 file hashes of `n5-base-4k` and `n5-compressed-folder` match.
+- In Disk Atlas against the new crate: `cargo check --workspace`, the `disk-atlas-lib` tests filtered by `ntfs` (4) and `writable` (17) pass. The fuzz target was not run again (no parser changed).
+- **Settles earlier items owned by `chkdsk`:** N3's file stage (hashes, names, sizes) and the multi-level folder against Windows (N2's fill test); N5's Windows reading of hashes and the `Compressed` / `SparseFile` attributes and the compressed extents; N6's chkdsk and `usn` reason strings on `n6-*`; lane S's event-55 item (`-> N7`).
+- The 63 "Bad FRS" events of 2026-11-30 07:47 were from images rewritten two minutes later; not seen again.
+
+Advisor calls: (1) after the reading: one-change images before any structure code, error reasons and event counts in the script; (2) after the first results: keep the log untouched rather than invent restart pages, ask Julian (the second candidate was then measured and failed); (3) before the crate commit: rebuild the BitLocker images, ntfs-3g on the compressed ones, the carried lines of this entry.
+
+**Open.**
+- unverified: `s4-bin-empty` and `s4-bin-restore` were written by S4's bin code with the old writer: rebuild with the fixed engine and recheck read-only -> S5
+- missing: one line for the NTFS confirmation (lane S's text): a volume whose `$LogFile` is already all `0xFF` (made by mkntfs, ntfsfix or ntfs-3g) shows no files on a read-only Windows attach until Windows mounts it read-write -> S5
+- unverified: that Windows itself puts attribute flag `0x0001` on a resident file's `$DATA` in a compressed folder (Windows reads ours as compressed and chkdsk is clean; no Windows-made file of that shape was seen) -> chkdsk
