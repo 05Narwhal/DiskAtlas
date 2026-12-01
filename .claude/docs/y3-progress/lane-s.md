@@ -131,7 +131,7 @@ Worktree `.worktrees/y3-s`, branch `y3-s-secure`. Order: S1, S2 (after N3 is on 
 
 **For lane N's new unit.** Evidence to start from: the `n3-*`, `n5-*`, `n6-*` and `s4-*` VHDs and reports in `y3-queue`, and `Get-WinEvent` on the System log (no elevation) for events 55 in each check's window. Its measure of success is **no event 55 and a passing file stage**, not chkdsk's exit code. Untried: a read-write attach of a copy (the admin lane can run it), the `$LogFile` left as 0xFF, the LSN kept on rewritten records.
 
-**Plan gap.** `tools/y3/plan.psd1` ends lane N at N6 and lane S at S4, so neither N's new unit nor **S5** (Julian e113012102084e, "Build after S4": S3's carried NTFS items) is in it. Both need adding before Z starts.
+**Plan gap.** `tools/y3/plan.psd1` ends lane N at N6 and lane S at S4, so neither N's new unit nor **S5** (Julian e113012102084e, "Build after S4": S3's carried NTFS items) is in it. Both need adding before Z starts; the supervisor starts Z by itself once every lane is done (asked Julian: e12011038397bf).
 
 **Open.**
 - missing: the NTFS bin write (`move_to_trash` refuses a Windows bin; `$I` created with the rename; creating a missing `$RECYCLE.BIN` and the user's folder), Enable writing for NTFS (`writable_formats()`, the `Content::Ntfs` arm, the BitLocker sentence), the copy-path carry of design §11 -> Julian e113012102084e
