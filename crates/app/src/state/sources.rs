@@ -868,6 +868,8 @@ struct VolumeAsk {
     wrong: bool,
     /// A password is being tried (key derivation is slow by design).
     trying: bool,
+    /// The volume is already unlocked: the password turns writing on.
+    write: bool,
 }
 
 /// What the strip shows: an archive or an encrypted volume waiting for a password.
@@ -883,6 +885,8 @@ pub struct PasswordQuestion {
     pub hint: Option<SharedString>,
     /// A password is being tried.
     pub trying: bool,
+    /// The password turns writing on for an unlocked volume.
+    pub write: bool,
 }
 
 /// The size of the extraction cache from the settings, in bytes.
@@ -1817,6 +1821,8 @@ pub struct Sources {
     /// The sources read through a Windows volume, which are one volume with the host source of
     /// the same drive (Y1 V1).
     through: Vec<(SourceId, Through)>,
+    /// BitLocker volumes this app unlocked that hold NTFS: the ones writing can be on for.
+    unlocked_bitlocker: std::collections::HashSet<SourceId>,
     /// The encrypted volume the strip asks the password of. It comes before the archives.
     volume_ask: Option<VolumeAsk>,
     /// Counts unlock attempts; only the latest applies its result.
@@ -2110,6 +2116,7 @@ impl Sources {
             archive_cache,
             password_asks: VecDeque::new(),
             locked: Vec::new(),
+            unlocked_bitlocker: Default::default(),
             through: Vec::new(),
             volume_ask: None,
             unlock_request: 0,
@@ -3265,6 +3272,7 @@ impl Sources {
                 volume: true,
                 hint: ask.hint.clone(),
                 trying: ask.trying,
+                write: ask.write,
             });
         }
         self.password_asks.front().map(|ask| {
@@ -3278,6 +3286,7 @@ impl Sources {
                 volume: false,
                 hint: None,
                 trying: false,
+                write: false,
             }
         })
     }
@@ -3314,6 +3323,24 @@ impl Sources {
             hint,
             wrong: false,
             trying: false,
+            write: false,
+        });
+        cx.notify();
+    }
+
+    /// Asks the password of the unlocked BitLocker volume `id` once more, to write to it.
+    fn ask_write_password(&mut self, id: SourceId, cx: &mut Context<Self>) {
+        let Some(name) = self.write_label(id) else {
+            return;
+        };
+        self.unlock_request = self.unlock_request.wrapping_add(1);
+        self.volume_ask = Some(VolumeAsk {
+            id,
+            name,
+            hint: None,
+            wrong: false,
+            trying: false,
+            write: true,
         });
         cx.notify();
     }
@@ -3329,6 +3356,10 @@ impl Sources {
             return;
         }
         let id = ask.id;
+        if ask.write {
+            self.submit_write_password(id, password, cx);
+            return;
+        }
         let Some(locked) = self
             .locked
             .iter()
@@ -3372,8 +3403,18 @@ impl Sources {
                     .try_global::<crate::state::settings::Settings>()
                     .is_none_or(|settings| settings.bool_of("merge_sidecars"));
                 let trash = sidebar_trash(fs.as_ref());
-                let name = fs.info().name;
+                let info = fs.info();
+                let (name, inside) = (info.name, info.format);
                 if let Some(source) = self.items.iter_mut().find(|source| source.id == id) {
+                    // Writing through BitLocker is offered for NTFS inside it.
+                    if source
+                        .format
+                        .as_ref()
+                        .is_some_and(|format| format.as_str() == Content::BitLocker.format_name())
+                        && inside == Some(Content::Ntfs.format_name())
+                    {
+                        self.unlocked_bitlocker.insert(id);
+                    }
                     source.fs = if merge_sidecars {
                         SidecarFs::wrap(fs)
                     } else {

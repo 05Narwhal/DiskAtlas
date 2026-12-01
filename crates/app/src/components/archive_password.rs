@@ -168,6 +168,7 @@ impl Render for PasswordStrip {
             volume,
             hint,
             trying,
+            write,
         } = question;
         let colors = Theme::get(cx).colors;
         let ink = colors.ink;
@@ -175,6 +176,10 @@ impl Render for PasswordStrip {
             SharedString::from(format!("Unlocking {name}\u{2026}"))
         } else if wrong {
             SharedString::from("Wrong password. Try again.")
+        } else if write {
+            SharedString::from(format!(
+                "Enter the password of {name} again to write to it."
+            ))
         } else if volume {
             SharedString::from(format!("{name} is encrypted."))
         } else {
@@ -225,7 +230,13 @@ impl Render for PasswordStrip {
             .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx)));
         let open = outline_button(
             "archive-password-open",
-            if volume { "Unlock" } else { "Open" },
+            if write {
+                "Enable writing"
+            } else if volume {
+                "Unlock"
+            } else {
+                "Open"
+            },
             &self.open,
             &colors,
         )
