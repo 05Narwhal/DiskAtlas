@@ -83,6 +83,8 @@ pub(crate) struct PlanItem {
     pub(crate) path: PathBuf,
     pub(crate) is_dir: bool,
     pub(crate) size: u64,
+    /// Set for a symbolic link or junction that is made again (see [`plan_sources_with_links`]).
+    pub(crate) link: Option<super::host_facts::HostLink>,
 }
 
 /// What a copy will do, worked out (and bounded) before anything is written. A folder comes
@@ -150,12 +152,29 @@ impl Plan {
 /// Walks `sources` on the host. Symlinks and reparse points are skipped and counted; so are
 /// names a device would not take. The walk is bounded by `limits`, an error when one is passed.
 pub(crate) fn plan_sources(sources: &[PathBuf], limits: PlanLimits) -> Result<Plan> {
+    plan_sources_with_links(sources, limits, false)
+}
+
+/// As [`plan_sources`]; with `links` a symbolic link or junction becomes an item with `link` set
+/// (a volume that can store links makes it again) instead of being skipped. Any other reparse
+/// point is still skipped.
+pub(crate) fn plan_sources_with_links(
+    sources: &[PathBuf],
+    limits: PlanLimits,
+    links: bool,
+) -> Result<Plan> {
+    let host_link = |md: &std::fs::Metadata, path: &Path| {
+        (links && is_link(md))
+            .then(|| super::host_facts::link(path))
+            .flatten()
+    };
     let mut plan = Plan::default();
     // (folder on the host, its index in the plan, its depth): each folder is walked once.
     let mut stack: Vec<(PathBuf, usize, usize)> = Vec::new();
     for source in sources {
         let md = std::fs::symlink_metadata(source).map_err(|e| host_error("reading", source, e))?;
-        if is_link(&md) || !(md.is_dir() || md.is_file()) {
+        let link = host_link(&md, source);
+        if link.is_none() && (is_link(&md) || !(md.is_dir() || md.is_file())) {
             plan.skipped_links += 1;
             continue;
         }
@@ -173,7 +192,12 @@ pub(crate) fn plan_sources(sources: &[PathBuf], limits: PlanLimits) -> Result<Pl
                 name: name.to_owned(),
                 path: source.clone(),
                 is_dir: md.is_dir(),
-                size: if md.is_dir() { 0 } else { md.len() },
+                size: if md.is_dir() || link.is_some() {
+                    0
+                } else {
+                    md.len()
+                },
+                link,
             },
             limits,
         )?;
@@ -209,7 +233,8 @@ pub(crate) fn plan_sources(sources: &[PathBuf], limits: PlanLimits) -> Result<Pl
         let mut taken: HashSet<String> = HashSet::new();
         let mut subfolders = Vec::new();
         for (name, path, md) in children {
-            if is_link(&md) || !(md.is_dir() || md.is_file()) {
+            let link = host_link(&md, &path);
+            if link.is_none() && (is_link(&md) || !(md.is_dir() || md.is_file())) {
                 plan.skipped_links += 1;
                 continue;
             }
@@ -217,14 +242,19 @@ pub(crate) fn plan_sources(sources: &[PathBuf], limits: PlanLimits) -> Result<Pl
                 plan.skipped_names += 1;
                 continue;
             }
-            let is_dir = md.is_dir();
+            let is_dir = md.is_dir() && link.is_none();
             let child = plan.add(
                 PlanItem {
                     parent: Some(index),
                     name,
                     path: path.clone(),
                     is_dir,
-                    size: if is_dir { 0 } else { md.len() },
+                    size: if is_dir || link.is_some() {
+                        0
+                    } else {
+                        md.len()
+                    },
+                    link,
                 },
                 limits,
             )?;

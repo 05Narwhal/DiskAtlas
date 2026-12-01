@@ -21,7 +21,7 @@
 //! Every method blocks on the volume. None may run on the UI thread; the callers (the explorer's
 //! `run_op` and the transfer queue) already run them on the background executor.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::BufReader;
 use std::ops::ControlFlow;
@@ -42,7 +42,7 @@ use disk_atlas_lib::fs::{
 use crate::platform::host_facts::{self, SkipHoles};
 use crate::platform::upload::{
     CopyInProgress, CopyInReport, MAX_NAME_TRIES, Plan, PlanLimits, fold, free_name, host_error,
-    limit_error, plan_sources,
+    limit_error, plan_sources_with_links,
 };
 
 /// Most entries of one folder the walk reads.
@@ -359,13 +359,18 @@ impl HfsWriter {
     ) -> Result<CopyInReport> {
         let (_gate, writer) = self.write()?;
         Self::allowed(writer, dir, |support| &support.create)?;
-        let plan = plan_sources(
+        // An NTFS volume also keeps the four dates, the attributes, the compression and the holes
+        // of a sparse file, the named streams, the links and the hard-linked sets
+        // (`y3-ntfs-write.md` section 11). The other formats take what they took before.
+        let ntfs = self.fs.info().format == Some("NTFS");
+        let plan = plan_sources_with_links(
             sources,
             PlanLimits {
                 max_children: MAX_CHILDREN,
                 max_total: MAX_ENTRIES,
                 max_depth: MAX_DEPTH,
             },
+            ntfs,
         )?;
         let mut taken = folded_names(self.fs.as_ref(), dir)?;
         let names = final_names(&plan, &mut taken)?;
@@ -385,10 +390,9 @@ impl HfsWriter {
         self.dirty.store(true, Ordering::Release);
         let mut made: Vec<Option<NodeId>> = Vec::with_capacity(plan.items.len());
         let mut done = 0u64;
-        // An NTFS volume also keeps the four dates, the attributes, the compression and the holes
-        // of a sparse file (`y3-ntfs-write.md` section 11). The other formats take what they took
-        // before.
-        let ntfs = self.fs.info().format == Some("NTFS");
+        // The files of this copy that have more than one host name, by host identity, so that a
+        // hard-linked set stays one file with several names.
+        let mut linked: HashMap<(u64, u64), NodeId> = HashMap::new();
         // One commit for many files, not one per file (`FileSystemWrite::batch`): what is
         // finished when a cancel or an error ends the loop is committed too.
         writer.batch(&mut |w| {
@@ -419,6 +423,37 @@ impl HfsWriter {
                 if !report_progress(done, report.files) {
                     return Err(Error::Cancelled);
                 }
+                if let Some(link) = &item.link {
+                    let times = std::fs::symlink_metadata(&item.path)
+                        .ok()
+                        .as_ref()
+                        .map(host_times)
+                        .unwrap_or_default();
+                    let kind = if link.junction {
+                        LinkKind::Junction
+                    } else {
+                        LinkKind::Symlink {
+                            directory: link.directory,
+                        }
+                    };
+                    match w.create_link(parent, name, &link.target, kind, &times) {
+                        Ok(node) => {
+                            report.files = report.files.saturating_add(1);
+                            if item.parent.is_none() {
+                                report.names.push(name.to_owned());
+                            }
+                            made.push(Some(node));
+                        }
+                        // Refused before anything is staged (a target the volume cannot store).
+                        Err(error) if refused(&error) => {
+                            tracing::warn!(%error, "a link was left out of the copy");
+                            report.skipped_links = report.skipped_links.saturating_add(1);
+                            made.push(None);
+                        }
+                        Err(error) => return Err(error),
+                    }
+                    continue;
+                }
                 let node = if item.is_dir {
                     let host = ntfs.then(|| std::fs::metadata(&item.path).ok()).flatten();
                     let times = host.as_ref().map(host_times).unwrap_or_default();
@@ -427,6 +462,9 @@ impl HfsWriter {
                         .flatten()
                         .map(|folder| host_facts::times(&folder));
                     let node = w.create_dir(parent, name, &times)?;
+                    if ntfs {
+                        copy_streams(w, node, &item.path)?;
+                    }
                     if let Some(dates) = dates {
                         folder_times.push((node, dates));
                     }
@@ -441,6 +479,31 @@ impl HfsWriter {
                 } else {
                     let file =
                         File::open(&item.path).map_err(|e| host_error("opening", &item.path, e))?;
+                    // A file already copied under another name of its set gets this one too.
+                    let identity = ntfs
+                        .then(|| host_facts::file_id(&file))
+                        .flatten()
+                        .filter(|f| f.links > 1);
+                    if let Some(id) = identity
+                        && let Some(&first) = linked.get(&id.id)
+                    {
+                        match w.link(first, parent, name) {
+                            Ok(()) => {
+                                done = done.saturating_add(item.size);
+                                report.files = report.files.saturating_add(1);
+                                if item.parent.is_none() {
+                                    report.names.push(name.to_owned());
+                                }
+                                made.push(Some(first));
+                                continue;
+                            }
+                            // Copied on its own below.
+                            Err(error) if refused(&error) => {
+                                tracing::warn!(%error, "a hard link was copied as a file");
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
                     let host = file.metadata().ok();
                     let mut times = host.as_ref().map(host_times).unwrap_or_default();
                     if !ntfs {
@@ -484,7 +547,11 @@ impl HfsWriter {
                             let mut data = SkipHoles::new(reader, spec.len, &spec.holes);
                             w.create_file_with(parent, name, &mut data, &spec, &mut sent_progress)?
                         };
+                        copy_streams(w, node, &item.path)?;
                         set_dates(w, node, &dates)?;
+                        if let Some(id) = identity {
+                            linked.insert(id.id, node);
+                        }
                         node
                     } else {
                         let len = item.size;
@@ -823,6 +890,39 @@ impl Drop for HfsWriter {
             tracing::warn!(%error, "closing a written volume on drop failed");
         }
     }
+}
+
+/// An error said before anything was staged: the volume does not take this one item, and the
+/// rest of the copy goes on.
+fn refused(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Unsupported(_) | Error::InvalidName { .. } | Error::ReadOnly { .. }
+    )
+}
+
+/// Gives the new file `node` the named streams of the host file at `path` (alternate data
+/// streams, or a Mac file's Finder info and resource fork as `AFP_AfpInfo` and `AFP_Resource`).
+/// A stream the volume refuses, or that cannot be opened, is left out with a warning.
+fn copy_streams(w: &dyn FileSystemWrite, node: NodeId, path: &std::path::Path) -> Result<()> {
+    for stream in host_facts::streams(path) {
+        let mut data = match stream.open() {
+            Ok(data) => data,
+            Err(error) => {
+                tracing::warn!(%error, stream = %stream.name, "a stream could not be read");
+                continue;
+            }
+        };
+        let mut go = |_: u64| ControlFlow::Continue(());
+        match w.write_xattr(node, &stream.name, &mut data, stream.len, &mut go) {
+            Ok(()) => {}
+            Err(error) if refused(&error) => {
+                tracing::warn!(%error, stream = %stream.name, "a stream was left out of the copy");
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 /// Gives a copied item its dates. An item the volume refuses to date keeps those of the copy.
@@ -1646,6 +1746,118 @@ mod tests {
             deleted_folder <= 3,
             "folder delete advanced {deleted_folder}"
         );
+    }
+
+    /// A copy of host items with streams, links and a hard-linked set into NTFS (a copy in memory
+    /// of Windows' own `recycle-item` volume, `DISK_ATLAS_NTFS_BASES=<the y3-bases folder>`; the
+    /// host must be Windows). The checker finds nothing wrong afterwards; with
+    /// `DISK_ATLAS_KEEP_IMAGE=<file>` the volume is also written there for the outside checkers.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs the Windows-made bases: set DISK_ATLAS_NTFS_BASES"]
+    fn an_ntfs_volume_takes_streams_links_and_hard_links_from_the_host() {
+        use disk_atlas_lib::io::block::{BlockTarget, MemTarget};
+
+        let Some(bases) = std::env::var_os("DISK_ATLAS_NTFS_BASES") else {
+            return;
+        };
+        let image = std::fs::read(std::path::Path::new(&bases).join("recycle-item.vhd")).unwrap();
+        let at = (0..image.len() / 512)
+            .map(|sector| sector * 512)
+            .find(|&o| image.get(o + 3..o + 11) == Some(b"NTFS    ".as_slice()))
+            .unwrap();
+        let target = Arc::new(MemTarget::new(image[at..image.len() - 512].to_vec()));
+        let as_target: Arc<dyn BlockTarget> = target.clone();
+        let fs = disk_atlas_lib::fs::writable::mount_writable(
+            as_target,
+            disk_atlas_lib::fs::probe::Content::Ntfs,
+            0,
+        )
+        .unwrap();
+        let writer = HfsWriter::new(Arc::clone(&fs)).expect("mounted for writing");
+
+        let host =
+            std::env::temp_dir().join(format!("disk-atlas-ntfs-links-{}", std::process::id()));
+        let tree = host.join("Tree");
+        std::fs::create_dir_all(tree.join("sub")).unwrap();
+        std::fs::create_dir(tree.join("real")).unwrap();
+        std::fs::write(tree.join("a.txt"), b"alpha").unwrap();
+        std::fs::write(
+            tree.join("a.txt:Zone.Identifier"),
+            b"[ZoneTransfer]\r\nZoneId=3\r\n",
+        )
+        .unwrap();
+        std::fs::write(tree.join("a.txt:note"), vec![5u8; 9000]).unwrap();
+        std::fs::hard_link(tree.join("a.txt"), tree.join("sub").join("b.txt")).unwrap();
+        std::fs::write(tree.join("solo.txt"), b"alone").unwrap();
+        std::fs::write(tree.join("sub:meta"), b"folder stream").unwrap();
+        // A symbolic link needs a privilege the person may not have: left out of the check then.
+        let symlink = std::os::windows::fs::symlink_file("a.txt", tree.join("rel.txt")).is_ok();
+        let junction = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(tree.join("junc"))
+            .arg(tree.join("real"))
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(junction, "mklink /J failed");
+
+        let report = writer
+            .copy_in(fs.root(), std::slice::from_ref(&tree), &|_| true)
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&host);
+        assert_eq!(report.skipped_links, 0, "{report:?}");
+
+        let root = fs.root();
+        let tree = fs.lookup(root, "Tree").unwrap().unwrap();
+        let a = fs.lookup(tree, "a.txt").unwrap().unwrap();
+        let sub = fs.lookup(tree, "sub").unwrap().unwrap();
+        // One file with two names.
+        assert_eq!(fs.lookup(sub, "b.txt").unwrap(), Some(a));
+        let solo = fs.lookup(tree, "solo.txt").unwrap().unwrap();
+        assert_ne!(solo, a);
+        // Its streams, byte for byte; the content stays what it was.
+        let stream = |name: &str| fs.read_xattr(a, name, 1 << 20).unwrap();
+        assert_eq!(
+            stream("Zone.Identifier").unwrap(),
+            b"[ZoneTransfer]\r\nZoneId=3\r\n"
+        );
+        assert_eq!(stream("note").unwrap(), vec![5u8; 9000]);
+        let data = fs.open(a, disk_atlas_lib::fs::Stream::Data).unwrap();
+        let mut got = vec![0u8; 5];
+        data.read_bulk(0, &mut got).unwrap();
+        assert_eq!(got, b"alpha");
+        assert_eq!(
+            fs.read_xattr(sub, "meta", 1 << 20).unwrap().unwrap(),
+            b"folder stream"
+        );
+        // A junction is a folder that points at the target; a symbolic link points at its own.
+        let junc = fs.lookup(tree, "junc").unwrap().unwrap();
+        let md = fs.metadata(junc).unwrap();
+        assert_eq!(md.kind, NodeKind::Symlink, "{md:?}");
+        assert!(
+            md.link_target
+                .as_deref()
+                .is_some_and(|t| t.ends_with("real")),
+            "{md:?}"
+        );
+        if symlink {
+            let rel = fs.lookup(tree, "rel.txt").unwrap().unwrap();
+            let md = fs.metadata(rel).unwrap();
+            assert_eq!(md.kind, NodeKind::Symlink, "{md:?}");
+            assert_eq!(md.link_target.as_deref(), Some("a.txt"));
+        }
+
+        writer.close().unwrap();
+        let snapshot = target.snapshot();
+        if let Some(keep) = std::env::var_os("DISK_ATLAS_KEEP_IMAGE") {
+            std::fs::write(keep, &snapshot).unwrap();
+        }
+        let check = disk_atlas_lib::fs::ntfs::check::check(Arc::new(
+            disk_atlas_lib::io::block::MemSource::new(snapshot),
+        ));
+        assert!(check.is_clean(), "{:?}", check.problems);
     }
 
     /// NTFS through the writer the app makes when writing is enabled, on a copy in memory of

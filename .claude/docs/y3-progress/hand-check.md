@@ -37,6 +37,8 @@ All writing stays behind Settings → Experimental features: off, foreign volume
 
 | # | Check |
 |---|---|
+| 15a | Copy a file with a Finder tag or a resource fork from a Mac into an NTFS volume: it arrives with `AFP_AfpInfo` and `AFP_Resource` streams (the 60-byte layout is from documentation); a Mac reading the volume over SMB sees the tag. Not compiled on macOS. |
+| 15b | Copy a symbolic link and a hard-linked pair from Linux or macOS into NTFS (relative targets only, `/` becomes `\`). Compiled and unit-tested on Linux only. |
 | 15 | NTFS writing on macOS (`authopen`, `diskutil`, unmount, mount again on quit): type-checked only, never run. |
 | 16 | APFS: run `tools/y3/mac-check.sh` on a Mac. **APFS writing stays Experimental until that run is clean.** |
 | 17 | Mac-made APFS containers, never available here: reaper refusal, name hashes of non-ASCII names, snapshots and the records macOS writes for them, free-queue trees of more than one level, `om_snapshot_tree_oid` (physical or virtual), object-map retention, the checker's record checks, the reserve refusal. |

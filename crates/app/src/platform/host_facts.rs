@@ -19,7 +19,7 @@
 use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use disk_atlas_lib::fs::{SetTimes, Timestamp};
 
@@ -314,10 +314,411 @@ impl<R: Read + Seek> Read for SkipHoles<R> {
     }
 }
 
+/// A named stream of a host file besides its content: an NTFS alternate data stream, or the
+/// Finder info and resource fork of a Mac file under the names Windows and macOS's SMB client
+/// give them (`AFP_AfpInfo`, `AFP_Resource`; `y3-ntfs-write.md` section 11).
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))] // Linux has none.
+pub struct HostStream {
+    /// The stream's name, without a colon.
+    pub name: String,
+    /// Its length in bytes.
+    pub len: u64,
+    source: StreamSource,
+}
+
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+enum StreamSource {
+    Path(PathBuf),
+    #[cfg(target_os = "macos")]
+    Bytes(Vec<u8>),
+}
+
+impl HostStream {
+    /// Opens the stream for reading from its start.
+    pub fn open(&self) -> io::Result<Box<dyn Read>> {
+        match &self.source {
+            StreamSource::Path(path) => Ok(Box::new(File::open(path)?)),
+            #[cfg(target_os = "macos")]
+            StreamSource::Bytes(bytes) => Ok(Box::new(io::Cursor::new(bytes.clone()))),
+        }
+    }
+}
+
+/// Most streams one file is asked for: a file with more keeps the first of them.
+#[cfg(windows)]
+const MAX_STREAMS: usize = 1024;
+
+/// The named streams of a host file (not its content). Empty where the host has none or cannot
+/// say; a failure never stops a copy.
+pub fn streams(path: &Path) -> Vec<HostStream> {
+    #[cfg(windows)]
+    return windows_streams(path);
+    #[cfg(target_os = "macos")]
+    return mac_streams(path);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = path;
+        Vec::new()
+    }
+}
+
+/// `FindFirstStreamW` lists `::$DATA` for the content and `:name:$DATA` for each stream.
+#[cfg(windows)]
+fn windows_streams(path: &Path) -> Vec<HostStream> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard,
+        WIN32_FIND_STREAM_DATA,
+    };
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut data = WIN32_FIND_STREAM_DATA::default();
+    // SAFETY: `wide` is a NUL-terminated UTF-16 string that outlives the call, and `data` is a
+    // local `WIN32_FIND_STREAM_DATA`, the type `FindStreamInfoStandard` writes.
+    #[allow(unsafe_code)]
+    let handle = unsafe {
+        FindFirstStreamW(
+            wide.as_ptr(),
+            FindStreamInfoStandard,
+            std::ptr::from_mut(&mut data).cast(),
+            0,
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    // Bounded: at most `MAX_STREAMS` entries are kept and the same number of calls are made.
+    for _ in 0..MAX_STREAMS.saturating_mul(2) {
+        let end = data
+            .cStreamName
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(data.cStreamName.len());
+        if let Some(name) = stream_name(&String::from_utf16_lossy(&data.cStreamName[..end]))
+            && let Ok(len) = u64::try_from(data.StreamSize)
+        {
+            let mut full = path.as_os_str().to_owned();
+            full.push(format!(":{name}"));
+            found.push(HostStream {
+                name,
+                len,
+                source: StreamSource::Path(PathBuf::from(full)),
+            });
+            if found.len() >= MAX_STREAMS {
+                break;
+            }
+        }
+        // SAFETY: `handle` came from `FindFirstStreamW` and is closed only below; `data` is as
+        // above.
+        #[allow(unsafe_code)]
+        let more = unsafe { FindNextStreamW(handle, std::ptr::from_mut(&mut data).cast()) };
+        if more == 0 {
+            break;
+        }
+    }
+    // SAFETY: `handle` is the open find handle from above and is not used again.
+    #[allow(unsafe_code)]
+    unsafe {
+        FindClose(handle);
+    }
+    found
+}
+
+/// The stream name in a `:name:$DATA` entry; `None` for the content (`::$DATA`) and for any other
+/// kind of stream.
+#[cfg(any(windows, test))]
+fn stream_name(entry: &str) -> Option<String> {
+    let name = entry.strip_prefix(':')?.strip_suffix(":$DATA")?;
+    (!name.is_empty() && !name.contains([':', '\0', '/', '\\'])).then(|| name.to_owned())
+}
+
+/// A Mac file's Finder info and resource fork as the streams `AFP_AfpInfo` and `AFP_Resource`.
+#[cfg(target_os = "macos")]
+fn mac_streams(path: &Path) -> Vec<HostStream> {
+    let mut out = Vec::new();
+    if let Ok(Some(info)) = xattr::get(path, "com.apple.FinderInfo")
+        && let Some(stream) = afp_info(&info)
+    {
+        out.push(HostStream {
+            name: "AFP_AfpInfo".to_owned(),
+            len: stream.len() as u64,
+            source: StreamSource::Bytes(stream),
+        });
+    }
+    let fork = path.join("..namedfork/rsrc");
+    if let Ok(md) = std::fs::metadata(&fork)
+        && md.len() > 0
+    {
+        out.push(HostStream {
+            name: "AFP_Resource".to_owned(),
+            len: md.len(),
+            source: StreamSource::Path(fork),
+        });
+    }
+    out
+}
+
+/// The 60-byte `AFP_AfpInfo` stream around 32 bytes of Finder info: the signature `AFP\0`, the
+/// version 0x00010000, the file id and backup date (zero), the Finder info at offset 16, then
+/// 6 bytes of ProDOS info and 6 reserved bytes (zero). `None` for Finder info that is all zero
+/// (nothing to keep) or not 32 bytes.
+#[cfg(any(target_os = "macos", test))]
+fn afp_info(finder_info: &[u8]) -> Option<Vec<u8>> {
+    if finder_info.len() != 32 || finder_info.iter().all(|&b| b == 0) {
+        return None;
+    }
+    let mut stream = vec![0u8; 60];
+    stream[0..4].copy_from_slice(b"AFP\0");
+    stream[4..8].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    stream[16..48].copy_from_slice(finder_info);
+    Some(stream)
+}
+
+/// A symbolic link or junction on the host, to be made again on the volume.
+#[derive(Debug, PartialEq, Eq)]
+pub struct HostLink {
+    /// The target as stored (relative stays relative), with backslashes.
+    pub target: String,
+    /// The link points at a folder.
+    pub directory: bool,
+    /// A junction (a folder redirect with an absolute path).
+    pub junction: bool,
+}
+
+/// The link at `path` (not followed) when it is a symbolic link or, on Windows, a junction.
+/// `None` for any other kind of item and for links that mean nothing on an NTFS volume.
+pub fn link(path: &Path) -> Option<HostLink> {
+    #[cfg(windows)]
+    return windows_link(path);
+    #[cfg(unix)]
+    return unix_link(path);
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+#[cfg(unix)]
+fn unix_link(path: &Path) -> Option<HostLink> {
+    let target = std::fs::read_link(path).ok()?;
+    // A path from the host's root means nothing on another volume.
+    if target.has_root() {
+        return None;
+    }
+    let directory = std::fs::metadata(path).is_ok_and(|md| md.is_dir());
+    Some(HostLink {
+        target: target.to_str()?.replace('/', "\\"),
+        directory,
+        junction: false,
+    })
+}
+
+#[cfg(windows)]
+fn windows_link(path: &Path) -> Option<HostLink> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::FSCTL_GET_REPARSE_POINT;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    let md = std::fs::symlink_metadata(path).ok()?;
+    let file = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
+    // The most a reparse point can hold is 16 KiB.
+    let mut buf = vec![0u8; 16 * 1024];
+    let mut got = 0u32;
+    // SAFETY: the handle is open for as long as `file` is borrowed and was not opened for
+    // overlapped use; there is no input buffer, `buf` is a local of the length passed, and `got`
+    // receives the count written.
+    #[allow(unsafe_code)]
+    let ok = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            FSCTL_GET_REPARSE_POINT,
+            std::ptr::null(),
+            0,
+            buf.as_mut_ptr().cast(),
+            buf.len() as u32,
+            &mut got,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    let value = buf.get(..got as usize)?;
+    let (target, junction) = parse_reparse(value)?;
+    Some(HostLink {
+        target,
+        directory: md.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0,
+        junction,
+    })
+}
+
+/// The target and the kind (true: junction) of a symbolic link or junction's reparse buffer
+/// (`REPARSE_DATA_BUFFER`). The print name is taken when there is one, else the substitute name
+/// without its `\??\` prefix. `None` for any other tag and for a buffer that does not add up.
+#[cfg(any(windows, test))]
+fn parse_reparse(buf: &[u8]) -> Option<(String, bool)> {
+    const SYMLINK: u32 = 0xA000_000C;
+    const MOUNT_POINT: u32 = 0xA000_0003;
+    let u16_at = |at: usize| -> Option<usize> {
+        let b = buf.get(at..at.checked_add(2)?)?;
+        Some(usize::from(u16::from_le_bytes([b[0], b[1]])))
+    };
+    let tag = u32::from_le_bytes(buf.get(0..4)?.try_into().ok()?);
+    // After the 8-byte header: four offsets and lengths, then (symbolic links only) 4 flag bytes.
+    let (junction, names_at) = match tag {
+        SYMLINK => (false, 20usize),
+        MOUNT_POINT => (true, 16usize),
+        _ => return None,
+    };
+    let name = |offset_at: usize| -> Option<String> {
+        let (offset, len) = (u16_at(offset_at)?, u16_at(offset_at.checked_add(2)?)?);
+        let from = names_at.checked_add(offset)?;
+        let bytes = buf.get(from..from.checked_add(len)?)?;
+        let units: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        Some(String::from_utf16_lossy(&units))
+    };
+    let substitute = name(8)?;
+    let print = name(12)?;
+    let target = if print.is_empty() {
+        substitute
+            .strip_prefix("\\??\\")
+            .unwrap_or(&substitute)
+            .to_owned()
+    } else {
+        print
+    };
+    (!target.is_empty() && !target.contains('\0')).then_some((target, junction))
+}
+
+/// Which file a handle is and how many names it has: two handles with the same `id` are one
+/// file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FileId {
+    /// The volume and the file's number on it.
+    pub id: (u64, u64),
+    /// The number of names (hard links) the file has.
+    pub links: u32,
+}
+
+/// The identity and link count of an open host file; `None` where the host cannot say.
+pub fn file_id(file: &File) -> Option<FileId> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the handle is open for as long as `file` is borrowed and `info` is a local of
+        // the type this call writes.
+        #[allow(unsafe_code)]
+        let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+        (ok != 0).then(|| FileId {
+            id: (
+                u64::from(info.dwVolumeSerialNumber),
+                u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow),
+            ),
+            links: info.nNumberOfLinks,
+        })
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let md = file.metadata().ok()?;
+        Some(FileId {
+            id: (md.dev(), md.ino()),
+            links: u32::try_from(md.nlink()).unwrap_or(u32::MAX),
+        })
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = file;
+        None
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::single_range_in_vec_init)] // One hole or one data range is the case.
 mod tests {
     use super::*;
+
+    fn reparse_buffer(tag: u32, flags: Option<u32>, substitute: &str, print: &str) -> Vec<u8> {
+        let units = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        let (sub, prt) = (units(substitute), units(print));
+        let mut path = sub.clone();
+        path.extend(&prt);
+        let mut out = tag.to_le_bytes().to_vec();
+        let header = if flags.is_some() { 12 } else { 8 };
+        out.extend(((header + path.len()) as u16).to_le_bytes());
+        out.extend([0, 0]);
+        for v in [0, sub.len(), sub.len(), prt.len()] {
+            out.extend((v as u16).to_le_bytes());
+        }
+        if let Some(flags) = flags {
+            out.extend(flags.to_le_bytes());
+        }
+        out.extend(path);
+        out
+    }
+
+    #[test]
+    fn a_reparse_buffer_gives_its_target_and_kind() {
+        let symlink = reparse_buffer(0xA000_000C, Some(1), "target.txt", "target.txt");
+        assert_eq!(
+            parse_reparse(&symlink),
+            Some(("target.txt".to_owned(), false))
+        );
+        let junction = reparse_buffer(0xA000_0003, None, "\\??\\C:\\dir", "");
+        assert_eq!(parse_reparse(&junction), Some(("C:\\dir".to_owned(), true)));
+        // Another tag, a buffer cut short, and offsets past the end.
+        assert_eq!(
+            parse_reparse(&reparse_buffer(0x8000_0017, None, "x", "x")),
+            None
+        );
+        assert_eq!(parse_reparse(&symlink[..22]), None);
+        let mut hostile = symlink.clone();
+        hostile[8..10].copy_from_slice(&0xFFF0u16.to_le_bytes());
+        assert_eq!(parse_reparse(&hostile), None);
+        assert_eq!(parse_reparse(&[]), None);
+    }
+
+    #[test]
+    fn only_named_data_streams_are_streams() {
+        assert_eq!(
+            stream_name(":Zone.Identifier:$DATA").as_deref(),
+            Some("Zone.Identifier")
+        );
+        assert_eq!(stream_name("::$DATA"), None);
+        assert_eq!(stream_name(":x:$INDEX_ALLOCATION"), None);
+        assert_eq!(stream_name(":a\\b:$DATA"), None);
+        assert_eq!(stream_name("x"), None);
+    }
+
+    #[test]
+    fn finder_info_becomes_an_afp_stream_of_60_bytes() {
+        let info = [7u8; 32];
+        let stream = afp_info(&info).unwrap();
+        assert_eq!(stream.len(), 60);
+        assert_eq!(&stream[..8], b"AFP\0\0\x01\0\0");
+        assert_eq!(&stream[16..48], &info);
+        assert_eq!(afp_info(&[0u8; 32]), None);
+        assert_eq!(afp_info(&info[..31]), None);
+    }
 
     #[test]
     fn gaps_are_what_the_data_ranges_leave() {

@@ -9,7 +9,7 @@ Source: `X:\disk-atlas-testing\y3-run\open-items.jsonl` (the prompt's list is cu
 | # | Item (from) | Resolution |
 |---|---|---|
 | 1 | N4's operations, their `$R` / `$O` upkeep and USN events, the Win32 + DOS link count (e1130064908225, e1130124104927) | **built** (`atlas-ntfs` `e8ef893`..`fb50be1`, on `main`); chkdsk of `z-*` queued (e1201210332d88) |
-| 2 | NTFS streams, links, AFP stream mapping in the app's copy path | **Z2, first** (required) |
+| 2 | NTFS streams, links, AFP stream mapping in the app's copy path | **built in Z** (Julian: Fix now); `z-app-copy` CLEAN in Windows |
 | 3 | (clippy part done: `cargo clippy --workspace --all-targets --all-features -D warnings` clean; the app tests `ntfs`, `writable`, `writing`, `hfs_writer`, `bin` pass) Workspace clippy `-D warnings`, `cargo test --workspace`, `disk-atlas-lib` NTFS and writable tests, the app after F3's guard change (F0, F3, N4) | Z's checks |
 | 4 | macOS APFS test for `check_writable_with` (F3) | Z's checks |
 | 5 | `cargo fmt --check` on `theme/colors.rs`, `fs/bin_items.rs` (A7, S5) | **closed**: `cargo fmt --all --check` exit 0 on `dev` 7692000 |
@@ -44,9 +44,16 @@ fmt (done), clippy, workspace tests, `graphify update .`, the last chkdsk queue 
 
 - **The z-* chkdsk result (admin job 20261201-210338-45c, 21:03):** chkdsk exit 0 and 0 event 55 on all six; the file stage passed on `z-83` (the link count of 2, e1130124104927), `z-hardlinks` and `z-streams`. `z-64k`, `z-reparse` and `z-windows-links` failed on one check only: `reparse.target`, which compares text in `fsutil reparsepoint query`. That output is the tag and a hex dump (the note shows only its first line), so the check was never able to pass; no earlier image used it. Fixed in `check-ntfs.ps1` (reads `Get-Item .LinkTarget` / `.Target`, shown in the failure text; the call was tried on a scratch symlink) and the six images queued again: run 3 (e12012105093c9) checked 0 images because the script skips an image whose report is newer than its VHD, run 4 with `-Force` (e1201210546cfb, job 20261201-210555-861, 21:06) **checked 6, 0 failed: z-64k, z-83, z-hardlinks, z-reparse, z-streams and z-windows-links are all CLEAN, event 55: 0**. So Windows accepts hard links (70 names), the link count of 2 on 8.3 pairs, named streams, symlinks and junctions written by the engine, on 4 KiB and 64 KiB clusters, and the Windows-made links the engine moved and renamed.
 
+### The copy path (Julian: Fix now, e1201210657bc6)
+
+- Built in the app: `platform/host_facts.rs` (`streams`, `link`, `file_id`), `platform/upload.rs` (`plan_sources_with_links`), `state/hfs_writer.rs` (`copy_in`: links, streams of files and folders, hard-linked sets). Details and the AFP layout: design "Changes during build" (the Z copy-path lines).
+- **Unsafe blocks, approved by the lead session (rule 2):** `FindFirstStreamW` / `FindNextStreamW` / `FindClose` (one function, the find handle is closed on every path, the loop is bounded); `DeviceIoControl(FSCTL_GET_REPARSE_POINT)` into a local 16 KiB buffer, parsed in safe code; `GetFileInformationByHandle` into a local struct. Each has its `// SAFETY:` comment. With S5's two, the lane has five.
+- **Checks:** workspace clippy `-D warnings` clean, fmt clean, `cargo test -p disk-atlas` 1,416 passed (13 ignored, the new copy test among them, run with `DISK_ATLAS_NTFS_BASES`); ntfs-3g and Windows (`z-app-copy`, job 20261201-211805-05e, CLEAN, event 55: 0); Linux compile and 6 unit tests of `host_facts.rs` through a stub crate. Advisor call 3 before the commit: Linux dead-code under `-D warnings` (fixed), refusal sites read, the `ntfsfix` boot-sector message traced to the cut, folder streams built.
+- Not done and said so: the macOS and Linux host paths (Unix links, AFP streams) were compiled only on Linux and never driven; a copy from an opened HFS+ or APFS volume is still not offered.
+
 ### Left for Z2 (in this order)
 
-1. NTFS streams and links in the copy path, with the AFP stream mapping (NTFS §11, APFS §6.4): `write_xattr`, `create_link` and `link` now exist; host stream enumeration on Windows is a new `unsafe` (`FindFirstStreamW`) for the lead's approval; a copy between volumes opened in Disk Atlas is still refused (`ROWS_TO_VOLUME`).
+1. (Done in Z, see "The copy path".) Nothing of the copy path is left except its hand-check lines.
 2. Any other pending chkdsk image (`s5b-*`, N7's three, the BitLocker `s5-app-*`); the `z-*` set is settled (see "The z-* chkdsk result").
 3. `cargo test --workspace` once, `graphify update .`.
 4. Dark and light screenshots and the driven passes (ledger 8 to 14), docs site preview, roadmap Y3 entry, `hand-check.md` finished (the line "Streams, hard links, symlinks, junctions written by Disk Atlas" depends on 2).
@@ -56,11 +63,12 @@ fmt (done), clippy, workspace tests, `graphify update .`, the last chkdsk queue 
 - e12011857325db: may a Z3 be added if Z2 cannot finish? **Julian: "add Z3 if needed"** (via the manager). `Final.Units` in `tools/y3/plan.psd1` lists Z and Z2 only: Z2 asks the manager to add Z3 if it needs it.
 
 **Open.**
-- missing: NTFS streams and links in the copy path and the AFP stream mapping (the engine operations exist now) -> Z2
 - unverified: the dark and light screenshots, the driven passes and the measurements of ledger rows 8 to 14 (Permissions at 640 px and its editor, NTFS and APFS confirmations, NTFS writing and the BitLocker flow in the running app, the merged bin view, the bin timings, the GPUI `)` wrap) -> Z2
 - unverified: `cargo test --workspace` once and `graphify update .` -> Z2
 - unverified: `$Q` with `$INDEX_ALLOCATION` on a volume, the journal cost per operation, the free-record probe on a big old volume, and the attribute list of the fragmented-file test seen by chkdsk (ledger 16, 17) -> Z2
 - unverified: the docs site preview and the roadmap's Y3 entry -> Z2
+- unverified: the macOS host copy (`AFP_AfpInfo`, `AFP_Resource`; the 60-byte layout is from documentation, not measured), Unix symlinks into NTFS and `file_id` on Unix: `mac_streams` was never compiled, the Unix paths compiled and unit-tested on Linux only -> hand-check
+- unverified: a Mac reading `AFP_AfpInfo` and `AFP_Resource` back over SMB, and a copy from an opened HFS+ or APFS volume (still refused by `ROWS_TO_VOLUME`, so the design's source case does not exist) -> hand-check
 - unverified: `hand-check.md` is a draft; its streams, links and short-name lines are now backed by chkdsk (`z-*` CLEAN), the copy-path line waits for Z2's first item -> Z2
 - unverified: the co-author strip and the force push of `dev` (e1201163801daf, e1201170324571) -> Julian e1201163801daf
 
