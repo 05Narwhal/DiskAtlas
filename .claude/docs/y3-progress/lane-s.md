@@ -407,3 +407,42 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: S5 (the manager relaunches; by hand: tools\y3\launch-lane.ps1 -Lane S -Unit S5)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## S5, part 9: the rest of the copy carry, the read-only Permissions rows; lane S ends (2026-12-01)
+
+**Done**
+
+- **`atlas-ntfs`** (`main` `5729859`, not pushed): `set_times`, staged in a batch (lane N's `write/*`, one commit). 298 tests with a crash cut and raw-record asserts, clippy, fmt. 10,000 creates with a `set_times` each: 1.249 s against 1.225 s.
+- **Copy into NTFS** now keeps all four dates (folders too) and a sparse file's holes (`platform/host_facts.rs`). A 4 GiB sparse file went into a 128 MB volume in 3 ms.
+- **Bug fixed (since S1):** the read-only Permissions section never showed in the app: `SidecarFs` did not pass `security` on, and it wraps NTFS with the default settings. Seen now, dark and light.
+- **The `)` wrap:** inherited rows read ", inherited from <folder>".
+- **Checks:** `cargo test -p disk-atlas` 1,413 pass (12 ignored), the ignored writer tests pass (14), `disk-atlas-lib --lib` 689 pass, clippy `-D warnings` on both, fmt. Hole detection run on Linux ext4 through a stub crate around the module.
+- **Windows** (admin job 20261201-184512-3a5): `s5-times-usn`, `s5-times-83`, `s5-app-carry` CLEAN with 0 event 55, `created` and `modified` compared by the script (new fields, lane F's file).
+- **For lane N's e1130124104927:** `s5-times-83` has an engine-made Win32 + DOS pair with a stored link count of 1, and Windows' read-only chkdsk is clean on it.
+- **Closed:** copies from a volume opened in Disk Atlas carry nothing because the app refuses them (`ROWS_TO_VOLUME`); §11's sources are host files. S1's `-> Z` item on the Permissions section is down to 640 px and the Advanced rows. N7's confirmation sentence is in `confirm_text_ntfs`.
+- **Rule 7 and rule 2:** `rustix` 1.x is a new direct dependency of the app on Linux and macOS (already in the lock file). Two new `unsafe` blocks (`GetFileInformationByHandleEx`, `FSCTL_QUERY_ALLOCATED_RANGES`), the lane's third and fourth, approved by the lead session.
+
+**Julian, 2026-12-01: do not start lane Z** (still holds; asked through `ask.ps1` before `LANE-DONE`).
+
+**Advisor calls**: 4 (after the reading; before the `atlas-ntfs` commit; before the app commit; at the end).
+
+**Open.**
+- missing: NTFS streams and links in the copy path, and the AFP stream mapping: they need N4's operations (`link`, `create_link`, `write_xattr`), which were never built (N4 did not run again) -> Julian e1130064908225
+- unverified: a copy of a file that is both sparse and compressed lacks Windows' sparse attribute (Windows' own on-disk form not measured) -> hand-check
+- unverified: Windows showing the access and change dates of a copied or dated item (ntfs-3g reads all four) -> hand-check
+- unverified: `platform/host_facts.rs` never built on macOS, and on Linux only as a stub crate, not in the app -> hand-check
+- unverified: GPUI 0.2.2 may wrap before the `)` of any bracketed name, app-wide (not seen in the Permissions rows) -> Z
+- unverified: the Permissions section at 640 px and its Advanced rows -> Z
+- unverified: in the editor, not driven in the app: the push-down job itself, adding by a typed name, owner change, cancelling a running walk, the keyboard path, the 360 px minimum width -> Z
+- unverified: Windows' check only looks for `icacls` lines, not that the old entries are gone after a walk -> Z
+- unverified: the BitLocker flow in the running app (unlock, the offer, the confirmation, "Enable writing", write, turn off), dark and light -> Z
+- unverified: writing a BitLocker partition of a physical disk -> hand-check
+- unverified: NTFS writing driven in the running app (copy in, the idle timer, delete to the bin, restore and empty; the confirmation in light), dark and light -> Z
+- unverified: Windows Explorer listing and restoring an item Disk Atlas binned, and the `$I` size of a binned folder against Windows' -> hand-check
+- unverified: F3's unmount wiring never run on Linux or macOS -> hand-check
+- unverified: the `ntfs_security`, `ntfs_mount` and `ntfs_write` fuzz targets not run after S5 -> Z
+- unverified: the `atlas-ntfs` version bump to 26.0.3-a is uncommitted, and a committed `atlas-ntfs` does not resolve the committed `atlas-fs-core` 26.0.3-a -> hand-check
+
+```
+NEXT: none (lane S is done; Julian: do not start lane Z)
+```
