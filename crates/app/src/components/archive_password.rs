@@ -177,9 +177,7 @@ impl Render for PasswordStrip {
         } else if wrong {
             SharedString::from("Wrong password. Try again.")
         } else if write {
-            SharedString::from(format!(
-                "Password for {name}"
-            ))
+            SharedString::from(format!("Password for {name}"))
         } else if volume {
             SharedString::from(format!("{name} is encrypted."))
         } else {
