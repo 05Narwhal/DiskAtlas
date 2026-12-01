@@ -159,7 +159,16 @@ function Test-Content($root, $e, $fail, $log) {
         }
         foreach ($line in @($f.icacls)) {
             $acl = & icacls.exe $p 2>&1 | Out-String
-            if ($line -and $acl -notlike "*$line*") { $fail.Add("icacls: $($f.path) lacks '$line'") }
+            if ($line -and $acl -notlike "*$line*") { $fail.Add("icacls: $($f.path) lacks '$line'; icacls says: $(($acl -replace '\s+', ' ').Trim())") }
+        }
+        # (Z3) "icaclsAbsent": lines that must NOT be there (an entry that was removed); "owner": the owner Windows reports.
+        foreach ($line in @($f.icaclsAbsent)) {
+            $acl = & icacls.exe $p 2>&1 | Out-String
+            if ($line -and $acl -like "*$line*") { $fail.Add("icacls: $($f.path) still has '$line'") }
+        }
+        if ($f.owner) {
+            $own = (Get-Acl -LiteralPath $p).Owner
+            if ($own -ne $f.owner) { $fail.Add("owner: $($f.path) is '$own', expected '$($f.owner)'") }
         }
         if ($f.reparse) {
             $q = & fsutil.exe reparsepoint query $p 2>&1 | Out-String

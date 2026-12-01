@@ -178,7 +178,7 @@ impl Render for PasswordStrip {
             SharedString::from("Wrong password. Try again.")
         } else if write {
             SharedString::from(format!(
-                "Enter the password of {name} again to write to it."
+                "Password for {name}"
             ))
         } else if volume {
             SharedString::from(format!("{name} is encrypted."))
@@ -200,7 +200,10 @@ impl Render for PasswordStrip {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 this.key_down(event, cx);
             }))
-            .flex_none()
+            // The field gives way before the words do, down to a width that still shows a
+            // password's length (Z3: at the default width the words were cut at 34 characters).
+            .flex_shrink()
+            .min_w(px(120.))
             .w(metrics::PDF_FIELD_WIDTH)
             .h(metrics::PDF_BUTTON)
             .px(space::S8)
@@ -287,7 +290,16 @@ impl Render for PasswordStrip {
                         .into_any_element()
                 }
             } else {
-                div().min_w_0().truncate().child(message).into_any_element()
+                // The strip is narrow next to the field and the buttons: a long name cuts the
+                // words, so hovering shows all of them (Z3).
+                let full = message.clone();
+                div()
+                    .id("password-message")
+                    .min_w_0()
+                    .truncate()
+                    .tooltip(move |_, cx| crate::components::sidebar::tooltip(full.clone(), cx))
+                    .child(message)
+                    .into_any_element()
             })
             .children(hint.map(|hint| {
                 div()

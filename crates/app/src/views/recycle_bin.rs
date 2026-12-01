@@ -669,6 +669,9 @@ impl RecycleBinView {
         div()
             .id(id)
             .cursor_pointer()
+            // One line however narrow the view: at 640 px the headers wrapped to three (Z3).
+            .w_full()
+            .truncate()
             .on_click(cx.listener(move |this, _, _, cx| this.click_column(column, cx)))
             .child(format!("{title}{arrow}"))
             .into_any_element()
