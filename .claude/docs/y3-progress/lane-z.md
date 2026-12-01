@@ -57,7 +57,7 @@ fmt (done), clippy, workspace tests, `graphify update .`, the last chkdsk queue 
 
 **Open.**
 - missing: NTFS streams and links in the copy path and the AFP stream mapping (the engine operations exist now) -> Z2
-- unverified: Windows' check (chkdsk, file stage, event 55) of the six `z-*` images (third run e12012105093c9; chkdsk and the file stage were already clean on all six except the link-target check, now fixed); the link count of 2 on `z-83` (e1130124104927) is settled -> chkdsk
+- unverified: Windows' check (chkdsk, file stage, event 55) of the six `z-*` images (fourth run e1201210546cfb with `-Force`: the third, e12012105093c9, checked 0 images because `check-ntfs.ps1` skips an image whose report is newer than its VHD; chkdsk and the file stage were already clean on all six except the link-target check, now fixed); the link count of 2 on `z-83` (e1130124104927) is settled -> chkdsk
 - unverified: the dark and light screenshots, the driven passes and the measurements of ledger rows 8 to 14 (Permissions at 640 px and its editor, NTFS and APFS confirmations, NTFS writing and the BitLocker flow in the running app, the merged bin view, the bin timings, the GPUI `)` wrap) -> Z2
 - unverified: `cargo test --workspace` once and `graphify update .` -> Z2
 - unverified: `$Q` with `$INDEX_ALLOCATION` on a volume, the journal cost per operation, the free-record probe on a big old volume, and the attribute list of the fragmented-file test seen by chkdsk (ledger 16, 17) -> Z2
