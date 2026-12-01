@@ -168,3 +168,9 @@ Advisor calls: (1) after the reading: one-change images before any structure cod
 - missing: one line for the NTFS confirmation (lane S's text): a volume whose `$LogFile` is already all `0xFF` (made by mkntfs, ntfsfix or ntfs-3g) shows no files on a read-only Windows attach until Windows mounts it read-write -> S5
 - unverified: that Windows itself puts attribute flag `0x0001` on a resident file's `$DATA` in a compressed folder (Windows reads ours as compressed and chkdsk is clean; no Windows-made file of that shape was seen) -> chkdsk
 - unverified: the `ntfs_write` fuzz target not run again after N7 (no parser changed; the writer does less than before) -> Z
+
+## N7: reopened by the supervisor after LANE-DONE (no new work)
+
+N7 passed its hand-off check on 2026-12-01 at 12:01. At 13:09 the supervisor logged this pane as "running again after LANE-DONE" and then asked for a new entry. The session that got that message started from `/clear` and found no further N7 work to do: no code, test, image or design change. This entry only answers the check. The N7 entry above and its Open block stand unchanged, and its four items are already in the carry ledger, so they are not listed twice.
+
+**Open.** none
