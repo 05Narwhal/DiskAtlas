@@ -98,3 +98,19 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: none (Y3 final check: Julian answers the review event "Done")
 MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 ```
+
+## Z2: reopened after LANE-DONE (2026-12-01, no new Z2 work)
+
+Z2 passed its hand-off check at 21:41. At 21:45 the supervisor logged this pane as "running again after LANE-DONE" because the lane manager sent two messages: Julian's answers (the docs preview and `hand-check.md` review: not yet, at the end; the four Y3 worktrees: kept until he has reviewed them, nothing removed) and a request to list what a Z3 unit would have to finish. The session answered both and changed no code, image, design or doc. The Z2 entry above and its Open block stand unchanged; the list for a Z3 went to the manager as a message and nothing in it was built.
+
+**Open.**
+- unverified: the multi-step driven passes in the running app (NTFS copy in, idle timer, delete, restore, empty; the BitLocker flow; the Permissions editor push-down, typed name, owner change, cancel, keyboard, 360 and 640 px; the merged bin at 640 px with a writable disk's rows) -> hand-check
+- unverified: the 10,000-item host bin timing, `$Q` with `$INDEX_ALLOCATION`, the journal cost per operation, the free-record probe on a big old volume, the attribute list of the fragmented-file image seen by chkdsk -> hand-check
+- unverified: the volume row's chips shorten to "Writin…" at the default sidebar width -> hand-check
+- unverified: the macOS host copy and the Mac APFS run, the Linux paths, a Mac reading `AFP_AfpInfo` and `AFP_Resource` over SMB (hand-check rows 15 to 24) -> hand-check
+- unverified: the uncommitted `atlas-ntfs` version bump to 26.0.3-a (hand-check row 25) -> hand-check
+
+```
+NEXT: none (Y3 final check: Julian answers the review event "Done")
+MODEL: sonnet   ADVISOR: opus   EFFORT: medium
+```
