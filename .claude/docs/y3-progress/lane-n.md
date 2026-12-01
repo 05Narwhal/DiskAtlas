@@ -157,7 +157,7 @@ Built in `atlas-ntfs` (sibling worktree `atlas-ntfs-y3n`, branch `y3-n-ntfs`, co
 - **`tools/y3/check-ntfs.ps1`** (lane F's file, edited under this unit, commit `889f42e`): event 55 counted per image (any fails it, `events55` in `result.json`), the reason of a missing file, `-ReadWrite` and `-Keep`.
 - Tests: 267 in the crate (new: the log is byte for byte unchanged after operations on both clean forms; the resident flag both ways), clippy `-D warnings` and fmt clean; the crash cuts run over the untouched log. `write::n7_tests` keeps the image makers.
 - Windows (admin lane): all ten rebuilt images (`n3-*` with both BitLocker ones through `BitLockerTarget`, `n5-*`, `n6-*`) are CLEAN with 0 events and a passing file stage, **read-only and on a read-write copy**. ntfs-3g (WSL): `ntfsfix -n` clean, all 32 file hashes of `n5-base-4k` and `n5-compressed-folder` match.
-- In Disk Atlas against the new crate: `cargo check --workspace`, the `disk-atlas-lib` tests filtered by `ntfs` (4) and `writable` (17) pass. The fuzz target was not run again (no parser changed).
+- In Disk Atlas against the new crate: `cargo check --workspace`, the `disk-atlas-lib` tests filtered by `ntfs` (4) and `writable` (17) pass. The fuzz target was not run again (Open).
 - **Settles earlier items owned by `chkdsk`:** N3's file stage (hashes, names, sizes) and the multi-level folder against Windows (N2's fill test); N5's Windows reading of hashes and the `Compressed` / `SparseFile` attributes and the compressed extents; N6's chkdsk and `usn` reason strings on `n6-*`; lane S's event-55 item (`-> N7`).
 - The 63 "Bad FRS" events of 2026-11-30 07:47 were from images rewritten two minutes later; not seen again.
 
@@ -167,3 +167,4 @@ Advisor calls: (1) after the reading: one-change images before any structure cod
 - unverified: `s4-bin-empty` and `s4-bin-restore` were written by S4's bin code with the old writer: rebuild with the fixed engine and recheck read-only -> S5
 - missing: one line for the NTFS confirmation (lane S's text): a volume whose `$LogFile` is already all `0xFF` (made by mkntfs, ntfsfix or ntfs-3g) shows no files on a read-only Windows attach until Windows mounts it read-write -> S5
 - unverified: that Windows itself puts attribute flag `0x0001` on a resident file's `$DATA` in a compressed folder (Windows reads ours as compressed and chkdsk is clean; no Windows-made file of that shape was seen) -> chkdsk
+- unverified: the `ntfs_write` fuzz target not run again after N7 (no parser changed; the writer does less than before) -> Z
