@@ -252,11 +252,12 @@ pub fn security_facts(descriptor: &Descriptor, folder: bool, lookup: &Lookup) ->
                         })
                         .find_map(|a| edit::inherited_from(a, &chain, folder))
                         .and_then(|i| ancestors.get(i));
+                    // No brackets: GPUI 0.2.2 may wrap a closing one onto a line of its own.
                     match from {
                         Some(folder) => {
-                            value.push_str(&format!(" (inherited from {})", folder.name));
+                            value.push_str(&format!(", inherited from {}", folder.name));
                         }
-                        None => value.push_str(" (inherited)"),
+                        None => value.push_str(", inherited"),
                     }
                 }
                 let fact =
@@ -367,7 +368,7 @@ mod tests {
         assert_eq!(value(&rows, "SYSTEM"), Some("Allow: Full control"));
         assert_eq!(
             value(&rows, "Users"),
-            Some("Allow: Read & execute (inherited)")
+            Some("Allow: Read & execute, inherited")
         );
         assert_eq!(value(&rows, "Everyone"), Some("Deny: Special"));
         assert!(value(&rows, "Inheritance").unwrap().starts_with("Off"));
@@ -539,7 +540,7 @@ mod tests {
         let users_row = rows.iter().find(|f| f.label.as_ref() == "Users").unwrap();
         assert_eq!(
             users_row.value.as_ref(),
-            "Allow: Read & execute (inherited from Projects)"
+            "Allow: Read & execute, inherited from Projects"
         );
         assert!(users_row.muted, "inherited rows are greyed");
         assert!(

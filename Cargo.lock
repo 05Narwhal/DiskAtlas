@@ -2107,6 +2107,7 @@ dependencies = [
  "quick-xml 0.41.0",
  "raw-window-handle",
  "resvg",
+ "rustix 1.1.6",
  "serde_json",
  "sha2 0.10.9",
  "syntect",

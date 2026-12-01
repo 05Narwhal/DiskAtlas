@@ -27,7 +27,8 @@
         "absent": [ "deleted/file.txt" ],
         "usn": [ "FILE_CREATE", "FILE_DELETE" ] }
     "links" is the hard-link count, "icacls" lines must each appear in icacls output, "usn" reasons must
-    appear in `fsutil usn readjournal`.
+    appear in `fsutil usn readjournal`. "created" and "modified" (optional, in files[]) are FILETIME numbers
+    (100 ns since 1601, UTC) that Windows must show for the item.
   * chkdsk is judged by its exit code (0 = clean), never by its text, so a non-English Windows works.
   * (N7) chkdsk exit 0 is not enough: every NTFS event 55 (corruption discovered) the System log gets between the
     attach and 3 s after the dismount fails the image. result.json has the count in "events55".
@@ -127,6 +128,8 @@ function Test-Content($root, $e, $fail, $log) {
         try { $it = Get-Item -LiteralPath $p -Force -ErrorAction Stop }
         catch { $fail.Add(('missing: {0} (0x{1:X8} {2})' -f $f.path, $_.Exception.HResult, $_.Exception.Message)); continue }
         if ($null -ne $f.size -and -not $it.PSIsContainer -and $it.Length -ne $f.size) { $fail.Add("size: $($f.path) is $($it.Length), expected $($f.size)") }
+        if ($f.created -and $it.CreationTimeUtc.ToFileTimeUtc() -ne [long]$f.created) { $fail.Add("created: $($f.path) is $($it.CreationTimeUtc.ToFileTimeUtc()), expected $($f.created)") }
+        if ($f.modified -and $it.LastWriteTimeUtc.ToFileTimeUtc() -ne [long]$f.modified) { $fail.Add("modified: $($f.path) is $($it.LastWriteTimeUtc.ToFileTimeUtc()), expected $($f.modified)") }
         if ($f.sha256 -and -not $it.PSIsContainer) {
             try {
                 $h = (Get-FileHash -LiteralPath $p -Algorithm SHA256 -ErrorAction Stop).Hash

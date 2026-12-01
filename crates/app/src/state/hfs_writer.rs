@@ -35,9 +35,11 @@ use disk_atlas_lib::fs::bin_items::{BinEntry, Clash, Restored};
 use disk_atlas_lib::fs::ntfs::security::below::{Below, BelowReport, apply_below};
 use disk_atlas_lib::fs::{
     Allowed, ApplySecurity, DirBatch, DirProgress, EntryFlags, FileAttributes, FileSystem,
-    FileSystemWrite, LinkKind, NewFile, NewTimes, NodeId, NodeKind, Timestamp, WriteSupport,
+    FileSystemWrite, LinkKind, NewFile, NewTimes, NodeId, NodeKind, SetTimes, Timestamp,
+    WriteSupport,
 };
 
+use crate::platform::host_facts::{self, SkipHoles};
 use crate::platform::upload::{
     CopyInProgress, CopyInReport, MAX_NAME_TRIES, Plan, PlanLimits, fold, free_name, host_error,
     limit_error, plan_sources,
@@ -383,14 +385,17 @@ impl HfsWriter {
         self.dirty.store(true, Ordering::Release);
         let mut made: Vec<Option<NodeId>> = Vec::with_capacity(plan.items.len());
         let mut done = 0u64;
-        // An NTFS volume also keeps the creation date, the attributes and the compression
-        // (`y3-ntfs-write.md` section 11). The other formats take what they took before.
+        // An NTFS volume also keeps the four dates, the attributes, the compression and the holes
+        // of a sparse file (`y3-ntfs-write.md` section 11). The other formats take what they took
+        // before.
         let ntfs = self.fs.info().format == Some("NTFS");
         // One commit for many files, not one per file (`FileSystemWrite::batch`): what is
         // finished when a cancel or an error ends the loop is committed too.
         writer.batch(&mut |w| {
-            // Set once a folder is filled: a compressed folder's flag is inherited.
+            // Set once a folder is filled: a compressed folder's flag is inherited, and every
+            // item made inside a folder changes its dates.
             let mut folder_attributes: Vec<(NodeId, u32)> = Vec::new();
+            let mut folder_times: Vec<(NodeId, SetTimes)> = Vec::new();
             for (index, item) in plan.items.iter().enumerate() {
                 let name = names.get(index).map_or("", String::as_str);
                 let parent = match item.parent {
@@ -417,7 +422,14 @@ impl HfsWriter {
                 let node = if item.is_dir {
                     let host = ntfs.then(|| std::fs::metadata(&item.path).ok()).flatten();
                     let times = host.as_ref().map(host_times).unwrap_or_default();
+                    let dates = ntfs
+                        .then(|| host_facts::open_folder(&item.path).ok())
+                        .flatten()
+                        .map(|folder| host_facts::times(&folder));
                     let node = w.create_dir(parent, name, &times)?;
+                    if let Some(dates) = dates {
+                        folder_times.push((node, dates));
+                    }
                     // A folder without one of these keeps what the volume gave it.
                     if let Some(bits) = host.as_ref().and_then(host_attributes)
                         && bits & !FileAttributes::ARCHIVE != 0
@@ -434,6 +446,12 @@ impl HfsWriter {
                     if !ntfs {
                         times.created = None;
                     }
+                    // Asked before the file is read, which may move its access date.
+                    let dates = ntfs.then(|| host_facts::times(&file));
+                    let holes = match &host {
+                        Some(md) if ntfs => host_facts::holes(&file, md, item.size),
+                        _ => Vec::new(),
+                    };
                     let mut reader = BufReader::with_capacity(256 * 1024, file);
                     let (base, files) = (done, report.files);
                     let mut sent_progress = |sent: u64| {
@@ -443,7 +461,7 @@ impl HfsWriter {
                             ControlFlow::Break(())
                         }
                     };
-                    let node = if ntfs {
+                    let node = if let Some(dates) = dates {
                         let attributes = host.as_ref().and_then(host_attributes);
                         let compressed =
                             attributes.is_some_and(|a| a & FileAttributes::COMPRESSED != 0);
@@ -452,9 +470,22 @@ impl HfsWriter {
                             times,
                             attributes: attributes.map(FileAttributes),
                             compress: compressed.then_some(true),
-                            ..NewFile::default()
+                            holes,
                         };
-                        w.create_file_with(parent, name, &mut reader, &spec, &mut sent_progress)?
+                        let node = if spec.holes.is_empty() {
+                            w.create_file_with(
+                                parent,
+                                name,
+                                &mut reader,
+                                &spec,
+                                &mut sent_progress,
+                            )?
+                        } else {
+                            let mut data = SkipHoles::new(reader, spec.len, &spec.holes);
+                            w.create_file_with(parent, name, &mut data, &spec, &mut sent_progress)?
+                        };
+                        set_dates(w, node, &dates)?;
+                        node
                     } else {
                         let len = item.size;
                         w.create_file(parent, name, &mut reader, len, &times, &mut sent_progress)?
@@ -472,6 +503,10 @@ impl HfsWriter {
                 if let Err(error) = w.set_attributes(node, FileAttributes(bits)) {
                     tracing::warn!(%error, "a copied folder kept its default attributes");
                 }
+            }
+            // Last, the deeper folders first: nothing after this changes them.
+            for (node, dates) in folder_times.iter().rev() {
+                set_dates(w, *node, dates)?;
             }
             Ok(())
         })?;
@@ -787,6 +822,19 @@ impl Drop for HfsWriter {
         {
             tracing::warn!(%error, "closing a written volume on drop failed");
         }
+    }
+}
+
+/// Gives a copied item its dates. An item the volume refuses to date keeps those of the copy.
+/// Any other failure ends the copy: in a batch it may have dropped what was not yet committed.
+fn set_dates(w: &dyn FileSystemWrite, node: NodeId, dates: &SetTimes) -> Result<()> {
+    match w.set_times(node, dates) {
+        // Both are said before anything is staged.
+        Err(error @ (Error::Unsupported(_) | Error::ReadOnly { .. })) => {
+            tracing::warn!(%error, "a copied item kept the dates of the copy");
+            Ok(())
+        }
+        other => other,
     }
 }
 
@@ -1633,6 +1681,8 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("one.txt"), b"first").unwrap();
         std::fs::write(folder.join("two.bin"), vec![9u8; 70_000]).unwrap();
+        std::fs::create_dir(folder.join("Old")).unwrap();
+        std::fs::write(folder.join("Old").join("deep.txt"), b"deep").unwrap();
         // A hidden, read-only file with old dates keeps them.
         let marked = folder.join("one.txt");
         let then = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
@@ -1641,7 +1691,18 @@ mod tests {
             use std::os::windows::fs::FileTimesExt;
             let times = std::fs::FileTimes::new()
                 .set_created(then)
-                .set_modified(then);
+                .set_modified(then)
+                .set_accessed(then);
+            // Sparse files: 4 GiB with two short stretches of data, and a small compressed one.
+            // The volume is far smaller than the first, so only its holes let it fit.
+            sparse_file(&folder.join("sparse.bin"), SPARSE_LEN, &[0, 3 << 30]);
+            sparse_file(&folder.join("both.bin"), 1 << 20, &[0, 700 << 10]);
+            let packed = std::process::Command::new("compact")
+                .args(["/c", "/q"])
+                .arg(folder.join("both.bin"))
+                .output()
+                .unwrap();
+            assert!(packed.status.success(), "{packed:?}");
             let file = File::options().write(true).open(&marked).unwrap();
             file.set_times(times).unwrap();
             drop(file);
@@ -1663,10 +1724,28 @@ mod tests {
                     .unwrap();
                 assert!(run.status.success(), "{run:?}");
             }
+            // The folders' dates, once nothing more is made inside them.
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+            };
+            for path in [folder.join("Old"), folder.clone()] {
+                let handle = std::fs::OpenOptions::new()
+                    .access_mode(FILE_WRITE_ATTRIBUTES)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                    .open(path)
+                    .unwrap();
+                handle.set_times(times).unwrap();
+            }
         }
+        let started = std::time::Instant::now();
         let report = writer
             .copy_in(root, std::slice::from_ref(&folder), &|_| true)
             .unwrap();
+        #[allow(clippy::print_stdout)] // The measurement (rule 5).
+        {
+            println!("copy in with a 4 GiB sparse file: {:?}", started.elapsed());
+        }
         #[cfg(windows)]
         std::process::Command::new("attrib")
             .args(["-R", "-H"])
@@ -1674,7 +1753,8 @@ mod tests {
             .status()
             .unwrap();
         std::fs::remove_dir_all(&host).unwrap();
-        assert_eq!((report.files, report.folders), (2, 1), "{report:?}");
+        let files = if cfg!(windows) { 5 } else { 3 };
+        assert_eq!((report.files, report.folders), (files, 2), "{report:?}");
         let album = fs.lookup(root, "Album").unwrap().unwrap();
         assert!(fs.lookup(album, "two.bin").unwrap().is_some());
         #[cfg(windows)]
@@ -1683,7 +1763,33 @@ mod tests {
             let md = fs.metadata(one).unwrap();
             let then = Some(Timestamp::from_system_time(then));
             assert_eq!((md.created, md.modified), (then, then));
+            assert_eq!(md.accessed, then);
             assert!(md.flags.contains(EntryFlags::HIDDEN), "{:?}", md.flags);
+            // A folder keeps the dates it had, although it was filled after it was made.
+            let old = fs.lookup(album, "Old").unwrap().unwrap();
+            for folder in [album, old] {
+                let md = fs.metadata(folder).unwrap();
+                assert_eq!((md.created, md.modified), (then, then));
+            }
+            for (name, len, offsets) in [
+                ("sparse.bin", SPARSE_LEN, [0, 3u64 << 30]),
+                ("both.bin", 1 << 20, [0, 700 << 10]),
+            ] {
+                let node = fs.lookup(album, name).unwrap().unwrap();
+                let runs = fs.extents(node, disk_atlas_lib::fs::Stream::Data).unwrap();
+                let held: u64 = runs.iter().map(|run| run.len).sum();
+                let data = fs.open(node, disk_atlas_lib::fs::Stream::Data).unwrap();
+                assert_eq!(data.len(), len, "{name}");
+                assert!(held < len, "{name}: {held} bytes held, {runs:?}");
+                let mut got = vec![0u8; SPARSE_STRETCH];
+                for at in offsets {
+                    data.read_bulk(at, &mut got).unwrap();
+                    assert!(got == stretch(at), "{name} at {at}");
+                }
+                // In a hole: zeros.
+                data.read_bulk(200 << 10, &mut got).unwrap();
+                assert!(got.iter().all(|&byte| byte == 0), "{name}");
+            }
             // Compressed on the host, so compressed here: its runs hold less than its length.
             let two = fs.lookup(album, "two.bin").unwrap().unwrap();
             let runs = fs.extents(two, disk_atlas_lib::fs::Stream::Data).unwrap();
@@ -1706,6 +1812,11 @@ mod tests {
         assert!(dirty(), "set while writing");
         assert!(writer.close_if_idle(Duration::ZERO).unwrap());
         assert!(!dirty(), "clear after an idle close");
+        // `Y3_S5_QUEUE=<dir>`: what was copied goes to Windows' own check too.
+        #[cfg(windows)]
+        if let Some(queue) = std::env::var_os("Y3_S5_QUEUE") {
+            queue_the_copy(std::path::Path::new(&queue), &image, at, &target.snapshot());
+        }
         writer.create_folder(root, "after idle").unwrap();
         assert!(dirty(), "set again by the next write");
         assert!(writer.close_if_idle(Duration::ZERO).unwrap());
@@ -1741,6 +1852,91 @@ mod tests {
             disk_atlas_lib::io::block::MemSource::new(target.snapshot()),
         ));
         assert!(report.is_clean(), "{:?}", report.problems);
+    }
+
+    const SPARSE_LEN: u64 = 4 << 30;
+    const SPARSE_STRETCH: usize = 40_000;
+
+    /// The data written at `at` of a test sparse file.
+    fn stretch(at: u64) -> Vec<u8> {
+        (0..SPARSE_STRETCH as u64)
+            .map(|i| (at + i).wrapping_mul(31).to_le_bytes()[0] | 1)
+            .collect()
+    }
+
+    /// A sparse host file of `len` bytes with a stretch of data at each of `offsets`.
+    #[cfg(windows)]
+    fn sparse_file(path: &std::path::Path, len: u64, offsets: &[u64]) {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut file = File::create(path).unwrap();
+        let flag = std::process::Command::new("fsutil")
+            .args(["sparse", "setflag"])
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(flag.status.success(), "{flag:?}");
+        file.set_len(len).unwrap();
+        for &at in offsets {
+            file.seek(SeekFrom::Start(at)).unwrap();
+            file.write_all(&stretch(at)).unwrap();
+        }
+    }
+
+    /// The volume as it is now, back in its disk image, with what Windows should see in it.
+    #[cfg(windows)]
+    fn queue_the_copy(queue: &std::path::Path, image: &[u8], at: usize, volume: &[u8]) {
+        use sha2::{Digest, Sha256};
+        let mut whole = image.to_vec();
+        whole[at..at + volume.len()].copy_from_slice(volume);
+        std::fs::write(queue.join("s5-app-carry.vhd"), whole).unwrap();
+        // 2001-09-09, the dates the host items had, in FILETIME ticks.
+        let dated = "\"created\": 126444736000000000, \"modified\": 126444736000000000";
+        let hash: String = {
+            let mut both = vec![0u8; 1 << 20];
+            for at in [0usize, 700 << 10] {
+                both[at..at + SPARSE_STRETCH].copy_from_slice(&stretch(at as u64));
+            }
+            Sha256::digest(&both)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
+        };
+        // `both.bin` was sparse and compressed on the host. The writer leaves its holes out but
+        // marks it compressed only.
+        let files = [
+            format!("{{ \"path\": \"Album\", {dated} }}"),
+            format!("{{ \"path\": \"Album/Old\", {dated} }}"),
+            format!(
+                "{{ \"path\": \"Album/one.txt\", \"size\": 5, {dated}, \"attributes\": [\"Hidden\", \"ReadOnly\"] }}"
+            ),
+            r#"{ "path": "Album/two.bin", "size": 70000, "attributes": ["Compressed"] }"#
+                .to_owned(),
+            format!(
+                "{{ \"path\": \"Album/sparse.bin\", \"size\": {SPARSE_LEN}, \"attributes\": [\"SparseFile\"] }}"
+            ),
+            format!(
+                "{{ \"path\": \"Album/both.bin\", \"size\": 1048576, \"sha256\": \"{hash}\", \"attributes\": [\"Compressed\"] }}"
+            ),
+        ];
+        std::fs::write(
+            queue.join("s5-app-carry.expect.json"),
+            format!(
+                "{{
+  \"name\": \"s5-app-carry\",
+  \"unit\": \"S5\",
+  \"note\": \"a host folder copied in by the app: dates, attributes, compression, sparse files\",
+  \"files\": [
+    {}
+  ]
+}}
+",
+                files.join(
+                    ",
+    "
+                )
+            ),
+        )
+        .unwrap();
     }
 
     /// Permissions through the app's writer, on a copy of a Windows-made volume in memory.

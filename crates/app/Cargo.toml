@@ -77,6 +77,12 @@ embed-resource.workspace = true
 # wrote it; the API (`get`, `set`, `remove` on a path and a name) is the same as 0.2.
 xattr = "1"
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+# SEEK_DATA / SEEK_HOLE without `unsafe`, for the holes of a sparse file copied into NTFS
+# (`platform/host_facts.rs`, Y3 S5). MIT OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception, 1.1.x,
+# already in the lock file. Not built on the Windows machine that wrote it.
+rustix = { version = "1", features = ["fs"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # The FileChooser portal service (`portal.rs`).
 zbus.workspace = true
