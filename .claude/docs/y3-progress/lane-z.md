@@ -76,3 +76,25 @@ fmt (done), clippy, workspace tests, `graphify update .`, the last chkdsk queue 
 NEXT: Z2 (the manager relaunches; by hand: tools\y3\launch-lane.ps1 -Lane F -Unit Z2)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## Z2: the final checks (2026-12-01)
+
+- **Tests:** `cargo test --workspace`: 2,143 passed, 0 failed, 64 ignored (10 test binaries; the `atlas-*` crates sit outside this workspace, so their runs are Z's: `atlas-ntfs` 327 passed, 35 `apfsck` harnesses). `graphify update .` done.
+- **Chkdsk queue:** nothing pending. Every queued image has a CLEAN report with event 55: 0 (`z-*` six, `z-app-copy`, `s5b-*`, `s5-app-*`, `n3`/`n5`/`n6`, `s4-bin-*`, `f4-*`). `s5-cross`, `s5-push` and `s5-set` show FAILED from 12:31: that was the `icacls` check on SID names, the images were remade as `s5b-cross`, `s5b-push`, `s5b-set` (CLEAN at 12:56) and the old three are not part of the final queue.
+- **Screens** (debug build, scratch profile `profiles\z2`, scratch copies of `z-app-copy` and `a3-base`, no real disk; shots in `X:\disk-atlas-testing\shots-z\z2-*.png`): NTFS and APFS "Enable writing" confirmations and "writing on" in dark; the same in light; Properties with the Permissions section in dark and light. The APFS confirmation says Apple's First Aid has not signed the writer off. The Properties window opened at 422 px, no `)` wrap seen. The app was closed, the lock removed, the scratch copies deleted.
+- **Docs site** (`Websites\Vite\disk-atlas-website`, commit on its `main`, no trailer): the formats lead and the privacy card now say HFS, HFS+, NTFS (BitLocker once unlocked) and APFS can be written behind Experimental, APFS without a Mac run. `yarn lint` and `yarn build` pass. **Preview:** https://disk-atlas-o2n8oc6ny-jl-studios.vercel.app (not production). The generated crate API descriptions (`atlas-ntfs`, `atlas-apfs` "Read ...") are not changed.
+- **Roadmap:** Y3 entry added. **`hand-check.md`** is final (32 lines).
+- **Ledger:** 8 done in dark and light for the confirmations and Properties, rest to hand-check rows 28 to 30; 9, 10, 11, 12 to rows 26 to 29; 13 not measured (hand-check row 29, not built on the real bin); 14 not seen (row 28); 15 row 32; 16, 17 row 31; 20 closed (0 trailer lines on branches and remotes; backups under `refs/backup/`).
+- **Advisor calls:** 2 (before the UI pass: fix the website trailer, close the strip item, keep the UI pass to static screens; none after).
+
+**Open.**
+- unverified: the multi-step driven passes in the running app (NTFS copy in, idle timer, delete, restore, empty; the BitLocker flow; the Permissions editor push-down, typed name, owner change, cancel, keyboard, 360 and 640 px; the merged bin at 640 px with a writable disk's rows) -> hand-check
+- unverified: the 10,000-item host bin timing, `$Q` with `$INDEX_ALLOCATION`, the journal cost per operation, the free-record probe on a big old volume, the attribute list of the fragmented-file image seen by chkdsk -> hand-check
+- unverified: the volume row's chips shorten to "Writin…" at the default sidebar width -> hand-check
+- unverified: the macOS host copy and the Mac APFS run, the Linux paths, a Mac reading `AFP_AfpInfo` and `AFP_Resource` over SMB (see hand-check rows 15 to 24) -> hand-check
+- unverified: the uncommitted `atlas-ntfs` version bump to 26.0.3-a (hand-check row 25) -> hand-check
+
+```
+NEXT: none (Y3 final check: Julian answers the review event "Done")
+MODEL: sonnet   ADVISOR: opus   EFFORT: medium
+```

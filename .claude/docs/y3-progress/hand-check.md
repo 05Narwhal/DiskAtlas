@@ -1,6 +1,6 @@
 # Y3 hand-check (Julian)
 
-**Draft (unit Z, 2026-12-01).** Z2 finishes it: lines marked *(pending)* depend on work still running.
+**Final (unit Z2, 2026-12-01).** Screens seen on scratch images in dark and light: the NTFS and APFS confirmations, "writing on", and Properties with the Permissions section (width 422 px). Everything that needs several steps in the running app is a line below.
 
 All writing stays behind Settings → Experimental features: off, foreign volumes are read-only and "Enable writing" is hidden. Never check writing on a disk you care about: use images and scratch disks. Check screens in dark and light.
 
@@ -10,7 +10,7 @@ All writing stays behind Settings → Experimental features: off, foreign volume
 |---|---|
 | 1 | Make a scratch VHD, take its volume offline for Disk Atlas, Enable writing: the confirmation reads well (it says a volume whose `$LogFile` is all `0xFF` shows no files on a read-only attach until Windows mounts it read-write). |
 | 2 | Copy files and folders in: Windows lists them with the same sizes, hashes and all four dates; a sparse file stays sparse. A file that is both sparse and compressed lacks Windows' sparse attribute (known, not measured). |
-| 3 | Streams, hard links, symlinks, junctions written by Disk Atlas open correctly in Windows (chkdsk and the file stage are clean on the six `z-*` images; look at them in Explorer once). |
+| 3 | Streams, hard links, symlinks, junctions written by Disk Atlas open correctly in Windows (chkdsk and the file stage are clean on the six `z-*` images and on `z-app-copy`, which the app's copy path wrote from a host folder with streams, links and a hard-linked set; look at them in Explorer once). |
 | 4 | Compressed folder and compressed files: Windows shows them as compressed and reads them. Not seen on a Windows-made volume: attribute flag `0x0001` on a small file inside a compressed folder. |
 | 5 | Delete: the item shows in Explorer's Recycle Bin and restores from there, and the size shown for a binned folder is sensible. |
 | 6 | Permissions tab: names and rights match `icacls`; the editor's changes and "replace all child permissions" leave only the new entries. |
@@ -60,4 +60,11 @@ All writing stays behind Settings → Experimental features: off, foreign volume
 | # | Check |
 |---|---|
 | 25 | The `atlas-ntfs` version bump to 26.0.3-a is uncommitted, so a committed `atlas-ntfs` does not resolve the committed `atlas-fs-core`. |
-| 26 | The co-author strip and the force push of `dev` are yours to run (the script is prepared). |
+| 26 | Not seen: a long idle in the NTFS app flow (the idle timer that turns writing off), copy in through the app's UI, delete to the bin, restore, empty (all ran through the engine and the queue images, never driven by clicks on a window). |
+| 27 | Not driven: the BitLocker flow in the app (unlock, the offer, the confirmation, Enable writing, write, turn off), dark and light. Its images (`s5-app-bitlocker-*`) are CLEAN in Windows. |
+| 28 | Not driven: the Permissions editor's push-down job, add by typed name, owner change, cancel a running walk, keyboard path, and the Properties window at 360 px and at 640 px (the window opened at 422 px; the ) of a bracketed name never wrapped in the rows seen). |
+| 29 | Not driven: the merged Recycle Bin with a writable disk's rows (restore, delete, empty, the clash prompt) and at 640 px; the bin of 10,000 items (first rows' time) needs a big bin and was not built on your real one. |
+| 30 | Seen once: the sidebar row of a volume with writing on shortens to "Writin…" and "N…" / "AP…" at the default sidebar width. Decide if that is acceptable. |
+| 31 | Not measured: `` with `` on a volume, the journal cost per operation, the mount cost of the free-record probe on a big old volume, and an attribute list on the fragmented-file image as chkdsk sees it (no such image is in the queue). |
+| 32 | `check-ntfs.ps1` only looks for `icacls` lines, not that old entries are gone after a permission walk; compare `icacls` before and after by hand (row 6). |
+
