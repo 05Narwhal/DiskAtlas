@@ -100,6 +100,7 @@ fn kind_icon(kind: Kind) -> Icon {
         Kind::Extract => Icon::FolderOpen,
         Kind::Compress => Icon::Compress,
         Kind::CopyIn => Icon::Phone,
+        Kind::Permissions => Icon::Properties,
     }
 }
 

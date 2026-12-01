@@ -189,7 +189,9 @@ impl PropertiesView {
             self.stops
                 .entry(Stop::Head(*id))
                 .or_insert_with(|| cx.focus_handle().tab_stop(true));
-            if matches!(section, SectionState::Checksum(_)) && !state.is_collapsed(*id) {
+            let acts = matches!(section, SectionState::Checksum(_))
+                || (*id == SectionId::Permissions && state.can_edit_permissions(cx));
+            if acts && !state.is_collapsed(*id) {
                 self.stops
                     .entry(Stop::Action(*id))
                     .or_insert_with(|| cx.focus_handle().tab_stop(true));
@@ -579,6 +581,28 @@ impl PropertiesView {
         }
     }
 
+    /// The button under the permissions of an item that can be edited.
+    fn render_edit_permissions(&self, colors: &Colors, cx: &Context<Self>) -> Div {
+        let open = |this: &mut Self, cx: &mut Context<Self>| {
+            if let Some(request) = this.state.read(cx).editor_request(cx) {
+                crate::views::permissions_editor::open(request, cx);
+            }
+        };
+        let button = Self::text_button(
+            "properties-edit-permissions",
+            "Edit permissions…",
+            self.stops.get(&Stop::Action(SectionId::Permissions)),
+            *colors,
+        )
+        .on_action(cx.listener(move |this, _: &controls::Press, _, cx| open(this, cx)))
+        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            if !event.is_keyboard() {
+                open(this, cx);
+            }
+        }));
+        div().flex().flex_row().child(button)
+    }
+
     /// One section: its head, then what its state says.
     fn render_section(
         &self,
@@ -619,11 +643,16 @@ impl PropertiesView {
                     let share = (used as f64 / total as f64) as f32;
                     body = body.child(Self::bar(&[(0.0, share)], colors.well, colors.ink3));
                 }
-                body.children(
+                let body = body.children(
                     rows.iter()
                         .enumerate()
                         .map(|(index, fact)| self.render_fact(id, index, fact, colors, cx)),
-                )
+                );
+                if id == SectionId::Permissions && state.can_edit_permissions(cx) {
+                    body.child(self.render_edit_permissions(colors, cx))
+                } else {
+                    body
+                }
             }
         };
         Some(body)

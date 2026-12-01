@@ -339,6 +339,14 @@ impl Draft {
         matches!(self.draft.dacl, AclSlot::Null | AclSlot::Absent)
     }
 
+    /// The volume's list is not in the canonical order: editing it re-orders it.
+    pub fn unordered(&self) -> bool {
+        self.original
+            .dacl
+            .acl()
+            .is_some_and(|acl| !acl.is_canonical())
+    }
+
     /// There is something to apply.
     pub fn changed(&self) -> bool {
         self.replace || self.draft != self.original

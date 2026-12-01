@@ -874,6 +874,14 @@ impl Sources {
         }
     }
 
+    /// True while the volume `id` is an NTFS volume with writing on: its permissions can be
+    /// edited.
+    pub fn writes_ntfs(&self, id: SourceId) -> bool {
+        self.writing
+            .get(&id)
+            .is_some_and(|writing| writing.content == Content::Ntfs)
+    }
+
     /// True while writing is on for a volume of the disk `disk`.
     pub fn disk_is_writing(&self, disk: DiskId) -> bool {
         self.writing.keys().any(|id| {

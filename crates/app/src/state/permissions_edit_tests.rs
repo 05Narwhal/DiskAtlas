@@ -189,7 +189,8 @@ fn a_list_nobody_edited_keeps_its_order() {
         allow(0, rights::READ, users()),
         Ace::new(ace_type::DENIED, 0, 0x2, everyone()),
     ];
-    let mut draft = Draft::new(descriptor(aces.clone()), false, None);
+    let mut draft = Draft::new(descriptor(aces), false, None);
+    assert!(draft.unordered() && !one(rights::READ, false).unordered());
     draft.set_owner(everyone());
     let written = Descriptor::parse(&draft.bytes().unwrap()).unwrap();
     let types: Vec<u8> = written

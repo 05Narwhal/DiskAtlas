@@ -60,8 +60,10 @@ use crate::state::sizes::Sizes;
 use crate::state::sources::{
     Availability, Disk, DiskId, Source, SourceGroup, SourceId, SourceKind, Sources,
 };
+use crate::state::transfers::{PermissionsChanged, Place as QueuePlace, Transfers};
 use crate::theme::Glyph;
 use crate::views::aux_window;
+use crate::views::permissions_editor::EditorRequest;
 
 /// The most Properties windows open at once (`r10-everyday.md` section 7).
 pub const MAX_PROPERTIES_WINDOWS: usize = 8;
@@ -432,6 +434,8 @@ pub struct PropertiesEnv {
     pub sources: Entity<Sources>,
     pub sizes: Entity<Sizes>,
     pub search: Entity<Search>,
+    /// The queue a permission change that reaches inside a folder runs in.
+    pub transfers: Entity<Transfers>,
     /// Where a link in a window takes the main window.
     pub navigation: Entity<Navigation>,
     pub request: Request,
@@ -444,11 +448,13 @@ impl PropertiesEnv {
         sizes: Entity<Sizes>,
         search: Entity<Search>,
         navigation: Entity<Navigation>,
+        transfers: Entity<Transfers>,
     ) -> Self {
         Self {
             sources,
             sizes,
             search,
+            transfers,
             navigation,
             request: Request::default(),
         }
@@ -719,6 +725,20 @@ fn read_error(what: &str, error: &Error) -> SharedString {
 
 /// Folders above an item whose descriptors are read to name where an inherited entry came from.
 const MAX_ANCESTORS: usize = 32;
+
+/// The folders of `from` and above it, nearest first: they name where an inherited entry came
+/// from.
+fn above_of(from: Option<&Location>) -> Vec<(NodeId, String)> {
+    from.map(|from| {
+        from.crumbs()
+            .iter()
+            .rev()
+            .take(MAX_ANCESTORS)
+            .map(|crumb| (crumb.node, crumb.name.to_string()))
+            .collect()
+    })
+    .unwrap_or_default()
+}
 
 /// The descriptors of the folders in `above` (nearest first), for "inherited from". A folder that
 /// has none or whose descriptor is damaged is left out of the walk; the list stops at the first
@@ -1024,7 +1044,12 @@ impl Properties {
             .and_then(|settings| settings.text_of(COLLAPSED_KEY))
             .map(parse_collapsed)
             .unwrap_or_default();
-        let subscriptions = vec![cx.observe(&env.sizes, |this, _, cx| this.sizes_changed(cx))];
+        let subscriptions = vec![
+            cx.observe(&env.sizes, |this, _, cx| this.sizes_changed(cx)),
+            // Writing going on or off shows or hides "Edit permissions".
+            cx.observe(&env.sources, |_, _, cx| cx.notify()),
+            cx.observe_global::<PermissionsChanged>(|this, cx| this.reread_permissions(cx)),
+        ];
         let mut this = Self {
             header: Header {
                 name: title.clone(),
@@ -1060,6 +1085,104 @@ impl Properties {
                 title_text(sources.disk(*disk).map(|d| d.label.as_ref()))
             }
         }
+    }
+
+    /// One item, or the top folder, of an NTFS volume with writing on.
+    pub fn can_edit_permissions(&self, cx: &App) -> bool {
+        matches!(&self.target,
+            PropertiesTarget::Item { source, .. } | PropertiesTarget::Volume { source }
+            if self.env.sources.read(cx).writes_ntfs(*source))
+    }
+
+    /// Reads the access list of `node` off the UI thread into the Permissions section; `above`
+    /// are the folders it is in, nearest first.
+    fn load_permissions(
+        &mut self,
+        fs: Arc<dyn FileSystem>,
+        node: NodeId,
+        above: Vec<(NodeId, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.spawn_section(cx, SectionId::Permissions, move || {
+            let metadata = match fs.metadata(node) {
+                Ok(metadata) => metadata,
+                Err(error) => return SectionState::Failed(read_error("permissions", &error)),
+            };
+            let folder = metadata.kind == NodeKind::Directory;
+            let security = fs
+                .security(node)
+                .map_err(|error| read_error("permissions", &error));
+            let mut lookup = Lookup {
+                ancestors: ancestors_of(fs.as_ref(), &above),
+                ..Lookup::default()
+            };
+            if let Ok(Some(raw)) = &security
+                && let Ok(descriptor) = disk_atlas_lib::fs::ntfs::security::Descriptor::parse(raw)
+            {
+                lookup.name_trustees(&descriptor, crate::platform::accounts::account_name);
+            }
+            permissions_with_security(&metadata, &security, folder, &lookup)
+        });
+    }
+
+    /// Permissions changed somewhere: an editable window reads its own again, and only those,
+    /// so a running checksum goes on.
+    fn reread_permissions(&mut self, cx: &mut Context<Self>) {
+        if !self.can_edit_permissions(cx) {
+            return;
+        }
+        let (source, node) = match &self.target {
+            PropertiesTarget::Item { source, node, .. } => (*source, Some(*node)),
+            PropertiesTarget::Volume { source } => (*source, None),
+            _ => return,
+        };
+        let Some(src) = self.source(source, cx) else {
+            return;
+        };
+        let fs = Arc::clone(&src.fs);
+        let above = node.map_or_else(Vec::new, |_| above_of(self.env.request.from.as_ref()));
+        let node = node.unwrap_or_else(|| fs.root());
+        self.load_permissions(fs, node, above, cx);
+    }
+
+    /// What the permissions editor needs for this item; `None` when it cannot be edited.
+    pub fn editor_request(&self, cx: &App) -> Option<EditorRequest> {
+        if !self.can_edit_permissions(cx) {
+            return None;
+        }
+        let sources = self.env.sources.read(cx);
+        let (source, item) = match &self.target {
+            PropertiesTarget::Item {
+                source,
+                parent,
+                node,
+                name,
+            } => (*source, Some((*node, *parent, name.to_string()))),
+            PropertiesTarget::Volume { source } => (*source, None),
+            _ => return None,
+        };
+        let src = sources.source(source)?;
+        let fs = Arc::clone(&src.fs);
+        // The volume's own Properties are those of its top folder.
+        let (node, parent, name) = match item {
+            Some((node, parent, name)) => (node, Some(parent), name),
+            None => (fs.root(), None, src.label.to_string()),
+        };
+        let root = node == fs.root();
+        Some(EditorRequest {
+            name,
+            node,
+            parent: parent.filter(|_| !root),
+            folder: self.env.request.folder || root,
+            root,
+            writer: sources.writer_of(source)?.clone(),
+            transfers: self.env.transfers.clone(),
+            place: QueuePlace {
+                device: sources.device_of(source),
+                label: fs.info().name.to_string(),
+            },
+            fs,
+        })
     }
 
     /// The glyph tile, name and subtitle.
@@ -1488,6 +1611,12 @@ impl Properties {
                     .map(|(provider, _)| SectionId::Provided(provider.id())),
             );
         }
+        // The top folder's permissions, where they can be edited.
+        if let PropertiesTarget::Volume { source } = &target
+            && self.env.sources.read(cx).writes_ntfs(*source)
+        {
+            ids.push(SectionId::Permissions);
+        }
         // The editable Labels section: one file on this computer.
         self.labels = None;
         if host
@@ -1625,6 +1754,9 @@ impl Properties {
         };
         let base = Location::root(&src);
         let fs = Arc::clone(&src.fs);
+        if self.env.sources.read(cx).writes_ntfs(source) {
+            self.load_permissions(Arc::clone(&fs), fs.root(), Vec::new(), cx);
+        }
         let format = src.format.clone();
         self.spawn(
             cx,
@@ -1881,36 +2013,7 @@ impl Properties {
             );
             // A volume that keeps Windows security descriptors (NTFS) adds the owner and the
             // access list, read off the UI thread; the rows above show meanwhile.
-            let (fs, metadata) = (Arc::clone(&fs), Arc::clone(&metadata));
-            let folder = metadata.kind == NodeKind::Directory;
-            // The folders above the item, nearest first, name where an inherited entry came from.
-            let above: Vec<(NodeId, String)> = from
-                .as_ref()
-                .map(|from| {
-                    from.crumbs()
-                        .iter()
-                        .rev()
-                        .take(MAX_ANCESTORS)
-                        .map(|crumb| (crumb.node, crumb.name.to_string()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            self.spawn_section(cx, SectionId::Permissions, move || {
-                let security = fs
-                    .security(node)
-                    .map_err(|error| read_error("permissions", &error));
-                let mut lookup = Lookup {
-                    ancestors: ancestors_of(fs.as_ref(), &above),
-                    ..Lookup::default()
-                };
-                if let Ok(Some(raw)) = &security
-                    && let Ok(descriptor) =
-                        disk_atlas_lib::fs::ntfs::security::Descriptor::parse(raw)
-                {
-                    lookup.name_trustees(&descriptor, crate::platform::accounts::account_name);
-                }
-                permissions_with_security(&metadata, &security, folder, &lookup)
-            });
+            self.load_permissions(Arc::clone(&fs), node, above_of(from.as_ref()), cx);
         }
         if !host && !browsable {
             let (fs, metadata) = (Arc::clone(&fs), Arc::clone(&metadata));

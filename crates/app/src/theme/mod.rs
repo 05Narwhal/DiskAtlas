@@ -698,6 +698,10 @@ pub mod metrics {
     pub const PROPERTIES_HEADER_HEIGHT: Pixels = px(96.);
     /// Width of the label column of a Properties row.
     pub const PROPERTIES_LABEL_WIDTH: Pixels = px(120.);
+    /// The tick boxes of the permissions editor, the tick inside, and the Allow and Deny columns.
+    pub const PERMISSION_BOX: Pixels = px(18.);
+    pub const PERMISSION_TICK: Pixels = px(12.);
+    pub const PERMISSION_COLUMN: Pixels = px(56.);
     /// Height of the strip that shows a file's pieces, and of a volume's used-space bar.
     pub const PROPERTIES_STRIP_HEIGHT: Pixels = px(12.);
     /// The Transfers window opens this wide (`x9-transfers-write-polish.md` 2.2)...

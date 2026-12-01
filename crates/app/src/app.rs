@@ -227,6 +227,7 @@ impl Workspace {
                 sizes.clone(),
                 search.clone(),
                 navigation.clone(),
+                transfers.clone(),
             ),
             cx,
         );
@@ -538,6 +539,7 @@ impl Workspace {
                         this.sizes.clone(),
                         this.search.clone(),
                         this.navigation.clone(),
+                        this.transfers.clone(),
                     ),
                     cx,
                 );

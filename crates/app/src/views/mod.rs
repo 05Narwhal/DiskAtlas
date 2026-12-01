@@ -24,6 +24,7 @@ pub mod media_view;
 pub mod model_view;
 pub mod office_view;
 pub mod pdf_view;
+pub mod permissions_editor;
 pub mod preview;
 pub mod properties;
 pub mod recycle_bin;

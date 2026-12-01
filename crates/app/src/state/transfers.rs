@@ -31,6 +31,7 @@
 //! behind them are plain functions above the entity, tested without a window.
 
 use std::collections::VecDeque;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -40,6 +41,7 @@ use std::time::{Duration, Instant};
 use disk_atlas_lib::archive::{CreateOptions, CreateResult, ProgressFn, WriteFormat, create};
 use disk_atlas_lib::error::Error as EngineError;
 use disk_atlas_lib::extract::{CopyEvent, CopyOptions, CopySummary, Item, copy_out};
+use disk_atlas_lib::fs::ntfs::security::below::{Below, BelowReport};
 use disk_atlas_lib::fs::{DirBatch, DirProgress, FileSystem, NodeId, NodeKind};
 use gpui::{AnyWindowHandle, App, Context, EventEmitter, PathPromptOptions, Task};
 
@@ -96,6 +98,8 @@ pub enum Kind {
     Compress,
     /// Host files copied onto a phone or camera.
     CopyIn,
+    /// A folder's permissions passed on to what is inside it (NTFS).
+    Permissions,
 }
 
 impl Kind {
@@ -106,6 +110,7 @@ impl Kind {
             Self::Move => "Moved",
             Self::Extract => "Extracted",
             Self::Compress => "Created",
+            Self::Permissions => "Changed permissions in",
         }
     }
 
@@ -116,6 +121,7 @@ impl Kind {
             Self::Move => "Move stopped",
             Self::Extract => "Extract stopped",
             Self::Compress => "Compress stopped",
+            Self::Permissions => "Permission change stopped",
         }
     }
 
@@ -126,6 +132,7 @@ impl Kind {
             Self::Move => "Moving",
             Self::Extract => "Extracting",
             Self::Compress => "Compressing",
+            Self::Permissions => "Changing permissions in",
         }
     }
 
@@ -136,7 +143,42 @@ impl Kind {
             Self::Move => "Starting the move\u{2026}",
             Self::Extract => "Starting the extract\u{2026}",
             Self::Compress => "Starting to compress\u{2026}",
+            Self::Permissions => "Reading the folder\u{2026}",
         }
+    }
+}
+
+/// What is said when a permission change below a folder ends.
+pub fn permissions_notice(job: JobId, dest: &Path, report: &BelowReport) -> Notice {
+    let changed = items_text(report.changed);
+    let place = destination_label(dest);
+    let (mut kind, mut text) = if report.cancelled {
+        (
+            NoticeKind::Stopped,
+            format!(
+                "{}. {changed} in {place} have the new permissions, the rest keep the old ones.",
+                Kind::Permissions.stopped()
+            ),
+        )
+    } else {
+        (
+            NoticeKind::Done,
+            format!("Changed the permissions of {changed} in {place}."),
+        )
+    };
+    if report.skipped > 0 && !report.cancelled {
+        text.push_str(&format!(
+            " {} could not be changed and kept what they had.",
+            items_text(report.skipped)
+        ));
+        kind = NoticeKind::Problems;
+    }
+    Notice {
+        job,
+        kind,
+        text,
+        details: None,
+        reveal: None,
     }
 }
 
@@ -153,6 +195,8 @@ pub fn progress_text(
 ) -> String {
     let mut line = if items == 0 && bytes == 0 {
         kind.starting().to_owned()
+    } else if kind == Kind::Permissions {
+        format!("Changing permissions \u{b7} {}", items_text(items))
     } else if kind == Kind::Compress {
         match total {
             Some(total) => format!(
@@ -472,6 +516,7 @@ pub fn failure_notice(kind: Kind, job: JobId, dest: &Path, error: &str) -> Notic
         ),
         Kind::Compress => format!("Could not compress: {error}."),
         Kind::CopyIn => format!("Could not copy to {}: {error}.", destination_label(dest)),
+        Kind::Permissions => format!("Could not change the permissions: {error}."),
         Kind::Move => format!("Could not move to {}: {error}.", destination_label(dest)),
     };
     Notice {
@@ -763,6 +808,14 @@ pub enum Work {
         /// a file shares its blocks where the volume can (APFS clones).
         within: Vec<(NodeId, String)>,
     },
+    /// Give the folder `node` of an NTFS volume the permissions `descriptor` and pass them on to
+    /// what is inside. The job's destination is only the folder's name, for the words.
+    Permissions {
+        writer: PortableWriter,
+        node: NodeId,
+        descriptor: Vec<u8>,
+        mode: Below,
+    },
     /// Copy, move or duplicate host items; the destination is the folder they go into (for a
     /// duplicate, the folder they are in).
     Host {
@@ -780,6 +833,7 @@ impl Work {
             Self::Extract { .. } => Kind::Extract,
             Self::Compress { .. } => Kind::Compress,
             Self::CopyIn { .. } => Kind::CopyIn,
+            Self::Permissions { .. } => Kind::Permissions,
             Self::Host {
                 op: HostOp::Move, ..
             } => Kind::Move,
@@ -791,7 +845,7 @@ impl Work {
     fn asked(&self) -> u64 {
         let count = match self {
             Self::Copy { items, .. } | Self::Stage { items, .. } => items.len(),
-            Self::Extract { .. } => 0,
+            Self::Extract { .. } | Self::Permissions { .. } => 0,
             Self::Compress { sources, .. } => sources.len(),
             Self::CopyIn {
                 sources, within, ..
@@ -804,7 +858,10 @@ impl Work {
     /// The first file of this computer the job reads.
     fn first_host_source(&self) -> Option<&Path> {
         match self {
-            Self::Copy { .. } | Self::Stage { .. } | Self::Extract { .. } => None,
+            Self::Copy { .. }
+            | Self::Stage { .. }
+            | Self::Extract { .. }
+            | Self::Permissions { .. } => None,
             Self::Compress { sources, .. } | Self::CopyIn { sources, .. } => {
                 sources.first().map(PathBuf::as_path)
             }
@@ -845,8 +902,9 @@ fn devices_of(work: &Work, dest: &Path, place: Option<&Place>) -> Vec<String> {
         .into_iter()
         .collect();
     devices.extend(work.first_host_source().map(device_key));
-    // A copy onto a phone has no destination path: `place` is its destination.
-    if !matches!(work, Work::CopyIn { .. }) {
+    // A copy onto a phone has no destination path: `place` is its destination. Nor has a
+    // permission change, which stays on its volume.
+    if !matches!(work, Work::CopyIn { .. } | Work::Permissions { .. }) {
         devices.push(device_key(dest));
     }
     devices
@@ -861,6 +919,9 @@ fn route_of(work: &Work, dest: &Path, place: Option<&Place>) -> String {
     };
     let (from, to) = match (work, place) {
         (Work::CopyIn { .. }, _) => (host(), destination_label(dest)),
+        (Work::Permissions { .. }, Some(place)) => {
+            return format!("{} \u{b7} {}", place.label, destination_label(dest));
+        }
         // The stage folder's name says nothing: the files are for whoever pasted, and the copy
         // is the preparation they wait for.
         (Work::Stage { .. }, Some(place)) => (place.label.clone(), "Preparing copy".to_owned()),
@@ -1005,6 +1066,9 @@ impl Job {
                 Work::Stage { .. } => {
                     format!("{} {} for pasting", kind.doing(), items_text(count))
                 }
+                Work::Permissions { .. } => {
+                    format!("{} {}", kind.doing(), destination_label(&self.dest))
+                }
                 _ => title_text(kind, count, &self.dest),
             },
             route: self.route.clone(),
@@ -1013,6 +1077,20 @@ impl Job {
             details: None,
             leaving: false,
         }
+    }
+}
+
+/// Raised when permissions on a volume changed, so a window that shows them reads them again.
+#[derive(Default)]
+pub struct PermissionsChanged(u64);
+
+impl gpui::Global for PermissionsChanged {}
+
+impl PermissionsChanged {
+    /// Tells whoever observes the global.
+    pub fn announce(cx: &mut gpui::App) {
+        let this = cx.default_global::<Self>();
+        this.0 = this.0.wrapping_add(1);
     }
 }
 
@@ -1026,12 +1104,16 @@ enum Outcome {
     CompressStopped,
     /// A job between files of this computer ended, however it ended.
     Host(host_job::Done),
+    /// A permission change below a folder ended or was stopped.
+    Permissions(BelowReport),
 }
 
 /// What the job thread sends back.
 enum Msg {
     /// A file started.
     Item,
+    /// How many items are done so far.
+    Items(u64),
     /// Cumulative bytes written (or read, for a compress).
     Bytes(u64),
     /// The byte total, once it is known.
@@ -1159,8 +1241,37 @@ impl Launch {
                 op,
                 conflict,
             } => Ok(Outcome::Host(self.host(items, *op, conflict))),
+            Work::Permissions {
+                writer,
+                node,
+                descriptor,
+                mode,
+            } => self.permissions(writer, *node, descriptor, *mode),
         };
         self.tx.send(Msg::Done(result)).ok();
+    }
+
+    fn permissions(
+        &self,
+        writer: &PortableWriter,
+        node: NodeId,
+        descriptor: &[u8],
+        mode: Below,
+    ) -> Result<Outcome, String> {
+        writer
+            .set_security_below(node, descriptor, mode, &mut |report| {
+                if !gate(&self.cancel, &self.pause) {
+                    return ControlFlow::Break(());
+                }
+                let done = report
+                    .changed
+                    .saturating_add(report.unchanged)
+                    .saturating_add(report.skipped);
+                self.tx.send(Msg::Items(done)).ok();
+                ControlFlow::Continue(())
+            })
+            .map(Outcome::Permissions)
+            .map_err(|error| error.to_string())
     }
 
     fn host(&self, items: &[HostPath], op: HostOp, conflict: &Resolve) -> host_job::Done {
@@ -1436,6 +1547,8 @@ pub struct Row {
 
 /// The queue of jobs and the session's copy choices.
 pub struct Transfers {
+    /// A permission change ended since the last tick.
+    permissions_changed: bool,
     waiting: VecDeque<Job>,
     running: Vec<Running>,
     ended: Vec<Ended>,
@@ -1476,6 +1589,7 @@ impl Transfers {
     /// An empty queue.
     pub fn new() -> Self {
         Self {
+            permissions_changed: false,
             waiting: VecDeque::new(),
             running: Vec::new(),
             ended: Vec::new(),
@@ -1699,6 +1813,10 @@ impl Transfers {
                         running.job.progress.items = running.job.progress.items.saturating_add(1);
                         drained.changed = true;
                     }
+                    Ok(Msg::Items(items)) => {
+                        running.job.progress.items = items;
+                        drained.changed = true;
+                    }
                     Ok(Msg::Bytes(bytes)) => {
                         running.job.progress.bytes = bytes;
                         drained.changed = true;
@@ -1742,6 +1860,7 @@ impl Transfers {
     /// Turns a job that ended into its notice, its row and what the windows are told.
     fn end(&mut self, job: Job, result: Result<Outcome, String>) {
         let kind = job.work.kind();
+        self.permissions_changed |= kind == Kind::Permissions;
         let mut created = Vec::new();
         // A clean job between files of this computer needs no footer line: its toast says it.
         let mut quiet = false;
@@ -1784,6 +1903,7 @@ impl Transfers {
                 created_notice(job.id, &made)
             }
             (_, Ok(Outcome::CompressStopped)) => compress_stopped_notice(job.id),
+            (_, Ok(Outcome::Permissions(report))) => permissions_notice(job.id, &job.dest, &report),
             // Only a host job has a host outcome, and it is handled above.
             (_, Ok(Outcome::Host(done))) => host_notice(kind, job.id, &job.dest, &done),
             (_, Err(error)) => failure_notice(kind, job.id, &job.dest, &error),
@@ -2198,6 +2318,9 @@ impl Transfers {
                 History::record(cx, step.clone());
             }
             cx.emit(TransfersEvent::Finished(done));
+        }
+        if std::mem::take(&mut self.permissions_changed) {
+            PermissionsChanged::announce(cx);
         }
         for _ in 0..ticked.show {
             cx.emit(TransfersEvent::Show);
