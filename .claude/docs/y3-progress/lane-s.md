@@ -148,3 +148,31 @@ Worktree `.worktrees/y3-s`, branch `y3-s-secure`. Order: S1, S2 (after N3 is on 
 - unverified: Windows accepting the images of the bin restore and empty (chkdsk exits 0, but `s4-bin-restore`'s file stage failed and both have event 55): re-run after N7 -> chkdsk
 - unverified: the host's bin of 10,000 items (first rows' time) and the engine timings in a release build -> Z
 - unverified: the `dsstore_roundtrip` fuzz target is built (`cargo check`), not run (Linux or macOS, nightly) -> Z
+
+## S5 (first session): `$Secure` written, `set_security`, inheritance on create (done pending chkdsk) (2026-12-01)
+
+**S5 runs in several sessions** (Julian e1201111151d3f, "Resume S5 until done"). This one built the engine half of S2's unbuilt work and the two small items N7 handed over.
+
+**Done**
+
+- **`atlas-ntfs`** (own repo, `cef68bc` and `01df56f` on `main`, rebased on N7's `90ce88e`; not pushed; built in the sibling worktree `atlas-ntfs-y3s5`, branch `y3-s5-security`): `security::write` (store once through `$SDH`'s hash, `$SDS` and mirror growth, `$SII`/`$SDH` inserts, inheritance on create replacing N3's `SecurityFor` hook, `set_security` with the 0x50 upgrade), `write_support.security`, the checker's `$Secure` invariants, a non-resident root descriptor read. Decisions and measurements: design "Changes during build" (S5).
+- **Checks**: 276 crate tests (new: stored once and read from both copies, inheritance, the 48-byte root, refusals without a write, a volume without indexes, a lying `$SII` entry, index splits, two crash-cut runs), clippy `-D warnings`, fmt, fuzz crate `cargo check`. Outside: `ntfsfix -n` and `ntfssecaudit` clean on seven written images (`X:\disk-atlas-testing\y3-s5\done`, `check-wsl.sh` beside it). 10,000 creates: no measurable cost from inheritance.
+- **App**: one sentence in the NTFS confirmation (N7's item); the `sources::writing` tests (11) and clippy pass. The confirmation is still dormant (NTFS is not in `writable_formats()`).
+- **Against the new crate**: `cargo check --workspace`, the `disk-atlas-lib` tests filtered `bin writable ntfs` (42) and the ignored Windows-bin tests (3) pass.
+- **chkdsk**: `s4-bin-restore` and `s4-bin-empty`, rebuilt, CLEAN with 0 event 55 (e12011201531da). This settles N7's rebuild item and S4's item.
+
+**Advisor calls**: 2 (after the reading: ask about the order, the checker first, record 9's two indexes, the stale reader, the write order, the `$SDS` growth measurement; before the merge: refusals failing open, a hostile `$SII` case, the block crossing not proven by what had been read, differing copies as damage, a before timing). Question to Julian: e1201111151d3f (answered: resume S5 until done).
+
+**For the next S5 session (order).** (1) Queue images for Windows, one change per image as N7 does: inherit on create; `set_security` on a child; the root's 0x50 to `$Secure` upgrade; the `$SII` push-down on `usn-on`; the `$SDS` block crossing; with `icacls` expectations (§7.3). (2) The bin write: `$I` and the rename in **one** transaction (`NtfsWrite` has no `batch` override: the default is one commit per call); check that `restriction()` lets the bin path create inside `$RECYCLE.BIN`; a missing bin is `create_dir`, `set_attributes` 0x6, `set_security` with `recycle`'s descriptors, `desktop.ini`. (3) Enable writing for NTFS: `writable_formats()`, `Content::Ntfs` (N7 is on `dev` and clean), the BitLocker sentence. (4) The permissions editor, its confirmation and the walk below (read the GPUI source first; batch the commits if the walk is slow). (5) The copy carry: attributes, times, holes and compression through `create_file_with`; streams and links need N4's operations.
+
+**Open.**
+- missing: the NTFS bin write (`move_to_trash` refuses a Windows bin; `$I` with the rename; creating a missing `$RECYCLE.BIN` and the user's folder) -> Julian e1201111151d3f
+- missing: Enable writing for NTFS (`writable_formats()`, the `Content::Ntfs` arm, the BitLocker sentence of the confirmation) -> Julian e1201111151d3f
+- missing: the permissions editor, its confirmation and the re-inherit walk below a folder through the transfer queue -> Julian e1201111151d3f
+- missing: the copy-path carry of design §11: attributes, times, sparse ranges and compression -> Julian e1201111151d3f
+- missing: NTFS streams and links in the copy path, and the AFP stream mapping: they need N4's operations (`link`, `create_link`, `write_xattr`), never built -> Julian e1130064908225
+- unverified: Windows' chkdsk, event 55 and `icacls` on volumes where the engine wrote `$Secure` (no queue image built yet): inherit on create, `set_security`, the root upgrade, the pushed-down `$SII` root, record 9 with an attribute list, the second block pair -> Julian e1201111151d3f
+- unverified: the `SECURITY_CHANGE` journal event against `fsutil usn readjournal` -> Julian e1201111151d3f
+- unverified: the NTFS confirmation, with its new sentence, never seen on screen (dark and light) -> Z
+- unverified: F3's unmount wiring never run on Linux or macOS -> hand-check
+- unverified: the `ntfs_security`, `ntfs_mount` and `ntfs_write` fuzz targets not run after S5 (the writer now parses `$SII` and `$SDS`; a hostile test covers a lying entry) -> Z

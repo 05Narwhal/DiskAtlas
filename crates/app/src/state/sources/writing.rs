@@ -232,7 +232,9 @@ pub fn confirm_text_ntfs(label: &str, unmount: Option<&str>) -> (String, String)
     let mut detail = String::from(
         "Disk Atlas will change this disk. Back it up first.\n\n\
          Disk Atlas does not use NTFS\u{2019}s log: if the disk is removed while writing, \
-         Windows checks it the next time it is connected.",
+         Windows checks it the next time it is connected.\n\n\
+         A volume that was formatted or repaired on Linux can look empty when Windows opens \
+         it read-only. Connect it to Windows normally once and the files show again.",
     );
     if let Some(note) = unmount {
         detail.push_str("\n\n");
