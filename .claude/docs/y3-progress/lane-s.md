@@ -307,3 +307,33 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: S5 (the manager relaunches; by hand: tools\y3\launch-lane.ps1 -Lane S -Unit S5)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## S5, part 6: the script for the older commit lines (2026-12-01)
+
+Julian answered e1201163801daf "Prepare scripts for me to run". No code changed.
+
+- `X:\disk-atlas-testing\y3-s5\strip-claude-lines.py REPO [--include-pushed] [--apply]`: dry run by default; messages only; moves local branches all at once, keeps old tips under `refs/backup/`; never pushes. Without `--include-pushed` it leaves every commit a remote has.
+- Tested with `--apply` on throwaway mirror clones only: `atlas-ntfs` 8 lines-bearing commits to 0; this repo 134 to 16 (the pushed ones), and to 0 with `--include-pushed`, which then needs a force push of `dev`. Files, authors, dates and subjects identical; a second run does nothing. On the real repos: dry runs only.
+- After it is run, commit ids quoted in these progress files no longer match.
+
+**Julian, 2026-12-01: do not start lane Z** (still holds). The order for the next S5 session is in part 5.
+
+**Open.**
+- missing: the permissions editor, its confirmation and the re-inherit walk below a folder through the transfer queue -> S5
+- missing: the rest of the copy carry: host sparse ranges, accessed and changed times, a folder's modification date -> S5
+- missing: NTFS streams and links in the copy path, and the AFP stream mapping: they need N4's operations (`link`, `create_link`, `write_xattr`), never built -> Julian e1130064908225
+- unverified: the strip script was applied to throwaway clones only; running it on the real repos is Julian's -> Julian e1201163801daf
+- unverified: what a copy from a volume opened in Disk Atlas (not a host folder) into NTFS carries -> S5
+- unverified: `s5-app-bitlocker-aes128` and `-xtsaes256` on Windows -> chkdsk
+- unverified: the BitLocker flow in the running app (unlock, the offer, the confirmation's new sentence, the strip's "Enable writing", write, turn off), dark and light -> Z
+- unverified: writing a BitLocker partition of a physical disk -> hand-check
+- unverified: NTFS writing driven in the running app (the confirmation, copy in, the idle timer, delete to the bin, restore and empty), dark and light -> Z
+- unverified: Windows Explorer listing and restoring an item Disk Atlas binned, and the `$I` size of a binned folder against Windows' -> hand-check
+- unverified: F3's unmount wiring never run on Linux or macOS -> hand-check
+- unverified: the `ntfs_security`, `ntfs_mount` and `ntfs_write` fuzz targets not run after S5 -> Z
+- unverified: the `atlas-ntfs` version bump to 26.0.3-a is uncommitted, and a committed `atlas-ntfs` does not resolve the committed `atlas-fs-core` 26.0.3-a -> hand-check
+
+```
+NEXT: S5 (the manager relaunches; by hand: tools\y3\launch-lane.ps1 -Lane S -Unit S5)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
