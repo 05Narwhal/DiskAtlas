@@ -1151,11 +1151,18 @@ mod tests {
         }
         let started = Instant::now();
         let moved = trash_from(fs, docs, &from, &items);
-        println!("bin 10,000 items + put-back records: {:?}", started.elapsed());
+        println!(
+            "bin 10,000 items + put-back records: {:?}",
+            started.elapsed()
+        );
         assert!(moved.put_back);
         let started = Instant::now();
         let entries = list_bin(fs).unwrap();
-        println!("list_bin: {:?} ({} entries)", started.elapsed(), entries.len());
+        println!(
+            "list_bin: {:?} ({} entries)",
+            started.elapsed(),
+            entries.len()
+        );
         assert_eq!(entries.len(), 10_000);
         assert!(entries.iter().all(|e| e.original_folder.is_some()));
         let started = Instant::now();

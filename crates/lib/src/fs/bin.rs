@@ -85,6 +85,14 @@ pub enum TrashTarget {
         /// Folders to make, outermost first.
         steps: Vec<BinStep>,
     },
+    /// An NTFS bin that is not there yet, or has no user folder: it is made with Windows'
+    /// attributes and permissions.
+    CreateWindows {
+        /// `$RECYCLE.BIN`, when the volume has it.
+        container: Option<NodeId>,
+        /// The account the user folder is for (`S-1-5-21-…`).
+        user: String,
+    },
     /// This volume has no bin we can use (the reason is shown to the person).
     Unavailable(String),
 }
@@ -105,7 +113,7 @@ pub struct Trashed {
 type Listed = (NodeId, String, bool, Option<Timestamp>);
 
 /// Up to [`MAX_LISTED`] entries of `dir`. Errors give what was read.
-fn list(fs: &dyn FileSystem, dir: NodeId) -> Vec<Listed> {
+pub(super) fn list(fs: &dyn FileSystem, dir: NodeId) -> Vec<Listed> {
     let Ok(mut stream) = fs.read_dir(dir) else {
         return Vec::new();
     };
@@ -258,23 +266,6 @@ fn mac_target(fs: &dyn FileSystem) -> TrashTarget {
     }
 }
 
-fn windows_target(fs: &dyn FileSystem) -> TrashTarget {
-    let Ok(Some(container)) = fs.lookup(fs.root(), "$RECYCLE.BIN") else {
-        return TrashTarget::Unavailable(
-            "this volume has no Recycle Bin folder yet, and Disk Atlas cannot make one".into(),
-        );
-    };
-    match choose_sid_folder(&list(fs, container)) {
-        Some((_, folder)) => TrashTarget::Existing {
-            kind: BinKind::Windows,
-            folder,
-        },
-        None => TrashTarget::Unavailable(
-            "this volume's Recycle Bin has no user folder, and Disk Atlas cannot make one".into(),
-        ),
-    }
-}
-
 /// Where a delete on `fs` goes. Reads the volume (a few lookups and one listing): blocking.
 /// Make the answer when deleting, not at mount: the first delete may have to make the folder.
 pub fn trash_dir(fs: &dyn FileSystem) -> TrashTarget {
@@ -287,7 +278,7 @@ pub fn trash_dir(fs: &dyn FileSystem) -> TrashTarget {
             },
             _ => TrashTarget::Unavailable("this volume has no Trash folder".into()),
         },
-        Some("NTFS") => windows_target(fs),
+        Some("NTFS") => super::bin_windows::windows_target(fs),
         _ => TrashTarget::Unavailable("this kind of volume has no bin".into()),
     }
 }
@@ -374,14 +365,13 @@ pub fn move_to_trash_from(
     let (kind, existing) = match &target {
         TrashTarget::Existing { kind, folder } => (*kind, Some(*folder)),
         TrashTarget::Create { kind, .. } => (*kind, None),
+        TrashTarget::CreateWindows { .. } => (BinKind::Windows, None),
         TrashTarget::Unavailable(reason) => return Err(Error::unsupported(reason.clone())),
     };
-    // A Windows bin needs its `$I` record beside the `$R` item or Explorer never lists what
-    // was moved in: until S3's bin writer exists (waiting for N3), a delete there is refused
-    // before anything is renamed.
-    if kind == BinKind::Windows {
+    // A Windows record says where its item was: without that there is nothing to write.
+    if kind == BinKind::Windows && from_path.is_none() {
         return Err(Error::unsupported(
-            "the Recycle Bin of an NTFS volume cannot be written yet: delete for good instead",
+            "where these items are is not known: delete them for good instead",
         ));
     }
     let container = match kind {
@@ -411,8 +401,14 @@ pub fn move_to_trash_from(
     let folder = match target {
         TrashTarget::Existing { folder, .. } => folder,
         TrashTarget::Create { parent, steps, .. } => make_steps(fs, writer, parent, &steps)?,
+        TrashTarget::CreateWindows { container, user } => {
+            super::bin_windows::make_windows_bin(fs, writer, container, &user)?
+        }
         TrashTarget::Unavailable(reason) => return Err(Error::unsupported(reason)),
     };
+    if let (BinKind::Windows, Some(path)) = (kind, from_path) {
+        return super::bin_windows::move_into(fs, writer, folder, path, items);
+    }
     // Every name is chosen before the first rename: a volume that commits before every read
     // (APFS) would otherwise commit once per item. `chosen` stands in for the renames that
     // have not happened yet.

@@ -28,6 +28,9 @@ pub use atlas_fs_core::fs::*;
 pub use atlas_apfs as apfs;
 pub mod bin;
 pub mod bin_items;
+mod bin_windows;
+#[cfg(test)]
+mod bin_windows_tests;
 pub use atlas_btrfs as btrfs;
 pub use atlas_exfat as exfat;
 pub mod ext;
