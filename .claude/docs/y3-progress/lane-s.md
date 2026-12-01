@@ -272,3 +272,38 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: S5 (the manager relaunches; by hand: tools\y3\launch-lane.ps1 -Lane S -Unit S5)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## S5, part 5: writing through BitLocker from the app (2026-12-01)
+
+**Done** (app repo `7e1ac20`; no engine or crate change)
+
+- A BitLocker volume Disk Atlas unlocked that holds NTFS offers "Enable writing…"; the confirmation says the disk stays encrypted; the password strip asks again with an "Enable writing" button; turning writing off keeps the volume unlocked. Gate checked first: `n3-bitlocker-*` are CLEAN with 0 event 55, read-only and read-write.
+- **Checks:** the ignored real-volume test through the app's own functions on copies of the Windows-made `bitlocker-aes128` and `bitlocker-xtsaes256` (wrong password changes nothing; an unused open writes nothing; copy in, idle close, ciphertext on the disk, read back after the remount); `cargo test -p disk-atlas` 1,399 pass, 11 ignored; clippy `-p disk-atlas -D warnings`; `cargo fmt --all --check` clean.
+- **chkdsk:** `s5-app-bitlocker-aes128` and `-xtsaes256` are in `y3-queue` (two pending, below the three that ask for a run): **done pending chkdsk**.
+- **Trailers:** Julian ran `strip-trailers.sh` (e1201162133ba3). Checked: `atlas-ntfs` `main` is now `19f8f9b`, the four commits are `5563e44`..`19f8f9b` without the lines, files unchanged. **Closed.** Seen while checking, not touched: 8 older unpushed commits on `atlas-ntfs` `main` (N1 to N3 and S2's `565f9c8`) and many in this repo's history still carry such lines; the question did not cover them.
+- **Closed from the carried list** (done in parts 1 to 4, still listed by older hand-offs): the NTFS bin write and a missing bin, `NtfsWrite::batch`, Enable writing for NTFS, the idle `close()`, `$Secure` on Windows and the `SECURITY_CHANGE` event, the `s4-bin-*` rebuild, N7's confirmation line.
+
+**Advisor calls**: 2 (after the reading: this item first, the editor in its own session; before the commit: the cancelled enable, the format check, the whole suite).
+
+**For the next S5 session (order).** (1) The permissions editor, its confirmation and the walk below a folder through the transfer queue: `set_security` is one commit each and `batch` does not stage it, so batch it in the engine for a large tree (lane N's `write/*`: one rebased commit, moment 3). Read the GPUI source and `views/properties.rs` first; the section is built in `state/properties.rs` (`SectionId::Permissions`) and `state/permissions.rs`; the pure edits are `atlas_ntfs::security::edit` and `inherit`. (2) The rest of the carry.
+
+**Julian, 2026-12-01: do not start lane Z** (still holds).
+
+**Open.**
+- missing: the permissions editor, its confirmation and the re-inherit walk below a folder through the transfer queue -> S5
+- missing: the rest of the copy carry: host sparse ranges, accessed and changed times, a folder's modification date -> S5
+- missing: NTFS streams and links in the copy path, and the AFP stream mapping: they need N4's operations (`link`, `create_link`, `write_xattr`), never built -> Julian e1130064908225
+- unverified: what a copy from a volume opened in Disk Atlas (not a host folder) into NTFS carries -> S5
+- unverified: `s5-app-bitlocker-aes128` and `-xtsaes256` on Windows -> chkdsk
+- unverified: the BitLocker flow in the running app (unlock, the offer, the confirmation's new sentence, the strip's "Enable writing", write, turn off), dark and light -> Z
+- unverified: writing a BitLocker partition of a physical disk (the helper's guard may refuse a volume Windows lists as locked; on macOS and Linux the read handle is open during the unmount) -> hand-check
+- unverified: NTFS writing driven in the running app (the confirmation, copy in, the idle timer, delete to the bin, restore and empty), dark and light -> Z
+- unverified: Windows Explorer listing and restoring an item Disk Atlas binned, and the `$I` size of a binned folder against Windows' -> hand-check
+- unverified: F3's unmount wiring never run on Linux or macOS -> hand-check
+- unverified: the `ntfs_security`, `ntfs_mount` and `ntfs_write` fuzz targets not run after S5 -> Z
+- unverified: the `atlas-ntfs` version bump to 26.0.3-a is uncommitted, and a committed `atlas-ntfs` does not resolve the committed `atlas-fs-core` 26.0.3-a -> hand-check
+
+```
+NEXT: S5 (the manager relaunches; by hand: tools\y3\launch-lane.ps1 -Lane S -Unit S5)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
