@@ -422,7 +422,7 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - **Closed:** copies from a volume opened in Disk Atlas carry nothing because the app refuses them (`ROWS_TO_VOLUME`); §11's sources are host files. S1's `-> Z` item on the Permissions section is down to 640 px and the Advanced rows. N7's confirmation sentence is in `confirm_text_ntfs`.
 - **Rule 7 and rule 2:** `rustix` 1.x is a new direct dependency of the app on Linux and macOS (already in the lock file). Two new `unsafe` blocks (`GetFileInformationByHandleEx`, `FSCTL_QUERY_ALLOCATED_RANGES`), the lane's third and fourth, approved by the lead session.
 
-**Julian, 2026-12-01: do not start lane Z** (still holds; asked through `ask.ps1` before `LANE-DONE`).
+**Julian, 2026-12-01 18:54 (e120118533893c): "Start Z now".** This replaces the "do not start lane Z" lines in the entries above. The question also told him N4's operations were never built.
 
 **Advisor calls**: 4 (after the reading; before the `atlas-ntfs` commit; before the app commit; at the end).
 
@@ -444,5 +444,5 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - unverified: the `atlas-ntfs` version bump to 26.0.3-a is uncommitted, and a committed `atlas-ntfs` does not resolve the committed `atlas-fs-core` 26.0.3-a -> hand-check
 
 ```
-NEXT: none (lane S is done; Julian: do not start lane Z)
+NEXT: Z (lane S is done; the supervisor starts Z)
 ```
