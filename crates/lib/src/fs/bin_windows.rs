@@ -196,7 +196,8 @@ struct Move {
 
 /// Moves `items` (node and name) of the folder `from_path` into the user folder `folder`: for
 /// each a record and a rename, committed together where the volume batches. Stops at the first
-/// error: what moved stays moved, and no record is left without its item.
+/// error: what was committed stays moved and what the volume had not yet committed may not be
+/// (see the writer's `batch`). A rename refused here takes its record with it.
 pub(super) fn move_into(
     fs: &dyn FileSystem,
     writer: &dyn FileSystemWrite,

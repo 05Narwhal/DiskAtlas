@@ -187,6 +187,8 @@ Worktree `.worktrees/y3-s`, branch `y3-s-secure`. Order: S1, S2 (after N3 is on 
 - **`atlas-ntfs`** (`main`, through `atlas-ntfs-y3s5`; not pushed): `NtfsWrite::batch` (10,000 creates 34.4 s → 1.22 s), the `$RECYCLE.BIN` attribute rule, the queue-image writer. 283 tests (crash cuts at every write of a batch, folder circles, same-name clashes inside a batch), clippy `-D warnings`, fmt.
 - **App repo:** delete into an NTFS Recycle Bin and make a missing one (`fs/bin_windows.rs`), NTFS in `writable_formats()`, the BitLocker refusal. `cargo test -p disk-atlas-lib --lib` 688 pass, `-p disk-atlas` 1,397 pass, the two ignored Windows-bin-write tests pass, clippy `-D warnings` on both.
 - Details and measurements: design "Changes during build" (S5 part 2), including why `ntfssecaudit`'s `$SDS-2` error on some images is the tool's.
+- **Through the app's own writer** (`state/hfs_writer.rs`, ignored test, `DISK_ATLAS_NTFS_BASES`): on a copy of `recycle-item`, copy in a folder (one batch), delete it to the bin, list, restore, bin and empty; checker clean.
+- **Commit lines:** `atlas-ntfs` `main` carries `Co-Authored-By` lines on lane commits, part 1's and this session's, against Julian's rule; not rewritten (a shared crate's `main`). The app repo's commits of this session had them removed before the merge.
 - **Outside the rules' letter:** WSL root was also used to run `ntfssecaudit` on copies (the rule says installs and loop devices), and `strace` was installed there.
 - **Closed from earlier Open blocks:** the bin write, `NtfsWrite::batch`, Enable writing for NTFS (the `Content::Ntfs` arm was already there), the `s4-bin-*` rebuild and N7's confirmation line (part 1).
 

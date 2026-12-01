@@ -1441,4 +1441,77 @@ mod tests {
             "folder delete advanced {deleted_folder}"
         );
     }
+
+    /// NTFS through the writer the app makes when writing is enabled, on a copy in memory of
+    /// Windows' own `recycle-item` volume (`DISK_ATLAS_NTFS_BASES=<the y3-bases folder>`):
+    /// a folder is copied in (one batch), binned, listed, restored, binned again and emptied.
+    #[test]
+    #[ignore = "needs the Windows-made bases: set DISK_ATLAS_NTFS_BASES"]
+    fn an_ntfs_volume_takes_a_copy_and_a_delete_to_its_bin() {
+        use disk_atlas_lib::fs::bin_items::{Clash, list_bin};
+        use disk_atlas_lib::io::block::{BlockTarget, MemTarget};
+
+        let Some(bases) = std::env::var_os("DISK_ATLAS_NTFS_BASES") else {
+            return;
+        };
+        let image = std::fs::read(std::path::Path::new(&bases).join("recycle-item.vhd")).unwrap();
+        let at = (0..image.len() / 512)
+            .map(|sector| sector * 512)
+            .find(|&o| image.get(o + 3..o + 11) == Some(b"NTFS    ".as_slice()))
+            .unwrap();
+        let target = Arc::new(MemTarget::new(image[at..image.len() - 512].to_vec()));
+        let as_target: Arc<dyn BlockTarget> = target.clone();
+        let fs = disk_atlas_lib::fs::writable::mount_writable(
+            as_target,
+            disk_atlas_lib::fs::probe::Content::Ntfs,
+            0,
+        )
+        .unwrap();
+        let writer = HfsWriter::new(Arc::clone(&fs)).expect("mounted for writing");
+        let root = fs.root();
+
+        let host = std::env::temp_dir().join(format!("disk-atlas-ntfs-{}", std::process::id()));
+        let folder = host.join("Album");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("one.txt"), b"first").unwrap();
+        std::fs::write(folder.join("two.bin"), vec![9u8; 70_000]).unwrap();
+        let report = writer
+            .copy_in(root, std::slice::from_ref(&folder), &|_| true)
+            .unwrap();
+        std::fs::remove_dir_all(&host).unwrap();
+        assert_eq!((report.files, report.folders), (2, 1), "{report:?}");
+        let album = fs.lookup(root, "Album").unwrap().unwrap();
+        assert!(fs.lookup(album, "two.bin").unwrap().is_some());
+
+        let row = [(album, "Album".to_owned())];
+        writer.trash(root, Some(&[]), &row).unwrap();
+        assert!(fs.lookup(root, "Album").unwrap().is_none());
+        let ours = || {
+            list_bin(fs.as_ref())
+                .unwrap()
+                .into_iter()
+                .filter(|entry| entry.original_name.as_deref() == Some("Album"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ours().len(), 1);
+        writer
+            .restore_from_bin(&ours(), &mut |_, _| Clash::Skip, &mut |_| {
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+        let album = fs.lookup(root, "Album").unwrap().expect("restored");
+        writer
+            .trash(root, Some(&[]), &[(album, "Album".to_owned())])
+            .unwrap();
+        let removed = writer
+            .empty_bin(&ours(), &mut |_| ControlFlow::Continue(()))
+            .unwrap();
+        assert_eq!(removed, 1);
+        assert!(ours().is_empty());
+        writer.close().unwrap();
+        let report = disk_atlas_lib::fs::ntfs::check::check(Arc::new(
+            disk_atlas_lib::io::block::MemSource::new(target.snapshot()),
+        ));
+        assert!(report.is_clean(), "{:?}", report.problems);
+    }
 }
