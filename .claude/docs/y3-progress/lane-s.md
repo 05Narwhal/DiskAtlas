@@ -127,12 +127,16 @@ Worktree `.worktrees/y3-s`, branch `y3-s-secure`. Order: S1, S2 (after N3 is on 
 
 **Crate commits.** None new: `atlas-dsstore` is unchanged (`7b5b215`); the lane's commits are in this repo only.
 
+**Windows' check (2026-12-01, a resumed session).** The previous session ended before Julian's run of 20:07 was read. `s4-bin-empty` is CLEAN; `s4-bin-restore` is chkdsk exit 0 but **failed** its file stage (`missing: binned.txt`). An outside reader finds the file with the expected hash, so the restore wrote what it should. The System log has **NTFS event 55 (corruption discovered) for the images the engine's NTFS writer wrote**, both S4 images included, and none for the F4 run. So "CLEAN" above is not a pass either. This is the NTFS writer (lane N) as a whole, not the bin code; nothing was changed in `atlas-ntfs` or `tools/y3/`. Details: design "Changes during build" (S4, measured 2026-12-01). Asked Julian: e12011035533e9. The app offers no NTFS writing today (`writable_formats()`), and S5 should not switch it on before this is fixed (my recommendation, put to Julian). Advisor calls: 1.
+
+**S5** (Julian e113012102084e, "Build after S4") is not in `tools/y3/plan.psd1`, which ends lane S at S4: it needs adding there before the supervisor can launch it.
+
 **Open.**
-- missing: the NTFS bin write (`move_to_trash` refuses a Windows bin; `$I` created with the rename; creating a missing `$RECYCLE.BIN` and the user's folder), Enable writing for NTFS (`writable_formats()`, the `Content::Ntfs` arm, the BitLocker sentence), the copy-path carry of design §11 -> Julian e1130063616c46
+- missing: the NTFS bin write (`move_to_trash` refuses a Windows bin; `$I` created with the rename; creating a missing `$RECYCLE.BIN` and the user's folder), Enable writing for NTFS (`writable_formats()`, the `Content::Ntfs` arm, the BitLocker sentence), the copy-path carry of design §11 -> Julian e113012102084e
 - missing: undo of a restore (deleting the item again puts it back), a Drive group header ("Empty this disk's bin" and the sortable Drive column stand in), a Mac deletion time (Finder records none) -> Julian e1130130302ee6 (accepted as is)
 - missing: folder sizes in the bin (an optional small unit later, on the existing folder-size machinery, if Julian wants it) -> Julian e1130130302ee6 (accepted as is)
 - unverified: the merged view with a writable disk's rows (restore, delete, empty through the app on an HFS+ image and the clash prompt) and at 640 px was not driven; restore and empty ran through the engine only -> Z
 - unverified: Finder's reading of the put-back record and of a `.DS_Store` this crate wrote (`ptbL` without slashes, nodes of one size) -> hand-check
-- unverified: the chkdsk reports of `s4-bin-restore` and `s4-bin-empty` -> chkdsk
+- unverified: Windows accepting the images of the bin restore and empty: chkdsk exits 0, but the file stage of `s4-bin-restore` failed and the System log has NTFS event 55 for both (the engine's writer as a whole; question e12011035533e9) -> chkdsk
 - unverified: the host's bin of 10,000 items (first rows' time) and the engine timings in a release build -> Z
 - unverified: the `dsstore_roundtrip` fuzz target is built (`cargo check`), not run (Linux or macOS, nightly) -> Z
