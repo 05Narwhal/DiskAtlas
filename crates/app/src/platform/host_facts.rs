@@ -236,6 +236,14 @@ fn data_ranges(file: &File, len: u64) -> io::Result<Option<Vec<Range<u64>>>> {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn data_ranges(file: &File, len: u64) -> io::Result<Option<Vec<Range<u64>>>> {
+    let found = search_data(file, len);
+    // The search moves the file's cursor, and the data is read from the start whatever it found.
+    rustix::fs::seek(file, rustix::fs::SeekFrom::Start(0))?;
+    found
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn search_data(file: &File, len: u64) -> io::Result<Option<Vec<Range<u64>>>> {
     use rustix::fs::{SeekFrom as Seek, seek};
     use rustix::io::Errno;
     let mut out = Vec::new();
@@ -254,8 +262,6 @@ fn data_ranges(file: &File, len: u64) -> io::Result<Option<Vec<Range<u64>>>> {
         out.push(start..end);
         at = end;
     }
-    // The reader of the data starts at the beginning, wherever the search ended.
-    seek(file, Seek::Start(0))?;
     Ok(Some(out))
 }
 
