@@ -245,9 +245,9 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 - An NTFS volume under write is marked clean after 2 quiet seconds; writing stays on.
 - A copy from the host into NTFS keeps the creation and modification dates, read-only, hidden, system, archive and compression; details and what is left out: design "Changes during build" (S5 part 4).
-- **Checks:** `hfs_writer` tests (12, one new), the ignored real-volume test on a copy of `recycle-item` (extended: the carry, the dirty bit before and after an idle close, our checker clean), clippy `-p disk-atlas -D warnings`, fmt (`--all --check` no longer flags `theme/colors.rs`). Not run: the rest of the app's tests.
-- **Trailer strip (e1201130902e0f): not done, by choice.** Auto mode denied the history rewrite last session; running the same rewrite from a script file would go round that denial. Only Julian can run `X:\disk-atlas-testing\y3-s5\strip-trailers.sh`.
-- Uncommitted `Cargo.toml` version bumps (26.0.3-a) in `atlas-ntfs` and `atlas-ntfs-y3s5` are not this session's and were left.
+- **Checks:** `hfs_writer` tests (12, one new), the ignored real-volume test on a copy of `recycle-item` (extended: the carry, the dirty bit before and after an idle close, our checker clean), clippy `-p disk-atlas -D warnings`, fmt (`--all --check` no longer flags `theme/colors.rs`). Then the whole app suite: `cargo test -p disk-atlas`, 1,400 pass, 10 ignored.
+- **Trailer strip (e1201130902e0f): not done, by choice.** Auto mode denied the history rewrite last session; running the same rewrite from a script file would go round that denial. Only Julian can run `X:\disk-atlas-testing\y3-s5\strip-trailers.sh`; asked again as e1201162133ba3 (not blocking).
+- Uncommitted `Cargo.toml` version bumps (26.0.3-a) in `atlas-ntfs` and `atlas-ntfs-y3s5` were left as they are. `atlas-fs-core` is committed at 26.0.3-a, so the build needs them.
 
 **Julian, 2026-12-01: do not start lane Z** (still holds).
 
@@ -259,13 +259,14 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - missing: the permissions editor, its confirmation and the re-inherit walk below a folder through the transfer queue -> S5
 - missing: the rest of the copy carry: host sparse ranges, accessed and changed times, a folder's modification date -> S5
 - missing: writing through BitLocker from the app (the engine has it; the app refuses such a volume) and the BitLocker sentence of the confirmation -> S5
-- missing: stripping the Co-Authored-By lines from `atlas-ntfs` 910c8e8..2856ab9 (only Julian can run it) -> S5
+- missing: stripping the Co-Authored-By lines from `atlas-ntfs` 910c8e8..2856ab9 (only Julian can run it; asked as e1201162133ba3) -> S5
 - missing: NTFS streams and links in the copy path, and the AFP stream mapping: they need N4's operations (`link`, `create_link`, `write_xattr`), never built -> Julian e1130064908225
 - unverified: NTFS writing driven in the running app (the confirmation, copy in, the idle timer, delete to the bin, restore and empty), dark and light -> Z
 - unverified: what a copy from a volume opened in Disk Atlas (not a host folder) into NTFS carries -> S5
 - unverified: Windows Explorer listing and restoring an item Disk Atlas binned, and the `$I` size of a binned folder against Windows' -> hand-check
 - unverified: F3's unmount wiring never run on Linux or macOS -> hand-check
 - unverified: the `ntfs_security`, `ntfs_mount` and `ntfs_write` fuzz targets not run after S5 -> Z
+- unverified: the `atlas-ntfs` version bump to 26.0.3-a is uncommitted, and a committed `atlas-ntfs` does not resolve the committed `atlas-fs-core` 26.0.3-a -> hand-check
 
 ```
 NEXT: S5 (the manager relaunches; by hand: tools\y3\launch-lane.ps1 -Lane S -Unit S5)
