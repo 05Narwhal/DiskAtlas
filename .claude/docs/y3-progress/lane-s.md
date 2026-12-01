@@ -192,6 +192,8 @@ Worktree `.worktrees/y3-s`, branch `y3-s-secure`. Order: S1, S2 (after N3 is on 
 - **Outside the rules' letter:** WSL root was also used to run `ntfssecaudit` on copies (the rule says installs and loop devices), and `strace` was installed there.
 - **Closed from earlier Open blocks:** the bin write, `NtfsWrite::batch`, Enable writing for NTFS (the `Content::Ntfs` arm was already there), the `s4-bin-*` rebuild and N7's confirmation line (part 1).
 
+**Julian, 2026-12-01 (relayed by the manager): do not start lane Z.** Stop at the end of lane S; Julian will continue later. This holds for the S5 session that finishes the lane too: its `LANE-DONE` must not lead to Z, so before setting it, say so through `ask.ps1` if Z would start by itself.
+
 **Advisor calls**: 3 (after the reading: order of work, BitLocker, check the batch's staged reads; before the merge of `batch`: the `$SDS` audit to be explained, staged ancestry, forward every call, the bin untested until merged; at the end).
 
 **For the next S5 session (order).** (1) The permissions editor, its confirmation and the walk below a folder through the transfer queue, with `batch` if it helps (read the GPUI source first). (2) The copy carry through `create_file_with` (attributes, times, holes, compression; the reader passes only the bytes outside the holes, N5). (3) BitLocker writing in the app (`unlock_bitlocker_writable`, `mount_bitlocker_writable`, the "disk stays encrypted" sentence). (4) `close()` after 2 idle seconds for NTFS.
