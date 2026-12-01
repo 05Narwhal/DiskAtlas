@@ -155,6 +155,14 @@ impl PortableWriter {
         }
     }
 
+    /// [`HfsWriter::close_if_idle`] for a volume; nothing for a phone or camera. Blocking.
+    pub fn close_if_idle(&self, idle: std::time::Duration) -> Result<bool, Error> {
+        match &self.backend {
+            Backend::Hfs(fs) => fs.close_if_idle(idle),
+            _ => Ok(false),
+        }
+    }
+
     /// The storage takes new files and folders.
     pub fn writable(&self) -> bool {
         each!(self, fs => fs.writable())

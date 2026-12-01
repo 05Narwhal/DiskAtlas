@@ -83,6 +83,9 @@ impl ContainerHandle {
     }
 }
 
+/// Quiet time after which an NTFS volume under write is marked clean again.
+const NTFS_IDLE_CLOSE: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// How a volume under write is closed: its own writer, then the container's when it was the
 /// last volume with writing on.
 #[derive(Clone)]
@@ -934,6 +937,8 @@ impl Sources {
         };
         let label = source.label.clone();
         source.fs = Arc::clone(&fs);
+        // One timer serves every NTFS volume under write.
+        let first_ntfs = content == Content::Ntfs && self.ntfs_writers().is_empty();
         self.writing.insert(
             id,
             Writing {
@@ -944,6 +949,9 @@ impl Sources {
                 counted: Arc::default(),
             },
         );
+        if first_ntfs {
+            self.start_ntfs_idle_closes(cx);
+        }
         self.swap_fs_in_windows(id, &fs, cx);
         cx.emit(SourcesEvent::WritingChanged);
         cx.emit(SourcesEvent::Notice {
@@ -951,6 +959,42 @@ impl Sources {
             failed: false,
         });
         cx.notify();
+    }
+
+    fn ntfs_writers(&self) -> Vec<PortableWriter> {
+        self.writing
+            .values()
+            .filter(|writing| writing.content == Content::Ntfs)
+            .map(|writing| writing.writer.clone())
+            .collect()
+    }
+
+    /// Clears the dirty bit of every NTFS volume under write that has been quiet for
+    /// [`NTFS_IDLE_CLOSE`] (design 4.2), looking once a second. Ends when none is open.
+    fn start_ntfs_idle_closes(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let Ok(writers) = this.update(cx, |this, _| this.ntfs_writers()) else {
+                    break;
+                };
+                if writers.is_empty() {
+                    break;
+                }
+                cx.background_executor()
+                    .spawn(async move {
+                        for writer in writers {
+                            if let Err(error) = writer.close_if_idle(NTFS_IDLE_CLOSE) {
+                                tracing::warn!(%error, "marking an idle NTFS volume clean failed");
+                            }
+                        }
+                    })
+                    .await;
+            }
+        })
+        .detach();
     }
 
     /// Turns writing off for `id`: the writer is closed (everything written out, the volume

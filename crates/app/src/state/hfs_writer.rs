@@ -27,7 +27,8 @@ use std::io::BufReader;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
+use std::time::{Duration, Instant};
 
 use disk_atlas_lib::error::{Error, Result};
 use disk_atlas_lib::fs::bin_items::{BinEntry, Clash, Restored};
@@ -66,6 +67,24 @@ pub struct HfsWriter {
     /// Set once the volume closed cleanly; every operation after that is refused. Read without
     /// the gate, so the menus never wait on a running copy.
     closed: AtomicBool,
+    /// When the last operation ended, for [`HfsWriter::close_if_idle`].
+    quiet_since: Mutex<Instant>,
+}
+
+/// The gate held shared for one operation; its end starts the quiet time again.
+struct Held<'a> {
+    _gate: RwLockReadGuard<'a, ()>,
+    quiet_since: &'a Mutex<Instant>,
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        // Runs before `_gate` is let go: nobody sees the gate free with a stale time.
+        *self
+            .quiet_since
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Instant::now();
+    }
 }
 
 impl HfsWriter {
@@ -77,12 +96,13 @@ impl HfsWriter {
             dirty: AtomicBool::new(false),
             gate: RwLock::new(()),
             closed: AtomicBool::new(false),
+            quiet_since: Mutex::new(Instant::now()),
         })
     }
 
     /// The volume's write side, with the gate held shared for as long as the guard lives.
     /// Refused once the volume has closed.
-    fn write(&self) -> Result<(RwLockReadGuard<'_, ()>, &dyn FileSystemWrite)> {
+    fn write(&self) -> Result<(Held<'_>, &dyn FileSystemWrite)> {
         let guard = self.gate.read().unwrap_or_else(PoisonError::into_inner);
         if self.closed.load(Ordering::Acquire) {
             return Err(Error::ReadOnly {
@@ -92,7 +112,11 @@ impl HfsWriter {
         let writer = self.fs.writer().ok_or_else(|| Error::ReadOnly {
             reason: "the volume is not open for writing".into(),
         })?;
-        Ok((guard, writer))
+        let held = Held {
+            _gate: guard,
+            quiet_since: &self.quiet_since,
+        };
+        Ok((held, writer))
     }
 
     /// New folders and files are taken. Never waits on the volume.
@@ -670,6 +694,32 @@ impl HfsWriter {
         self.closed.store(true, Ordering::Release);
         Ok(())
     }
+
+    /// Marks the volume cleanly unmounted when it was written to and no operation has run for
+    /// `idle` (NTFS design 4.2). Writing stays on: the next operation marks it dirty again.
+    /// Never waits for a running operation. True when the volume was closed. A failure is
+    /// reported once; turning writing off closes again.
+    pub fn close_if_idle(&self, idle: Duration) -> Result<bool> {
+        let Ok(_gate) = self.gate.try_write() else {
+            return Ok(false);
+        };
+        let quiet = self
+            .quiet_since
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .elapsed();
+        if self.closed.load(Ordering::Acquire) || quiet < idle {
+            return Ok(false);
+        }
+        let Some(writer) = self.fs.writer() else {
+            return Ok(false);
+        };
+        if !self.dirty.swap(false, Ordering::AcqRel) {
+            return Ok(false);
+        }
+        writer.close()?;
+        Ok(true)
+    }
 }
 
 impl Drop for HfsWriter {
@@ -1164,6 +1214,33 @@ mod tests {
     }
 
     #[test]
+    fn an_idle_close_waits_for_quiet_and_leaves_writing_on() {
+        let mem = Mem::new("\u{0}");
+        let w = writer(&mem);
+        let closes = || mem.log().iter().filter(|line| *line == "close").count();
+        // Nothing written yet: nothing to mark clean.
+        assert!(!w.close_if_idle(Duration::ZERO).unwrap());
+        w.create_folder(NodeId(2), "a").unwrap();
+        assert!(!w.close_if_idle(Duration::from_secs(3600)).unwrap());
+        // An operation that is still running holds the volume.
+        let running = w.write().unwrap();
+        assert!(!w.close_if_idle(Duration::ZERO).unwrap());
+        drop(running);
+        assert_eq!(closes(), 0);
+        assert!(w.close_if_idle(Duration::ZERO).unwrap());
+        assert!(!w.close_if_idle(Duration::ZERO).unwrap());
+        assert_eq!(closes(), 1);
+        assert!(w.writable());
+        w.create_folder(NodeId(2), "b").unwrap();
+        assert!(w.close_if_idle(Duration::ZERO).unwrap());
+        // Turning writing off after an idle close still closes and is final.
+        w.close().unwrap();
+        assert!(!w.writable());
+        assert!(!w.close_if_idle(Duration::ZERO).unwrap());
+        assert_eq!(closes(), 3);
+    }
+
+    #[test]
     fn after_close_every_operation_is_refused_and_nothing_is_written() {
         let mem = Mem::new("\u{0}");
         let keep = mem.add(2, "keep.txt", false);
@@ -1508,6 +1585,10 @@ mod tests {
             .unwrap();
         assert_eq!(removed, 1);
         assert!(ours().is_empty());
+        // Marked clean while quiet, then written to again.
+        assert!(writer.close_if_idle(Duration::ZERO).unwrap());
+        writer.create_folder(root, "after idle").unwrap();
+        assert!(writer.close_if_idle(Duration::ZERO).unwrap());
         writer.close().unwrap();
         let report = disk_atlas_lib::fs::ntfs::check::check(Arc::new(
             disk_atlas_lib::io::block::MemSource::new(target.snapshot()),
