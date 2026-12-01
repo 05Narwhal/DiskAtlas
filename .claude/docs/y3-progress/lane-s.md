@@ -209,3 +209,32 @@ Worktree `.worktrees/y3-s`, branch `y3-s-secure`. Order: S1, S2 (after N3 is on 
 - unverified: `cargo fmt --all --check` flags `crates/app/src/theme/colors.rs` (not a lane S change) -> Z
 - unverified: F3's unmount wiring never run on Linux or macOS -> hand-check
 - unverified: the `ntfs_security`, `ntfs_mount` and `ntfs_write` fuzz targets not run after S5 -> Z
+
+## S5, part 3: reading only; stopped at the usage limit (2026-12-01)
+
+**No code changed, nothing built or tested.**
+
+- **Commit trailers (Julian e1201130902e0f, "Strip them"): not done.** Auto mode denied the history rewrite; nothing ran. The commands are in `X:\disk-atlas-testing\y3-s5\strip-trailers.sh` (messages only, refuses if a file differs; not run, not tested). Asked Julian to run it or leave the lines: e120113132834f (not blocking).
+- **Idle `close()` (§4.2), what was read:** `atlas-ntfs` `Vol::close` commits the pending batch, flushes and clears the dirty bit, and I saw no "closed" state: the next write sets the bit again (`ensure_dirty`). So the idle path should be able to call the writer's `FileSystemWrite::close` under `HfsWriter`'s exclusive gate. Not `HfsWriter::close`, which refuses everything afterwards. Pattern for the timer: `start_apfs_commits`. Not tested; tests wanted: clean after idle, dirty again on the next write, turning writing off after an idle clean, a crash cut across both.
+- **Re-inherit walk:** `set_security` refuses `ThisItemAndInheritors` on a folder, so the walk is the app's; and each `set_security` is one commit (`batch` does not stage it), so a large tree needs batching in the engine first.
+- **Advisor calls:** 1. Order it gave: idle close, copy carry (attributes 0x27, created and modified times; host sparse ranges need a new `unsafe`), then the editor and BitLocker.
+
+**Julian, 2026-12-01: do not start lane Z** (still holds).
+
+**Open.**
+- missing: the permissions editor, its confirmation and the re-inherit walk below a folder through the transfer queue -> S5
+- missing: the copy-path carry of design §11: attributes, times, sparse ranges and compression -> S5
+- missing: writing through BitLocker from the app (the engine has it; the app refuses such a volume) and the BitLocker sentence of the confirmation -> S5
+- missing: the NTFS `close()` after 2 idle seconds (§4.2): the dirty bit stays until writing is turned off or the app quits -> S5
+- missing: stripping the Co-Authored-By lines from `atlas-ntfs` 910c8e8..2856ab9 (see e120113132834f) -> S5
+- missing: NTFS streams and links in the copy path, and the AFP stream mapping: they need N4's operations (`link`, `create_link`, `write_xattr`), never built -> Julian e1130064908225
+- unverified: NTFS writing driven in the running app (the confirmation, copy in, delete to the bin, restore and empty), dark and light -> Z
+- unverified: Windows Explorer listing and restoring an item Disk Atlas binned, and the `$I` size of a binned folder against Windows' -> hand-check
+- unverified: `cargo fmt --all --check` flags `crates/app/src/theme/colors.rs` (not a lane S change) -> Z
+- unverified: F3's unmount wiring never run on Linux or macOS -> hand-check
+- unverified: the `ntfs_security`, `ntfs_mount` and `ntfs_write` fuzz targets not run after S5 -> Z
+
+```
+NEXT: S5 (the manager relaunches; by hand: tools\y3\launch-lane.ps1 -Lane S -Unit S5)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
