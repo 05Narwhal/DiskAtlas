@@ -194,14 +194,19 @@ impl HfsWriter {
         self.dirty.store(true, Ordering::Release);
         // Discovery order has every folder before what is in it: backwards removes the contents
         // first.
-        for item in order.iter().rev() {
+        // What each item allows is read before the first removal: a volume that commits before
+        // every read (APFS) would otherwise commit once per item.
+        let by_name: Vec<bool> = order
+            .iter()
+            .map(|item| {
+                item.name.is_some()
+                    && !item.dir
+                    && matches!(writer.write_support(item.node).links, Allowed::Yes)
+            })
+            .collect();
+        for (item, by_name) in order.iter().zip(by_name).rev() {
             match &item.name {
-                Some((parent, name))
-                    if !item.dir
-                        && matches!(writer.write_support(item.node).links, Allowed::Yes) =>
-                {
-                    writer.remove_name(*parent, name)?;
-                }
+                Some((parent, name)) if by_name => writer.remove_name(*parent, name)?,
                 _ => writer.remove(item.node)?,
             }
         }
@@ -419,67 +424,92 @@ impl HfsWriter {
         let (_gate, writer) = self.write()?;
         Self::allowed(writer, dir, |support| &support.create)?;
         let mut taken = folded_names(self.fs.as_ref(), dir)?;
-        let mut total = 0u64;
-        for (node, _) in items {
-            total = total.saturating_add(self.fs.metadata(*node)?.size.unwrap_or(0));
+        // Everything is read before the first write (see `plan_within`).
+        let mut entries = 0usize;
+        let mut plans = Vec::with_capacity(items.len());
+        for (node, name) in items {
+            let name = free_name(&taken, name)
+                .ok_or_else(|| limit_error("tries for a free name", u64::from(MAX_NAME_TRIES)))?;
+            taken.insert(fold(&name));
+            plans.push(self.plan_within(*node, &name, 0, &mut entries)?);
         }
         let mut walk = Within {
             report: CopyInReport::default(),
-            total,
-            skip: HashSet::new(),
-            entries: 0,
+            total: plans.iter().map(WithinPlan::bytes).sum(),
             progress,
         };
         self.dirty.store(true, Ordering::Release);
         writer.batch(&mut |w| {
-            for (node, name) in items {
-                let name = free_name(&taken, name).ok_or_else(|| {
-                    limit_error("tries for a free name", u64::from(MAX_NAME_TRIES))
-                })?;
-                taken.insert(fold(&name));
-                self.within_node(w, *node, &name, dir, 0, &mut walk)?;
-                walk.report.names.push(name);
+            for plan in &plans {
+                self.apply_within(w, plan, dir, &mut walk)?;
+                walk.report.names.push(plan.name.clone());
             }
             Ok(())
         })?;
         Ok(walk.report)
     }
 
-    fn within_node(
+    /// Reads what a copy of `node` needs (kind, size, dates, flags, link target, a folder's
+    /// attributes and children, recursively) before the first write: a volume that commits
+    /// before every read (APFS) then commits once for the job, not once per item.
+    fn plan_within(
         &self,
-        w: &dyn FileSystemWrite,
         node: NodeId,
         name: &str,
-        parent: NodeId,
         depth: usize,
-        walk: &mut Within<'_>,
-    ) -> Result<()> {
+        entries: &mut usize,
+    ) -> Result<WithinPlan> {
         if depth > MAX_DEPTH {
             return Err(limit_error("folder depth in one copy", MAX_DEPTH as u64));
         }
-        walk.entries += 1;
-        if walk.entries > MAX_ENTRIES {
+        *entries += 1;
+        if *entries > MAX_ENTRIES {
             return Err(limit_error("items in one copy", MAX_ENTRIES as u64));
         }
         let md = self.fs.metadata(node)?;
-        let times = NewTimes {
-            created: md.created,
-            modified: md.modified,
+        let mut plan = WithinPlan {
+            node,
+            name: name.to_owned(),
+            kind: md.kind,
+            size: md.size.unwrap_or(0),
+            times: NewTimes {
+                created: md.created,
+                modified: md.modified,
+            },
+            hidden: md.flags.contains(EntryFlags::HIDDEN),
+            link_target: md.link_target,
+            xattrs: Vec::new(),
+            children: Vec::new(),
         };
-        match md.kind {
-            // A folder copied into itself meets its own copy while walking: the copy is not
-            // copied again.
-            NodeKind::Directory if walk.skip.contains(&node) => Ok(()),
+        if md.kind == NodeKind::Directory {
+            plan.xattrs = self.read_xattrs(node);
+            for (child, child_name) in self.children(node)? {
+                plan.children
+                    .push(self.plan_within(child, &child_name, depth + 1, entries)?);
+            }
+        }
+        Ok(plan)
+    }
+
+    /// Writes the copy of the planned item under `parent`. Only writes, except the rare file
+    /// the volume cannot share, which is read and written through.
+    fn apply_within(
+        &self,
+        w: &dyn FileSystemWrite,
+        item: &WithinPlan,
+        parent: NodeId,
+        walk: &mut Within<'_>,
+    ) -> Result<()> {
+        match item.kind {
             NodeKind::Directory => {
-                let made = w.create_dir(parent, name, &times)?;
-                walk.skip.insert(made);
-                if md.flags.contains(EntryFlags::HIDDEN) {
+                let made = w.create_dir(parent, &item.name, &item.times)?;
+                walk.report.folders = walk.report.folders.saturating_add(1);
+                if item.hidden {
                     let _ = w.set_attributes(made, FileAttributes(FileAttributes::HIDDEN));
                 }
-                walk.report.folders = walk.report.folders.saturating_add(1);
-                self.carry_xattrs(w, node, made);
-                for (child, child_name) in self.children(node)? {
-                    self.within_node(w, child, &child_name, made, depth + 1, walk)?;
+                Self::write_xattrs(w, made, &item.xattrs);
+                for child in &item.children {
+                    self.apply_within(w, child, made, walk)?;
                 }
                 Ok(())
             }
@@ -488,58 +518,65 @@ impl HfsWriter {
                     bytes_done: walk.report.bytes,
                     total_bytes: walk.total,
                     files_done: walk.report.files,
-                    current: name,
+                    current: &item.name,
                 }) {
                     return Err(Error::Cancelled);
                 }
-                let size = md.size.unwrap_or(0);
-                let made = match w.clone_file(node, parent, name) {
-                    Ok(made) => made,
-                    // The volume cannot share this file (too many pieces, a kind of file it
-                    // does not clone): its bytes are read and written.
+                match w.clone_file(item.node, parent, &item.name) {
+                    Ok(_) => {}
+                    // The volume cannot share this file (too many pieces): its bytes are read
+                    // and written, with its attributes.
                     Err(Error::Unsupported(_)) => {
-                        let source = self.fs.open(node, disk_atlas_lib::fs::Stream::Data)?;
+                        let source = self.fs.open(item.node, disk_atlas_lib::fs::Stream::Data)?;
                         let mut reader = BlockReader { source, pos: 0 };
-                        let base = walk.report.bytes;
-                        let (total, files, progress) =
-                            (walk.total, walk.report.files, walk.progress);
-                        let made =
-                            w.create_file(parent, name, &mut reader, size, &times, &mut |sent| {
+                        let (base, total, files, progress) = (
+                            walk.report.bytes,
+                            walk.total,
+                            walk.report.files,
+                            walk.progress,
+                        );
+                        let made = w.create_file(
+                            parent,
+                            &item.name,
+                            &mut reader,
+                            item.size,
+                            &item.times,
+                            &mut |sent| {
                                 if progress(CopyInProgress {
                                     bytes_done: base.saturating_add(sent),
                                     total_bytes: total,
                                     files_done: files,
-                                    current: name,
+                                    current: &item.name,
                                 }) {
                                     ControlFlow::Continue(())
                                 } else {
                                     ControlFlow::Break(())
                                 }
-                            })?;
-                        self.carry_xattrs(w, node, made);
-                        made
+                            },
+                        )?;
+                        if item.hidden {
+                            let _ = w.set_attributes(made, FileAttributes(FileAttributes::HIDDEN));
+                        }
+                        Self::write_xattrs(w, made, &self.read_xattrs(item.node));
                     }
                     Err(other) => return Err(other),
-                };
-                let _ = made;
+                }
                 walk.report.files = walk.report.files.saturating_add(1);
-                walk.report.bytes = walk.report.bytes.saturating_add(size);
+                walk.report.bytes = walk.report.bytes.saturating_add(item.size);
                 Ok(())
             }
             NodeKind::Symlink => {
-                let made = md.link_target.as_deref().map(|target| {
+                let made = item.link_target.as_deref().map(|target| {
                     w.create_link(
                         parent,
-                        name,
+                        &item.name,
                         target,
                         LinkKind::Symlink { directory: false },
-                        &times,
+                        &item.times,
                     )
                 });
                 match made {
-                    Some(Ok(_)) => {
-                        walk.report.files = walk.report.files.saturating_add(1);
-                    }
+                    Some(Ok(_)) => walk.report.files = walk.report.files.saturating_add(1),
                     Some(Err(Error::Unsupported(_))) | None => {
                         walk.report.skipped_links = walk.report.skipped_links.saturating_add(1);
                     }
@@ -586,24 +623,33 @@ impl HfsWriter {
         }
     }
 
-    /// Copies the extended attributes of `from` to `to`, best effort: a copy without one is
-    /// still a copy of the data (a volume that stores none says `Unsupported`).
-    fn carry_xattrs(&self, w: &dyn FileSystemWrite, from: NodeId, to: NodeId) {
+    /// The extended attributes of `node` (name and value), best effort: a copy without one is
+    /// still a copy of the data.
+    fn read_xattrs(&self, node: NodeId) -> Vec<(String, Vec<u8>)> {
         const MAX_VALUE: usize = 16 << 20;
-        let Ok(names) = self.fs.xattrs(from) else {
-            return;
+        let Ok(names) = self.fs.xattrs(node) else {
+            return Vec::new();
         };
-        for info in names {
-            if let Ok(Some(value)) = self.fs.read_xattr(from, &info.name, MAX_VALUE)
-                && let Err(error) = w.write_xattr(
-                    to,
-                    &info.name,
-                    &mut value.as_slice(),
-                    value.len() as u64,
-                    &mut |_| ControlFlow::Continue(()),
-                )
-            {
-                tracing::debug!(%error, name = %info.name, "an attribute was not copied");
+        names
+            .into_iter()
+            .filter_map(|info| {
+                let value = self.fs.read_xattr(node, &info.name, MAX_VALUE).ok()??;
+                Some((info.name, value))
+            })
+            .collect()
+    }
+
+    /// Writes `attributes` to `to`, best effort (a volume that stores none says `Unsupported`).
+    fn write_xattrs(w: &dyn FileSystemWrite, to: NodeId, attributes: &[(String, Vec<u8>)]) {
+        for (name, value) in attributes {
+            if let Err(error) = w.write_xattr(
+                to,
+                name,
+                &mut value.as_slice(),
+                value.len() as u64,
+                &mut |_| ControlFlow::Continue(()),
+            ) {
+                tracing::debug!(%error, name = %name, "an attribute was not copied");
             }
         }
     }
@@ -642,12 +688,33 @@ impl Drop for HfsWriter {
 /// What a copy within one volume carries from item to item.
 struct Within<'a> {
     report: CopyInReport,
-    /// Bytes of the top-level files, for the progress.
+    /// Bytes of the files in the plan, for the progress.
     total: u64,
-    /// The folders this copy made: met again in the walk, they are not copied again.
-    skip: HashSet<NodeId>,
-    entries: usize,
     progress: &'a dyn Fn(CopyInProgress<'_>) -> bool,
+}
+
+/// One item of a copy within a volume, read before anything is written.
+struct WithinPlan {
+    node: NodeId,
+    name: String,
+    kind: NodeKind,
+    size: u64,
+    times: NewTimes,
+    hidden: bool,
+    link_target: Option<String>,
+    xattrs: Vec<(String, Vec<u8>)>,
+    children: Vec<WithinPlan>,
+}
+
+impl WithinPlan {
+    fn bytes(&self) -> u64 {
+        let own = if self.kind == NodeKind::File {
+            self.size
+        } else {
+            0
+        };
+        own.saturating_add(self.children.iter().map(Self::bytes).sum())
+    }
 }
 
 /// A file of the volume as a reader, straight from its blocks.
@@ -1316,5 +1383,62 @@ mod tests {
         assert!(matches!(cancelled, Err(Error::Cancelled)));
         write.finish().unwrap();
         assert!(write.check().unwrap().is_clean());
+    }
+
+    /// A job is one transaction, not one checkpoint per item: nothing in a copy within the
+    /// volume, a delete of many files or a delete of a folder commits before its end.
+    #[test]
+    fn big_jobs_on_an_apfs_volume_commit_once_not_per_item() {
+        use disk_atlas_lib::fs::NewTimes;
+        let write = disk_atlas_lib::fs::writable::mount_apfs_writable(
+            atlas_apfs::testing::fixture_target(),
+        )
+        .unwrap();
+        let fs: Arc<dyn FileSystem> = write.volume(0).unwrap();
+        let w = HfsWriter::new(Arc::clone(&fs)).unwrap();
+        let wr = fs.writer().unwrap();
+        let t = NewTimes::default();
+        let root = fs.root();
+        let docs = wr.create_dir(root, "Docs", &t).unwrap();
+        let mut files = Vec::new();
+        wr.batch(&mut |b| {
+            for i in 0..200 {
+                let id = b.create_file(
+                    docs,
+                    &format!("f{i:03}"),
+                    &mut &b"data"[..],
+                    4,
+                    &t,
+                    &mut |_| ControlFlow::Continue(()),
+                )?;
+                files.push((id, format!("f{i:03}")));
+            }
+            Ok(())
+        })
+        .unwrap();
+        let before = write.xid();
+        w.copy_within(root, &[(docs, "Docs".to_owned())], &|_| true)
+            .unwrap();
+        let copied = write.xid() - before;
+        let before = write.xid();
+        w.trash(docs, Some(&["Docs".to_owned()]), &files[..100])
+            .unwrap();
+        let trashed = write.xid() - before;
+        let files = files[100..].to_vec();
+        let before = write.xid();
+        w.delete_in(docs, &files).unwrap();
+        let deleted_files = write.xid() - before;
+        let before = write.xid();
+        let copy = fs.lookup(root, "Docs (2)").unwrap().unwrap();
+        w.delete_in(root, &[(copy, "Docs (2)".to_owned())]).unwrap();
+        let deleted_folder = write.xid() - before;
+        // The reads that find the nodes commit once; the work itself adds at most one more.
+        assert!(copied <= 3, "copy_within advanced {copied} checkpoints");
+        assert!(trashed <= 6, "trash of 100 advanced {trashed}");
+        assert!(deleted_files <= 3, "delete_in advanced {deleted_files}");
+        assert!(
+            deleted_folder <= 3,
+            "folder delete advanced {deleted_folder}"
+        );
     }
 }

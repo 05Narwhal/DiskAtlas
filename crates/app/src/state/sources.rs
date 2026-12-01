@@ -3179,6 +3179,8 @@ impl Sources {
         self.through.retain(|(id, _)| !ids.contains(id));
         self.snapshots.retain(|id, _| !ids.contains(id));
         writing::forget(&mut self.writing, &ids);
+        // A container whose volumes all went with the disk is forgotten with them.
+        self.prune_containers();
         ids
     }
 

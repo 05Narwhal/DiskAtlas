@@ -413,17 +413,21 @@ pub fn move_to_trash_from(
         TrashTarget::Create { parent, steps, .. } => make_steps(fs, writer, parent, &steps)?,
         TrashTarget::Unavailable(reason) => return Err(Error::unsupported(reason)),
     };
+    // Every name is chosen before the first rename: a volume that commits before every read
+    // (APFS) would otherwise commit once per item. `chosen` stands in for the renames that
+    // have not happened yet.
     let mut names = Vec::with_capacity(items.len());
+    let mut chosen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (node, name) in items {
-        let node = *node;
-        let md = fs.metadata(node)?;
+        let md = fs.metadata(*node)?;
         let is_dir = matches!(md.kind, NodeKind::Directory);
         let mut candidate = name.clone();
         let mut tries = 1u32;
         loop {
+            let taken = chosen.contains(&candidate.to_lowercase());
             match writer.check_name(folder, &candidate) {
-                Ok(()) => break,
-                Err(Error::AlreadyExists { .. }) => {
+                Ok(()) if !taken => break,
+                Ok(()) | Err(Error::AlreadyExists { .. }) => {
                     tries = tries.saturating_add(1);
                     if tries > MAX_NAME_TRIES {
                         return Err(Error::unsupported(
@@ -435,8 +439,11 @@ pub fn move_to_trash_from(
                 Err(other) => return Err(other),
             }
         }
-        writer.rename(node, folder, &candidate)?;
+        chosen.insert(candidate.to_lowercase());
         names.push(candidate);
+    }
+    for ((node, _), candidate) in items.iter().zip(&names) {
+        writer.rename(*node, folder, candidate)?;
     }
     let mut put_back = false;
     if let (BinKind::Mac, Some(path)) = (kind, from_path) {
@@ -572,9 +579,9 @@ mod tests {
 
     #[test]
     fn an_apfs_volume_gets_the_mac_bin_rule() {
+        use crate::fs::VolumeState;
         use crate::fs::apfs::test_container::{ContainerBuilder, VolumeSpec};
         use crate::fs::probe::Mount;
-        use crate::fs::VolumeState;
         use crate::io::block::{BlockSource, MemSource};
         let image = ContainerBuilder::new()
             .volumes(vec![VolumeSpec::new("Data")])
@@ -590,7 +597,12 @@ mod tests {
             panic!("the volume does not mount");
         };
         assert_eq!(fs.info().format, Some("APFS"));
-        let TrashTarget::Create { kind, parent, steps } = trash_dir(fs.as_ref()) else {
+        let TrashTarget::Create {
+            kind,
+            parent,
+            steps,
+        } = trash_dir(fs.as_ref())
+        else {
             panic!("expected a bin to be made");
         };
         assert_eq!(kind, BinKind::Mac);

@@ -1764,6 +1764,12 @@ impl Transfers {
                 if let Some(made) = &job.made {
                     notice.reveal = Some(made.clone());
                 }
+                // A copy within one volume shares the blocks of its files (design section 10).
+                if matches!(&job.work, Work::CopyIn { within, .. } if !within.is_empty())
+                    && notice.kind == NoticeKind::Done
+                {
+                    notice.text = format!("{} Instant (shared until changed).", notice.text);
+                }
                 // Only paths on this computer: a copy onto a device made none.
                 if kind == Kind::Extract {
                     created = match &job.made {

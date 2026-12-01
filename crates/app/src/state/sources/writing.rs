@@ -527,18 +527,30 @@ fn open_apfs_for_writing(
             return Err(error);
         }
     };
-    handle.open.fetch_add(1, Ordering::AcqRel);
     let mut views = Vec::new();
     if new {
         for (id, label) in siblings {
-            let Ok(index) = apfs_pick_volume(handle.write.volumes(), label) else {
-                continue;
-            };
-            if let Ok(view) = handle.write.read_volume(index) {
-                views.push((*id, view as Arc<dyn FileSystem>));
+            let view = apfs_pick_volume(handle.write.volumes(), label)
+                .and_then(|index| handle.write.read_volume(index));
+            match view {
+                Ok(view) => views.push((*id, view as Arc<dyn FileSystem>)),
+                Err(_) => {
+                    // A sibling that cannot be told apart (two volumes with one name) would
+                    // keep reading through a mount made before the writes, whose blocks the
+                    // writer reuses: the container is not opened at all.
+                    let _ = handle.write.finish();
+                    let unmounted =
+                        std::mem::take(&mut *ContainerHandle::unlocked(&handle.remount));
+                    remount(&unmounted);
+                    return Err(Error::ReadOnly {
+                        reason: "two volumes of this disk have the same name: rename one on a Mac"
+                            .into(),
+                    });
+                }
             }
         }
     }
+    handle.open.fetch_add(1, Ordering::AcqRel);
     Ok(ApfsOpened {
         handle,
         fs,
@@ -778,8 +790,16 @@ impl Sources {
     /// Goes through the same close path as "Turn writing off".
     pub fn disable_all_writing(&mut self, cx: &mut Context<Self>) {
         let ids: Vec<SourceId> = self.writing.keys().copied().collect();
+        let mut done: Vec<SourceId> = Vec::new();
         for id in ids {
-            self.disable_writing(id, cx);
+            if done.contains(&id) {
+                continue;
+            }
+            // The volumes of one APFS container go together: closing one marks its siblings
+            // busy, so a second `disable_writing` would be refused.
+            let together = self.apfs_together(id);
+            done.extend(together.iter().copied());
+            self.disable_writing_with(id, together, cx);
         }
     }
 
@@ -930,6 +950,34 @@ impl Sources {
     /// marked cleanly unmounted) on the background executor, then the volume is mounted
     /// read-only again. A failure keeps writing on and says why.
     pub fn disable_writing(&mut self, id: SourceId, cx: &mut Context<Self>) {
+        self.disable_writing_with(id, Vec::new(), cx);
+    }
+
+    /// The other volumes under write that share `id`'s APFS container writer.
+    fn apfs_together(&self, id: SourceId) -> Vec<SourceId> {
+        let Some(handle) = self.writing.get(&id).and_then(|w| w.container.clone()) else {
+            return Vec::new();
+        };
+        self.writing
+            .iter()
+            .filter(|(other, w)| {
+                **other != id
+                    && w.container
+                        .as_ref()
+                        .is_some_and(|c| Arc::ptr_eq(c, &handle))
+            })
+            .map(|(other, _)| *other)
+            .collect()
+    }
+
+    /// [`Self::disable_writing`], also turning off the volumes in `together` (the others of
+    /// an APFS container, when the whole container goes).
+    fn disable_writing_with(
+        &mut self,
+        id: SourceId,
+        together: Vec<SourceId>,
+        cx: &mut Context<Self>,
+    ) {
         if self.write_busy.contains(&id) {
             return;
         }
@@ -937,7 +985,7 @@ impl Sources {
             return;
         };
         if writing.container.is_some() {
-            self.disable_apfs(id, target, cx);
+            self.disable_apfs(id, target, together, cx);
             return;
         }
         let (writer, content) = (writing.closer(), writing.content);
@@ -1026,7 +1074,7 @@ impl Sources {
     }
 
     /// Forgets the containers no volume under write uses any more.
-    fn prune_containers(&mut self) {
+    pub(super) fn prune_containers(&mut self) {
         let writing = &self.writing;
         self.apfs_containers.retain(|_, handle| {
             writing
@@ -1189,13 +1237,23 @@ impl Sources {
     /// Turns writing off for an APFS volume. The last volume of a container closes the
     /// container (commit, then the volumes read from the disk again); another one goes back
     /// to a read view through the writer that stays open.
-    fn disable_apfs(&mut self, id: SourceId, target: WriteTarget, cx: &mut Context<Self>) {
+    fn disable_apfs(
+        &mut self,
+        id: SourceId,
+        target: WriteTarget,
+        together: Vec<SourceId>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(writing) = self.writing.get(&id) else {
             return;
         };
         let (closer, Some(handle)) = (writing.closer(), writing.container.clone()) else {
             return;
         };
+        let others: Vec<Closer> = together
+            .iter()
+            .filter_map(|one| self.writing.get(one).map(Writing::closer))
+            .collect();
         let siblings = self.apfs_siblings(id);
         let mut family: Vec<SourceId> = siblings.iter().map(|(sibling, _)| *sibling).collect();
         family.push(id);
@@ -1214,7 +1272,9 @@ impl Sources {
             let done = cx
                 .background_executor()
                 .spawn(async move {
-                    closer.close().map_err(|e| write_error_text(&e))?;
+                    for one in others.iter().chain(std::iter::once(&closer)) {
+                        one.close().map_err(|e| write_error_text(&e))?;
+                    }
                     if handle.open.load(Ordering::Acquire) > 0 {
                         // Other volumes of the container stay under write: this one reads
                         // through the writer.
@@ -1236,7 +1296,7 @@ impl Sources {
                     this.write_busy.remove(one);
                 }
                 match done {
-                    Ok(closed) => this.finish_disable_apfs(id, closed, cx),
+                    Ok(closed) => this.finish_disable_apfs(id, together, closed, cx),
                     Err(text) => {
                         cx.emit(SourcesEvent::Notice {
                             text: format!(
@@ -1253,7 +1313,13 @@ impl Sources {
         .detach();
     }
 
-    fn finish_disable_apfs(&mut self, id: SourceId, closed: Closed, cx: &mut Context<Self>) {
+    fn finish_disable_apfs(
+        &mut self,
+        id: SourceId,
+        together: Vec<SourceId>,
+        closed: Closed,
+        cx: &mut Context<Self>,
+    ) {
         let label = self
             .source(id)
             .map(|source| source.label.clone())
@@ -1262,14 +1328,31 @@ impl Sources {
             return;
         };
         let mut changed = vec![id];
+        // The volumes closed with it leave the list of volumes under write too; they get their
+        // read mounts back with the whole container below.
+        for one in &together {
+            self.writing.remove(one);
+        }
         match closed {
-            Closed::StillOpen(view) => self.put_fs(id, view, cx),
+            Closed::StillOpen(view) => {
+                // It reads through the writer that stays open: when the container closes, it
+                // is mounted from the disk again with the siblings.
+                if let Some(handle) = &writing.container {
+                    ContainerHandle::unlocked(&handle.siblings).push(id);
+                }
+                self.put_fs(id, view, cx);
+            }
             Closed::Whole(volumes) => {
                 let handle = writing.container.clone();
-                let siblings = handle
+                let mut siblings = handle
                     .as_ref()
                     .map(|h| std::mem::take(&mut *ContainerHandle::unlocked(&h.siblings)))
                     .unwrap_or_default();
+                for one in &together {
+                    if !siblings.contains(one) {
+                        siblings.push(*one);
+                    }
+                }
                 for one in std::iter::once(id).chain(siblings.iter().copied()) {
                     let name = self.source(one).map(|source| source.label.to_string());
                     let found = volumes
