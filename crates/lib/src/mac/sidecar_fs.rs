@@ -240,6 +240,11 @@ impl FileSystem for SidecarFs {
         self.inner.read_xattr(node, name, max)
     }
 
+    // NTFS volumes are wrapped too: without this their permissions do not show.
+    fn security(&self, node: NodeId) -> Result<Option<Arc<[u8]>>> {
+        self.inner.security(node)
+    }
+
     fn snapshots(&self) -> Result<Vec<SnapshotInfo>> {
         self.inner.snapshots()
     }
@@ -337,6 +342,9 @@ mod tests {
                     .collect(),
             ))))
         }
+        fn security(&self, node: NodeId) -> Result<Option<Arc<[u8]>>> {
+            Ok(Some(Arc::from(node.0.to_le_bytes().as_slice())))
+        }
         fn open(&self, node: NodeId, _stream: Stream) -> Result<Arc<dyn BlockSource>> {
             let (_, _, bytes) = self
                 .files
@@ -345,6 +353,13 @@ mod tests {
                 .ok_or(crate::error::Error::NotFound { node: node.0 })?;
             Ok(Arc::new(MemSource::new(bytes.clone())))
         }
+    }
+
+    #[test]
+    fn the_security_of_the_volume_inside_is_passed_through() {
+        let wrapped = SidecarFs::wrap(Arc::new(volume(false)));
+        let got = wrapped.security(NodeId(7)).unwrap().unwrap();
+        assert_eq!(got.as_ref(), 7u64.to_le_bytes().as_slice());
     }
 
     fn volume(forks: bool) -> Flat {
