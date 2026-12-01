@@ -34,7 +34,7 @@ use disk_atlas_lib::error::{Error, Result};
 use disk_atlas_lib::fs::bin_items::{BinEntry, Clash, Restored};
 use disk_atlas_lib::fs::{
     Allowed, DirBatch, DirProgress, EntryFlags, FileAttributes, FileSystem, FileSystemWrite,
-    LinkKind, NewTimes, NodeId, NodeKind, Timestamp, WriteSupport,
+    LinkKind, NewFile, NewTimes, NodeId, NodeKind, Timestamp, WriteSupport,
 };
 
 use crate::platform::upload::{
@@ -357,9 +357,14 @@ impl HfsWriter {
         self.dirty.store(true, Ordering::Release);
         let mut made: Vec<Option<NodeId>> = Vec::with_capacity(plan.items.len());
         let mut done = 0u64;
+        // An NTFS volume also keeps the creation date, the attributes and the compression
+        // (`y3-ntfs-write.md` section 11). The other formats take what they took before.
+        let ntfs = self.fs.info().format == Some("NTFS");
         // One commit for many files, not one per file (`FileSystemWrite::batch`): what is
         // finished when a cancel or an error ends the loop is committed too.
         writer.batch(&mut |w| {
+            // Set once a folder is filled: a compressed folder's flag is inherited.
+            let mut folder_attributes: Vec<(NodeId, u32)> = Vec::new();
             for (index, item) in plan.items.iter().enumerate() {
                 let name = names.get(index).map_or("", String::as_str);
                 let parent = match item.parent {
@@ -384,31 +389,50 @@ impl HfsWriter {
                     return Err(Error::Cancelled);
                 }
                 let node = if item.is_dir {
-                    let node = w.create_dir(parent, name, &NewTimes::default())?;
+                    let host = ntfs.then(|| std::fs::metadata(&item.path).ok()).flatten();
+                    let times = host.as_ref().map(host_times).unwrap_or_default();
+                    let node = w.create_dir(parent, name, &times)?;
+                    // A folder without one of these keeps what the volume gave it.
+                    if let Some(bits) = host.as_ref().and_then(host_attributes)
+                        && bits & !FileAttributes::ARCHIVE != 0
+                    {
+                        folder_attributes.push((node, bits));
+                    }
                     report.folders = report.folders.saturating_add(1);
                     node
                 } else {
                     let file =
                         File::open(&item.path).map_err(|e| host_error("opening", &item.path, e))?;
-                    let modified = file
-                        .metadata()
-                        .and_then(|md| md.modified())
-                        .ok()
-                        .map(Timestamp::from_system_time);
-                    let times = NewTimes {
-                        created: None,
-                        modified,
-                    };
+                    let host = file.metadata().ok();
+                    let mut times = host.as_ref().map(host_times).unwrap_or_default();
+                    if !ntfs {
+                        times.created = None;
+                    }
                     let mut reader = BufReader::with_capacity(256 * 1024, file);
                     let (base, files) = (done, report.files);
-                    let node =
-                        w.create_file(parent, name, &mut reader, item.size, &times, &mut |sent| {
-                            if report_progress(base.saturating_add(sent), files) {
-                                ControlFlow::Continue(())
-                            } else {
-                                ControlFlow::Break(())
-                            }
-                        })?;
+                    let mut sent_progress = |sent: u64| {
+                        if report_progress(base.saturating_add(sent), files) {
+                            ControlFlow::Continue(())
+                        } else {
+                            ControlFlow::Break(())
+                        }
+                    };
+                    let node = if ntfs {
+                        let attributes = host.as_ref().and_then(host_attributes);
+                        let compressed =
+                            attributes.is_some_and(|a| a & FileAttributes::COMPRESSED != 0);
+                        let spec = NewFile {
+                            len: item.size,
+                            times,
+                            attributes: attributes.map(FileAttributes),
+                            compress: compressed.then_some(true),
+                            ..NewFile::default()
+                        };
+                        w.create_file_with(parent, name, &mut reader, &spec, &mut sent_progress)?
+                    } else {
+                        let len = item.size;
+                        w.create_file(parent, name, &mut reader, len, &times, &mut sent_progress)?
+                    };
                     done = done.saturating_add(item.size);
                     report.files = report.files.saturating_add(1);
                     node
@@ -417,6 +441,11 @@ impl HfsWriter {
                     report.names.push(name.to_owned());
                 }
                 made.push(Some(node));
+            }
+            for (node, bits) in folder_attributes {
+                if let Err(error) = w.set_attributes(node, FileAttributes(bits)) {
+                    tracing::warn!(%error, "a copied folder kept its default attributes");
+                }
             }
             Ok(())
         })?;
@@ -733,6 +762,32 @@ impl Drop for HfsWriter {
             tracing::warn!(%error, "closing a written volume on drop failed");
         }
     }
+}
+
+/// The dates of a host file or folder that a copy can give the new item.
+fn host_times(md: &std::fs::Metadata) -> NewTimes {
+    NewTimes {
+        created: md.created().ok().map(Timestamp::from_system_time),
+        modified: md.modified().ok().map(Timestamp::from_system_time),
+    }
+}
+
+/// The attributes of a host item that a copy into NTFS carries: read-only, hidden, system,
+/// archive and compressed. `None` where the host has no such attributes.
+#[cfg(windows)]
+fn host_attributes(md: &std::fs::Metadata) -> Option<u32> {
+    use std::os::windows::fs::MetadataExt;
+    let carried = FileAttributes::READ_ONLY
+        | FileAttributes::HIDDEN
+        | FileAttributes::SYSTEM
+        | FileAttributes::ARCHIVE
+        | FileAttributes::COMPRESSED;
+    Some(md.file_attributes() & carried)
+}
+
+#[cfg(not(windows))]
+fn host_attributes(_: &std::fs::Metadata) -> Option<u32> {
+    None
 }
 
 /// What a copy within one volume carries from item to item.
@@ -1552,13 +1607,83 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("one.txt"), b"first").unwrap();
         std::fs::write(folder.join("two.bin"), vec![9u8; 70_000]).unwrap();
+        // A hidden, read-only file with old dates keeps them.
+        let marked = folder.join("one.txt");
+        let then = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::FileTimesExt;
+            let times = std::fs::FileTimes::new()
+                .set_created(then)
+                .set_modified(then);
+            let file = File::options().write(true).open(&marked).unwrap();
+            file.set_times(times).unwrap();
+            drop(file);
+            let status = std::process::Command::new("attrib")
+                .args(["+R", "+H"])
+                .arg(&marked)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            // A compressed file stays compressed, a hidden folder hidden.
+            for (tool, args, path) in [
+                ("compact", ["/c", "/q"], folder.join("two.bin")),
+                ("attrib", ["+H", "+A"], folder.clone()),
+            ] {
+                let run = std::process::Command::new(tool)
+                    .args(args)
+                    .arg(path)
+                    .output()
+                    .unwrap();
+                assert!(run.status.success(), "{run:?}");
+            }
+        }
         let report = writer
             .copy_in(root, std::slice::from_ref(&folder), &|_| true)
+            .unwrap();
+        #[cfg(windows)]
+        std::process::Command::new("attrib")
+            .args(["-R", "-H"])
+            .arg(&marked)
+            .status()
             .unwrap();
         std::fs::remove_dir_all(&host).unwrap();
         assert_eq!((report.files, report.folders), (2, 1), "{report:?}");
         let album = fs.lookup(root, "Album").unwrap().unwrap();
         assert!(fs.lookup(album, "two.bin").unwrap().is_some());
+        #[cfg(windows)]
+        {
+            let one = fs.lookup(album, "one.txt").unwrap().unwrap();
+            let md = fs.metadata(one).unwrap();
+            let then = Some(Timestamp::from_system_time(then));
+            assert_eq!((md.created, md.modified), (then, then));
+            assert!(md.flags.contains(EntryFlags::HIDDEN), "{:?}", md.flags);
+            // Compressed on the host, so compressed here: its runs hold less than its length.
+            let two = fs.lookup(album, "two.bin").unwrap().unwrap();
+            let runs = fs.extents(two, disk_atlas_lib::fs::Stream::Data).unwrap();
+            assert!(
+                runs.iter().map(|run| run.len).sum::<u64>() < 70_000,
+                "{runs:?}"
+            );
+            let flags = fs.metadata(album).unwrap().flags;
+            assert!(flags.contains(EntryFlags::HIDDEN), "{flags:?}");
+        }
+        let dirty = || {
+            use disk_atlas_lib::fs::ntfs::{mount, volinfo::FLAG_DIRTY};
+            let source = disk_atlas_lib::io::block::MemSource::new(target.snapshot());
+            mount(Arc::new(source))
+                .unwrap()
+                .volume_state()
+                .unwrap()
+                .has(FLAG_DIRTY)
+        };
+        assert!(dirty(), "set while writing");
+        assert!(writer.close_if_idle(Duration::ZERO).unwrap());
+        assert!(!dirty(), "clear after an idle close");
+        writer.create_folder(root, "after idle").unwrap();
+        assert!(dirty(), "set again by the next write");
+        assert!(writer.close_if_idle(Duration::ZERO).unwrap());
+        assert!(!dirty());
 
         let row = [(album, "Album".to_owned())];
         writer.trash(root, Some(&[]), &row).unwrap();
@@ -1585,10 +1710,6 @@ mod tests {
             .unwrap();
         assert_eq!(removed, 1);
         assert!(ours().is_empty());
-        // Marked clean while quiet, then written to again.
-        assert!(writer.close_if_idle(Duration::ZERO).unwrap());
-        writer.create_folder(root, "after idle").unwrap();
-        assert!(writer.close_if_idle(Duration::ZERO).unwrap());
         writer.close().unwrap();
         let report = disk_atlas_lib::fs::ntfs::check::check(Arc::new(
             disk_atlas_lib::io::block::MemSource::new(target.snapshot()),
