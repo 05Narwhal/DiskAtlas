@@ -1,0 +1,69 @@
+# Lane Z progress (unit Z, then Z2)
+
+## Z: the carry ledger and the N4 engine leftover (2026-12-01)
+
+### Carry ledger
+
+Source: `X:\disk-atlas-testing\y3-run\open-items.jsonl` (the prompt's list is cut off), plus `-> Z` lines found in the lane files. Deduplicated.
+
+| # | Item (from) | Resolution |
+|---|---|---|
+| 1 | N4's operations, their `$R` / `$O` upkeep and USN events, the Win32 + DOS link count (e1130064908225, e1130124104927) | **built** (`atlas-ntfs` `e8ef893`..`fb50be1`, on `main`); chkdsk of `z-*` queued (e1201210332d88) |
+| 2 | NTFS streams, links, AFP stream mapping in the app's copy path | **Z2, first** (required) |
+| 3 | (clippy part done: `cargo clippy --workspace --all-targets --all-features -D warnings` clean; the app tests `ntfs`, `writable`, `writing`, `hfs_writer`, `bin` pass) Workspace clippy `-D warnings`, `cargo test --workspace`, `disk-atlas-lib` NTFS and writable tests, the app after F3's guard change (F0, F3, N4) | Z's checks |
+| 4 | macOS APFS test for `check_writable_with` (F3) | Z's checks |
+| 5 | `cargo fmt --check` on `theme/colors.rs`, `fs/bin_items.rs` (A7, S5) | **closed**: `cargo fmt --all --check` exit 0 on `dev` 7692000 |
+| 6 | Fuzz: `ntfs_mount`, `ntfs_security`, `dsstore_roundtrip`, `vhd`, `udif`, `apfs_write` (S1, F2, S4, S5, A7) | **done**: 26.6 M, 11.9 M, 34.2 M, 6.2 M, 11.7 M runs (150 to 180 s each) and 5,799 runs of `apfs_write` (600 s); no crash, no hang |
+| 7 | Fuzz: `ntfs_write` (N7, S5) | **done** on the new engine, driving the five new operations: 43.2 M runs in 421 s, no crash |
+| 8 | Screenshots dark and light: Permissions section (also 640 px, Advanced rows), NTFS confirmation, APFS confirmation and "Writing on" (S1, S5, A7) | screenshot pass |
+| 9 | NTFS writing driven in the app (copy in, idle timer, delete to bin, restore, empty) (S5) | driven pass |
+| 10 | BitLocker flow driven in the app (S5) | driven pass |
+| 11 | Permissions editor: push-down job, add by typed name, owner change, cancel a walk, keyboard path, 360 px (S5) | driven pass |
+| 12 | Merged bin view with a writable disk's rows (restore, delete, empty, clash prompt) and at 640 px (S4) | driven pass |
+| 13 | Host bin of 10,000 items (first rows' time), bin engine timings in release (S4) | measure |
+| 14 | GPUI may wrap before the `)` of a bracketed name (S5) | screenshot pass, else `hand-check` |
+| 15 | `check-ntfs.ps1` only looks for `icacls` lines, not that old entries are gone after a walk (S5) | script check, then the last chkdsk queue |
+| 16 | `$Q` with `$INDEX_ALLOCATION` write path; BitLocker bases through the journal probes; journal cost per operation (N6) | test / measure, else `hand-check` |
+| 17 | Fragmented-file image really has an attribute list; chkdsk on it. Mount cost of the free-record probe on a big old volume (N3) | last chkdsk queue; measure, else `hand-check` |
+| 18 | All `hand-check` owned items (F2, A1, A4, A5, A7, S1, S4, S5, F3, F4) | lines of `hand-check.md` |
+| 19 | All `chkdsk` owned items (S1 icacls wording, F2 `New-VHD` fixed VHD, N3, N4, N6, N7, S4 bin images, S5 BitLocker images) | the last chkdsk queue; what it cannot cover goes to `hand-check.md` |
+| 20 | The co-author strip and force push of `dev` (e1201163801daf, e1201170324571) | Julian's; not run by any lane |
+
+### Unit Z's own steps (not started unless noted)
+
+fmt (done), clippy, workspace tests, `graphify update .`, the last chkdsk queue and every `apfsck` harness, screenshots, docs site (preview deploy, link to Julian), `hand-check.md`, roadmap Y3 entry, remove the Y3 worktrees once Julian says so.
+
+### What Z did
+
+- **Engine (`atlas-ntfs`, branch `y3-n-ntfs`, fast-forwarded into `main` at `fb50be1`; eight commits, no trailers):** the N4 leftover, built by one `opus-engineer` run (Sonnet, no advisor; it stopped at the 5-hour limit with the last piece uncommitted, the lead finished and committed it). Piece by piece: Windows' link count; `link`, `remove_name`, hard-link-aware `remove` / `rename`; `write_xattr` / `remove_xattr`; `create_link` and the `$R` / `$O` upkeep; the USN events; `write_support` and the refusals; the fuzz target. Details and measurements: design "Changes during build" (Z lines).
+- **Reviewed by the lead (the agent's report never arrived):** whole-crate `cargo test` 327 passed (41 ignored), clippy `-D warnings`, fmt; the diff read for process, device and environment access (only the ignored image makers read `Y3_Z_*` variables); no trailers; `Batch` forwards all five methods; the refusals that remain are content or attribute changes on a link; the Windows-made bases were not touched (all older than today). `ntfsfix -n`: clean on 8 images; `ntfscat` hashes: 64 of 64 match (files and streams, 4 KiB and 64 KiB clusters).
+- **Queue:** the six `z-*` images were rebuilt with the final engine (20:53) and validated (`check-ntfs.ps1 -ValidateOnly`); the first admin job (e1201210237921, 20261201-210246-b28) checked 0 images because `check-ntfs.ps1 -Only` was an exact name; it takes wildcards now (`-notlike`, one line in lane F's file) and the job `-Only z-*` was queued again as e1201210332d88. `z-83` settles e1130124104927 (the count of 2).
+- **APFS:** all 35 `apfsck` harnesses (every ignored test of `atlas-apfs`, release, WSL) pass, including the crash cuts, the clones, the snapshots and the big containers; the Mac queue is rewritten to `X:\disk-atlas-testing\y3-z\mac-queue`.
+- **Not touched:** the app's delete path already calls `remove_name` where `WriteSupport::links` is allowed (`hfs_writer.rs`), closing F1's S3 item.
+- **Advisor calls:** 2 (after the reading: split Z, write the ledger first, ask about Z3; before the fast-forward: the diff review above).
+
+### Left for Z2 (in this order)
+
+1. NTFS streams and links in the copy path, with the AFP stream mapping (NTFS §11, APFS §6.4): `write_xattr`, `create_link` and `link` now exist; host stream enumeration on Windows is a new `unsafe` (`FindFirstStreamW`) for the lead's approval; a copy between volumes opened in Disk Atlas is still refused (`ROWS_TO_VOLUME`).
+2. The chkdsk result of `z-*` (and of any other pending image: `s5b-*`, N7's three): reopen N4's work if one fails.
+3. `cargo test --workspace` once, `graphify update .`.
+4. Dark and light screenshots and the driven passes (ledger 8 to 14), docs site preview, roadmap Y3 entry, `hand-check.md` finished (the line "Streams, hard links, symlinks, junctions written by Disk Atlas" depends on 2).
+
+### Events
+
+- e12011857325db: may a Z3 be added if Z2 cannot finish? **Julian: "add Z3 if needed"** (via the manager). `Final.Units` in `tools/y3/plan.psd1` lists Z and Z2 only: Z2 asks the manager to add Z3 if it needs it.
+
+**Open.**
+- missing: NTFS streams and links in the copy path and the AFP stream mapping (the engine operations exist now) -> Z2
+- unverified: Windows' check (chkdsk, file stage, event 55) of the six `z-*` images (job e1201210332d88), in particular the link count of 2 on `z-83` (e1130124104927) -> chkdsk
+- unverified: the dark and light screenshots, the driven passes and the measurements of ledger rows 8 to 14 (Permissions at 640 px and its editor, NTFS and APFS confirmations, NTFS writing and the BitLocker flow in the running app, the merged bin view, the bin timings, the GPUI `)` wrap) -> Z2
+- unverified: `cargo test --workspace` once and `graphify update .` -> Z2
+- unverified: `$Q` with `$INDEX_ALLOCATION` on a volume, the journal cost per operation, the free-record probe on a big old volume, and the attribute list of the fragmented-file test seen by chkdsk (ledger 16, 17) -> Z2
+- unverified: the docs site preview and the roadmap's Y3 entry -> Z2
+- unverified: `hand-check.md` is a draft; the lines for the Windows features wait for the chkdsk results -> Z2
+- unverified: the co-author strip and the force push of `dev` (e1201163801daf, e1201170324571) -> Julian e1201163801daf
+
+```
+NEXT: Z2 (the manager relaunches; by hand: tools\y3\launch-lane.ps1 -Lane F -Unit Z2)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```

@@ -373,7 +373,7 @@ $bad = 0
 $n = 0
 foreach ($vhd in (Get-ChildItem $Queue -Filter *.vhd -File | Sort-Object Name)) {
     $name = [IO.Path]::GetFileNameWithoutExtension($vhd.Name)
-    if ($Only -and $name -ne $Only) { continue }
+    if ($Only -and $name -notlike $Only) { continue }
     $rep = Join-Path $Queue $(if ($ReadWrite) { "$name.rw.report.txt" } else { "$name.report.txt" })
     if (-not $Force -and (Test-Path $rep) -and (Get-Item $rep).LastWriteTime -gt $vhd.LastWriteTime) { continue }
     $n++
