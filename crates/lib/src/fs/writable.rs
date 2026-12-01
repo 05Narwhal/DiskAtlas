@@ -28,12 +28,12 @@
 use std::path::Path;
 
 /// The volume formats that have a writer, by the names [`probe`](super::probe) gives them.
-/// The Experimental setting lists these; NTFS joins when its writer passes its checks. APFS is
-/// here from Y3 A7, written through [`mount_apfs_writable`] (one writer per container) and
+/// The Experimental setting lists these. NTFS is here from Y3 S5 (Windows' chkdsk and System
+/// log accept what the writer makes). APFS is here from Y3 A7, written through [`mount_apfs_writable`] (one writer per container) and
 /// kept behind Experimental until Apple's own check has run on a Mac.
 #[must_use]
 pub fn writable_formats() -> &'static [&'static str] {
-    &["HFS", "HFS+", "HFSX", "APFS"]
+    &["HFS", "HFS+", "HFSX", "NTFS", "APFS"]
 }
 
 pub use atlas_apfs::{ApfsWrite, WriteVolume as ApfsWriteVolume};

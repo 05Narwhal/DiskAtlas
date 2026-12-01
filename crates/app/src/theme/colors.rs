@@ -736,7 +736,11 @@ mod tests {
             for glyph in Glyph::ALL {
                 for ground in [c.sheet, c.chrome] {
                     let ratio = contrast(c.bar_tint(glyph), ground);
-                    assert!(ratio >= 3.0, "{name}: bar {} is {ratio:.2}:1", glyph.label());
+                    assert!(
+                        ratio >= 3.0,
+                        "{name}: bar {} is {ratio:.2}:1",
+                        glyph.label()
+                    );
                 }
             }
             // No two kinds that sit side by side on the bar share a colour.

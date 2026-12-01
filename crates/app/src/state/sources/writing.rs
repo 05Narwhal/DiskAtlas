@@ -414,6 +414,11 @@ fn ntfs_refusal(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Opt
     use disk_atlas_lib::io::block::Slice;
     let source = open_disk_read(&target.path, target.group, helper).ok()?;
     let volume = Slice::new(source, target.start, target.len).ok()?;
+    // An unlocked volume reads as NTFS while the disk holds ciphertext: writing through the
+    // encryption is not wired to the app yet.
+    if probe_content(&volume).is_ok_and(|content| content == Content::BitLocker) {
+        return Some("Disk Atlas cannot write to a BitLocker volume yet".into());
+    }
     let ntfs = match disk_atlas_lib::fs::ntfs::mount(Arc::new(volume)) {
         Ok(ntfs) => ntfs,
         Err(error) => return Some(format!("The volume could not be read: {error}")),
@@ -1605,7 +1610,11 @@ macOS will unmount the disk.",
             WriteOffer::Blocked(why) => why,
             other => panic!("expected a refusal, got {other:?}"),
         };
-        assert!(blocked(facts(Some("NTFS"), SourceGroup::DiskImages)).contains("HFS"));
+        assert!(blocked(facts(Some("FAT32"), SourceGroup::DiskImages)).contains("NTFS"));
+        assert_eq!(
+            write_offer(&facts(Some("NTFS"), SourceGroup::DiskImages)),
+            WriteOffer::Enable
+        );
         assert!(blocked(facts(None, SourceGroup::DiskImages)).contains("HFS"));
         let mut snapshot = facts(Some("APFS"), SourceGroup::Disks);
         snapshot.snapshot = true;
