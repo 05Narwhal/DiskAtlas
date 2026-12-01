@@ -42,12 +42,12 @@ fmt (done), clippy, workspace tests, `graphify update .`, the last chkdsk queue 
 - **Not touched:** the app's delete path already calls `remove_name` where `WriteSupport::links` is allowed (`hfs_writer.rs`), closing F1's S3 item.
 - **Advisor calls:** 2 (after the reading: split Z, write the ledger first, ask about Z3; before the fast-forward: the diff review above).
 
-- **The z-* chkdsk result (admin job 20261201-210338-45c, 21:03):** chkdsk exit 0 and 0 event 55 on all six; the file stage passed on `z-83` (the link count of 2, e1130124104927), `z-hardlinks` and `z-streams`. `z-64k`, `z-reparse` and `z-windows-links` failed on one check only: `reparse.target`, which compares text in `fsutil reparsepoint query`. That output is the tag and a hex dump (the note shows only its first line), so the check was never able to pass; no earlier image used it. Fixed in `check-ntfs.ps1` (reads `Get-Item .LinkTarget` / `.Target`, shown in the failure text; the call was tried on a scratch symlink) and the six images queued again as a third run (see Events).
+- **The z-* chkdsk result (admin job 20261201-210338-45c, 21:03):** chkdsk exit 0 and 0 event 55 on all six; the file stage passed on `z-83` (the link count of 2, e1130124104927), `z-hardlinks` and `z-streams`. `z-64k`, `z-reparse` and `z-windows-links` failed on one check only: `reparse.target`, which compares text in `fsutil reparsepoint query`. That output is the tag and a hex dump (the note shows only its first line), so the check was never able to pass; no earlier image used it. Fixed in `check-ntfs.ps1` (reads `Get-Item .LinkTarget` / `.Target`, shown in the failure text; the call was tried on a scratch symlink) and the six images queued again: run 3 (e12012105093c9) checked 0 images because the script skips an image whose report is newer than its VHD, run 4 with `-Force` (e1201210546cfb, job 20261201-210555-861, 21:06) **checked 6, 0 failed: z-64k, z-83, z-hardlinks, z-reparse, z-streams and z-windows-links are all CLEAN, event 55: 0**. So Windows accepts hard links (70 names), the link count of 2 on 8.3 pairs, named streams, symlinks and junctions written by the engine, on 4 KiB and 64 KiB clusters, and the Windows-made links the engine moved and renamed.
 
 ### Left for Z2 (in this order)
 
 1. NTFS streams and links in the copy path, with the AFP stream mapping (NTFS §11, APFS §6.4): `write_xattr`, `create_link` and `link` now exist; host stream enumeration on Windows is a new `unsafe` (`FindFirstStreamW`) for the lead's approval; a copy between volumes opened in Disk Atlas is still refused (`ROWS_TO_VOLUME`).
-2. The chkdsk result of the third `z-*` run (the target check changed; the image bytes did not) (and of any other pending image: `s5b-*`, N7's three): reopen N4's work if one fails.
+2. Any other pending chkdsk image (`s5b-*`, N7's three, the BitLocker `s5-app-*`); the `z-*` set is settled (see "The z-* chkdsk result").
 3. `cargo test --workspace` once, `graphify update .`.
 4. Dark and light screenshots and the driven passes (ledger 8 to 14), docs site preview, roadmap Y3 entry, `hand-check.md` finished (the line "Streams, hard links, symlinks, junctions written by Disk Atlas" depends on 2).
 
@@ -57,12 +57,11 @@ fmt (done), clippy, workspace tests, `graphify update .`, the last chkdsk queue 
 
 **Open.**
 - missing: NTFS streams and links in the copy path and the AFP stream mapping (the engine operations exist now) -> Z2
-- unverified: Windows' check (chkdsk, file stage, event 55) of the six `z-*` images (fourth run e1201210546cfb with `-Force`: the third, e12012105093c9, checked 0 images because `check-ntfs.ps1` skips an image whose report is newer than its VHD; chkdsk and the file stage were already clean on all six except the link-target check, now fixed); the link count of 2 on `z-83` (e1130124104927) is settled -> chkdsk
 - unverified: the dark and light screenshots, the driven passes and the measurements of ledger rows 8 to 14 (Permissions at 640 px and its editor, NTFS and APFS confirmations, NTFS writing and the BitLocker flow in the running app, the merged bin view, the bin timings, the GPUI `)` wrap) -> Z2
 - unverified: `cargo test --workspace` once and `graphify update .` -> Z2
 - unverified: `$Q` with `$INDEX_ALLOCATION` on a volume, the journal cost per operation, the free-record probe on a big old volume, and the attribute list of the fragmented-file test seen by chkdsk (ledger 16, 17) -> Z2
 - unverified: the docs site preview and the roadmap's Y3 entry -> Z2
-- unverified: `hand-check.md` is a draft; the lines for the Windows features wait for the chkdsk results -> Z2
+- unverified: `hand-check.md` is a draft; its streams, links and short-name lines are now backed by chkdsk (`z-*` CLEAN), the copy-path line waits for Z2's first item -> Z2
 - unverified: the co-author strip and the force push of `dev` (e1201163801daf, e1201170324571) -> Julian e1201163801daf
 
 ```

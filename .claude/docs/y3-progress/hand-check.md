@@ -10,7 +10,7 @@ All writing stays behind Settings → Experimental features: off, foreign volume
 |---|---|
 | 1 | Make a scratch VHD, take its volume offline for Disk Atlas, Enable writing: the confirmation reads well (it says a volume whose `$LogFile` is all `0xFF` shows no files on a read-only attach until Windows mounts it read-write). |
 | 2 | Copy files and folders in: Windows lists them with the same sizes, hashes and all four dates; a sparse file stays sparse. A file that is both sparse and compressed lacks Windows' sparse attribute (known, not measured). |
-| 3 | Streams, hard links, symlinks, junctions written by Disk Atlas open correctly in Windows *(pending: N4 leftover)*. |
+| 3 | Streams, hard links, symlinks, junctions written by Disk Atlas open correctly in Windows (chkdsk and the file stage are clean on the six `z-*` images; look at them in Explorer once). |
 | 4 | Compressed folder and compressed files: Windows shows them as compressed and reads them. Not seen on a Windows-made volume: attribute flag `0x0001` on a small file inside a compressed folder. |
 | 5 | Delete: the item shows in Explorer's Recycle Bin and restores from there, and the size shown for a binned folder is sensible. |
 | 6 | Permissions tab: names and rights match `icacls`; the editor's changes and "replace all child permissions" leave only the new entries. |
