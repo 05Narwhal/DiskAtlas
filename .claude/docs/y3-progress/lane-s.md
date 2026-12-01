@@ -131,15 +131,16 @@ Worktree `.worktrees/y3-s`, branch `y3-s-secure`. Order: S1, S2 (after N3 is on 
 
 **For lane N's new unit.** Evidence to start from: the `n3-*`, `n5-*`, `n6-*` and `s4-*` VHDs and reports in `y3-queue`, and `Get-WinEvent` on the System log (no elevation) for events 55 in each check's window. Its measure of success is **no event 55 and a passing file stage**, not chkdsk's exit code. Untried: a read-write attach of a copy (the admin lane can run it), the `$LogFile` left as 0xFF, the LSN kept on rewritten records.
 
-**Plan gap.** `tools/y3/plan.psd1` ends lane N at N6 and lane S at S4, so neither N's new unit nor **S5** (Julian e113012102084e, "Build after S4": S3's carried NTFS items) is in it. Both need adding before Z starts; the supervisor starts Z by itself once every lane is done (asked Julian: e12011038397bf).
+**N7 and S5 added to the plan (Julian e12011038397bf, "Add N7 and S5 to the plan now").** In `tools/y3/plan.psd1` and the unit tables of `y3-lanes.md` (both edited in the main checkout and **left uncommitted** there, beside the other uncommitted tooling changes), and in the design's §12. S5 comes after N7. It also takes S2's unbuilt half: Julian had said "Resume S2 after N3" (e1129174623661), no unit ever did it (`atlas-ntfs` has no `set_security`), and creating a missing `$RECYCLE.BIN` needs it.
 
 **Open.**
-- missing: the NTFS bin write (`move_to_trash` refuses a Windows bin; `$I` created with the rename; creating a missing `$RECYCLE.BIN` and the user's folder), Enable writing for NTFS (`writable_formats()`, the `Content::Ntfs` arm, the BitLocker sentence), the copy-path carry of design §11 -> Julian e113012102084e
-- missing: undo of a restore (deleting the item again puts it back), a Drive group header ("Empty this disk's bin" and the sortable Drive column stand in), a Mac deletion time (Finder records none) -> Julian e1130130302ee6 (accepted as is)
-- missing: folder sizes in the bin (an optional small unit later, on the existing folder-size machinery, if Julian wants it) -> Julian e1130130302ee6 (accepted as is)
+- missing: the NTFS bin write (`move_to_trash` refuses a Windows bin; `$I` created with the rename; creating a missing `$RECYCLE.BIN` and the user's folder), Enable writing for NTFS (`writable_formats()`, the `Content::Ntfs` arm, the BitLocker sentence), the copy-path carry of design §11 -> S5
+- missing: S2's unbuilt half (`$Secure` written to a volume, `Ntfs::set_security` also for a node with a 0x50 attribute (e1129180357fc7), inheritance on create, the re-inherit walk, the permissions editor and its confirmation) -> S5
+- missing: undo of a restore (deleting the item again puts it back), a Drive group header ("Empty this disk's bin" and the sortable Drive column stand in), a Mac deletion time (Finder records none), all accepted as they are -> Julian e1130130302ee6
+- missing: folder sizes in the bin (an optional small unit later, on the existing folder-size machinery, if Julian wants it) -> Julian e1130130302ee6
 - unverified: the merged view with a writable disk's rows (restore, delete, empty through the app on an HFS+ image and the clash prompt) and at 640 px was not driven; restore and empty ran through the engine only -> Z
 - unverified: Finder's reading of the put-back record and of a `.DS_Store` this crate wrote (`ptbL` without slashes, nodes of one size) -> hand-check
-- missing: finding and fixing what Windows' NTFS driver objects to in engine-written NTFS volumes (event 55; lane N, a new unit before Z) -> Julian e12011035533e9
-- unverified: Windows accepting the images of the bin restore and empty (chkdsk exits 0, but `s4-bin-restore`'s file stage failed and both have event 55): re-run after lane N's unit -> chkdsk
+- missing: finding and fixing what Windows' NTFS driver objects to in engine-written NTFS volumes (event 55; Julian e12011035533e9) -> N7
+- unverified: Windows accepting the images of the bin restore and empty (chkdsk exits 0, but `s4-bin-restore`'s file stage failed and both have event 55): re-run after N7 -> chkdsk
 - unverified: the host's bin of 10,000 items (first rows' time) and the engine timings in a release build -> Z
 - unverified: the `dsstore_roundtrip` fuzz target is built (`cargo check`), not run (Linux or macOS, nightly) -> Z
