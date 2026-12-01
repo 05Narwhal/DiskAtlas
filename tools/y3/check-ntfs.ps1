@@ -164,7 +164,12 @@ function Test-Content($root, $e, $fail, $log) {
         if ($f.reparse) {
             $q = & fsutil.exe reparsepoint query $p 2>&1 | Out-String
             if ($q -notmatch [regex]::Escape($f.reparse.tag)) { $fail.Add("reparse: $($f.path) tag is not $($f.reparse.tag)") }
-            if ($f.reparse.target -and $q -notlike "*$($f.reparse.target)*") { $fail.Add("reparse: $($f.path) target is not '$($f.reparse.target)'") }
+            if ($f.reparse.target) {
+                # fsutil prints the tag and a hex dump, not the names: ask the file system for the target instead.
+                $it = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+                $seen = @(@($it.LinkTarget) + @($it.Target)) | Where-Object { $_ }
+                if (-not ($seen | Where-Object { $_ -like "*$($f.reparse.target)*" })) { $fail.Add("reparse: $($f.path) target is not '$($f.reparse.target)' (Windows says: $($seen -join ' | '))") }
+            }
             $log.Add("reparse $($f.path): $((($q -split "`r?`n") | Select-Object -First 3) -join ' | ')")
         }
     }

@@ -42,10 +42,12 @@ fmt (done), clippy, workspace tests, `graphify update .`, the last chkdsk queue 
 - **Not touched:** the app's delete path already calls `remove_name` where `WriteSupport::links` is allowed (`hfs_writer.rs`), closing F1's S3 item.
 - **Advisor calls:** 2 (after the reading: split Z, write the ledger first, ask about Z3; before the fast-forward: the diff review above).
 
+- **The z-* chkdsk result (admin job 20261201-210338-45c, 21:03):** chkdsk exit 0 and 0 event 55 on all six; the file stage passed on `z-83` (the link count of 2, e1130124104927), `z-hardlinks` and `z-streams`. `z-64k`, `z-reparse` and `z-windows-links` failed on one check only: `reparse.target`, which compares text in `fsutil reparsepoint query`. That output is the tag and a hex dump (the note shows only its first line), so the check was never able to pass; no earlier image used it. Fixed in `check-ntfs.ps1` (reads `Get-Item .LinkTarget` / `.Target`, shown in the failure text; the call was tried on a scratch symlink) and the six images queued again as a third run (see Events).
+
 ### Left for Z2 (in this order)
 
 1. NTFS streams and links in the copy path, with the AFP stream mapping (NTFS §11, APFS §6.4): `write_xattr`, `create_link` and `link` now exist; host stream enumeration on Windows is a new `unsafe` (`FindFirstStreamW`) for the lead's approval; a copy between volumes opened in Disk Atlas is still refused (`ROWS_TO_VOLUME`).
-2. The chkdsk result of `z-*` (and of any other pending image: `s5b-*`, N7's three): reopen N4's work if one fails.
+2. The chkdsk result of the third `z-*` run (the target check changed; the image bytes did not) (and of any other pending image: `s5b-*`, N7's three): reopen N4's work if one fails.
 3. `cargo test --workspace` once, `graphify update .`.
 4. Dark and light screenshots and the driven passes (ledger 8 to 14), docs site preview, roadmap Y3 entry, `hand-check.md` finished (the line "Streams, hard links, symlinks, junctions written by Disk Atlas" depends on 2).
 
