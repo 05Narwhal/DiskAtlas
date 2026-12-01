@@ -344,22 +344,21 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 - `security::below::apply_below(reader, writer, folder, descriptor, mode, progress)` and `set_security` staged in `batch`; behaviour and the 10,000-item figure (188 ms): design "Changes during build" (S5 part 7).
 - **Checks:** crate tests 294 pass (11 new: batched ids, index splits, an `$SDS` block crossing, both modes, system items, cancel, a volume that stops taking writes, crash cuts), clippy `-D warnings`, fmt; in the app `cargo check --workspace` and `disk-atlas-lib` tests filtered `ntfs writable bin` (42 pass).
-- **Windows:** images `s5-reinherit` and `s5-replace` queued (1,103 items each, our checker clean), with the two BitLocker images: **done pending chkdsk** (admin run asked, e12011659010aa).
-- **Julian:** push-down like Windows (e12011651080d5). Claude is never a co-author anywhere: 158 commits in 8 repos still carry the lines (`X:\disk-atlas-testing\y3-s5\claude-lines-commits.txt`); `strip-all.ps1` beside it is dry-run tested only, asked as e120116592232a.
+- **Windows:** images `s5-reinherit` and `s5-replace` queued (1,103 items each, our checker clean), with the two BitLocker images: CLEAN with 0 event 55, all four (admin job 20261201-165918-2e0, e12011659010aa).
+- **Julian:** push-down like Windows (e12011651080d5). Claude is never a co-author anywhere: 158 commits in 8 repos still carry the lines (`X:\disk-atlas-testing\y3-s5\claude-lines-commits.txt`); `strip-all.ps1` beside it passes its dry run on every repo. Julian chose all 158 and a force push of `dev` (e120116592232a); not run by the session (auto mode denies history rewrites), the two commands sent to Julian as e1201170324571.
 - **Julian, 2026-12-01: do not start lane Z** (still holds).
 
 **Advisor calls**: 2 (the order and the batch traps; before the commit: failures counted as skips, junctions, the walk taking the descriptor).
 
-**For the next S5 session (order).** (1) The permissions editor in the app: read the pinned GPUI source, `views/properties.rs`, `state/properties.rs` (`SectionId::Permissions`), `state/permissions.rs`. A file or a folder with nothing inside: `set_security`. A folder: `apply_below(.., Below::Propagate)`; "Replace all child permissions": `Below::Replace` behind the write modal. Run the walk as a transfer-queue job under the writer's gate (so the idle close sees it) and show the skipped count at the end. `canonicalise()` before `to_bytes`; `LookupAccountNameW` is the one new `unsafe`. Check how `HfsWriter` exposes both the reader and the writer of one volume to `apply_below`. Dark and light screenshots at 640 px. (2) The rest of the copy carry.
+**For the next S5 session (order).** (1) The permissions editor in the app: read the pinned GPUI source, `views/properties.rs`, `state/properties.rs` (`SectionId::Permissions`), `state/permissions.rs`. A file or a folder with nothing inside: `set_security`. A folder: `apply_below(.., Below::Propagate)`; "Replace all child permissions": `Below::Replace` behind the write modal. Run the walk as a transfer-queue job under the writer's gate (so the idle close sees it) and show the skipped count at the end. `canonicalise()` before `to_bytes`; `LookupAccountNameW` is the one new `unsafe`. Check how `HfsWriter` exposes both the reader and the writer of one volume to `apply_below`. Dark and light screenshots at 640 px. Before offering Replace on a root: it enters `$RECYCLE.BIN` and unprotects the per-user folders, so every user's binned files take the root's permissions (Windows' Replace all does the same). Either say so in the confirmation, or skip it as "System Volume Information" is skipped, which departs from Windows: ask Julian (`-Kind decide`). `Propagate` is safe, it stops at protected folders. (2) The rest of the copy carry.
 
 **Open.**
 - missing: the permissions editor and its confirmation, and the walk run through the transfer queue (the engine walk is built) -> S5
 - missing: the rest of the copy carry: host sparse ranges, accessed and changed times, a folder's modification date -> S5
 - missing: NTFS streams and links in the copy path, and the AFP stream mapping: they need N4's operations (`link`, `create_link`, `write_xattr`), never built -> Julian e1130064908225
 - unverified: what a copy from a volume opened in Disk Atlas (not a host folder) into NTFS carries -> S5
-- unverified: `s5-reinherit`, `s5-replace`, `s5-app-bitlocker-aes128` and `-xtsaes256` on Windows -> chkdsk
 - unverified: Windows' check only looks for `icacls` lines, not that the old entries are gone after a walk -> Z
-- unverified: the strip script is dry-run only on the real repos; running it is Julian's -> Julian e1201163801daf
+- unverified: the co-author strip and the force push of `dev` are not run; both are Julian's -> Julian e1201170324571
 - unverified: the BitLocker flow in the running app (unlock, the offer, the confirmation's new sentence, the strip's "Enable writing", write, turn off), dark and light -> Z
 - unverified: writing a BitLocker partition of a physical disk -> hand-check
 - unverified: NTFS writing driven in the running app (the confirmation, copy in, the idle timer, delete to the bin, restore and empty), dark and light -> Z
