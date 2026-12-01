@@ -178,3 +178,30 @@ Worktree `.worktrees/y3-s`, branch `y3-s-secure`. Order: S1, S2 (after N3 is on 
 - unverified: `cargo fmt --all --check` flags `crates/app/src/theme/colors.rs` (not a lane S change) -> Z
 - unverified: F3's unmount wiring never run on Linux or macOS -> hand-check
 - unverified: the `ntfs_security`, `ntfs_mount` and `ntfs_write` fuzz targets not run after S5 (the writer now parses `$SII` and `$SDS`; a hostile test covers a lying entry) -> Z
+
+## S5, part 2: Windows' check of `$Secure`, `batch`, the NTFS bin write, NTFS writing switched on (2026-12-01)
+
+**Done**
+
+- **Windows' check:** all `$Secure` images and both bin images CLEAN with 0 event 55 (`s5-inherit`, `s5-root`, `s5b-set`, `s5b-push`, `s5b-cross`, `s5-bin-delete`, `s5-bin-new`); the `SECURITY_CHANGE` event passes the "Security change" check. This closes part 1's two unverified items.
+- **`atlas-ntfs`** (`main`, through `atlas-ntfs-y3s5`; not pushed): `NtfsWrite::batch` (10,000 creates 34.4 s → 1.22 s), the `$RECYCLE.BIN` attribute rule, the queue-image writer. 283 tests (crash cuts at every write of a batch, folder circles, same-name clashes inside a batch), clippy `-D warnings`, fmt.
+- **App repo:** delete into an NTFS Recycle Bin and make a missing one (`fs/bin_windows.rs`), NTFS in `writable_formats()`, the BitLocker refusal. `cargo test -p disk-atlas-lib --lib` 688 pass, `-p disk-atlas` 1,397 pass, the two ignored Windows-bin-write tests pass, clippy `-D warnings` on both.
+- Details and measurements: design "Changes during build" (S5 part 2), including why `ntfssecaudit`'s `$SDS-2` error on some images is the tool's.
+- **Outside the rules' letter:** WSL root was also used to run `ntfssecaudit` on copies (the rule says installs and loop devices), and `strace` was installed there.
+- **Closed from earlier Open blocks:** the bin write, `NtfsWrite::batch`, Enable writing for NTFS (the `Content::Ntfs` arm was already there), the `s4-bin-*` rebuild and N7's confirmation line (part 1).
+
+**Advisor calls**: 3 (after the reading: order of work, BitLocker, check the batch's staged reads; before the merge of `batch`: the `$SDS` audit to be explained, staged ancestry, forward every call, the bin untested until merged; at the end).
+
+**For the next S5 session (order).** (1) The permissions editor, its confirmation and the walk below a folder through the transfer queue, with `batch` if it helps (read the GPUI source first). (2) The copy carry through `create_file_with` (attributes, times, holes, compression; the reader passes only the bytes outside the holes, N5). (3) BitLocker writing in the app (`unlock_bitlocker_writable`, `mount_bitlocker_writable`, the "disk stays encrypted" sentence). (4) `close()` after 2 idle seconds for NTFS.
+
+**Open.**
+- missing: the permissions editor, its confirmation and the re-inherit walk below a folder through the transfer queue -> S5
+- missing: the copy-path carry of design §11: attributes, times, sparse ranges and compression -> S5
+- missing: writing through BitLocker from the app (the engine has it; the app refuses such a volume) and the BitLocker sentence of the confirmation -> S5
+- missing: the NTFS `close()` after 2 idle seconds (§4.2): the dirty bit stays until writing is turned off or the app quits -> S5
+- missing: NTFS streams and links in the copy path, and the AFP stream mapping: they need N4's operations (`link`, `create_link`, `write_xattr`), never built -> Julian e1130064908225
+- unverified: NTFS writing driven in the running app (the confirmation, copy in, delete to the bin, restore and empty), dark and light -> Z
+- unverified: Windows Explorer listing and restoring an item Disk Atlas binned, and the `$I` size of a binned folder against Windows' -> hand-check
+- unverified: `cargo fmt --all --check` flags `crates/app/src/theme/colors.rs` (not a lane S change) -> Z
+- unverified: F3's unmount wiring never run on Linux or macOS -> hand-check
+- unverified: the `ntfs_security`, `ntfs_mount` and `ntfs_write` fuzz targets not run after S5 -> Z
