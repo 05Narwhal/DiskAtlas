@@ -581,7 +581,7 @@ impl PropertiesView {
         }
     }
 
-    /// The button under the permissions of an item that can be edited.
+    /// The button over the permissions of an item that can be edited.
     fn render_edit_permissions(&self, colors: &Colors, cx: &Context<Self>) -> Div {
         let open = |this: &mut Self, cx: &mut Context<Self>| {
             if let Some(request) = this.state.read(cx).editor_request(cx) {
@@ -643,16 +643,15 @@ impl PropertiesView {
                     let share = (used as f64 / total as f64) as f32;
                     body = body.child(Self::bar(&[(0.0, share)], colors.well, colors.ink3));
                 }
-                let body = body.children(
+                // Above the rows: the access list below it can be long.
+                if id == SectionId::Permissions && state.can_edit_permissions(cx) {
+                    body = body.child(self.render_edit_permissions(colors, cx));
+                }
+                body.children(
                     rows.iter()
                         .enumerate()
                         .map(|(index, fact)| self.render_fact(id, index, fact, colors, cx)),
-                );
-                if id == SectionId::Permissions && state.can_edit_permissions(cx) {
-                    body.child(self.render_edit_permissions(colors, cx))
-                } else {
-                    body
-                }
+                )
             }
         };
         Some(body)

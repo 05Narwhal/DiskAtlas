@@ -1121,7 +1121,14 @@ impl Properties {
             {
                 lookup.name_trustees(&descriptor, crate::platform::accounts::account_name);
             }
-            permissions_with_security(&metadata, &security, folder, &lookup)
+            let mut section = permissions_with_security(&metadata, &security, folder, &lookup);
+            // The top folder has no folder above to take permissions from.
+            if node == fs.root()
+                && let SectionState::Ready(rows) = &mut section
+            {
+                rows.retain(|row| row.label != "Inheritance");
+            }
+            section
         });
     }
 

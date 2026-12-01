@@ -580,10 +580,11 @@ impl PermissionsEditor {
             } else {
                 (colors.ink, colors.ink3)
             };
-            let note = if entry.inherited {
-                "Inherited"
-            } else {
-                entry.applies_to()
+            // One account often has two inherited entries, told apart by where they apply.
+            let note: SharedString = match (entry.inherited, self.request.folder) {
+                (false, _) => entry.applies_to().into(),
+                (true, false) => "Inherited".into(),
+                (true, true) => format!("Inherited \u{b7} {}", entry.applies_to()).into(),
             };
             let row = div()
                 .id(("permissions-row", index))
@@ -936,7 +937,10 @@ impl PermissionsEditor {
         if let Some(entry) = entries.get(self.selected) {
             body = body.child(self.render_boxes(entry, colors, cx));
         }
-        body = body.child(self.render_inheritance(inherits, can_enable, colors, cx));
+        // A volume's top folder has no folder above to take anything from.
+        if !self.request.root {
+            body = body.child(self.render_inheritance(inherits, can_enable, colors, cx));
+        }
         if folder {
             let fade = motion::timing_for(motion::QUICK, motion::reduced(cx)).animation();
             let tick = Self::tick("permissions-replace-box", replace, true, colors, fade);
