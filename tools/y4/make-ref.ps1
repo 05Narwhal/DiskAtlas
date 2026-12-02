@@ -8,6 +8,7 @@
 .DESCRIPTION
   Writes into X:\disk-atlas-testing\y4-bases\:
     <name>.vhd            fixed VHD, MBR, one partition, formatted by Windows, with the same file set on each
+                          (ref-fat32-4kn: a fixed VHDX with 4096-byte sectors)
     <name>.expect.json    what check-win.ps1 verifies (a lane copies VHD + JSON into the queue as its start image)
     <name>.dir-x.txt      `dir /x /s /a` (the 8.3 aliases Windows chose)
     <name>.fsutil.txt     fsutil volume, sector and dirty information
@@ -30,6 +31,8 @@ $Refs = @(
     @{ Name = 'ref-fat16'; Format = 'fat16'; MiB = 64; Args = @('/FS:FAT', '/A:4096') }
     @{ Name = 'ref-fat32'; Format = 'fat32'; MiB = 300; Args = @('/FS:FAT32', '/A:4096') }
     @{ Name = 'ref-fat32-small-clusters'; Format = 'fat32'; MiB = 100; Args = @('/FS:FAT32', '/A:512') }
+    # 4096-byte logical sectors exist only in VHDX, which New-VHD (the Hyper-V module) makes.
+    @{ Name = 'ref-fat32-4kn'; Format = 'fat32'; MiB = 512; Args = @('/FS:FAT32', '/A:4096'); Sector = 4096 }
     @{ Name = 'ref-exfat-4k'; Format = 'exfat'; MiB = 128; Args = @('/FS:exFAT', '/A:4096') }
     @{ Name = 'ref-exfat-128k'; Format = 'exfat'; MiB = 256; Args = @('/FS:exFAT', '/A:128K') }
     @{ Name = 'ref-udf201'; Format = 'udf'; MiB = 128; Args = @('/FS:UDF', '/R:2.01') }
@@ -111,13 +114,14 @@ function Write-Expect([string]$L, [hashtable]$r, [string]$Json) {
 $failed = @()
 foreach ($r in $Refs) {
     if ($Only -and $r.Name -notlike $Only) { continue }
-    $vhd = Join-Path $Bases "$($r.Name).vhd"
+    $vhd = Join-Path $Bases "$($r.Name)$(if ($r.Sector) { '.vhdx' } else { '.vhd' })"
     if ((Test-Path $vhd) -and -not $Force) { Write-Host "$($r.Name): exists, kept"; continue }
     Get-ChildItem $Bases -Filter "$($r.Name).*" -File | Remove-Item -Force
     $attached = $false; $ok = $false
     try {
-        New-FixedVhd $vhd ($r.MiB * 1MB)
-        Mount-DiskImage -ImagePath $vhd -StorageType VHD | Out-Null; $attached = $true
+        if ($r.Sector) { New-VHD -Path $vhd -SizeBytes ($r.MiB * 1MB) -Fixed -LogicalSectorSizeBytes $r.Sector -PhysicalSectorSizeBytes $r.Sector | Out-Null }
+        else { New-FixedVhd $vhd ($r.MiB * 1MB) }
+        Mount-DiskImage -ImagePath $vhd | Out-Null; $attached = $true
         $disk = Get-DiskImage -ImagePath $vhd | Get-Disk
         if ($disk.BusType -notin 'File Backed Virtual', 'Virtual' -or $disk.Size -ne $r.MiB * 1MB) { throw "disk $($disk.Number) is not the attached image ($($disk.BusType), $($disk.Size) bytes)" }
         Initialize-Disk -Number $disk.Number -PartitionStyle MBR
@@ -137,7 +141,17 @@ foreach ($r in $Refs) {
             '--- Get-Volume', (Get-Volume -DriveLetter $part.DriveLetter | Format-List | Out-String)) |
             Set-Content (Join-Path $Bases "$($r.Name).fsutil.txt") -Encoding utf8
         Dismount-DiskImage -ImagePath $vhd | Out-Null; $attached = $false
-        Save-BootSector $vhd (Join-Path $Bases "$($r.Name).boot.bin")
+        $boot = Join-Path $Bases "$($r.Name).boot.bin"
+        if ($r.Sector) {
+            # A VHDX is not the raw disk: read the volume of a read-only attach.
+            Mount-DiskImage -ImagePath $vhd -Access ReadOnly | Out-Null; $attached = $true
+            Start-Sleep 2
+            $v = Get-DiskImage -ImagePath $vhd | Get-Disk | Get-Partition | Get-Volume
+            $s = [IO.FileStream]::new("\\.\$($v.DriveLetter):", 'Open', 'Read', 'ReadWrite', 1)
+            try { $b = [byte[]]::new(4096); [void]$s.ReadAtLeast($b, 4096); [IO.File]::WriteAllBytes($boot, $b) }
+            finally { $s.Dispose() }
+        }
+        else { Save-BootSector $vhd $boot }
         $ok = $true
         Write-Host "$($r.Name): made"
     }

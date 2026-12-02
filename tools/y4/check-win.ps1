@@ -9,7 +9,7 @@
 
 .DESCRIPTION
   THE QUEUE CONTRACT (every Y4 lane that adds images)
-  * A fixed VHD at  X:\disk-atlas-testing\y4-queue\<name>.vhd  with  <name>.expect.json  beside it. The VHD carries
+  * A fixed VHD (or, for 4096-byte sectors, a VHDX) at  X:\disk-atlas-testing\y4-queue\<name>.vhd  with  <name>.expect.json  beside it. The VHD carries
     an MBR or GPT with one partition (a bare file system shows up uninitialised in Windows: wrap a raw image with
     tools/y4/wrap-vhd.py). A lane never deletes a queue entry: the script writes <name>.report.txt,
     <name>.result.json and a line in summary.md. A VHD is skipped while its report is newer than it (-Force).
@@ -30,7 +30,7 @@
   * Read-only attach. If chkdsk cannot run on a read-only volume (exit 3 with a stub of output) a COPY is checked
     attached read-write under <queue>\work\ and deleted.
 
-  Safety: refuses to run unless elevated; touches only .vhd files under the queue folder (which must be under
+  Safety: refuses to run unless elevated; touches only .vhd and .vhdx files under the queue folder (which must be under
   X:\disk-atlas-testing); every attached VHD is dismounted in a finally block. Never writes to a queued image.
 #>
 [CmdletBinding()]
@@ -197,8 +197,8 @@ function Test-Attached([string]$Path, [bool]$ReadOnly, $e, $fail, $log) {
     $attached = $false
     try {
         Assert-UnderQueue $Path
-        if ($ReadOnly) { Mount-DiskImage -ImagePath $Path -Access ReadOnly -StorageType VHD | Out-Null }
-        else { Mount-DiskImage -ImagePath $Path -StorageType VHD | Out-Null }
+        if ($ReadOnly) { Mount-DiskImage -ImagePath $Path -Access ReadOnly | Out-Null }
+        else { Mount-DiskImage -ImagePath $Path | Out-Null }
         $attached = $true
         if ($e.password) {
             Start-Sleep 2
@@ -271,7 +271,7 @@ function Test-OneImage([IO.FileInfo]$Vhd) {
 
 # ---------- main ----------
 New-Item -ItemType Directory -Force $Queue | Out-Null
-$images = @(Get-ChildItem $Queue -Filter *.vhd -File | Sort-Object Name | Where-Object {
+$images = @(Get-ChildItem $Queue -File | Where-Object { $_.Extension -in '.vhd', '.vhdx' } | Sort-Object Name | Where-Object {
         $n = $_.BaseName
         if ($Only -and $n -notlike $Only) { return $false }
         if (-not $Format.Count) { return $true }
