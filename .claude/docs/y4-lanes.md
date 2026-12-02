@@ -83,7 +83,7 @@ The lanes run on `tools/lanes` with `tools/y4/plan.psd1`. **Y4 setup (before the
 | E5 | The operations, links, xattrs and ACLs, `check`, the app row, `ext_write` fuzz target | writers §5.6 | high |
 | E6 | `atlas-qcow2`: read and write qcow2 v2/v3 | crypto §8 | high |
 | E7 | `atlas-archive`: cpio, ar, cab, lha, StuffIt readers in the archive layer | crypto §9 | medium |
-| **X0** | Measurements: XFS v5 defaults (reflink, rmapbt, finobt, bigtime), UDF 1.02–2.60 from mkudffs and Windows, F2FS layouts | writers §6.1, §7.1, §8.1 | medium |
+| **X0** | Measurements: XFS v5 defaults (reflink, rmapbt, finobt, bigtime), UDF 1.02–2.60 from mkudffs and Windows, F2FS layouts | writers §6.1, §7, §8.1 | medium |
 | X1 | XFS space: AG headers, free-space B+trees, AGFL, rmapbt and refcountbt upkeep (after F1) | writers §6.2 | high |
 | X2 | XFS inodes, inode B+trees, block maps, directories in every form, xattrs | writers §6.3 | high |
 | X3 | XFS log transactions, the commit order, the operations, `check`, app row, `xfs_write` fuzz | writers §6.4 | high |
