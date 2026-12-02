@@ -40,9 +40,9 @@ Answers:
 
 Lead decisions (Opus, 2026-12-02; in the draft review):
 
-- **The disk bar** (item 18 "do not show it in the disks bar"): the cleanup tips ("Looking for things you can clean up…") and the per-category legend leave the disk bar; it keeps its plain used / free bar and the numbers.
+- **The disk bar** (item 18 "do not show it in the disks bar"; **Julian confirmed in the draft review, 2026-12-02: "Yes, plain used/free"**): the cleanup tips ("Looking for things you can clean up…") and the per-category legend leave the disk bar; it keeps its plain used / free bar and the numbers.
 - **"All disks"** in Storage: every mounted host volume plus every disk and image open in Disk Atlas at the time; removable ones are marked.
-- **Selected tab** (item 12): U3 builds two variants (§5) and asks Julian to pick from screenshots before finishing.
+- **Selected tab** (item 12): U3 builds two variants (§5) and asks Julian to pick from screenshots before finishing (**Julian, draft review: "Build both, I pick"**).
 
 ## §1 One card, one disk (U1, item 7, *R*)
 
