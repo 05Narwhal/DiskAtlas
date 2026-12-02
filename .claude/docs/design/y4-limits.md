@@ -1,6 +1,6 @@
 # Y4: the writer limits, explained for Julian's review (2026-12-02)
 
-The Opus lead proposed these limits in the draft (`y4-writers.md` and `y4-crypto-images.md` §0 "Lead decisions"). Julian asked why each one exists, whether it can be built, and how much it matters on a scale of 1 to 10, before he decides. Each refused case tells the user why in the app. **Status: waiting for Julian's decision per row.**
+The Opus lead proposed these limits in the draft (`y4-writers.md` and `y4-crypto-images.md` §0 "Lead decisions"). Julian asked why each one exists, whether it can be built, and how much it matters on a scale of 1 to 10, before he decides. Each refused case tells the user why in the app. **Status: decided by Julian on 2026-12-02 ("Julian's decisions" below).**
 
 "Cost" is in lane units (one unit is about one Sonnet session).
 
@@ -21,6 +21,23 @@ The Opus lead proposed these limits in the draft (`y4-writers.md` and `y4-crypto
 
 **If every recommendation is accepted:** Y4 adds Btrfs compression on write (2b), F2FS compressed-file writing if X6 has room (4a), and writable VeraCrypt system volumes (7b). Rows 1, 2a, 3, 4b, 6 and 8 go to a "Y5 candidates" list in the roadmap. 4c and 5 stay refused for good, and 7a stays as built.
 
-## Julian's decisions
+## Julian's decisions (2026-12-02)
 
-(Filled in after he reads this.)
+His words: "skip: #1, #2a, #4b, #8; keep: #4c, #5, #7a; include: #2b, #3 (include burning, if the user has a burner, for burning only burn to the drive when clicking a burn button), #4a, #6, #7b." Two follow-up answers on burning, the same day: **blank discs too** (Burn on a blank disc lays down a new UDF volume, the one exception to "no formatting"; there is still no Format command), and **burning passes the release bar on an emulated drive**, with a real burn on his burner as a hand-check line the release does not wait for.
+
+| # | Decision | Where it went |
+|---|---|---|
+| 1 | **Skip**: XFS v4 stays read-only | writers §0; roadmap "Y5 candidates" |
+| 2a | **Skip**: Btrfs multi-device and RAID stay refused for writing | writers §0; Y5 candidates (with mdraid reading) |
+| 2b | **Include**: Btrfs writes compressed extents where the file's or folder's `compression` property asks for it | writers §8.2, unit **B7** |
+| 3 | **Include**: UDF write-once (VAT) and sparable partitions written on images; a burner writes discs (blank ones too), only when the user presses Burn | writers §7, §10; units **X7**, **F7**, **F8** |
+| 4a | **Include**: F2FS compressed files written in F2FS's cluster format | writers §8.1, unit **X8** |
+| 4b | **Skip**: fscrypt folders stay refused for writing | writers §0; Y5 candidates (only if asked) |
+| 4c | **Keep**: verity files refused for good | writers §0, §8.1 |
+| 5 | **Keep**: APFS per-file-key volumes refused for good | crypto §0 |
+| 6 | **Include**: CoreStorage writes that need new mapped space | crypto §0, §3.4, unit **C7** |
+| 7a | **Keep**: VeraCrypt hidden-volume protection, as planned | crypto §0, §4 (C5) |
+| 7b | **Include**: VeraCrypt system-encryption volumes written, guarded by the NTFS hibernation refusal | crypto §0, §4 (C5) |
+| 8 | **Skip**: LUKS2 with integrity stays refused for writing | crypto §0; Y5 candidates |
+
+Six new units: **B7**, **X7**, **X8**, **F7**, **F8**, **C7** (`../y4-lanes.md`, `tools/y4/plan.psd1`).

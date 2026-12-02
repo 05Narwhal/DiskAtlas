@@ -4,7 +4,7 @@ Written by the Opus lead on 2026-12-02 from Julian's list and four rounds of que
 
 **Intent.** Every file system Disk Atlas can read, it can also write, the way a file explorer writes (create, overwrite, rename, move, delete, folders, and the format's own extras), on Windows, Linux and macOS, directly on the volume with no driver and no mount through the host. Each writer is proven by our checker *and* the format's own outside checker on engine-written images, including after a cut-off write. Then the app and the crates are released as 26.1.0-beta / 26.1.0-a.
 
-**Non-goals.** Formatting a volume, making new images, partition editing, resizing, a `check` / "Check disk…" command in the app (Julian, 2026-12-02: not in Y4). Writing VHDX, VMDK or VDI. Writing archives. Writing compressed file data (NTFS LZNT1 already exists and stays; Btrfs, F2FS, ext and APFS compression are read, and written files are plain). Burning optical media.
+**Non-goals.** Formatting a volume (one exception, Julian 2026-12-02: Burn on a blank disc lays down a new UDF volume, §10), making new images, partition editing, resizing, a `check` / "Check disk…" command in the app (Julian, 2026-12-02: not in Y4). Writing VHDX, VMDK or VDI. Writing archives. Writing compressed file data, except: NTFS LZNT1 (exists, stays), Btrfs (B7) and F2FS (X8) where the file or folder asks for compression (Julian, 2026-12-02); ext and APFS compression are read, and files written there are plain. Burning a disc image or audio as-is, and erasing a rewritable disc (§10).
 
 **Anti-goals.** A write that is reachable while "Experimental features" is off or before the user pressed Enable writing and confirmed. A raw write to a volume the host has mounted. A file staged through a temporary folder (the one allowed exception is the SquashFS/cramfs rebuild, §8.3, which writes the new image beside the old one). Reading the source code of any other implementation (`y4-lanes.md` "Clean room").
 
@@ -30,11 +30,11 @@ His answers, in the order given:
 
 Lead decisions (Opus, 2026-12-02; Julian sees them in the draft review):
 
-- **XFS v4** (the deprecated pre-2013 format, removed from Linux by 2030) is read as now and **not written**: the writer refuses v4 with "older XFS: write it on Linux". v5 is written, including reflink, rmapbt, finobt, bigtime and inobtcount, which current `mkfs.xfs` turns on.
-- **Btrfs**: single-device volumes only (data and metadata profiles SINGLE or DUP); multi-device and RAID profiles are refused for writing. Compressed extents are read; new data is written uncompressed (the `compression` property is ignored on write, noted in the confirmation).
-- **UDF**: rewritable and random-access media and images (UDF 1.02–2.60, including the 2.50+ metadata partition). Write-once (VAT) and sparable (CD-RW packet) partitions are read only.
-- **ext4 casefold folders** and **fscrypt-encrypted folders**: casefold is written (the Unicode fold table, as A4 did for APFS); a folder with the fscrypt flag is refused for writing (per-file encryption was not chosen).
-- **F2FS**: written in place by its own log structure (new blocks, then a new checkpoint pack). Files with F2FS compression, encryption or verity are refused for writing; everything else is written.
+- **XFS v4** (the deprecated pre-2013 format, removed from Linux by 2030) is read as now and **not written**: the writer refuses v4 with "older XFS: write it on Linux" (**Julian: skip**, a Y5 candidate). v5 is written, including reflink, rmapbt, finobt, bigtime and inobtcount, which current `mkfs.xfs` turns on.
+- **Btrfs**: single-device volumes only (data and metadata profiles SINGLE or DUP); multi-device and RAID profiles are refused for writing (**Julian: skip**, a Y5 candidate with mdraid reading). Compressed extents are read; B1–B4 write plain data, and B7 writes compressed extents where the file's or folder's `compression` property asks for it (**Julian: include**, §8.2).
+- **UDF**: rewritable and random-access media and images (UDF 1.02–2.60, including the 2.50+ metadata partition). Write-once (VAT) and sparable (CD-RW packet) partitions are written on images too (**Julian: include**, X7, §7), and a burner writes discs, blank ones included, only when the user presses Burn (§10, F7 and F8).
+- **ext4 casefold folders** and **fscrypt-encrypted folders**: casefold is written (the Unicode fold table, as A4 did for APFS); a folder with the fscrypt flag is refused for writing (per-file encryption was not chosen; **Julian: skip**, a Y5 candidate only if he asks).
+- **F2FS**: written in place by its own log structure (new blocks, then a new checkpoint pack). Files with encryption or verity are refused for writing (**Julian**: fscrypt skipped; verity refused for good, as Linux itself refuses); compressed files are written in F2FS's cluster format (**Julian: include**, X8, §8.1); everything else is written.
 - **Bins** (§2.3): native convention per format; for the formats every system uses (FAT, exFAT, UDF), the convention of the system the app runs on.
 
 ## §1 Where the code lives (rule 10)
@@ -45,11 +45,12 @@ Lead decisions (Opus, 2026-12-02; Julian sees them in the draft review):
 | exFAT | `atlas-exfat` | read | write (F3) |
 | ext2/3/4 | `crates/lib/src/fs/ext` → **new `atlas-ext`** (E0) | read (partial) | read complete, write (E1–E5) |
 | XFS | `atlas-xfs` | read | write v5 (X1–X3) |
-| UDF | `atlas-udf` | read | write (X4) |
-| F2FS | **new `atlas-f2fs`** | — | read (X5), write (X6) |
-| Btrfs | `atlas-btrfs` | read | write (B1–B4) |
+| UDF | `atlas-udf` | read | write (X4), VAT and sparable, new volumes for blank discs (X7) |
+| F2FS | **new `atlas-f2fs`** | — | read (X5), write (X6), compressed files (X8) |
+| Btrfs | `atlas-btrfs` | read | write (B1–B4), compressed writes (B7) |
 | SquashFS, cramfs | **new `atlas-squashfs`, `atlas-cramfs`** | — | read, rebuild-write (B5) |
 | littlefs, AFFS/OFS | **new `atlas-littlefs`, `atlas-affs`** | — | read, write (B6) |
+| Optical burning | **new `atlas-optical`** | — | MMC burner layer, emulated drive (F7); in the app (F8) |
 | Shared traits | `atlas-fs-core` | X9 + Y3 `FileSystemWrite` | Unix metadata, test kit (F1) |
 
 The app side of each writer is one row in `fs/writable.rs`, one probe line, the bin rule (F1 does all of them), the format's lines in `state/sources/writing.rs` (after F4), and nothing else: the copy path, the conflict dialog, Enable writing and the transfer queue already work through `FileSystemWrite`.
@@ -106,7 +107,7 @@ The release bar (`y4-lanes.md` "Rules") as code, so every lane proves it the sam
 
 ## §3 Tools and checkers (lane F, unit F0)
 
-WSL (kali, as root): `dosfstools`, `exfatprogs`, `e2fsprogs`, `xfsprogs`, `btrfs-progs`, `udftools`, `f2fs-tools`, `squashfs-tools`, `util-linux` (`fsck.cramfs`), `cryptsetup`, VeraCrypt console, `qemu-utils`, `hfsprogs`, `ntfs-3g`, apfsprogs (Y3), `python3-littlefs` (or `pip install littlefs-python`), `cargo install fstool` (a reader and DMG verifier to measure against, binary only).
+WSL (kali, as root): `dosfstools`, `exfatprogs`, `e2fsprogs`, `xfsprogs`, `btrfs-progs`, `udftools`, `f2fs-tools`, `squashfs-tools`, `util-linux` (`fsck.cramfs`), `cryptsetup`, VeraCrypt console, `qemu-utils`, `hfsprogs`, `ntfs-3g`, apfsprogs (Y3), `python3-littlefs` (or `pip install littlefs-python`), `cargo install fstool` (a reader and DMG verifier to measure against, binary only), `libfvde-utils` (`fvdeinfo`, `fvdemount`: C7's outside reader; running the binaries is allowed, reading libfvde's source is not, as with fstool).
 
 | Format | Outside checker (from `tools/y4/check-linux.sh <format> <image>`) | Windows (`tools\y4\check-win.ps1`, admin) |
 |---|---|---|
@@ -115,7 +116,7 @@ WSL (kali, as root): `dosfstools`, `exfatprogs`, `e2fsprogs`, `xfsprogs`, `btrfs
 | ext2/3/4 | `e2fsck -fn` | — |
 | XFS | `xfs_repair -n` (and `-o force_geometry` for tiny images) | — |
 | Btrfs | `btrfs check --readonly` (and `--check-data-csum`) | — |
-| UDF | our check + `udfinfo`; Linux `mount -t udf -o ro` if the WSL kernel has it | `chkdsk` (Windows checks UDF) |
+| UDF (and VAT, sparable, burned discs) | our check + `udfinfo`; Linux `mount -t udf -o ro` if the WSL kernel has it; reference VAT and sparable images from `mkudffs --media-type=cdr`, `cdrw`, `dvdr`, `bdr` | `chkdsk` (Windows checks UDF) |
 | F2FS | `fsck.f2fs --dry-run` | — |
 | SquashFS / cramfs | `unsquashfs -lls` / `fsck.cramfs -x` and a byte compare of every file | — |
 | littlefs | `littlefs-python` mount and walk | — |
@@ -194,7 +195,15 @@ Inode allocation (inode B+tree and free inode B+tree, sparse inode chunks), the 
 
 ## §7 UDF (lane X, unit X4)
 
-Read today for 1.02–2.60. Write: the partition's unallocated space bitmap (or table), File Entries and Extended File Entries, File Identifier Descriptors (CS0 names, 8- and 16-bit), the 2.50+ metadata partition (metadata file, its mirror kept equal, the bitmap file), unique IDs from the Logical Volume Header Descriptor, the Logical Volume Integrity Descriptor set "open" at mount-writable and "close" with updated free space and counts at close, descriptor tags and CRCs. Refused for writing: VAT (write-once) and sparable partitions, strategy 4096. **Done when**: the release bar with our check and Windows `chkdsk` on images from `mkudffs` (1.02, 2.01, 2.50, 2.60) and Windows `format /FS:UDF`, and Linux reads them back if the WSL kernel has UDF.
+Read today for 1.02–2.60. Write: the partition's unallocated space bitmap (or table), File Entries and Extended File Entries, File Identifier Descriptors (CS0 names, 8- and 16-bit), the 2.50+ metadata partition (metadata file, its mirror kept equal, the bitmap file), unique IDs from the Logical Volume Header Descriptor, the Logical Volume Integrity Descriptor set "open" at mount-writable and "close" with updated free space and counts at close, descriptor tags and CRCs. Refused for writing in X4: VAT (write-once) and sparable partitions (X7 writes them), strategy 4096. **Done when**: the release bar with our check and Windows `chkdsk` on images from `mkudffs` (1.02, 2.01, 2.50, 2.60) and Windows `format /FS:UDF`, and Linux reads them back if the WSL kernel has UDF.
+
+**X7, write-once and sparable (Julian, 2026-12-02, limits #3).** On image files, the formats a burner needs (§10):
+- **VAT** (UDF 1.50 VAT ICB and 2.00+ VAT file, whichever the disc has; measured on `mkudffs --media-type=cdr`, `dvdr` and `bdr` images): the virtual partition map, every change appended after the last written sector (new or changed file entries, directory and data blocks), then a new VAT and its ICB as the last sector of the track; the anchor rules of an unclosed disc (256 and the last recorded sector). Overwrite, rename and remove are appends too: the VAT entry moves, the old sectors stay used.
+- **Sparable** (`mkudffs --media-type=cdrw`): the sparing tables (all copies kept equal) and packet-aligned writes (whole packets of the measured length); an image has no defects, so the remapping is read and kept, not exercised.
+- **The append plan for a drive**: from a change list, `atlas-udf` yields the exact sectors to write from the disc's next writable address, as a stream (source data read once, never staged), so F7 streams it to the drive; on an image the same plan is written at the same offsets.
+- **A new volume for a blank disc** (the formatting exception, §10): the layout `mkudffs --media-type=<cdr|dvdr|bdr>` makes for that media (volume recognition sequence, anchors, main and reserve descriptor sequences, integrity descriptor, file set descriptor, root folder, VAT), measured in X7, written as the first part of the plan.
+
+**Done when**: the release bar with our check, `udfinfo` and a kernel mount if the WSL kernel has UDF, on `mkudffs` images for cdr, cdrw, dvdr and bdr and on new volumes X7 builds; a crash cut at every step leaves the disc opening at its last whole VAT.
 
 ## §8 The new and the copy-on-write formats
 
@@ -202,7 +211,9 @@ Read today for 1.02–2.60. Write: the partition's unallocated space bitmap (or 
 
 X5, the reader: superblock (two copies), the checkpoint packs (pick the valid newer one by version and CRC), NAT and SIT with their journals in the current segment summaries, node blocks (inode, direct, indirect), inline data and inline dentries, directories (multi-level hash table of dentry blocks), xattrs, compressed clusters read (LZO/LZ4/zstd as the volume says), the `casefold` and `encrypt` flags (encrypted files listed, not readable), fuzz target `f2fs_mount`.
 
-X6, the writer: new node and data blocks appended to the current segments by type (hot/warm/cold node and data), NAT entries updated (in the summary journal while it has room, else NAT blocks in the other copy), SIT validity bitmaps and counts, then a new checkpoint pack written to the other slot with its CRC and the orphan inodes; free segments found from SIT; no garbage collection beyond reusing fully invalid segments (a volume with no free segment says `NoSpace { what: "F2FS needs cleaning on Linux" }`). Files with compression, encryption or verity are refused for writing. **Done when**: the release bar with `fsck.f2fs --dry-run` and a kernel mount in WSL.
+X6, the writer: new node and data blocks appended to the current segments by type (hot/warm/cold node and data), NAT entries updated (in the summary journal while it has room, else NAT blocks in the other copy), SIT validity bitmaps and counts, then a new checkpoint pack written to the other slot with its CRC and the orphan inodes; free segments found from SIT; no garbage collection beyond reusing fully invalid segments (a volume with no free segment says `NoSpace { what: "F2FS needs cleaning on Linux" }`). Files with compression are refused by X6 and written by X8; files with encryption or verity are refused (Julian, 2026-12-02: fscrypt skipped, verity refused for good). **Done when**: the release bar with `fsck.f2fs --dry-run` and a kernel mount in WSL.
+
+X8, compressed files (Julian, 2026-12-02, limits #4a): a file with the compression flag is written in F2FS's cluster format: clusters of `2^log_cluster_size` blocks, each compressed with the inode's algorithm (LZO, LZ4, zstd or LZO-RLE, the level as the inode says) behind its compressed-cluster header, the cluster's marker address, a cluster kept plain when it does not shrink, and the inode's compressed block count kept right. New files in a folder with the compression flag get it as the kernel gives it (measured in X0 with `chattr +c` and `lsattr`). A file whose compressed blocks were released (`F2FS_IOC_RELEASE_COMPRESS_BLOCKS`, immutable) is refused, as Linux refuses it. Compressors are dependencies (rule 7). **Done when**: the release bar with `fsck.f2fs --dry-run` and a kernel mount reading every compressed file equal, for each algorithm the WSL kernel supports.
 
 ### 8.2 Btrfs (lane B, units B1–B4)
 
@@ -212,7 +223,9 @@ B2, space: the extent tree (EXTENT_ITEM / METADATA_ITEM, inline and keyed back-r
 
 B3, commit and operations: the transaction (every changed tree's new root in the root tree, the superblock with the new generation, the root and chunk root pointers, written to every superblock copy after a flush; the log tree must be empty, else refused), the standard operations (inode items, inode refs, DIR_ITEM and DIR_INDEX with the crc32c name hash, file extent items inline and regular, the csum tree for data), `check()`, the app row, `btrfs_write` fuzz target. Crash safety is copy-on-write: a cut before the superblock leaves the old tree whole.
 
-B4, sharing: extents shared by snapshots and reflinks (a write never changes a shared extent in place; back-references updated), subvolumes and snapshots listed and written (each subvolume's tree), compressed extents read and overwritten as plain data, xattrs, hard links, symlinks. **Done when**: the release bar with `btrfs check --readonly --check-data-csum` and a kernel mount in WSL, on default, `-O ^free-space-tree` (refused, tested), `--csum xxhash`, with a snapshot, and with zstd-compressed files.
+B4, sharing: extents shared by snapshots and reflinks (a write never changes a shared extent in place; back-references updated), subvolumes and snapshots listed and written (each subvolume's tree), compressed extents read and overwritten as plain data (compressed writes are B7), xattrs, hard links, symlinks. **Done when**: the release bar with `btrfs check --readonly --check-data-csum` and a kernel mount in WSL, on default, `-O ^free-space-tree` (refused, tested), `--csum xxhash`, with a snapshot, and with zstd-compressed files.
+
+B7, compressed writes (Julian, 2026-12-02, limits #2b): data written to a file whose `btrfs.compression` property (or its folder's, inherited at create as the kernel does; measured in B0 with `btrfs property set` and `chattr +c`) asks for compression is written as compressed extents: zstd (level from the property, else 3) and zlib, in pieces of up to 128 KiB uncompressed, with the file extent item's compression type, disk size and ram size; LZO (Btrfs's per-sector segment format) only if a maintained, GPL-compatible LZO compressor crate exists (rule 7), else written plain and said so in the confirmation. A piece that does not shrink is written plain. **The first zstd or LZO extent sets the superblock's incompat bit (`COMPRESS_ZSTD`, `COMPRESS_LZO`) in the same commit**, or the kernel and `btrfs check` reject the volume. Files with `NOCOMPRESS` stay plain. **Done when**: the release bar with `btrfs check --readonly --check-data-csum` and a kernel mount reading every file equal, per algorithm, and `btrfs inspect-internal dump-tree` showing the extents compressed.
 
 ### 8.3 SquashFS and cramfs (lane B, unit B5; new `atlas-squashfs`, `atlas-cramfs`)
 
@@ -231,6 +244,24 @@ What Y3 F3 left: on Linux and macOS `list()` returns no disks, and the write tar
 - **macOS**: listing through DiskArbitration (Y3's target), unmount through DiskArbitration, raw open through `authopen`; compiles (`cargo check --target aarch64-apple-darwin` and `x86_64-apple-darwin` where the toolchain allows), "not driven" in hand-check.
 - **Driven in WSL**: the app's engine paths (not the window) on loop devices for every writer (HFS, HFS+, NTFS, APFS and all Y4 formats) with the outside checkers, and on a VHD attached with `wsl --mount --bare` (admin job: `tools\y4\wsl-mount.ps1`). If the app's window runs under WSLg, a screenshot of the Disks section listing the loop devices; if not, recorded as hand-check.
 - The SD-card-shown-twice bug is Windows-only and lane U's (`y4-app.md` §1).
+
+## §10 Burning optical discs (lane F, units F7 and F8; new `atlas-optical`)
+
+Julian, 2026-12-02 (limits #3): "include burning, if the user has a burner, for burning only burn to the drive when clicking a burn button"; blank discs too; the release bar is met on an emulated drive, and a real burn is a hand-check line the release does not wait for.
+
+**What the user gets.** With a burner and a disc in it, the disc's row says what it is ("Blank DVD+R", "DVD+R, 1.2 GB free, appendable", "CD-RW"). Enable writing on it (Experimental on, as every writer) starts a **change list**: copy in, new folder, rename, overwrite, delete are recorded, shown in the pending-changes bar, and **nothing reaches the drive until the user presses Burn** and confirms. A blank CD-R, DVD±R or BD-R gets a new UDF volume with the files (X7's new-volume plan); an appendable disc gets an appended session (X7's VAT plan); rewritable discs (CD-RW sparable, DVD+RW, DVD-RW restricted overwrite, BD-RE, DVD-RAM) get X4's or X7's writes, through the same Burn. The confirmation says what is written and that space on a write-once disc is used for good. "Finish disc" (close the session for good) is an option, off by default.
+
+**Rules.**
+- The change list holds references to the sources (paths and the volume they are on), never copies; at Burn the plan is streamed from the sources straight to the drive (rule 11, no temporary folder). A source that changed or went missing is listed before the burn starts; the user skips it or cancels.
+- One change-list mechanism for the whole app: B5 builds it (SquashFS and cramfs **Apply**, §8.3); F8 adds the **Burn** action to it.
+- Before the first write: exclusive access to the drive, with the disc dismounted from the host (Windows: lock and dismount the disc's volume; Linux: unmount through udisks2 as §9; macOS: DiskArbitration claim). The tray is locked during the burn (PREVENT ALLOW MEDIUM REMOVAL) and unlocked after.
+- The burn: the drive's highest write speed (rule 11), buffer-underrun protection on, `SYNCHRONIZE CACHE`, close the track (and the session only for "Finish disc"), then **Verify** (on by default): read back every written file and compare to its source. Progress, speed and time left show at once; Cancel is possible and warns that a write-once disc keeps what was written.
+
+**F7, `atlas-optical`** (new crate, rule 10): a `Transport` trait (one command block with data in or out, sense data back) with Windows `IOCTL_SCSI_PASS_THROUGH_DIRECT` on `\\.\CdRomN` (whether it needs administrator rights is measured, not assumed), Linux `SG_IO` on `/dev/sr*`, and macOS (IOKit's SCSI task interface; compiles, "not driven" in hand-check). The MMC commands from the T10 MMC-6 draft (documentation): INQUIRY, TEST UNIT READY, REQUEST SENSE, GET CONFIGURATION, GET EVENT STATUS NOTIFICATION, READ DISC INFORMATION, READ TRACK INFORMATION, READ CAPACITY, MODE SENSE and SELECT (write parameters page), RESERVE TRACK, WRITE (10) and (12), SYNCHRONIZE CACHE, CLOSE TRACK/SESSION, SET STREAMING and SET CD SPEED, PREVENT ALLOW MEDIUM REMOVAL. Every response is hostile bytes (rule 2); the ioctls are `unsafe` with `// SAFETY:` comments and advisor moment 3. Burners are marked in `io/device/*` listing (F owns it). **The emulated drive** (feature `testkit`): an image-backed drive that answers the same commands with each media's rules from MMC-6 (written sectors of a write-once disc cannot be written again, the next writable address, track and session states, closing, capacity, the sense codes for a wrong command), for CD-R, CD-RW, DVD-R, DVD+R, DVD+RW, BD-R and BD-RE. **No lane sends a write command to a real drive**; read-only commands (INQUIRY, GET CONFIGURATION, READ DISC INFORMATION) to a real burner are allowed for measuring.
+
+**F8, in the app** (after X7 and B5 are on `dev`): the disc rows, Enable writing for discs on a burner, the Burn action in the pending-changes bar, the confirmation, the burn sheet (progress, speed, time left, Verify, Cancel, eject when done). Built with lane U's components; lane U checks the look (a line in `lane-u.md`), as C1 does for the unlock sheet. Driven on the emulated drive (a dev-only setting lists it as a burner), dark and light screenshots.
+
+**Done when**: on the emulated drive, for each media above, blank and appendable: a burn of every operation kind gives an image that passes our UDF check and `udfinfo` (and a kernel mount if the WSL kernel has UDF), and reads back every file equal to its source; a cut at every step of a burn leaves a disc our reader opens at its last whole VAT (or, for a cut first burn, reports it as an unfinished disc); the MMC response parsers' fuzz target ran 10 minutes. A real burn on Julian's burner per media he has is a hand-check line (not waited for).
 
 ## Changes during build
 

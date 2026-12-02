@@ -263,3 +263,16 @@ Julian's 28 items after Y1 plus the Y1 leftovers, in six Sonnet lanes with the O
 Four Sonnet lanes with the Opus advisor (`y3-lanes.md`; designs `design/y3-ntfs-write.md` and `design/y3-apfs-write.md`): F (shared interface, VHD and DMG as writable images, platform targets, BitLocker write), N (the NTFS writer in `atlas-ntfs`: records, runs, the index B+ tree, the six operations, streams, links, compression, `$UsnJrnl`, Windows-accepted volumes), S (`$Secure` and the Permissions editor, the NTFS Recycle Bin, the global Recycle Bin, `atlas-dsstore`), A (the APFS writer in `atlas-apfs`: space manager, B-trees, copy-on-write commit, the six operations, links, xattrs, clones, snapshots kept). Unit Z built N4's leftover (hard links, symlinks, junctions, streams, the Win32 + DOS link count) and the app's copy path for them; Z2 ran the final checks.
 
 State: NTFS (BitLocker included, once unlocked) and APFS can be written behind Experimental features. NTFS images pass Windows' chkdsk with no event 55 and the file stage (the whole `y3-queue`); APFS passes `apfsck` on all 35 harnesses, but has not run on a Mac, so the confirmation says Apple's First Aid has not signed it off. macOS and Linux platform targets are type-checked, never driven. Julian's checklist is `y3-progress/hand-check.md`. The Y3 worktrees stay until Julian says.
+
+## Y4. A writer for every file system, encryption, burning, the first beta (from 2026-12-02)
+
+Six Sonnet lanes with the Opus advisor (`y4-lanes.md`; designs `design/y4-writers.md`, `design/y4-crypto-images.md`, `design/y4-app.md`; Julian's limits review `design/y4-limits.md`): F (FAT, exFAT, Linux and macOS devices, BitLocker To Go, DMG and sparse writing, burning), E (ext, qcow2, archives), X (XFS, UDF with VAT and sparable, F2FS), B (Btrfs with compressed writes, SquashFS, cramfs, littlefs, AFFS), C (APFS Encrypted, CoreStorage, LUKS write, VeraCrypt), U (Julian's app fixes, Columns, Storage, `atlas-picker`, the website). Unit Z releases 26.1.0-beta (app) and 26.1.0-a (crates) after one "Publish" from Julian. Unit Z writes the result here.
+
+## Y5 candidates (from Julian's Y4 limits review, 2026-12-02)
+
+Not planned; each needs Julian's yes. Costs in lane units (about one Sonnet session each), from `design/y4-limits.md`.
+
+- **XFS v4 writing** (limits #1): the pre-2013 layout without checksums; old CentOS 6/7 installs and NAS boxes. +1 unit.
+- **Btrfs multi-device and RAID writing, with mdraid reading** (limits #2a): assembling member disks, RAID0/1/10/1C3/1C4 writes (+2 units), RAID5/6 (+1, with Btrfs's write hole); mdraid reading covers Synology.
+- **fscrypt folders with a user-supplied key on Linux** (limits #4b): ext4 and F2FS; only if Julian asks, since per-file encryption was not chosen. +1–2 units.
+- **LUKS2 with integrity writing** (limits #8): dm-integrity tags and journal. +1 unit.
