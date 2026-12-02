@@ -101,7 +101,7 @@ The lanes run on `tools/lanes` with `tools/y4/plan.psd1`. **Y4 setup (before the
 | C1 | APFS Encrypted read: keybags, password and recovery key, block decryption; the unlock sheet for every format | crypto §2 | high |
 | C2 | APFS Encrypted write (the Y3 APFS writer encrypts what it writes) (after C1) | crypto §2.4 | high |
 | C3 | Mac OS Extended (Journaled, Encrypted): CoreStorage read (new `atlas-corestorage`) | crypto §3 | high |
-| C4 | CoreStorage write: HFS+ writing through the encrypted logical volume (after C3) | crypto §3.4 | high |
+| C4 | CoreStorage write: HFS+ writing through the encrypted logical volume (after C3) | crypto §3.3 | high |
 | C5 | LUKS1/2 write; VeraCrypt and TrueCrypt read and write (new `atlas-veracrypt`) | crypto §4 | high |
 | C6 | Every encrypted format in the app (unlock, Properties, Enable writing, lock on eject), driven | crypto §6 | high |
 | **U1** | The SD card shown twice, the collapsed disk size | app §1, §2 | high |
