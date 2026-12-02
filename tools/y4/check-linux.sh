@@ -20,6 +20,7 @@
 # The image is never written: it is attached read-only, and --replay works on a copy.
 # Exit: 0 clean, 1 the checker or the read-back found a problem, 2 the check could not run.
 set -uo pipefail
+exec </dev/null   # fsck.f2fs asks "Do you want to fix?" and would wait on an open stdin
 
 VENV=/opt/y4-venv/bin/python
 FSTOOL=/home/julian/.cargo/bin/fstool
@@ -215,12 +216,32 @@ walk_mounted() {
 }
 START=$(awk '{print $1}' /proc/uptime)
 
+# fsck.fat -n, with the one report Julian accepted (2026-12-02, e12022124016be): Windows keeps a volume's label only
+# in the root folder, and fsck.fat also wants it in the boot sector. Accepted only when it is the whole of the
+# verdict: any other line in the output keeps the failure.
+fsck_fat() {
+    echo "--- fsck.fat -n -V $DEV"
+    fsck.fat -n -V "$DEV" >"$TMP/out" 2>&1
+    local rc=$?
+    head -n 200 "$TMP/out"
+    [ $rc -eq 0 ] && return 0
+    if [ $rc -eq 1 ] && grep -q '^There is no label in boot sector, but there is volume label ' "$TMP/out" &&
+        ! grep -v -E -e '^$' -e '^fsck\.fat ' -e '^Starting (check/repair|verification) pass\.$' \
+            -e '^There is no label in boot sector, but there is volume label .* stored in root directory$' \
+            -e '^  Auto-copying volume label from root directory to boot sector\.$' \
+            -e '^Leaving filesystem unchanged\.$' -e '^[^ ]+: [0-9]+ files, [0-9]+/[0-9]+ clusters$' "$TMP/out"; then
+        echo "accepted: the volume label is only in the root folder, as Windows writes it"
+        return 0
+    fi
+    fail "fsck.fat exit $rc"
+}
+
 case $FMT in
     fat)
         need fsck.fat
-        run fsck.fat -n -V "$DEV"
+        fsck_fat
         walk_mounted
-        run fsck.fat -n -V "$DEV"
+        fsck_fat
         ;;
     exfat) need fsck.exfat; run fsck.exfat -n "$DEV"; walk_mounted ;;
     ext) need e2fsck; run e2fsck -fn "$DEV"; walk_mounted ;;
