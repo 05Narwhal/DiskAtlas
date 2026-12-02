@@ -14,4 +14,9 @@ For the next units:
 - **X6/X8**: the WSL kernel cannot mount compressed or casefold F2FS; use `qemu-run.sh` (Kali kernel 7.2.15, set up in `/root/y4-x/kernel`). Compressed references: `f2fs\q-{lzo,lz4,zstd,lzo-rle}.img` (inode 7 = `/cdir/child`).
 - Installed as root in WSL by X0: `busybox-static` (replaces `busybox`; qemu was already there).
 
-**Open.** none
+X1 starts after F1 is on `dev` (it was not at the end of X0).
+
+**Open.**
+- unverified: the XFS parent-pointer attribute's hash and its leaf and node placement are not measured -> X2
+- missing: no wrapped-AGFL reference image (section 6.1 prints) -> X1
+- unverified: the F2FS kernel check runs in QEMU, not WSL (asked, e1202205944c2a) -> X6
