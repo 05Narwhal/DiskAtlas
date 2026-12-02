@@ -4,13 +4,14 @@
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![CI](https://github.com/05Narwhal/DiskAtlas/actions/workflows/ci.yml/badge.svg)](https://github.com/05Narwhal/DiskAtlas/actions/workflows/ci.yml)
-[![Status: Alpha](https://img.shields.io/badge/Status-Alpha-yellow.svg)](#status)
+[![Status: Beta](https://img.shields.io/badge/Status-Beta-yellow.svg)](#status)
 
 Plug in a Mac drive, an old Linux disk or a camera card, or double-click a disk image, and Disk Atlas
 shows what is on it: folders, file sizes, previews, search. It is a native desktop app written in Rust
 with [GPUI](https://www.gpui.rs/), and it reads the formats itself instead of relying on drivers.
 
 ![Disk Atlas in dark mode](docs/screenshots/main-dark.png)
+![Disk Atlas in light mode](docs/screenshots/main-light.png)
 
 ## What it does
 
@@ -27,29 +28,52 @@ with [GPUI](https://www.gpui.rs/), and it reads the formats itself instead of re
 - **Copies files out** to your computer, with Mac resource forks and metadata kept where it can.
 - **iPhone:** browse the phone's storage and photos over USB.
 
-Foreign filesystems are read-only today. Disk Atlas never writes to a disk or image unless that
-format has a writer that has passed its checks, and then only when you confirm it.
+## Formats
+
+| Kind | Formats | Read | Write |
+|---|---|---|---|
+| Filesystems | HFS, HFS+, HFSX, APFS, NTFS, FAT12/16/32, exFAT, ext2/3/4, Btrfs, XFS, ISO 9660, UDF | yes | not yet |
+| Partition maps | GPT, MBR, Apple Partition Map | yes | not yet |
+| Disk images | DMG (UDIF), sparse image, sparse bundle, Disk Copy 4.2, VHD, VHDX, VMDK, VDI, raw | yes | not yet |
+| Encryption | BitLocker, LUKS1, LUKS2 | yes, with your key | no |
+| Archives | ZIP, TAR, 7z, RAR | yes | no |
+| Your own computer's files | whatever your system uses | yes | yes: copy, move, rename, new folder, Recycle Bin, undo |
+
+**The write-safety rule.** Disk Atlas reads everything it can and writes wherever a format has a
+writer. A format with no writer yet stays read-only, and nothing opens a disk or image for writing
+until that format's writer exists and has passed its checks. Even then a write needs an action from
+you and a confirmation; it is never silent or automatic. Operations on your own files never touch a
+disk or image the app has open. The app itself writes only its settings and saved search indexes
+in its own folders.
 
 ## Download
 
-Get `disk-atlas-setup.exe` from the [latest release](https://github.com/05Narwhal/DiskAtlas/releases/latest)
-and check it against `SHA256SUMS.txt` next to it if you like:
+Releases are on the [releases page](https://github.com/05Narwhal/DiskAtlas/releases/latest). Every
+file has a SHA-256 in `SHA256SUMS.txt` next to it; check it if you like.
+
+| Platform | File |
+|---|---|
+| Windows 10 and 11, 64-bit | `disk-atlas-setup.exe`, or `disk-atlas-<version>-windows-x64-portable.zip` |
+| macOS, Apple silicon and Intel | `disk-atlas-<version>-macos-arm64.dmg` or `-macos-x86_64.dmg` |
+| Linux x86-64 | `disk-atlas-<version>-x86_64.AppImage`, `disk-atlas_<version>_amd64.deb`, or `disk-atlas-<version>-linux-x86_64.tar.gz` (run `sudo ./install.sh` inside) |
 
 ```powershell
 Get-FileHash .\disk-atlas-setup.exe -Algorithm SHA256
 ```
 
-Windows 10 and 11, 64-bit. The installer needs no internet connection and installs for your user
-account unless you choose all users.
+**Nothing is code-signed with a paid certificate**, so each system warns you once:
 
-**The installer is not code-signed**, so Windows SmartScreen will say "Windows protected your PC".
-Click **More info**, then **Run anyway**. Signing certificates cost more than a free project can
-carry; the source and the build workflow that produced the file are both public.
+- **Windows:** SmartScreen says "Windows protected your PC". Click **More info**, then **Run anyway**.
+- **macOS:** the app is signed ad hoc, not with a Developer ID. Control-click it, choose **Open**,
+  then confirm (or allow it under System Settings, Privacy & Security).
+
+Signing certificates cost more than a free project can carry; the source and the build workflow that
+produced each file are both public. The Windows installer needs no internet connection and installs
+for your user account unless you choose all users.
 
 Disk Atlas does not check for updates and sends nothing anywhere. Watch the repository's releases
-to hear about new versions.
-
-macOS and Linux builds are compiled by CI but not released yet; you can build them from source.
+to hear about new versions. Windows on Arm and Linux arm64 are not built yet; you can build them
+from source.
 
 ## Build from source
 
@@ -57,8 +81,8 @@ You need [Rust](https://rustup.rs/) (stable) and Git.
 
 - **Windows:** Visual Studio Build Tools with the "Desktop development with C++" workload, and
   [CMake](https://cmake.org/) for the bundled libarchive (the RAR reader).
-- **Linux:** `libxkbcommon-dev`, `libxkbcommon-x11-dev` and `libxcb1-dev` (Debian and Ubuntu names),
-  plus CMake.
+- **Linux:** `libxkbcommon-dev`, `libxkbcommon-x11-dev`, `libxcb1-dev`, `libasound2-dev` and
+  `pkg-config` (Debian and Ubuntu names), plus CMake.
 - **macOS:** Xcode command line tools and CMake.
 
 ```bash
@@ -108,13 +132,15 @@ use, parsers return errors instead of panicking, and each has fuzz targets.
 | `crates/helper` | `disk-atlas-helper`, the small elevated process that opens raw disks for the app |
 | `crates/index-service` | the optional Windows service that keeps search indexes current |
 | `crates/installer` | the one-file Windows installer |
+| `tools/` | packaging scripts for Windows, macOS and Linux, and dependency pins |
+| `packaging/linux/` | desktop entry, polkit policy and portal files |
 | `crates/libarchive-sys` | the vendored libarchive used for RAR |
 | `fuzz/` | cargo-fuzz targets for the engine's parsers |
 | `vendor/` | patched copies of `ext4-view` and `xattr` |
 
 ## Status
 
-Alpha. It is used daily on Windows by its author, but expect rough edges, and keep backups of
+Beta. It is used daily on Windows by its author, but expect rough edges, and keep backups of
 anything you care about. Bug reports with the disk format and what you saw are very welcome.
 
 ## Contributing

@@ -1,6 +1,6 @@
 # Disk Atlas
 
-A cross-platform file explorer in Rust and GPUI that reads disks the host operating system cannot: HFS, HFS+ and HFSX first, APFS after, then the common non-Apple formats. The product promise is speed: instant directory listings, instant search, no webview.
+A cross-platform file explorer in Rust and GPUI whose mission is **full native support for each filesystem**: complete understanding of the format, with reading and writing done by Disk Atlas's own engine, with no drivers, no mounting through the host OS, no copying the disk out and no workarounds. Example: reading and writing APFS on Windows and Linux directly on the volume. HFS, HFS+ and HFSX first, APFS after, then the common non-Apple formats (and every format the host cannot write). "Read-only" is a stage a format passes through on the way to a verified writer, never the goal, and a format is not finished until it can write (rule 1). The product promise is speed: instant directory listings, instant search, no webview.
 
 Two crates:
 
