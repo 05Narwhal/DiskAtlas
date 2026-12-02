@@ -81,8 +81,9 @@ if [ $REPLAY -eq 1 ]; then
 fi
 
 # attach <-r|''> : sets LOOP and DEV (the file system's block device).
+SECTOR=()
 attach() {
-    LOOP=$(losetup $1 -P -f --show "$SRC") || die "losetup failed"
+    LOOP=$(losetup $1 "${SECTOR[@]}" -P -f --show "$SRC") || die "losetup failed"
     DEV=$LOOP
     local table
     table=$(blkid -p -o value -s PTTYPE "$LOOP" 2>/dev/null)
@@ -104,6 +105,26 @@ mount_type() {
         *) echo '' ;;
     esac
 }
+
+# UDF: the loop device takes the volume's own block size, and a write-once (VAT) volume is only found from the last
+# written block of the image (a drive reports it; a file has to be searched).
+LASTBLOCK=''
+if [ "$FMT" = udf ]; then
+    need udfinfo
+    bs=$(udfinfo "$SRC" 2>/dev/null | sed -n 's/^blocksize=//p')
+    case $bs in 1024|2048|4096) SECTOR=(-b "$bs") ;; *) bs=512 ;; esac
+    if udfinfo "$SRC" 2>/dev/null | grep -q -x 'accesstype=writeonce'; then
+        LASTBLOCK=$(python3 -I -c 'import sys
+bs = int(sys.argv[2]); f = open(sys.argv[1], "rb"); f.seek(0, 2); n = f.tell() // bs
+while n:
+    step = min(n, 512); f.seek((n - step) * bs); d = f.read(step * bs)
+    used = len(d.rstrip(bytes(1)))
+    if used:
+        n = n - step + (used + bs - 1) // bs; break
+    n -= step
+print(max(n - 1, 0))' "$SRC" "$bs")
+    fi
+fi
 
 if [ $REPLAY -eq 1 ]; then
     attach ''
@@ -159,6 +180,7 @@ walk_mounted() {
         ext) opts=ro,noload ;;
         xfs) opts=ro,norecovery,nouuid ;;
         f2fs) opts=ro,norecovery ;;
+        udf) [ -n "$LASTBLOCK" ] && opts=ro,lastblock=$LASTBLOCK ;;
     esac
     MNT=$TMP/mnt; mkdir -p "$MNT"
     echo "--- mount -t $type -o $opts, read every file"
@@ -205,8 +227,9 @@ case $FMT in
         ;;
     btrfs) need btrfs; run btrfs check --readonly --check-data-csum "$DEV"; walk_mounted ;;
     udf)
-        need udfinfo
-        run udfinfo "$DEV"
+        if [ -n "$LASTBLOCK" ]; then run udfinfo --vatblock="$LASTBLOCK" "$DEV"; else run udfinfo "$DEV"; fi
+        # udfinfo exits 0 when it only could not find a structure.
+        if grep -q '^udfinfo: Error' "$TMP/out"; then fail "udfinfo reported an error"; fi
         walk_mounted
         ;;
     f2fs)
