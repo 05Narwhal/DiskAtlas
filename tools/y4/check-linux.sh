@@ -7,9 +7,10 @@
 #
 #   format   fat | exfat | ext | xfs | btrfs | udf | f2fs | squashfs | cramfs | littlefs | affs
 #            | hfs | hfsplus | ntfs | apfs
-#   image    a raw image or a fixed VHD, bare file system or partitioned (GPT/MBR). Linux or Windows path.
+#   image    a raw image or a fixed VHD (not a VHDX: qemu-img cannot open 4096-byte-sector ones), bare file system or partitioned (GPT/MBR). Linux or Windows path.
 #
 #   --partition N     the partition to check (default: 1 when the image has a partition table)
+#   --sector-size N   the disk's logical sector size when it is not 512 (a partitioned 4096-byte-sector disk)
 #   --expect FILE     an expect.json (as tools/y4/check-win.ps1): read every listed file back with the outside
 #                     reader and compare size and sha256; "absent" paths must not exist
 #   --replay          check a COPY on which the format's own replay ran first (mount read-write, unmount):
@@ -28,13 +29,14 @@ usage() { sed -n '2,/^set -uo/{/^#/p}' "$0" >&2; exit 2; }
 
 [ $# -ge 2 ] || usage
 FMT=$1; IMG=$2; shift 2
-PART=''; EXPECT=''; REPLAY=0; BLOCK=''
+PART=''; EXPECT=''; REPLAY=0; BLOCK=''; SECTOR=()
 while [ $# -gt 0 ]; do
     case $1 in
         --partition) PART=$2; shift 2 ;;
         --expect) EXPECT=$2; shift 2 ;;
         --replay) REPLAY=1; shift ;;
         --block-size) BLOCK=$2; shift 2 ;;
+        --sector-size) SECTOR=(-b "$2"); shift 2 ;;
         *) usage ;;
     esac
 done
@@ -52,9 +54,10 @@ IMG=$(linux_path "$IMG")
 need() { command -v "$1" >/dev/null || [ -x "$1" ] || die "missing tool: $1 (run tools/y4/setup-wsl.sh)"; }
 
 TMP=$(mktemp -d /var/tmp/y4-check.XXXXXX) || die "mktemp failed"
-LOOP=''; MNT=''
+LOOP=''; LOOP2=''; MNT=''
 cleanup() {
     [ -n "$MNT" ] && mountpoint -q "$MNT" && umount "$MNT" 2>/dev/null
+    [ -n "$LOOP2" ] && losetup -d "$LOOP2" 2>/dev/null
     [ -n "$LOOP" ] && losetup -d "$LOOP" 2>/dev/null
     rm -rf "$TMP"
 }
@@ -81,7 +84,6 @@ if [ $REPLAY -eq 1 ]; then
 fi
 
 # attach <-r|''> : sets LOOP and DEV (the file system's block device).
-SECTOR=()
 attach() {
     LOOP=$(losetup $1 "${SECTOR[@]}" -P -f --show "$SRC") || die "losetup failed"
     DEV=$LOOP
@@ -106,26 +108,6 @@ mount_type() {
     esac
 }
 
-# UDF: the loop device takes the volume's own block size, and a write-once (VAT) volume is only found from the last
-# written block of the image (a drive reports it; a file has to be searched).
-LASTBLOCK=''
-if [ "$FMT" = udf ]; then
-    need udfinfo
-    bs=$(udfinfo "$SRC" 2>/dev/null | sed -n 's/^blocksize=//p')
-    case $bs in 1024|2048|4096) SECTOR=(-b "$bs") ;; *) bs=512 ;; esac
-    if udfinfo "$SRC" 2>/dev/null | grep -q -x 'accesstype=writeonce'; then
-        LASTBLOCK=$(python3 -I -c 'import sys
-bs = int(sys.argv[2]); f = open(sys.argv[1], "rb"); f.seek(0, 2); n = f.tell() // bs
-while n:
-    step = min(n, 512); f.seek((n - step) * bs); d = f.read(step * bs)
-    used = len(d.rstrip(bytes(1)))
-    if used:
-        n = n - step + (used + bs - 1) // bs; break
-    n -= step
-print(max(n - 1, 0))' "$SRC" "$bs")
-    fi
-fi
-
 if [ $REPLAY -eq 1 ]; then
     attach ''
     mkdir -p "$TMP/rp"
@@ -139,6 +121,31 @@ if [ $REPLAY -eq 1 ]; then
 fi
 attach -r
 LOOPNAME=${LOOP#/dev/}
+
+# UDF: the device must have the volume's own block size (a second loop over the partition, so the partition table is
+# still read with the disk's sectors), and a write-once (VAT) volume is only found from the last written block of the
+# image (a drive reports it; a file has to be searched).
+LASTBLOCK=''
+if [ "$FMT" = udf ]; then
+    need udfinfo
+    bs=$(udfinfo "$DEV" 2>/dev/null | sed -n 's/^blocksize=//p')
+    case $bs in 1024|2048|4096) ;; *) bs=512 ;; esac
+    if [ "$bs" != "$(blockdev --getss "$DEV")" ]; then
+        LOOP2=$(losetup -r -b "$bs" -f --show "$DEV") || die "losetup failed (block size $bs)"
+        DEV=$LOOP2
+    fi
+    if udfinfo "$DEV" 2>/dev/null | grep -q -x 'accesstype=writeonce'; then
+        LASTBLOCK=$(python3 -I -c 'import sys
+bs = int(sys.argv[2]); f = open(sys.argv[1], "rb"); f.seek(0, 2); n = f.tell() // bs
+while n:
+    step = min(n, 512); f.seek((n - step) * bs); d = f.read(step * bs)
+    used = len(d.rstrip(bytes(1)))
+    if used:
+        n = n - step + (used + bs - 1) // bs; break
+    n -= step
+print(max(n - 1, 0))' "$DEV" "$bs")
+    fi
+fi
 
 # ---------- read back ----------
 # Compare a directory tree against expect.json.
@@ -180,7 +187,8 @@ walk_mounted() {
         ext) opts=ro,noload ;;
         xfs) opts=ro,norecovery,nouuid ;;
         f2fs) opts=ro,norecovery ;;
-        udf) [ -n "$LASTBLOCK" ] && opts=ro,lastblock=$LASTBLOCK ;;
+        # unhide: without it the kernel does not list files with the Hidden bit.
+        udf) opts=ro,unhide; [ -n "$LASTBLOCK" ] && opts=$opts,lastblock=$LASTBLOCK ;;
     esac
     MNT=$TMP/mnt; mkdir -p "$MNT"
     echo "--- mount -t $type -o $opts, read every file"

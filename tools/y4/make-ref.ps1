@@ -8,7 +8,7 @@
 .DESCRIPTION
   Writes into X:\disk-atlas-testing\y4-bases\:
     <name>.vhd            fixed VHD, MBR, one partition, formatted by Windows, with the same file set on each
-                          (ref-fat32-4kn: a fixed VHDX with 4096-byte sectors)
+                          (ref-fat32-4kn: a fixed VHDX with 4096-byte sectors, and <name>.img, the disk's raw bytes)
     <name>.expect.json    what check-win.ps1 verifies (a lane copies VHD + JSON into the queue as its start image)
     <name>.dir-x.txt      `dir /x /s /a` (the 8.3 aliases Windows chose)
     <name>.fsutil.txt     fsutil volume, sector and dirty information
@@ -146,7 +146,23 @@ foreach ($r in $Refs) {
             # A VHDX is not the raw disk: read the volume of a read-only attach.
             Mount-DiskImage -ImagePath $vhd -Access ReadOnly | Out-Null; $attached = $true
             Start-Sleep 2
-            $v = Get-DiskImage -ImagePath $vhd | Get-Disk | Get-Partition | Get-Volume
+            $d = Get-DiskImage -ImagePath $vhd | Get-Disk
+            $v = $d | Get-Partition | Get-Volume
+            # The whole disk's bytes beside it: no Linux tool here opens a 4096-byte-sector VHDX.
+            $in = [IO.FileStream]::new("\\.\PhysicalDrive$($d.Number)", 'Open', 'Read', 'ReadWrite', 1)
+            try {
+                $out = [IO.File]::Create((Join-Path $Bases "$($r.Name).img"))
+                try {
+                    $buf = [byte[]]::new(1MB)
+                    for ($left = [long]$d.Size; $left -gt 0; $left -= $n) {
+                        $n = $in.Read($buf, 0, [int][math]::Min($left, 1MB))
+                        if ($n -le 0) { throw 'short read of the attached disk' }
+                        $out.Write($buf, 0, $n)
+                    }
+                }
+                finally { $out.Dispose() }
+            }
+            finally { $in.Dispose() }
             $s = [IO.FileStream]::new("\\.\$($v.DriveLetter):", 'Open', 'Read', 'ReadWrite', 1)
             try { $b = [byte[]]::new(4096); [void]$s.ReadAtLeast($b, 4096); [IO.File]::WriteAllBytes($boot, $b) }
             finally { $s.Dispose() }
