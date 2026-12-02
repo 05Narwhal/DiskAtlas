@@ -5,7 +5,7 @@
 #                    backoff; usage limit -> wait for the reset, then "continue"; full context -> /compact, then
 #                    a resume relaunch; a session idle without hand-off -> one nudge; a dead manager -> relaunch;
 #                    low memory -> no launches until RAM is free.
-#   raises an event  (events.jsonl, which the Haiku manager watches) for what needs judgment or Julian:
+#   raises an event  (events.jsonl, which the manager watches) for what needs judgment or Julian:
 #                    permission prompts, raw ASK statuses, launch or command failures, stalls, repeated failures.
 # All state is persisted in state.json, so a restart never skips or repeats a hand-off or an event.
 #   pwsh -NoLogo -ExecutionPolicy Bypass -File tools\lanes\supervise.ps1 -Plan tools\y3\plan.psd1 [-DryRun] [-Once] [-Plain]

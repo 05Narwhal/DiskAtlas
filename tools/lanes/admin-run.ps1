@@ -52,7 +52,7 @@ if (-not $Script -and -not $Command) { 'REFUSED: give -Script or -Command (or an
 if ($Script -and $Command) { 'REFUSED: -Script or -Command, not both.'; exit 1 }
 
 $rel = if ($Script) { Resolve-AdminScript $p $Script } else { $null }
-if ($Script -and -not $rel) { "REFUSED: '$Script' is not a script file under tools\."; exit 1 }
+if ($Script -and -not $rel) { "REFUSED: '$Script' is not a .ps1 under tools\ or under the plan's Admin.Roots ($(@($p.Admin.Roots) -join ', ')), or it does not exist."; exit 1 }
 $what = if ($rel) { "$rel $($ScriptArgs -join ' ')".Trim() } else { $Command }
 
 if (-not (Test-AdminAllowed $p $rel)) {

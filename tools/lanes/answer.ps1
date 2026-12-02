@@ -9,7 +9,11 @@
 # (the supervisor lifts its hold); its "Fix now" is.
 param(
     [Parameter(Mandatory)][string]$Plan,
-    [string]$Id, [string]$Show, [string]$Answer, [string]$Resolve, [switch]$Open, [switch]$Left
+    [string]$Id, [string]$Show, [string]$Answer, [string]$Resolve, [switch]$Open, [switch]$Left,
+    # Julian's own words beside the option he picked (AskUserQuestion's notes or his "Other" text), verbatim.
+    [string]$Notes = '',
+    # Answer an event that already has an answer (Julian changed his mind). Never for a re-emitted event.
+    [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lanes.psm1') -Force
@@ -43,6 +47,23 @@ if (-not $ev) { throw "No event '$key' in $($p.Events)" }
 if ($Show) { $ev | ConvertTo-Json -Depth 5; return }
 
 if ($PSBoundParameters.ContainsKey('Answer')) {
+    # Y3: the manager paraphrased answers ("Julian: ...", "Done. Julian ran it: ..."), answered one event with
+    # Julian's reply to another, and dropped words from options. Only his option, or his words, go to the lane.
+    $Answer = ($Answer -replace '\s*\(Recommended\)\s*$', '').Trim()
+    $prior = @(Read-JsonLines $p.Answers | Where-Object { $_.id -eq $ev.id })
+    if ($prior.Count -and -not $Force) { throw "$($ev.id) is already closed ($(($prior[-1].answer, $prior[-1].resolved | Where-Object { $_ }) -join '')). Do not answer it again; if Julian changed his mind, -Force." }
+    if (-not $Answer) { throw 'Empty answer: pass the option Julian picked, or his own words.' }
+    if ($Answer -match '^(?i)(julian\b|julian''s|he (said|says|answered)|the user)|(?i)\bjulian (ran|said|says|wants|answered)\b') {
+        throw "Pass Julian's words, not a report about them ('$Answer'). The option he picked goes to -Answer, his own extra words to -Notes, unchanged. Your own notes go nowhere (or -Resolve for a fix event)."
+    }
+    if ($Answer -match '\s{2,}|<[a-z ]+>') { throw "The answer has a gap or a placeholder ('$Answer'): copy the option exactly as Julian picked it." }
+    $opts = @($ev.options | Where-Object { $_ } | ForEach-Object { ("$_" -replace '\s*\(Recommended\)\s*$', '').Trim() })
+    if ($ev.kind -eq 'permission') {
+        if ($Answer -notmatch '^\d$') { throw "A permission answer is the option number only (e.g. 1), not '$Answer'." }
+    } elseif ($opts.Count -and -not ($opts | Where-Object { $_ -eq $Answer }) -and $Answer -notmatch '^Other: ') {
+        throw "'$Answer' is not one of $($ev.id)'s options: $($opts -join ' | '). Pass the option exactly, or 'Other: <Julian''s words verbatim>' when he typed his own answer. If his reply is about something else, do not answer this event: leave it open and act on what he said."
+    }
+    if ($Notes) { $Answer = "$Answer. Julian's note: $($Notes.Trim())" }
     # The question goes with the answer: the session that reads it may not be the one that asked (a new unit,
     # a resume, a cleared context).
     $q = "$($ev.text)"; if ($q.Length -gt 300) { $q = $q.Substring(0, 300) + '…' }
@@ -57,7 +78,10 @@ if ($PSBoundParameters.ContainsKey('Answer')) {
     }
     Add-JsonLine $p.Answers ([ordered]@{ id = $ev.id; time = (Get-Date -Format 's'); answer = $Answer })
     Write-Log $p "ANSWER $($ev.id) -> $(if ($silent) { 'supervisor only' } else { $ev.pane }): $Answer"
-    if ($silent) { "Closed $($ev.id) (no message to a lane: the supervisor acts on it)." } else { "Sent to $($ev.pane) and closed $($ev.id)." }
+    $qs = "$($ev.text)"; if ($qs.Length -gt 140) { $qs = $qs.Substring(0, 140) + '…' }
+    # Echoed so the manager can see at once whether this answer belongs to this question.
+    if ($silent) { "Closed $($ev.id) ($($ev.pane) $($ev.unit); no message to a lane: the supervisor or the runner acts on it). Q: $qs  A: $Answer" }
+    else { "Sent to $($ev.pane) ($($ev.unit)) and closed $($ev.id). Q: $qs  A: $Answer" }
 } elseif ($Resolve) {
     Add-JsonLine $p.Answers ([ordered]@{ id = $ev.id; time = (Get-Date -Format 's'); resolved = $Resolve })
     Write-Log $p "RESOLVED $($ev.id): $Resolve"

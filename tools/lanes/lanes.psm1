@@ -68,17 +68,39 @@ function Get-AdminAge($plan) {
     try { ((Get-Date) - [datetime](Get-Content $hb -Raw).Trim()).TotalSeconds } catch { 99999 }
 }
 function Resolve-AdminScript($plan, [string]$script) {
-    # A script named in a job: a path under the repo's tools folder, given relative to the repo ("tools/y3/x.ps1")
-    # or by file name when that is unique among the allowlist. Returns the repo-relative path with '/' or $null.
-    $rel = ($script -replace '\\', '/').TrimStart('./')
-    $allow = @($plan.Admin.Allow | ForEach-Object { $_ -replace '\\', '/' })
+    # A script named in a job: a .ps1 under the repo's tools folder, given relative to the repo ("tools/y4/x.ps1") or by
+    # file name when that is unique among the allowlist's exact entries; or (from Y4) an absolute path under one of the
+    # plan's Admin.Roots (lanes' test folders, e.g. X:\disk-atlas-testing). Returns the repo-relative path, or the
+    # absolute one, with '/'; $null when it is neither or does not exist.
+    $s = ($script -replace '\\', '/').Trim().Trim('"', "'")
+    if ($s -match '^[A-Za-z]:/') {
+        $full = [IO.Path]::GetFullPath($s)
+        foreach ($root in @($plan.Admin.Roots)) {
+            if (-not $root) { continue }
+            $r = [IO.Path]::GetFullPath($root).TrimEnd('\') + '\'
+            if ($full.StartsWith($r, [StringComparison]::OrdinalIgnoreCase) -and $full -like '*.ps1' -and (Test-Path $full -PathType Leaf)) { return ($full -replace '\\', '/') }
+        }
+        # An absolute path inside the repo's tools folder is taken as its repo-relative form.
+        $repo = [IO.Path]::GetFullPath($plan.Repo).TrimEnd('\') + '\'
+        if (-not $full.StartsWith($repo, [StringComparison]::OrdinalIgnoreCase)) { return $null }
+        $s = $full.Substring($repo.Length) -replace '\\', '/'
+    }
+    $rel = $s -replace '^\./', ''
+    $allow = @($plan.Admin.Allow | ForEach-Object { $_ -replace '\\', '/' } | Where-Object { $_ -notmatch '[*?]' })
     if ($allow -notcontains $rel) { $m = @($allow | Where-Object { ($_ -split '/')[-1] -eq $rel }); if ($m.Count -eq 1) { $rel = $m[0] } }
     $full = [IO.Path]::GetFullPath((Join-Path $plan.Repo $rel))
     $tools = [IO.Path]::GetFullPath((Join-Path $plan.Repo 'tools')) + '\'
-    if (-not $full.StartsWith($tools, [StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path $full -PathType Leaf)) { return $null }
+    if (-not $full.StartsWith($tools, [StringComparison]::OrdinalIgnoreCase) -or $full -notlike '*.ps1' -or -not (Test-Path $full -PathType Leaf)) { return $null }
     $rel
 }
-function Test-AdminAllowed($plan, [string]$rel) { $rel -and @($plan.Admin.Allow | ForEach-Object { $_ -replace '\\', '/' }) -contains $rel }
+# The file to run for a resolved script (repo-relative or absolute).
+function Get-AdminScriptPath($plan, [string]$rel) { if ($rel -match '^[A-Za-z]:/') { $rel -replace '/', '\' } else { Join-Path $plan.Repo $rel } }
+# Allow entries are exact paths or wildcards ('tools/y4/*.ps1', 'X:/disk-atlas-testing/y4-*/*.ps1'), '/' or '\'.
+function Test-AdminAllowed($plan, [string]$rel) {
+    if (-not $rel) { return $false }
+    foreach ($a in @($plan.Admin.Allow)) { if ($a -and $rel -like ($a -replace '\\', '/')) { return $true } }
+    $false
+}
 function Start-AdminRunner($plan, [switch]$Visible) {
     # Starts the elevated runner: one UAC prompt on Julian's screen (he must be at the PC). Hidden by default: the ordo
     # pane <plan>-admin (admin-view.ps1) shows it. conhost, not pwsh, is started so that Windows Terminal (the default

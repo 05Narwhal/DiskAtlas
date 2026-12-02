@@ -1,6 +1,6 @@
 # Run once, inside the ordo pane "<plan>-manager" (ordo new --name <plan>-manager --cwd <repo>).
 # Opens a pane per lane and starts its unit, opens the supervisor pane "<plan>-super", then turns this pane
-# into the Haiku manager.
+# into the manager (the plan's Manager model).
 #   pwsh -NoLogo -ExecutionPolicy Bypass -File tools\lanes\start-all.ps1 -Plan tools\y3\plan.psd1
 #   ... -Units N3,A4            resume: only these lanes, at these units (lane = the unit's lane in the plan)
 #   ... -Fresh                  archive the previous run's events and state first (a new plan run)

@@ -1,8 +1,8 @@
-# Starts one lane session, the final unit, the Haiku manager or the supervisor, from a plan file.
+# Starts one lane session, the final unit, the manager or the supervisor, from a plan file.
 #   pwsh -NoLogo -ExecutionPolicy Bypass -File tools\lanes\launch.ps1 -Plan tools\y3\plan.psd1 -Lane N -Unit N3
 #   ... -Lane N -Unit N3 -Resume        (the unit's previous session died: the resume prompt is appended)
 #   ... -Lane Z -Unit Z                  (final unit, main checkout)
-#   ... -Lane M                          (the Haiku manager)    ... -Lane S!   (the supervisor loop, no model)
+#   ... -Lane M                          (the manager)    ... -Lane S!   (the supervisor loop, no model)
 param(
     [Parameter(Mandatory)][string]$Plan,
     [Parameter(Mandatory)][string]$Lane,

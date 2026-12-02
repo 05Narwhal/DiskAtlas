@@ -74,7 +74,7 @@ while ($true) {
         if ($ran) { $res.refused = "event $($job.event) already had a job"; Write-Result $id $res; Say "$id refused: event $($job.event) already had a job" 'Red'; continue }
         $approved = $same -and ("$(Get-Answer $p "$($job.event)")" -match '^\s*Run\b')
     }
-    $why = if ($job.script -and -not $rel) { "script '$($job.script)' is not a file under tools\" }
+    $why = if ($job.script -and -not $rel) { "script '$($job.script)' is not a .ps1 under tools\ or the plan's Admin.Roots" }
            elseif (-not $allowed -and -not $approved) { "not in Admin.Allow, and no 'Run' from Julian on an event '$($job.event)' with exactly this command" }
            else { '' }
     if ($why) { $res.refused = $why; Write-Result $id $res; Say "$id refused: $why" 'Red'; continue }
@@ -83,7 +83,7 @@ while ($true) {
     # A parameter name ("-Force") stays a token, every other argument is a single-quoted literal: no expansion, no
     # injection from an argument. A terminating error is written to the log too, and fails the job.
     $q = { param($t) "'" + ($t -replace "'", "''") + "'" }
-    $call = if ($rel) { "& $(& $q (Join-Path $p.Repo $rel)) " + (($argList | ForEach-Object { if ($_ -match '^-[A-Za-z]\w*:?$') { $_ } else { & $q $_ } }) -join ' ') }
+    $call = if ($rel) { "& $(& $q (Get-AdminScriptPath $p $rel)) " + (($argList | ForEach-Object { if ($_ -match '^-[A-Za-z]\w*:?$') { $_ } else { & $q $_ } }) -join ' ') }
             else { "& { $($job.command) }" }
     $lg = & $q $outLog
     $body = "`$ErrorActionPreference = 'Continue'; `$global:LASTEXITCODE = 0; try { $call *>&1 | Tee-Object -FilePath $lg; exit `$LASTEXITCODE } catch { (`$_ | Out-String) | Tee-Object -FilePath $lg -Append; exit 1 }"
