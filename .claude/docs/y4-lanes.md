@@ -46,7 +46,7 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: <medium | high>
 | `atlas-fs-core` (`fs.rs`, `error.rs`, `alloc`) | F (F1, first to `dev`) | every writer lane rebases on F1; a later change is a one-line request in `lane-f.md`, or a small rebased commit with advisor moment 3 |
 | `disk-atlas-lib` `fs/writable.rs`, `fs/probe.rs`, `fs/mod.rs` | F (F1 makes `writable.rs` one table row per format) | each writer lane adds its own row and probe line in one rebased commit |
 | `fs/bin.rs` `trash_dir` | F (F1 adds every Y4 format's rule at once, writers §2.3) | nobody else |
-| `state/sources/writing.rs` (Enable writing, confirmations) | F (F4) | E5, X3, X4, X6, B3, B5, B6, C2, C4, C5, C6 add their format's lines after F4 is on `dev` |
+| `state/sources/writing.rs` (Enable writing, confirmations) | F (F4) | E5, X3, X4, X6, X7, X8, B3, B5, B6, B7, C2, C4, C5, C6, C7 add their format's lines after F4 is on `dev`; F8 adds the disc lines |
 | The workspace and app `Cargo.toml` | F | each lane adds its crate lines in one rebased commit |
 | `io/device/*` (Linux and macOS listing, unmount, raw open; burners marked in the listing) | F (F5, F7) | nobody else |
 | `atlas-optical` (burner layer, emulated drive) | F (F7) | nobody else |
