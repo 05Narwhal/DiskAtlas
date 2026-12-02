@@ -9,7 +9,7 @@
 | **X** XFS, UDF, F2FS | `.worktrees/y4-x` / `y4-x-xfs` | writers §6 (XFS), §7 (UDF), §8.1 (F2FS) | X0 X1 X2 X3 X4 X5 X6 |
 | **B** Btrfs and the small formats | `.worktrees/y4-b` / `y4-b-btrfs` | writers §8.2 (Btrfs), §8.3 (SquashFS, cramfs), §8.4 (littlefs, AFFS) | B0 B1 B2 B3 B4 B5 B6 |
 | **C** encryption | `.worktrees/y4-c` / `y4-c-crypt` | crypto §1–§4, §6 (APFS Encrypted, Mac OS Extended Encrypted, LUKS write, VeraCrypt, the unlock sheet) | C0 C1 C2 C3 C4 C5 C6 |
-| **U** the app | `.worktrees/y4-u` / `y4-u-app` | app §1–§12 (Julian's fixes, Storage, Columns, `atlas-picker`, the website) | U1 U2 U3 U4 U5 U6 U7 U8 U9 |
+| **U** the app | `.worktrees/y4-u` / `y4-u-app` | app §1–§14 (Julian's fixes, Storage, Columns, `atlas-picker`, the website) | U1 U2 U3 U4 U5 U6 U7 U8 U9 |
 
 All six start together. The dependencies below are rebases, not waits, except where a unit says "after".
 
