@@ -14,7 +14,7 @@
 #                     reader and compare size and sha256; "absent" paths must not exist
 #   --replay          check a COPY on which the format's own replay ran first (mount read-write, unmount):
 #                     the "documented replay" of a crash cut. ext, xfs, btrfs, f2fs, ntfs
-#   --block-size N    littlefs: the block size, when the superblock does not give it
+#   --block-size N    littlefs: the block size, when the superblock does not give it; cramfs: other than 4096
 #
 # The image is never written: it is attached read-only, and --replay works on a copy.
 # Exit: 0 clean, 1 the checker or the read-back found a problem, 2 the check could not run.
@@ -24,7 +24,7 @@ VENV=/opt/y4-venv/bin/python
 FSTOOL=/home/julian/.cargo/bin/fstool
 
 die() { echo "check-linux: $*" >&2; exit 2; }
-usage() { sed -n '2,22p' "$0" >&2; exit 2; }
+usage() { sed -n '2,/^set -uo/{/^#/p}' "$0" >&2; exit 2; }
 
 [ $# -ge 2 ] || usage
 FMT=$1; IMG=$2; shift 2
@@ -246,7 +246,15 @@ case $FMT in
         ;;
     cramfs)
         need fsck.cramfs
-        run fsck.cramfs --extract="$TMP/tree" "$DEV" && verify_tree "$TMP/tree"
+        # --block-size: needed for a block size other than 4096. fsck.cramfs refuses images with explicit holes
+        # (-z), which the kernel reads: those are checked by the mount alone (lane B, B0).
+        echo "--- fsck.cramfs ${BLOCK:+-b $BLOCK }--extract $DEV"
+        fsck.cramfs ${BLOCK:+-b "$BLOCK"} --extract="$TMP/tree" "$DEV" >"$TMP/out" 2>&1; rc=$?
+        head -n 200 "$TMP/out"
+        if [ $rc -eq 0 ]; then verify_tree "$TMP/tree"
+        elif grep -q 'unsupported filesystem features' "$TMP/out"; then walk_mounted
+        else fail "fsck.cramfs exit $rc"
+        fi
         ;;
     littlefs)
         need "$VENV"
