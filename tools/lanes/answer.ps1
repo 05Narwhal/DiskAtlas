@@ -48,7 +48,9 @@ if ($PSBoundParameters.ContainsKey('Answer')) {
     $q = "$($ev.text)"; if ($q.Length -gt 300) { $q = $q.Substring(0, 300) + '…' }
     $msg = if ($ev.kind -eq 'permission') { $Answer } else { "[Julian via manager, re $($ev.id): `"$q`"] $Answer" }
     # A gate's Proceed / Accept / Move only lifts the supervisor's hold; the lane is not told (it would start a turn).
-    $silent = (-not $ev.pane) -or ($ev.gate -and $Answer -match '^\s*(Proceed|Accept|Move)')
+    # An admin event's Run / Refuse is for the runner: the lane gets the job's result instead (typing "Run" into it
+    # could make it run the script itself, unelevated).
+    $silent = (-not $ev.pane) -or ($ev.gate -and $Answer -match '^\s*(Proceed|Accept|Move)') -or ($ev.kind -eq 'admin')
     if (-not $silent) {
         if ($ev.gate -and $Answer -match '^\s*Fix') { $msg += " Fix the items in this session, rewrite your Open block, commit and fast-forward, then set your status again." }
         if (-not (Send-Pane $ev.pane $msg)) { throw "ordo could not send to $($ev.pane); the event stays open" }

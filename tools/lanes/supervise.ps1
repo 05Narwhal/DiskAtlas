@@ -8,13 +8,24 @@
 #   raises an event  (events.jsonl, which the Haiku manager watches) for what needs judgment or Julian:
 #                    permission prompts, raw ASK statuses, launch or command failures, stalls, repeated failures.
 # All state is persisted in state.json, so a restart never skips or repeats a hand-off or an event.
-#   pwsh -NoLogo -ExecutionPolicy Bypass -File tools\lanes\supervise.ps1 -Plan tools\y3\plan.psd1 [-DryRun] [-Once]
-param([Parameter(Mandatory)][string]$Plan, [switch]$DryRun, [switch]$Once)
+#   pwsh -NoLogo -ExecutionPolicy Bypass -File tools\lanes\supervise.ps1 -Plan tools\y3\plan.psd1 [-DryRun] [-Once] [-Plain]
+#   ... -Render [-Width 120 -Height 34]   draw one frame of the TUI (tui.ps1) from the files and exit (no ordo needed)
+param([Parameter(Mandatory)][string]$Plan, [switch]$DryRun, [switch]$Once, [switch]$Plain, [switch]$Render, [int]$Width = 0, [int]$Height = 0)
 $ErrorActionPreference = 'Continue'
 Import-Module (Join-Path $PSScriptRoot 'lanes.psm1') -Force
 $p = Import-Plan $Plan
 $pat = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'patterns.psd1')
 $launch = Join-Path $PSScriptRoot 'launch.ps1'
+. (Join-Path $PSScriptRoot 'tui.ps1')
+if ($Render) {
+    $script:Tui.Lines.AddRange([string[]]@(if (Test-Path $p.Log) { Get-Content $p.Log -Tail 300 -Encoding utf8 }))
+    Update-TuiModel (Read-State $p) $null $null (Get-FreeMemGB)
+    $w = if ($Width) { $Width } else { try { [Console]::WindowWidth - 1 } catch { 120 } }
+    $h = if ($Height) { $Height } else { try { [Console]::WindowHeight } catch { 34 } }
+    [Console]::OutputEncoding = [Text.Encoding]::UTF8
+    [Console]::Out.Write(((Get-TuiFrame $w $h) -replace "^$([char]27)\[H", '') + "`n")
+    exit 0
+}
 $poll = 15; $idleMin = 8; $stallMin = 45; $maxResumes = 2; $holdMin = 15
 # One supervisor per plan: a second one (a relaunch typed into a pane whose supervisor was only busy) exits.
 $mutex = [System.Threading.Mutex]::new($false, "Local\disk-atlas-super-$($p.Name)")
@@ -70,11 +81,19 @@ function Restart-Unit([string]$pane, [string]$lane, [string]$unit, [bool]$resume
         return $false
     }
     $ps.deferSince = ''
+    # The pane may not be open (a -Resume run skips finished lanes, and the final unit runs in one of their panes).
+    if ($fg -and -not $fg.ContainsKey($pane) -and -not $DryRun) {
+        & ordo spawn --name $pane --cwd $p.Repo 2>&1 | Out-Null
+        Start-Sleep -Seconds 5; Beat
+        $f2 = Get-Foregrounds
+        if (-not $f2 -or -not $f2.ContainsKey($pane)) { Raise-Once $ps "nopane-$unit" 'failure' $pane "Could not open the pane $pane to start $unit"; return $false }
+        Write-Log $p "$pane  opened (it was not open) to start $unit"
+    }
     if ($fg -and $fg[$pane] -eq 'node') {
         [void](Send $pane '/exit')
         $back = $false
         for ($i = 0; $i -lt 9 -and -not $DryRun; $i++) {
-            Start-Sleep -Seconds 10; Beat            # this wait is up to 90 s: keep the heartbeat alive
+            Start-Sleep -Seconds 10; Beat; Show-Tui  # this wait is up to 90 s: keep the heartbeat alive
             $f = Get-Foregrounds
             if ($f -and $f[$pane] -eq 'shell') { $back = $true; break }
             if ($i -eq 4) { [void](Send $pane '/exit') }
@@ -112,7 +131,9 @@ function Hold($pane, $ps, [string]$check, [string]$key, [string]$laneMsg, [strin
     if (($h.asked -eq 0 -and -not $laneMsg) -or (Since $h.since).TotalMinutes -gt $holdMin) {
         $h.since = (Get-Date).ToString('o')
         if ($DryRun) { Write-Log $p "[dry] gate event $pane ($check): $eventText"; return 'hold' }
-        $h.event = Add-Event $p 'decide' $pane $eventText @{ unit = $ps.unit; options = $options; gate = $check }
+        # The safe choice is recommended: Fix now (the lane can still do it) or Wait (the lane was told what to do).
+        $why = if ($options[0] -eq 'Fix now') { 'the session that knows the work can still finish it; Move or Accept only if it truly belongs elsewhere or does not matter' } else { 'the lane was told what to do and usually does it; Proceed only if it is stuck' }
+        $h.event = Add-Event $p 'decide' $pane $eventText @{ unit = $ps.unit; options = $options; gate = $check; recommend = $options[0]; because = $why }
         $h.asked = [int]$h.asked + 1
     }
     'hold'
@@ -213,7 +234,7 @@ function Write-FinalCheck {
     $acc = @($items | Where-Object { $_.owner -like 'accepted*' -or $_.owner -like 'Julian *' }).Count
     $rest = $items.Count - $hc - $acc
     $br = if ($offN) { "$offN lane branch(es) NOT on $($p.DevBranch)" } else { "every lane branch on $($p.DevBranch)" }
-    [void](Add-Event $p 'review' '' "$($p.Title) final check: $br; $hc item(s) for your hand-check, $acc accepted, $rest carried through later units, $($open.Count) other open event(s). Full list: $($p.FinalCheck)" @{ unit = 'final'; options = @('Done', 'Not yet') })
+    [void](Add-Event $p 'review' '' "$($p.Title) final check: $br; $hc item(s) for your hand-check, $acc accepted, $rest carried through later units, $($open.Count) other open event(s). Full list: $($p.FinalCheck)" @{ unit = 'final'; options = @('Done', 'Not yet'); recommend = 'Not yet'; because = 'read final-check.md first: Done ends the plan' })
 }
 function Get-ResetTime([string]$text) {
     if ($text -notmatch $pat.ResetTime) { return $null }
@@ -225,14 +246,17 @@ function Get-ResetTime([string]$text) {
     $r
 }
 
+if (-not ($DryRun -or $Once -or $Plain -or [Console]::IsOutputRedirected)) { Start-Tui }
 Write-Log $p "supervisor started$(if ($DryRun) { ' (dry run)' }) for $($p.PlanFile)"
+try {
 while ($true) {
     Beat
     $st = Get-Statuses; $fg = Get-Foregrounds
     if ($null -eq $st -or $null -eq $fg) {
         $ordoFails++
         if ($ordoFails -eq 4) { [void](Add-Event $p 'info' '' 'The ordo daemon does not answer (4 polls in a row). Lanes keep running; the supervisor is blind until it answers.' @{ push = $true }) }
-        if ($Once) { break }; Start-Sleep -Seconds $poll; continue
+        if ($script:Tui.On) { try { Update-TuiModel $state $null $null $null } catch { } }
+        if ($Once) { break }; Wait-Tui $poll; continue
     }
     $ordoFails = 0
     $free = Get-FreeMemGB
@@ -405,6 +429,8 @@ while ($true) {
         }
     }
     if (-not $DryRun) { Save-State $p $state }
+    if ($script:Tui.On) { try { Update-TuiModel $state $st $fg $free } catch { } }
     if ($Once) { break }
-    Start-Sleep -Seconds $poll
+    Wait-Tui $poll
 }
+} finally { Stop-Tui }

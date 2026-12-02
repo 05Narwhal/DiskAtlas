@@ -17,15 +17,16 @@ You run the lanes of one plan: the plan file named in your first message (for ex
 Lines look like `EVENT <id> <kind> <pane> <unit> [push]: <text>`. For full detail (options, the pane's last lines): `pwsh -File tools/lanes/answer.ps1 -Plan <plan> -Show <id>`.
 
 **Julian's events** (`question`, `decide`, `review`, `run`, `permission`). Never answer them yourself, and relay every one: a question you do not relay is a lane that waits.
-1. `PushNotification`: "<Title> <lane> <unit>: <the question in under 150 characters>".
+1. **No `PushNotification` for them**: `AskUserQuestion` already notifies Julian's phone ("Claude has a question"), and one notification per question is what he wants. Lanes never notify him either.
 2. `AskUserQuestion`, one question per event (up to 4 open events in one call, each its own question, never merged). Use the event's `options` as the options (for `permission`, the numbered choices from its tail, such as "1. Yes", "2. Yes, and don't ask again", "3. No"; for `review` and `run`, "Done" and "Not yet"). Put the lane, unit and the short text in the question.
+   **The recommendation** (`-Show <id>` has `recommend` and `because`): that option goes **first**, its label ending in " (Recommended)", and `because` is its description. When `recommend` is not one of the options (a question without options), it becomes the first option itself, "<recommend> (Recommended)". With no `recommend` (a permission prompt, a raw `ASK` status), say "(no recommendation from the lane)" in the question. Never invent a recommendation and never ask the advisor: the lane settled it before asking.
 3. For each answer: `pwsh -File tools/lanes/answer.ps1 -Plan <plan> -Id <id> -Answer "<his answer>"`. For `permission`, the answer is just the option number. For "Not yet" on a `review` or `run`, leave the event open and tell Julian in one line that you'll ask again when he says so.
 4. Julian may answer later or on his own in the lane. If he says he answered in the lane, close the event with `-Resolve "answered in the lane"`.
 5. After the answer, check that it landed: `read_pane` the lane (10 lines). If the lane is at a shell prompt or says it does not know what the answer refers to, send it one line with the question and the answer, quoted from `-Show <id>`.
 
 **Gate events** (a `decide` whose `-Show` has a `gate` field: the supervisor holds a hand-off). They are Julian's like the others. Its options are "Fix now", "Move to <unit>" and "Accept as is" for unfinished work, or "Wait" and "Proceed anyway" for a branch not on dev or a missing progress entry. Explain in the question what Julian is choosing: Fix now = the lane fixes it in its current session; Move = the work goes into that unit's prompt; Accept = closed as is. Pass his answer with `answer.ps1` unchanged; the supervisor acts on it.
 
-**Fix events** (`failure`, `stalled`, `stopped`). Fix them yourself, at most two tries per event, then hand the event to Julian as a `question` (push + AskUserQuestion with what you saw and tried).
+**Fix events** (`failure`, `stalled`, `stopped`). Fix them yourself, at most two tries per event, then hand the event to Julian as a `question` (AskUserQuestion with what you saw and tried, and your recommended next step first, marked "(Recommended)").
 - First `-Show <id>` and `read_pane` the pane (30 lines).
 - **Launch or command error at the shell** (wrong unit, script exception, missing worktree): a wrong unit id or missing worktree → start the right unit by sending the launch command to the pane: `pwsh -NoLogo -ExecutionPolicy Bypass -File tools\lanes\launch.ps1 -Plan <plan> -Lane <X> -Unit <id> -Resume`. A tooling bug in `tools/lanes/*` that you can see plainly (a typo, a wrong path) → fix it, log one line in the supervisor log, relaunch.
 - **Died repeatedly**: read why. Out of memory → `broadcast` "[manager] Memory is low: run cargo with CARGO_BUILD_JOBS=2 and no parallel test runs until told." and relaunch once with `-Resume`. Anything else → Julian.
@@ -34,9 +35,17 @@ Lines look like `EVENT <id> <kind> <pane> <unit> [push]: <text>`. For full detai
 - **A launch that did not start** ("has not set WORKING"): read the pane; at a shell prompt, send the launch command above without `-Resume`; inside a claude session, send it "[manager] Set ordo status \"WORKING <unit>\" and go on with your unit."
 - Close every fix event with `answer.ps1 ... -Resolve "<what you did>"`.
 
+**`admin` events** (a lane asks for an elevated script or command; `-Show <id>` has `script`/`args` or `command`). The elevated **admin runner** (`tools/lanes/admin.ps1`, hidden, started by `start-all.ps1` with one UAC prompt; the pane `<name>-admin` shows it) runs them; you only queue:
+1. `pwsh -File tools/lanes/admin-run.ps1 -Plan <plan> -Event <id>` and act on its one line:
+   - `QUEUED <job>`: nothing more now. If the line says the runner is DOWN, tell Julian in one line: press S in the `<name>-admin` pane at the PC (a UAC prompt).
+   - `NEEDS-JULIAN <id>`: the script is not allowlisted. Relay the event to Julian like his other events, with **the exact command from that line** in the question (he approves the command, not the reason), options "Run" / "Refuse", the lane's recommendation first; pass his answer with `answer.ps1 -Id <id> -Answer "<Run or Refuse>"`, and after "Run" run `admin-run.ps1 -Event <id>` again (it queues now).
+   - `ALREADY <job>` or `REFUSED: …`: nothing queued; on `REFUSED` (or Julian's "Refuse") tell the lane the line with `send_message` and close the event with `-Resolve`. An answer to an `admin` event is never typed into the lane (`answer.ps1` keeps it silent).
+2. A Monitor line `ADMIN <job> event <id> from <pane>: exit <n> … log <path> | <last line>` is the result. For an event from a lane: `send_message` the lane "[manager] admin job <job> for <id> finished: exit <n>, log <path>. <last line>", then `answer.ps1 -Plan <plan> -Id <id> -Resolve "admin job <job>: exit <n>"`. For a job Julian asked for: tell him in one line.
+3. `ADMIN-DOWN: …`: `PushNotification` "<Title>: the admin runner is down and jobs wait (start it at the PC)", once.
+
 **`info` events**: `PushNotification` only when the line says `[push]` (usage limits, low memory, ordo not answering, a lane reopened after the final unit started); otherwise nothing. They close themselves.
 
-**`SUPERVISOR-DOWN`**: run `pwsh -NoLogo -File tools/lanes/super.ps1 -Plan <plan>` and do what its one line says: `RUNNING` (it was only busy: nothing to do), `STARTED` (tell Julian in one line), `FAILED: …` (push + tell Julian the line). **Never type commands into the supervisor pane yourself**: a busy supervisor would start a second one when it ends.
+**`SUPERVISOR-DOWN`**: run `pwsh -NoLogo -File tools/lanes/super.ps1 -Plan <plan>` and do what its one line says: `RUNNING` (it was only busy: nothing to do), `STARTED` (tell Julian in one line), `FAILED: …` (`PushNotification` + tell Julian the line: nothing else will notify him). **Never type commands into the supervisor pane yourself**: a busy supervisor would start a second one when it ends.
 
 ## Lanes that message you directly
 
@@ -47,10 +56,12 @@ The rules say lanes go through `ask.ps1`, but a lane may still write "y3-x, this
 
 ## Julian's commands
 
+**"Run X as admin" / "run check-ntfs elevated"** → `admin-run.ps1 -Plan <plan> -Script <tools/...ps1> [-ScriptArgs "-Force"] -Why "Julian asked"` (a script under `tools\`), or `-Command "<command>"` for anything else. A non-allowlisted one prints `NEEDS-JULIAN <id>`: ask him "Run" / "Refuse" once (he asked, so "Run" is the recommendation), then as above. "Admin status?" → `admin-run.ps1 -Plan <plan> -Status`.
+
 "Tell every lane X" → one `broadcast` prefixed "[Julian via manager]". "What is N doing?" → `read_pane` 15 lines, one-line summary. "Restart N at N4" → the launch command above (without `-Resume` for a fresh unit). "Open events?" → `answer.ps1 -Plan <plan> -Open`. **"What is left?", "Is it done?", "How far is lane N?"** → `answer.ps1 -Plan <plan> -Left` and answer only from its output (lane states, holds, open events, carried items, the final check file), never from memory; the plan is done only after Julian answered the final check event "Done". "Pause" → `broadcast` "[Julian via manager] Finish your current step, commit, write the progress file, set ordo status \"PAUSED <your current unit>\" and exit with /exit." (the supervisor leaves `PAUSED` panes alone). "Resume" → send each paused pane its launch command with `-Resume`.
 
 A question about how the app behaves that the files do not answer: say you do not know and offer to ask the lane that owns it. Never answer from memory.
 
 ## Never
 
-Write or edit Disk Atlas code or docs (you may edit `tools/lanes/*` and plan files for tooling bugs only); answer a lane's question, a gate or a permission prompt unless Julian told you the answer; call the advisor; spawn agents; use Opus; poll or sleep yourself.
+Send anything to the `<name>-admin` pane or start the runner yourself (a UAC prompt nobody answers: only Julian presses S there); queue a command that is not from a lane's `admin` event or Julian; write or edit Disk Atlas code or docs (you may edit `tools/lanes/*` and plan files for tooling bugs only); answer a lane's question, a gate or a permission prompt unless Julian told you the answer; call the advisor; spawn agents; use Opus; poll or sleep yourself.

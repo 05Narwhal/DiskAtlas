@@ -4,7 +4,13 @@
 #   pwsh -NoLogo -ExecutionPolicy Bypass -File tools\lanes\start-all.ps1 -Plan tools\y3\plan.psd1
 #   ... -Units N3,A4            resume: only these lanes, at these units (lane = the unit's lane in the plan)
 #   ... -Fresh                  archive the previous run's events and state first (a new plan run)
-param([Parameter(Mandatory)][string]$Plan, [string[]]$Units = @(), [switch]$Fresh)
+#   ... -Resume                 pick up where the lanes left off: each lane restarts at its first unit without a progress
+#                               entry, with the resume prompt (git status first, keep uncommitted work). Combine with
+#                               -Units to resume only those. Use after a usage limit, a crash or an ordo reset.
+#   ... -NoAdmin                do not open the elevated admin runner (it opens when the plan has an Admin block; one
+#                               UAC prompt, in its own window: ordo panes cannot be elevated)
+param([Parameter(Mandatory)][string]$Plan, [string[]]$Units = @(), [switch]$Fresh, [switch]$Resume, [switch]$NoAdmin)
+if ($Fresh -and $Resume) { throw '-Fresh archives the run; -Resume continues it. Pick one.' }
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lanes.psm1') -Force
 $p = Import-Plan $Plan
@@ -18,7 +24,23 @@ if ($Fresh) {
 }
 
 $map = [ordered]@{}
-if ($Units.Count -eq 0) { foreach ($l in $p.LaneOrder) { $map[$l] = $p.Lanes[$l].Units[0] } }
+if ($Resume -and $Units.Count -eq 0) {
+    # Pick up where each lane left off. The supervisor's state knows best: a lane it has not marked done resumes at
+    # the unit it last launched (a unit may have its progress entry and still lack its hand-off). Without state, the
+    # first unit that has no progress entry (Get-DoneUnits: both checkouts); a lane with every entry is skipped.
+    $sv = Read-State $p
+    foreach ($l in $p.LaneOrder) {
+        $ps = if ($sv.panes) { $sv.panes[(Get-PaneName $p $l)] } else { $null }
+        if ($ps -and $ps.done) { Write-Host "lane $l : LANE-DONE, not started"; continue }
+        if ($ps -and $ps.unit -and @($p.Lanes[$l].Units) -contains $ps.unit) { $map[$l] = $ps.unit; continue }
+        $done = @(Get-DoneUnits $p $l)
+        $next = @($p.Lanes[$l].Units) | Where-Object { $done -notcontains $_ } | Select-Object -First 1
+        if ($next) { $map[$l] = $next } else { Write-Host "lane $l : every unit has a progress entry, not started" }
+    }
+    if ($map.Count -eq 0) { throw 'Nothing to resume: every lane has finished its units (the final unit starts by itself).' }
+    Write-Host ("resume at: " + (($map.Keys | ForEach-Object { "$_=$($map[$_])" }) -join ', '))
+}
+elseif ($Units.Count -eq 0) { foreach ($l in $p.LaneOrder) { $map[$l] = $p.Lanes[$l].Units[0] } }
 else {
     foreach ($u in ($Units -join ',' -split '[,\s]+' | Where-Object { $_ })) {
         $l = Get-LaneOfUnit $p $u.ToUpper()
@@ -26,6 +48,30 @@ else {
         $map[$l] = $u.ToUpper()
     }
 }
+
+# The supervisor's state must match what this run launches. With no supervisor running (start-all starts it below),
+# a lane started on a unit that is not its interrupted one (a new unit, or one added to the plan after the lane was
+# done) gets fresh state: otherwise the supervisor would still judge it as the old, finished unit. -Resume applies
+# only to a unit that was interrupted (the state's last unit of that lane, not done); a new unit gets the unit prompt.
+$sv = Read-State $p
+$superAlive = $false
+if (Test-Path $p.Pid) { $sp0 = 0; if ([int]::TryParse((Get-Content $p.Pid -Raw).Trim(), [ref]$sp0)) { $superAlive = [bool](Get-Process -Id $sp0 -ErrorAction SilentlyContinue) } }
+$resumeOf = @{}
+foreach ($l in @($map.Keys)) {
+    $pn = Get-PaneName $p $l
+    $ps = if ($sv.panes) { $sv.panes[$pn] } else { $null }
+    $interrupted = $ps -and -not $ps.done -and "$($ps.unit)" -eq $map[$l]
+    $resumeOf[$l] = [bool]($Resume -and $interrupted)
+    if (-not $interrupted -and $ps -and -not $superAlive) {
+        $ps.unit = $map[$l]; $ps.done = $false; $ps.reopened = $false; $ps.holds = @{}; $ps.handled = ''; $ps.raised = @{}
+        $ps.launchId = [int]$ps.launchId + 1; $ps.launchedAt = (Get-Date).ToString('o'); $ps.doneAt = ''; $ps.waitUntil = ''
+        Write-Host "lane $l : state set to the new unit $($map[$l])"
+    } elseif (-not $interrupted -and $ps -and $superAlive) {
+        Write-Host "lane $l : a supervisor is running, so its state was not reset for $($map[$l]); stop it first if $l was done"
+    }
+}
+if (-not $superAlive) { Save-State $p $sv }
+if ($Resume) { Write-Host ("resume prompt for: " + ((@($map.Keys | Where-Object { $resumeOf[$_] }) | ForEach-Object { $map[$_] }) -join ', ') + "; new units get the unit prompt") }
 
 function Open-Pane([string]$pane) {
     # A spawn can time out while ordo re-tiles; retry until the pane exists.
@@ -37,15 +83,33 @@ function Open-Pane([string]$pane) {
     throw "ordo could not open pane $pane"
 }
 
+# The main window's size first (ordo may have restored a saved size, or read none), then the admin lane, while
+# Julian is at the PC for its UAC prompt: the runner runs hidden, the ordo pane <plan>-admin shows it.
+try { Write-Host (Set-OrdoCenter $p) } catch { Write-Host "ordo center: not set ($($_.Exception.Message))" }
+if ($p.Admin -and -not $NoAdmin) {
+    if ((Get-AdminAge $p) -lt 30) { Write-Host 'admin runner: already running' }
+    else {
+        Write-Host 'admin runner: starting it elevated and hidden (answer the UAC prompt)'
+        try { Start-AdminRunner $p } catch { Write-Host "admin runner: not started ($($_.Exception.Message)). Press S in the $(Get-PaneName $p 'admin') pane to try again." }
+    }
+    $ap = Get-PaneName $p 'admin'
+    Open-Pane $ap
+    ordo send $ap "pwsh -NoLogo -ExecutionPolicy Bypass -File `"$(Join-Path $PSScriptRoot 'admin-view.ps1')`" -Plan `"$($p.PlanFile)`"" | Out-Null
+}
+
 foreach ($l in $map.Keys) {
     $pane = Get-PaneName $p $l
     Open-Pane $pane
     $lane = if ($l -eq 'Z') { 'Z' } else { $l }
-    ordo send $pane "pwsh -NoLogo -ExecutionPolicy Bypass -File `"$launch`" -Plan `"$($p.PlanFile)`" -Lane $lane -Unit $($map[$l])" | Out-Null
+    $rs = if ($resumeOf[$l]) { ' -Resume' } else { '' }
+    ordo send $pane "pwsh -NoLogo -ExecutionPolicy Bypass -File `"$launch`" -Plan `"$($p.PlanFile)`" -Lane $lane -Unit $($map[$l])$rs" | Out-Null
     Start-Sleep -Seconds 20       # stagger the first builds
 }
+# The final unit runs in a lane's pane: open it now if this run skipped that lane (the supervisor starts the unit there).
+if ($p.Final) { $fp = Get-PaneName $p $p.Final.Pane; if (-not $map.Contains($p.Final.Pane)) { Open-Pane $fp } }
 $sp = Get-PaneName $p 'S!'
 Open-Pane $sp
+try { Write-Host (Set-OrdoCenter $p) } catch { }        # again, now that every pane is tiled around it
 ordo send $sp "pwsh -NoLogo -ExecutionPolicy Bypass -File `"$launch`" -Plan `"$($p.PlanFile)`" -Lane S!" | Out-Null
 
 & $launch -Plan $p.PlanFile -Lane M

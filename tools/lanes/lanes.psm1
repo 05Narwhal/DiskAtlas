@@ -38,10 +38,111 @@ function Get-LaneOfUnit($plan, [string]$unit) {
     $null
 }
 
+$script:LogSink = $null
+function Set-LogSink([scriptblock]$sink) { $script:LogSink = $sink }   # supervise.ps1's TUI takes the lines
 function Write-Log($plan, [string]$m) {
     $line = '{0}  {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m
     Add-Content -Path $plan.Log -Value $line
-    Write-Host $line
+    if ($script:LogSink) { & $script:LogSink $line } else { Write-Host $line }
+}
+
+# ---- progress: which units have an entry ("## " heading naming them) in the lane's progress file. ----
+function Get-DoneUnits($plan, [string]$lane) {
+    # Read from the main checkout and the lane worktree. A heading may name several units ("## S4 and S5: ...").
+    $lower = $lane.ToLower()
+    $units = if ($lane -eq 'Z') { @($plan.Final.Units) } else { @($plan.Lanes[$lane].Units) }
+    $heads = @()
+    foreach ($root in @($plan.Repo, (Join-Path $plan.Repo ".worktrees\$($plan.Name)-$lower"))) {
+        $f = Join-Path $root "$($plan.Progress)\lane-$lower.md"
+        if (Test-Path $f) { $heads += @(Select-String -Path $f -Pattern '^##\s' -Encoding utf8 | ForEach-Object { $_.Line }) }
+    }
+    @($units | Where-Object { $u = $_; @($heads | Where-Object { $_ -match "\b$([regex]::Escape($u))\b" }).Count -gt 0 })
+}
+
+# ---- the admin runner (admin.ps1, elevated, outside ordo). It shares no lock or file with the rest: jobs go in
+# <Data>\admin\jobs, it writes only <Data>\admin (results, logs, heartbeat). See README "The admin lane". ----
+function Get-AdminDir($plan) { $d = Join-Path $plan.Data 'admin'; foreach ($s in 'jobs', 'results') { New-Item -ItemType Directory -Force (Join-Path $d $s) | Out-Null }; $d }
+function Get-AdminAge($plan) {
+    $hb = Join-Path (Get-AdminDir $plan) 'heartbeat.txt'
+    if (-not (Test-Path $hb)) { return 99999 }
+    try { ((Get-Date) - [datetime](Get-Content $hb -Raw).Trim()).TotalSeconds } catch { 99999 }
+}
+function Resolve-AdminScript($plan, [string]$script) {
+    # A script named in a job: a path under the repo's tools folder, given relative to the repo ("tools/y3/x.ps1")
+    # or by file name when that is unique among the allowlist. Returns the repo-relative path with '/' or $null.
+    $rel = ($script -replace '\\', '/').TrimStart('./')
+    $allow = @($plan.Admin.Allow | ForEach-Object { $_ -replace '\\', '/' })
+    if ($allow -notcontains $rel) { $m = @($allow | Where-Object { ($_ -split '/')[-1] -eq $rel }); if ($m.Count -eq 1) { $rel = $m[0] } }
+    $full = [IO.Path]::GetFullPath((Join-Path $plan.Repo $rel))
+    $tools = [IO.Path]::GetFullPath((Join-Path $plan.Repo 'tools')) + '\'
+    if (-not $full.StartsWith($tools, [StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path $full -PathType Leaf)) { return $null }
+    $rel
+}
+function Test-AdminAllowed($plan, [string]$rel) { $rel -and @($plan.Admin.Allow | ForEach-Object { $_ -replace '\\', '/' }) -contains $rel }
+function Start-AdminRunner($plan, [switch]$Visible) {
+    # Starts the elevated runner: one UAC prompt on Julian's screen (he must be at the PC). Hidden by default: the ordo
+    # pane <plan>-admin (admin-view.ps1) shows it. conhost, not pwsh, is started so that Windows Terminal (the default
+    # terminal) does not take the console and ignore the hidden window style.
+    $runner = Join-Path $PSScriptRoot 'admin.ps1'
+    $cmd = "pwsh -NoLogo -ExecutionPolicy Bypass -File `"$runner`" -Plan `"$($plan.PlanFile)`""
+    $style = if ($Visible) { 'Normal' } else { 'Hidden' }
+    Start-Process conhost.exe -Verb RunAs -WindowStyle $style -WorkingDirectory $plan.Repo -ArgumentList $cmd
+}
+function Stop-AdminRunner($plan) { Set-Content -Path (Join-Path (Get-AdminDir $plan) 'stop') -Value (Get-Date).ToString('o') }
+
+# ---- the ordo main window ("center"): its size from the plan, whatever ordo restored or read from its environment. ----
+function Set-OrdoCenter($plan, [switch]$DryRun) {
+    # Finds the center window (title = the session's name or "ordo", in Windows Terminal, not one of the panes) and
+    # sets its visible frame to Ordo.CenterW x Ordo.CenterH px, centered in its monitor's work area. ordo follows a
+    # moved center and re-tiles the panes around it. Returns a one-line report.
+    if (-not $plan.Ordo -or -not $plan.Ordo.CenterW) { return 'ordo center: no Ordo block in the plan' }
+    if (-not ('OrdoWin' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class OrdoWin {
+    public delegate bool P(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(P p, IntPtr l);
+    [DllImport("user32.dll")] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int c);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int hh, uint f);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint f);
+    [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO i);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int s);
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+    [StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int cb; public RECT mon, work; public uint flags; }
+    public static IntPtr[] Find(string[] titles, uint[] pids) {
+        var r = new System.Collections.Generic.List<IntPtr>();
+        EnumWindows((h, l) => { var sb = new StringBuilder(256); GetWindowText(h, sb, 256); uint pid; GetWindowThreadProcessId(h, out pid);
+            if (Array.IndexOf(titles, sb.ToString()) >= 0 && Array.IndexOf(pids, pid) >= 0) r.Add(h); return true; }, IntPtr.Zero);
+        return r.ToArray();
+    }
+    public static string Place(IntPtr h, int w, int hh) {
+        if (IsIconic(h)) ShowWindow(h, 9);   // SW_RESTORE
+        var mi = new MONITORINFO(); mi.cb = Marshal.SizeOf(typeof(MONITORINFO));
+        GetMonitorInfo(MonitorFromWindow(h, 2), ref mi);   // MONITOR_DEFAULTTONEAREST
+        var wa = mi.work;
+        RECT win, vis; GetWindowRect(h, out win);
+        // The visible frame is smaller than the window rect by the invisible resize borders: size the visible part.
+        int dl = 0, dt = 0, dr = 0, db = 0;
+        if (DwmGetWindowAttribute(h, 9, out vis, Marshal.SizeOf(typeof(RECT))) == 0) { dl = vis.L - win.L; dt = vis.T - win.T; dr = win.R - vis.R; db = win.B - vis.B; }
+        int x = wa.L + (wa.R - wa.L - w) / 2 - dl, y = wa.T + (wa.B - wa.T - hh) / 2 - dt;
+        SetWindowPos(h, IntPtr.Zero, x, y, w + dl + dr, hh + dt + db, 0x0014);   // NOZORDER | NOACTIVATE
+        return string.Format("{0}x{1} at {2},{3}", w, hh, x + dl, y + dt);
+    }
+}
+'@
+    }
+    $pids = [uint32[]]@(Get-Process WindowsTerminal -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    $titles = @('ordo'); if ($env:ORDO_SESSION) { $titles += $env:ORDO_SESSION }
+    $hs = @([OrdoWin]::Find([string[]]$titles, $pids))
+    if ($hs.Count -ne 1) { return "ordo center: found $($hs.Count) windows titled $($titles -join ' / ') (needs exactly one); size not set" }
+    if ($DryRun) { return "ordo center: found window $($hs[0]); would set $($plan.Ordo.CenterW)x$($plan.Ordo.CenterH)" }
+    "ordo center: " + [OrdoWin]::Place($hs[0], [int]$plan.Ordo.CenterW, [int]$plan.Ordo.CenterH)
 }
 
 # ---- ordo wrappers. ordo prints "ordo: ..." and still exits 0 when the daemon does not answer. ----

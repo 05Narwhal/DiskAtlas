@@ -8,7 +8,6 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = 'X:\Documents\Coding\Projects\Desktop-Apps\Cargo\disk-atlas'
-$names = @{ S = 'Stability'; T = 'Transfers'; W = 'Window'; F = 'Fields'; V = 'Volumes'; U = 'Settings'; Z = 'Final checks'; M = 'Manager' }
 $effort = @{
     S1 = 'high'; S2 = 'high'; S3 = 'medium'; S4 = 'medium'
     T1 = 'high'; T2 = 'medium'; T3 = 'medium'
@@ -18,13 +17,14 @@ $effort = @{
     U1 = 'medium'; U2 = 'medium'; U3 = 'high'
     Z = 'medium'
 }
-$name = "[Y1 - $($names[$Lane])] Disk Atlas"
+$name = "[Y1 - $Lane] Disk Atlas"   # lane letter: S T W F V U, Z final, M manager
 $env:CARGO_BUILD_JOBS = '4'
 
 if ($Lane -eq 'M') {
     Set-Location $repo
     $env:CLAUDE_CODE_DISABLE_ADVISOR_TOOL = '1'   # the manager never calls the Opus advisor
-    claude --model haiku --effort low -n $name 'Read tools/y1/manager.md and do exactly what it says.'
+    # Haiku supervisor: the waiting is done by manager.ps1 (a script it starts in the background), not by the model.
+    claude --model haiku --effort low -n $name "--remote-control=$name" 'Read tools/y1/manager.md and do exactly what it says.'
     exit $LASTEXITCODE
 }
 
@@ -40,5 +40,6 @@ if ($Lane -eq 'Z') {
 } else {
     $prompt = "Lane $Lane of .claude/docs/y1-lanes.md. Do unit $Unit only. Read the Rules there, then .claude/docs/y1-progress/lane-$l.md if it exists, then spec §0, §1 and your lane's section. The spec is approved: no process skills. Use the advisor only at the moments the Rules name. End with the hand-off block and the ordo status the Rules name."
 }
-claude --model sonnet --effort $effort[$Unit] -n $name $prompt
+# --remote-control: every session is also reachable from the Claude app / claude.ai/code.
+claude --model sonnet --effort $effort[$Unit] -n $name "--remote-control=$name" $prompt
 exit $LASTEXITCODE
