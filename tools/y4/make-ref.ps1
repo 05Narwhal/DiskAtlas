@@ -11,7 +11,7 @@
     <name>.expect.json    what check-win.ps1 verifies (a lane copies VHD + JSON into the queue as its start image)
     <name>.dir-x.txt      `dir /x /s /a` (the 8.3 aliases Windows chose)
     <name>.fsutil.txt     fsutil volume, sector and dirty information
-    <name>.boot.bin       the first 4096 bytes of the volume (boot sector, FSInfo)
+    <name>.boot.bin       the partition's first 4096 bytes after the dismount (boot sector, FSInfo)
   A reference that cannot be made is reported and the others go on. Only VHDs this script creates under
   y4-bases are ever formatted: the disk number is taken from the attached image, never from a drive letter.
 #>
@@ -82,6 +82,19 @@ function Add-FileSet([string]$L) {
     Put 'dir\deleted.txt' $utf8.GetBytes('gone'); Remove-Item "$L\dir\deleted.txt"
 }
 
+# The partition's first 4096 bytes, read from the VHD file after the dismount: what Windows leaves on the disk
+# (while mounted, the dirty flags are set and FAT32's FSInfo may be stale).
+function Save-BootSector([string]$Vhd, [string]$To) {
+    $s = [IO.File]::OpenRead($Vhd)
+    try {
+        $mbr = [byte[]]::new(512); [void]$s.ReadAtLeast($mbr, 512)
+        $s.Position = [long][BitConverter]::ToUInt32($mbr, 454) * 512
+        $b = [byte[]]::new(4096); [void]$s.ReadAtLeast($b, 4096)
+        [IO.File]::WriteAllBytes($To, $b)
+    }
+    finally { $s.Dispose() }
+}
+
 function Write-Expect([string]$L, [hashtable]$r, [string]$Json) {
     $fso = New-Object -ComObject Scripting.FileSystemObject
     $files = @(Get-ChildItem -LiteralPath "$L\" -Recurse -Force | Where-Object { $_.FullName -notlike "$L\System Volume Information*" } | ForEach-Object {
@@ -116,14 +129,15 @@ foreach ($r in $Refs) {
         New-PSDrive -Name $L.Substring(0, 1) -PSProvider FileSystem -Root "$L\" -Scope Script -ErrorAction SilentlyContinue | Out-Null
         Add-FileSet $L
         Write-Expect $L $r (Join-Path $Bases "$($r.Name).expect.json")
-        & cmd.exe /d /c "chcp 65001 >nul & dir /x /s /a $L\" | Set-Content (Join-Path $Bases "$($r.Name).dir-x.txt") -Encoding utf8
+        # "\*": a quoted argument ending in a backslash reaches cmd mangled.
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        & cmd.exe /d /c "chcp 65001 >nul & dir /x /s /a $L\*" | Set-Content (Join-Path $Bases "$($r.Name).dir-x.txt") -Encoding utf8
         @("format $($r.Args -join ' ')", $out.Trim(), '--- fsutil fsinfo volumeinfo', (& fsutil.exe fsinfo volumeinfo $L 2>&1 | Out-String),
             '--- fsutil fsinfo sectorinfo', (& fsutil.exe fsinfo sectorinfo $L 2>&1 | Out-String), '--- fsutil dirty query', (& fsutil.exe dirty query $L 2>&1 | Out-String),
             '--- Get-Volume', (Get-Volume -DriveLetter $part.DriveLetter | Format-List | Out-String)) |
             Set-Content (Join-Path $Bases "$($r.Name).fsutil.txt") -Encoding utf8
-        $s = [IO.FileStream]::new("\\.\$L", 'Open', 'Read', 'ReadWrite', 1)
-        try { $b = [byte[]]::new(4096); [void]$s.ReadAtLeast($b, 4096, $false); [IO.File]::WriteAllBytes((Join-Path $Bases "$($r.Name).boot.bin"), $b) }
-        finally { $s.Dispose() }
+        Dismount-DiskImage -ImagePath $vhd | Out-Null; $attached = $false
+        Save-BootSector $vhd (Join-Path $Bases "$($r.Name).boot.bin")
         $ok = $true
         Write-Host "$($r.Name): made"
     }
