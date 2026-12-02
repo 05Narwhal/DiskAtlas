@@ -43,7 +43,7 @@ function New-FixedVhd([string]$Path, [long]$Bytes) {
     function Put([int]$At, [uint64]$Value, [int]$Len) { for ($i = 0; $i -lt $Len; $i++) { $f[$At + $i] = [byte](($Value -shr (8 * ($Len - 1 - $i))) -band 0xFF) } }
     [Text.Encoding]::ASCII.GetBytes('conectix').CopyTo($f, 0)
     Put 8 2 4; Put 12 0x00010000 4; Put 16 ([uint64]::MaxValue) 8
-    Put 24 ([uint64]([DateTime]::UtcNow - [datetime]::new(2000, 1, 1, 0, 0, 0, 'Utc')).TotalSeconds) 4
+    Put 24 ([uint64]([DateTime]::UtcNow - [datetime]::new(2000, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)).TotalSeconds) 4
     [Text.Encoding]::ASCII.GetBytes('datl').CopyTo($f, 28); Put 32 0x00010000 4
     [Text.Encoding]::ASCII.GetBytes('Wi2k').CopyTo($f, 36); Put 40 $Bytes 8; Put 48 $Bytes 8
     # CHS geometry, the specification's algorithm.
