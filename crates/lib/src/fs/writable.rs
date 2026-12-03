@@ -423,6 +423,7 @@ mod tests {
                 name: (*name).to_owned(),
                 oid: 1026 + i as u64,
                 refusal: None,
+                locked: false,
             })
             .collect()
     }
