@@ -114,8 +114,7 @@ pub(super) fn make_windows_bin(
         len: recycle::DESKTOP_INI.len() as u64,
         times,
         attributes: Some(FileAttributes(recycle::DESKTOP_INI_ATTRIBUTES)),
-        holes: Vec::new(),
-        compress: None,
+        ..NewFile::default()
     };
     writer.create_file_with(
         folder,

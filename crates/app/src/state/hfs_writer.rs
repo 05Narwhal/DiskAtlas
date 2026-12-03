@@ -534,6 +534,7 @@ impl HfsWriter {
                             attributes: attributes.map(FileAttributes),
                             compress: compressed.then_some(true),
                             holes,
+                            ..NewFile::default()
                         };
                         let node = if spec.holes.is_empty() {
                             w.create_file_with(

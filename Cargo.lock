@@ -522,9 +522,14 @@ dependencies = [
 name = "atlas-apfs"
 version = "26.0.3-a"
 dependencies = [
+ "aes 0.9.4",
  "atlas-fs-core",
  "atlas-hfsplus",
+ "atlas-luks",
+ "hmac 0.13.0",
+ "sha2 0.11.1",
  "unicode-normalization",
+ "zeroize",
 ]
 
 [[package]]
