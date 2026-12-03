@@ -70,13 +70,9 @@ atlas-bitlocker = { version = "26.0.3-a", path = "X:/Documents/Coding/Projects/L
 # .DS_Store reader and writer, with the Trash put-back records (Y3 S4: rule 10; crate lives outside this repo).
 atlas-dsstore = { version = "26.0.3-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-dsstore" }
 
-# ext2/3/4 reader (lead session, 2026-11-16; MIT OR Apache-2.0, 1.0.0 released
-# 2026-09-14, no unsafe, reads through its own positional-read trait).
-ext4-view = "1"
-# ext4-view 1.0.0 treats a hole covering a whole indirect block of an ext2/3
-# file as corruption (found by the real-image conformance run, lane D1,
-# 2026-11-16). Patched copy in vendor/ext4-view; see its PATCHES.md. Drop the
-# patch when upstream releases the fix.
+# ext2/3/4 reader (Y4 E0: our own, replacing the patched ext4-view; GPL-3.0-or-later, Julian
+# 2026-12-02; crate lives outside this repo).
+atlas-ext = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-ext" }
 
 # UI framework. Pinned exactly: the GPUI API changes between releases.
 gpui = "=0.2.2"
@@ -328,7 +324,6 @@ codegen-units = 16
 debug = "line-tables-only"
 
 [patch.crates-io]
-ext4-view = { path = "vendor/ext4-view" }
 # xattr 0.2.3 (through gpui) does not build on Linux with libc 0.2.191; see
 # vendor/xattr/PATCHES.md.
 xattr = { path = "vendor/xattr" }

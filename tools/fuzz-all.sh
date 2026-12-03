@@ -51,10 +51,13 @@ DISK_ATLAS_FUZZ_SEEDS="$ROOT/fuzz/seeds" \
 for t in $TARGETS; do
     mkdir -p "fuzz/corpus/$t" "fuzz/seeds/$t"
     started=$(date +%s)
+    # The ext seeds include 4 MiB volumes with journals.
+    max=1048576
+    [ "$t" = ext_mount ] && max=4194304
     # -timeout: a hang is a bug (every loop on disk data is bounded).
     # Absolute corpus paths: cargo-fuzz may run the fuzzer from fuzz/.
     cargo fuzz run ${TRIPLE_ARGS[@]+"${TRIPLE_ARGS[@]}"} --fuzz-dir fuzz "$t" "$ROOT/fuzz/corpus/$t" "$ROOT/fuzz/seeds/$t" \
-        -- -max_total_time="$SECS" -max_len=1048576 -timeout=10 -rss_limit_mb=2048 \
+        -- -max_total_time="$SECS" -max_len=$max -timeout=10 -rss_limit_mb=2048 \
         > "fuzz/logs/$t.log" 2>&1
     rc=$?
     took=$(($(date +%s) - started))

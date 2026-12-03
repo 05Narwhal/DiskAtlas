@@ -136,7 +136,7 @@ use, parsers return errors instead of panicking, and each has fuzz targets.
 | `packaging/linux/` | desktop entry, polkit policy and portal files |
 | `crates/libarchive-sys` | the vendored libarchive used for RAR |
 | `fuzz/` | cargo-fuzz targets for the engine's parsers |
-| `vendor/` | patched copies of `ext4-view` and `xattr` |
+| `vendor/` | patched copy of `xattr` |
 
 ## Status
 

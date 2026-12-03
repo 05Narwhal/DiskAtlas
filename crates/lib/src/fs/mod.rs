@@ -33,7 +33,7 @@ mod bin_windows;
 mod bin_windows_tests;
 pub use atlas_btrfs as btrfs;
 pub use atlas_exfat as exfat;
-pub mod ext;
+pub use atlas_ext as ext;
 pub use atlas_fat as fat;
 pub use atlas_hfs as hfs;
 pub use atlas_hfsplus as hfsplus;
@@ -55,6 +55,10 @@ mod btrfs_tests;
 mod exfat_fuzz_seeds;
 #[cfg(test)]
 mod exfat_tests;
+#[cfg(test)]
+mod ext_fuzz_seeds;
+#[cfg(test)]
+mod ext_tests;
 #[cfg(test)]
 mod fat_fuzz_seeds;
 #[cfg(test)]

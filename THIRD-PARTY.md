@@ -27,7 +27,6 @@ one from the address below and check it against a SHA-256 pinned in `tools/depen
 | Path | What | Licence |
 |---|---|---|
 | `vendor/libarchive` (built by `crates/libarchive-sys`) | libarchive, the RAR reader | BSD-2-Clause and others; see `vendor/libarchive/COPYING` |
-| `vendor/ext4-view` | ext2/3/4 reader (vendored copy) | MIT OR Apache-2.0 |
 | `vendor/xattr` | extended attributes, patched copy used by GPUI's dependency tree | MIT OR Apache-2.0 |
 | `assets/fonts` | Atkinson Hyperlegible Next and Atkinson Hyperlegible Mono, by the Braille Institute | SIL Open Font License 1.1; see `assets/fonts/OFL.txt` and `OFL-Mono.txt` |
 

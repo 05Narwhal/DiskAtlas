@@ -542,7 +542,9 @@ name = "atlas-btrfs"
 version = "26.0.3-a"
 dependencies = [
  "atlas-fs-core",
+ "blake2",
  "miniz_oxide 0.8.9",
+ "sha2 0.11.1",
  "zstd",
 ]
 
@@ -580,6 +582,14 @@ version = "26.0.3-a"
 dependencies = [
  "atlas-fat",
  "atlas-fs-core",
+]
+
+[[package]]
+name = "atlas-ext"
+version = "26.1.0-a"
+dependencies = [
+ "atlas-fs-core",
+ "zstd",
 ]
 
 [[package]]
@@ -2171,6 +2181,7 @@ dependencies = [
  "atlas-dmg",
  "atlas-dsstore",
  "atlas-exfat",
+ "atlas-ext",
  "atlas-fat",
  "atlas-fs-core",
  "atlas-hfs",
@@ -2188,7 +2199,6 @@ dependencies = [
  "base64 0.22.1",
  "bzip2",
  "disk-atlas-libarchive-sys",
- "ext4-view",
  "flate2",
  "lzma-rust2",
  "memchr",
@@ -2514,14 +2524,6 @@ dependencies = [
  "rayon-core",
  "smallvec",
  "zune-inflate",
-]
-
-[[package]]
-name = "ext4-view"
-version = "1.0.0"
-dependencies = [
- "bitflags 2.13.2",
- "crc",
 ]
 
 [[package]]
