@@ -42,6 +42,7 @@ use crate::components::command_bar::{self, BarFacts, Cmd, Press};
 use crate::components::compress_sheet::{self, CompressSheet, CompressSheetEvent};
 use crate::components::customize;
 use crate::components::drag_ghost::{DragGhost, Look as DragLook};
+use crate::components::unlock_sheet::UnlockSheet;
 
 /// What an item drag that reaches the window's edge carries.
 enum Leaving {
@@ -647,6 +648,8 @@ pub struct Explorer {
     transfers: Entity<Transfers>,
     /// The Compress sheet.
     compress_sheet: Entity<CompressSheet>,
+    /// The sheet that asks an encrypted volume's password.
+    unlock_sheet: Entity<UnlockSheet>,
     /// Files dropped onto an archive row, with the folder the new archive goes in: what the
     /// open sheet compresses instead of the selection.
     compress_drop: Option<(Vec<HostPath>, std::path::PathBuf)>,
@@ -794,6 +797,7 @@ impl Explorer {
     ) -> Self {
         let compress_sheet = cx.new(CompressSheet::new);
         let sources = listing.read(cx).sources().clone();
+        let unlock_sheet = cx.new(|cx| UnlockSheet::new(sources.clone(), window, cx));
         let subscriptions = vec![
             // Writing turned on or off: the toolbar's New, Paste, Rename and Delete change.
             cx.subscribe(&sources, |_, _, event: &SourcesEvent, cx| {
@@ -821,6 +825,7 @@ impl Explorer {
                 },
             ),
             cx.observe(&compress_sheet, |_, _, cx| cx.notify()),
+            cx.observe(&unlock_sheet, |_, _, cx| cx.notify()),
             cx.subscribe(&search, |_, _, _: &SearchEvent, cx| cx.notify()),
             cx.observe(&thumbnails, |_, _, cx| cx.notify()),
             cx.observe(&layout, |_, _, cx| cx.notify()),
@@ -911,6 +916,7 @@ impl Explorer {
             pending_folder: None,
             transfers,
             compress_sheet,
+            unlock_sheet,
             compress_drop: None,
             thumbnails,
             grid_width: Rc::new(Cell::new(Pixels::ZERO)),
@@ -5875,6 +5881,7 @@ impl Render for Explorer {
             .children(self.spread_overlay(window, cx))
             .children(toast_view)
             .child(self.compress_sheet.clone())
+            .child(self.unlock_sheet.clone())
             .when(icons, |area| {
                 // Measures the width the tiles flow in; a change draws the next frame again.
                 let width = self.grid_width.clone();

@@ -83,6 +83,7 @@ pub mod thumb_cache;
 pub mod thumbnails;
 pub mod transfer_queue;
 pub mod transfers;
+pub mod unlock;
 pub mod view;
 pub mod visibility;
 pub mod window_layout;

@@ -859,11 +859,15 @@ struct PasswordAsk {
     wrong: bool,
 }
 
-/// An encrypted volume the strip asks the password of.
+/// An encrypted volume the unlock sheet asks the secret of.
 struct VolumeAsk {
     id: SourceId,
     name: SharedString,
+    /// The format's name ("APFS", "BitLocker", "LUKS").
+    format: SharedString,
     hint: Option<SharedString>,
+    /// Why the last try failed, when it was not a wrong secret.
+    failure: Option<SharedString>,
     /// A password was tried and refused.
     wrong: bool,
     /// A password is being tried (key derivation is slow by design).
@@ -872,7 +876,8 @@ struct VolumeAsk {
     write: bool,
 }
 
-/// What the strip shows: an archive or an encrypted volume waiting for a password.
+/// What is asked: an archive (the strip above the footer) or an encrypted volume (the unlock
+/// sheet) waiting for a password.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PasswordQuestion {
     /// The archive's file name or the volume's name.
@@ -881,6 +886,10 @@ pub struct PasswordQuestion {
     pub wrong: bool,
     /// The question is for an encrypted volume, not an archive.
     pub volume: bool,
+    /// The volume's format name; empty for an archive.
+    pub format: SharedString,
+    /// Why the last try of a volume failed, when it was not a wrong password.
+    pub failure: Option<SharedString>,
     /// The hint stored on the volume.
     pub hint: Option<SharedString>,
     /// A password is being tried.
@@ -3263,13 +3272,15 @@ impl Sources {
         self.begin_archive(path, ArchiveThen::Extract(request), None, cx);
     }
 
-    /// What the strip asks: an encrypted volume's password first, else the archive waiting for one.
+    /// What is asked now: an encrypted volume's secret first, else the archive waiting for one.
     pub fn password_ask(&self) -> Option<PasswordQuestion> {
         if let Some(ask) = &self.volume_ask {
             return Some(PasswordQuestion {
                 name: ask.name.clone(),
                 wrong: ask.wrong,
                 volume: true,
+                format: ask.format.clone(),
+                failure: ask.failure.clone(),
                 hint: ask.hint.clone(),
                 trying: ask.trying,
                 write: ask.write,
@@ -3284,6 +3295,8 @@ impl Sources {
                 name: SharedString::from(name),
                 wrong: ask.wrong,
                 volume: false,
+                format: SharedString::default(),
+                failure: None,
                 hint: None,
                 trying: false,
                 write: false,
@@ -3309,6 +3322,7 @@ impl Sources {
             return;
         };
         let name = source.label.clone();
+        let format = source.format.clone().unwrap_or_default();
         let hint = self
             .locked
             .iter()
@@ -3320,7 +3334,9 @@ impl Sources {
         self.volume_ask = Some(VolumeAsk {
             id,
             name,
+            format,
             hint,
+            failure: None,
             wrong: false,
             trying: false,
             write: false,
@@ -3333,10 +3349,16 @@ impl Sources {
         let Some(name) = self.write_label(id) else {
             return;
         };
+        let format = self
+            .source(id)
+            .and_then(|source| source.format.clone())
+            .unwrap_or_default();
         self.unlock_request = self.unlock_request.wrapping_add(1);
         self.volume_ask = Some(VolumeAsk {
             id,
             name,
+            format,
+            failure: None,
             hint: None,
             wrong: false,
             trying: false,
@@ -3371,6 +3393,8 @@ impl Sources {
             return;
         };
         ask.trying = true;
+        ask.wrong = false;
+        ask.failure = None;
         self.unlock_request = self.unlock_request.wrapping_add(1);
         let request = self.unlock_request;
         cx.notify();
@@ -3445,14 +3469,16 @@ impl Sources {
                 cx.notify();
             }
             Err(error) => {
-                let name = self
-                    .volume_ask
-                    .take()
-                    .map_or_else(SharedString::default, |ask| ask.name);
-                cx.emit(SourcesEvent::Notice {
-                    text: format!("{name} could not be unlocked ({error})."),
-                    failed: true,
-                });
+                // The sheet stays and says why: another secret will not help, but the person
+                // should read it where they typed.
+                tracing::warn!(%error, "a volume could not be unlocked");
+                if let Some(ask) = self.volume_ask.as_mut() {
+                    ask.trying = false;
+                    ask.failure = Some(SharedString::from(format!(
+                        "{} could not be unlocked: {error}.",
+                        ask.name
+                    )));
+                }
                 cx.notify();
             }
         }

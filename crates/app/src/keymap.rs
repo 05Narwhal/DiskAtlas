@@ -75,11 +75,19 @@ pub const BYTES_FIND: &str = "BytesFind";
 /// Key context of the PDF viewer's Find and password boxes, bound like [`BYTES_GO_TO`].
 pub const PDF_INPUT: &str = "PdfInput";
 
+/// Key context of the unlock sheet's secret field: only Enter and Escape are bound, so every
+/// other key reaches the field as text (`PdfInput` swallows space, K, M and the arrows for the
+/// PDF viewer's sake).
+pub const UNLOCK_INPUT: &str = "UnlockInput";
+
 /// Key context of a focusable button.
 pub const BUTTON: &str = "Button";
 
 /// Key context of the Compress sheet (`components/compress_sheet.rs`).
 pub const COMPRESS_SHEET: &str = "CompressSheet";
+
+/// Key context of the unlock sheet (`components/unlock_sheet.rs`).
+pub const UNLOCK_SHEET: &str = "UnlockSheet";
 
 /// Key context of the strip that asks about resource forks above the footer.
 pub const COPY_STRIP: &str = "CopyStrip";
@@ -483,6 +491,22 @@ pub mod quick_look {
             PdfFitPage,
             /// Show or hide the page sidebar of the PDF on screen (S).
             PdfSidebar,
+        ]
+    );
+}
+
+/// Actions of the unlock sheet's secret field: the keys an enclosing context would take if the
+/// field did not bind them itself.
+pub mod unlock {
+    gpui::actions!(
+        unlock,
+        [
+            /// A space (the list's Quick Look would take it).
+            Space,
+            /// Delete the last character (the list's Backspace goes up a folder).
+            Backspace,
+            /// Paste the clipboard's text (the list's Paste would take it).
+            Paste,
         ]
     );
 }
@@ -892,6 +916,15 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("s", quick_look::PdfSidebar, panel),
     ]);
     cx.bind_keys([KeyBinding::new("escape", pdf::Close, Some(COMPRESS_SHEET))]);
+    cx.bind_keys([KeyBinding::new("escape", pdf::Close, Some(UNLOCK_SHEET))]);
+    let unlock_input = Some(UNLOCK_INPUT);
+    cx.bind_keys([
+        KeyBinding::new("enter", pdf::Confirm, unlock_input),
+        KeyBinding::new("escape", pdf::Close, unlock_input),
+        KeyBinding::new("space", unlock::Space, unlock_input),
+        KeyBinding::new("backspace", unlock::Backspace, unlock_input),
+        KeyBinding::new("secondary-v", unlock::Paste, unlock_input),
+    ]);
     let pdf_input = Some(PDF_INPUT);
     cx.bind_keys([
         KeyBinding::new("enter", pdf::Confirm, pdf_input),

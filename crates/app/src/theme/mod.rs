@@ -480,6 +480,12 @@ pub mod metrics {
     pub const QUICK_LOOK_FORK_HEIGHT: Pixels = px(20.);
     /// Width of the Compress sheet.
     pub const COMPRESS_SHEET_WIDTH: Pixels = px(400.);
+    /// Width of the unlock sheet.
+    pub const UNLOCK_SHEET_WIDTH: Pixels = px(440.);
+    /// The unlock sheet's switch: the track, and the thumb that slides on it.
+    pub const UNLOCK_SWITCH_WIDTH: Pixels = px(32.);
+    pub const UNLOCK_SWITCH_HEIGHT: Pixels = px(18.);
+    pub const UNLOCK_SWITCH_THUMB: Pixels = px(12.);
     /// Width of the labels (Name, Format, ...) in the Compress sheet.
     pub const COMPRESS_LABEL_WIDTH: Pixels = px(72.);
     /// Margin between the content well and the panel's edges.

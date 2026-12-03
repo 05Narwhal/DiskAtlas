@@ -14,3 +14,18 @@ Done. Facts: `design/y4-crypto-images.md` "Changes during build" (C0 lines). Eve
 **Open.**
 - unverified: no LUKS `--integrity` image (WSL has no dm-integrity); the refusal is untested -> C5
 - unverified: TrueCrypt cascades with Serpent or Twofish have header-only images that no outside tool run here has mapped; Julian (e1202205538397, answered in C1): tcplay for AES TrueCrypt volumes, our own read-back for cascades -> C5
+
+## C1: APFS Encrypted read and the unlock sheet (2026-12-03)
+
+Done. Engine: `atlas-apfs` (`8680b9c`, in its `main`) reads software-encrypted volumes (container and volume keybags, password and personal recovery key, hint, decrypting block device, crypto-state records, `zeroize`); `atlas-luks` (`fbabf44`, in `main`) gives AES-XTS 32 blocks at a time (908 to 1593 MiB/s decrypting). Measurements are in `design/y4-crypto-images.md` "Changes during build" (C1 lines). Fuzz: `apfs_keybag` ran 601 s (40.6 M runs, no finding) and 201 s on the final code; the `apfs_mount` target also tries an unlock on a locked volume (committed, not run for minutes).
+
+App: one unlock sheet for every locked volume (`components/unlock_sheet.rs`, `state/unlock.rs`, `Sources::password_ask` carries format, hint, failure): title and format line, password field (dots), "Use recovery key" switch only for APFS and BitLocker (typed as 24 letters/digits or 48 digits, hyphens added as typed), the hint, "Unlocking..." while the key is derived, "Wrong password. Try again." kept in the sheet, any other failure text shown in the sheet (it no longer closes into a toast). It replaces the volume half of the archive strip; the strip is archives only now. Space, Backspace and paste reach the field through `keymap::unlock` actions in their own `UnlockInput` context: in `PdfInput` the viewer's `Ignore` bindings (space, K, M, arrows) swallow the key before the field's key handler runs (GPUI matches bindings first), and in the list context Backspace is "go up", Ctrl+V is Paste.
+
+Driven in the real window (profile `y4-c`, dark and light, by pid): APFS `apfs-TEST` (wrong password shows the sheet's message; pasted `apfs-TEST` unlocks, 3 items, `passwords.txt` previews decrypted), recovery switch (text grouped `ABCD-EFGH`), LUKS `l1-xts256.img` (31-character password with spaces unlocks, files listed), BitLocker (Y3's `bitlocker-xtsaes128.vhd` copy, light theme: wrong password, then right one, `secret.txt` listed). Tests: `cargo test -p disk-atlas unlock`, `cargo test -p disk-atlas-lib apfs`, `atlas-apfs` `crypt::tests`; fmt and clippy `-D warnings` clean for `disk-atlas` and `disk-atlas-lib`.
+
+**Open.**
+- unverified: the recovery-key path on a real APFS volume: no public sample has a recovery key, so only our own test volumes and the typed-key layout are checked -> hand-check (a Mac: FileVault-style recovery key on an external APFS volume)
+- unverified: `bdetogo.raw` (dfvfs's BitLocker To Go) is Vista-style (elephant diffuser) and refused as "not supported", so BitLocker To Go through the sheet was driven with Y3's Windows-made VHD, not that sample -> F4
+- missing: the sheet's keyfile and PIM fields for VeraCrypt (design §2.3) are not built; the sheet has no place for them yet -> C5
+- missing: look check by lane U (dark and light, motion as every sheet): the sheet is `components/unlock_sheet.rs`, card, switch and field in `theme::metrics::UNLOCK_*` -> U3
+- missing: the same swallowed keys in the archive password strip (`components/archive_password.rs`, `PdfInput`: a password with a space, K or M cannot be typed there; fix: the sheet's `UnlockInput` context and `keymap::unlock` actions) and in the Compress sheet's name field if it uses `PdfInput` the same way -> U3
