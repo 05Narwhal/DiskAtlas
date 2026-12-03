@@ -18,3 +18,21 @@ Both causes are in `design/y4-app.md` "Changes during build", written before the
 NEXT: U2 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane U -Unit U2)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## U2: tear-off and docking as real windows (2026-12-03)
+
+The previous U2 session left the whole rewrite uncommitted and unreported (a crash); it compiled, so I kept it, committed it (`73e49bc`), audited it against §3 and §4 and ran it. Mechanism and its reason are in the design's "Changes during build" (U2, 12-03).
+
+- **What it does** (seen by hand-driving the running build with a real mouse): pulling a tab out of a multi-tab strip makes a real window at once that morphs out of the tab and follows the pointer; release leaves it. A single-tab window is lifted itself. Dragging either onto another window's strip shrinks it into a placeholder tab there (the strip opens a slot, the source window closes if it had only that tab); release adopts the tab. Esc puts everything back (both tabs in the source window, no extra window).
+- **Cleanup in this session:** removed the unused `Frame::contains`; `cargo fmt --all`, `clippy -p disk-atlas --all-targets --all-features -D warnings` clean; `cargo test -p disk-atlas tab` 65 passed (the new `state/tab_drag` arithmetic tests are among them).
+- **Evidence:** `X:\disk-atlas-testing\y4-u\shots\u2-tear-held.png`, `u2-dock-held.png`, `u2-dock-released.png`; frame sheets in `X:\disk-atlas-testing\y4-u\u2\run3\` and `run4b\`; the driver is `X:\disk-atlas-testing\y4-u\u2\drag.ps1` (`run.ps1 tear|esc <name>`, `dock-run.ps1`).
+
+**Open.**
+- unverified: the same drags in the light theme, a maximized source window, a second monitor with a different scale, and a multi-tab window docking into another window's strip at a slot between tabs (only whole-window docking and the tear-off were driven; the strip code is shared) -> Z
+- unverified: the per-move `SetWindowPos` timing (the `tab drag: SetWindowPos per pointer move` log line was not read) -> Z
+- unverified: macOS and Linux keep the Y2 behaviour (release-time tear-off) and were not built -> Z
+
+```
+NEXT: U3 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane U -Unit U3)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
