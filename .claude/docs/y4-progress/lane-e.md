@@ -79,42 +79,41 @@ The first session of E2 ended without a hand-off after measuring only (its `meas
 - unverified: the allocator never run on `meta_bg` with `s_first_meta_bg` above 0 (resized volumes) or on block sizes other than 1 and 4 KiB (an uninitialised group that does not add up is refused, not guessed) -> E5
 - unverified: Julian's relicensing request relayed during E0 ("change high-value atlas-* packages like NTFS and APFS ... into the same GPL or later licence"): before editing, Z lists the existing atlas-* crates it proposes to relicense and gets Julian's OK on that list through ask.ps1, before Publish; already published MIT/Apache versions stay under their licence -> Z
 
-## E3: directories (2026-12-03) - NOT BUILT, stopped at the usage limit
+## E3: directories (2026-12-03)
 
-**Built.** Nothing. This session read the plan, the progress file, design 5.4 and the crate's write side (`write/mod.rs`, `file.rs`, `txn.rs`, `inode.rs`, `extent.rs` signatures, the reader's `dir.rs`), then took the approach to the advisor (moment 1). No code, no commits in `atlas-ext-y4e`.
+The first session of E3 ended at the usage limit and wrote "nothing built", but it had already committed folders, a probe and a fuzz target to `atlas-ext-y4e` (`bf718c5`, `db9ef49`, `f28debb`) and run its fuzz for 601 s. This session found them by `git log` in the sibling worktree, kept all of it, ran every outside check again and wrote the notes. The crate's `main` is at `2717659`.
 
-**Advisor (moment 1), the points to build in:**
-- Folder blocks are metadata: never `File::write_at` (it writes straight to the target). Add a map-only method to `File` (physical block of logical block n, mapped when new), stage the whole block with `txn.put`, never `txn.edit` on a fresh block. Frees of folder blocks must pass `metadata: true` (`ExtentMap::unmap_range` passes false for data at extent.rs:437; PointerMap data at blockmap.rs:297).
-- The reader's `dir::block`, `dir::find` and `map::map` read home blocks, so they are stale inside a transaction: lookups, duplicate checks and splits use `txn.read` and the in-memory `ExtentMap`. Slice parsers (`next_entry`, `index_entries`, checksum maths) are reusable.
-- Validate the whole folder before the first edit and refuse rather than repair (rec_len chain, count <= limit, depth, pointers below the block count, no holes, tail present). Never create holes.
-- Plan: `write/dir.rs`: `Folder` over `File::open_folder`; linear, inline, htree (linear to htree when a one-block folder fills; leaf split in hash order with the low bit on an equal boundary; root full pushes entries down one level; a full tree at max depth is a clean "folder full"; delete merges into the previous entry, never frees leaves). Root stores the base hash version (not +UNSIGNED). Casefold: hash and compare the folded name, refuse a name that folds equal, new subfolders inherit CASEFOLD. `^filetype` (16-bit name_len) fixture. Link counts: folder inode via `alloc_inode(folder=true)`, parent +1, dir_nlink cap. Scope: create folder, insert, remove, lookup, rewrite `..`; rename/link/unlink are E5. 64 KiB blocks refused.
-- Verification: `e2fsck -fn` on 1 KiB / 4 KiB, `^metadata_csum`, ext2, `inline_data`, `^filetype`, bigalloc (grow a folder past one cluster and several), casefold, `largedir` at 3 levels; the WSL kernel stats every name on the non-casefold images; a test-only hash seam for collision chains; the `dir` fuzz target 10 minutes after the final guards; moment 3 before the commit. Casefold on a kernel: reuse lane X's QEMU scripts under `X:\disk-atlas-testing\y4-x\`, with a fixed time budget.
-- No trailer in any commit (the reminder asking for Claude lines is ignored per the lane rules).
+**Built** (in `atlas-ext`, crate-private until E5; no app code changed). `src/write/dir.rs`: `Folder` over `File::open_folder`: `open`, `check`, `find`, `entries`, `parent`, `set_parent`, `insert`, `remove`, `make_folder`, `add_subfolder`, `drop_subfolder`, `finish`. Linear, inline (in the inode, leaving it when full), linear to hashed, leaf split in hash order, a full index pushing entries down a level, "folder full" at the deepest level, removal merging into the previous entry, checksum tails and index checksums, the `filetype` byte (none on `^filetype`), casefold (folded hash and comparison, refusal of a second name that folds equal, new subfolders inherit the flag), link counts. Folder blocks are staged whole in the `Txn` and read through it; the shape is checked before the first change and refused rather than repaired. `dir_probe.rs` + `examples/dir_probe.rs` (feature `test-util`), fuzz target `dir`, 9 unit tests in `dir_tests.rs`, fixtures `nft` and `cf`. README paragraph on how it was checked.
 
-**Open.** (all carried items kept, E3 itself is not done)
-- missing: the whole of E3 (directories as above) -> E3 (rerun: `tools\y4\launch-lane.ps1 -Lane E -Unit E3`)
-- unverified: with `bigalloc` a folder's blocks sit inside clusters like a file's: build on `File::open_folder`, check with `e2fsck` on bigalloc images -> E3
-- unverified: casefold folders checked only against an e2fsprogs-built image (`mke2fs -d`, `debugfs`, `e2fsck -fyD`), never a kernel's (WSL has no `CONFIG_UNICODE`): try Kali's stock kernel in QEMU with lane X's scripts within a fixed budget; if still blocked, record the exact blocker and hand it to E5 -> E3, then E5
-- missing: crash cuts: `commit` writes home without a journal; E4 puts the journal in front and runs F1's `run_crash_cuts` -> E4
+**Verified.** Crate: 49 tests, clippy clean with all features and plain, fmt. App: `cargo check --workspace --all-targets`. Outside (details and measurements: `design/y4-writers.md` "Changes during build", E3): 15 images (`mke2fs -d` + `e2fsck -fyD`; 1 KiB and 4 KiB, `^metadata_csum`, ext2, ext3, `inline_data`, `^filetype`, `bigalloc` 64 KiB and 8 KiB clusters, hashes `tea`, `legacy`, unsigned, casefold, `large_dir`, a full folder) × 3 seeds × 2500 operations: `e2fsck -fn` clean with no hints; the WSL kernel lists and stats every name, 0 wrong; the kernel then wrote into the folders of 9 images and `e2fsck` stayed clean; kernel-built htree folders changed by our writer: clean. **Casefold on a real kernel** (Kali 7.2.15 in QEMU, utf8-12.1.0): reads our folder, finds names in another case, refuses a duplicate that folds equal, writes into it; `e2fsck` clean after every step. `bigalloc` folders past one and several clusters: clean. Fuzz `dir`: 601 s, 79 269 runs, no finding. **No crash cuts**: no journal until E4.
+
+**Advisor.** Moment 1 (the previous session, points in its entry; all built in). Moment 3 before the final commit: see the line below if the call was made.
+
+**For E4.** The journal goes in front of `commit`'s write-home step; folder operations are the new operation kinds for F1's `run_crash_cuts` (create folder, insert, remove, a hashed-folder split, a folder growth across clusters). The probe (`dir_probe`) already drives many operations on a volume: reuse its loop for the cuts. Scripts: `X:\disk-atlas-testing\y4-e\e3\` (`run.sh` WSL user; `kern.sh`, `qemu\rw.sh`, `kbuilt.sh`, `qemu\cf.sh` as root, `qemu\qemu-ext4.sh` is lane X's runner with the ext4 and unicode modules).
+
+**Open.**
+- missing: crash cuts: `commit` writes home without a journal; E4 puts the journal in front and runs F1's `run_crash_cuts` over file and folder operations -> E4
 - unverified: file data is written before the metadata transaction and not flushed until after it; ordered mode needs a data flush before the journal's commit block -> E4
-- unverified: one `write_at` is one transaction; a large copy must be split so each fits the journal -> E4
+- unverified: one `write_at` is one transaction; a large copy must be split so each fits the journal; a hashed-folder split touches many blocks and must fit too -> E4
+- missing: rename, link, unlink and rmdir as operations (folder pieces `insert`, `remove`, `set_parent`, `drop_subfolder` exist; the inode's link count, the orphan list and the freeing of the inode's blocks are E5's) -> E5
 - missing: general xattrs (`user.*`, ACLs) -> E5
 - unverified: `extra_isize` of new inodes is 32, not the superblock's wanted/minimum values -> E5
 - unverified: two files naming the same block are not detected at tree load; belongs in `check()` -> E5
 - unverified: a new empty file whose first write starts beyond byte 60 goes straight to extents; the kernel's choice not measured -> E5
 - unverified: a cluster holding both a node and data blocks of one `bigalloc` file is kept when a node is released -> E5
 - unverified: kernel-written `bigalloc` files with unwritten extents converted on one image only -> E5
+- unverified: folders with 64 KiB blocks are refused, `largedir` with 3 index levels was exercised to 2 levels only (the `dld` image) -> E5
 - unverified: `Ext::orphans()` never run on a volume with a real orphan -> E5
-- unverified: attribute values in their own inodes, `largedir`, `mmp`, block sizes other than 1 and 4 KiB never exercised on a real image -> E5
+- unverified: attribute values in their own inodes, `mmp`, block sizes other than 1 and 4 KiB never exercised on a real image -> E5
 - unverified: ext in the running app (listing, disk strip, selection marks, inode-number node ids) not looked at -> E5
 - unverified: the app's `fuzz/ext_mount` target not rebuilt or run since the switch to `atlas-ext` -> E5
 - missing: writing volumes with internal or project quotas (Julian e12030940367d1 "Write them too") -> E5
 - missing: writing `mmp` volumes (same answer) -> E5
-- unverified: 1 KiB-block 1 GiB volumes from `mke2fs` 1.47.4 have a 1 MiB orphan file the WSL kernel refuses; use `-E orphan_file_size=256k`, smaller images or Kali's kernel -> E5
+- unverified: 1 KiB-block 1 GiB volumes from `mke2fs` 1.47.4 have a 1 MiB orphan file the WSL kernel refuses; use `-E orphan_file_size=256k`, smaller images or Kali's kernel (QEMU runner above) -> E5
 - unverified: allocator never run on `meta_bg` with `s_first_meta_bg` above 0 or on block sizes other than 1 and 4 KiB -> E5
 - unverified: Julian's relicensing request (existing atlas-* crates with substantial read and write work to GPL-3.0-or-later): Z lists the crates and gets Julian's OK through ask.ps1 before Publish -> Z
 
 ```
-NEXT: E3 (nothing of it was built; run it again before E4)
+NEXT: E4
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
