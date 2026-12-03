@@ -40,3 +40,5 @@ For B5: B0's carried `fsck.cramfs --extract` item is already done: F0 put it in 
 - unverified: tree blocks copied into SYSTEM chunks (the chunk tree) only on synthetic volumes -> B2
 - unverified: crash cuts through F1's `run_crash_cuts` (F1 not on `dev`; B1 proves that no write touches the committed volume) -> B3
 - unverified: no fuzz run of the changed reader (all checksum kinds, both DUP stripes) or of the tree writer -> B3
+
+B1 resume check (2026-12-03): nothing uncommitted in either worktree; the B1 commits are on dev and atlas-btrfs main (d441ba1); atlas-btrfs tests, clippy and the app's btrfs tests pass after the rebase on F1.
