@@ -94,13 +94,6 @@ pub mod size {
     pub const TAB_NARROW: Pixels = px(120.);
     /// The scroll arrows' width at either end of an overflowing strip.
     pub const TAB_ARROW: Pixels = px(24.);
-    /// The window of a tab dragged out of its window (Y2 item 6): the room around the plate and
-    /// card for the card's shadow, the card's size and the bar across its top.
-    pub const TAB_GHOST_MARGIN: Pixels = px(20.);
-    pub const TAB_GHOST_CARD_WIDTH: Pixels = px(220.);
-    pub const TAB_GHOST_CARD_HEIGHT: Pixels = px(128.);
-    pub const TAB_GHOST_CARD_BAR: Pixels = px(18.);
-    pub const TAB_GHOST_ICON: Pixels = px(32.);
     /// Empty drag area kept between the last tab (and the `+`) and the window controls.
     pub const TAB_DRAG_GAP: Pixels = px(48.);
     /// A tab's close button.

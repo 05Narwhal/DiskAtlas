@@ -112,7 +112,7 @@ pub(crate) fn open_main_window(
     cx: &mut App,
     folder: Option<PathBuf>,
 ) -> Option<WindowHandle<Workspace>> {
-    open_main_window_seeded(cx, folder, None, None)
+    open_main_window_seeded(cx, folder, None, None, false)
 }
 
 /// A main window for a tab torn off another one (y1 item 14): its top left at `origin` (screen),
@@ -122,7 +122,16 @@ pub(crate) fn open_main_window_with_tab(
     origin: Option<Point<Pixels>>,
     tab: crate::app::TabSnapshot,
 ) -> Option<WindowHandle<Workspace>> {
-    open_main_window_seeded(cx, None, origin, Some(tab))
+    open_main_window_seeded(cx, None, origin, Some(tab), false)
+}
+
+/// The window that will follow the pointer with a dragged tab (`app::tab_carry`): made without
+/// being shown or focused, and not yet one of the main windows.
+pub(crate) fn open_floating_tab_window(
+    cx: &mut App,
+    tab: crate::app::TabSnapshot,
+) -> Option<WindowHandle<Workspace>> {
+    open_main_window_seeded(cx, None, None, Some(tab), true)
 }
 
 fn open_main_window_seeded(
@@ -130,6 +139,7 @@ fn open_main_window_seeded(
     folder: Option<PathBuf>,
     place: Option<Point<Pixels>>,
     tab: Option<crate::app::TabSnapshot>,
+    floating: bool,
 ) -> Option<WindowHandle<Workspace>> {
     let active = active_workspace(cx);
     if active.is_some() && picker::active().is_some() {
@@ -170,6 +180,8 @@ fn open_main_window_seeded(
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(WINDOW_MIN_WIDTH), px(WINDOW_MIN_HEIGHT))),
         window_background: theme::window_background(cx),
+        focus: !floating,
+        show: !floating,
         ..Default::default()
     };
     crate::state::index_trace::line(|| "window: open_window starts".into());
@@ -186,7 +198,9 @@ fn open_main_window_seeded(
             return None;
         }
     };
-    views::aux_window::register_main(cx, main.into());
+    if !floating {
+        views::aux_window::register_main(cx, main.into());
+    }
     main.update(cx, |_, window, _| {
         window.on_next_frame(|_, _| crate::state::index_trace::first_frame());
     })

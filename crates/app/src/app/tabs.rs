@@ -239,7 +239,7 @@ impl Workspace {
     }
 
     /// Saves the views into the tab being left.
-    fn save_active_tab(&mut self, cx: &gpui::App) {
+    pub(super) fn save_active_tab(&mut self, cx: &gpui::App) {
         let id = self.tabs.active_id();
         let snapshot = self.capture_tab(cx);
         self.tabs.store(id, snapshot);
@@ -471,7 +471,7 @@ impl Workspace {
     }
 
     /// The tab `id` out of this window, with what it shows; `None` when it is the only tab.
-    fn take_tab(&mut self, id: TabId, cx: &mut Context<Self>) -> Option<TabSnapshot> {
+    pub(super) fn take_tab(&mut self, id: TabId, cx: &mut Context<Self>) -> Option<TabSnapshot> {
         if self.tabs.len() < 2 {
             return None;
         }
@@ -490,7 +490,7 @@ impl Workspace {
     }
 
     /// A tab from another window (or this one's tear-off): added at `at` and shown.
-    fn adopt_tab(&mut self, snapshot: TabSnapshot, at: usize, cx: &mut Context<Self>) {
+    pub(super) fn adopt_tab(&mut self, snapshot: TabSnapshot, at: usize, cx: &mut Context<Self>) {
         self.save_active_tab(cx);
         self.tabs.insert_at(at, snapshot.clone());
         self.restore_tab(snapshot, cx);
@@ -507,6 +507,22 @@ impl Workspace {
     pub fn seed_tab(&mut self, snapshot: TabSnapshot, cx: &mut Context<Self>) {
         self.restore_tab(snapshot, cx);
         self.sync_tabs(cx);
+    }
+
+    /// Shows the tab beside `id` when `id` is the one shown: it is being dragged away.
+    pub(super) fn show_neighbour(&mut self, id: TabId, cx: &mut Context<Self>) {
+        if self.tabs.active_id() != id {
+            return;
+        }
+        if let Some(at) = self.tabs.position(id) {
+            let beside = if at + 1 < self.tabs.len() {
+                at + 1
+            } else {
+                at.saturating_sub(1)
+            };
+            let beside = self.tabs.nth(beside);
+            self.activate_tab(beside, cx);
+        }
     }
 
     /// A copy of the tab `id` right of it, shown.
@@ -556,16 +572,14 @@ impl Workspace {
         });
     }
 
-    /// A drag ended away from the strip. Over another window's strip the tab joins that window;
-    /// otherwise, past the tear-off distance, it becomes a window under the pointer. The window is
-    /// made on release: the pointer belongs to this window until then, so one made earlier
-    /// could not follow it.
+    /// A drag ended away from the strip with nothing carried (see `tab_carry`: off Windows, or
+    /// before the floating window had drawn). Over another window's strip the tab joins that
+    /// window; otherwise it becomes a window under the pointer.
     fn drop_tab(
         &mut self,
         id: TabId,
         at: Point<Pixels>,
         grab: Point<Pixels>,
-        torn: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -612,7 +626,8 @@ impl Workspace {
             }
             return;
         }
-        if torn {
+        // A window's only tab has a window already.
+        if self.tabs.len() > 1 {
             let lift = (f32::from(size::TAB_BAR) - f32::from(size::CONTROL)) / 2.0;
             let origin = point(
                 screen.x - grab.x - crate::theme::metrics::ROW_PADDING,
@@ -637,8 +652,12 @@ impl Workspace {
                 self.tabs.move_to(id, to);
                 self.sync_tabs(cx);
             }
+            TabRequest::Dragged(report) => self.carry_moved(report, window, cx),
+            TabRequest::Cancelled(_) => self.carry_cancelled(cx),
             TabRequest::Drop { id, at, grab, torn } => {
-                self.drop_tab(id, at, grab, torn, window, cx)
+                if !self.carry_dropped(id, window, cx) && torn {
+                    self.drop_tab(id, at, grab, window, cx);
+                }
             }
             TabRequest::Duplicate(id) => self.duplicate_tab(id, cx),
             TabRequest::ToNewWindow(id) => self.tab_to_window(id, None, cx),

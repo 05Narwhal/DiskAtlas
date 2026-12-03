@@ -24,16 +24,18 @@
 //!
 //! **Motion.** One plate slides between tabs on a switch. A new tab grows in and a closed one
 //! shrinks out. While a tab is dragged, a placeholder holds its slot (and collapses when the tab
-//! is torn off), the others slide aside, and on release the tab settles into its slot. Every
-//! movement honours reduced motion.
+//! is torn off), the others slide aside, and on release the tab settles into its slot. A tab of
+//! another window visiting this strip opens a placeholder too. Every movement honours reduced
+//! motion.
 //!
 //! **Dragging.** A press on a tab becomes a drag after `DRAG_START` pixels. The strip follows the
 //! pointer with window-level listeners (the platform keeps sending moves and the release while
 //! the button is down, also outside the window), so a drag can leave the strip. Past
-//! `TEAR_DISTANCE` above or below it the drag is a tear-off; the release then asks the window to
-//! make a window or to merge the tab into another one ([`TabRequest::Drop`]). A window cannot be
-//! made under the pointer mid-drag (the pointer belongs to this window until the release), so it
-//! is made on release.
+//! `TEAR_DISTANCE` above or below it the drag is a tear-off. The strip reports every move
+//! ([`TabRequest::Dragged`]) and the end; the window decides what the tab then is: a window of its
+//! own under the pointer, or a visitor in another window's strip (`app::tab_carry`). It tells
+//! the strip with [`TabStrip::set_stand_in`], [`TabStrip::set_still`] and, in the other window,
+//! [`TabStrip::visit`].
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -41,16 +43,14 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnimationExt, AnyElement, AnyWindowHandle, Bounds, ClickEvent, Context, Div, Entity,
-    EventEmitter, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, Render, ScrollWheelEvent, SharedString, Stateful, Window, anchored, canvas, deferred,
-    div, point, prelude::*, px, svg,
+    AnimationExt, AnyElement, Bounds, ClickEvent, Context, Div, EventEmitter, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
+    ScrollWheelEvent, SharedString, Stateful, Window, anchored, canvas, deferred, div, point,
+    prelude::*, px, svg,
 };
 
 use crate::assets::icon;
-use crate::components::tab_ghost::{self, TabGhost};
-use crate::platform::tab_ghost as ghost_window;
-use crate::state::tab_drag::{DRAG_START, ghost_origin, lefts, slot_for, torn};
+use crate::state::tab_drag::{DRAG_START, PULL_DISTANCE, lefts, slot_for, torn, visit_slot};
 use crate::state::tab_scroll::{self, WheelStep};
 use crate::state::tabs::TabId;
 use crate::theme::{
@@ -93,7 +93,11 @@ pub enum TabRequest {
     Close(TabId),
     /// A dragged tab crossed into another slot.
     Move(TabId, usize),
-    /// A drag ended away from the strip.
+    /// A tab is being dragged and the pointer moved.
+    Dragged(DragReport),
+    /// Esc, or the dragged tab went away: the drag is over and nothing moves.
+    Cancelled(TabId),
+    /// A drag ended with the button.
     Drop {
         /// The tab dragged.
         id: TabId,
@@ -115,6 +119,36 @@ pub enum TabRequest {
 }
 
 impl EventEmitter<TabRequest> for TabStrip {}
+
+/// Where a dragged tab is held, in the window's logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DragReport {
+    pub id: TabId,
+    /// The pointer (outside the window's size when it left it).
+    pub at: Point<Pixels>,
+    /// Where on the tab the pointer holds it, from the tab's top left.
+    pub grab: Point<Pixels>,
+    /// The dragged tab's width.
+    pub width: f32,
+    /// Where the strip's first tab sits in a window: a new window's only tab goes there.
+    pub home: Point<Pixels>,
+    /// Pulled far enough from the strip that a floating window may soon be wanted.
+    pub pull: bool,
+}
+
+/// A tab of another window held over this strip.
+struct Visit {
+    title: SharedString,
+    icon: Option<Icon>,
+    width: f32,
+    pointer: Point<Pixels>,
+    grab: Point<Pixels>,
+    slot: usize,
+    /// How far its placeholder is open.
+    open: Ease,
+    /// It has gone again: the placeholder closes.
+    leaving: bool,
+}
 
 /// A value moving from `from` to `to`.
 #[derive(Debug, Clone, Copy)]
@@ -180,6 +214,8 @@ struct Layout {
     /// The row of tabs inside it, shifted left by the scroll.
     content: Bounds<Pixels>,
     tabs: HashMap<TabId, Bounds<Pixels>>,
+    /// The placeholder of a visiting tab.
+    visit: Bounds<Pixels>,
 }
 
 /// A button went down on a tab and has not been released.
@@ -198,25 +234,14 @@ struct Drag {
     /// How much of its slot is held open: 1 in the strip, 0 once torn off.
     open: Ease,
     torn: bool,
-    /// Whether the pointer is outside the window: the lifted tab is then a window of its own.
-    outside: bool,
+    /// Something else stands for the tab (a floating window, another strip): nothing of it here.
+    stand_in: bool,
+    /// The window itself follows the pointer (its only tab): the tab stays drawn in its place.
+    still: bool,
     /// The slot it was lifted from, for Esc.
     origin: usize,
-}
-
-/// The window that follows the pointer while the tab is outside its window (item 6).
-struct Ghost {
-    window: AnyWindowHandle,
-    view: Entity<TabGhost>,
-    hwnd: ghost_window::Handle,
-    /// Whether it is on screen.
-    shown: bool,
-    /// Where its top left was put last (physical screen pixels).
-    placed: Option<(i32, i32)>,
-    /// A trace of the moves (rule 5): how many, the time they took together, the longest.
-    moves: u32,
-    spent: Duration,
-    worst: Duration,
+    /// Where the strip's first tab sits.
+    home: Point<Pixels>,
 }
 
 /// Where the overflowing strip is scrolled to: always a snap point, reached by a tween.
@@ -230,6 +255,18 @@ impl Scroll {
     fn at(&self, now: Instant) -> f32 {
         self.ease.map_or(self.to, |ease| ease.at(now))
     }
+}
+
+/// Where a lifted tab is drawn.
+#[derive(Clone, Copy)]
+struct Held {
+    pointer: Point<Pixels>,
+    grab: Point<Pixels>,
+    width: f32,
+    /// Torn off: not kept to the strip's row of tabs.
+    free: bool,
+    /// Another window's tab.
+    visitor: bool,
 }
 
 /// The tabs and the `+` button.
@@ -249,13 +286,13 @@ pub struct TabStrip {
     layout: Rc<RefCell<Layout>>,
     press: Option<Press>,
     drag: Option<Drag>,
-    /// The window under the lifted tab once it has left its window, and whether one is being made.
-    ghost: Option<Ghost>,
-    ghost_pending: bool,
+    /// A tab of another window held over this strip.
+    visit: Option<Visit>,
+    /// The visiting tab is about to become one of ours: the next new tab slides in from this
+    /// window x instead of growing.
+    arriving: Option<f32>,
     /// Esc while a tab is lifted puts it back; held for the drag only.
     escape: Option<gpui::Subscription>,
-    /// Where the ghost's top left belongs for the pointer now (physical screen pixels).
-    ghost_at: Option<(i32, i32)>,
     menu: Option<(TabId, Point<Pixels>)>,
     scroll: Scroll,
     /// The arrows' presence, 0 (none) to 1 (both shown).
@@ -287,10 +324,9 @@ impl TabStrip {
             layout: Rc::new(RefCell::new(Layout::default())),
             press: None,
             drag: None,
-            ghost: None,
-            ghost_pending: false,
+            visit: None,
+            arriving: None,
             escape: None,
-            ghost_at: None,
             menu: None,
             scroll: Scroll::default(),
             arrows: Ease::new(0.0, 0.0, true),
@@ -335,10 +371,21 @@ impl TabStrip {
         }
         let now = Instant::now();
         let animate = self.started && !self.reduced;
+        let mut arriving = self.arriving.take();
         if animate {
             for item in &items {
                 if !self.items.iter().any(|have| have.id == item.id) {
-                    self.fresh.insert(item.id, now);
+                    match arriving.take() {
+                        // A visitor that stays: it is already as wide as it gets.
+                        Some(from) => {
+                            let slot = f32::from(self.layout.borrow().visit.origin.x);
+                            self.slides
+                                .insert(item.id, Ease::new(from - slot, 0.0, false));
+                        }
+                        None => {
+                            self.fresh.insert(item.id, now);
+                        }
+                    }
                 }
             }
             for (at, have) in self.items.iter().enumerate() {
@@ -382,9 +429,10 @@ impl TabStrip {
             .as_ref()
             .is_some_and(|drag| !live.contains(&drag.id))
         {
-            self.drag = None;
+            if let Some(drag) = self.drag.take() {
+                cx.emit(TabRequest::Cancelled(drag.id));
+            }
             self.escape = None;
-            self.close_ghost(cx);
         }
         if self
             .press
@@ -464,6 +512,16 @@ impl TabStrip {
             if dx.hypot(dy) < DRAG_START {
                 return;
             }
+            let home = {
+                let layout = self.layout.borrow();
+                point(
+                    layout.strip.origin.x,
+                    layout
+                        .tabs
+                        .get(&press.id)
+                        .map_or(layout.strip.origin.y, |bounds| bounds.origin.y),
+                )
+            };
             self.drag = Some(Drag {
                 id: press.id,
                 pointer: at,
@@ -471,12 +529,14 @@ impl TabStrip {
                 width: self.width_of(press.id),
                 open: Ease::new(1.0, 1.0, self.reduced),
                 torn: false,
-                outside: false,
+                stand_in: false,
+                still: false,
                 origin: self
                     .items
                     .iter()
                     .position(|item| item.id == press.id)
                     .unwrap_or(0),
+                home,
             });
             // The window-level key listener is not on the focus path, so ask for every keystroke.
             self.escape = Some(cx.observe_keystrokes(|strip, event, _, cx| {
@@ -492,17 +552,18 @@ impl TabStrip {
         let strip = self.layout.borrow().strip;
         let top = f32::from(strip.origin.y);
         let bottom = top + f32::from(strip.size.height);
-        // Out of the window the tab is a window of its own: that is a tear-off however near the
-        // strip's row the pointer left.
+        // Out of the window it is a tear-off however near the strip's row the pointer left.
         let outside = Self::is_outside(at, window);
-        drag.outside = outside;
-        let now_torn = torn(f32::from(at.y), top, bottom) || outside;
+        let y = f32::from(at.y);
+        let now_torn = torn(y, top, bottom) || outside;
+        let pull = outside || y < top - PULL_DISTANCE || y > bottom + PULL_DISTANCE;
         if now_torn != drag.torn {
-            let from = drag.open.at(Instant::now());
-            drag.open = Ease::new(from, if now_torn { 0.0 } else { 1.0 }, self.reduced);
             drag.torn = now_torn;
+            self.open_slot(&mut drag);
         }
         if !drag.torn
+            && !drag.stand_in
+            && !drag.still
             && let Some(index) = self.items.iter().position(|item| item.id == drag.id)
         {
             let widths: Vec<f32> = self
@@ -523,9 +584,27 @@ impl TabStrip {
                 cx.emit(TabRequest::Move(drag.id, slot));
             }
         }
-        self.follow(&drag, window, cx);
+        cx.emit(TabRequest::Dragged(DragReport {
+            id: drag.id,
+            at,
+            grab: drag.grab,
+            width: drag.width,
+            home: drag.home,
+            pull,
+        }));
         self.drag = Some(drag);
         cx.notify();
+    }
+
+    /// Opens or closes the dragged tab's slot for where the tab is now.
+    fn open_slot(&self, drag: &mut Drag) {
+        let to = if drag.still || !(drag.torn || drag.stand_in) {
+            1.0
+        } else {
+            0.0
+        };
+        let from = drag.open.at(Instant::now());
+        drag.open = Ease::new(from, to, self.reduced);
     }
 
     /// Whether `at` (window coordinates) is outside the window's content.
@@ -537,203 +616,126 @@ impl TabStrip {
             || at.y > viewport.height
     }
 
-    /// Keeps the window under the lifted tab with the pointer: made (hidden) once the tab is torn
-    /// off, shown while the pointer is outside the window, hidden when it comes back.
-    fn follow(&mut self, drag: &Drag, window: &Window, cx: &mut Context<Self>) {
-        if !ghost_window::supported() || !drag.torn {
-            return;
-        }
-        // The window's top left so that the plate sits where the tab was held, in physical pixels.
-        let bounds = window.bounds();
-        let scale = window.scale_factor();
-        let target = ghost_origin(
-            (f32::from(bounds.origin.x), f32::from(bounds.origin.y)),
-            (f32::from(drag.pointer.x), f32::from(drag.pointer.y)),
-            (f32::from(drag.grab.x), f32::from(drag.grab.y)),
-            tab_ghost::margin(),
-            scale,
-        );
-        self.ghost_at = Some(target);
-        let Some(ghost) = self.ghost.as_mut() else {
-            if !self.ghost_pending {
-                self.open_ghost(drag, bounds.origin, scale, cx);
-            }
+    // ---- what the window says the dragged tab is -----------------------------------------
+
+    /// Something else stands for the dragged tab (`on`), or it is this strip's again.
+    pub fn set_stand_in(&mut self, on: bool, cx: &mut Context<Self>) {
+        let Some(mut drag) = self.drag.take() else {
             return;
         };
-        if drag.outside {
-            if !ghost.shown {
-                ghost.view.update(cx, |view, cx| view.show(cx));
-            }
-            if !ghost.shown || ghost.placed != Some(target) {
-                Self::place_ghost(ghost.hwnd, target, !ghost.shown, cx);
-                ghost.shown = true;
-                ghost.placed = Some(target);
-            }
-        } else if ghost.shown {
-            let hwnd = ghost.hwnd;
-            cx.spawn(async move |this, cx| {
-                if Self::still_ghost(&this, hwnd, cx) {
-                    ghost_window::hide(hwnd);
-                }
-            })
-            .detach();
-            ghost.shown = false;
-            ghost.placed = None;
+        if drag.stand_in != on {
+            drag.stand_in = on;
+            self.open_slot(&mut drag);
+            cx.notify();
         }
+        self.drag = Some(drag);
     }
 
-    /// Whether the strip still holds the ghost window `hwnd`: a native call made later from a task
-    /// must not reach a window that has gone, whose handle the system may give to another.
-    fn still_ghost(
-        this: &gpui::WeakEntity<Self>,
-        hwnd: ghost_window::Handle,
-        cx: &mut gpui::AsyncApp,
-    ) -> bool {
-        this.update(cx, |strip, _| {
-            strip.ghost.as_ref().is_some_and(|ghost| ghost.hwnd == hwnd)
-        })
-        .unwrap_or(false)
+    /// The dragged tab is the window's only one and the window follows the pointer: the tab is
+    /// drawn where it rests, not lifted.
+    pub fn set_still(&mut self, cx: &mut Context<Self>) {
+        let Some(mut drag) = self.drag.take() else {
+            return;
+        };
+        if !drag.still {
+            drag.still = true;
+            self.open_slot(&mut drag);
+            cx.notify();
+        }
+        self.drag = Some(drag);
     }
 
-    /// Moves (and, first time, shows) the ghost's window, timed (rule 5). The system sends the
-    /// window move and size messages at once and GPUI answers them by borrowing the app, which is
-    /// borrowed while an event is handled: so the call is made from a task, outside the event.
-    fn place_ghost(hwnd: ghost_window::Handle, at: (i32, i32), show: bool, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            if !Self::still_ghost(&this, hwnd, cx) {
-                return;
-            }
-            let started = Instant::now();
-            ghost_window::place(hwnd, at.0, at.1, show);
-            let took = started.elapsed();
-            this.update(cx, |strip, _| {
-                if let Some(ghost) = strip.ghost.as_mut() {
-                    ghost.moves += 1;
-                    ghost.spent += took;
-                    ghost.worst = ghost.worst.max(took);
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Makes the ghost's window, hidden, off this event: it is opened and made non-activating
-    /// before it is first shown (see `platform::tab_ghost`).
-    fn open_ghost(
+    /// A tab of another window is held over this strip at `at` (this window's coordinates): a
+    /// placeholder opens in the slot under it and the others slide aside.
+    pub fn visit(
         &mut self,
-        drag: &Drag,
-        origin: Point<Pixels>,
-        scale: f32,
+        tab: &TabItem,
+        width: f32,
+        at: Point<Pixels>,
+        grab: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let Some(item) = self.items.iter().find(|item| item.id == drag.id) else {
-            return;
-        };
-        self.ghost_pending = true;
-        let (title, icon, width) = (item.title.clone(), item.icon, drag.width);
-        let margin = px(tab_ghost::margin());
-        let at = point(
-            origin.x + drag.pointer.x - drag.grab.x - margin,
-            origin.y + drag.pointer.y - drag.grab.y - margin,
-        );
-        // GPUI gives a window that is not shown yet its default size: set the real one (physical
-        // pixels, on the monitor the drag began on) along with the style.
-        let logical = TabGhost::window_size(width);
-        let physical = (
-            (f32::from(logical.width) * scale).round() as i32,
-            (f32::from(logical.height) * scale).round() as i32,
-        );
-        let this = cx.entity();
-        cx.defer(move |cx| {
-            let made = TabGhost::open(cx, at, title, icon, width).and_then(|(handle, view)| {
-                let hwnd = handle
-                    .update(cx, |_, window, _| ghost_window::handle_of(window))
-                    .ok()
-                    .flatten();
-                if hwnd.is_none() {
-                    handle
-                        .update(cx, |_, window, _| window.remove_window())
-                        .ok();
+        let widths: Vec<f32> = self
+            .items
+            .iter()
+            .map(|item| self.width_of(item.id))
+            .collect();
+        let gap = f32::from(space::S4);
+        let content = self.layout.borrow().content;
+        let left = f32::from(at.x - grab.x - content.origin.x);
+        let slot = visit_slot(&widths, gap, left, width);
+        let now = Instant::now();
+        match self.visit.as_mut() {
+            Some(visit) => {
+                visit.pointer = at;
+                if visit.leaving {
+                    visit.leaving = false;
+                    visit.open = Ease::new(visit.open.at(now), 1.0, self.reduced);
                 }
-                Some((handle.into(), view, hwnd?))
-            });
-            // The style and size calls send the window messages that GPUI answers by borrowing
-            // the app, which is borrowed here: they are made from a task, before the first show.
-            cx.spawn(async move |cx| {
-                if let Some((_, _, hwnd)) = &made {
-                    ghost_window::prepare(*hwnd, physical);
+                let was = visit.slot;
+                visit.slot = slot;
+                // The tabs between the two slots change sides of the placeholder.
+                let jump = visit.width + gap;
+                let (crossed, from) = if slot > was {
+                    (was..slot, jump)
+                } else {
+                    (slot..was, -jump)
+                };
+                if !self.reduced {
+                    for item in self.items.iter().take(crossed.end).skip(crossed.start) {
+                        let carried = self.slides.get(&item.id).map_or(0.0, |ease| ease.at(now));
+                        self.slides
+                            .insert(item.id, Ease::new(carried + from, 0.0, false));
+                    }
                 }
-                this.update(cx, |strip, cx| strip.ghost_made(made, cx)).ok();
-            })
-            .detach();
-        });
-    }
-
-    /// The ghost's window exists: keep it while the drag lasts, else close it.
-    fn ghost_made(
-        &mut self,
-        made: Option<(AnyWindowHandle, Entity<TabGhost>, ghost_window::Handle)>,
-        cx: &mut Context<Self>,
-    ) {
-        self.ghost_pending = false;
-        let Some((window, view, hwnd)) = made else {
-            return;
-        };
-        let ghost = Ghost {
-            window,
-            view,
-            hwnd,
-            shown: false,
-            placed: None,
-            moves: 0,
-            spent: Duration::ZERO,
-            worst: Duration::ZERO,
-        };
-        if self.drag.is_none() {
-            Self::remove_ghost(ghost, cx);
-            return;
-        }
-        self.ghost = Some(ghost);
-        // The pointer may be outside already and still: show it without waiting for a move.
-        let outside = self.drag.as_ref().is_some_and(|drag| drag.outside);
-        if outside && let (Some(ghost), Some(at)) = (self.ghost.as_mut(), self.ghost_at) {
-            ghost.view.update(cx, |view, cx| view.show(cx));
-            ghost.shown = true;
-            ghost.placed = Some(at);
-            Self::place_ghost(ghost.hwnd, at, true, cx);
+            }
+            None => {
+                self.visit = Some(Visit {
+                    title: tab.title.clone(),
+                    icon: tab.icon,
+                    width,
+                    pointer: at,
+                    grab,
+                    slot,
+                    open: Ease::new(0.0, 1.0, self.reduced),
+                    leaving: false,
+                });
+            }
         }
         cx.notify();
     }
 
-    /// Hides the ghost and closes its window.
-    fn close_ghost(&mut self, cx: &mut Context<Self>) {
-        self.ghost_at = None;
-        if let Some(ghost) = self.ghost.take() {
-            Self::remove_ghost(ghost, cx);
+    /// The visiting tab left: its placeholder closes.
+    pub fn visit_leave(&mut self, cx: &mut Context<Self>) {
+        let reduced = self.reduced;
+        if let Some(visit) = self.visit.as_mut()
+            && !visit.leaving
+        {
+            visit.leaving = true;
+            visit.open = Ease::new(visit.open.at(Instant::now()), 0.0, reduced);
+            cx.notify();
         }
     }
 
-    fn remove_ghost(ghost: Ghost, cx: &mut Context<Self>) {
-        if ghost.moves > 0 {
-            tracing::info!(
-                moves = ghost.moves,
-                mean_us = ghost.spent.as_micros() / u128::from(ghost.moves),
-                worst_us = ghost.worst.as_micros(),
-                "tab ghost: SetWindowPos per pointer move"
-            );
+    /// The visiting tab was dropped: the slot it takes. The tab the window adds next slides into
+    /// it from where the visitor is held.
+    pub fn visit_drop(&mut self, cx: &mut Context<Self>) -> Option<usize> {
+        let visit = self.visit.take().filter(|visit| !visit.leaving)?;
+        self.arriving = (!self.reduced).then(|| f32::from(visit.pointer.x - visit.grab.x));
+        cx.notify();
+        Some(visit.slot.min(self.items.len()))
+    }
+
+    /// The tab `id` as shown.
+    pub fn item(&self, id: TabId) -> Option<TabItem> {
+        self.items.iter().find(|item| item.id == id).cloned()
+    }
+
+    /// The drag's release never arrived (the capture was taken away): it ends where it is.
+    pub fn release_lost(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(at) = self.drag.as_ref().map(|drag| drag.pointer) {
+            self.pointer_released(at, window, cx);
         }
-        let (window, hwnd) = (ghost.window, ghost.hwnd);
-        cx.spawn(async move |_, cx| {
-            ghost_window::hide(hwnd);
-            cx.update(|cx| {
-                window
-                    .update(cx, |_, window, _| window.remove_window())
-                    .ok();
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// Esc during a drag: the tab goes back to the slot it was lifted from.
@@ -743,7 +745,7 @@ impl TabStrip {
         let Some(drag) = self.drag.take() else {
             return;
         };
-        self.close_ghost(cx);
+        cx.emit(TabRequest::Cancelled(drag.id));
         if let Some(index) = self.items.iter().position(|item| item.id == drag.id)
             && index != drag.origin
         {
@@ -758,6 +760,8 @@ impl TabStrip {
         let content = self.layout.borrow().content;
         if let Some(slot) = lefts(&widths, f32::from(space::S4)).get(drag.origin)
             && !self.reduced
+            && !drag.stand_in
+            && !drag.still
         {
             let held = f32::from(drag.pointer.x - drag.grab.x);
             let slot = slot + f32::from(content.origin.x);
@@ -773,14 +777,15 @@ impl TabStrip {
         let Some(drag) = self.drag.take() else {
             return;
         };
-        self.close_ghost(cx);
-        if drag.torn || Self::is_outside(at, window) {
-            cx.emit(TabRequest::Drop {
-                id: drag.id,
-                at,
-                grab: drag.grab,
-                torn: drag.torn,
-            });
+        cx.emit(TabRequest::Drop {
+            id: drag.id,
+            at,
+            grab: drag.grab,
+            torn: drag.torn || Self::is_outside(at, window),
+        });
+        cx.notify();
+        if drag.stand_in || drag.still {
+            return;
         }
         // Settle: from where the tab was held into its slot.
         let slot = self
@@ -1132,10 +1137,10 @@ impl TabStrip {
             .into_any_element()
     }
 
-    /// The tab under the pointer, lifted.
+    /// A tab under the pointer, lifted.
     fn lifted(
         &self,
-        drag: &Drag,
+        held: Held,
         title: SharedString,
         icon: Option<Icon>,
         colors: Colors,
@@ -1143,8 +1148,8 @@ impl TabStrip {
     ) -> AnyElement {
         let strip = self.layout.borrow().strip;
         let theme = Theme::get(cx);
-        let mut left = f32::from(drag.pointer.x - drag.grab.x - strip.origin.x);
-        if !drag.torn {
+        let mut left = f32::from(held.pointer.x - held.grab.x - strip.origin.x);
+        if !held.free {
             // Within the viewport while the strip scrolls, else within the strip.
             let (from, room) = if self.overflow {
                 let view = self.layout.borrow().viewport;
@@ -1155,15 +1160,20 @@ impl TabStrip {
             } else {
                 (0.0, f32::from(strip.size.width))
             };
-            left = left.clamp(from, from + (room - drag.width).max(0.0));
+            left = left.clamp(from, from + (room - held.width).max(0.0));
         }
-        let top = f32::from(drag.pointer.y - drag.grab.y - strip.origin.y);
+        // A visitor rides the row; only the strip's own tab leaves it.
+        let top = if held.visitor {
+            f32::from(size::TAB_BAR) - strip_height()
+        } else {
+            f32::from(held.pointer.y - held.grab.y - strip.origin.y)
+        };
         deferred(
             div()
                 .absolute()
                 .left(px(left))
                 .top(px(top))
-                .w(px(drag.width))
+                .w(px(held.width))
                 .h(size::CONTROL)
                 .flex()
                 .flex_row()
@@ -1330,25 +1340,32 @@ impl Render for TabStrip {
         }
         // A tab dragged to an edge scrolls the strip a tab at a time, also with the pointer
         // still.
-        let edge = self
+        let held_x = self
             .drag
             .as_ref()
-            .filter(|drag| !drag.torn)
-            .and_then(|drag| {
-                let viewport = self.layout.borrow().viewport;
-                let (left, right) = (
-                    f32::from(viewport.origin.x),
-                    f32::from(viewport.origin.x + viewport.size.width),
-                );
-                let x = f32::from(drag.pointer.x);
-                if x < left + EDGE_ZONE {
-                    Some(-1)
-                } else if x > right - EDGE_ZONE {
-                    Some(1)
-                } else {
-                    None
-                }
+            .filter(|drag| !drag.torn && !drag.stand_in && !drag.still)
+            .map(|drag| drag.pointer.x)
+            .or_else(|| {
+                self.visit
+                    .as_ref()
+                    .filter(|visit| !visit.leaving)
+                    .map(|visit| visit.pointer.x)
             });
+        let edge = held_x.and_then(|x| {
+            let viewport = self.layout.borrow().viewport;
+            let (left, right) = (
+                f32::from(viewport.origin.x),
+                f32::from(viewport.origin.x + viewport.size.width),
+            );
+            let x = f32::from(x);
+            if x < left + EDGE_ZONE {
+                Some(-1)
+            } else if x > right - EDGE_ZONE {
+                Some(1)
+            } else {
+                None
+            }
+        });
         match edge.filter(|_| overflow && !arrows_busy) {
             Some(dir) => {
                 busy = true;
@@ -1365,11 +1382,19 @@ impl Render for TabStrip {
         let scrolled = if overflow { self.scroll.at(now) } else { 0.0 };
         busy |= overflow && self.scroll.ease.is_some_and(|ease| ease.running(now));
 
-        if self.drag.is_none() && self.ghost.is_some() {
-            self.close_ghost(cx);
+        if self
+            .visit
+            .as_ref()
+            .is_some_and(|visit| visit.leaving && !visit.open.running(now))
+        {
+            self.visit = None;
         }
-        let dragged = self.drag.as_ref().map(|drag| drag.id);
-        let ghost_shown = self.ghost.as_ref().is_some_and(|ghost| ghost.shown);
+        // A window moving under the pointer keeps its tab where it is.
+        let dragged = self
+            .drag
+            .as_ref()
+            .filter(|drag| !drag.still)
+            .map(|drag| drag.id);
         let mut children: Vec<AnyElement> = Vec::new();
         let mut lifted = None;
         for item in &self.items {
@@ -1378,9 +1403,15 @@ impl Render for TabStrip {
             {
                 busy |= drag.open.running(now);
                 children.push(self.placeholder(item.id, drag.width * drag.open.at(now)));
-                // The window under the pointer stands for the tab while it is outside.
-                if !(drag.outside && ghost_shown) {
-                    lifted = Some(self.lifted(drag, item.title.clone(), item.icon, colors, cx));
+                if !drag.stand_in {
+                    let held = Held {
+                        pointer: drag.pointer,
+                        grab: drag.grab,
+                        width: drag.width,
+                        free: drag.torn,
+                        visitor: false,
+                    };
+                    lifted = Some(self.lifted(held, item.title.clone(), item.icon, colors, cx));
                 }
                 continue;
             }
@@ -1410,6 +1441,40 @@ impl Render for TabStrip {
             } else {
                 tab.into_any_element()
             });
+        }
+        // The slot held open for another window's tab, and that tab under the pointer.
+        if let Some(visit) = &self.visit {
+            busy |= visit.open.running(now);
+            let width = visit.width * visit.open.at(now);
+            let layout = Rc::clone(&self.layout);
+            let slot = div()
+                .id("tab-visit-slot")
+                .relative()
+                .flex_none()
+                .w(px(width))
+                .h(size::CONTROL)
+                .child(
+                    canvas(
+                        move |bounds, _, _| layout.borrow_mut().visit = bounds,
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
+                .into_any_element();
+            children.insert(visit.slot.min(children.len()), slot);
+            if !visit.leaving {
+                let held = Held {
+                    pointer: visit.pointer,
+                    grab: visit.grab,
+                    width: visit.width,
+                    free: false,
+                    visitor: true,
+                };
+                lifted = Some(self.lifted(held, visit.title.clone(), visit.icon, colors, cx));
+            }
         }
         // Closing tabs shrink in the slot they left.
         for (n, gone) in self.closing.iter().enumerate() {

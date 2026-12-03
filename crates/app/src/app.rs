@@ -25,6 +25,7 @@ use gpui::{
     WindowHandle, div, prelude::*,
 };
 
+mod tab_carry;
 mod tabs;
 pub(crate) use tabs::TabSnapshot;
 
@@ -153,6 +154,8 @@ pub struct Workspace {
     /// The window's tabs; the views hold the active one's state (`tabs.rs`).
     tabs: crate::state::tabs::Tabs<tabs::TabSnapshot>,
     tab_strip: Entity<TabStrip>,
+    /// The tab being dragged between windows, while one is.
+    carry: Option<tab_carry::Carry>,
     /// What the window's close button runs; closing the last tab runs it too.
     close_guard: CloseGuard,
     /// `atlas search <text> --in <folder>`: the search starts once the folder is shown.
@@ -605,6 +608,7 @@ impl Workspace {
             titlebar,
             tabs: tabs::first(),
             tab_strip,
+            carry: None,
             close_guard,
             command_search: None,
             sidebar,

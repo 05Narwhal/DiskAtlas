@@ -13,10 +13,11 @@
 //
 // See the LICENSE file for the full license text.
 
-//! The arithmetic of dragging a tab (y1 item 14): which slot the pointer is over, when a drag has
-//! left the strip far enough to be a tear-off, and where another window's tab strip is.
+//! The arithmetic of dragging a tab (y1 item 14, Y4 U2): which slot the pointer is over, when a
+//! drag has left the strip far enough to be a tear-off, when it joins another window's strip, and
+//! where the window that follows the pointer goes.
 //!
-//! All plain numbers (logical pixels), so the rules are testable without a window.
+//! All plain numbers (logical pixels unless said), so the rules are testable without a window.
 
 /// How far the pointer must move after the press before the press is a drag and not a click.
 pub const DRAG_START: f32 = 4.0;
@@ -68,27 +69,79 @@ pub fn on_strip(point: (f32, f32), origin: (f32, f32), size: (f32, f32), bar: f3
         && point.1 < origin.1 + bar.min(size.1)
 }
 
-/// Where the top left of the window that follows a lifted tab goes, in physical screen pixels:
-/// the plate sits where the tab was held, `margin` inside the window. `window` is the source
-/// window's origin and `pointer` the pointer in its coordinates (both logical, so the pointer may
-/// be negative or past the window's size), `grab` where on the tab it was held, `scale` the
-/// source window's scale factor.
-pub fn ghost_origin(
-    window: (f32, f32),
-    pointer: (f32, f32),
+/// A rectangle in screen pixels: left, top, width, height.
+pub type Rect = (i32, i32, i32, i32);
+
+/// How far the pointer must be pulled away from the strip before the floating window is made,
+/// hidden, so it is ready by the time the drag is a tear-off. More than the wobble of a reorder.
+pub const PULL_DISTANCE: f32 = 14.0;
+
+/// Whether the dragged tab belongs to a window whose strip is `bar` high and `width` wide, with
+/// the pointer at `(x, y)` in that window. It joins on the strip itself and, once `docked`, stays
+/// until the pointer is the tear-off distance away, so it does not flicker at the edge.
+pub fn docks(x: f32, y: f32, width: f32, bar: f32, docked: bool) -> bool {
+    if !(x >= 0.0 && x < width) {
+        return false;
+    }
+    if docked {
+        !torn(y, 0.0, bar)
+    } else {
+        y >= 0.0 && y < bar
+    }
+}
+
+/// Where the top left of the window that follows the pointer goes, in screen pixels, so that its
+/// tab stays under the held point. `pointer` and `inset` (from the window's rectangle to its
+/// client area) are in screen pixels; `tab` (the tab's top left in the client area) and `grab`
+/// (where on the tab it is held) in logical ones, at `scale` pixels each.
+pub fn float_origin(
+    pointer: (i32, i32),
+    inset: (i32, i32),
+    tab: (f32, f32),
     grab: (f32, f32),
-    margin: f32,
     scale: f32,
 ) -> (i32, i32) {
-    let at = |origin: f32, pointer: f32, grab: f32| {
-        // Rounded half away from zero, as the system's own conversion; saturating, so a wild
-        // value from the platform is a far-away window and not a panic.
-        ((origin + pointer - grab - margin) * scale).round() as i32
+    let at = |pointer: i32, inset: i32, tab: f32, grab: f32| {
+        // `as` saturates and takes NaN to 0: a wild value is a far-away window, not a panic.
+        let held = ((tab + grab) * scale).round() as i32;
+        pointer.saturating_sub(held).saturating_sub(inset)
     };
     (
-        at(window.0, pointer.0, grab.0),
-        at(window.1, pointer.1, grab.1),
+        at(pointer.0, inset.0, tab.0, grab.0),
+        at(pointer.1, inset.1, tab.1, grab.1),
     )
+}
+
+/// The rectangle of a tab `size` (logical) held at `grab`, with the pointer at `pointer`.
+pub fn held_rect(pointer: (i32, i32), grab: (f32, f32), size: (f32, f32), scale: f32) -> Rect {
+    let px = |value: f32| (value * scale).round() as i32;
+    (
+        pointer.0.saturating_sub(px(grab.0)),
+        pointer.1.saturating_sub(px(grab.1)),
+        px(size.0),
+        px(size.1),
+    )
+}
+
+/// The rectangle `t` of the way from `a` to `b`.
+pub fn between(a: Rect, b: Rect, t: f32) -> Rect {
+    let t = t.clamp(0.0, 1.0);
+    let at = |a: i32, b: i32| {
+        let (a, b) = (f64::from(a), f64::from(b));
+        (a + (b - a) * f64::from(t)).round() as i32
+    };
+    (at(a.0, b.0), at(a.1, b.1), at(a.2, b.2), at(a.3, b.3))
+}
+
+/// The slot a tab from elsewhere takes in a strip of tabs `widths` wide (without it), when its
+/// left edge is at `left` and it is `width` wide: the tabs whose middle is left of its middle.
+pub fn visit_slot(widths: &[f32], gap: f32, left: f32, width: f32) -> usize {
+    let middle = left + width / 2.0;
+    lefts(widths, gap)
+        .iter()
+        .zip(widths)
+        .filter(|(left, width)| **left + **width / 2.0 < middle)
+        .count()
 }
 
 #[cfg(test)]
@@ -120,16 +173,54 @@ mod tests {
     }
 
     #[test]
-    fn the_ghost_sits_with_its_plate_under_the_held_point() {
-        // A 1.5x screen: window at (100, 50), pointer 40 px left of the window and 300 below,
-        // held 20 px in and 10 down on the tab, 12 px of margin around the plate.
+    fn the_floating_window_keeps_its_tab_under_the_pointer() {
+        // A 1.5x screen: pointer at (600, 400), the window's client 12 px inside its rectangle on
+        // the left and 0 on top, the tab 8 and 4 into the client area, held 20 in and 10 down.
         assert_eq!(
-            ghost_origin((100.0, 50.0), (-40.0, 300.0), (20.0, 10.0), 12.0, 1.5),
-            (42, 492)
+            float_origin((600, 400), (12, 0), (8.0, 4.0), (20.0, 10.0), 1.5),
+            (546, 379)
         );
         // Hostile platform values are numbers, not panics.
-        let far = ghost_origin((0.0, 0.0), (f32::MAX, f32::NAN), (0.0, 0.0), 0.0, 2.0);
-        assert_eq!(far, (i32::MAX, 0));
+        let far = float_origin(
+            (i32::MIN, 0),
+            (12, 0),
+            (f32::MAX, f32::NAN),
+            (0.0, 0.0),
+            2.0,
+        );
+        assert_eq!(far, (i32::MIN, 0));
+        assert_eq!(
+            held_rect((600, 400), (20.0, 10.0), (100.0, 32.0), 1.5),
+            (570, 385, 150, 48)
+        );
+    }
+
+    #[test]
+    fn a_tab_joins_on_the_strip_and_leaves_past_the_tear_distance() {
+        assert!(docks(10.0, 20.0, 800.0, 40.0, false));
+        assert!(!docks(10.0, 50.0, 800.0, 40.0, false));
+        assert!(docks(10.0, 50.0, 800.0, 40.0, true));
+        assert!(!docks(10.0, 81.0, 800.0, 40.0, true));
+        assert!(!docks(800.0, 20.0, 800.0, 40.0, true));
+        assert!(!docks(f32::NAN, 20.0, 800.0, 40.0, true));
+    }
+
+    #[test]
+    fn a_morph_runs_from_one_rectangle_to_the_other() {
+        let (a, b) = ((0, 0, 100, 40), (200, 100, 1000, 700));
+        assert_eq!(between(a, b, 0.0), a);
+        assert_eq!(between(a, b, 0.5), (100, 50, 550, 370));
+        assert_eq!(between(a, b, 7.0), b);
+        assert_eq!(between(a, b, f32::NAN).2, 0);
+    }
+
+    #[test]
+    fn a_visiting_tab_takes_the_slot_under_its_middle() {
+        let widths = [100.0, 100.0];
+        assert_eq!(visit_slot(&widths, 4.0, -300.0, 100.0), 0);
+        assert_eq!(visit_slot(&widths, 4.0, 10.0, 100.0), 1);
+        assert_eq!(visit_slot(&widths, 4.0, 120.0, 100.0), 2);
+        assert_eq!(visit_slot(&[], 4.0, 0.0, 100.0), 0);
     }
 
     #[test]
