@@ -44,28 +44,13 @@ NEXT: U3 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane U -Uni
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
 
-## U3: tab styles, Settings hover, palette icon, sideways scrollbar (2026-12-03, PARTIAL: usage limit)
+## U3: tab look, Settings hover, palette icon, sideways scrollbar (2026-12-03)
 
-- **Item 15 cause (§6):** `hover_tween` wrapped the whole row in `with_animation` whose key changes at each hover change, so the row's state was reset and `on_hover(false)` never came (the X6 Z2 fault). Fix: `hover_fill` in `components/hover_tween.rs` puts the fade on a layer of its own behind the content; the Settings sidebar uses it. It was the only caller.
-- **Item 16 (§7):** new `assets/icons/ui_palette.svg`, `Icon::Palette`; the sidebar's Appearance row uses it (`section_glyph` returns a path). No page-header icon exists in the code, so none was changed.
-- **Item 12 (§5):** both variants are in `tab_strip.rs`, picked by the env var `DISK_ATLAS_TAB_STYLE` (`a` joined with feet curves, no inactive fill and hairlines; `b` accent line). Default is A. NOT yet asked: no screenshots were looked at, no `ask.ps1 -Kind decide` sent, the env var is still there.
-- **Item 11 (§8):** `components/h_scrollbar.rs` (overlay, fade, drag, page on track click; 3 tests), wired into the Explorer list view for Details. The app had no vertical scrollbar to copy. Not looked at in the running app.
-- Checks: fmt, clippy `-D warnings` clean, focused tests passed. Driver `X:\disk-atlas-testing\y4-u\u3-shot.ps1` has a bug: pass `-Steps` as one array (`-Steps @('c:276,20','s:x')`).
+Built in one session (cut short by the usage limit) and finished in a second one.
 
-**Open.**
-- unverified: all of U3 by eye, dark and light (tabs A/B, Settings hover with fast exits, palette icon, scrollbar on a narrow window)
-- decision owed: A or B via `ask.ps1 -Kind decide` with screenshots, then remove the env var
-- unverified: Columns view and Recycle Bin scrollbar (Columns does not exist yet)
-
-```
-NEXT: U3 (resume: finish the checks above, ask A/B, then U4)
-MODEL: sonnet   ADVISOR: opus   EFFORT: medium
-```
-
-## U3: finished: driven by eye, tab look chosen (2026-12-03)
-
-Resumes the partial entry above.
-
+- **Item 15 cause (design §6):** `hover_tween` wrapped the whole row in `with_animation`, so a hover change reset the row's state. `hover_fill` in `components/hover_tween.rs` puts the fade on its own layer; the Settings sidebar uses it.
+- **Item 16 (§7):** new `assets/icons/ui_palette.svg`, `Icon::Palette`, used by the sidebar's Appearance row.
+- **Item 11 (§8):** `components/h_scrollbar.rs` (overlay, fade, drag, page on track click; 3 tests), wired into the Explorer's Details list.
 - **Seen in the running build** (non-elevated, lane profile, dark and light; screenshots in `X:\disk-atlas-testing\y4-u\shots\`):
   - *Tabs, the two variants asked about:* A was not joined (see the design's "Changes during build"); fixed first. Both variants: `u3-tabs-choice.png` (Transparency off), A with Transparency on: `g-night-glass.png`, `g-day-glass.png`.
   - *Settings hover:* reproduced on a build with the fix reverted (`k-sheet.png`, left), gone with it; hover still lights the row under the pointer.
