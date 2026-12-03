@@ -35,10 +35,10 @@ For B3:
 
 For B5: B0's carried `fsck.cramfs --extract` item is already done: F0 put it in `tools/y4/check-linux.sh` (`672af00`, on `dev`).
 
+Resume check (2026-12-03): nothing uncommitted in either worktree; the B1 commits are on `dev` and atlas-btrfs `main` (`d441ba1`); atlas-btrfs tests and clippy and the app's btrfs tests pass after the rebase on F1 (F1 is on `dev` now; B3 can use `run_crash_cuts`).
+
 **Open.**
 - unverified: `btrfs check --readonly` without a rebuild on images the writer changed (the extent tree does not know the new blocks yet; `^no-holes` has no rebuilt run either) -> B2
 - unverified: tree blocks copied into SYSTEM chunks (the chunk tree) only on synthetic volumes -> B2
 - unverified: crash cuts through F1's `run_crash_cuts` (F1 not on `dev`; B1 proves that no write touches the committed volume) -> B3
 - unverified: no fuzz run of the changed reader (all checksum kinds, both DUP stripes) or of the tree writer -> B3
-
-B1 resume check (2026-12-03): nothing uncommitted in either worktree; the B1 commits are on dev and atlas-btrfs main (d441ba1); atlas-btrfs tests, clippy and the app's btrfs tests pass after the rebase on F1.
