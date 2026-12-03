@@ -188,6 +188,7 @@ fn open_main_window_seeded(
     let main = match cx.open_window(options, |window, cx| {
         crate::state::index_trace::line(|| "window: platform window made".into());
         platform::window_icon::apply_current(window, cx);
+        platform::close_filter::allow(window);
         let workspace = cx.new(|cx| Workspace::new(window, cx));
         crate::state::index_trace::line(|| "window: workspace made".into());
         workspace

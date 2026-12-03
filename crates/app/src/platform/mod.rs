@@ -18,6 +18,7 @@
 
 pub mod accounts;
 pub mod clipboard;
+pub mod close_filter;
 pub mod com_thread;
 pub mod console;
 pub mod copy_file;
