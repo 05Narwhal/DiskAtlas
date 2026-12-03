@@ -50,14 +50,15 @@ The names layer in `atlas-xfs` `src/write/` (crate-private until X3): name and p
 
 Checks: 35 crate tests (hostile folder, attribute and inode blocks, refusals, trees of every form on three fixtures, a fragmented volume); clippy `--lib` with no features and with all targets and features, `fmt --check`, clean; outside, 11 images (`x2\x2-make.sh`, `x2-outside.sh`): `check-linux.sh xfs`, kernel mount with every reference file equal and the engine's tree equal to the manifest, kernel churn and full removal, `xfs_repair -n` clean after each (22 of 22). Details and the measured parent-pointer hash and placement: design "Changes during build", lane X unit X2.
 
-Carried from X0: the parent-pointer hash and placement are measured (done).
+Carried from X0: the parent-pointer hash and placement are measured and checked outside (done): the hash is `name_hash ^ low32(parent) ^ high32(parent)`; shortform up to about 10 links, one leaf to about 110, node form beyond (refused on write, as §6.3 allows). `xfs_db parent` equals the kernel's names for the engine's 31- and 101-link files, and `xfs_repair -n` rejects a damaged pointer by its hash.
 
 For the next units:
 - **X3**: first unit to rebase on F1 (`CheckReport`, `FileSystemWrite`, the row in `writable.rs`). Operations needed by the trait that `names.rs` already has: make file/folder/symlink, link, move, remove; set_mode/owner/times and xattr calls go through `attr.rs` (`set_attr`, `remove_attr`). Metadata only changes in memory until `write_back`; the log (X3) must wrap it as the notes of X1 say.
-- **X3**: refusals to write or to keep with Julian's yes (`ask.ps1 -Kind decide`): attribute forks past one leaf (about 100 hard links on one file), a folder block in pieces, folder blocks over 64 KiB, realtime, quotas on, external log.
+- **X3**: refusals to write or to keep with Julian's yes (`ask.ps1 -Kind decide`): a folder block in pieces, realtime, quotas on, external log. The node-form attribute fork (about 110 hard links on one file) stays refused: §6.3 allows it.
+- **X3**: no crash cut exists for X2's operations (no log yet); X3 owns every crash cut.
 
 **Open.**
 - unverified: crash cuts of the names operations (no log yet; `write_back` writes in place) -> X3
 - unverified: no fuzz run over the names parsers (`xfs_write` target) -> X3
 - unverified: no volume filled to its per-AG reserve and then worked on has been mounted by the kernel -> X3
-- missing: refusals not named by the design (attribute forks past one leaf, a folder block in pieces, folder blocks over 64 KiB, realtime, quotas on, external log): X3 writes them or keeps them with Julian's yes -> X3
+- missing: refusals not named by the design (a folder block in pieces, realtime, quotas on, external log): X3 writes them or keeps them with Julian's yes -> X3
