@@ -43,3 +43,21 @@ For the next units:
 - unverified: no fuzz run over the writer's parsers (the `xfs_write` target is X3's) -> X3
 - unverified: no volume the writer filled up to its per-AG reserve has been mounted by the kernel -> X3
 - missing: writing volumes the writer refuses at open though the design does not name them (quotas on, a realtime section, an external log): X3 writes them or keeps the refusals with Julian's yes (ask.ps1 -Kind decide) -> X3
+
+## X2: XFS inodes and names (2026-12-03), done
+
+The names layer in `atlas-xfs` `src/write/` (crate-private until X3): name and parent-pointer hashes, inode chunks (dense and sparse) with the inobt and finobt, v3 inode records, data forks in local, extent-list and BMBT form, folders in short, block, leaf and node form with their hash index, attributes in short and leaf form with remote values, parent pointers on every name, long symbolic links, and make, link, rename, move and remove of names. Merged into the crate's `main` (the unit's commits are `Y4 X2: …`; the last one, `f9943d2`, moves attribute values out to remote blocks when together they overflow a leaf). Nothing in the app changed. The session before this one ended without a hand-off: it had committed everything except that last change; this session finished and tested it, re-ran every outside check with the current code and wrote the notes. No trailer in any commit.
+
+Checks: 35 crate tests (hostile folder, attribute and inode blocks, refusals, trees of every form on three fixtures, a fragmented volume); clippy `--lib` with no features and with all targets and features, `fmt --check`, clean; outside, 11 images (`x2\x2-make.sh`, `x2-outside.sh`): `check-linux.sh xfs`, kernel mount with every reference file equal and the engine's tree equal to the manifest, kernel churn and full removal, `xfs_repair -n` clean after each (22 of 22). Details and the measured parent-pointer hash and placement: design "Changes during build", lane X unit X2.
+
+Carried from X0: the parent-pointer hash and placement are measured (done).
+
+For the next units:
+- **X3**: first unit to rebase on F1 (`CheckReport`, `FileSystemWrite`, the row in `writable.rs`). Operations needed by the trait that `names.rs` already has: make file/folder/symlink, link, move, remove; set_mode/owner/times and xattr calls go through `attr.rs` (`set_attr`, `remove_attr`). Metadata only changes in memory until `write_back`; the log (X3) must wrap it as the notes of X1 say.
+- **X3**: refusals to write or to keep with Julian's yes (`ask.ps1 -Kind decide`): attribute forks past one leaf (about 100 hard links on one file), a folder block in pieces, folder blocks over 64 KiB, realtime, quotas on, external log.
+
+**Open.**
+- unverified: crash cuts of the names operations (no log yet; `write_back` writes in place) -> X3
+- unverified: no fuzz run over the names parsers (`xfs_write` target) -> X3
+- unverified: no volume filled to its per-AG reserve and then worked on has been mounted by the kernel -> X3
+- missing: refusals not named by the design (attribute forks past one leaf, a folder block in pieces, folder blocks over 64 KiB, realtime, quotas on, external log): X3 writes them or keeps them with Julian's yes -> X3
