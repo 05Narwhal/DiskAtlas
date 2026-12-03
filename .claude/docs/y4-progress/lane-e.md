@@ -68,4 +68,13 @@ The first session of E2 ended without a hand-off after measuring only (its `meas
 - unverified: a new empty file whose first write starts beyond byte 60 goes straight to extents; the kernel's choice was not measured -> E5
 - unverified: a cluster that holds both a node and data blocks of one `bigalloc` file (the kernel may share) is kept when a node is released, not otherwise reasoned about -> E5
 - unverified: kernel-written `bigalloc` files with unwritten extents were converted on one image only (`e4bigfa`) -> E5
-- carried (not mine): E0's and E1's Open items for E3 and E5 stand as listed above (casefold on Kali's kernel, orphans, quotas, `mmp`, 1 KiB orphan file, `meta_bg` resized volumes, the app's `ext_mount` fuzz target, ext in the running app).
+- unverified: casefold folders checked only against an e2fsprogs-built image (`mke2fs -d`, `debugfs`, `e2fsck -fyD`), never a kernel's: the WSL kernel has no `CONFIG_UNICODE`; use Kali's stock kernel in QEMU as lane X does -> E3
+- unverified: `Ext::orphans()` (superblock chain and orphan file) never run on a volume with a real orphan -> E5
+- unverified: attribute values in their own inodes, `largedir`, `mmp` and block sizes other than 1 and 4 KiB are accepted at mount, never exercised on a real image -> E5
+- unverified: ext in the running app (listing, disk-strip shading, selection marks, the inode-number node ids) not looked at -> E5
+- unverified: the app's `fuzz/ext_mount` target not rebuilt or run since the switch to `atlas-ext` -> E5
+- missing: writing volumes with internal or project quotas (Julian e12030940367d1 "Write them too"): usage charged in the quota inodes inside each transaction; `write::refusal` refuses them until then -> E5
+- missing: writing `mmp` volumes (Julian e12030940367d1): sequence check and wait at open, updates while writable, clean at close; refused until then -> E5
+- unverified: 1 KiB-block volumes of 1 GiB made by `mke2fs` 1.47.4 have a 1 MiB orphan file this WSL kernel refuses to mount; E5's kernel checks need `-E orphan_file_size=256k`, smaller images or Kali's kernel -> E5
+- unverified: the allocator never run on `meta_bg` with `s_first_meta_bg` above 0 (resized volumes) or on block sizes other than 1 and 4 KiB (an uninitialised group that does not add up is refused, not guessed) -> E5
+- unverified: Julian's relicensing request relayed during E0 ("change high-value atlas-* packages like NTFS and APFS ... into the same GPL or later licence"): before editing, Z lists the existing atlas-* crates it proposes to relicense and gets Julian's OK on that list through ask.ps1, before Publish; already published MIT/Apache versions stay under their licence -> Z
