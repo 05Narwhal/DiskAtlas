@@ -42,3 +42,25 @@ Resume check (2026-12-03): nothing uncommitted in either worktree; the B1 commit
 - unverified: tree blocks copied into SYSTEM chunks (the chunk tree) only on synthetic volumes -> B2
 - unverified: crash cuts through F1's `run_crash_cuts` (F1 not on `dev`; B1 proves that no write touches the committed volume) -> B3
 - unverified: no fuzz run of the changed reader (all checksum kinds, both DUP stripes) or of the tree writer -> B3
+
+## B2: Btrfs space: extent tree, back-references, free space tree, chunks (2026-12-03)
+
+Done. `atlas-btrfs` branch `y4-b` (worktree `Libraries\Rust\atlas-btrfs-y4b`) fast-forwarded into `main`; facts and measurements: the B2 lines of `design/y4-writers.md` "Changes during build". Work is in `src/write/`: `space.rs` (the allocator `Space` and `settle`), `roots.rs` (trees by id, root items), `dataref.rs` (data extent items and inline references), `check::space` (the oracle: extent items against the trees' blocks, block group `used` against extent sizes, the free space tree against the gaps, `bytes_used`), and the chunk overlay in `txn.rs`. `Superblock` now carries `incompat` and `compat_ro`.
+
+- Proof (no rebuild of anything): `btrfs check --readonly --check-data-csum` passes on engine-edited default, xxhash, sha256, blake2, `^no-holes`, `-m dup -d dup` and `^block-group-tree` images after 1 to 6 chained transactions; after an edit that makes new metadata chunks (the chunk tree copied inside a SYSTEM chunk, device and dev-extent items, DUP stripes); on a fragmented image whose metadata group was stored as bitmaps. The kernel then mounts every edited image read-write, reads all files, writes and deletes 60 files, and `btrfs check` is clean. Both carried B1 items are closed.
+- Gates: `atlas-btrfs` `cargo test` (29 pass, 5 ignored: the image tests), clippy `-D warnings` with `--lib --tests --all-features` and clippy `--lib` with no features, fmt; app `cargo check --workspace` and `cargo test -p disk-atlas-lib btrfs`.
+- Unit tests: free-space range arithmetic (merge, split, overlap refused), the bitmap-to-extent rewrite, data reference ordering, and a kernel-image round trip of 40 reflinked data extents (ignored test, `DISK_ATLAS_BTRFS_REFLINK`).
+- Not public yet: no `Btrfs` write API. B3 builds the transaction commit on `Txn` + `Space` + `Roots`; the test-only superblock patch in `write/tests.rs` (`b2_edit_an_image`) shows the fields (`0x48` generation, `0x50` root, `0x58` chunk root, `0x78` bytes used, `0xA4` chunk root generation = the chunk root block's own, `0xC6`/`0xC7` levels, `0xD9` device item bytes used).
+
+For B3:
+- Call order: edit trees through `Txn` with `Roots::tree_mut(id)`; allocate data with `txn.alloc.alloc_data(len)`; `add_data_ref` / `drop_data_ref` and `release_data(at, len, fresh)`; `settle(&mut txn, &mut roots)` last (it also writes the root items and loops until stable); then `check::space(&txn, &trees, &roots, Some(txn.alloc.bytes_used()))` is the pre-write check. After settle: `txn.write_out`, flush, then the superblocks from `roots.get(1)`, `roots.get(3)`, `txn.alloc.bytes_used()`, `txn.alloc.device_used()`.
+- `settle` does not touch the csum tree, the file extent items, or the data bytes: those are B3's. Data written to a new chunk maps through `txn.copies(logical, len)` (chunks made in this transaction are in the overlay, not in `trees.chunks()`).
+- A new SYSTEM chunk is refused (`sys_chunk_array` would change): `NoSpace "the system block group is full"`.
+
+**Open.**
+- unverified: crash cuts and the 10-minute fuzz of the reader and writers (`btrfs_write` target) -> B3
+- unverified: data extent items and their references checked by `btrfs check` (needs the file extent items that make an extent reachable; B2 proves them with the oracle and the reflink round trip only) -> B3
+- missing: the superblock writer and the commit (`Btrfs` write API, log tree must be empty) -> B3
+- unverified: refusal of a volume with the free space cache v1 (`btrfs-nofst.img.zst`) is coded in `Space::load` but has no test -> B4
+- unverified: shared tree blocks, keyed and shared data back-references are refused with `unsupported` (no tests with a snapshot image) -> B4
+- missing: writing a volume without skinny metadata is refused (Julian asked, e120312344482d: refuse or write them too) -> Julian e120312344482d
