@@ -20,3 +20,24 @@ X1 starts after F1 is on `dev` (it was not at the end of X0).
 - unverified: the XFS parent-pointer attribute's hash and its leaf and node placement are not measured -> X2
 - missing: no wrapped-AGFL reference image (section 6.1 prints) -> X1
 - unverified: the F2FS kernel check runs in QEMU, not WSL (asked, e1202205944c2a) -> X6
+
+## X1: XFS space (2026-12-03), done
+
+`atlas-xfs` `src/write/` (crate-private until X3): AG headers (AGF, AGFL with its wrap, AGI checked), the bnobt, cntbt, rmapbt (overlapping) and refcountbt with splits, merges and redistribution, free-list refill and trim, allocate / free / share across AGs with reflink counts, busy extents, superblock free count, the writer's own space check. Merged into the crate's `main` (also a separate commit for the pending 26.0.3-a bump). Nothing in the app changed.
+
+Went ahead of F1: no piece of F1 is used.
+
+Checks: 23 crate tests on kernel-made fixtures (every node's keys compared, byte round trip, random use that returns to the start, hostile damage with checksums put right); clippy on the library without features (the rule 2 lints) and with all targets; outside, `tools/y4/check-linux.sh xfs` and `xfs_repair -n` plus a kernel mount, read back and kernel churn on eight images, and on four images left with two-level trees and a wrapped free list the kernel's own churn and 300 range lookups (details and the accepted messages: design "Changes during build", lane X unit X1). Scripts: `X:\disk-atlas-testing\y4-x\x1-{outside,hold,hold-kernel,more}.sh`, `x1-fsmap.py`; images under `x1\` are made again by the `stress_an_image` test (`XFS_STRESS_IMAGE`, `XFS_STRESS_HOLD`).
+
+Carried from X0: the wrapped-AGFL reference is done (`xfs\churn.img`, `measure-xfs4-agfl.sh`, crate fixture `w_churn`).
+
+Julian's answer e1202205944c2a: "Use the QEMU kernel" (X6, X8: `qemu-run.sh`).
+
+For the next units:
+- **X2**: `Space::{allocate, free, share, shared}` take packed block numbers, an owner and a file offset with `OFF_ATTR` / `OFF_BMBT` / `OFF_UNWRITTEN` (`write/shapes.rs`). The AGI is only checked; inode trees are X2's, and the generic B+tree (`write/btree.rs`, `Shape`) takes per-AG trees with 56 byte headers (inobt and finobt fit; BMBT has long headers and does not).
+- **X3**: `Space::write_back` is the placeholder for the logged commit: `Buffers::dirty` gives old and new bytes, `Buffers::stale` the blocks needing a cancel record; set the LSNs; call `sync_super` at close; a failed operation must `discard`. `Space::check` returns strings: map them to F1's `CheckReport`. The fuzz target `xfs_write` must reach `write/`.
+
+**Open.**
+- unverified: crash cuts of the space operations; there is no log yet and `write_back` writes in place -> X3
+- unverified: no fuzz run over the writer's parsers (the `xfs_write` target is X3's) -> X3
+- unverified: no volume the writer filled up to its per-AG reserve has been mounted by the kernel -> X3
