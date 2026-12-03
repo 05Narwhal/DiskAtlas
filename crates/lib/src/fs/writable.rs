@@ -85,6 +85,15 @@ pub const WRITERS: &[WriterRow] = &[
         open_writable: open_btrfs,
         experimental_note: None,
     },
+    // Y4 X3: the Linux kernel mounts what the writer leaves (also after a cut during a write,
+    // which its log replays) and xfs_repair -n accepts it. Only version 5 volumes without
+    // quotas, a realtime section or an external log are opened; the others stay read-only.
+    WriterRow {
+        format: "XFS",
+        content: Content::Xfs,
+        open_writable: open_xfs,
+        experimental_note: None,
+    },
 ];
 
 fn open_hfs(target: Arc<dyn BlockTarget>, utc_offset_secs: i32) -> Result<Arc<dyn FileSystem>> {
@@ -107,6 +116,11 @@ fn open_ntfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>
 
 fn open_btrfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
     Ok(Arc::new(crate::fs::btrfs::mount_writable(target)?))
+        experimental_note: None,
+    },
+fn open_xfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
+    let opts = atlas_xfs::WriteOptions::default();
+    Ok(Arc::new(atlas_xfs::mount_writable(target, opts)?))
 }
 
 /// An APFS container has one writer for all its volumes, so one volume cannot
@@ -515,7 +529,7 @@ mod tests {
     fn the_writer_rows_are_the_listed_formats_and_each_one_is_dispatched() {
         assert_eq!(
             writable_formats(),
-            ["HFS", "HFS+", "HFSX", "NTFS", "APFS", "Btrfs"]
+            ["HFS", "HFS+", "HFSX", "NTFS", "APFS", "Btrfs", "XFS"]
         );
         for row in WRITERS {
             let target: Arc<dyn BlockTarget> = Arc::new(MemTarget::new(vec![0; 4096]));
