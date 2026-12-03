@@ -65,16 +65,18 @@ Done, subject to the advisor's moment 3 (below). Facts under `design/y4-writers.
 - Outside: `fsck.fat -n` + kernel read-back (213 files, sizes and SHA-256 equal) on `mkfs.fat` 12/16/32 and on copies of the five Windows references (stale FSInfo put right, 4 KiB sectors included); `fsck.fat -a` then `-n` clean on 18 cut images; `check-linux.sh fat --replay`. Windows `check-win`: **CLEAN** on `f2-mkfs-fat12/16/32` and `f2-ref-fat12`, `-fat16`, `-fat32`, `-fat32-small-clusters` (`X:/disk-atlas-testing/y4-queue/summary.md`, 2026-12-03 15:43 and 15:44).
 - App: `fs/bin_fat_tests.rs` mounts `atlas_fat::write` and runs `trash_dir_in` for each `BinHost` (move to bin, restore, empty), re-read with the reader: passes. Workspace clippy `--all-targets --all-features -D warnings` clean (only a future-incompat note about `proc-macro-error2`).
 - Question: e12031514389ed (a rename cut between the new and the old entries): **keep new-entries-first**; the repair keeps the item under one name.
+- Closed carried items: the OEM code page (e1203123316258: CP437, `names::oem_byte`) and the stale FAT32 FSInfo (an image written on each of the five Windows FAT references, the 4 KiB one included, passes `fsck.fat -n` and the read-back; the count is put right at close).
+- Windows' check of the cuts: 18 crash-cut images, each after the documented replay (`fsck.fat -a`, then `-n` clean), are wrapped and queued as `f2-cut-fat*` with `dirty: false` and the untouched files, among them the new-entries-first rename and move cuts (`rename-longer`, `move-across-folders`); a scratch copy of `ref-fat32-4kn.vhdx` gets the written bytes (admin job e12031717216b6, script `X:/disk-atlas-testing/y4-f/write-4kn.ps1`) and `f2-ref-fat32-4kn.expect.json` is queued. **The admin runner process died at 17:07** (heartbeat stale, pid 50284 gone), so neither job has run; `check-win` is asked behind it (e120317330083d). F2 is **done pending check-win** (the 7 earlier images are CLEAN). The `f2-mkfs-*` expectations do not ask `MiXed.Txt`'s short name (Windows reports the alias on these volumes and the long name on its own: the same name; measured); `check-win.ps1` itself is unchanged since F0.
 - Advisor: 2 (earlier session), moment 3 (this session).
 
 **Open.**
+- unverified: Windows' check of the 18 replayed cut images (rename and move cuts included) and of `ref-fat32-4kn` written by atlas-fat is queued, not run (admin runner down at 17:07; jobs e12031717216b6, e120317330083d) -> chkdsk
+- unverified: the Linux freedesktop and shared-format bins are proven on a real FAT writer; each of the others is still proven on a fake volume: ext -> E5, XFS -> X3, Btrfs -> B3, UDF -> X4 (an app-side test like `fs/bin_fat_tests.rs` on that writer: move to bin, restore, empty)
 - unverified: `check-win.ps1`'s BitLocker unlock (`password` in expect.json) is written but not driven -> F4
 - missing: the app wires `BinContext` (the owner setting "Owner for new files on Linux formats", the user's SID, the host) into the delete path; F1 defaults it (1000:1000, no SID) -> F4
 - unverified: a FAT volume marked not cleanly unmounted is refused for writing (lead decision); F4's confirmation text and "run Windows' disk check first" message cover it -> F4
-- unverified: `chkdsk /f` on the "item under both names" cut (new-entries-first) is not measured, only `fsck.fat -a` -> F4
-- unverified: the 4 KiB-sector Windows reference (`ref-fat32-4kn`) is checked on Linux only, not in `check-win` -> F4
 
 ```
-NEXT: F3 (exFAT writer)
+NEXT: F3 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F3)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
