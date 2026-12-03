@@ -59,6 +59,55 @@ use crate::theme::{
     scale::{elevation, radius, size, space, text},
 };
 
+/// The two looks of the tab row Julian is choosing between (Y4 U3, app design §5); the
+/// environment variable `DISK_ATLAS_TAB_STYLE` (`a` or `b`) picks one, and goes with the answer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TabStyle {
+    /// The active tab joins the toolbar: feet curves, no fill on the others, separators.
+    Joined,
+    /// The tabs as they are, flatter, with the accent as a line along the active one's top.
+    Accent,
+}
+
+fn tab_style() -> TabStyle {
+    match std::env::var("DISK_ATLAS_TAB_STYLE").as_deref() {
+        Ok("b" | "B") => TabStyle::Accent,
+        _ => TabStyle::Joined,
+    }
+}
+
+/// The radius of the inverse curves at the active tab's feet.
+const FOOT: f32 = 8.0;
+
+/// A foot of the joined tab: the corner of a square, left of the plate (`left`) or right of it,
+/// that the plate's edge and the toolbar's top enclose.
+fn foot(left: bool, colour: gpui::Hsla) -> impl IntoElement + gpui::Styled {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let r = FOOT;
+            let at = |x: f32, y: f32| {
+                point(
+                    bounds.origin.x + px(if left { x } else { r - x }),
+                    bounds.origin.y + px(y),
+                )
+            };
+            let mut path = gpui::PathBuilder::fill();
+            path.move_to(at(r, 0.0));
+            path.line_to(at(r, r));
+            path.line_to(at(0.0, r));
+            path.curve_to(at(r, 0.0), at(0.9 * r, 0.9 * r));
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, colour);
+            }
+        },
+    )
+    .absolute()
+    .w(px(FOOT))
+    .h(px(FOOT))
+}
+
 /// How near a viewport edge a dragged tab scrolls the strip, and how often it steps.
 const EDGE_ZONE: f32 = 24.0;
 const EDGE_PERIOD: Duration = Duration::from_millis(300);
@@ -966,7 +1015,7 @@ impl TabStrip {
         let animation = motion::timing_for(motion::QUICK, reduced).animation();
         // Hover lightens an inactive tab half way to the active fill; the active one has no hover.
         let hover_fill = crate::theme::colors::mix(colors.tab_inactive, colors.chrome, 0.5);
-        let fill = if item.active {
+        let fill = if item.active || tab_style() == TabStyle::Joined {
             None
         } else {
             Some(colors.tab_inactive)
@@ -1527,17 +1576,74 @@ impl Render for TabStrip {
             busy = true;
         }
         self.shown = shown;
+        let style = tab_style();
         let plate = shown.map(|span| {
-            div()
+            let plate = div()
                 .absolute()
                 .top_0()
                 .left(px(span.left))
                 .w(px(span.width))
                 // Down to the row's bottom edge, so the active tab joins the toolbar below it.
                 .h(px(strip_height()))
-                .rounded_t(radius::row())
-                .bg(colors.chrome)
+                .bg(colors.chrome);
+            match style {
+                TabStyle::Joined => plate.rounded_t(radius::row()),
+                TabStyle::Accent => plate.rounded_t(px(3.)).child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(px(2.))
+                        .rounded_t(px(3.))
+                        .bg(colors.mark),
+                ),
+            }
         });
+        // The joined look's feet, and a hairline between two tabs that are both at rest.
+        let mut extras: Vec<AnyElement> = Vec::new();
+        if style == TabStyle::Joined {
+            if let Some(span) = shown {
+                let top = px(strip_height() - FOOT);
+                extras.push(
+                    foot(true, colors.chrome)
+                        .left(px(span.left - FOOT))
+                        .top(top)
+                        .into_any_element(),
+                );
+                extras.push(
+                    foot(false, colors.chrome)
+                        .left(px(span.left + span.width))
+                        .top(top)
+                        .into_any_element(),
+                );
+            }
+            let layout = self.layout.borrow();
+            for pair in self.items.windows(2) {
+                let [a, b] = pair else { continue };
+                let moving = self.drag.is_some() || self.visit.is_some();
+                if a.active || b.active || moving {
+                    continue;
+                }
+                let hovered = |id| self.hover.get(&id).copied() == Some(true);
+                if hovered(a.id) || hovered(b.id) {
+                    continue;
+                }
+                if let Some(end) = layout.tabs.get(&a.id) {
+                    let x = f32::from(end.origin.x + end.size.width - content.origin.x) + gap / 2.0;
+                    extras.push(
+                        div()
+                            .absolute()
+                            .left(px(x - 0.5))
+                            .top(px((strip_height() - 16.0) / 2.0))
+                            .w(px(1.))
+                            .h(px(16.))
+                            .bg(colors.line)
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
 
         // The strip's own measure, and the pointer listeners while a button is down on a tab.
         let listening = self.press.is_some() || self.drag.is_some();
@@ -1611,6 +1717,7 @@ impl Render for TabStrip {
             })
             .child(content_canvas)
             .children(plate)
+            .children(extras)
             .children(children);
         let viewport_layout = Rc::clone(&self.layout);
         let viewport_canvas = canvas(

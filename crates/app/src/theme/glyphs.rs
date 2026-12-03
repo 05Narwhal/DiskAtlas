@@ -196,6 +196,7 @@ ui_icons! {
     NewWindow => "new_window",
     Open => "open",
     OpenWith => "open_with",
+    Palette => "palette",
     Paste => "paste",
     Pin => "pin",
     Plus => "plus",

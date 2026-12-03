@@ -691,6 +691,8 @@ pub struct Explorer {
     /// Focus of the "Clear filters" button, a tab stop while it is shown.
     clear_focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    /// The sideways scrollbar over the list's bottom edge (Y4 U3).
+    h_scrollbar: Entity<crate::components::h_scrollbar::HScrollbar>,
     focus: FocusHandle,
     /// The folder the scroll position belongs to.
     shown: Option<(SourceId, NodeId)>,
@@ -901,6 +903,11 @@ impl Explorer {
                 },
             ),
         ];
+        let scroll = UniformListScrollHandle::new();
+        let h_scrollbar = {
+            let handle = scroll.0.borrow().base_handle.clone();
+            cx.new(|_| crate::components::h_scrollbar::HScrollbar::new(handle))
+        };
         Self {
             listing,
             view,
@@ -937,7 +944,8 @@ impl Explorer {
             folder_cache: FolderCache::default(),
             size_fades: Default::default(),
             clear_focus: cx.focus_handle().tab_stop(true),
-            scroll: UniformListScrollHandle::new(),
+            scroll,
+            h_scrollbar,
             focus: cx.focus_handle(),
             shown: None,
             scroll_memory: Default::default(),
@@ -5876,6 +5884,7 @@ impl Render for Explorer {
             })
             .children(plate)
             .child(list)
+            .when(!icons, |area| area.child(self.h_scrollbar.clone()))
             .children(self.marquee_overlay(&colors, cx))
             .children(self.drop_here_overlay(&colors, cx))
             .children(self.spread_overlay(window, cx))

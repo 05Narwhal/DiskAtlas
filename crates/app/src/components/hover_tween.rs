@@ -13,16 +13,16 @@
 //
 // See the LICENSE file for the full license text.
 
-//! A tweened hover (y2 U2). GPUI's `.hover()` switches at once; [`hover_tween`] cross-fades the
-//! background between its resting and hovered colour over `motion::QUICK` (at once with reduced
+//! A tweened hover (y2 U2). GPUI's `.hover()` switches at once; [`hover_fill`] cross-fades a
+//! background layer between its resting and hovered colour over `motion::QUICK` (at once with reduced
 //! motion). Use it for buttons, rows and tabs.
 //!
 //! The hover state lives in keyed element state, so the caller keeps no field. Nothing animates
 //! until the pointer has first crossed the element, so a freshly drawn element never flashes.
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Hsla, InteractiveElement, IntoElement, Stateful,
-    StatefulInteractiveElement, Styled, Window,
+    Animation, AnimationExt, AnyElement, App, Hsla, InteractiveElement, IntoElement, Pixels,
+    Styled, Window, div,
 };
 
 use crate::theme::colors::mix;
@@ -42,26 +42,26 @@ pub fn tween_colour(from: Hsla, to: Hsla, t: f32) -> Hsla {
     mix(from, to, t)
 }
 
-/// `element` with `rest` as its background, fading to `over` while the pointer is on it. The
-/// element needs its own id (it is a `Stateful`); `name` and `index` name the state and the animation:
-/// unique per element (the name for the kind, the index for the sibling).
-pub fn hover_tween<E>(
-    element: Stateful<E>,
+/// A hover fill as a layer of its own: the listener to put on the element (which needs a stable id
+/// and `.relative()`) and the layer to add as its first child, behind the content. The layer
+/// fades between `rest` and `over`; `radius` is the element's corner radius. The fade must not
+/// wrap the element itself: an animation wrapper's key is part of the ids under it, so wrapping
+/// the element gave it fresh state at every hover change and a pointer that left before moving
+/// again never got `on_hover(false)` (X6 Z2, Y4 U3 item 15). `name` and `index` name the state and
+/// the animation: unique per element.
+pub fn hover_fill(
     name: &'static str,
     index: usize,
     rest: Hsla,
     over: Hsla,
+    radius: Pixels,
     window: &mut Window,
     cx: &mut App,
-) -> AnyElement
-where
-    E: gpui::Element + InteractiveElement + gpui::Styled + IntoElement + 'static,
-    Stateful<E>: StatefulInteractiveElement + gpui::Styled + IntoElement,
-{
+) -> (impl Fn(&bool, &mut Window, &mut App) + 'static, AnyElement) {
     let state = window.use_keyed_state((name, index), cx, |_, _| HoverState::default());
     let now = *state.read(cx);
     let writer = state.clone();
-    let element = element.on_hover(move |over, _, cx| {
+    let listener = move |over: &bool, _: &mut Window, cx: &mut App| {
         writer.update(cx, |s, cx| {
             if s.over != *over {
                 *s = HoverState {
@@ -71,23 +71,30 @@ where
                 cx.notify();
             }
         });
-    });
+    };
+    let layer = div()
+        .id("hover-fill")
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .rounded(radius);
     let (from, to) = if now.over { (rest, over) } else { (over, rest) };
-    if !now.touched {
-        return element.bg(rest).into_any_element();
-    }
-    let reduced = motion::reduced(cx);
-    if reduced {
-        return element.bg(to).into_any_element();
-    }
-    let animation: Animation = motion::QUICK.animation();
-    element
-        .with_animation(
-            (name, index * 2 + usize::from(now.over)),
-            animation,
-            move |element, t| element.bg(tween_colour(from, to, t)),
-        )
-        .into_any_element()
+    let layer = if !now.touched {
+        layer.bg(rest).into_any_element()
+    } else if motion::reduced(cx) {
+        layer.bg(to).into_any_element()
+    } else {
+        let animation: Animation = motion::QUICK.animation();
+        layer
+            .with_animation(
+                (name, index * 2 + usize::from(now.over)),
+                animation,
+                move |layer, t| layer.bg(tween_colour(from, to, t)),
+            )
+            .into_any_element()
+    };
+    (listener, layer)
 }
 
 #[cfg(test)]

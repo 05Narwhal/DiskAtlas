@@ -181,18 +181,19 @@ pub fn section_from_key(word: &str) -> Option<Section> {
 
 /// The glyph before a section's name. The legend's kind glyphs are the only ones there are
 /// today; they are drawn in `ink2`, not in their tints.
-const fn section_glyph(section: Section) -> Glyph {
+const fn section_glyph(section: Section) -> &'static str {
     match section {
-        Section::General => Glyph::Application,
-        Section::Appearance => Glyph::Picture,
-        Section::Browsing => Glyph::Folder,
-        Section::FolderSizes => Glyph::Archive,
-        Section::Disks => Glyph::DiskImage,
-        Section::QuickLook => Glyph::Movie,
-        Section::Copying => Glyph::Document,
-        Section::Keyboard => Glyph::Code,
-        Section::Extensions | Section::Advanced => Glyph::Font,
-        Section::About => Glyph::Other,
+        Section::General => Glyph::Application.path(),
+        // The UI set's palette (Y4 U3), not a picture.
+        Section::Appearance => crate::theme::Icon::Palette.path(),
+        Section::Browsing => Glyph::Folder.path(),
+        Section::FolderSizes => Glyph::Archive.path(),
+        Section::Disks => Glyph::DiskImage.path(),
+        Section::QuickLook => Glyph::Movie.path(),
+        Section::Copying => Glyph::Document.path(),
+        Section::Keyboard => Glyph::Code.path(),
+        Section::Extensions | Section::Advanced => Glyph::Font.path(),
+        Section::About => Glyph::Other.path(),
     }
 }
 
@@ -1955,8 +1956,26 @@ impl SettingsView {
             .children(shown.iter().enumerate().map(|(index, (section, count))| {
                 let section = *section;
                 let selected = section == current;
+                // The hover fades in and out (y2 U2), on a layer of its own behind the content, so
+                // the row's state survives the change (Y4 U3).
+                let hover = (!selected).then(|| {
+                    crate::components::hover_tween::hover_fill(
+                        "settings-section-hover",
+                        index,
+                        gpui::transparent_black(),
+                        colors.hover,
+                        radius::row(),
+                        window,
+                        cx,
+                    )
+                });
+                let (on_hover, fill) = match hover {
+                    Some((listener, fill)) => (Some(listener), Some(fill)),
+                    None => (None, None),
+                };
                 let row = div()
                     .id(("settings-section", index))
+                    .relative()
                     .flex()
                     .flex_row()
                     .items_center()
@@ -1976,11 +1995,13 @@ impl SettingsView {
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.select_section(section, cx);
                     }))
+                    .when_some(on_hover, |row, listener| row.on_hover(listener))
                     .text_size(text::BODY.size)
                     .text_color(if selected { colors.ink } else { colors.ink2 })
+                    .children(fill)
                     .child(
                         svg()
-                            .path(section_glyph(section).path())
+                            .path(section_glyph(section))
                             .flex_none()
                             .size(SECTION_GLYPH)
                             .text_color(colors.ink2),
@@ -2004,16 +2025,7 @@ impl SettingsView {
                 if selected {
                     row.bg(colors.hover).into_any_element()
                 } else {
-                    // The hover fades in and out (y2 U2).
-                    crate::components::hover_tween::hover_tween(
-                        row,
-                        "settings-section-hover",
-                        index,
-                        gpui::transparent_black(),
-                        colors.hover,
-                        window,
-                        cx,
-                    )
+                    row.into_any_element()
                 }
             }))
     }

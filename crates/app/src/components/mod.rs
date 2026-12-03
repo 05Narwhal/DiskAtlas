@@ -28,6 +28,7 @@ pub mod details;
 pub mod disk_strip;
 pub mod drag_ghost;
 pub mod file_row;
+pub mod h_scrollbar;
 pub mod handler_pane;
 pub mod hover_tween;
 pub mod html_pane;
