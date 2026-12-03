@@ -56,3 +56,25 @@ Part 1 of F2: **not done**. The writer exists and passes the first outside check
 - unverified: `check-win.ps1`'s BitLocker unlock (`password` in expect.json) is written but not driven -> F4
 - missing: the app wires `BinContext` (the owner setting "Owner for new files on Linux formats", the user's SID, the host) into the delete path; F1 defaults it (1000:1000, no SID) -> F4
 - unverified: a FAT volume marked not cleanly unmounted is refused for writing (lead decision above); F4's confirmation text and "run Windows' disk check first" message cover it -> F4
+
+## F2: FAT12/16/32 writer, part 2 and hand-off (2026-12-03)
+
+Done, subject to the advisor's moment 3 (below). Facts under `design/y4-writers.md` "Changes during build" (the F2 "part 2" line and the replay line). The session after part 1 ended without a hand-off; this one checked what it left (all committed, both trees clean) and wrote this entry.
+
+- `atlas-fat` (Libraries/Rust/atlas-fat): **`main` = 7cf5fe8 = branch `y4-f`** (fast-forwarded; no trailer; both clippy gates clean, `cargo test --lib` 35 passed, 5 ignored outside-checker tests). `write::check` (Leftover vs Damage), cuts in all three `CutMode`s with an exact judge on FAT12/16/32, `create-large` and `many-files` on FAT16/32 (FAT12 cannot hold them: it gets 300 files), attributes and times, bulk FAT reads (10 000 small files 5.9 s to 0.38 s), fuzz target `fat_write` (601 s, 15 683 runs, no finding).
+- Outside: `fsck.fat -n` + kernel read-back (213 files, sizes and SHA-256 equal) on `mkfs.fat` 12/16/32 and on copies of the five Windows references (stale FSInfo put right, 4 KiB sectors included); `fsck.fat -a` then `-n` clean on 18 cut images; `check-linux.sh fat --replay`. Windows `check-win`: **CLEAN** on `f2-mkfs-fat12/16/32` and `f2-ref-fat12`, `-fat16`, `-fat32`, `-fat32-small-clusters` (`X:/disk-atlas-testing/y4-queue/summary.md`, 2026-12-03 15:43 and 15:44).
+- App: `fs/bin_fat_tests.rs` mounts `atlas_fat::write` and runs `trash_dir_in` for each `BinHost` (move to bin, restore, empty), re-read with the reader: passes. Workspace clippy `--all-targets --all-features -D warnings` clean (only a future-incompat note about `proc-macro-error2`).
+- Question: e12031514389ed (a rename cut between the new and the old entries): **keep new-entries-first**; the repair keeps the item under one name.
+- Advisor: 2 (earlier session), moment 3 (this session).
+
+**Open.**
+- unverified: `check-win.ps1`'s BitLocker unlock (`password` in expect.json) is written but not driven -> F4
+- missing: the app wires `BinContext` (the owner setting "Owner for new files on Linux formats", the user's SID, the host) into the delete path; F1 defaults it (1000:1000, no SID) -> F4
+- unverified: a FAT volume marked not cleanly unmounted is refused for writing (lead decision); F4's confirmation text and "run Windows' disk check first" message cover it -> F4
+- unverified: `chkdsk /f` on the "item under both names" cut (new-entries-first) is not measured, only `fsck.fat -a` -> F4
+- unverified: the 4 KiB-sector Windows reference (`ref-fat32-4kn`) is checked on Linux only, not in `check-win` -> F4
+
+```
+NEXT: F3 (exFAT writer)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
