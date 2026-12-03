@@ -62,3 +62,22 @@ For the next units:
 - unverified: no fuzz run over the names parsers (`xfs_write` target) -> X3
 - unverified: no volume filled to its per-AG reserve and then worked on has been mounted by the kernel -> X3
 - missing: refusals not named by the design (a folder block in pieces, realtime, quotas on, external log): X3 writes them or keeps them with Julian's yes -> X3
+
+## X3: XFS log, operations, check, app row (2026-12-03), NOT DONE (usage limit; first part built)
+
+Julian's answers: e1203123148658 and e1203123534066: **keep refusing** quotas on, a realtime section, an external log, and a folder block in pieces (all four X2 refusals are settled; nothing more to write for them).
+
+Built (crate `atlas-xfs`, worktree `Libraries\Rust\atlas-xfs-y4x`, branch `y4-x`, one commit "Y4 X3 (in progress)", not yet in the crate's `main`; no trailer): `write/log.rs` (record and item format measured from kernel logs, forward-only head, wrap with fill, own replay of buffer items marked with an own transaction type), `Space::{recover, commit}`, `Buffers::log_items`, `Geo` log fields (stripe unit padded records, refusals), `tests_log.rs` (`log_an_image`, `inspect_an_image`, ignored, env `XFS_LOG_IMAGE`, `XFS_LOG_STAGE` 1 log only, 2 in place, 3 clean). Scripts and notes: `X:\disk-atlas-testing\y4-x\x3\` (`m7-kernel-replay.sh` runs `xfs_logprint -t`, a kernel mount and `xfs_repair -n` on `log1..3.img`).
+
+Measured (for the design's "Changes during build", not yet written there): record header 512 bytes, checksum is CRC32C over the first 328 bytes (crc field zeroed) then the stamped data, stored little-endian; items are little-endian, op headers big-endian; buffer type goes in `blf_flags` bits 11+ (AGF 5, AGFL 6, AGI 7, btree 4, inode 8 + INODE_BUF 1, dir block 10, data 11, free 12, leaf1 13, leafn 14, da node 15, attr leaf 16, remote 17, symlink 9, sb 18); the kernel's unmount op has length 0 (mkfs: 8); a log whose last block is cycle 0 needs block 0 at cycle 1 (so a first wrap fills the rest of the log with the cycle); sect4k image has log stripe unit 4096, records padded to 8 blocks.
+
+State when stopped: `xfs_logprint` parses my record fine; the kernel mount reports "Torn write (CRC failure) detected at log block 0x2b75": my record checksum is wrong. Likely cause: for an unpadded record (`log_unit` 1) the checksum must cover only `h_len` bytes of data, I checksum the data padded to whole blocks (`Log::pack`, and the same in `Log::record`). Fix that first, then re-run `m7-kernel-replay.sh`: stage 1 must show the kernel replaying the files, stage 2 and 3 clean. Stages 2/3 already mount with all files; the `sb_ifree` line is the unwritten counters (`sync_super` is X3's close).
+
+Left for the next X3 session, in the advisor's order: (1) fix the checksum, kernel replay proof on default and sect4k; (2) `FileSystemWrite` impl and `mount_writable` in `atlas-xfs` (file data writer: allocate runs, write blocks directly, flush, then commit; overwrite; rename needs the old parent and name: remember them from lookups and listings, parent pointers or ".." as fallbacks; `check` mapped from `Space::check` to `CheckReport`; `close` = `sync_super` then commit; poison the writer after a failed commit); (3) crash cuts with the testkit (`judge` = `mount_writable` on the cut image, which recovers, then check and read back; all three `CutMode`s); (4) the row in `fs/writable.rs`, probe line, `state/sources/writing.rs` lines (F4 is the owner; check it is on `dev`); (5) `xfs_write` fuzz target and 10 minutes in WSL; (6) outside matrix on default, reflink0, rmapbt0, finobt0, sect4k and a volume filled to the per-AG reserve and worked on; (7) the design's "Changes during build" block for X3. Then fast-forward the crate branch into `main`.
+
+**Open.**
+- missing: the log checksum is wrong for the kernel (see above), so the log cannot be called working -> X3
+- missing: the `FileSystemWrite` implementation, `mount_writable`, `check` mapping, the app row and probe line -> X3
+- unverified: crash cuts of the space and names operations (the log exists, the cuts are not run) -> X3
+- unverified: no fuzz run over the writer's parsers (`xfs_write` target, including the new log replay parser) -> X3
+- unverified: no volume filled to its per-AG reserve and then worked on has been mounted by the kernel -> X3
