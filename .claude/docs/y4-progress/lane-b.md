@@ -66,3 +66,22 @@ for B3:
 - unverified: the refusal of an older volume (no skinny metadata; Julian e120312344482d: "Refuse writing", message "writing an older Btrfs volume (without skinny metadata): write it on Linux") is coded in `Space::load` but has no test image -> B4
 - unverified: refusal of a volume with the free space cache v1 (`btrfs-nofst.img.zst`) is coded in `Space::load` but has no test -> B4
 - unverified: shared tree blocks, keyed and shared data back-references are refused with `unsupported` (no tests with a snapshot image) -> B4
+
+## B3: Btrfs commit, operations, check, app row, fuzz (2026-12-03) - NOT STARTED (usage limit)
+
+No code written; both worktrees clean. Reading done, for the next session:
+- Trait to implement: `atlas_fs_core::fs::FileSystemWrite` (`atlas-fs-core/src/fs.rs` ~1148; `write_support`, `create_dir[_as]`, `create_file[_with]`, `overwrite`, `rename`, `remove`, `check_name`, `link`/`remove_name`, `create_link`, `set_times`, `set_mode`, `set_owner`, `write_xattr`/`remove_xattr`, `check`, `close`). The mounted volume's `FileSystem::writer()` returns it. `WriteSupport.unix` is allowed for Btrfs.
+- Write target: `BlockTarget` (`write_at`, `flush`). App row: one `WriterRow` in `crates/lib/src/fs/writable.rs` (`WRITERS`, `open_writable: fn(Arc<dyn BlockTarget>, i32)`), a probe line, then `state/sources/writing.rs` lines (F4 on `dev`?).
+- Crate side: `atlas-btrfs` has only a read-only `mount` (`lib.rs`, `Inner`/`Trees`). B3 needs a `mount_writable` (new `Btrfs` write API in `src/write/`), built on `Txn` + `Space` + `Roots` as the "for B3" lines above say, then: superblock writer (all copies, after flush), log tree must be empty, inode/dir item/ref/csum/file-extent writers, `check()` from `check::space` plus `check::tree`, `btrfs_write` fuzz target, `run_crash_cuts` from `atlas-fs-core` testkit.
+
+**Open.** (all carried again, owner B3 unless noted)
+- unverified: crash cuts through F1's `run_crash_cuts` -> B3
+- unverified: no fuzz run of the changed reader (all checksum kinds, both DUP stripes) or of the tree writer -> B3
+- unverified: crash cuts and the 10-minute fuzz of the reader and writers (`btrfs_write` target) -> B3
+- unverified: data extent items and references checked by `btrfs check` (needs file extent items) -> B3
+- missing: the superblock writer and the commit (`Btrfs` write API, log tree must be empty) -> B3
+- missing: the whole of B3 (operations, `check()`, app row, `btrfs_write` target) -> B3 (rerun the unit)
+- unverified: older-volume refusal, free-space-cache-v1 refusal and shared-block refusals have no test image -> B4
+
+NEXT: B3 (relaunch)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
