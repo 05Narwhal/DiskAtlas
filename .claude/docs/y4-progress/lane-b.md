@@ -85,3 +85,10 @@ No code written; both worktrees clean. Reading done, for the next session:
 
 NEXT: B3 (relaunch)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## B3 (rerun): Btrfs commit, operations, check, app row, fuzz (2026-12-03) - in progress
+
+Plan (parts, each committed in `atlas-btrfs-y4b`): (1) superblock writer and commit, proven with B2's outside scripts; (2) create folder and file with extents and checksums; (3) `check()`, crash cuts; (4) overwrite, rename, remove, app row, `btrfs_write` fuzz.
+
+**Open.**
+- missing: B3 (see the plan above) -> B3
