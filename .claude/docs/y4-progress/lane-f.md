@@ -70,10 +70,10 @@ Done. Facts under `design/y4-writers.md` "Changes during build" (the F2 "part 2"
 - Advisor: 2 (earlier session), moment 3 (this session).
 
 **Open.**
-- unverified: the Linux freedesktop bin (move to bin, restore, empty) is proven on a real FAT writer (`fs/bin_fat_tests.rs`) but not on a real ext writer; an app-side test like it on `atlas-ext`'s writer, read back with its reader -> E5
-- unverified: the Linux freedesktop bin is not yet proven on a real XFS writer; an app-side test like `fs/bin_fat_tests.rs` on `atlas-xfs`'s writer -> X3
-- unverified: the Linux freedesktop bin is not yet proven on a real Btrfs writer; an app-side test like `fs/bin_fat_tests.rs` on `atlas-btrfs`'s writer -> B3
-- unverified: the shared-format bin (the `$I`/`$R` records) is not yet proven on a real UDF writer; an app-side test like `fs/bin_fat_tests.rs` on `atlas-udf`'s writer -> X4
+- unverified: the Linux freedesktop bin (move to bin, restore, empty) is proven on a real FAT writer (`fs/bin_fat_tests.rs`) but not on a real ext writer; an app-side test like it on `atlas-ext`'s writer, read back with its reader; the writer lane E builds ext on its own branch and the test needs it on `dev` -> Z
+- unverified: the Linux freedesktop bin is not yet proven on a real XFS writer; an app-side test like `fs/bin_fat_tests.rs` on `atlas-xfs`'s writer; lane X owns the writer, not on `dev` yet -> Z
+- unverified: the Linux freedesktop bin is not yet proven on a real Btrfs writer; an app-side test like `fs/bin_fat_tests.rs` on `atlas-btrfs`'s writer; lane B owns the writer, not on `dev` yet -> Z
+- unverified: the shared-format bin (the `$I`/`$R` records) is not yet proven on a real UDF writer; an app-side test like `fs/bin_fat_tests.rs` on `atlas-udf`'s writer; lane X owns the writer, not on `dev` yet -> Z
 - unverified: `check-win.ps1`'s BitLocker unlock (`password` in expect.json) is written but not driven -> F4
 - missing: the app wires `BinContext` (the owner setting "Owner for new files on Linux formats", the user's SID, the host) into the delete path; F1 defaults it (1000:1000, no SID) -> F4
 - unverified: a FAT volume marked not cleanly unmounted is refused for writing (lead decision); F4's confirmation text and "run Windows' disk check first" message cover it -> F4
