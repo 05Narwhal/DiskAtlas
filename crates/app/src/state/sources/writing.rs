@@ -275,13 +275,34 @@ pub fn confirm_text_apfs(label: &str, snapshots: bool, unmount: Option<&str>) ->
     )
 }
 
+/// The question and the detail of the alert before writing to a Btrfs volume is enabled
+/// (`y4-writers.md` 8.2): every change is one copy-on-write transaction, so a disk removed
+/// mid-write keeps the last committed state and nothing needs replaying.
+pub fn confirm_text_btrfs(label: &str, unmount: Option<&str>) -> (String, String) {
+    let mut detail = String::from(
+        "Disk Atlas will change this disk. Back it up first.\n\n\
+         Btrfs keeps the last committed state if the disk is removed while writing: changes \
+         still being written are lost, and nothing needs repairing afterwards.",
+    );
+    if let Some(note) = unmount {
+        detail.push_str("\n\n");
+        detail.push_str(note);
+    }
+    (
+        format!("Enable writing to \u{201c}{label}\u{201d}?"),
+        detail,
+    )
+}
+
 /// What the NTFS question adds for a BitLocker volume (design section 11).
 const BITLOCKER_NOTE: &str = "The disk stays encrypted: what Disk Atlas writes is encrypted \
      with its BitLocker key. The password is asked once more before writing starts.";
 
 /// The alert for the volume `found` describes.
 pub fn confirm_text_for(label: &str, found: &Preflight) -> (String, String) {
-    if found.apfs {
+    if found.btrfs {
+        confirm_text_btrfs(label, found.unmount)
+    } else if found.apfs {
         confirm_text_apfs(label, found.snapshots, found.unmount)
     } else if found.ntfs {
         let (question, mut detail) = confirm_text_ntfs(label, found.unmount);
@@ -350,6 +371,8 @@ pub struct Preflight {
     pub bitlocker: bool,
     /// The volume is APFS: the confirmation says what a lost second means.
     pub apfs: bool,
+    /// The volume is Btrfs: the confirmation says the last committed state is kept.
+    pub btrfs: bool,
     /// The APFS volume has snapshots (they are kept unchanged).
     pub snapshots: bool,
     /// The platform's note about unmounting the disk, for a volume on a disk.
@@ -418,6 +441,14 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
         found.snapshots = snapshots;
         return found;
     }
+    if target.format == "Btrfs" {
+        found.btrfs = true;
+        if target.group == SourceGroup::Disks {
+            found.unmount = unmount_note();
+        }
+        found.refused = btrfs_refusal(target, helper);
+        return found;
+    }
     if target.format == "HFS" {
         // Classic HFS has no journal.
         found.journaled = Some(false);
@@ -456,6 +487,24 @@ fn ntfs_refusal(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Opt
         Err(error) => return Some(format!("The volume could not be read: {error}")),
     };
     match ntfs.check_writable() {
+        Ok(()) => None,
+        Err(error) => {
+            let mut text = write_error_text(&error);
+            if let Some(first) = text.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            Some(text)
+        }
+    }
+}
+
+/// Why a Btrfs volume cannot be written (the writer's own refusals, run over a view that
+/// refuses every write). `None` when it passes or the volume could not be looked at (the open
+/// itself then says why). Blocking.
+fn btrfs_refusal(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Option<String> {
+    let source = open_disk_read(&target.path, target.group, helper).ok()?;
+    let volume = Slice::new(source, target.start, target.len).ok()?;
+    match disk_atlas_lib::fs::writable::btrfs_write_check(Arc::new(volume)) {
         Ok(()) => None,
         Err(error) => {
             let mut text = write_error_text(&error);
@@ -1786,6 +1835,21 @@ mod tests {
         // What was written is on the disk as it was committed.
         let report = handle.write.check().unwrap();
         assert!(report.is_clean(), "{report:?}");
+    }
+
+    #[test]
+    fn the_btrfs_confirmation_names_the_committed_state_and_has_no_journal_line() {
+        let (question, detail) = confirm_text_btrfs("Data", Some("The disk will be unmounted."));
+        assert!(question.contains("Data"));
+        assert!(detail.contains("last committed state"));
+        assert!(detail.ends_with("The disk will be unmounted."));
+        let found = Preflight {
+            btrfs: true,
+            ..Preflight::default()
+        };
+        let (_, from_found) = confirm_text_for("Data", &found);
+        assert!(!from_found.contains("journal"));
+        assert!(from_found.contains("last committed state"));
     }
 
     #[test]
