@@ -239,6 +239,12 @@ impl TextPreview {
         self.text.get(range.start as usize..range.end as usize)
     }
 
+    /// Where row `index` lies in [`TextPreview::text`], in bytes.
+    pub fn row_range(&self, index: usize) -> Option<Range<usize>> {
+        let range = self.rows.get(index)?;
+        Some(range.start as usize..range.end as usize)
+    }
+
     /// The whole text.
     pub fn text(&self) -> &str {
         &self.text

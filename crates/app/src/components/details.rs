@@ -30,13 +30,15 @@ use disk_atlas_lib::fs::{EntryFlags, NodeKind, Stream, Timestamp};
 use disk_atlas_lib::search::kind::classify_entry;
 use gpui::{
     Context, Div, Entity, FocusHandle, FontWeight, HighlightStyle, ImageSource, IntoElement,
-    ObjectFit, Render, SharedString, StyledImage, StyledText, Subscription, Task, Window, div, img,
-    prelude::*, svg,
+    MouseButton, ObjectFit, Render, SharedString, StyledImage, StyledText, Subscription, Task,
+    Window, div, img, prelude::*, svg,
 };
 
+use crate::components::menu::{MenuItem, MenuSlot};
+use crate::components::selectable_text::TextSelect;
 use crate::components::sidebar::tooltip;
 use crate::format;
-use crate::keymap::{BUTTON, controls};
+use crate::keymap::{BUTTON, controls, quick_look as actions};
 use crate::preview::highlight::{Span, Token};
 use crate::preview::{Preview, TextPreview};
 use crate::state::facts::{Extra, facts, journal_text, selection_text, subtitle};
@@ -95,6 +97,11 @@ pub struct Details {
     task: Option<Task<()>>,
     /// The 3D still in the well, for the model it was made for (X2 P6).
     model_still: Option<Entity<ModelView>>,
+    /// The selection in the text peek, and the menu of its right click (Y4 U4).
+    select: TextSelect,
+    menu: MenuSlot,
+    /// What the peek's menu returns to: the pane itself, since the copy button is not always there.
+    peek_focus: FocusHandle,
     _subscriptions: [Subscription; 2],
 }
 
@@ -120,6 +127,9 @@ impl Details {
             extra: None,
             task: None,
             model_still: None,
+            select: TextSelect::default(),
+            menu: MenuSlot::default(),
+            peek_focus: cx.focus_handle(),
             _subscriptions: [subscription, preview_subscription],
         };
         details.follow_selection(cx);
@@ -342,6 +352,45 @@ impl Details {
             .update(cx, |transfers, cx| transfers.request(selection, cx));
     }
 
+    /// The text of the peek, when it shows text.
+    fn peek_text(&self, cx: &Context<Self>) -> Option<TextPreview> {
+        let quick_look = self.quick_look.read(cx);
+        match quick_look.state() {
+            LoadState::Ready(Preview::Text(text))
+                if quick_look.stream() == Stream::Data && !text.text().is_empty() =>
+            {
+                Some(text.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// The right click on the peek's text: Copy while something is selected, and Select all.
+    fn open_text_menu(
+        &mut self,
+        at: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.peek_text(cx).is_none() {
+            return;
+        }
+        cx.stop_propagation();
+        let copy = MenuItem::action("Copy", actions::CopyText);
+        let copy = if self.select.has_selection() {
+            copy
+        } else {
+            copy.disabled("Select some text first")
+        };
+        let items = vec![copy, MenuItem::action("Select all", actions::SelectAllText)];
+        let focus = self.peek_focus.clone();
+        self.menu
+            .show(items, at, Some(focus), window, cx, |this, _, _, cx| {
+                this.menu.clear();
+                cx.notify();
+            });
+    }
+
     /// The well above the name: the selection's picture or first lines when `QuickLook` has them
     /// ready, otherwise the kind's icon.
     fn preview_well(&mut self, glyph: Glyph, colors: &Colors, cx: &mut Context<Self>) -> Div {
@@ -372,6 +421,7 @@ impl Details {
         }
         let syntax = Theme::get(cx).syntax;
         let quick_look = self.quick_look.read(cx);
+        let generation = quick_look.generation();
         // A resource fork has no preview; show the file's own.
         let preview = match quick_look.state() {
             LoadState::Ready(preview) if quick_look.stream() == Stream::Data => Some(preview),
@@ -424,16 +474,36 @@ impl Details {
                 )
             }
             Some(Preview::Text(text)) if !text.text().is_empty() => {
+                self.select.follow(generation);
                 let lines = (0..text.row_count().min(metrics::PEEK_LINES))
-                    .filter_map(|index| code_line(text, index, &syntax))
-                    .map(|line| {
-                        div()
-                            .flex_none()
-                            .w_full()
-                            .h(metrics::PEEK_LINE_HEIGHT)
-                            .truncate()
-                            .child(line)
-                    });
+                    .filter_map(|index| {
+                        let line = self.select.row(text, index, &syntax, colors)?;
+                        Some(
+                            div()
+                                .flex_none()
+                                .w_full()
+                                .h(metrics::PEEK_LINE_HEIGHT)
+                                .truncate()
+                                .child(line),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let column = div().size_full().flex().flex_col().children(lines);
+                let surface = self
+                    .select
+                    .surface(
+                        "details-peek-select",
+                        cx.entity(),
+                        text,
+                        |view: &mut Self| &mut view.select,
+                        column,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                            this.open_text_menu(event.position, window, cx);
+                        }),
+                    );
                 well(metrics::PEEK_TEXT_WELL_HEIGHT)
                     .items_start()
                     .justify_start()
@@ -441,7 +511,7 @@ impl Details {
                     .p(space::S8)
                     .text_size(text::SMALL.size)
                     .text_color(colors.ink2)
-                    .children(lines)
+                    .child(surface)
             }
             _ => well(metrics::PREVIEW_WELL_HEIGHT).child(
                 div()
@@ -476,7 +546,8 @@ impl Render for Details {
             .gap(space::S16);
 
         let button = self.copy_button(&colors, cx);
-        match self.content(cx) {
+        let menu = self.menu.entity();
+        let content = match self.content(cx) {
             Content::One(subject, extra) => {
                 let glyph =
                     Glyph::from_class(classify_entry(&subject.name, subject.browsable, None));
@@ -521,7 +592,24 @@ impl Render for Details {
                     .children(button)
             }
             Content::Nothing => pane,
-        }
+        };
+        // The menu is beside the pane, not in it: a child of the pane would take a gap's room.
+        div()
+            .size_full()
+            .track_focus(&self.peek_focus)
+            .on_action(cx.listener(|this, _: &actions::CopyText, _, cx| {
+                if let Some(text) = this.peek_text(cx) {
+                    this.select.copy(&text, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &actions::SelectAllText, _, cx| {
+                if let Some(text) = this.peek_text(cx) {
+                    this.select.select_all(&text);
+                    cx.notify();
+                }
+            }))
+            .child(content)
+            .children(menu)
     }
 }
 
@@ -532,7 +620,14 @@ pub fn display_line(row: &str) -> SharedString {
 
 /// Row `index` of `text` as a styled line: tabs as spaces and the highlighter's runs coloured
 /// from the theme's `[syntax]`. A plain file gives a line with no runs.
-pub fn code_line(text: &TextPreview, index: usize, syntax: &Syntax) -> Option<StyledText> {
+/// With `selection`, a byte range of the displayed line (tabs already as spaces) and its colour,
+/// painted behind the text; `None` for a line without one.
+pub fn code_line_selected(
+    text: &TextPreview,
+    index: usize,
+    syntax: &Syntax,
+    selection: Option<(std::ops::Range<usize>, gpui::Hsla)>,
+) -> Option<StyledText> {
     let row = text.row(index)?;
     let (line, runs) = code_runs(row, text.row_spans(index));
     let highlights = runs.into_iter().map(|(range, token)| {
@@ -542,7 +637,14 @@ pub fn code_line(text: &TextPreview, index: usize, syntax: &Syntax) -> Option<St
         };
         (range, style)
     });
-    Some(StyledText::new(line).with_highlights(highlights))
+    let selected = selection.into_iter().map(|(range, colour)| {
+        let style = HighlightStyle {
+            background_color: Some(colour),
+            ..HighlightStyle::default()
+        };
+        (range, style)
+    });
+    Some(StyledText::new(line).with_highlights(gpui::combine_highlights(highlights, selected)))
 }
 
 /// `row` with tabs as four spaces, and `spans` moved to match (each tab before an offset adds

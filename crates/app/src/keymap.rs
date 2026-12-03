@@ -479,6 +479,10 @@ pub mod quick_look {
             StepFrame,
             /// Pause and step the video on screen one picture back (,).
             StepFrameBack,
+            /// Copy the selected text of the text preview (Ctrl+C).
+            CopyText,
+            /// Select all of the text preview (Ctrl+A).
+            SelectAllText,
             /// Open Find in the PDF on screen (Ctrl+F).
             PdfFind,
             /// Zoom the PDF on screen in (Ctrl+=).
@@ -914,6 +918,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("0", quick_look::PdfFitWidth, panel),
         KeyBinding::new("p", quick_look::PdfFitPage, panel),
         KeyBinding::new("s", quick_look::PdfSidebar, panel),
+        // The text preview's selection (Y4 U4); the bytes grid and the text fields are deeper.
+        KeyBinding::new("secondary-c", quick_look::CopyText, panel),
+        KeyBinding::new("secondary-a", quick_look::SelectAllText, panel),
     ]);
     cx.bind_keys([KeyBinding::new("escape", pdf::Close, Some(COMPRESS_SHEET))]);
     cx.bind_keys([KeyBinding::new("escape", pdf::Close, Some(UNLOCK_SHEET))]);

@@ -44,10 +44,11 @@ use gpui::{
 
 use crate::assets::icon;
 
-use crate::components::details::code_line;
 use crate::components::html_pane::{HtmlPane, html_view};
 use crate::components::markdown as markdown_view;
+use crate::components::menu::{MenuItem, MenuSlot};
 use crate::components::middle_text::file_name;
+use crate::components::selectable_text::TextSelect;
 use crate::format;
 use crate::keymap::{self, QUICK_LOOK, QUICK_LOOK_BUTTON, controls, quick_look as actions};
 use crate::platform::keep_on_top;
@@ -222,6 +223,9 @@ pub struct QuickLookPanel {
     /// The keep-on-top state last given to the window.
     on_top: bool,
     text_scroll: UniformListScrollHandle,
+    /// The selection in the text preview, and the menu of its right click (Y4 U4).
+    select: TextSelect,
+    menu: MenuSlot,
     /// The Details tab's list: rows of their own heights, as a value wraps (X7 item 2).
     details_list: ListState,
     /// The text list's widest row, with the generation it was found for.
@@ -269,6 +273,8 @@ impl QuickLookPanel {
             markdown: None,
             on_top: false,
             text_scroll: UniformListScrollHandle::new(),
+            select: TextSelect::default(),
+            menu: MenuSlot::default(),
             details_list: ListState::new(
                 0,
                 ListAlignment::Top,
@@ -394,6 +400,69 @@ impl QuickLookPanel {
             y.max(-max.height).min(Pixels::ZERO),
         ));
         cx.notify();
+    }
+
+    /// A Markdown or HTML file's rendered view is on screen, not its source.
+    fn shows_rendered_page(&self, cx: &Context<Self>) -> bool {
+        self.shows_markdown(cx)
+            && self.rendered
+            && !(self.subject_is_html(cx) && self.html.read(cx).failure().is_some())
+    }
+
+    /// The text on screen, when the Preview tab shows text that can be selected.
+    fn selectable_text(&self, cx: &Context<Self>) -> Option<TextPreview> {
+        let quick_look = self.quick_look.read(cx);
+        match quick_look.state() {
+            LoadState::Ready(Preview::Text(text))
+                if quick_look.tab() == Tab::Preview
+                    && !text.text().is_empty()
+                    && !self.shows_rendered_page(cx) =>
+            {
+                Some(text.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// Copies the selected text. False when there is no text selection to copy.
+    fn copy_text(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.selectable_text(cx) else {
+            return false;
+        };
+        self.select.copy(&text, cx)
+    }
+
+    fn select_all_text(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.selectable_text(cx) {
+            self.select.select_all(&text);
+            cx.notify();
+        }
+    }
+
+    /// The right click on text: Copy (while something is selected) and Select all.
+    fn open_text_menu(
+        &mut self,
+        at: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selectable_text(cx).is_none() {
+            return;
+        }
+        cx.stop_propagation();
+        let copy = MenuItem::action("Copy", actions::CopyText);
+        let copy = if self.select.has_selection() {
+            copy
+        } else {
+            copy.disabled("Select some text first")
+        };
+        let items = vec![copy, MenuItem::action("Select all", actions::SelectAllText)];
+        let focus = self.focus.clone();
+        self.menu
+            .show(items, at, Some(focus), window, cx, |this, _, _, cx| {
+                this.menu.clear();
+                cx.notify();
+            });
     }
 
     fn show_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
@@ -1093,15 +1162,17 @@ impl QuickLookPanel {
             return Vec::new();
         };
         range
-            .filter_map(|index| code_line(text, index, &syntax))
-            .map(|line| {
-                div()
-                    .h(metrics::QUICK_LOOK_LINE_HEIGHT)
-                    .px(space::S16)
-                    .whitespace_nowrap()
-                    .text_size(text::BODY.size)
-                    .text_color(colors.ink)
-                    .child(line)
+            .filter_map(|index| {
+                let line = self.select.row(text, index, &syntax, &colors)?;
+                Some(
+                    div()
+                        .h(metrics::QUICK_LOOK_LINE_HEIGHT)
+                        .px(space::S16)
+                        .whitespace_nowrap()
+                        .text_size(text::BODY.size)
+                        .text_color(colors.ink)
+                        .child(line),
+                )
             })
             .collect()
     }
@@ -1518,6 +1589,22 @@ impl QuickLookPanel {
         .with_width_from_item(Some(widest))
         .track_scroll(self.text_scroll.clone())
         .size_full();
+        self.select.follow(generation);
+        self.select
+            .scrolls(self.text_scroll.0.borrow().base_handle.clone());
+        let surface = self.select.surface(
+            "quick-look-text-select",
+            cx.entity(),
+            text,
+            |view: &mut Self| &mut view.select,
+            list,
+        );
+        let surface = surface.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                this.open_text_menu(event.position, window, cx);
+            }),
+        );
         let note = |text: String| {
             div()
                 .flex_none()
@@ -1532,7 +1619,7 @@ impl QuickLookPanel {
             .flex()
             .flex_col()
             .when(text.truncated, |view| view.child(note(truncated_note())))
-            .child(div().flex_1().min_h_0().py(space::S4).child(list))
+            .child(div().flex_1().min_h_0().py(space::S4).child(surface))
             .child(
                 note(text.encoding.to_owned())
                     .border_t_1()
@@ -1917,6 +2004,12 @@ impl Render for QuickLookPanel {
         let panel = div()
             .key_context(QUICK_LOOK)
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &actions::CopyText, _, cx| {
+                this.copy_text(cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::SelectAllText, _, cx| {
+                this.select_all_text(cx);
+            }))
             .on_action(cx.listener(|this, _: &actions::Close, window, cx| {
                 this.close(window, cx);
             }))
@@ -2039,7 +2132,8 @@ impl Render for QuickLookPanel {
             .text_color(colors.ink)
             .font(fonts::ui_font())
             .text_size(text::BODY.size)
-            .relative();
+            .relative()
+            .children(self.menu.entity());
         self.bar.narrow_rows = false;
         // A webview or a preview handler is a window of its own over the body: it would hide
         // the top bar (and take the pointer that shows it), so it starts below the bar.

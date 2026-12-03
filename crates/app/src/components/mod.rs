@@ -44,6 +44,7 @@ pub mod picker_bar;
 pub mod reflow;
 pub mod rename_text;
 pub mod search_field;
+pub mod selectable_text;
 pub mod sidebar;
 pub mod statusbar;
 pub mod storage_bar;

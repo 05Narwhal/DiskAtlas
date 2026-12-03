@@ -624,6 +624,8 @@ pub mod metrics {
     pub const FIELD_TINT_ALPHA: f32 = 0.10;
     /// Opacity of a text field's selection.
     pub const FIELD_SELECTION_ALPHA: f32 = 0.30;
+    /// Most a drag-selection past the edge of a text preview scrolls per pointer move, in pixels.
+    pub const SELECT_SCROLL_MAX: f32 = 48.0;
 
     /// Space under the disk strip's bar labels, before the separator.
     pub const STRIP_PADDING_BOTTOM: Pixels = px(12.);
