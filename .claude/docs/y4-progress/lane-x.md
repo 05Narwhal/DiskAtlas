@@ -27,7 +27,7 @@ X1 starts after F1 is on `dev` (it was not at the end of X0).
 
 Went ahead of F1: no piece of F1 is used.
 
-Checks: 23 crate tests on kernel-made fixtures (every node's keys compared, byte round trip, random use that returns to the start, hostile damage with checksums put right); clippy on the library without features (the rule 2 lints) and with all targets; outside, `tools/y4/check-linux.sh xfs` and `xfs_repair -n` plus a kernel mount, read back and kernel churn on eight images, and on four images left with two-level trees and a wrapped free list the kernel's own churn and 300 range lookups (details and the accepted messages: design "Changes during build", lane X unit X1). Scripts: `X:\disk-atlas-testing\y4-x\x1-{outside,hold,hold-kernel,more}.sh`, `x1-fsmap.py`; images under `x1\` are made again by the `stress_an_image` test (`XFS_STRESS_IMAGE`, `XFS_STRESS_HOLD`).
+Checks: 24 crate tests on kernel-made fixtures (every node's keys compared, byte round trip, random use that returns to the start, a short last AG, hostile damage with checksums put right); clippy on the library without features (the rule 2 lints: `cargo clippy --lib -- -D warnings`; `--all-features` turns them off) and with all targets; outside, `tools/y4/check-linux.sh xfs` and `xfs_repair -n` plus a kernel mount, read back and kernel churn on nine images, and on five images left with two-level trees and a wrapped free list the kernel's own churn and 300 range lookups (details and the accepted messages: design "Changes during build", lane X unit X1). Scripts: `X:\disk-atlas-testing\y4-x\x1-{outside,hold,hold-kernel,more,short}.sh`, `x1-fsmap.py`; images under `x1\` are made by copying a reference (or `x1-more.sh`, `x1-short.sh`) and running the `stress_an_image` test on it (`XFS_STRESS_IMAGE`, `XFS_STRESS_HOLD`, `XFS_STRESS_LAST_AG`).
 
 Carried from X0: the wrapped-AGFL reference is done (`xfs\churn.img`, `measure-xfs4-agfl.sh`, crate fixture `w_churn`).
 
@@ -35,9 +35,11 @@ Julian's answer e1202205944c2a: "Use the QEMU kernel" (X6, X8: `qemu-run.sh`).
 
 For the next units:
 - **X2**: `Space::{allocate, free, share, shared}` take packed block numbers, an owner and a file offset with `OFF_ATTR` / `OFF_BMBT` / `OFF_UNWRITTEN` (`write/shapes.rs`). The AGI is only checked; inode trees are X2's, and the generic B+tree (`write/btree.rs`, `Shape`) takes per-AG trees with 56 byte headers (inobt and finobt fit; BMBT has long headers and does not).
+- **X3**: new metadata may land on blocks freed earlier in the same transaction (the free list refill and the refcount tree's blocks ignore `Busy`; only file data keeps off them). That is safe only if metadata is written in place strictly after the commit record is durable: do not reorder that to save log space.
 - **X3**: `Space::write_back` is the placeholder for the logged commit: `Buffers::dirty` gives old and new bytes, `Buffers::stale` the blocks needing a cancel record; set the LSNs; call `sync_super` at close; a failed operation must `discard`. `Space::check` returns strings: map them to F1's `CheckReport`. The fuzz target `xfs_write` must reach `write/`.
 
 **Open.**
 - unverified: crash cuts of the space operations; there is no log yet and `write_back` writes in place -> X3
 - unverified: no fuzz run over the writer's parsers (the `xfs_write` target is X3's) -> X3
 - unverified: no volume the writer filled up to its per-AG reserve has been mounted by the kernel -> X3
+- missing: writing volumes the writer refuses at open though the design does not name them (quotas on, a realtime section, an external log): X3 writes them or keeps the refusals with Julian's yes (ask.ps1 -Kind decide) -> X3
