@@ -76,6 +76,12 @@ fn tab_style() -> TabStyle {
     }
 }
 
+/// What the active tab is painted with in the joined look, and the toolbar row below it, so the
+/// two are one surface over the same window background. `None` in the other look.
+pub(crate) fn toolbar_surface(colors: &Colors) -> Option<gpui::Hsla> {
+    (tab_style() == TabStyle::Joined).then_some(colors.sheet)
+}
+
 /// The radius of the inverse curves at the active tab's feet.
 const FOOT: f32 = 8.0;
 
@@ -1014,7 +1020,11 @@ impl TabStrip {
         let hovered = hover == Some(true);
         let animation = motion::timing_for(motion::QUICK, reduced).animation();
         // Hover lightens an inactive tab half way to the active fill; the active one has no hover.
-        let hover_fill = crate::theme::colors::mix(colors.tab_inactive, colors.chrome, 0.5);
+        let surface = toolbar_surface(&colors);
+        let hover_fill = match surface {
+            Some(surface) => crate::theme::colors::mix(colors.chrome, surface, 0.6),
+            None => crate::theme::colors::mix(colors.tab_inactive, colors.chrome, 0.5),
+        };
         let fill = if item.active || tab_style() == TabStyle::Joined {
             None
         } else {
@@ -1049,7 +1059,7 @@ impl TabStrip {
             item.active || hovered
         };
         let close_fill = if item.active {
-            colors.chrome
+            surface.unwrap_or(colors.chrome)
         } else {
             hover_fill
         };
@@ -1577,6 +1587,7 @@ impl Render for TabStrip {
         }
         self.shown = shown;
         let style = tab_style();
+        let joined = toolbar_surface(&colors).unwrap_or(colors.chrome);
         let plate = shown.map(|span| {
             let plate = div()
                 .absolute()
@@ -1585,7 +1596,7 @@ impl Render for TabStrip {
                 .w(px(span.width))
                 // Down to the row's bottom edge, so the active tab joins the toolbar below it.
                 .h(px(strip_height()))
-                .bg(colors.chrome);
+                .bg(joined);
             match style {
                 TabStyle::Joined => plate.rounded_t(radius::row()),
                 TabStyle::Accent => plate.rounded_t(px(3.)).child(
@@ -1606,13 +1617,13 @@ impl Render for TabStrip {
             if let Some(span) = shown {
                 let top = px(strip_height() - FOOT);
                 extras.push(
-                    foot(true, colors.chrome)
+                    foot(true, joined)
                         .left(px(span.left - FOOT))
                         .top(top)
                         .into_any_element(),
                 );
                 extras.push(
-                    foot(false, colors.chrome)
+                    foot(false, joined)
                         .left(px(span.left + span.width))
                         .top(top)
                         .into_any_element(),
