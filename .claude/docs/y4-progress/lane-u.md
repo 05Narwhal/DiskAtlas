@@ -21,16 +21,23 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 ## U2: tear-off and docking as real windows (2026-12-03)
 
-The previous U2 session left the whole rewrite uncommitted and unreported (a crash); it compiled, so I kept it, committed it (`73e49bc`), audited it against §3 and §4 and ran it. Mechanism and its reason are in the design's "Changes during build" (U2, 12-03).
+The previous U2 session left the whole rewrite uncommitted and unreported (a crash); it compiled, so I kept it (`73e49bc`), audited it against §3 and §4 and drove it. Mechanism and its reason are in the design's "Changes during build" (U2, 12-03).
 
-- **What it does** (seen by hand-driving the running build with a real mouse): pulling a tab out of a multi-tab strip makes a real window at once that morphs out of the tab and follows the pointer; release leaves it. A single-tab window is lifted itself. Dragging either onto another window's strip shrinks it into a placeholder tab there (the strip opens a slot, the source window closes if it had only that tab); release adopts the tab. Esc puts everything back (both tabs in the source window, no extra window).
-- **Cleanup in this session:** removed the unused `Frame::contains`; `cargo fmt --all`, `clippy -p disk-atlas --all-targets --all-features -D warnings` clean; `cargo test -p disk-atlas tab` 65 passed (the new `state/tab_drag` arithmetic tests are among them).
-- **Evidence:** `X:\disk-atlas-testing\y4-u\shots\u2-tear-held.png`, `u2-dock-held.png`, `u2-dock-released.png`; frame sheets in `X:\disk-atlas-testing\y4-u\u2\run3\` and `run4b\`; the driver is `X:\disk-atlas-testing\y4-u\u2\drag.ps1` (`run.ps1 tear|esc <name>`, `dock-run.ps1`).
+- **Seen by hand-driving the running build with a real mouse** (non-elevated, lane profile, dark and light):
+  - *Tear-off:* pulling a tab out of a multi-tab strip makes a real window at once, morphing out of the tab and following the pointer; release leaves it where it is. A single-tab window is lifted itself.
+  - *Whole window onto another strip:* the source window follows, shrinks into a placeholder tab in the target's strip, the target adopts the tab on release and the source window closes (2 windows -> 1, both tabs in the target).
+  - *Item 9, a tab of a two-tab window carried to another window* (`run6` dark, `run7` light): pulled out, it followed as a window, entered A's strip (the window shrank into the strip, the held tab followed along it), left the strip downward (the window came back under the pointer), re-entered and was released: A has "fixtures" and "Julian", B has one tab, 2 windows.
+  - *Esc* mid-drag: both tabs back in the source window, no extra window.
+  - `TabSnapshot` is the same one Y1's tear-off used: history, cursor row, view mode, search text.
+- **Timing (debug build, rule 5):** the floating window had drawn 408-467 ms after the pull (the two-frame signal fired every time; the 500 ms timer did not); `SetWindowPos` per pointer move mean 1.4-2.3 ms, worst 8.6 ms (22-73 moves per drag).
+- **Checks:** `cargo fmt --all`, `clippy -p disk-atlas --all-targets --all-features -D warnings` clean; `cargo test -p disk-atlas tab` 65 passed (the new `state/tab_drag` arithmetic tests among them). Removed the unused `Frame::contains`.
+- **Evidence:** `X:\disk-atlas-testing\y4-u\shots\u2-tear-held.png`, `u2-dock-held.png`, `u2-dock-released.png`, `u2-multi-dark-sheet.png`, `u2-multi-light-sheet.png`; recordings and sheets in `X:\disk-atlas-testing\y4-u\u2\run3`, `run4b`, `run6`; driver `X:\disk-atlas-testing\y4-u\u2\multi.ps1` (takes `ui.lock`, always releases the button).
+- **Slip, recorded:** my first drag runs (12:15-12:22) used real mouse input without `X:\disk-atlas-testing\ui.lock`, with lane C's windows on screen (they show in `run4b`). One aborted run left the left button held until I released it; one run's clicks landed on the wrong window of my own app. Nothing outside the lane profile and its fixtures folder was written. The driver now takes the lock and releases the button in a `finally`.
 
 **Open.**
-- unverified: the same drags in the light theme, a maximized source window, a second monitor with a different scale, and a multi-tab window docking into another window's strip at a slot between tabs (only whole-window docking and the tear-off were driven; the strip code is shared) -> Z
-- unverified: the per-move `SetWindowPos` timing (the `tab drag: SetWindowPos per pointer move` log line was not read) -> Z
-- unverified: macOS and Linux keep the Y2 behaviour (release-time tear-off) and were not built -> Z
+- unverified: the dock and strip-entry frames were looked at in 9-12 fps contact sheets (about 1 frame in 5 to 7), so "no empty frame" and "the placeholder within one frame of entry" are not counted at 60 fps -> Z
+- unverified: a maximized source window, a second monitor with another scale, and the slot between two existing tabs of the target (A had one tab in the item 9 run) -> Z
+- unverified: macOS and Linux keep the Y2 release-time behaviour; the non-Windows arms of `platform/tab_window.rs` are written but not built -> Z
 
 ```
 NEXT: U3 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane U -Unit U3)
