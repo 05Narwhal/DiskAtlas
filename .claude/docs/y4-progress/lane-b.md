@@ -39,3 +39,4 @@ For B5: B0's carried `fsck.cramfs --extract` item is already done: F0 put it in 
 - unverified: `btrfs check --readonly` without a rebuild on images the writer changed (the extent tree does not know the new blocks yet; `^no-holes` has no rebuilt run either) -> B2
 - unverified: tree blocks copied into SYSTEM chunks (the chunk tree) only on synthetic volumes -> B2
 - unverified: crash cuts through F1's `run_crash_cuts` (F1 not on `dev`; B1 proves that no write touches the committed volume) -> B3
+- unverified: no fuzz run of the changed reader (all checksum kinds, both DUP stripes) or of the tree writer -> B3
