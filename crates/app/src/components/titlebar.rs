@@ -31,7 +31,7 @@ use crate::components::breadcrumb::Breadcrumb;
 use crate::components::menu::{CloseReason, MenuSlot};
 use crate::components::path_field::{Closed, PathField};
 use crate::components::search_field::SearchField;
-use crate::components::tab_strip::{TabStrip, toolbar_surface};
+use crate::components::tab_strip::TabStrip;
 use crate::keymap::context;
 use crate::state::menus::{BUILT, MenuState, MenuTarget, build};
 use crate::state::navigation::Navigation;
@@ -686,7 +686,6 @@ impl Render for TitleBar {
             .relative()
             .w_full()
             .h(size::TOP_BAR)
-            .when_some(toolbar_surface(&colors), |row, surface| row.bg(surface))
             .pl(metrics::ROW_PADDING)
             .gap(space::S4)
             .child(nav_button(

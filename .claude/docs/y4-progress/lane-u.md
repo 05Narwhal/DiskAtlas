@@ -62,21 +62,20 @@ NEXT: U3 (resume: finish the checks above, ask A/B, then U4)
 MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 ```
 
-## U3: finished: driven by eye, tab choice asked (2026-12-03)
+## U3: finished: driven by eye, tab look chosen (2026-12-03)
 
 Resumes the partial entry above.
 
 - **Seen in the running build** (non-elevated, lane profile, dark and light; screenshots in `X:\disk-atlas-testing\y4-u\shots\`):
-  - *Tabs:* A was not joined (see the design's "Changes during build"); fixed (`cf27891`). Both variants: `u3-tabs-choice.png` (Transparency off), A with Transparency on: `g-night-glass.png`, `g-day-glass.png`.
+  - *Tabs, the two variants asked about:* A was not joined (see the design's "Changes during build"); fixed first. Both variants: `u3-tabs-choice.png` (Transparency off), A with Transparency on: `g-night-glass.png`, `g-day-glass.png`.
   - *Settings hover:* reproduced on a build with the fix reverted (`k-sheet.png`, left), gone with it; hover still lights the row under the pointer.
   - *Palette icon:* sidebar, dark and light.
   - *Sideways scrollbar (Details):* wakes at the bottom edge, thumb drags, a click on the track pages both ways, hides afterwards; the header scrolls with the rows; real Shift+wheel and a posted sideways wheel still scroll (`sb-night.png`, `sb-day.png`, `v-sheet.png`, `sw-sheet.png`).
-- **Asked:** tab style A or B, `ask.ps1 -Kind decide` e1203154743627 (recommended A), not blocking. `DISK_ATLAS_TAB_STYLE`, both variants and `TabStyle` stay in `tab_strip.rs` until the answer.
-- **Checks:** `cargo fmt --all`, `clippy -p disk-atlas --all-targets --all-features -D warnings` clean; `cargo test -p disk-atlas -- tab scrollbar thumb dragging` 92 passed, 1 ignored.
+- **Tab choice, asked and answered** (e1203154743627, recommended A): Julian chose "accent line style but without the blue line at top at all". Built: B's flatter tabs with no line; A, the line, the switch and the env var removed (`titlebar.rs` is back to its pre-U3 form). Screenshots dark and light, with and without the blur: `shots\f-sheet.png`. In light, the active tab's fill is close to the inactive ones; the shape, the text and the close button carry the selection.
+- **Checks:** `cargo fmt --all`, `clippy -p disk-atlas --all-targets --all-features -D warnings` clean; `cargo test -p disk-atlas -- tab scrollbar thumb dragging` 91 passed, 1 ignored (after the answer).
 - **Driver:** `X:\disk-atlas-testing\y4-u\u3-shot.ps1` (steps at its top and in its `switch`; the real-mouse ones wait for 6 s of idle; take `ui.lock` around it).
 
 **Open.**
-- missing: keep the tab look Julian picks (e1203154743627), remove `DISK_ATLAS_TAB_STYLE`, the other variant and what only it used -> U4
 - missing: the sideways scrollbar in the Columns view (the view does not exist yet) -> U5
 - unverified: the selection's slide between tabs, the scrollbar's fade, and the bar waking from a wheel scroll alone, watched in motion -> Z
 
