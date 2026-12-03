@@ -86,9 +86,19 @@ No code written; both worktrees clean. Reading done, for the next session:
 NEXT: B3 (relaunch)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
-## B3 (rerun): Btrfs commit, operations, check, app row, fuzz (2026-12-03) - in progress
+## B3 (rerun): Btrfs commit, operations, check, app row, fuzz (2026-12-03)
 
-Plan (parts, each committed in `atlas-btrfs-y4b`): (1) superblock writer and commit, proven with B2's outside scripts; (2) create folder and file with extents and checksums; (3) `check()`, crash cuts; (4) overwrite, rename, remove, app row, `btrfs_write` fuzz.
+Done. Engine in `atlas-btrfs` `main` (10131a0; worktree `Libraries\Rusttlas-btrfs-y4b`, branch `y4-b`, same commit; no Claude lines in its commits): `src/write/{commit,tx,ops,volume,fsck}.rs`, `fuzz_write.rs`, `mount_writable`, README. App: one `WriterRow` for Btrfs in `fs/writable.rs`, `btrfs_write_check` (the writer's refusals over a view that refuses every write), and in `state/sources/writing.rs` a Btrfs preflight, refusal and confirmation (`confirm_text_btrfs`: the last committed state is kept, no journal line). Facts, measurements and the outside-check results: the B3 lines of `design/y4-writers.md` "Changes during build".
+
+- Proof (logs re-read this session): 79 of 79 crash-cut and operation images clean by `check-linux.sh btrfs`, plus 14 for mode, owner and date changes (cut tests added: `write_support` said yes to them with no cut); edits of kernel-made volumes (all checksum kinds, `^no-holes`, dup/dup, `^block-group-tree`) pass `btrfs check --check-data-csum`, mount read-write in the kernel, all files equal by SHA-256; fuzz `btrfs_write` (12 987 runs) and `btrfs_mount` (561 181 runs) 601 s each, no finding (run before two lint-only commits). All five carried items of B1 and B2 are closed (crash cuts, fuzz, data extent items under `btrfs check`, the superblock writer and commit).
+- Gates: `atlas-btrfs` `cargo test` (39 + the 2 new pass, 7 ignored), clippy `--lib --tests --all-features` and `--lib` with no features, fmt; app `cargo fmt`, `cargo clippy --workspace --all-targets --all-features -D warnings`, `cargo test -p disk-atlas-lib btrfs` (a file written through the app entry reads back after a fresh mount), `cargo test -p disk-atlas writing`.
+- `state/sources/writing.rs` is F's file and F4 (Y4) is not on `dev`: the Btrfs lines (preflight, refusal, `confirm_text_btrfs`) are in their own commit so F4's rebase is deliberate. Without them a Btrfs volume would get the HFS confirmation. The confirmation says only what B3 does (last committed state kept, changes in flight lost); the design has no wording.
 
 **Open.**
-- missing: B3 (see the plan above) -> B3
+- missing: redo the Btrfs lines of `state/sources/writing.rs` (commit "Y4 B3: Btrfs preflight, refusal and confirmation") on F4's structure when F4 reaches `dev` -> F4
+- unverified: the Btrfs row in the running app (Enable writing, confirmation, refusal text, bin) has no screenshot or driven run -> Z
+- unverified: older-volume refusal, free-space-cache-v1 refusal and shared-block refusals have no test image -> B4
+- unverified: snapshots written beside shared data (reflink, shared tree blocks) -> B4
+
+NEXT: B4
+MODEL: sonnet   ADVISOR: opus   EFFORT: high

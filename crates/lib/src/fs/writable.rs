@@ -79,6 +79,12 @@ pub const WRITERS: &[WriterRow] = &[
         open_writable: open_apfs,
         experimental_note: Some("Apple's own check has not run on what this writes"),
     },
+    WriterRow {
+        format: "Btrfs",
+        content: Content::Btrfs,
+        open_writable: open_btrfs,
+        experimental_note: None,
+    },
 ];
 
 fn open_hfs(target: Arc<dyn BlockTarget>, utc_offset_secs: i32) -> Result<Arc<dyn FileSystem>> {
@@ -97,6 +103,10 @@ fn open_hfs_plus(
 fn open_ntfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
     let opts = atlas_ntfs::write::WriteOptions::default();
     Ok(Arc::new(atlas_ntfs::write::mount_writable(target, opts)?))
+}
+
+fn open_btrfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
+    Ok(Arc::new(crate::fs::btrfs::mount_writable(target)?))
 }
 
 /// An APFS container has one writer for all its volumes, so one volume cannot
@@ -175,6 +185,40 @@ pub fn apfs_write_check(
     source: Arc<dyn crate::io::block::BlockSource>,
 ) -> Result<Vec<ApfsWriteVolume>> {
     atlas_apfs::write_check(source)
+}
+
+/// A view of a source that refuses every write, to run the Btrfs writer's own refusals
+/// without any chance of a write.
+struct NoWrites(Arc<dyn crate::io::block::BlockSource>);
+
+impl crate::io::block::BlockSource for NoWrites {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+    fn sector_size(&self) -> u32 {
+        self.0.sector_size()
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        self.0.read_at(offset, buf)
+    }
+}
+
+impl BlockTarget for NoWrites {
+    fn write_at(&self, _: u64, _: &[u8]) -> Result<()> {
+        Err(Error::ReadOnly {
+            reason: "this view only reads".into(),
+        })
+    }
+    fn flush(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Why the Btrfs volume in `source` cannot be written (the writer's own refusals: quotas,
+/// mixed block groups, no skinny metadata, the free space cache v1, a seeding volume and the
+/// rest), by reading only. `Ok` when writing can be turned on.
+pub fn btrfs_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result<()> {
+    crate::fs::btrfs::mount_writable(Arc::new(NoWrites(source))).map(|_| ())
 }
 use std::sync::Arc;
 
@@ -469,7 +513,10 @@ mod tests {
 
     #[test]
     fn the_writer_rows_are_the_listed_formats_and_each_one_is_dispatched() {
-        assert_eq!(writable_formats(), ["HFS", "HFS+", "HFSX", "NTFS", "APFS"]);
+        assert_eq!(
+            writable_formats(),
+            ["HFS", "HFS+", "HFSX", "NTFS", "APFS", "Btrfs"]
+        );
         for row in WRITERS {
             let target: Arc<dyn BlockTarget> = Arc::new(MemTarget::new(vec![0; 4096]));
             let Err(error) = mount_writable(target, row.content, 0) else {
