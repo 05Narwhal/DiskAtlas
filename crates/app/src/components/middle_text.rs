@@ -13,11 +13,13 @@
 //
 // See the LICENSE file for the full license text.
 
-//! One line of a file name, cut in the middle to the width it is given (X6 Z5), with the whole
-//! name in a tooltip. GPUI's `truncate` only cuts the end.
+//! One line of text fitted to the width it is given: a file name cut in the middle (X6 Z5) or
+//! at the end, with the whole text in a tooltip (GPUI's `truncate` only cuts the end), or a
+//! fact (a size, a format) shown whole or not at all (Y4 U1).
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::{
     App, AvailableSpace, Bounds, Div, Element, ElementId, GlobalElementId, InspectorElementId,
@@ -27,6 +29,7 @@ use gpui::{
 
 use crate::components::sidebar::tooltip;
 use crate::format;
+use crate::theme::motion::{self, Timing};
 
 /// `name` on one line, in the parent's text style. `id` must be unique in the window.
 pub fn file_name(id: &'static str, name: SharedString) -> Stateful<Div> {
@@ -36,7 +39,10 @@ pub fn file_name(id: &'static str, name: SharedString) -> Stateful<Div> {
         .w_full()
         .min_w_0()
         .overflow_hidden()
-        .child(MiddleText { name, end: false })
+        .child(MiddleText {
+            name,
+            cut: Cut::Middle,
+        })
         .tooltip(move |_, cx| tooltip(full.clone(), cx))
 }
 
@@ -45,10 +51,20 @@ pub fn file_name(id: &'static str, name: SharedString) -> Stateful<Div> {
 /// later gives the element less, so it clips with no ellipsis (Y2 B1); this one shapes again
 /// on every layout.
 pub fn end_line(text: SharedString) -> Div {
-    div().min_w_0().overflow_hidden().child(MiddleText {
-        name: text,
-        end: true,
-    })
+    cut_line(text, Cut::End)
+}
+
+/// [`end_line`] for a note beside a name: where nothing of it would be left but the ellipsis,
+/// nothing is painted (Y4 U1).
+pub fn note_line(text: SharedString) -> Div {
+    cut_line(text, Cut::EndOrNothing)
+}
+
+fn cut_line(text: SharedString, cut: Cut) -> Div {
+    div()
+        .min_w_0()
+        .overflow_hidden()
+        .child(MiddleText { name: text, cut })
 }
 
 /// [`end_line`] with the whole text in a tooltip. `id` must be unique in the window.
@@ -57,6 +73,174 @@ pub fn end_label(id: impl Into<ElementId>, text: SharedString) -> Stateful<Div> 
     end_line(text)
         .id(id)
         .tooltip(move |_, cx| tooltip(full.clone(), cx))
+}
+
+/// `text` on one line, whole or not at all: while the width it is given holds it, it is
+/// painted; when it does not, it fades out, and it fades back in when the width returns (Y4
+/// U1: a sidebar size never reads as an ellipsis). It gives way in a flex row, so whatever
+/// should be cut before it needs a smaller claim on the row (a basis of nothing and a small
+/// minimum width). `id` must be unique among its siblings.
+pub fn whole_line(id: impl Into<ElementId>, text: SharedString) -> WholeLine {
+    WholeLine {
+        id: id.into(),
+        text,
+    }
+}
+
+/// The element of [`whole_line`].
+pub struct WholeLine {
+    id: ElementId,
+    text: SharedString,
+}
+
+/// Whether a [`whole_line`] shows, and the fade under way between the two.
+#[derive(Debug, Clone, Copy)]
+struct Fade {
+    shown: bool,
+    /// When the last change started, and the opacity it started from.
+    changed: Option<(Instant, f32)>,
+}
+
+impl Fade {
+    /// A line drawn for the first time shows or hides at once.
+    fn new(fits: bool) -> Self {
+        Self {
+            shown: fits,
+            changed: None,
+        }
+    }
+
+    /// The opacity at `now` for a line that `fits` or not, and whether it is still changing.
+    fn step(&mut self, fits: bool, now: Instant, timing: Timing) -> (f32, bool) {
+        if fits != self.shown {
+            let (from, _) = self.at(now, timing);
+            self.shown = fits;
+            self.changed = Some((now, from));
+        }
+        let (opacity, moving) = self.at(now, timing);
+        if !moving {
+            self.changed = None;
+        }
+        (opacity, moving)
+    }
+
+    fn at(&self, now: Instant, timing: Timing) -> (f32, bool) {
+        let target = if self.shown { 1.0 } else { 0.0 };
+        let Some((start, from)) = self.changed else {
+            return (target, false);
+        };
+        let elapsed = now.saturating_duration_since(start);
+        if elapsed >= timing.duration {
+            return (target, false);
+        }
+        let t = elapsed.as_secs_f32() / timing.duration.as_secs_f32();
+        (from + (target - from) * timing.easing.apply(t), true)
+    }
+}
+
+impl IntoElement for WholeLine {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for WholeLine {
+    /// The line at its natural width, and its height.
+    type RequestLayoutState = (ShapedLine, Pixels);
+    /// True when the bounds hold the whole line.
+    type PrepaintState = bool;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        _: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let style = window.text_style();
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        let line_height = style
+            .line_height
+            .to_pixels(font_size.into(), window.rem_size());
+        let text = SharedString::from(self.text.replace(['\n', '\r'], " "));
+        let run = style.to_run(text.len());
+        let line = window
+            .text_system()
+            .shape_line(text, font_size, &[run], None);
+        let natural = size(line.width.ceil(), line_height);
+        let mut layout = Style::default();
+        // Without this its least width is its whole width, and it could never be told to go.
+        layout.min_size.width = px(0.).into();
+        let id = window.request_measured_layout(layout, move |known, _, _, _| {
+            size(known.width.unwrap_or(natural.width), natural.height)
+        });
+        (id, (line, line_height))
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (line, _): &mut Self::RequestLayoutState,
+        _: &mut Window,
+        _: &mut App,
+    ) -> bool {
+        // Half a pixel of slack for layout rounding.
+        bounds.size.width + px(0.5) >= line.width
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (line, line_height): &mut Self::RequestLayoutState,
+        fits: &mut bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(id) = id else {
+            return;
+        };
+        let timing = motion::timing_for(motion::QUICK, motion::reduced(cx));
+        let fits = *fits;
+        let (opacity, moving) = window.with_element_state(id, |fade: Option<Fade>, _| {
+            let mut fade = fade.unwrap_or_else(|| Fade::new(fits));
+            (fade.step(fits, Instant::now(), timing), fade)
+        });
+        if moving {
+            window.request_animation_frame();
+        }
+        if opacity <= 0. {
+            return;
+        }
+        // A fading line is shaped again in a fainter colour: GPUI's element opacity is private.
+        let faded = (opacity < 1.).then(|| {
+            let style = window.text_style();
+            let mut run = style.to_run(line.text.len());
+            run.color.a *= opacity;
+            let font_size = style.font_size.to_pixels(window.rem_size());
+            window
+                .text_system()
+                .shape_line(line.text.clone(), font_size, &[run], None)
+        });
+        // A paint failure drops this one line for a frame; there is nothing to recover.
+        let _ = faded
+            .as_ref()
+            .unwrap_or(line)
+            .paint(bounds.origin, *line_height, window, cx);
+    }
 }
 
 /// The longest start of `text`, with an ellipsis, that `width` of `measure` still holds.
@@ -82,10 +266,28 @@ fn elide_end(text: &str, width: f32, measure: impl Fn(&str) -> f32) -> String {
     with_ellipsis(low)
 }
 
+/// [`elide_end`], but nothing at all where only the ellipsis would be left of `text`.
+fn elide_note(text: &str, width: f32, measure: impl Fn(&str) -> f32) -> String {
+    let cut = elide_end(text, width, measure);
+    if cut == "\u{2026}" && text != cut {
+        String::new()
+    } else {
+        cut
+    }
+}
+
 struct MiddleText {
     name: SharedString,
-    /// Cut the end, not the middle.
-    end: bool,
+    cut: Cut,
+}
+
+/// Where a line that is too long loses its characters.
+#[derive(Clone, Copy)]
+enum Cut {
+    Middle,
+    End,
+    /// The end, and the whole line when only the ellipsis would be left.
+    EndOrNothing,
 }
 
 impl IntoElement for MiddleText {
@@ -123,7 +325,7 @@ impl Element for MiddleText {
             .to_pixels(font_size.into(), window.rem_size());
         // A line break in a name would not shape as one line.
         let name = self.name.replace(['\n', '\r'], " ");
-        let end = self.end;
+        let cut = self.cut;
         let shaped = Self::RequestLayoutState::default();
         let measured = shaped.clone();
         let layout =
@@ -141,18 +343,17 @@ impl Element for MiddleText {
                         None,
                     )
                 };
+                let measure = |text: &str| f32::from(shape(text).width);
                 let text = match available {
-                    Some(width) if end => {
-                        std::borrow::Cow::Owned(elide_end(&name, f32::from(width.ceil()), |text| {
-                            f32::from(shape(text).width)
-                        }))
-                    }
-                    Some(width) => {
-                        format::elide_name_middle(&name, f32::from(width.ceil()), |text| {
-                            f32::from(shape(text).width)
-                        })
-                    }
                     None => name.as_str().into(),
+                    Some(width) => {
+                        let width = f32::from(width.ceil());
+                        match cut {
+                            Cut::Middle => format::elide_name_middle(&name, width, measure),
+                            Cut::End => elide_end(&name, width, measure).into(),
+                            Cut::EndOrNothing => elide_note(&name, width, measure).into(),
+                        }
+                    }
                 };
                 let line = shape(&text);
                 let bounds = size(line.width.ceil(), line_height);
@@ -192,7 +393,10 @@ impl Element for MiddleText {
 
 #[cfg(test)]
 mod tests {
-    use super::elide_end;
+    use std::time::Instant;
+
+    use super::{Fade, elide_end, elide_note};
+    use crate::theme::motion;
 
     /// One pixel per character.
     fn measure(text: &str) -> f32 {
@@ -205,5 +409,33 @@ mod tests {
         assert_eq!(elide_end("Lexar SSD NM790", 8., measure), "Lexar S\u{2026}");
         assert_eq!(elide_end("Lexar", 0., measure), "\u{2026}");
         assert_eq!(elide_end("", 0., measure), "");
+        assert_eq!(elide_note("Lexar SSD", 3., measure), "Le\u{2026}");
+        assert_eq!(elide_note("Lexar SSD", 1., measure), "");
+        assert_eq!(elide_note("\u{2026}", 1., measure), "\u{2026}");
+    }
+
+    #[test]
+    fn a_fact_fades_when_it_stops_fitting_and_comes_back() {
+        let timing = motion::QUICK;
+        let start = Instant::now();
+        // First drawn: at once, either way.
+        assert_eq!(Fade::new(true).step(true, start, timing), (1.0, false));
+        assert_eq!(Fade::new(false).step(false, start, timing), (0.0, false));
+        // Stops fitting: starts whole and ends gone.
+        let mut fade = Fade::new(true);
+        assert_eq!(fade.step(false, start, timing), (1.0, true));
+        let half = start + timing.duration / 2;
+        let (middle, moving) = fade.step(false, half, timing);
+        assert!(moving && middle > 0.0 && middle < 1.0);
+        // The width returns mid-fade: it turns back from where it was.
+        let (turned, _) = fade.step(true, half, timing);
+        assert!((turned - middle).abs() < 1e-3);
+        assert_eq!(
+            fade.step(true, half + timing.duration, timing),
+            (1.0, false)
+        );
+        // A length of nothing never moves.
+        let mut instant = Fade::new(true);
+        assert_eq!(instant.step(false, start, motion::INSTANT), (0.0, false));
     }
 }

@@ -33,10 +33,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    AnimationExt, AnyElement, AnyView, ClipboardItem, Context, Div, Entity, FocusHandle,
-    FontWeight, HighlightStyle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
-    Point, Render, RenderImage, SharedString, Stateful, StyledText, Subscription, Transformation,
-    Window, canvas, div, prelude::*, px, radians, relative, svg,
+    AnimationExt, AnyElement, AnyView, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle,
+    FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Render,
+    RenderImage, SharedString, Stateful, Subscription, Transformation, Window, canvas, div,
+    prelude::*, px, radians, relative, svg,
 };
 
 use crate::assets::icon;
@@ -1425,7 +1425,7 @@ impl Sidebar {
         &self,
         index: usize,
         source: &Source,
-        detail: Option<SharedString>,
+        detail: Option<Detail>,
         indent: bool,
         is_current: bool,
         colors: &Colors,
@@ -1508,21 +1508,29 @@ impl Sidebar {
             .child({
                 let label = div()
                     .flex_1()
-                    .min_w(NAME_MIN)
+                    .min_w(name_least(detail.as_ref()))
                     .overflow_hidden()
                     .when(is_current, |label| label.font_weight(FontWeight::BOLD));
                 match role_note(&source.label, source.role) {
-                    // "Macintosh HD System": the role after the name, quieter.
-                    Some(role) => {
-                        let text = format!("{} {role}", source.label);
-                        let note = source.label.len().saturating_add(1)..text.len();
-                        let quiet = HighlightStyle {
-                            color: Some(colors.ink3),
-                            font_weight: Some(FontWeight::NORMAL),
-                            ..HighlightStyle::default()
-                        };
-                        label.child(StyledText::new(text).with_highlights(vec![(note, quiet)]))
-                    }
+                    // "Macintosh HD System": the role after the name, quieter. The name is what
+                    // gives way.
+                    Some(role) => label.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(space::S4)
+                            .child(crate::components::middle_text::end_label(
+                                ("sidebar-label", index),
+                                source.label.clone(),
+                            ))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(colors.ink3)
+                                    .font_weight(FontWeight::NORMAL)
+                                    .child(role),
+                            ),
+                    ),
                     None => label.child(crate::components::middle_text::end_label(
                         ("sidebar-label", index),
                         source.label.clone(),
@@ -1535,7 +1543,10 @@ impl Sidebar {
                     .is_writing(id)
                     .then(|| writing_mark(index, colors, cx)),
             )
-            .children(detail.map(|detail| detail_text(detail, colors)))
+            .children(detail.map(|detail| match detail {
+                Detail::Fact(text) => detail_text(("sidebar-detail", index), text, colors),
+                Detail::Note(text) => note_text(text, colors),
+            }))
             .children(eject);
         if is_current {
             row.bg(colors.sidebar_hover)
@@ -1936,19 +1947,12 @@ impl Sidebar {
     ) -> Vec<AnyElement> {
         if let Some(source) = disk.whole.and_then(|id| sources.source(id)) {
             *next_index += 1;
-            // A twin of the same model is told apart in the detail, which never clips: "C: · 3.7 TB".
             let size = if source.availability == Availability::NoDisc {
                 Some(SharedString::from("No disc"))
             } else {
                 disk_size(disk)
             };
-            let detail = match (sources.disk_twin_note(disk), size) {
-                (Some(note), Some(size)) => {
-                    Some(SharedString::from(format!("{note} \u{00b7} {size}")))
-                }
-                (Some(note), None) => Some(SharedString::from(note)),
-                (None, size) => size,
-            };
+            let detail = disk_fact(sources.disk_twin_note(disk), size).map(Detail::Fact);
             let row = self.row(
                 *next_index,
                 source,
@@ -1999,7 +2003,8 @@ impl Sidebar {
                                 Some(SharedString::from("Unlock\u{2026}"))
                             } else {
                                 source.format.clone()
-                            },
+                            }
+                            .map(Detail::Fact),
                             true,
                             current == Some(source.id),
                             colors,
@@ -2362,13 +2367,16 @@ impl Sidebar {
                             .size(metrics::MENU_CHECK_WIDTH)
                             .text_color(colors.ink2),
                     )
-                    .child(div().flex_1().min_w(NAME_MIN).overflow_hidden().child(
+                    .child(div().flex_1().min_w(NAME_FLOOR).overflow_hidden().child(
                         crate::components::middle_text::end_label(
                             ("sidebar-disk-label", index),
-                            sources.disk_label(disk),
+                            disk.label.clone(),
                         ),
                     ))
-                    .children(disk_size(disk).map(|size| detail_text(size, colors)))
+                    .children(
+                        disk_fact(sources.disk_twin_note(disk), disk_size(disk))
+                            .map(|fact| detail_text(("sidebar-disk-fact", index), fact, colors)),
+                    )
                     .children(self.eject_button(
                         disk,
                         index,
@@ -2598,22 +2606,63 @@ pub(crate) fn tooltip(text: SharedString, cx: &mut gpui::App) -> AnyView {
     cx.new(|_| Tooltip { text }).into()
 }
 
-/// Right-aligned secondary text of a row. It keeps its whole width while the name can still
-/// give way; only when the name is down to [`NAME_MIN`] does it shrink, with an ellipsis (Y2 B1).
-fn detail_text(text: SharedString, colors: &Colors) -> Div {
+/// What a row says at its right.
+enum Detail {
+    /// A size, a format or a state: shown whole while the row holds it, else not at all.
+    Fact(SharedString),
+    /// The model of the disk a drive is on: long, and cut with an ellipsis as the name is.
+    Note(SharedString),
+}
+
+/// The least the name of a row with `detail` is cut to. A fact is worth more than the end of a
+/// name, so the name gives way almost entirely before the fact goes (Y4 U1); a note is not, so
+/// the name keeps [`NAME_MIN`] beside it (Y2 B1).
+fn name_least(detail: Option<&Detail>) -> Pixels {
+    match detail {
+        Some(Detail::Note(_)) => NAME_MIN,
+        Some(Detail::Fact(_)) | None => NAME_FLOOR,
+    }
+}
+
+/// The box of the right-aligned secondary text of a row.
+fn detail_frame(colors: &Colors) -> Div {
     div()
         .flex_shrink()
         .min_w_0()
+        .overflow_hidden()
         .ml(DETAIL_MARGIN)
         .text_size(text::SMALL.size)
         .text_color(colors.ink3)
         .font_weight(FontWeight::NORMAL)
-        .child(crate::components::middle_text::end_line(text))
 }
 
-/// The least a row's name is cut to before its detail starts to give way: about eight
-/// characters (the spec says 8; 96 px keeps "Local Disk (C:)" whole at the default sidebar width).
+/// A fact at the right of a row. It stays whole while the name can still give way; when even the
+/// shortest name leaves it no room it fades out, and back in when the sidebar widens.
+fn detail_text(id: impl Into<ElementId>, text: SharedString, colors: &Colors) -> Div {
+    detail_frame(colors).child(crate::components::middle_text::whole_line(id, text))
+}
+
+/// A note at the right of a row: it gives way with the name, with an ellipsis.
+fn note_text(text: SharedString, colors: &Colors) -> Div {
+    detail_frame(colors).child(crate::components::middle_text::note_line(text))
+}
+
+/// A disk's fact: its size, after what tells it from another disk of its model
+/// (a drive letter: "C: · 3.7 TB").
+fn disk_fact(twin: Option<String>, size: Option<SharedString>) -> Option<SharedString> {
+    match (twin, size) {
+        (Some(twin), Some(size)) => Some(format!("{twin} \u{b7} {size}").into()),
+        (Some(twin), None) => Some(twin.into()),
+        (None, size) => size,
+    }
+}
+
+/// The least a name is cut to beside a note: about eight characters (96 px keeps
+/// "Local Disk (C:)" whole at the default sidebar width).
 const NAME_MIN: Pixels = px(96.);
+
+/// The least a name is cut to beside a fact: a letter and its ellipsis.
+const NAME_FLOOR: Pixels = px(20.);
 
 /// Added to the row's 8 px gap, so a name and its detail are never closer than 12 px.
 const DETAIL_MARGIN: Pixels = space::S4;
@@ -2622,13 +2671,17 @@ const DETAIL_MARGIN: Pixels = space::S4;
 /// when it appears; with reduced motion the fade is the short one.
 fn writing_mark(index: usize, colors: &Colors, cx: &gpui::App) -> impl IntoElement {
     let timing = motion::timing_for(motion::QUICK, motion::reduced(cx));
-    detail_text(SharedString::new_static("Writing on"), colors)
-        .text_color(colors.ink2)
-        .with_animation(
-            ("sidebar-writing", index),
-            timing.animation(),
-            |mark, delta| mark.opacity(delta),
-        )
+    detail_text(
+        ("sidebar-writing-fact", index),
+        SharedString::new_static("Writing on"),
+        colors,
+    )
+    .text_color(colors.ink2)
+    .with_animation(
+        ("sidebar-writing", index),
+        timing.animation(),
+        |mark, delta| mark.opacity(delta),
+    )
 }
 
 /// A disk's size as text; nothing for a disk whose size is unknown.
@@ -2771,7 +2824,8 @@ impl Render for Sidebar {
                         next_index += 1;
                         let detail = sources
                             .host_disk_label(source.id)
-                            .or_else(|| source.format.clone());
+                            .map(Detail::Note)
+                            .or_else(|| source.format.clone().map(Detail::Fact));
                         let row = self.row(
                             next_index,
                             source,

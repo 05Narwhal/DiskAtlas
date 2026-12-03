@@ -770,7 +770,20 @@ impl DeviceCtx {
 // list_devices
 // ---------------------------------------------------------------------------------------------
 
-/// The portable devices on this machine and their storages. Blocking: opens every device, so it
+/// True for the portable device Windows makes out of a mounted volume (a card reader, a USB
+/// stick): its WPD "mass storage" shim, protocol `MSC:`, created by the WPD bus enumerator. The
+/// disk and the volume are listed as themselves, so the shim would show them a second time
+/// (Y4 U1). Told from the id alone, so a shim is never opened.
+fn is_volume_backed(pnp_id: &str) -> bool {
+    const PREFIX: &[u8] = br"\\?\swd#wpdbusenum#";
+    pnp_id
+        .as_bytes()
+        .get(..PREFIX.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(PREFIX))
+}
+
+/// The portable devices on this machine and their storages: phones, cameras and players, not the
+/// mounted volumes Windows also offers as portable devices. Blocking: opens every device, so it
 /// can take seconds. Zero devices is `Ok(vec![])`.
 ///
 /// A device listed in `reuse` with at least one storage is not opened again: its entry is copied
@@ -839,6 +852,7 @@ fn list_on_this_thread(reuse: &[WpdDevice]) -> WResult<Vec<WpdDevice>> {
             .filter_map(|p| take_pwstr(*p, MAX_STRING_UNITS))
             .collect();
         ids.into_iter()
+            .filter(|id| !is_volume_backed(id))
             .map(|id| {
                 let name = read_manager_string(&|buf, len| {
                     manager.GetDeviceFriendlyName(&hs(&id), buf, len)
@@ -2467,6 +2481,29 @@ mod tests {
     }
 
     #[test]
+    fn mass_storage_shims_are_not_portable_devices() {
+        // The card reader of Y4 U1, and the volume form of the same shim.
+        assert!(is_volume_backed(
+            r"\\?\swd#wpdbusenum#_??_usbstor#disk&ven_generic&prod_storage_device&rev_1404#8&1c82f92a&0#{53f56307-b6bf-11d0-94f2-00a0c91efb8b}#{6ac27878-a6fa-4155-ba85-f98f491d4f33}"
+        ));
+        assert!(is_volume_backed(
+            r"\\?\SWD#WPDBUSENUM#{7b8a6e0f-0000-0000-0000-100000000000}#0000000000100000#{6ac27878-a6fa-4155-ba85-f98f491d4f33}"
+        ));
+        // A phone and a camera stay, and so does anything unrecognised.
+        assert!(!is_volume_backed(
+            r"\\?\usb#vid_05ac&pid_12a8&mi_00#6&2a1b&0&0000#{6ac27878-a6fa-4155-ba85-f98f491d4f33}"
+        ));
+        assert!(!is_volume_backed(
+            r"\\?\usb#vid_04b0&pid_0430#000006000000#{6ac27878-a6fa-4155-ba85-f98f491d4f33}"
+        ));
+        assert!(!is_volume_backed(""));
+        assert!(!is_volume_backed(r"\\?\swd#wpdbusenum"));
+        assert!(!is_volume_backed(
+            "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}"
+        ));
+    }
+
+    #[test]
     fn ole_dates() {
         // 1970-01-01 is OLE day 25569.
         assert_eq!(ole_date_to_timestamp(25_569.0).unwrap().unix_seconds(), 0);
@@ -2531,6 +2568,58 @@ mod tests {
         assert_eq!(cache.order.len(), 1);
         cache.remove(NodeId(2));
         assert!(cache.get(NodeId(2)).is_none() && cache.order.is_empty());
+    }
+
+    /// The measurement behind [`is_volume_backed`] (Y4 U1): each device's PnP id, protocol,
+    /// transport, type and storages. Read-only. Run by hand:
+    /// `cargo test -p disk-atlas --bin disk-atlas probe_device_properties -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "prints what this machine has"]
+    #[allow(clippy::print_stdout)]
+    fn probe_device_properties() {
+        use windows::Win32::Devices::PortableDevices::{WPD_DEVICE_PROTOCOL, WPD_DEVICE_TRANSPORT};
+        let _com = ComGuard::new().expect("COM");
+        // SAFETY: COM calls on the thread just initialized. `GetDevices` gets a buffer of 64
+        // slots and the count says so; the strings it fills in are freed by `take_pwstr`.
+        let ids: Vec<String> = unsafe {
+            let manager: IPortableDeviceManager =
+                CoCreateInstance(&PortableDeviceManager, None, CLSCTX_INPROC_SERVER)
+                    .expect("manager");
+            let mut slots = [PWSTR::null(); 64];
+            let mut got = 64u32;
+            manager
+                .GetDevices(slots.as_mut_ptr(), &mut got)
+                .expect("devices");
+            slots[..(got as usize).min(64)]
+                .iter()
+                .filter_map(|p| take_pwstr(*p, MAX_STRING_UNITS))
+                .collect()
+        };
+        for id in ids {
+            println!("id: {id}");
+            let Ok(ctx) = open_device(&id, ACCESS_READ) else {
+                println!("  could not be opened");
+                continue;
+            };
+            let keys = key_collection(&[WPD_DEVICE_PROTOCOL, WPD_DEVICE_TRANSPORT]).expect("keys");
+            // SAFETY: COM calls on this thread; the string is read and freed by `take_pwstr`.
+            unsafe {
+                let values = ctx
+                    .props
+                    .GetValues(WPD_DEVICE_OBJECT_ID, &keys)
+                    .expect("values");
+                let protocol = values
+                    .GetStringValue(&WPD_DEVICE_PROTOCOL)
+                    .ok()
+                    .and_then(|p| take_pwstr(p, MAX_STRING_UNITS));
+                let transport = values.GetUnsignedIntegerValue(&WPD_DEVICE_TRANSPORT).ok();
+                println!("  protocol: {protocol:?}, transport: {transport:?}");
+            }
+            println!("  kind: {:?}", ctx.device_kind());
+            for storage in ctx.storages() {
+                println!("  storage: {storage:?}");
+            }
+        }
     }
 
     #[test]
