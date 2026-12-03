@@ -13,4 +13,4 @@ Done. Facts: `design/y4-crypto-images.md` "Changes during build" (C0 lines). Eve
 
 **Open.**
 - unverified: no LUKS `--integrity` image (WSL has no dm-integrity); the refusal is untested -> C5
-- unverified: TrueCrypt cascades with Serpent or Twofish have header-only images that no outside tool run here has mapped; which checker covers TrueCrypt is asked of Julian (e1202205538397) -> C5
+- unverified: TrueCrypt cascades with Serpent or Twofish have header-only images that no outside tool run here has mapped; Julian (e1202205538397, answered in C1): tcplay for AES TrueCrypt volumes, our own read-back for cascades -> C5

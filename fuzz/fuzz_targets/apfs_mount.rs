@@ -55,18 +55,31 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     for volume in volumes {
-        if let VolumeState::Ready(fs) = volume.state {
-            exercise(&*fs);
-            if let Ok(snapshots) = fs.snapshots() {
-                for snap in snapshots.iter().take(MAX_SNAPSHOTS) {
-                    if let Ok(view) = fs.open_snapshot(snap.id) {
-                        exercise(&*view);
-                    }
+        match volume.state {
+            VolumeState::Ready(fs) => with_snapshots(&*fs),
+            VolumeState::Locked(locked) => {
+                let _ = locked.hint();
+                // The encrypted seed's password, so the unlocked reader runs too.
+                if let Ok(fs) = locked.unlock("correct horse") {
+                    with_snapshots(&*fs);
                 }
             }
+            _ => {}
         }
     }
 });
+
+/// The volume and its first snapshots.
+fn with_snapshots(volume: &dyn FileSystem) {
+    exercise(volume);
+    if let Ok(snapshots) = volume.snapshots() {
+        for snap in snapshots.iter().take(MAX_SNAPSHOTS) {
+            if let Ok(view) = volume.open_snapshot(snap.id) {
+                exercise(&*view);
+            }
+        }
+    }
+}
 
 /// Everything the target does to a mounted volume. Add new calls here.
 fn exercise(volume: &dyn FileSystem) {
