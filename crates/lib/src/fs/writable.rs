@@ -27,13 +27,104 @@
 
 use std::path::Path;
 
-/// The volume formats that have a writer, by the names [`probe`](super::probe) gives them.
-/// The Experimental setting lists these. NTFS is here from Y3 S5 (Windows' chkdsk and System
-/// log accept what the writer makes). APFS is here from Y3 A7, written through [`mount_apfs_writable`] (one writer per container) and
-/// kept behind Experimental until Apple's own check has run on a Mac.
+/// Mounts a volume of one format for writing. The offset is what
+/// [`mount_writable`] was given.
+type OpenWritable = fn(Arc<dyn BlockTarget>, i32) -> Result<Arc<dyn FileSystem>>;
+
+/// One format that has a writer.
+pub struct WriterRow {
+    /// The name the mounted volume gives its format, which Settings lists.
+    pub format: &'static str,
+    /// What [`probe`](super::probe) finds on such a volume. Several rows may
+    /// share it (the sizes of one format); the first one mounts.
+    pub content: Content,
+    /// Mounts the volume for writing.
+    open_writable: OpenWritable,
+    /// What the writer has not been checked against yet, for a person who is
+    /// deciding whether to turn writing on. `None` when nothing is owed.
+    pub experimental_note: Option<&'static str>,
+}
+
+/// Every format with a writer, one row each: a new writer adds its row here
+/// and nothing else in this module. NTFS is here from Y3 S5 (Windows' chkdsk
+/// and System log accept what the writer makes), APFS from Y3 A7.
+pub const WRITERS: &[WriterRow] = &[
+    WriterRow {
+        format: "HFS",
+        content: Content::Hfs,
+        open_writable: open_hfs,
+        experimental_note: None,
+    },
+    WriterRow {
+        format: "HFS+",
+        content: Content::HfsPlus,
+        open_writable: open_hfs_plus,
+        experimental_note: None,
+    },
+    WriterRow {
+        format: "HFSX",
+        content: Content::Hfsx,
+        open_writable: open_hfs_plus,
+        experimental_note: None,
+    },
+    WriterRow {
+        format: "NTFS",
+        content: Content::Ntfs,
+        open_writable: open_ntfs,
+        experimental_note: None,
+    },
+    WriterRow {
+        format: "APFS",
+        content: Content::Apfs,
+        open_writable: open_apfs,
+        experimental_note: Some("Apple's own check has not run on what this writes"),
+    },
+];
+
+fn open_hfs(target: Arc<dyn BlockTarget>, utc_offset_secs: i32) -> Result<Arc<dyn FileSystem>> {
+    let opts = hfs::write::WriteOptions::new(utc_offset_secs);
+    Ok(Arc::new(hfs::write::mount_writable(target, opts)?))
+}
+
+fn open_hfs_plus(
+    target: Arc<dyn BlockTarget>,
+    utc_offset_secs: i32,
+) -> Result<Arc<dyn FileSystem>> {
+    let opts = hfsplus::write::WriteOptions::new(utc_offset_secs);
+    Ok(Arc::new(hfsplus::write::mount_writable(target, opts)?))
+}
+
+fn open_ntfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
+    let opts = atlas_ntfs::write::WriteOptions::default();
+    Ok(Arc::new(atlas_ntfs::write::mount_writable(target, opts)?))
+}
+
+/// An APFS container has one writer for all its volumes, so one volume cannot
+/// be opened this way.
+fn open_apfs(_: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
+    Err(Error::ReadOnly {
+        reason:
+            "an APFS container is opened with mount_apfs_writable, one writer for all its volumes"
+                .into(),
+    })
+}
+
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)] // `at` is below WRITERS.len(), the array's length
+const FORMAT_NAMES: [&str; WRITERS.len()] = {
+    let mut names = [""; WRITERS.len()];
+    let mut at = 0;
+    while at < WRITERS.len() {
+        names[at] = WRITERS[at].format;
+        at += 1;
+    }
+    names
+};
+
+/// The volume formats that have a writer, by the names the mounted volumes
+/// give them (the rows of [`WRITERS`]). The Experimental setting lists these.
 #[must_use]
 pub fn writable_formats() -> &'static [&'static str] {
-    &["HFS", "HFS+", "HFSX", "NTFS", "APFS"]
+    &FORMAT_NAMES
 }
 
 pub use atlas_apfs::{ApfsWrite, WriteVolume as ApfsWriteVolume};
@@ -169,29 +260,18 @@ pub fn mount_bitlocker_writable(unlocked: UnlockedWritable) -> Result<Arc<dyn Fi
 /// stores local time (see [`local_utc_offset_secs`]). HFS+ and HFSX store
 /// UTC and ignore it. Nothing is written to `target` by the mount.
 ///
-/// Everything but HFS, HFS+, HFSX and NTFS fails with [`Error::ReadOnly`]. The
-/// writer's own refusals (see its mount) pass through as the same error.
+/// A format with no row in [`WRITERS`] fails with [`Error::ReadOnly`], and so
+/// does APFS (see [`mount_apfs_writable`]). The writer's own refusals (see its
+/// mount) pass through as the same error.
 pub fn mount_writable(
     target: Arc<dyn BlockTarget>,
     content: Content,
     utc_offset_secs: i32,
 ) -> Result<Arc<dyn FileSystem>> {
+    if let Some(row) = WRITERS.iter().find(|row| row.content == content) {
+        return (row.open_writable)(target, utc_offset_secs);
+    }
     match content {
-        Content::Hfs => {
-            let opts = hfs::write::WriteOptions::new(utc_offset_secs);
-            Ok(Arc::new(hfs::write::mount_writable(target, opts)?))
-        }
-        Content::HfsPlus | Content::Hfsx => {
-            let opts = hfsplus::write::WriteOptions::new(utc_offset_secs);
-            Ok(Arc::new(hfsplus::write::mount_writable(target, opts)?))
-        }
-        Content::Ntfs => {
-            let opts = atlas_ntfs::write::WriteOptions::default();
-            Ok(Arc::new(atlas_ntfs::write::mount_writable(target, opts)?))
-        }
-        Content::Apfs => Err(Error::ReadOnly {
-            reason: "an APFS container is opened with mount_apfs_writable, one writer for all its volumes".into(),
-        }),
         Content::HfsWrapped => Err(Error::ReadOnly {
             reason: "the volume is inside an HFS wrapper: writing to it is not supported".into(),
         }),
@@ -383,6 +463,23 @@ mod tests {
                 panic!("{content:?} was not refused with ReadOnly");
             };
             assert!(!reason.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_writer_rows_are_the_listed_formats_and_each_one_is_dispatched() {
+        assert_eq!(writable_formats(), ["HFS", "HFS+", "HFSX", "NTFS", "APFS"]);
+        for row in WRITERS {
+            let target: Arc<dyn BlockTarget> = Arc::new(MemTarget::new(vec![0; 4096]));
+            let Err(error) = mount_writable(target, row.content, 0) else {
+                panic!("{}: a volume of zeros mounted", row.format);
+            };
+            // The row's own writer answered, not the fallback for formats without one.
+            assert!(
+                !error.to_string().contains("not supported yet"),
+                "{}: {error}",
+                row.format
+            );
         }
     }
 

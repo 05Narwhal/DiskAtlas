@@ -62,6 +62,8 @@ thiserror.workspace = true
 [dev-dependencies]
 # SHA-256 of the files written in the ignored BitLocker queue test (Y3 N3); the workspace version.
 sha2.workspace = true
+# The writers' release bar: crash cuts and the standard operations (Y4 F1).
+atlas-fs-core = { workspace = true, features = ["testkit"] }
 atlas-hfsplus = { workspace = true, features = ["test-util"] }
 atlas-ext = { workspace = true, features = ["test-util"] }
 atlas-fat = { workspace = true, features = ["test-util"] }

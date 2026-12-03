@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Julian A. Loy.
 
-//! Deleting into an NTFS volume's `$RECYCLE.BIN` (`y3-ntfs-write.md` section 7.5): the item is
-//! renamed to `$R<token><ext>` in the user's folder, beside a `$I<token><ext>` that records
-//! where it was, so that Windows lists and restores it. A missing bin is made as Windows makes
-//! one.
+//! Deleting into a `$RECYCLE.BIN` (`y3-ntfs-write.md` section 7.5): the item is renamed to
+//! `$R<token><ext>` in the user's folder, beside a `$I<token><ext>` that records where it was,
+//! so that Windows lists and restores it. A missing bin is made as Windows makes one: on NTFS
+//! with its permissions; on FAT, exFAT and UDF, which keep none, with the attributes only
+//! (`y4-writers.md` section 2.3).
 
 use std::collections::HashSet;
 use std::io::Cursor;
@@ -14,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use atlas_ntfs::recycle::{self, Info};
 use atlas_ntfs::security::{Descriptor, Sid};
 
-use super::bin::{BinKind, TrashTarget, Trashed, choose_sid_folder, is_folder, list};
+use super::bin::{BinKind, TrashTarget, Trashed, choose_sid_folder, is_folder, is_sid, list};
 use crate::error::{Error, Result};
 use crate::fs::{
     ApplySecurity, DirBatch, DirProgress, FileAttributes, FileSystem, FileSystemWrite, NewFile,
@@ -82,34 +83,93 @@ pub(super) fn windows_target(fs: &dyn FileSystem) -> TrashTarget {
     }
 }
 
+/// Where a delete from Windows goes on FAT, exFAT or UDF: the folder of the signed-in account
+/// `sid`, there or to be made. Without a SID, the user folder used last; the volume itself
+/// cannot say whose a new one would be.
+pub(super) fn shared_target(fs: &dyn FileSystem, sid: Option<&str>) -> TrashTarget {
+    let Ok(container) = fs.lookup(fs.root(), recycle::BIN_NAME) else {
+        return TrashTarget::Unavailable("the volume's top folder could not be read".into());
+    };
+    if container.is_some_and(|node| !is_folder(fs, node)) {
+        return TrashTarget::Unavailable(
+            "the volume has a file called $RECYCLE.BIN where its bin folder should be".into(),
+        );
+    }
+    let Some(sid) = sid.filter(|sid| is_sid(sid)) else {
+        return match container.and_then(|node| choose_sid_folder(&list(fs, node))) {
+            Some((_, folder)) => TrashTarget::Existing {
+                kind: BinKind::Windows,
+                folder,
+            },
+            None => TrashTarget::Unavailable(
+                "this volume has no Recycle Bin yet, and your Windows account is not known".into(),
+            ),
+        };
+    };
+    let create = || TrashTarget::CreateWindows {
+        container,
+        user: sid.to_owned(),
+    };
+    let Some(inside) = container else {
+        return create();
+    };
+    match fs.lookup(inside, sid) {
+        Ok(Some(folder)) if is_folder(fs, folder) => TrashTarget::Existing {
+            kind: BinKind::Windows,
+            folder,
+        },
+        Ok(None) => create(),
+        _ => TrashTarget::Unavailable(format!(
+            "the volume has something in the way of its bin folder $RECYCLE.BIN\\{sid}"
+        )),
+    }
+}
+
 /// Makes the user folder of the bin, and `$RECYCLE.BIN` when `container` is `None`, with the
-/// attributes, permissions and `desktop.ini` Windows gives them.
+/// attributes and `desktop.ini` Windows gives them, and on NTFS its permissions.
 pub(super) fn make_windows_bin(
     fs: &dyn FileSystem,
     writer: &dyn FileSystemWrite,
     container: Option<NodeId>,
     user: &str,
 ) -> Result<NodeId> {
-    let sid = Sid::parse_str(user).ok_or_else(|| Error::unsupported("not an account"))?;
-    let (Some(shared), Some(own)) = (
-        recycle::container_descriptor(&sid)?,
-        recycle::user_descriptor(&sid)?,
-    ) else {
+    // Only NTFS keeps permissions; the others take the folders as they are.
+    let permissions = if fs.info().format == Some("NTFS") {
+        let sid = Sid::parse_str(user).ok_or_else(|| Error::unsupported("not an account"))?;
+        let (Some(shared), Some(own)) = (
+            recycle::container_descriptor(&sid)?,
+            recycle::user_descriptor(&sid)?,
+        ) else {
+            return Err(Error::unsupported("not an account"));
+        };
+        Some((shared, own))
+    } else if is_sid(user) {
+        None
+    } else {
         return Err(Error::unsupported("not an account"));
     };
     let times = NewTimes::default();
     // The permissions go on a folder before anything is made inside it, which then inherits.
-    let folder_of = |parent: NodeId, name: &str, descriptor: &[u8]| -> Result<NodeId> {
+    let folder_of = |parent: NodeId, name: &str, own: bool| -> Result<NodeId> {
         let node = writer.create_dir(parent, name, &times)?;
-        writer.set_attributes(node, FileAttributes(recycle::FOLDER_ATTRIBUTES))?;
+        let attributes = writer.set_attributes(node, FileAttributes(recycle::FOLDER_ATTRIBUTES));
+        let Some((shared, user_only)) = &permissions else {
+            // A format without these flags still has a bin.
+            return match attributes {
+                Ok(()) | Err(Error::Unsupported(_)) => Ok(node),
+                Err(other) => Err(other),
+            };
+        };
+        attributes?;
+        let descriptor = if own { user_only } else { shared };
         writer.set_security(node, descriptor, ApplySecurity::ThisItem)?;
         Ok(node)
     };
     let container = match container {
         Some(node) => node,
-        None => folder_of(fs.root(), recycle::BIN_NAME, &shared)?,
+        None => folder_of(fs.root(), recycle::BIN_NAME, false)?,
     };
-    let folder = folder_of(container, user, &own)?;
+    let folder = folder_of(container, user, true)?;
     let spec = NewFile {
         len: recycle::DESKTOP_INI.len() as u64,
         times,

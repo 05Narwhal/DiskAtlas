@@ -20,6 +20,8 @@
 //!   its folder (`atlas-dsstore`); an item with no record restores to the top folder.
 //! - A Windows bin is every SID folder of `$RECYCLE.BIN`: `$I` files (`atlas_ntfs::recycle::Info`)
 //!   paired with their `$R` items by name.
+//! - A freedesktop trash is every `.Trash-<uid>` of the top folder: `info/*.trashinfo` records
+//!   paired with the items of `files` by name.
 //!
 //! Everything read from the disk is hostile: a recorded path is split into names and any empty,
 //! `.` or `..` name, a UNC form, a name with a separator, a path that begins in a bin or is more
@@ -36,7 +38,8 @@ use std::ops::ControlFlow;
 
 use atlas_ntfs::recycle::Info;
 
-use super::bin::{BinKind, is_folder, is_sid, numbered, uid_of};
+use super::bin::{BinKind, is_folder, is_linux_format, is_shared_format, is_sid, numbered, uid_of};
+use super::bin_linux::{self, is_bin_name};
 use crate::error::{Error, Result};
 use crate::fs::{
     DirBatch, DirProgress, FileSystem, FileSystemWrite, NewTimes, NodeId, NodeKind, Stream,
@@ -114,16 +117,16 @@ pub struct Restored {
     pub name: String,
 }
 
-struct Item {
-    node: NodeId,
-    name: String,
-    dir: bool,
-    size: Option<u64>,
+pub(super) struct Item {
+    pub(super) node: NodeId,
+    pub(super) name: String,
+    pub(super) dir: bool,
+    pub(super) size: Option<u64>,
 }
 
 /// Every entry of `dir`, or `Error::Unsupported` when the bin as a whole goes over
 /// [`MAX_BIN_ENTRIES`] (`budget` counts what is left).
-fn items_of(fs: &dyn FileSystem, dir: NodeId, budget: &mut usize) -> Result<Vec<Item>> {
+pub(super) fn items_of(fs: &dyn FileSystem, dir: NodeId, budget: &mut usize) -> Result<Vec<Item>> {
     let mut stream = fs.read_dir(dir)?;
     let mut out = Vec::new();
     let mut batch = DirBatch::new();
@@ -154,7 +157,7 @@ fn unix(seconds: u64) -> Timestamp {
 
 /// `path` as the folders to walk and a last name, or `None` when anything in it is unsound.
 /// `windows` allows a drive letter and `\`; a Mac path (`ptbL`) is `/` only.
-fn split_path(path: &str, windows: bool) -> Option<Vec<String>> {
+pub(super) fn split_path(path: &str, windows: bool) -> Option<Vec<String>> {
     let rest = if windows {
         match path.as_bytes() {
             [letter, b':', ..] if letter.is_ascii_alphabetic() => path.get(2..)?,
@@ -182,7 +185,10 @@ fn split_path(path: &str, windows: bool) -> Option<Vec<String>> {
     }
     // A path that begins in a bin would put the item back into the bin.
     let first = out.first()?;
-    if first.eq_ignore_ascii_case(".Trashes") || first.eq_ignore_ascii_case("$RECYCLE.BIN") {
+    if first.eq_ignore_ascii_case(".Trashes")
+        || first.eq_ignore_ascii_case("$RECYCLE.BIN")
+        || is_bin_name(first)
+    {
         return None;
     }
     Some(out)
@@ -190,7 +196,7 @@ fn split_path(path: &str, windows: bool) -> Option<Vec<String>> {
 
 /// A name that is one component: not empty, not `.` or `..`, no separator, no NUL, no more
 /// than 255 UTF-16 units.
-fn sound_name(name: &str) -> bool {
+pub(super) fn sound_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
@@ -198,7 +204,7 @@ fn sound_name(name: &str) -> bool {
         && name.encode_utf16().count() <= MAX_NAME_UNITS
 }
 
-fn read_all(fs: &dyn FileSystem, node: NodeId, limit: u64) -> Option<Vec<u8>> {
+pub(super) fn read_all(fs: &dyn FileSystem, node: NodeId, limit: u64) -> Option<Vec<u8>> {
     let source = fs.open(node, Stream::Data).ok()?;
     let len = source.len().min(limit);
     let mut bytes = vec![0u8; usize::try_from(len).ok()?];
@@ -358,8 +364,15 @@ pub fn list_bin(fs: &dyn FileSystem) -> Result<Vec<BinEntry>> {
     let mut out = Vec::new();
     let mut budget = MAX_BIN_ENTRIES;
     match fs.info().format {
-        Some("HFS+" | "HFSX" | "HFS") => mac_entries(fs, &mut out, &mut budget)?,
+        Some("HFS+" | "HFSX" | "HFS" | "APFS") => mac_entries(fs, &mut out, &mut budget)?,
         Some("NTFS") => windows_entries(fs, &mut out, &mut budget)?,
+        Some(format) if is_linux_format(format) => bin_linux::entries(fs, &mut out, &mut budget)?,
+        // A disk every system uses travels: whatever any of them put in a bin is listed.
+        Some(format) if is_shared_format(format) => {
+            windows_entries(fs, &mut out, &mut budget)?;
+            mac_entries(fs, &mut out, &mut budget)?;
+            bin_linux::entries(fs, &mut out, &mut budget)?;
+        }
         _ => {}
     }
     Ok(out)

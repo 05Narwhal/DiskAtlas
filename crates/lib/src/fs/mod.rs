@@ -28,9 +28,12 @@ pub use atlas_fs_core::fs::*;
 pub use atlas_apfs as apfs;
 pub mod bin;
 pub mod bin_items;
+mod bin_linux;
 mod bin_windows;
 #[cfg(test)]
 mod bin_windows_tests;
+#[cfg(test)]
+mod bin_y4_tests;
 pub use atlas_btrfs as btrfs;
 pub use atlas_exfat as exfat;
 pub use atlas_ext as ext;
@@ -75,6 +78,8 @@ mod hfsplus_tests;
 mod iso9660_fuzz_seeds;
 #[cfg(test)]
 mod iso9660_tests;
+#[cfg(test)]
+mod testkit_tests;
 #[cfg(test)]
 mod udf_fuzz_seeds;
 #[cfg(test)]

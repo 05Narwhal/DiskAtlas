@@ -17,9 +17,17 @@
 //! deletes, and moving things into it. A delete on a volume's own bin is a rename inside the
 //! volume (no copy), so the owner finds the item in their Recycle Bin or Trash.
 //!
-//! Where the bin is (spec section 0.2): the folder that already exists on the disk, the most
-//! recently modified `/.Trashes/<uid>` (HFS+, HFSX) or `\$RECYCLE.BIN\<SID>` (NTFS); when there
-//! is none, the disk's first user's, which the writer then creates as macOS does.
+//! Which bin, by format (`y4-writers.md` section 2.3):
+//! - HFS+, HFSX, APFS: `/.Trashes/<uid>`; classic HFS: a root `Trash` folder.
+//! - NTFS: `\$RECYCLE.BIN\<SID>`.
+//! - ext, XFS, Btrfs, F2FS: freedesktop's `.Trash-<uid>`.
+//! - FAT, exFAT, UDF, which every system uses: the convention of the system deleting
+//!   ([`BinContext::host`]), with that system's user.
+//! - Anything else has no bin: a delete there is for good.
+//!
+//! Where the Mac and NTFS bins are (spec section 0.2): the folder that already exists on the
+//! disk, the most recently modified one; when there is none, the disk's first user's, which the
+//! writer then creates as macOS or Windows does.
 //!
 //! Choices made here, not in the spec (Changes during build, H3):
 //! - `.Trashes` is made root:wheel `d-wx-wx-wt` (mode 1333); `<uid>` is `<uid>:staff` `drwx------`.
@@ -27,6 +35,8 @@
 //! - NTFS only chooses; a `$RECYCLE.BIN` is never made until the Y3 writer exists, and
 //!   [`move_to_trash`] refuses a Windows bin until S3 writes the `$I` record beside the item.
 
+use super::bin_linux;
+use super::writable::local_utc_offset_secs;
 use crate::error::{Error, Result};
 use crate::fs::{
     DirBatch, DirProgress, FileSystem, FileSystemWrite, NewTimes, NodeId, NodeKind, Owner,
@@ -48,6 +58,83 @@ const WHEEL: u32 = 0;
 /// ID macOS shows as "the current user" and our writer stamps (not a real account).
 const UNKNOWN_ID: u32 = 99;
 
+/// The user and group new items get on the Linux formats until Settings says otherwise.
+pub const DEFAULT_LINUX_OWNER: (u32, u32) = (1000, 1000);
+
+/// The system doing the deleting, and who its user is there. It decides the bin on the formats
+/// every system uses (FAT, exFAT, UDF).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BinHost {
+    /// Windows, with the signed-in account's SID (`S-1-5-21-…`) when known. Without it only a
+    /// Recycle Bin that already has a user's folder can be used.
+    Windows {
+        /// The account.
+        sid: Option<String>,
+    },
+    /// Linux, with the user's IDs.
+    Linux {
+        /// The user.
+        uid: u32,
+        /// The group.
+        gid: u32,
+    },
+    /// macOS, with the user's ID.
+    MacOs {
+        /// The user.
+        uid: u32,
+    },
+}
+
+/// What the bin rules need to know that a volume cannot say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BinContext {
+    /// The system and user deleting.
+    pub host: BinHost,
+    /// The owner of the trash on ext, XFS, Btrfs and F2FS: the setting "Owner for new files on
+    /// Linux formats".
+    pub linux_owner: (u32, u32),
+    /// Seconds to add to UTC for local time, which a freedesktop record's date is in.
+    pub utc_offset_secs: i32,
+}
+
+/// This build's system, with the identity it can give without asking the app: no SID on
+/// Windows, a first account's ID elsewhere.
+impl Default for BinContext {
+    fn default() -> Self {
+        let host = if cfg!(windows) {
+            BinHost::Windows { sid: None }
+        } else if cfg!(target_os = "macos") {
+            BinHost::MacOs { uid: FIRST_USER }
+        } else {
+            BinHost::Linux {
+                uid: DEFAULT_LINUX_OWNER.0,
+                gid: DEFAULT_LINUX_OWNER.1,
+            }
+        };
+        Self {
+            host,
+            linux_owner: DEFAULT_LINUX_OWNER,
+            utc_offset_secs: local_utc_offset_secs(),
+        }
+    }
+}
+
+/// True for the formats whose trash is freedesktop's.
+pub(super) fn is_linux_format(format: &str) -> bool {
+    matches!(
+        format,
+        "ext" | "ext2" | "ext3" | "ext4" | "XFS" | "Btrfs" | "F2FS"
+    )
+}
+
+/// True for the formats whose bin is the convention of the system deleting.
+pub(super) fn is_shared_format(format: &str) -> bool {
+    matches!(
+        format,
+        "FAT" | "FAT12" | "FAT16" | "FAT32" | "exFAT" | "UDF"
+    )
+}
+
 /// What kind of bin a [`TrashTarget`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinKind {
@@ -55,6 +142,8 @@ pub enum BinKind {
     Mac,
     /// A Windows Recycle Bin: `\$RECYCLE.BIN\<SID>`.
     Windows,
+    /// A freedesktop trash: `.Trash-<uid>`.
+    Linux,
 }
 
 /// One folder to make on the way to the bin.
@@ -85,8 +174,18 @@ pub enum TrashTarget {
         /// Folders to make, outermost first.
         steps: Vec<BinStep>,
     },
-    /// An NTFS bin that is not there yet, or has no user folder: it is made with Windows'
-    /// attributes and permissions.
+    /// A freedesktop trash: its folder in the top folder, with `files` and `info` inside, each
+    /// made when missing.
+    Freedesktop {
+        /// The folder, when the volume has it.
+        folder: Option<NodeId>,
+        /// Its name, `.Trash-<uid>`.
+        name: String,
+        /// Who owns what is made.
+        owner: Owner,
+    },
+    /// A Windows bin that is not there yet, or has no folder for the user: it is made with
+    /// Windows' attributes and, on NTFS, permissions.
     CreateWindows {
         /// `$RECYCLE.BIN`, when the volume has it.
         container: Option<NodeId>,
@@ -249,7 +348,28 @@ fn mac_target(fs: &dyn FileSystem) -> TrashTarget {
             folder,
         };
     }
-    let uid = first_user(fs).unwrap_or(FIRST_USER);
+    mac_user_target(fs, container, first_user(fs).unwrap_or(FIRST_USER))
+}
+
+/// The bin of `uid` alone: what macOS uses on a disk shared with other systems.
+fn mac_target_of(fs: &dyn FileSystem, uid: u32) -> TrashTarget {
+    let root = fs.root();
+    match fs.lookup(root, ".Trashes") {
+        Ok(Some(container)) if is_folder(fs, container) => mac_user_target(fs, container, uid),
+        Ok(Some(_)) => TrashTarget::Unavailable(
+            "the volume has a file called .Trashes where its bin folder should be".into(),
+        ),
+        Ok(None) => TrashTarget::Create {
+            kind: BinKind::Mac,
+            parent: root,
+            steps: mac_steps(uid, true),
+        },
+        Err(_) => TrashTarget::Unavailable("the volume's top folder could not be read".into()),
+    }
+}
+
+/// The folder of `uid` in `container`, a volume's `.Trashes`.
+fn mac_user_target(fs: &dyn FileSystem, container: NodeId, uid: u32) -> TrashTarget {
     match fs.lookup(container, &uid.to_string()) {
         Ok(Some(folder)) if is_folder(fs, folder) => TrashTarget::Existing {
             kind: BinKind::Mac,
@@ -266,9 +386,14 @@ fn mac_target(fs: &dyn FileSystem) -> TrashTarget {
     }
 }
 
+/// [`trash_dir_in`] with [`BinContext::default`].
+pub fn trash_dir(fs: &dyn FileSystem) -> TrashTarget {
+    trash_dir_in(fs, &BinContext::default())
+}
+
 /// Where a delete on `fs` goes. Reads the volume (a few lookups and one listing): blocking.
 /// Make the answer when deleting, not at mount: the first delete may have to make the folder.
-pub fn trash_dir(fs: &dyn FileSystem) -> TrashTarget {
+pub fn trash_dir_in(fs: &dyn FileSystem, context: &BinContext) -> TrashTarget {
     match fs.info().format {
         Some("HFS+" | "HFSX" | "APFS") => mac_target(fs),
         Some("HFS") => match fs.lookup(fs.root(), "Trash") {
@@ -279,6 +404,15 @@ pub fn trash_dir(fs: &dyn FileSystem) -> TrashTarget {
             _ => TrashTarget::Unavailable("this volume has no Trash folder".into()),
         },
         Some("NTFS") => super::bin_windows::windows_target(fs),
+        Some(format) if is_linux_format(format) => {
+            let (uid, gid) = context.linux_owner;
+            bin_linux::target(fs, uid, gid)
+        }
+        Some(format) if is_shared_format(format) => match &context.host {
+            BinHost::Windows { sid } => super::bin_windows::shared_target(fs, sid.as_deref()),
+            BinHost::Linux { uid, gid } => bin_linux::target(fs, *uid, *gid),
+            BinHost::MacOs { uid } => mac_target_of(fs, *uid),
+        },
         _ => TrashTarget::Unavailable("this kind of volume has no bin".into()),
     }
 }
@@ -346,13 +480,25 @@ pub fn move_to_trash(
     move_to_trash_from(fs, from, None, items)
 }
 
-/// [`move_to_trash`] that also writes Finder's put-back record of each item into the bin's
-/// `.DS_Store`, when the bin is a Mac one and `from_path` (the folder names from the volume's
-/// top folder to `from`) is given. One rewrite of the store after the last rename; a store
-/// that exists and does not parse is left alone (the items then restore to the top folder).
-/// Failing to write the records does not undo the moves: [`Trashed::put_back`] says.
+/// [`move_to_trash_in`] with [`BinContext::default`].
 pub fn move_to_trash_from(
     fs: &dyn FileSystem,
+    from: NodeId,
+    from_path: Option<&[String]>,
+    items: &[(NodeId, String)],
+) -> Result<Trashed> {
+    move_to_trash_in(fs, &BinContext::default(), from, from_path, items)
+}
+
+/// [`move_to_trash`] for the system and user of `context`, which also records where each item
+/// was when `from_path` (the folder names from the volume's top folder to `from`) is given. A
+/// Windows bin and a freedesktop trash need it. A Mac bin gets Finder's put-back records in its
+/// `.DS_Store`, one rewrite after the last rename; a store that exists and does not parse is
+/// left alone (the items then restore to the top folder), and failing to write the records does
+/// not undo the moves: [`Trashed::put_back`] says.
+pub fn move_to_trash_in(
+    fs: &dyn FileSystem,
+    context: &BinContext,
     from: NodeId,
     from_path: Option<&[String]>,
     items: &[(NodeId, String)],
@@ -361,15 +507,17 @@ pub fn move_to_trash_from(
         reason: "the volume is not open for writing".into(),
     })?;
     let root = fs.root();
-    let target = trash_dir(fs);
+    let target = trash_dir_in(fs, context);
     let (kind, existing) = match &target {
         TrashTarget::Existing { kind, folder } => (*kind, Some(*folder)),
         TrashTarget::Create { kind, .. } => (*kind, None),
         TrashTarget::CreateWindows { .. } => (BinKind::Windows, None),
+        TrashTarget::Freedesktop { .. } => (BinKind::Linux, None),
         TrashTarget::Unavailable(reason) => return Err(Error::unsupported(reason.clone())),
     };
-    // A Windows record says where its item was: without that there is nothing to write.
-    if kind == BinKind::Windows && from_path.is_none() {
+    // A Windows and a freedesktop record say where the item was: without that there is nothing
+    // to write.
+    if kind != BinKind::Mac && from_path.is_none() {
         return Err(Error::unsupported(
             "where these items are is not known: delete them for good instead",
         ));
@@ -377,6 +525,10 @@ pub fn move_to_trash_from(
     let container = match kind {
         BinKind::Mac => fs.lookup(root, ".Trashes").ok().flatten(),
         BinKind::Windows => fs.lookup(root, "$RECYCLE.BIN").ok().flatten(),
+        BinKind::Linux => match &target {
+            TrashTarget::Freedesktop { folder, .. } => *folder,
+            _ => None,
+        },
     };
     if Some(from) == existing || Some(from) == container {
         return Err(Error::unsupported(
@@ -403,6 +555,17 @@ pub fn move_to_trash_from(
         TrashTarget::Create { parent, steps, .. } => make_steps(fs, writer, parent, &steps)?,
         TrashTarget::CreateWindows { container, user } => {
             super::bin_windows::make_windows_bin(fs, writer, container, &user)?
+        }
+        TrashTarget::Freedesktop { name, owner, .. } => {
+            return bin_linux::move_into(
+                fs,
+                writer,
+                &name,
+                owner,
+                from_path.unwrap_or_default(),
+                items,
+                context.utc_offset_secs,
+            );
         }
         TrashTarget::Unavailable(reason) => return Err(Error::unsupported(reason)),
     };
