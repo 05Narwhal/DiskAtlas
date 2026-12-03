@@ -54,7 +54,7 @@ Done. `atlas-btrfs` branch `y4-b` (worktree `Libraries\Rust\atlas-btrfs-y4b`) fa
 - Not public yet: no `Btrfs` write API. B3 builds the transaction commit on `Txn` + `Space` + `Roots`; the test-only superblock patch in `write/tests.rs` (`b2_edit_an_image`) shows the fields (`0x48` generation, `0x50` root, `0x58` chunk root, `0x78` bytes used, `0xA4` chunk root generation = the chunk root block's own, `0xC6`/`0xC7` levels, `0xD9` device item bytes used).
 
 for B3:
-- Call order: edit trees through `Txn` with `Roots::tree_mut(id)`; allocate data with `txn.alloc.alloc_data(len)`; `add_data_ref` / `drop_data_ref` and `release_data(at, len, fresh)`; `settle(&mut txn, &mut roots)` last (it also writes the root items and loops until stable); then `check::space(&txn, &trees, &roots, Some(txn.alloc.bytes_used()))` is the pre-write check. After settle: `txn.write_out`, flush, then the superblocks from `roots.get(1)`, `roots.get(3)`, `txn.alloc.bytes_used()`, `txn.alloc.device_used()`.
+- Call order: edit trees through `Txn` with `Roots::tree_mut(id)`; allocate data with `txn.alloc_data(len)`; `add_data_ref` / `drop_data_ref` and `release_data(at, len, fresh)`; `settle(&mut txn, &mut roots)` last (it also writes the root items and loops until stable); then `check::space(&txn, &trees, &roots, Some(txn.alloc.bytes_used()))` is the pre-write check. After settle: `txn.write_out`, flush, then the superblocks from `roots.get(1)`, `roots.get(3)`, `txn.alloc.bytes_used()`, `txn.alloc.device_used()`.
 - `settle` does not touch the csum tree, the file extent items, or the data bytes: those are B3's. Data written to a new chunk maps through `txn.copies(logical, len)` (chunks made in this transaction are in the overlay, not in `trees.chunks()`).
 - Data: `Txn<Space>::alloc_data` (not `txn.alloc.alloc_data`) so a data chunk made for it maps through `txn.copies` at once. Inline data references are stored by descending hash (`DataRef::hash`), checked against 40 kernel-made reflinked extents. Root items of snapshots keep their key offset (`Roots`).
 - A new SYSTEM chunk is refused (`sys_chunk_array` would change): `NoSpace "the system block group is full"`.
@@ -63,6 +63,6 @@ for B3:
 - unverified: crash cuts and the 10-minute fuzz of the reader and writers (`btrfs_write` target) -> B3
 - unverified: data extent items and their references checked by `btrfs check` (needs the file extent items that make an extent reachable; B2 proves them with the oracle and the reflink round trip only) -> B3
 - missing: the superblock writer and the commit (`Btrfs` write API, log tree must be empty) -> B3
-- unverified: the refusal of an older volume (no skinny metadata; Julian e120312344482d: "Refuse writing", message "older Btrfs volume: write it on Linux") is coded in `Space::load` but has no test image -> B4
+- unverified: the refusal of an older volume (no skinny metadata; Julian e120312344482d: "Refuse writing", message "writing an older Btrfs volume (without skinny metadata): write it on Linux") is coded in `Space::load` but has no test image -> B4
 - unverified: refusal of a volume with the free space cache v1 (`btrfs-nofst.img.zst`) is coded in `Space::load` but has no test -> B4
 - unverified: shared tree blocks, keyed and shared data back-references are refused with `unsupported` (no tests with a snapshot image) -> B4
