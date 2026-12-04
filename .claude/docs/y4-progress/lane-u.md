@@ -87,3 +87,19 @@ The previous U4 session ended without a hand-off after committing both parts (`b
 NEXT: U5 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane U -Unit U5)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## U5: the Columns view, first part (2026-12-04)
+
+Not done: the plumbing and the row are built; the strip itself is not. The session's budget went to reading the Explorer (6,400 lines, one `Listing`) and to the approach, which the advisor reviewed. The decisions are in the design's "Changes during build" (U5, 12-04) so the next session builds from them.
+
+- **Built (compiles, clippy clean):** `ViewMode::Columns` with its saved name (`"columns"` in `view.mode`), the `ShowColumns` action and `App::show_columns`, `FileRow::compact(folder)` (name only, chevron after a folder) and `Widths::name_only`. The View menu entry and the `secondary-shift-4` keybind are **not** added yet, so no one can pick a mode that still draws as the list; both are one line each (`menus.rs` `view_items`, `keybinds.rs` after `show_space_map`).
+- **Not built:** the column trail, the private listings, the preview column, the keys, resizing, the sideways scroll and its bar, the fallback in search results and the Recycle Bin, timing, screenshots.
+
+**Open.**
+- missing: the whole Columns strip (trail, listings, preview column, keys, resize, animated scroll, fallback, timing against Details, dark and light screenshots) -> U5, next session
+- missing: the sideways scrollbar in the Columns view (carried from U3; `components/h_scrollbar.rs`) -> U5, next session
+
+```
+NEXT: U5 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane U -Unit U5)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```

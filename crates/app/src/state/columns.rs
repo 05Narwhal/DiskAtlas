@@ -120,6 +120,17 @@ impl Widths {
         px(sum + f32::from(crate::theme::metrics::COLUMN_GAP) * count.saturating_sub(1) as f32)
     }
 
+    /// Widths for a row that shows only its name, `width` wide (a column of the Columns view).
+    #[expect(
+        dead_code,
+        reason = "the Columns view that uses it is the rest of Y4 U5"
+    )]
+    pub fn name_only(width: f32) -> Self {
+        let mut widths = Self::default();
+        widths.0[Col::Name.index()] = width.max(1.0);
+        widths
+    }
+
     fn set(&mut self, column: Col, width: f32) {
         self.0[column.index()] = clamp(width, column);
     }

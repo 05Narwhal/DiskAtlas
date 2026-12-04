@@ -55,10 +55,10 @@ fn sort_name(column: SortColumn) -> Option<&'static str> {
 
 /// The mode saved text names; the list for anything else (a hand-edited file).
 fn saved_mode(text: Option<&str>) -> ViewMode {
-    if text == Some("icons") {
-        ViewMode::Icons
-    } else {
-        ViewMode::List
+    match text {
+        Some("icons") => ViewMode::Icons,
+        Some("columns") => ViewMode::Columns,
+        _ => ViewMode::List,
     }
 }
 
@@ -239,10 +239,10 @@ impl WindowLayout {
         self.mode = mode;
         Some(Write::Text(
             MODE_KEY,
-            if mode == ViewMode::Icons {
-                "icons".into()
-            } else {
-                String::new()
+            match mode {
+                ViewMode::Icons => "icons".into(),
+                ViewMode::Columns => "columns".into(),
+                _ => String::new(),
             },
         ))
     }

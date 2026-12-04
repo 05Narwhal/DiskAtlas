@@ -44,8 +44,9 @@ use crate::components::{
 use crate::keymap::workspace::{
     CopyToComputer, EditPath, EjectDisk, FocusNext, FocusPrev, GoBack, GoForward, GoUp,
     LeaveSearch, NewWindow, OpenImage, OpenImageFolder, OpenLogConsole, OpenSettings, Properties,
-    Refresh, Search as FocusSearch, ShowIcons, ShowList, ShowOnDisk, ShowSpaceMap, ToggleDetails,
-    ToggleFullscreen, ToggleHidden, ToggleHiddenSidebar, ToggleSystemItems, ToggleSystemVolumes,
+    Refresh, Search as FocusSearch, ShowColumns, ShowIcons, ShowList, ShowOnDisk, ShowSpaceMap,
+    ToggleDetails, ToggleFullscreen, ToggleHidden, ToggleHiddenSidebar, ToggleSystemItems,
+    ToggleSystemVolumes,
 };
 use crate::keymap::{context, file_list, pick, quick_look};
 use crate::state::settings::{SettingValue, Settings};
@@ -682,6 +683,14 @@ impl Workspace {
         window.focus(&self.explorer.focus_handle(cx));
     }
 
+    /// Ctrl+Shift+4: the folder as columns. The explorer draws them, so it keeps the focus.
+    fn show_columns(&mut self, _: &ShowColumns, window: &mut Window, cx: &mut Context<Self>) {
+        self.view_state
+            .update(cx, |view, cx| view.set_mode(ViewMode::Columns, cx));
+        self.remember_mode(ViewMode::Columns, cx);
+        window.focus(&self.explorer.focus_handle(cx));
+    }
+
     /// Saves the mode chosen here as the default for windows opened later.
     fn remember_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
         self.layout.update(cx, |layout, cx| {
@@ -1241,6 +1250,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::show_list))
             .on_action(cx.listener(Self::show_icons))
             .on_action(cx.listener(Self::show_space_map))
+            .on_action(cx.listener(Self::show_columns))
             .on_action(cx.listener(Self::show_on_disk))
             .on_action(cx.listener(Self::toggle_details_action))
             .on_action(cx.listener(Self::open_image))

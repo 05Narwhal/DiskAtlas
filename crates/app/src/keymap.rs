@@ -731,6 +731,8 @@ pub mod workspace {
             ShowIcons,
             /// Show the folder as the space map (Ctrl+3).
             ShowSpaceMap,
+            /// Show the folder as columns (Ctrl+Shift+4).
+            ShowColumns,
             /// Open the disk view in Layout mode: where the selected file lies on the disk.
             ShowOnDisk,
             /// Show the sidebar items the user hid, dimmed (View menu).

@@ -37,6 +37,8 @@ pub enum ViewMode {
     Icons,
     /// The space map (Ctrl+3).
     SpaceMap,
+    /// The folder as a trail of columns, one per level (Ctrl+Shift+4; Y4 U5).
+    Columns,
 }
 
 /// What changed in [`ViewState`].

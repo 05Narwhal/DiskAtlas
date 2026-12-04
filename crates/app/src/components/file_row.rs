@@ -453,6 +453,8 @@ pub struct FileRow {
     drag_source: Option<Decorate>,
     on_context_menu: Option<MouseDownHandler>,
     on_hover: Option<HoverHandler>,
+    /// A row of the Columns view: the name alone, and a chevron after a folder's name.
+    compact: Option<bool>,
 }
 
 impl FileRow {
@@ -513,7 +515,19 @@ impl FileRow {
             drag_source: None,
             on_context_menu: None,
             on_hover: None,
+            compact: None,
         }
+    }
+
+    /// Draws the row as one column of the Columns view: only the name (`widths` from
+    /// `Widths::name_only`), and a chevron when `folder` is true.
+    #[expect(
+        dead_code,
+        reason = "the Columns view that uses it is the rest of Y4 U5"
+    )]
+    pub fn compact(mut self, folder: bool) -> Self {
+        self.compact = Some(folder);
+        self
     }
 
     /// The column widths of this list.
@@ -758,7 +772,12 @@ impl RenderOnce for FileRow {
         }
 
         let widths = self.widths;
-        let content = widths.content(self.folder.is_some(), self.resource.is_some());
+        let compact = self.compact;
+        let content = if compact.is_some() {
+            widths.of(Col::Name)
+        } else {
+            widths.content(self.folder.is_some(), self.resource.is_some())
+        };
         // A name wider than its cell gets its full text in a tooltip after the hover delay.
         let name_room = widths.of(Col::Name)
             - icon_size
@@ -898,7 +917,17 @@ impl RenderOnce for FileRow {
                         None => cell,
                     }),
             )
-            .children(self.folder.map(|folder| {
+            .when(compact == Some(true), |row| {
+                row.child(
+                    svg()
+                        .path(crate::assets::icon::CHEVRON)
+                        .flex_none()
+                        .w(px(6.))
+                        .h(px(10.))
+                        .text_color(other_color),
+                )
+            })
+            .children(self.folder.filter(|_| compact.is_none()).map(|folder| {
                 let cell = folder_cell(widths.of(Col::Folder))
                     .id(("row-folder", position))
                     .text_color(other_color)
@@ -908,101 +937,103 @@ impl RenderOnce for FileRow {
                     None => cell,
                 }
             }))
-            .child({
-                let tip = self
-                    .modified
-                    .clone()
-                    .filter(|text| overflows(window, text, widths.of(Col::Modified)));
-                let cell = modified_cell(widths.of(Col::Modified))
-                    .id(("row-modified", position))
-                    .text_color(other_color)
-                    .children(self.modified.map(|text| {
-                        let mut forms = vec![text.clone()];
-                        forms.extend(
-                            format::shorter_dates(&text)
-                                .into_iter()
-                                .map(SharedString::from),
-                        );
-                        shortest_fit(window, forms, widths.of(Col::Modified))
-                    }));
-                match tip {
-                    Some(text) => cell.tooltip(move |_, cx| tooltip(text.clone(), cx)),
-                    None => cell,
-                }
-            })
-            .child({
-                let size_text = self.size.clone().map(|text| {
-                    let mut forms = vec![text.clone()];
-                    forms.extend(format::shorter_size(&text).map(SharedString::from));
-                    shortest_fit(window, forms, widths.of(Col::Size))
-                });
-                if self.size_bound {
-                    let tip = SharedString::new_static(LOWER_BOUND_TIP);
-                    let quiet = if self.selected {
-                        other_color
-                    } else {
-                        colors.ink3
-                    };
-                    size_cell(widths.of(Col::Size))
-                        .id((ElementId::from("size-bound"), size_id))
-                        .text_color(quiet)
-                        .tooltip(move |_, cx| tooltip(tip.clone(), cx))
-                        .child(size_content(
-                            size_text.clone(),
-                            self.size_swap.clone(),
-                            self.position,
-                            cx,
-                        ))
-                        .into_any_element()
-                } else if self.size_running {
-                    // A total still growing: quiet, with no tooltip.
-                    let quiet = if self.selected {
-                        other_color
-                    } else {
-                        colors.ink3
-                    };
-                    size_cell(widths.of(Col::Size))
-                        .text_color(quiet)
-                        .child(size_content(
-                            size_text.clone(),
-                            self.size_swap.clone(),
-                            self.position,
-                            cx,
-                        ))
-                        .into_any_element()
-                } else {
-                    size_cell(widths.of(Col::Size))
+            .when(compact.is_none(), |row| {
+                row.child({
+                    let tip = self
+                        .modified
+                        .clone()
+                        .filter(|text| overflows(window, text, widths.of(Col::Modified)));
+                    let cell = modified_cell(widths.of(Col::Modified))
+                        .id(("row-modified", position))
                         .text_color(other_color)
-                        .child(size_content(
-                            size_text.clone(),
-                            self.size_swap.clone(),
-                            self.position,
-                            cx,
-                        ))
-                        .into_any_element()
-                }
-            })
-            .children(self.resource.map(|text| {
-                resource_cell(widths.of(Col::Resource))
-                    .text_color(other_color)
-                    .children(text)
-            }))
-            .child({
-                let kind = self.kind;
-                let tip = overflows(window, kind, widths.of(Col::Kind));
-                let cell = kind_cell(widths.of(Col::Kind))
-                    .id(("row-kind", position))
-                    .text_color(other_color)
-                    .child(ellipsize(
-                        window,
-                        SharedString::new_static(kind),
-                        widths.of(Col::Kind),
-                    ));
-                if tip {
-                    cell.tooltip(move |_, cx| tooltip(SharedString::new_static(kind), cx))
-                } else {
-                    cell
-                }
+                        .children(self.modified.map(|text| {
+                            let mut forms = vec![text.clone()];
+                            forms.extend(
+                                format::shorter_dates(&text)
+                                    .into_iter()
+                                    .map(SharedString::from),
+                            );
+                            shortest_fit(window, forms, widths.of(Col::Modified))
+                        }));
+                    match tip {
+                        Some(text) => cell.tooltip(move |_, cx| tooltip(text.clone(), cx)),
+                        None => cell,
+                    }
+                })
+                .child({
+                    let size_text = self.size.clone().map(|text| {
+                        let mut forms = vec![text.clone()];
+                        forms.extend(format::shorter_size(&text).map(SharedString::from));
+                        shortest_fit(window, forms, widths.of(Col::Size))
+                    });
+                    if self.size_bound {
+                        let tip = SharedString::new_static(LOWER_BOUND_TIP);
+                        let quiet = if self.selected {
+                            other_color
+                        } else {
+                            colors.ink3
+                        };
+                        size_cell(widths.of(Col::Size))
+                            .id((ElementId::from("size-bound"), size_id))
+                            .text_color(quiet)
+                            .tooltip(move |_, cx| tooltip(tip.clone(), cx))
+                            .child(size_content(
+                                size_text.clone(),
+                                self.size_swap.clone(),
+                                self.position,
+                                cx,
+                            ))
+                            .into_any_element()
+                    } else if self.size_running {
+                        // A total still growing: quiet, with no tooltip.
+                        let quiet = if self.selected {
+                            other_color
+                        } else {
+                            colors.ink3
+                        };
+                        size_cell(widths.of(Col::Size))
+                            .text_color(quiet)
+                            .child(size_content(
+                                size_text.clone(),
+                                self.size_swap.clone(),
+                                self.position,
+                                cx,
+                            ))
+                            .into_any_element()
+                    } else {
+                        size_cell(widths.of(Col::Size))
+                            .text_color(other_color)
+                            .child(size_content(
+                                size_text.clone(),
+                                self.size_swap.clone(),
+                                self.position,
+                                cx,
+                            ))
+                            .into_any_element()
+                    }
+                })
+                .children(self.resource.map(|text| {
+                    resource_cell(widths.of(Col::Resource))
+                        .text_color(other_color)
+                        .children(text)
+                }))
+                .child({
+                    let kind = self.kind;
+                    let tip = overflows(window, kind, widths.of(Col::Kind));
+                    let cell = kind_cell(widths.of(Col::Kind))
+                        .id(("row-kind", position))
+                        .text_color(other_color)
+                        .child(ellipsize(
+                            window,
+                            SharedString::new_static(kind),
+                            widths.of(Col::Kind),
+                        ));
+                    if tip {
+                        cell.tooltip(move |_, cx| tooltip(SharedString::new_static(kind), cx))
+                    } else {
+                        cell
+                    }
+                })
             });
 
         let inner = match self.dim_level {
