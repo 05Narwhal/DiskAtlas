@@ -472,12 +472,27 @@ fn windows_offset() -> i32 {
 /// log that still holds changes is replayed by the real mount, which writes; over this view
 /// that is refused, so a volume that was not unmounted cleanly says so here.
 pub fn xfs_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result<()> {
-    atlas_xfs::mount_writable(Arc::new(NoWrites(source)), atlas_xfs::WriteOptions::default())
-        .map(|_| ())
+    atlas_xfs::mount_writable(
+        Arc::new(NoWrites(source)),
+        atlas_xfs::WriteOptions::default(),
+    )
+    .map(|_| ())
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_xfs_preflight_passes_a_clean_v5_volume_and_names_the_old_format() {
+        let clean = atlas_xfs::test_image::load("v5_tiny");
+        super::xfs_write_check(clean).expect("a clean version 5 volume can be written");
+        let old = atlas_xfs::test_image::load("v4_tiny");
+        let error = super::xfs_write_check(old).expect_err("version 4 is refused");
+        assert!(
+            error.to_string().to_lowercase().contains("older xfs"),
+            "{error}"
+        );
+    }
+
     use std::path::PathBuf;
 
     use super::*;

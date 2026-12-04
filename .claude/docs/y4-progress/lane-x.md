@@ -101,7 +101,10 @@ Not done (still X4):
 5. App: the UDF row in `fs/writable.rs`, the UDF lines in `writing.rs` (confirmation, no journal; a volume left open by another system is refused), the bin rule on a real `atlas-udf` writer (`bin_fat_tests.rs` pattern, Windows, Linux and Mac hosts).
 6. Driving the app: XFS and UDF together in one build and one screenshot session (Enable writing, copy in, rename, delete to the bin, Undo).
 
-Design points to hold (from the advisor, moment 1): FIDs must not be torn by a cut (read what `CutMode::TearSector` tears; keep a FID inside one sector or pad with a deleted FID); rename writes the new name before the old one is deleted and the replay fixes the link count; wrap the writer in a ranged `BlockTarget` over the VHD (partition at LBA 128) instead of copying volumes out.
+Gates (2026-12-04): `cargo fmt --all --check` clean, `cargo clippy --workspace --all-targets --all-features -- -D warnings` clean, `cargo test -p disk-atlas-lib` for `bin_xfs`, `xfs_preflight` (a clean v5 fixture passes `xfs_write_check`, the v4 one is refused with "older XFS") and `cargo test -p disk-atlas the_xfs_confirmation` pass. Lane F's Open item "the freedesktop bin is not yet proven on a real XFS writer" is closed by `fs/bin_xfs_tests.rs`, so Z can drop it.
+
+Design points to hold (from the advisor):
+- **The replay accepts only Disk Atlas's own open volumes.** The first write of any change sets the LVID open, **stamps Disk Atlas's implementation identifier in the LVID implementation use, and flushes**, before anything else is written. Without the stamp a cut on a Windows-made volume leaves "open, Microsoft Windows", which the replay refuses forever. The cut harness reopens through the replay before chkdsk and `udfinfo` see the image. FIDs must not be torn by a cut (read what `CutMode::TearSector` tears; keep a FID inside one sector or pad with a deleted FID); rename writes the new name before the old one is deleted and the replay fixes the link count; wrap the writer in a ranged `BlockTarget` over the VHD (partition at LBA 128) instead of copying volumes out.
 
 **Open.**
 - unverified: the XFS writer driven in the app (Enable writing on an XFS image, a copy in, a rename, a delete to the bin, Undo) -> X4 (together with UDF's drive)
