@@ -27,6 +27,8 @@ pub use atlas_luks::{kdf, luks, source, xts};
 #[cfg(test)]
 mod bitlocker_tests;
 #[cfg(test)]
+mod corestorage_tests;
+#[cfg(test)]
 mod fuzz_seeds;
 #[cfg(test)]
 mod luks_tests;

@@ -554,6 +554,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-corestorage"
+version = "26.1.0-a"
+dependencies = [
+ "atlas-fs-core",
+ "atlas-luks",
+ "base64 0.22.1",
+ "zeroize",
+]
+
+[[package]]
 name = "atlas-dc42"
 version = "26.0.3-a"
 dependencies = [
@@ -2183,6 +2193,7 @@ dependencies = [
  "atlas-apfs",
  "atlas-bitlocker",
  "atlas-btrfs",
+ "atlas-corestorage",
  "atlas-dc42",
  "atlas-dmg",
  "atlas-dsstore",

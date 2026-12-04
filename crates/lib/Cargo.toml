@@ -22,6 +22,7 @@ rar = ["dep:disk-atlas-libarchive-sys"]
 [dependencies]
 atlas-fs-core.workspace = true
 atlas-ext.workspace = true
+atlas-corestorage.workspace = true
 atlas-hfsplus.workspace = true
 atlas-fat.workspace = true
 atlas-exfat.workspace = true

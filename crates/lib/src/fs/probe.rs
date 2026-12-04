@@ -44,7 +44,9 @@ pub enum Content {
     /// A Macintosh File System volume (400K floppies, before HFS). Detected
     /// and reported; there is no reader.
     Mfs,
-    /// A Core Storage physical volume (Fusion Drive, FileVault 2 on HFS+).
+    /// A Core Storage physical volume (FileVault 2 and Mac OS Extended
+    /// (Journaled, Encrypted) on HFS+). Mounts as a container with one volume
+    /// per logical volume, locked or ready.
     CoreStorage,
     /// An NTFS volume.
     Ntfs,
@@ -281,7 +283,11 @@ pub fn mount(source: Arc<dyn BlockSource>, content: Content) -> Result<Option<Mo
         Content::Ntfs => Ok(Some(Mount::Volume(Arc::new(crate::fs::ntfs::mount(
             source,
         )?)))),
-        Content::Mfs | Content::CoreStorage | Content::Empty | Content::Unknown => Ok(None),
+        Content::CoreStorage => Ok(Some(Mount::Container(atlas_corestorage::mount(
+            source,
+            mount_inside_core_storage,
+        )?))),
+        Content::Mfs | Content::Empty | Content::Unknown => Ok(None),
     }
 }
 
@@ -293,6 +299,11 @@ fn mount_inside_luks(payload: Arc<dyn BlockSource>) -> Result<Arc<dyn FileSystem
 /// The mounter the BitLocker reader runs on a volume it has unlocked.
 fn mount_inside_bitlocker(payload: Arc<dyn BlockSource>) -> Result<Arc<dyn FileSystem>> {
     mount_unlocked(payload, "BitLocker")
+}
+
+/// The mounter the Core Storage reader runs on a logical volume it has opened.
+fn mount_inside_core_storage(payload: Arc<dyn BlockSource>) -> Result<Arc<dyn FileSystem>> {
+    mount_unlocked(payload, "Core Storage")
 }
 
 /// Probes and mounts what an unlocked `container` ("LUKS", "BitLocker") volume
