@@ -116,8 +116,8 @@ fn open_ntfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>
 
 fn open_btrfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
     Ok(Arc::new(crate::fs::btrfs::mount_writable(target)?))
-        experimental_note: None,
-    },
+}
+
 fn open_xfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
     let opts = atlas_xfs::WriteOptions::default();
     Ok(Arc::new(atlas_xfs::mount_writable(target, opts)?))
