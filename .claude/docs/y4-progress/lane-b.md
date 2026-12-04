@@ -103,3 +103,26 @@ Done. Engine in `atlas-btrfs` `main` (10131a0; worktree `Libraries\Rusttlas-btr
 
 NEXT: B4
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## B4: shared data and snapshots kept right; compressed extents overwritten as plain data (2026-12-04, resumed after a crash; half the unit)
+
+Done: sharing, and the proof of it. Engine in `atlas-btrfs` `main` (70ed150; worktree `Libraries\Rust\atlas-btrfs-y4b`, branch `y4-b`, same commit; no Claude lines in any commit): `src/write/{refs,share}.rs`, `check::backrefs`, `Tx::settle_shares`, four reference kinds inline and keyed, copy-on-write of shared blocks accounted as the kernel does it (rules measured in the B4 lines of `design/y4-writers.md` "Changes during build"; `FULL_BACKREF` is 0x100). Nothing changed in the app crates.
+
+- Carried items closed: the older-volume and free-space-cache-v1 refusals have a test on kernel-made images (`older_volumes_are_refused_for_writing`, ignored, `refuse-test.sh`; re-run this session, passes, both messages with Julian's wording). Shared tree blocks, keyed and shared data references are no longer refused: `share-0..5.img` (kernel-made snapshots, edited through the engine in both trees), `keyed.img` (190 reflinks), and the `zstd`, `zlib` and `xxh` (`--csum xxhash`) snapshot volumes all pass `btrfs check --readonly --check-data-csum` after the edits, the kernel mounts each read-write, reads every file equal and survives 60 to 120 new files and a mass removal, `dmesg` empty.
+- Compressed extents (kernel-made zstd and zlib): removed and overwritten as plain data with no engine change (187 compressed extents gone from `zstd`, the `COMPRESS_ZSTD` bit kept).
+- Crash cuts with sharing: `fixtures/shared-writable.img.zst` (made by `fixtures/make_share_fixture.sh`) and four operation kinds (remove, overwrite, create, rename and mix), both cut modes (`a_cut_in_a_volume_with_a_snapshot_*`, `a_torn_write_in_a_volume_with_a_snapshot_*`): every cut image checks clean by ours and holds the files of one step boundary; 85 images pass `check-linux.sh btrfs` (`btrfs check --check-data-csum` and a kernel mount). Each remove or overwrite is its own transaction (only creations are batched).
+- Fuzz after the last engine change: `btrfs_write` (now also over the snapshot volume, with a hand-made seed) 20 220 runs and `btrfs_mount` 842 772 runs, 601 s each, no finding (`b4\fuzz.sh`; the outputs `fuzz-write.out`, `fuzz-mount.out`).
+- Gates: `atlas-btrfs` `cargo test` (43 pass, 10 ignored: the image tests), clippy `--lib --tests --all-features` and `--lib` with no features, fmt; app `cargo fmt --check`, workspace clippy `-D warnings --all-targets --all-features` (no warning of ours), `cargo test -p disk-atlas-lib btrfs`. The two new cut tests take about 80 s each in release (about 3 minutes for the whole crate in debug).
+
+For the next B4 session (what is left of §8.2's B4): `write_support` still says no to `links`, `streams` (xattrs) and creating symlinks (`volume.rs`); the reader has no `XATTR_ITEM` path (`xattrs`, `read_xattr`), so "read back" needs the reader first. Measure on a kernel image before coding (`dump-tree`: short xattrs, name-hash collisions, a value near the maximum; hard links in one folder and in two, enough names to force `INODE_EXTREF`; short and long symlinks), and write the lines under "Changes during build". Refuse `btrfs.*` xattr names until B7 (the kernel sets `COMPRESS_ZSTD`/`LZO` once `btrfs.compression` exists). `remove` and `rename` go through `ops::sole_name`: decide what they do with `nlink > 1` (refuse with a clear message and let the app call `remove_name`, or act on the one name) and test it on a kernel image that already has hard links. Each new kind (`link`, `remove_name`, `create_link`, `write_xattr`, `remove_xattr`) needs its own crash-cut test and both checkers before `write_support` says yes, and the two fuzz runs above go stale once they land: rerun them (add the new ops to `fuzz_write.rs::step`).
+
+**Open.**
+- missing: xattrs: the reader (`XATTR_ITEM`) and the writer (`write_xattr`, `remove_xattr`, `btrfs.*` names refused until B7) -> B4
+- missing: hard links (`INODE_REF` and `INODE_EXTREF`, `link`, `remove_name`) and what `remove` and `rename` do on an item with `nlink > 1` -> B4
+- missing: symbolic links (`create_link`; removing a kernel-made one) -> B4
+- missing: a crash cut and both checkers for each of those kinds, and the 10-minute fuzz of `btrfs_write` and `btrfs_mount` rerun after them (today's runs predate them) -> B4
+- missing: redo the Btrfs lines of `state/sources/writing.rs` (commit "Y4 B3: Btrfs preflight, refusal and confirmation") on F4's structure when F4 reaches `dev` -> F4
+- unverified: the Btrfs row in the running app (Enable writing, confirmation, refusal text, bin) has no screenshot or driven run -> Z
+
+NEXT: B4 (continue)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
