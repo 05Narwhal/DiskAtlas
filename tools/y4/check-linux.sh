@@ -14,7 +14,7 @@
 #   --expect FILE     an expect.json (as tools/y4/check-win.ps1): read every listed file back with the outside
 #                     reader and compare size and sha256; "absent" paths must not exist
 #   --replay          check a COPY on which the format's own replay ran first (mount read-write, unmount):
-#                     the "documented replay" of a crash cut. ext, xfs, btrfs, f2fs, ntfs; fat: fsck.fat -a on the copy
+#                     the "documented replay" of a crash cut. ext, xfs, btrfs, f2fs, ntfs; fat: fsck.fat -a on the copy; exfat: fsck.exfat -y on the copy
 #   --block-size N    littlefs: the block size, when the superblock does not give it; cramfs: other than 4096
 #
 # The image is never written: it is attached read-only, and --replay works on a copy.
@@ -79,7 +79,7 @@ run() {
 # ---------- the device ----------
 SRC=$IMG
 if [ $REPLAY -eq 1 ]; then
-    case $FMT in fat|ext|xfs|btrfs|f2fs|ntfs) ;; *) die "--replay has no meaning for $FMT" ;; esac
+    case $FMT in fat|exfat|ext|xfs|btrfs|f2fs|ntfs) ;; *) die "--replay has no meaning for $FMT" ;; esac
     cp --sparse=always "$IMG" "$TMP/replay.img" || die "could not copy the image"
     SRC=$TMP/replay.img
 fi
@@ -117,6 +117,17 @@ if [ $REPLAY -eq 1 ] && [ "$FMT" = fat ]; then
     fsck.fat -a -V "$DEV" >"$TMP/out" 2>&1; rc=$?
     head -n 200 "$TMP/out"
     [ $rc -le 1 ] || fail "fsck.fat -a exit $rc"
+    detach
+elif [ $REPLAY -eq 1 ] && [ "$FMT" = exfat ]; then
+    # exFAT has no journal: its replay is the checker repairing the copy. Exit 1 means it repaired something.
+    # (Measured, F3: -y truncates the later of two sets that share clusters, never the earlier; orphan name entries and
+    # a wrong set checksum are deleted; lost clusters are not touched.)
+    need fsck.exfat
+    attach ''
+    echo "--- replay: fsck.exfat -y on a copy"
+    fsck.exfat -y "$DEV" >"$TMP/out" 2>&1; rc=$?
+    head -n 200 "$TMP/out"
+    [ $rc -le 1 ] || fail "fsck.exfat -y exit $rc"
     detach
 elif [ $REPLAY -eq 1 ]; then
     attach ''
