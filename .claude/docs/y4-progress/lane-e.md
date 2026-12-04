@@ -114,7 +114,41 @@ The first session of E3 ended at the usage limit and wrote "nothing built", but 
 - unverified: allocator never run on `meta_bg` with `s_first_meta_bg` above 0 or on block sizes other than 1 and 4 KiB -> E5
 - unverified: Julian's relicensing request (existing atlas-* crates with substantial read and write work to GPL-3.0-or-later): Z lists the crates and gets Julian's OK through ask.ps1 before Publish -> Z
 
+## E4: the journal and the commit order (2026-12-04)
+
+The first session of E4 ended without a hand-off but had written the whole journal writer, the session, the allocator split and 11 tests, uncommitted, in `atlas-ext-y4e`. This session kept all of it (committed as `e932e27`), ran it, and added what was missing: multi-group fixtures, hostile-journal tests, a journal fuzz target, a "nothing lost" check for volumes without a journal, a data-flush test, the kernel comparison, lint clean, notes. The crate's `main` is at `bab69ab`.
+
+**Built** (in `atlas-ext`, crate-private until E5; no app code changed). `src/write/journal.rs`: the JBD2 writer (revoke blocks, descriptor blocks with v1/v2/v3 tags and 64-bit block numbers, escaping of blocks that start with the journal magic, the journal superblock and sequence, the commit block, checkpoint, empty again) and recovery (applies what the reader's replay shows, refuses a tag past the volume or inside the journal before the first write). `session.rs`: `Session::open` (recovers first), `run`, `commit`, `write_stream` (a long write in transactions that fit), `close`; `needs_recovery` (journal) or the clean bit (no journal) is down for the span of a session and a failed write leaves it. `txn.rs`/`alloc.rs`: `commit` split into `prepare`/`applied` so the journal sits in front of the write-home step; without a journal the allocation blocks are written first when space is taken and last when it is given back. Fixtures `j1 j3 j4k j8 p2 p4 p8`; fuzz target `journal`.
+
+**Verified.** Crate: 67 tests pass (11 journal tests of the first session, 6 added), clippy clean with all features and with none (`--lib`), fmt. App: `cargo check --workspace --all-targets` clean against the crate's `main`. **Crash cuts**: every operation kind, three cut modes, journaled volumes (ext3, ext4 1 KiB and 4 KiB, 64-bit v3 journal, three groups) and plain ones (ext2, ext4): 6 836 images judged by `e2fsck` 1.47.4 (`check-summary.txt`): 0 bad; every journaled cut passes `-fn` after `journal_only` replay; 1 002 plain ones need `-fy` (leaks), all repaired, 0 with a block in use that the bitmap calls free. **Kernel** (WSL 6.18): 220 sampled cut images mounted read-write (replaying our log), every file read, `e2fsck` clean, 128 logs read by `debugfs logdump` without complaint; three kernel-made pending logs recovered by us equal the kernel's own replay (trees and `e2fsck`). **The torn superblock**: all failures of the first session's logs were a `TearSector` cut of the 1 KiB superblock rewrite (flag write); one-group volumes have no backup (150 images, listed), three-group volumes recover from the backup (82 images, all repaired); the kernel has the same exposure; kept and documented (README, design notes). **Fuzz** `journal`: 602 s, 69 390 runs, no finding (run before lint-only arithmetic edits). Details and measurements: `design/y4-writers.md` "Changes during build", E4.
+
+**Advisor.** Moment 1 (after the reading): the torn-superblock cuts decide the release bar, measure on multi-group images before excusing; the logs on disk are not evidence, regenerate; add a journal fuzz target; hostile-input tests for the journal superblock, inode and tags; check a log the kernel wrote; close the carried items with evidence; no-journal volumes judged by repair plus a "nothing lost" manifest. All done. Moment 3 before the final commit: see below.
+
+**For E5.** `Session` is the handle every operation uses: `Session::open(target)`, `run(|ctx, target| ...)` is one transaction (data goes to the target, metadata is staged), `commit(txn)` for a batch you built yourself (`nearly_full` says when to commit one before it grows past the journal), `write_stream` for file data of any size, `close()`. Operations stay one transaction each unless batched; a `too big` refusal (`is_too_big`) leaves the session intact. Folder and file steps are in `dir.rs`, `file.rs`; `dir_probe::{with, add_file, new_folder}` build folder operations in tests. Scripts: `X:/disk-atlas-testing/y4-e/e4/` (`check-cuts.sh`, `kern-cuts.sh`, `kern-recover.sh`, `fixtures.sh`, `fuzz.sh`); keep every cut image of a new operation with `ATLAS_EXT_CUT_DIR=<dir>` on the cut tests and judge with them. WSL: Windows `cargo test` runs the cut tests (about 7 minutes for the whole crate); WSL scripts are called from PowerShell (`wsl -d kali-linux bash /mnt/x/...`), Git Bash rewrites `/mnt` paths.
+
+**Open.**
+- unverified: recovery of a larger kernel-written log (many transactions, a wrapped log, revokes) was not made: the three pending-log fixtures hold a few transactions each; make one in WSL (`xfs_io -x -c shutdown` or a copy of a mounted loop file while writing) and compare with the kernel's own replay -> E5
+- unverified: journals on `bigalloc` volumes, on 64 KiB blocks and on volumes whose journal inode has several extents were not exercised (the fixtures' journals are one extent) -> E5
+- missing: the operations (create, rename, link, unlink, rmdir, xattrs, ACLs, `check()`, the app row) are E5's; `Session::nearly_full` is the batching hook and unused until then -> E5
+- unverified: a writer is refused on a volume whose `needs_recovery` is set and that is not recoverable (external journal, fast commits, unknown features): the refusal text shown by the app is E5's -> E5
+- unverified: single-volume decision on the torn superblock (one-group volumes have no backup): kept, documented; the kernel shares it -> Z (a line for the hand-check list, no action)
+- missing: crash cuts for E5's new operation kinds (link, unlink, rmdir, xattr, symlink, `set_mode`/`set_owner`/`set_times`): add each to `operations()` in `journal_tests.rs` and run `check-cuts.sh` -> E5
+- unverified: the `ext_write` fuzz target E5 adds must include the journal (`probe::fuzz_session` is the entry) and run 10 minutes in WSL -> E5
+- missing: general xattrs (`user.*`, ACLs) -> E5
+- unverified: `extra_isize` of new inodes is 32, not the superblock's wanted/minimum values -> E5
+- unverified: two files naming the same block are not detected at tree load; belongs in `check()` -> E5
+- unverified: a new empty file whose first write starts beyond byte 60 goes straight to extents; the kernel's choice not measured -> E5
+- unverified: a cluster holding both a node and data blocks of one `bigalloc` file is kept when a node is released; kernel-written `bigalloc` files with unwritten extents converted on one image only -> E5
+- unverified: folders with 64 KiB blocks are refused; a folder at the `largedir` maximum (2 index levels) filled to its limit on no image -> E5
+- missing: our `check` over folders and journals for F1's `CheckReport` (`write/verify.rs` covers allocation only; `Folder::check` guards every change) -> E5
+- unverified: `Ext::orphans()` never run on a volume with a real orphan -> E5
+- unverified: attribute values in their own inodes, `mmp`, block sizes other than 1 and 4 KiB never exercised on a real image; allocator on `meta_bg` with `s_first_meta_bg` above 0 -> E5
+- unverified: ext in the running app (listing, disk strip, selection marks, inode-number node ids) not looked at; the app's `fuzz/ext_mount` target not rebuilt since the switch to `atlas-ext` -> E5
+- missing: writing volumes with internal or project quotas and `mmp` (Julian e12030940367d1 "Write them too") -> E5
+- unverified: 1 KiB-block 1 GiB volumes from `mke2fs` 1.47.4 have a 1 MiB orphan file the WSL kernel refuses; use `-E orphan_file_size=256k`, smaller images or Kali's kernel (QEMU runner `X:/disk-atlas-testing/y4-e/e3/qemu/qemu-ext4.sh`) -> E5
+- unverified: Julian's relicensing request (existing atlas-* crates with substantial read and write work to GPL-3.0-or-later): Z lists the crates and gets Julian's OK through ask.ps1 before Publish -> Z
+
 ```
-NEXT: E4
+NEXT: E5
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
