@@ -34,7 +34,7 @@ use gpui::{
     Window, div, img, prelude::*, svg,
 };
 
-use crate::components::menu::{MenuItem, MenuSlot};
+use crate::components::menu::{CloseReason, MenuItem, MenuSlot};
 use crate::components::selectable_text::TextSelect;
 use crate::components::sidebar::tooltip;
 use crate::format;
@@ -384,11 +384,25 @@ impl Details {
         };
         let items = vec![copy, MenuItem::action("Select all", actions::SelectAllText)];
         let focus = self.peek_focus.clone();
-        self.menu
-            .show(items, at, Some(focus), window, cx, |this, _, _, cx| {
+        // The menu hands focus to the pane so its actions have somewhere to go; the keys go back
+        // to where they were (the list) once it has closed, unless the click went elsewhere.
+        let before = window.focused(cx);
+        self.menu.show(
+            items,
+            at,
+            Some(focus),
+            window,
+            cx,
+            move |this, reason, window, cx| {
                 this.menu.clear();
+                if !matches!(reason, CloseReason::Blur | CloseReason::FocusLost)
+                    && let Some(before) = &before
+                {
+                    window.focus(before);
+                }
                 cx.notify();
-            });
+            },
+        );
     }
 
     /// The well above the name: the selection's picture or first lines when `QuickLook` has them

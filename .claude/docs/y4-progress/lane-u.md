@@ -68,3 +68,22 @@ Built in one session (cut short by the usage limit) and finished in a second one
 NEXT: U4 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane U -Unit U4)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## U4: closing from the taskbar thumbnail, selectable text in the preview (2026-12-04)
+
+The previous U4 session ended without a hand-off after committing both parts (`b40d758`, `e91c69c`) and leaving one fix uncommitted; I verified that fix, ran the gates and wrote this entry.
+
+- **Item 17 cause (§9):** Julian runs Disk Atlas elevated and his dock (Seelen UI) is not; UIPI drops the `WM_CLOSE` / `WM_SYSCOMMAND` it sends. `platform/close_filter.rs` allows those two messages on every window we open, only when the token is elevated. Measured with the real mouse on the dock's thumbnail X, elevated (admin runner): without the filter both windows stay open, with it the clicked one closes. Non-elevated, one and two windows already closed (the app's own close path is sound). Cause and numbers are in the design's "Changes during build".
+- **Item 14 (§10):** `components/selectable_text.rs`, one component for the Quick Look text tab (also Markdown and HTML *Source*) and the Details pane's peek: drag, double-click word, triple-click row, Shift+click, Ctrl+A, Ctrl+C, right-click Copy / Select all, theme selection colour; the copy is a slice of the file's own text. Driven in the running build (non-elevated, lane profile, posted input plus real Ctrl chords, clipboard read back; `shots\q*`, `r1`–`r7`).
+- **This session:** after the pane's right-click menu closed, keys stayed on the pane and the list's arrows did nothing. The menu now gives focus back to where it was unless the close was a click elsewhere (`details.rs`). Driven: right-click, Esc, Down moves the list selection (`shots\r7-menu.png`, `r7-down.png`).
+- **Checks:** `cargo fmt --all --check`, `clippy -p disk-atlas --all-targets --all-features -D warnings` clean; `cargo test -p disk-atlas -- selectable close_filter details menu` 58 passed.
+
+**Open.**
+- unverified: Alt+F4 and the taskbar's right-click "Close window" on one and on several windows while elevated (the thumbnail X was the measured path; they use the same two messages) -> Z
+- unverified: a text selection over a multi-megabyte file (text is capped at 256 KiB, so Ctrl+A on a larger file selects what is loaded) -> Z
+- missing: a drag held still past the list's edge does not keep scrolling (it scrolls per pointer move) -> Z
+
+```
+NEXT: U5 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane U -Unit U5)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
