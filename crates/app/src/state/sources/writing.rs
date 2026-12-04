@@ -294,13 +294,35 @@ pub fn confirm_text_btrfs(label: &str, unmount: Option<&str>) -> (String, String
     )
 }
 
+/// The question and the detail of the alert before writing to an XFS volume is enabled
+/// (`y4-writers.md` 6.4): every change is a transaction in XFS's own log, so a disk removed
+/// mid-write is put right by Linux (or Disk Atlas) replaying the log at the next mount.
+pub fn confirm_text_xfs(label: &str, unmount: Option<&str>) -> (String, String) {
+    let mut detail = String::from(
+        "Disk Atlas will change this disk. Back it up first.\n\n\
+         XFS keeps a log of every change: if the disk is removed while writing, the log is \
+         replayed the next time the volume is mounted, here or on Linux. Changes still being \
+         written are lost.",
+    );
+    if let Some(note) = unmount {
+        detail.push_str("\n\n");
+        detail.push_str(note);
+    }
+    (
+        format!("Enable writing to \u{201c}{label}\u{201d}?"),
+        detail,
+    )
+}
+
 /// What the NTFS question adds for a BitLocker volume (design section 11).
 const BITLOCKER_NOTE: &str = "The disk stays encrypted: what Disk Atlas writes is encrypted \
      with its BitLocker key. The password is asked once more before writing starts.";
 
 /// The alert for the volume `found` describes.
 pub fn confirm_text_for(label: &str, found: &Preflight) -> (String, String) {
-    if found.btrfs {
+    if found.xfs {
+        confirm_text_xfs(label, found.unmount)
+    } else if found.btrfs {
         confirm_text_btrfs(label, found.unmount)
     } else if found.apfs {
         confirm_text_apfs(label, found.snapshots, found.unmount)
@@ -373,6 +395,8 @@ pub struct Preflight {
     pub apfs: bool,
     /// The volume is Btrfs: the confirmation says the last committed state is kept.
     pub btrfs: bool,
+    /// The volume is XFS: the confirmation says the log is replayed after a crash.
+    pub xfs: bool,
     /// The APFS volume has snapshots (they are kept unchanged).
     pub snapshots: bool,
     /// The platform's note about unmounting the disk, for a volume on a disk.
@@ -449,6 +473,14 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
         found.refused = btrfs_refusal(target, helper);
         return found;
     }
+    if target.format == "XFS" {
+        found.xfs = true;
+        if target.group == SourceGroup::Disks {
+            found.unmount = unmount_note();
+        }
+        found.refused = xfs_refusal(target, helper);
+        return found;
+    }
     if target.format == "HFS" {
         // Classic HFS has no journal.
         found.journaled = Some(false);
@@ -505,6 +537,23 @@ fn btrfs_refusal(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Op
     let source = open_disk_read(&target.path, target.group, helper).ok()?;
     let volume = Slice::new(source, target.start, target.len).ok()?;
     match disk_atlas_lib::fs::writable::btrfs_write_check(Arc::new(volume)) {
+        Ok(()) => None,
+        Err(error) => {
+            let mut text = write_error_text(&error);
+            if let Some(first) = text.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            Some(text)
+        }
+    }
+}
+
+/// Why an XFS volume cannot be written (the writer's own refusals, run over a view that
+/// refuses every write). `None` when it passes or the volume could not be looked at. Blocking.
+fn xfs_refusal(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Option<String> {
+    let source = open_disk_read(&target.path, target.group, helper).ok()?;
+    let volume = Slice::new(source, target.start, target.len).ok()?;
+    match disk_atlas_lib::fs::writable::xfs_write_check(Arc::new(volume)) {
         Ok(()) => None,
         Err(error) => {
             let mut text = write_error_text(&error);
@@ -1850,6 +1899,23 @@ mod tests {
         let (_, from_found) = confirm_text_for("Data", &found);
         assert!(!from_found.contains("journal"));
         assert!(from_found.contains("last committed state"));
+    }
+
+    #[test]
+    fn the_xfs_confirmation_names_the_log_and_nothing_about_a_mac() {
+        let (question, detail) = confirm_text_xfs("Data", Some("The disk will be unmounted."));
+        assert!(question.contains("Data"));
+        assert!(detail.contains("log is replayed"));
+        assert!(detail.ends_with("The disk will be unmounted."));
+        let found = Preflight {
+            xfs: true,
+            ..Preflight::default()
+        };
+        let (_, from_found) = confirm_text_for("Data", &found);
+        for wrong in ["First Aid", "macOS", "journaled", "NTFS", "HFS"] {
+            assert!(!from_found.contains(wrong), "{wrong}: {from_found}");
+        }
+        assert!(from_found.contains("log"));
     }
 
     #[test]

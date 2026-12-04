@@ -29,6 +29,8 @@ pub use atlas_apfs as apfs;
 pub mod bin;
 #[cfg(test)]
 mod bin_fat_tests;
+#[cfg(test)]
+mod bin_xfs_tests;
 pub mod bin_items;
 mod bin_linux;
 mod bin_windows;

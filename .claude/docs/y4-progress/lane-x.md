@@ -85,3 +85,31 @@ For the next units:
 - missing: the XFS lines of `state/sources/writing.rs` (confirmation text, unmount note) and the check that the generic Enable writing text is true for XFS -> X4
 - unverified: the XFS writer has not been driven in the app (Enable writing on an XFS image, a copy in, a rename, a delete to the freedesktop bin, Undo) -> X4
 - unverified: the freedesktop bin rule for XFS (`.Trash-<uid>`) is proven on a fake volume only, not on `XfsWrite` -> X4
+
+## X4: UDF writer (2026-12-04), session 1 of several: carried XFS items and measurements, no UDF code yet
+
+Done this session:
+- **Carried XFS items** (app, `dev` side): `confirm_text_xfs`, `Preflight.xfs`, the XFS preflight branch and `xfs_refusal` in `state/sources/writing.rs`, `fs/writable.rs::xfs_write_check` (the writer's own refusals over a view that refuses writes), and a test that the XFS confirmation says nothing of a Mac, journaled volumes, NTFS or HFS. The generic Enable writing text was **not** true for XFS ("not journaled: First Aid on a Mac", "macOS's own disk check"); XFS now has its own. The freedesktop bin on a real writer: `fs/bin_xfs_tests.rs` (create folder and files on the v5 fixture through `XfsWrite`, delete to `.Trash-1000`, restore, empty, `check` clean, re-read with the reader) passes.
+- **UDF measurements** (design, "Lane X, unit X4, measurements"): folder link counts, unique IDs and the FID `ADImpUse`, LVID layout, space bitmap CRC, metadata mirror, FID tag locations, and the chkdsk findings: an open LVID alone is clean; a leaked block and a wrong link count both FAIL. So the writer needs its own replay at mount (recount the tree and the bitmap, then close) for a volume left open with Disk Atlas's implementation identifier.
+- `atlas-udf` main: the pending 26.0.3-a bump committed (`dcd1b7c`); sibling worktree `atlas-udf-y4x` on branch `y4-x` created, nothing in it yet.
+
+Not done (still X4):
+1. `atlas-udf` `src/write/`: tag sealing, the space bitmap(s) (physical and metadata), mount (refusals: VAT, sparable, strategy 4096, access type below rewritable, a bitmap-less partition, a freed-space structure, revision above 2.60), the LVID open and close, the replay, file entries (FE and EFE), folders (embedded and in extents, FIDs with the right tag location), the operations, `check`, the cut tests with `testkit`, the fuzz target `udf_write`.
+2. Fixtures: the reader's `test_image` builder makes no space bitmap, so writer tests need small `mkudffs` images (hd 1.02 and 2.01, 512 B and 2048 B blocks) and a Windows 2.50 one (metadata partition), packed as in `atlas-xfs` (zstd under `test-util`).
+3. Confirm the reader's `short_ad_part` rule ("unconfirmed") on `udf-win\udf-2.50.vhd` against the manifest before relying on it.
+4. Outside checks: `check-win.ps1` on engine-written 2.01 and 2.50 images (queue `y4-queue\`), WSL `udfinfo` and a kernel mount (`-o unhide`), 10 minutes of fuzz.
+5. App: the UDF row in `fs/writable.rs`, the UDF lines in `writing.rs` (confirmation, no journal; a volume left open by another system is refused), the bin rule on a real `atlas-udf` writer (`bin_fat_tests.rs` pattern, Windows, Linux and Mac hosts).
+6. Driving the app: XFS and UDF together in one build and one screenshot session (Enable writing, copy in, rename, delete to the bin, Undo).
+
+Design points to hold (from the advisor, moment 1): FIDs must not be torn by a cut (read what `CutMode::TearSector` tears; keep a FID inside one sector or pad with a deleted FID); rename writes the new name before the old one is deleted and the replay fixes the link count; wrap the writer in a ranged `BlockTarget` over the VHD (partition at LBA 128) instead of copying volumes out.
+
+**Open.**
+- unverified: the XFS writer driven in the app (Enable writing on an XFS image, a copy in, a rename, a delete to the bin, Undo) -> X4 (together with UDF's drive)
+- unverified: the reader's `short_ad_part` rule for files in a metadata partition, against `ref-udf250` -> X4
+- missing: the UDF lines of `writing.rs` and the UDF row of `writable.rs` -> X4
+- unverified: every X4 release-bar item (our check, `udfinfo` and the kernel, chkdsk, crash cuts, fuzz, read back) -> X4
+
+```
+NEXT: X4 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X4 -Resume)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```

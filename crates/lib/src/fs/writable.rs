@@ -467,6 +467,15 @@ fn windows_offset() -> i32 {
     offset_from_zone(id, info.Bias, info.StandardBias, info.DaylightBias)
 }
 
+/// Why the XFS volume in `source` cannot be written (version 4, unknown features, quotas, a
+/// realtime section, an external log), by reading only. `Ok` when writing can be turned on. A
+/// log that still holds changes is replayed by the real mount, which writes; over this view
+/// that is refused, so a volume that was not unmounted cleanly says so here.
+pub fn xfs_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result<()> {
+    atlas_xfs::mount_writable(Arc::new(NoWrites(source)), atlas_xfs::WriteOptions::default())
+        .map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
