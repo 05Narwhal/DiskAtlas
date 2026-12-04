@@ -521,10 +521,6 @@ impl FileRow {
 
     /// Draws the row as one column of the Columns view: only the name (`widths` from
     /// `Widths::name_only`), and a chevron when `folder` is true.
-    #[expect(
-        dead_code,
-        reason = "the Columns view that uses it is the rest of Y4 U5"
-    )]
     pub fn compact(mut self, folder: bool) -> Self {
         self.compact = Some(folder);
         self

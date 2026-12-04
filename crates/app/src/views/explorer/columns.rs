@@ -1,0 +1,711 @@
+// Disk Atlas - A cross-platform filesystem explorer.
+//
+// Copyright (C) 2026 Julian A. Loy.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//
+// See the LICENSE file for the full license text.
+
+//! How the folder shown is presented: as a list, as icons, as the space map (`r1-redesign.md` 3.5), or as
+
+//! The Columns view of the explorer (`design/y4-app.md` §11, "Changes during build" U5).
+//!
+//! One column per folder level of the window's location, then the contents of the selected
+//! folder or the preview of the selected file. The explorer's own listing is the active column
+//! (the last crumb), so selection, menus, rename, paste, drag and drop, the status bar and the
+//! Details pane work as in the list. The columns to its left and the one to its right are drawn
+//! from private listings on private navigations, kept in a small pool by folder so that a step
+//! in either direction finds the column it moves to already read.
+
+use gpui::{ScrollHandle, Stateful};
+
+use super::*;
+use crate::components::details::Details;
+use crate::components::h_scrollbar::HScrollbar;
+use crate::state::column_strip::{self, ColumnWidths};
+use crate::state::columns::Widths;
+use crate::state::navigation::{Location, Navigation};
+use crate::theme::motion::Tween;
+
+/// How many private listings are kept for a moment: a screenful of columns and a few steps back.
+const POOL_LIMIT: usize = 10;
+
+/// One column drawn from a listing of its own.
+pub(super) struct PrivateCol {
+    location: Location,
+    listing: Entity<Listing>,
+    /// Keeps the navigation the listing follows alive.
+    _nav: Entity<Navigation>,
+    scroll: UniformListScrollHandle,
+    /// The row to show selected: the folder the next column belongs to.
+    highlight: Option<SharedString>,
+    /// `highlight` has been selected in the loaded listing.
+    applied: bool,
+    /// The frame that last drew it.
+    used: u64,
+    _watch: Subscription,
+}
+
+impl PrivateCol {
+    fn key(&self) -> (SourceId, NodeId) {
+        (self.location.source(), self.location.node())
+    }
+}
+
+/// A resize drag in progress.
+pub(super) struct Resize {
+    depth: usize,
+    start: f32,
+    from: f32,
+    all: bool,
+}
+
+/// The strip scrolling to keep the active column and the one after it whole.
+pub(super) struct Settle {
+    from: f32,
+    to: f32,
+    tween: Tween,
+}
+
+/// A right-click in another column: the menu opens once the column is the active one.
+pub(super) struct PendingMenu {
+    folder: (SourceId, NodeId),
+    name: SharedString,
+    at: Point<Pixels>,
+}
+
+/// What stands after the active column.
+#[derive(Clone, Copy)]
+enum Trail {
+    Nothing,
+    /// The contents of the selected folder: an index into the pool.
+    Folder(usize),
+    /// The preview of the selected file.
+    Preview,
+}
+
+/// The columns of one frame.
+struct Plan {
+    current: Location,
+    /// Pool indexes, root first.
+    before: Vec<usize>,
+    after: Trail,
+    /// The pool index of the active folder when the main listing has not shown it yet.
+    stand_in: Option<usize>,
+}
+
+pub(super) struct ColumnsState {
+    pool: Vec<PrivateCol>,
+    frame: u64,
+    widths: ColumnWidths,
+    strip: ScrollHandle,
+    bar: Entity<HScrollbar>,
+    resize: Option<Resize>,
+    settle: Option<Settle>,
+    /// What the strip last settled for: the active folder and what follows it.
+    settled_for: Option<(NodeId, u8)>,
+    preview: Option<Entity<Details>>,
+    pending_menu: Option<PendingMenu>,
+}
+
+impl ColumnsState {
+    pub(super) fn new(cx: &mut App) -> Self {
+        let strip = ScrollHandle::new();
+        let bar = {
+            let handle = strip.clone();
+            cx.new(|_| HScrollbar::new(handle))
+        };
+        Self {
+            pool: Vec::new(),
+            frame: 0,
+            widths: ColumnWidths::default(),
+            strip,
+            bar,
+            resize: None,
+            settle: None,
+            settled_for: None,
+            preview: None,
+            pending_menu: None,
+        }
+    }
+}
+
+impl Explorer {
+    /// The preview column shows `details`.
+    pub fn set_preview(&mut self, details: Entity<Details>) {
+        self.columns.preview = Some(details);
+    }
+
+    /// True while the folder is drawn as columns (not for search results or the Recycle Bin).
+    pub fn columns_drawn(&self, cx: &App) -> bool {
+        let view = self.view.read(cx);
+        column_strip::drawn(
+            view.mode() == ViewMode::Columns,
+            self.listing.read(cx).in_results(),
+            view.recycle(),
+        )
+    }
+
+    /// The pool index of the private column for `location`, made if it is not there.
+    fn pool_column(
+        &mut self,
+        location: Location,
+        highlight: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let key = (location.source(), location.node());
+        let frame = self.columns.frame;
+        if let Some(ix) = self.columns.pool.iter().position(|col| col.key() == key) {
+            let col = &mut self.columns.pool[ix];
+            col.used = frame;
+            if col.highlight != highlight {
+                col.highlight = highlight;
+                col.applied = false;
+            }
+            return ix;
+        }
+        let sources = self.listing.read(cx).sources().clone();
+        let nav = cx.new(|_| Navigation::new());
+        let listing = cx.new(|cx| Listing::new(nav.clone(), sources, cx));
+        let layout = self.layout.clone();
+        listing.update(cx, |listing, cx| listing.follow_layout(layout, cx));
+        nav.update(cx, |nav, cx| nav.navigate(location.clone(), cx));
+        let watch = cx.observe(&listing, |_, _, cx| cx.notify());
+        self.columns.pool.push(PrivateCol {
+            location,
+            listing,
+            _nav: nav,
+            scroll: UniformListScrollHandle::new(),
+            highlight,
+            applied: false,
+            used: frame,
+            _watch: watch,
+        });
+        self.columns.pool.len() - 1
+    }
+
+    /// Works out the columns of this frame, making the private listings they need.
+    fn plan_columns(&mut self, cx: &mut Context<Self>) -> Option<Plan> {
+        let current = self
+            .listing
+            .read(cx)
+            .navigation()
+            .read(cx)
+            .current()?
+            .clone();
+        self.columns.frame += 1;
+        while self.columns.pool.len() > POOL_LIMIT {
+            let oldest = self
+                .columns
+                .pool
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, col)| col.used)
+                .map(|(ix, _)| ix)?;
+            self.columns.pool.remove(oldest);
+        }
+        let sort = self.listing.read(cx).sort();
+        let crumbs = current.crumbs().to_vec();
+        let mut before = Vec::new();
+        for depth in 0..crumbs.len().saturating_sub(1) {
+            let Some(location) = current.ancestor(depth) else {
+                break;
+            };
+            let highlight = crumbs.get(depth + 1).map(|crumb| crumb.name.clone());
+            before.push(self.pool_column(location, highlight, cx));
+        }
+        // What follows: the selected folder's contents, or the selected file's preview.
+        let next = {
+            let listing = self.listing.read(cx);
+            match (listing.selected_count() == 1)
+                .then(|| listing.cursor())
+                .flatten()
+                .and_then(|position| listing.row(position).map(|row| (position, row)))
+            {
+                Some((position, row)) => {
+                    if row.entry.is_browsable() && !listing.is_package_row(position, cx) {
+                        Some(Some((row.entry.node, row.entry.name.to_owned())))
+                    } else {
+                        Some(None)
+                    }
+                }
+                None => None,
+            }
+        };
+        let after = match next {
+            Some(Some((node, name))) => {
+                Trail::Folder(self.pool_column(current.child(node, name), None, cx))
+            }
+            Some(None) if self.columns.preview.is_some() => Trail::Preview,
+            _ => Trail::Nothing,
+        };
+        // The main listing has not read the active folder yet: its old column keeps standing in.
+        let ready = {
+            let listing = self.listing.read(cx);
+            listing
+                .location()
+                .is_some_and(|here| here.same_folder(&current))
+                && (!listing.is_empty()
+                    || !matches!(listing.state(), LoadState::Loading | LoadState::Idle))
+        };
+        let stand_in = if ready {
+            None
+        } else {
+            let key = (current.source(), current.node());
+            let frame = self.columns.frame;
+            self.columns
+                .pool
+                .iter_mut()
+                .enumerate()
+                .find(|(_, col)| col.key() == key)
+                .map(|(ix, col)| {
+                    col.used = frame;
+                    ix
+                })
+        };
+        // Sorted as the window sorts; the highlighted folder selected and in view once read.
+        for ix in before
+            .iter()
+            .copied()
+            .chain(match after {
+                Trail::Folder(ix) => Some(ix),
+                _ => None,
+            })
+            .chain(stand_in)
+        {
+            let col = &mut self.columns.pool[ix];
+            if col.listing.read(cx).sort() != sort {
+                col.listing
+                    .update(cx, |listing, cx| listing.set_sort(sort, cx));
+            }
+            if !col.applied && matches!(col.listing.read(cx).state(), LoadState::Ready) {
+                col.applied = true;
+                match col.highlight.clone() {
+                    Some(name) => {
+                        let found = col
+                            .listing
+                            .update(cx, |listing, cx| listing.select_name(&name, cx));
+                        if found && let Some(position) = col.listing.read(cx).cursor() {
+                            col.scroll.scroll_to_item(position, ScrollStrategy::Center);
+                        }
+                    }
+                    None => col
+                        .listing
+                        .update(cx, |listing, cx| listing.clear_selection(cx)),
+                }
+            }
+        }
+        Some(Plan {
+            current,
+            before,
+            after,
+            stand_in,
+        })
+    }
+
+    /// The rows of private column `ix` for `range`: names and icons, a chevron after a folder.
+    fn private_rows(
+        &mut self,
+        ix: usize,
+        width: f32,
+        range: Range<usize>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some(col) = self.columns.pool.get(ix) else {
+            return Vec::new();
+        };
+        let (listing, folder) = (col.listing.clone(), col.location.clone());
+        let widths = Widths::name_only(width - 2.0 * f32::from(metrics::ROW_INSET));
+        let read = listing.read(cx);
+        let mut rows = Vec::with_capacity(range.len());
+        for position in range {
+            let Some(row) = read.row(position) else {
+                rows.push(row_frame().into_any_element());
+                continue;
+            };
+            let is_folder = row.entry.is_browsable();
+            let name: SharedString = row.entry.name.to_owned().into();
+            let node = row.entry.node;
+            let (here, there) = (folder.clone(), folder.clone());
+            let (name_press, name_menu) = (name.clone(), name.clone());
+            rows.push(
+                FileRow::new(&row, position, false, false)
+                    .widths(widths)
+                    .compact(is_folder)
+                    .on_mouse_down(
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            this.press_private(
+                                &here,
+                                node,
+                                &name_press,
+                                is_folder,
+                                event,
+                                window,
+                                cx,
+                            );
+                        }),
+                    )
+                    .on_context_menu(cx.listener(
+                        move |this, event: &MouseDownEvent, window, cx| {
+                            this.right_press_private(&there, &name_menu, event, window, cx);
+                        },
+                    ))
+                    .into_any_element(),
+            );
+        }
+        rows
+    }
+
+    /// A press on a row of a column that is not the active one: that column becomes the active
+    /// one with the row selected; a double-click on a folder row opens the folder.
+    #[allow(clippy::too_many_arguments)]
+    fn press_private(
+        &mut self,
+        folder: &Location,
+        node: NodeId,
+        name: &SharedString,
+        is_folder: bool,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        window.focus(&self.focus);
+        let navigation = self.listing.read(cx).navigation().clone();
+        if event.click_count >= 2 && is_folder {
+            let to = folder.child(node, name.clone());
+            navigation.update(cx, |navigation, cx| navigation.navigate(to, cx));
+        } else {
+            let (to, focus) = (folder.clone(), name.clone());
+            navigation.update(cx, |navigation, cx| {
+                navigation.navigate_focus(to, Some(focus), cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// A right-click on a row of another column: it becomes the active column with the row
+    /// selected, and the item menu opens there as soon as the folder is read.
+    fn right_press_private(
+        &mut self,
+        folder: &Location,
+        name: &SharedString,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        window.focus(&self.focus);
+        self.columns.pending_menu = Some(PendingMenu {
+            folder: (folder.source(), folder.node()),
+            name: name.clone(),
+            at: event.position,
+        });
+        let navigation = self.listing.read(cx).navigation().clone();
+        let (to, focus) = (folder.clone(), name.clone());
+        navigation.update(cx, |navigation, cx| {
+            navigation.navigate_focus(to, Some(focus), cx);
+        });
+        cx.notify();
+    }
+
+    /// Opens the menu a right-click in another column asked for, once its folder is the active
+    /// one and read.
+    pub(super) fn apply_pending_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pending) = self.columns.pending_menu.as_ref() else {
+            return;
+        };
+        let (folder, name, at) = (pending.folder, pending.name.clone(), pending.at);
+        let due = {
+            let listing = self.listing.read(cx);
+            matches!(listing.state(), LoadState::Ready)
+                && listing
+                    .location()
+                    .is_some_and(|here| (here.source(), here.node()) == folder)
+        };
+        if !due {
+            return;
+        }
+        self.columns.pending_menu = None;
+        let selected = self
+            .listing
+            .update(cx, |listing, cx| listing.select_name(&name, cx));
+        if selected && let Some(target) = self.rows_target(cx) {
+            self.show_menu(&target, at, window, cx);
+        }
+    }
+
+    /// Left: one column back. Right: into the selected folder.
+    pub(super) fn columns_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let navigation = self.listing.read(cx).navigation().clone();
+        if forward {
+            let enter = {
+                let listing = self.listing.read(cx);
+                listing.cursor().is_some_and(|position| {
+                    listing
+                        .row(position)
+                        .is_some_and(|row| row.entry.is_browsable())
+                        && !listing.is_package_row(position, cx)
+                })
+            };
+            if enter {
+                self.listing
+                    .update(cx, |listing, cx| listing.activate_cursor(cx));
+            }
+        } else {
+            navigation.update(cx, |navigation, cx| navigation.go_up(cx));
+        }
+    }
+
+    /// The width of the active column, less the row insets.
+    pub(super) fn active_width(&self, cx: &App) -> f32 {
+        let depth = self
+            .listing
+            .read(cx)
+            .navigation()
+            .read(cx)
+            .current()
+            .map_or(0, |here| here.crumbs().len() - 1);
+        self.column_width(depth) - 2.0 * f32::from(metrics::ROW_INSET)
+    }
+
+    /// The width of the column at `depth`.
+    fn column_width(&self, depth: usize) -> f32 {
+        self.columns.widths.get(depth)
+    }
+
+    /// A resize drag moved or ended.
+    fn drag_column(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(resize) = self.columns.resize.as_ref() else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.columns.resize = None;
+            return;
+        }
+        let width =
+            column_strip::dragged_width(resize.start, resize.from, f32::from(event.position.x));
+        let (depth, all) = (resize.depth, resize.all);
+        self.columns.widths.set(depth, width, all);
+        cx.notify();
+    }
+
+    /// The grab handle on the right edge of the column at `depth`.
+    fn column_handle(&self, depth: usize, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id(("column-handle", depth))
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right_0()
+            .w(px(column_strip::HANDLE))
+            .cursor_col_resize()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.columns.resize = Some(Resize {
+                        depth,
+                        start: width,
+                        from: f32::from(event.position.x),
+                        all: event.modifiers.shift,
+                    });
+                }),
+            )
+    }
+
+    /// A column of private listing `ix` at `depth`, `width` wide.
+    fn private_column(
+        &self,
+        ix: usize,
+        depth: usize,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let colors = Theme::get(cx).colors;
+        let Some(col) = self.columns.pool.get(ix) else {
+            return div().id(("column", depth));
+        };
+        let count = col.listing.read(cx).len();
+        let list = uniform_list(
+            ("column-list", depth),
+            count,
+            cx.processor(move |this, range, _, cx| this.private_rows(ix, width, range, cx)),
+        )
+        .track_scroll(col.scroll.clone())
+        .size_full();
+        self.framed_column(depth, width, &colors, cx).child(list)
+    }
+
+    /// The box of a column: its width, its right edge line and its resize handle.
+    fn framed_column(
+        &self,
+        depth: usize,
+        width: f32,
+        colors: &Colors,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        div()
+            .id(("column", depth))
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h_full()
+            .border_r(metrics::HAIRLINE)
+            .border_color(colors.line)
+            .child(self.column_handle(depth, width, cx))
+    }
+
+    /// The strip: every column, the active one drawn from `active`, scrolled to keep it whole.
+    pub(super) fn render_strip(
+        &mut self,
+        active: Div,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = Theme::get(cx).colors;
+        let Some(plan) = self.plan_columns(cx) else {
+            return active.into_any_element();
+        };
+        let active_depth = plan.current.crumbs().len() - 1;
+        let mut strip = div()
+            .id("column-strip")
+            .flex()
+            .flex_row()
+            .size_full()
+            .overflow_x_scroll()
+            .track_scroll(&self.columns.strip)
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                this.drag_column(event, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| this.columns.resize = None),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| this.columns.resize = None),
+            );
+        let mut left = 0.0_f32;
+        let mut lefts = Vec::new();
+        for (depth, &ix) in plan.before.iter().enumerate() {
+            let width = self.column_width(depth);
+            lefts.push((left, left + width));
+            left += width;
+            strip = strip.child(self.private_column(ix, depth, width, cx));
+        }
+        // The active column.
+        let width = self.column_width(active_depth);
+        lefts.push((left, left + width));
+        left += width;
+        let active_col = match plan.stand_in {
+            Some(ix) => self.private_column(ix, active_depth, width, cx),
+            None => self
+                .framed_column(active_depth, width, &colors, cx)
+                .flex()
+                .flex_col()
+                .child(active),
+        };
+        strip = strip.child(active_col);
+        // What follows it.
+        let after_kind: u8 = match plan.after {
+            Trail::Nothing => 0,
+            Trail::Folder(_) => 1,
+            Trail::Preview => 2,
+        };
+        match plan.after {
+            Trail::Folder(ix) => {
+                let width = self.column_width(active_depth + 1);
+                lefts.push((left, left + width));
+                left += width;
+                strip = strip.child(self.private_column(ix, active_depth + 1, width, cx));
+            }
+            Trail::Preview => {
+                let width = column_strip::PREVIEW_WIDTH;
+                lefts.push((left, left + width));
+                left += width;
+                if let Some(details) = self.columns.preview.clone() {
+                    strip = strip.child(
+                        div()
+                            .id("column-preview")
+                            .flex_none()
+                            .w(px(width))
+                            .h_full()
+                            .child(details),
+                    );
+                }
+            }
+            Trail::Nothing => {}
+        }
+        self.settle_strip(&plan, after_kind, &lefts, left, window, cx);
+        div()
+            .relative()
+            .size_full()
+            .child(strip)
+            .child(self.columns.bar.clone())
+            .into_any_element()
+    }
+
+    /// Scrolls the strip, animated, so that the active column and the one after it are whole
+    /// when either changes; follows a running scroll frame by frame.
+    fn settle_strip(
+        &mut self,
+        plan: &Plan,
+        after_kind: u8,
+        lefts: &[(f32, f32)],
+        content: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = f32::from(self.columns.strip.bounds().size.width);
+        if view <= 0.0 {
+            // Not laid out yet: the next frame has its width.
+            window.request_animation_frame();
+            return;
+        }
+        let max = (content - view).max(0.0);
+        let now = Instant::now();
+        let offset = -f32::from(self.columns.strip.offset().x);
+        let key = (plan.current.node(), after_kind);
+        if self.columns.settled_for != Some(key) {
+            self.columns.settled_for = Some(key);
+            let active = plan.before.len();
+            let right = lefts.last().map_or(0.0, |&(_, right)| right);
+            let left = lefts.get(active).map_or(0.0, |&(left, _)| left);
+            // The active column through whatever follows it, as far as the view allows.
+            let target = column_strip::keep_whole(offset, view, left, right, max);
+            if (target - offset).abs() > 0.5 {
+                self.columns.settle = Some(Settle {
+                    from: offset,
+                    to: target,
+                    tween: Tween::new(now, motion::STANDARD),
+                });
+            }
+        }
+        if let Some(settle) = self.columns.settle.as_ref() {
+            let reduced = motion::reduced(cx);
+            match settle.tween.at(now).filter(|_| !reduced) {
+                Some(t) => {
+                    let at = motion::lerp(settle.from, settle.to, t);
+                    self.columns.strip.set_offset(point(px(-at), px(0.0)));
+                    window.request_animation_frame();
+                    crate::frame_trace::note(cx, "columns-scroll");
+                }
+                None => {
+                    let to = settle.to;
+                    self.columns.strip.set_offset(point(px(-to), px(0.0)));
+                    self.columns.settle = None;
+                }
+            }
+        } else if offset > max {
+            self.columns.strip.set_offset(point(px(-max), px(0.0)));
+        }
+    }
+}

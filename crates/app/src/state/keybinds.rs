@@ -543,6 +543,14 @@ pub static COMMANDS: &[Command] = &[
         workspace::ShowSpaceMap
     ),
     command!(
+        "show_columns",
+        "Window",
+        "Show as columns",
+        ["secondary-shift-4"],
+        App,
+        workspace::ShowColumns
+    ),
+    command!(
         "open_image",
         "Window",
         "Open a disk image",

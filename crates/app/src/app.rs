@@ -179,6 +179,8 @@ pub struct Workspace {
     /// The details pane opening or closing (`r1-redesign.md` 2.2); `None` at rest.
     details_motion: Option<Disclosure>,
     quick_look: Entity<QuickLook>,
+    /// The preview column of the Columns view is on, so Quick Look makes the peek for it.
+    columns_peek: bool,
     /// Quick Look's own window, open while `quick_look` is.
     quick_look_window: QuickLookWindow,
     /// This window, to close Quick Look through it when its window goes by itself.
@@ -345,7 +347,10 @@ impl Workspace {
         quick_look.update(cx, |quick_look, cx| {
             quick_look.set_peek(details_visible, None, cx)
         });
-        explorer.update(cx, |explorer, _| explorer.details_shown = details_visible);
+        explorer.update(cx, |explorer, _| {
+            explorer.details_shown = details_visible;
+            explorer.set_preview(details.clone());
+        });
 
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.observe(&layout, |_, _, cx| cx.notify()));
@@ -457,6 +462,15 @@ impl Workspace {
         // The explorer owns the menus; in the map mode its changes must reach this view's draw.
         subscriptions.push(cx.observe(&explorer, |this, _, cx| {
             if this.view_state.read(cx).mode() == ViewMode::SpaceMap {
+                cx.notify();
+            }
+            // The preview column needs the peek the Details pane asks Quick Look for.
+            let columns = this.explorer.read(cx).columns_drawn(cx);
+            if columns != this.columns_peek {
+                this.columns_peek = columns;
+                let want = columns || this.details_visible;
+                this.quick_look
+                    .update(cx, |quick_look, cx| quick_look.set_peek(want, None, cx));
                 cx.notify();
             }
         }));
@@ -626,6 +640,7 @@ impl Workspace {
             layout,
             details_motion: None,
             quick_look,
+            columns_peek: false,
             quick_look_window: QuickLookWindow::default(),
             main: window.window_handle().downcast::<Workspace>(),
             _subscriptions: subscriptions,
@@ -1070,8 +1085,9 @@ impl Workspace {
             Instant::now(),
             motion::reduced(cx),
         ));
+        let want = visible || self.columns_peek;
         self.quick_look.update(cx, |quick_look, cx| {
-            quick_look.set_peek(visible, Some(window), cx);
+            quick_look.set_peek(want, Some(window), cx);
         });
         cx.notify();
     }
@@ -1198,7 +1214,9 @@ impl Render for Workspace {
                 .child(div().flex_1().min_h_0().child(main_area))
                 .child(self.statusbar.clone()),
         );
-        if self.details_visible || details_frame.is_some() {
+        // In the Columns view the preview is a column of the view itself.
+        let in_columns = self.explorer.read(cx).columns_drawn(cx);
+        if (self.details_visible || details_frame.is_some()) && !in_columns {
             let (extent, opacity) =
                 details_frame.map_or((1.0, 1.0), |frame| (frame.extent, frame.opacity));
             let pane = self

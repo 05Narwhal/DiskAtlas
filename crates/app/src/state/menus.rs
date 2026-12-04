@@ -221,6 +221,8 @@ pub struct MenuState {
     pub mode: Option<crate::state::view::ViewMode>,
     /// The `show_system_volumes` setting, for the View menu.
     pub show_system_volumes: bool,
+    /// The window shows search results or the Recycle Bin, which have no Columns view.
+    pub columns_unavailable: bool,
 }
 
 /// The menu of `target`. Groups are separated by one separator; an empty group leaves none. An
@@ -703,6 +705,13 @@ pub fn view_items(state: &MenuState) -> Vec<MenuItem> {
         let on = |m| state.mode == Some(m);
         view.push(MenuItem::action("List", workspace::ShowList).checked(on(ViewMode::List)));
         view.push(MenuItem::action("Icons", workspace::ShowIcons).checked(on(ViewMode::Icons)));
+        let columns =
+            MenuItem::action("Columns", workspace::ShowColumns).checked(on(ViewMode::Columns));
+        view.push(if state.columns_unavailable {
+            columns.disabled("Search results and the Recycle Bin show Details")
+        } else {
+            columns
+        });
         view.push(
             MenuItem::action("Space map", workspace::ShowSpaceMap).checked(on(ViewMode::SpaceMap)),
         );
@@ -887,6 +896,7 @@ mod tests {
         show_sidebar_hidden: false,
         mode: None,
         show_system_volumes: false,
+        columns_unavailable: false,
     };
 
     fn source(host: bool, hfs: bool) -> SourceFacts {

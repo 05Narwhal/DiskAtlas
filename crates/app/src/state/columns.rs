@@ -121,10 +121,6 @@ impl Widths {
     }
 
     /// Widths for a row that shows only its name, `width` wide (a column of the Columns view).
-    #[expect(
-        dead_code,
-        reason = "the Columns view that uses it is the rest of Y4 U5"
-    )]
     pub fn name_only(width: f32) -> Self {
         let mut widths = Self::default();
         widths.0[Col::Name.index()] = width.max(1.0);

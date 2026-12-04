@@ -18,6 +18,8 @@
 //! Rows are built only for the visible range, straight from `Listing::row`. The view holds no
 //! data of its own beyond the scroll position and focus.
 
+mod columns;
+
 use std::cell::Cell;
 use std::f32::consts::FRAC_PI_2;
 use std::ops::Range;
@@ -741,6 +743,8 @@ pub struct Explorer {
     marquee: Option<Marquee>,
     /// The item drag leaving the window, handed to the OS drag once (spec x8 §3).
     departure: dnd::Departure,
+    /// The Columns view's private listings, widths and scroll (Y4 U5).
+    columns: columns::ColumnsState,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -886,6 +890,7 @@ impl Explorer {
                 }
                 this.start_label_pass(&listing, cx);
                 this.apply_pending_select(&listing, window, cx);
+                this.apply_pending_menu(window, cx);
                 if this.scroll_restore.is_some()
                     && matches!(listing.read(cx).state(), LoadState::Ready)
                     && let Some(offset) = this.scroll_restore.take()
@@ -969,6 +974,7 @@ impl Explorer {
             last_edge_scroll: None,
             marquee: None,
             departure: dnd::Departure::default(),
+            columns: columns::ColumnsState::new(cx),
             _subscriptions: subscriptions,
         }
     }
@@ -1208,6 +1214,13 @@ impl Explorer {
 
     /// One tile left or right. Does nothing in the list, where the keys are not bound.
     fn step_across(&mut self, forward: bool, extend: bool, cx: &mut Context<Self>) {
+        if self.columns_drawn(cx) {
+            // Columns: Left goes back a column, Right into the selected folder.
+            if !extend {
+                self.columns_step(forward, cx);
+            }
+            return;
+        }
         if !self.icons(cx) {
             cx.propagate();
             return;
@@ -1447,6 +1460,7 @@ impl Explorer {
             show_sidebar_hidden: false,
             mode: None,
             show_system_volumes: false,
+            columns_unavailable: false,
         };
         let items = build(target, &state);
         self.show_items(items, at, window, cx);
@@ -2356,7 +2370,12 @@ impl Explorer {
         } else {
             ListKind::Disk
         };
-        let widths = self.layout.read(cx).column_widths(list_kind);
+        let columns_on = self.columns_drawn(cx);
+        let widths = if columns_on {
+            col_widths::Widths::name_only(self.active_width(cx))
+        } else {
+            self.layout.read(cx).column_widths(list_kind)
+        };
         let folder_width = widths.of(Col::Folder);
         self.name_width.set(widths.of(Col::Name));
         let known_here = label_folder
@@ -2384,6 +2403,11 @@ impl Explorer {
                     let file_row =
                         FileRow::new(&row, position, resource_column, listing.local_times())
                             .widths(widths);
+                    let file_row = if columns_on {
+                        file_row.compact(row.entry.is_browsable())
+                    } else {
+                        file_row
+                    };
                     let swap = self.size_fades.note(
                         label_folder.as_deref(),
                         row.entry.name,
@@ -4166,6 +4190,7 @@ impl Explorer {
             mode: Some(self.view.read(cx).mode()),
             show_system_volumes: crate::state::settings::Settings::get(cx)
                 .bool_of("show_system_volumes"),
+            columns_unavailable: self.listing.read(cx).in_results() || self.view.read(cx).recycle(),
         }
     }
 
@@ -5705,6 +5730,7 @@ fn paths_of(items: &[HostPath]) -> Vec<std::path::PathBuf> {
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = Theme::get(cx).colors;
+        let columns_on = self.columns_drawn(cx);
         let slide = {
             let listing = self.listing.read(cx);
             let count = listing.len();
@@ -5712,7 +5738,9 @@ impl Render for Explorer {
                 || listing.show_loading()
                 || !matches!(listing.state(), LoadState::Loading | LoadState::Idle);
             self.motion_frame(count, content_shown, window, cx)
-        };
+        }
+        // Columns keep their places: no folder slide.
+        .filter(|_| !columns_on);
         let plate = self.glide_paint.map(|(_, top)| {
             let scroll_y = self.scroll.0.borrow().base_handle.offset().y;
             // Under the rows: the row it is moving to leaves its own fill to it.
@@ -5784,8 +5812,14 @@ impl Render for Explorer {
             )
         } else {
             // The columns may add up to more than the view: the list scrolls sideways.
-            uniform_list("file-list", count, cx.processor(Self::render_rows))
-                .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
+            let rows = uniform_list("file-list", count, cx.processor(Self::render_rows));
+            if columns_on {
+                rows
+            } else {
+                rows.with_horizontal_sizing_behavior(
+                    gpui::ListHorizontalSizingBehavior::Unconstrained,
+                )
+            }
         }
         .track_scroll(self.scroll.clone())
         .size_full()
@@ -5884,7 +5918,9 @@ impl Render for Explorer {
             })
             .children(plate)
             .child(list)
-            .when(!icons, |area| area.child(self.h_scrollbar.clone()))
+            .when(!icons && !columns_on, |area| {
+                area.child(self.h_scrollbar.clone())
+            })
             .children(self.marquee_overlay(&colors, cx))
             .children(self.drop_here_overlay(&colors, cx))
             .children(self.spread_overlay(window, cx))
@@ -5931,6 +5967,11 @@ impl Render for Explorer {
                 self.render_unavailable(availability, volume_label.clone(), colors, cx)
             }));
 
+        let list_area: AnyElement = if columns_on {
+            self.render_strip(list_area, window, cx)
+        } else {
+            list_area.into_any_element()
+        };
         let list_view = div()
             .key_context(if self.renaming.is_some() {
                 RENAMING
@@ -6144,7 +6185,7 @@ impl Render for Explorer {
             .flex_col()
             .overflow_hidden()
             // A source that cannot be browsed has no columns to show.
-            .when(unavailable.is_none() && !icons, |view| {
+            .when(unavailable.is_none() && !icons && !columns_on, |view| {
                 view.child(self.render_header(sort, resource_column, in_results, &colors, cx))
             })
             .child(list_area)

@@ -546,6 +546,7 @@ impl Sidebar {
             show_sidebar_hidden: false,
             mode: None,
             show_system_volumes: false,
+            columns_unavailable: false,
         };
         let items = build(&target, &state);
         if items.is_empty() {
