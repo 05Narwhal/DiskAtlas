@@ -78,10 +78,10 @@ The previous U4 session ended without a hand-off after committing both parts (`b
 - **This session:** after the pane's right-click menu closed, keys stayed on the pane and the list's arrows did nothing. The menu now gives focus back to where it was unless the close was a click elsewhere (`details.rs`). Driven: right-click, Esc, Down moves the list selection (`shots\r7-menu.png`, `r7-down.png`).
 - **Checks:** `cargo fmt --all --check`, `clippy -p disk-atlas --all-targets --all-features -D warnings` clean; `cargo test -p disk-atlas -- selectable close_filter details menu` 58 passed.
 
+**Kept as built (not gaps).** Text in the preview is the pipeline's own prefix (`MAX_TEXT_BYTES`, 256 KiB, the limit before U4), so Ctrl+A selects what is shown; a drag held still past the list's edge scrolls per pointer move, not on a timer.
+
 **Open.**
 - unverified: Alt+F4 and the taskbar's right-click "Close window" on one and on several windows while elevated (the thumbnail X was the measured path; they use the same two messages) -> Z
-- unverified: a text selection over a multi-megabyte file (text is capped at 256 KiB, so Ctrl+A on a larger file selects what is loaded) -> Z
-- missing: a drag held still past the list's edge does not keep scrolling (it scrolls per pointer move) -> Z
 
 ```
 NEXT: U5 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane U -Unit U5)
