@@ -94,6 +94,14 @@ pub const WRITERS: &[WriterRow] = &[
         open_writable: open_xfs,
         experimental_note: None,
     },
+    // Y4 E5: e2fsck and the Linux kernel accept what the writer leaves on the test images (also
+    // after a write cut off at any point); the volumes of real disks are still to be tried.
+    WriterRow {
+        format: "ext",
+        content: Content::Ext,
+        open_writable: open_ext,
+        experimental_note: Some("Linux's e2fsck has been run on test images only, not on real disks"),
+    },
 ];
 
 fn open_hfs(target: Arc<dyn BlockTarget>, utc_offset_secs: i32) -> Result<Arc<dyn FileSystem>> {
@@ -116,6 +124,11 @@ fn open_ntfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>
 
 fn open_btrfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
     Ok(Arc::new(crate::fs::btrfs::mount_writable(target)?))
+}
+
+fn open_ext(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
+    let opts = atlas_ext::WriteOptions::default();
+    Ok(Arc::new(atlas_ext::mount_writable(target, opts)?))
 }
 
 fn open_xfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
@@ -563,8 +576,33 @@ pub fn xfs_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result
     .map(|_| ())
 }
 
+/// Why the ext volume in `source` cannot be written (unknown features, quotas, multi-mount
+/// protection, an external journal, errors the kernel marked, unfinished deletions), by reading
+/// only. `Ok` when writing can be turned on; a journal that holds changes is replayed by the
+/// real mount, which writes.
+pub fn ext_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result<()> {
+    atlas_ext::write_check(&*source)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_ext_preflight_passes_a_volume_with_a_journal_to_replay_and_refuses_a_checked_one() {
+        use crate::io::block::{BlockSource, MemSource};
+        let pending: Arc<dyn BlockSource> =
+            Arc::new(MemSource::new(atlas_ext::test_image::fixture("dirty4")));
+        super::ext_write_check(pending).expect("a journal that holds changes is replayed by the mount");
+        let clean: Arc<dyn BlockSource> =
+            Arc::new(MemSource::new(atlas_ext::test_image::fixture("j4k")));
+        super::ext_write_check(clean).expect("a clean ext volume can be written");
+        // The kernel's "errors found" mark.
+        let mut image = atlas_ext::test_image::fixture("p2");
+        image[1024 + 58] |= 2;
+        let marked: Arc<dyn BlockSource> = Arc::new(MemSource::new(image));
+        let error = super::ext_write_check(marked).expect_err("errors are refused");
+        assert!(error.to_string().contains("errors"), "{error}");
+    }
+
     #[test]
     fn the_xfs_preflight_passes_a_clean_v5_volume_and_names_the_old_format() {
         let clean = atlas_xfs::test_image::load("v5_tiny");
@@ -637,7 +675,7 @@ mod tests {
     fn the_writer_rows_are_the_listed_formats_and_each_one_is_dispatched() {
         assert_eq!(
             writable_formats(),
-            ["HFS", "HFS+", "HFSX", "NTFS", "APFS", "Btrfs", "XFS"]
+            ["HFS", "HFS+", "HFSX", "NTFS", "APFS", "Btrfs", "XFS", "ext"]
         );
         for row in WRITERS {
             let target: Arc<dyn BlockTarget> = Arc::new(MemTarget::new(vec![0; 4096]));

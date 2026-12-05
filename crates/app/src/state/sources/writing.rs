@@ -294,6 +294,26 @@ pub fn confirm_text_btrfs(label: &str, unmount: Option<&str>) -> (String, String
     )
 }
 
+/// The question and the detail of the alert before writing to an ext2, ext3 or ext4 volume is
+/// enabled (`y4-writers.md` 5.5): ext3 and ext4 log every change in their journal and ext2 has
+/// none, so the text covers both.
+pub fn confirm_text_ext(label: &str, unmount: Option<&str>) -> (String, String) {
+    let mut detail = String::from(
+        "Disk Atlas will change this disk. Back it up first.\n\n\
+         ext3 and ext4 keep a journal: if the disk is removed while writing, Linux (or Disk \
+         Atlas) replays it at the next mount and changes still being written are lost. ext2 has \
+         no journal: after an interruption run e2fsck on Linux.",
+    );
+    if let Some(note) = unmount {
+        detail.push_str("\n\n");
+        detail.push_str(note);
+    }
+    (
+        format!("Enable writing to \u{201c}{label}\u{201d}?"),
+        detail,
+    )
+}
+
 /// The question and the detail of the alert before writing to an XFS volume is enabled
 /// (`y4-writers.md` 6.4): every change is a transaction in XFS's own log, so a disk removed
 /// mid-write is put right by Linux (or Disk Atlas) replaying the log at the next mount.
@@ -320,7 +340,9 @@ const BITLOCKER_NOTE: &str = "The disk stays encrypted: what Disk Atlas writes i
 
 /// The alert for the volume `found` describes.
 pub fn confirm_text_for(label: &str, found: &Preflight) -> (String, String) {
-    if found.xfs {
+    if found.ext {
+        confirm_text_ext(label, found.unmount)
+    } else if found.xfs {
         confirm_text_xfs(label, found.unmount)
     } else if found.btrfs {
         confirm_text_btrfs(label, found.unmount)
@@ -397,6 +419,8 @@ pub struct Preflight {
     pub btrfs: bool,
     /// The volume is XFS: the confirmation says the log is replayed after a crash.
     pub xfs: bool,
+    /// The volume is ext2, ext3 or ext4: the confirmation names the journal.
+    pub ext: bool,
     /// The APFS volume has snapshots (they are kept unchanged).
     pub snapshots: bool,
     /// The platform's note about unmounting the disk, for a volume on a disk.
@@ -473,6 +497,14 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
         found.refused = btrfs_refusal(target, helper);
         return found;
     }
+    if target.format == "ext" {
+        found.ext = true;
+        if target.group == SourceGroup::Disks {
+            found.unmount = unmount_note();
+        }
+        found.refused = ext_refusal(target, helper);
+        return found;
+    }
     if target.format == "XFS" {
         found.xfs = true;
         if target.group == SourceGroup::Disks {
@@ -537,6 +569,23 @@ fn btrfs_refusal(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Op
     let source = open_disk_read(&target.path, target.group, helper).ok()?;
     let volume = Slice::new(source, target.start, target.len).ok()?;
     match disk_atlas_lib::fs::writable::btrfs_write_check(Arc::new(volume)) {
+        Ok(()) => None,
+        Err(error) => {
+            let mut text = write_error_text(&error);
+            if let Some(first) = text.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            Some(text)
+        }
+    }
+}
+
+/// Why an ext volume cannot be written (the writer's own refusals, by reading only). `None` when
+/// it passes or the volume could not be looked at. Blocking.
+fn ext_refusal(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Option<String> {
+    let source = open_disk_read(&target.path, target.group, helper).ok()?;
+    let volume = Slice::new(source, target.start, target.len).ok()?;
+    match disk_atlas_lib::fs::writable::ext_write_check(Arc::new(volume)) {
         Ok(()) => None,
         Err(error) => {
             let mut text = write_error_text(&error);
@@ -1916,6 +1965,20 @@ mod tests {
             assert!(!from_found.contains(wrong), "{wrong}: {from_found}");
         }
         assert!(from_found.contains("log"));
+    }
+
+    #[test]
+    fn the_ext_confirmation_names_the_journal_and_ext2_and_nothing_about_a_mac() {
+        let found = Preflight {
+            ext: true,
+            ..Preflight::default()
+        };
+        let (question, detail) = confirm_text_for("Data", &found);
+        assert!(question.contains("Data"));
+        assert!(detail.contains("journal") && detail.contains("ext2"));
+        for wrong in ["First Aid", "macOS", "NTFS", "HFS", "log is replayed"] {
+            assert!(!detail.contains(wrong), "{wrong}: {detail}");
+        }
     }
 
     #[test]
