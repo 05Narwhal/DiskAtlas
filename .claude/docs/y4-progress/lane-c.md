@@ -64,3 +64,19 @@ Resume (2026-12-04, the session before ended without a hand-off): it had left th
 - unverified: volumes the reader refuses for lack of a sample (keys in `EncryptedRoot.plist.wipekey` on the Recovery HD, a compressed or chained context, a conversion in progress, `0x0505` boot extents, a Fusion Drive over two disks): the refusals are tested on synthetic volumes only -> hand-check
 - missing: the unlock sheet's "Use recovery key" switch for Core Storage (`state/unlock.rs` `RecoveryLayout::of` knows APFS and BitLocker only); a recovery key typed in the password field already opens it -> C6
 - unverified: the threaded decrypt on the read path inside the window (the 1.0 GB/s is the crate's own read loop on a busy PC, not a file copied out of an unlocked volume in the app) -> C6
+
+
+## C4: Core Storage write (2026-12-05)
+
+Done. Engine (`atlas-corestorage`, `9a364fe`, `y4-c` is `main`): `LogicalVolume` is a `BlockTarget` that encrypts as it writes (sector tweak as the reader, a range that starts or ends inside a sector reads and decrypts that sector first, runs split at segment ends and 4 MiB, buffers of 512 KiB and more encrypted on up to 4 threads); the decision to write is made at open (`write_refusal`: a hole or short map, a segment inside the physical volume's own metadata, two overlapping segments, a block size that is not a whole number of sectors), `open_writable`, `unlock_writable`, `open_plain_writable`; the metadata is never written. Both published samples map their whole volume in one segment away from the metadata and are writable. App library (`disk-atlas-lib`): `corestorage_write_check` (what can be written, by reading), `unlock_corestorage_writable`, `mount_corestorage_writable` (the HFS+ writer unchanged on the decrypted target; any other content refused), the `Content::CoreStorage` arm of `mount_writable`.
+
+Release bar (numbers in the design's "Changes during build", C4 lines): 330 cuts on the standard operations and 126 on the 64 MiB file (cuts between the runs of one write), our check clean after each; `fsck.hfsplus -n -f` on 22 replayed cut volumes: the fixture's own baseline complaint and nothing else; both real samples written in two sessions: `fsck.hfsplus` OK, `check-linux.sh` equal for every file, byte for byte libfvde's export; fuzz `write` 601 s, 152,406 runs, no finding. Gates: fmt, clippy `-D warnings` (crate: no features and `--all-targets --all-features`; `disk-atlas-lib`: `--lib` and `--all-targets --all-features`), crate tests 27 passed (4 ignored), `cargo test -p disk-atlas-lib corestorage` 4 passed and the 4 ignored (samples, large cuts) run.
+
+Resume (the session before ended without a hand-off): it had committed and fast-forwarded the crate and left the library side uncommitted (the three functions, the test file and a design note); kept, checked, completed with the large-write cut test and the outside check of its cuts (advisor moment 3).
+
+**Open.**
+- missing: Enable writing and the unlock for a Core Storage volume in the app: `open_*_for_writing` in `state/sources/writing.rs` has no Core Storage branch; it needs the sheet's secret, `mount_corestorage_writable` and the confirmation line "Writes are encrypted with this volume's key" -> C6
+- missing: the unlock sheet's "Use recovery key" switch for Core Storage (C3's item, still open) -> C6
+- unverified: write throughput through the window on a large file in an encrypted volume (measured on the cipher and in memory only) -> C6
+- unverified: a Mac's own view of a volume written here (Disk Utility First Aid, mount on macOS) -> hand-check
+- missing: writes into a logical range the map does not map (thin or partly converted volumes) are refused at open -> C7

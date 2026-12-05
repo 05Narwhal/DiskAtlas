@@ -234,6 +234,86 @@ impl BlockTarget for NoWrites {
 pub fn btrfs_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result<()> {
     crate::fs::btrfs::mount_writable(Arc::new(NoWrites(source))).map(|_| ())
 }
+
+/// One logical volume of a Core Storage physical volume, as the question before writing is
+/// turned on sees it (Y4 C4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoreStorageWriteVolume {
+    /// The logical volume's name.
+    pub name: String,
+    /// True when a passphrase or recovery key is needed to read or write it.
+    pub encrypted: bool,
+    /// Why it cannot be written, or `None` when it can (once unlocked): its map has holes
+    /// (writes never map new space), reaches into the format's own metadata or overlaps another
+    /// volume, or it is a kind this reader does not open.
+    pub refusal: Option<String>,
+}
+
+/// What can be written in the Core Storage physical volume in `source` ("Mac OS Extended
+/// (Journaled, Encrypted)" and FileVault 2 volumes), one entry per logical volume in the order
+/// the volume lists them, by reading only.
+pub fn corestorage_write_check(
+    source: Arc<dyn crate::io::block::BlockSource>,
+) -> Result<Vec<CoreStorageWriteVolume>> {
+    let cs = atlas_corestorage::open_writable(Arc::new(NoWrites(source)))?;
+    Ok(cs
+        .volumes()
+        .iter()
+        .map(|v| CoreStorageWriteVolume {
+            name: v.name().to_owned(),
+            encrypted: v.kind() == &atlas_corestorage::VolumeKind::Encrypted,
+            refusal: v.write_refusal(),
+        })
+        .collect())
+}
+
+/// Opens logical volume `index` of the Core Storage physical volume in `target` for writing:
+/// its bytes, decrypted as they are read and encrypted as they are written, as a target the HFS+
+/// writer runs on unchanged. `secret` is the passphrase or recovery key of an encrypted volume
+/// (`None` for a plain one). Nothing is written. [`Error::WrongPassword`] for a secret that
+/// opens nothing, [`Error::ReadOnly`] with a reason when the volume must not be written (see
+/// [`CoreStorageWriteVolume::refusal`]).
+pub fn unlock_corestorage_writable(
+    target: Arc<dyn BlockTarget>,
+    index: usize,
+    secret: Option<&str>,
+) -> Result<Arc<dyn BlockTarget>> {
+    let cs = atlas_corestorage::open_writable(target)?;
+    let volume = cs.volumes().get(index).ok_or_else(|| Error::ReadOnly {
+        reason: "this volume is not in the physical volume any more".into(),
+    })?;
+    let lv = match volume.kind() {
+        atlas_corestorage::VolumeKind::Encrypted => {
+            volume.unlock_writable(secret.ok_or(Error::WrongPassword)?)?
+        }
+        _ => volume.open_plain_writable()?,
+    };
+    Ok(Arc::new(lv))
+}
+
+/// Mounts the HFS+ volume inside logical volume `index` of the Core Storage physical volume in
+/// `target` for writing: [`unlock_corestorage_writable`], then the HFS+ writer on the decrypted
+/// target. A logical volume that holds anything else is [`Error::ReadOnly`]. Nothing is written
+/// by the mount.
+pub fn mount_corestorage_writable(
+    target: Arc<dyn BlockTarget>,
+    index: usize,
+    secret: Option<&str>,
+    utc_offset_secs: i32,
+) -> Result<Arc<dyn FileSystem>> {
+    let inner = unlock_corestorage_writable(target, index, secret)?;
+    let content = crate::fs::probe::probe(&*inner)?;
+    match content {
+        Content::HfsPlus | Content::Hfsx => mount_writable(inner, content, utc_offset_secs),
+        other => Err(Error::ReadOnly {
+            reason: format!(
+                "writing to {} inside Core Storage is not supported",
+                other.format_name()
+            )
+            .into(),
+        }),
+    }
+}
 use std::sync::Arc;
 
 use crate::error::{Error, Result};
@@ -332,6 +412,10 @@ pub fn mount_writable(
     match content {
         Content::HfsWrapped => Err(Error::ReadOnly {
             reason: "the volume is inside an HFS wrapper: writing to it is not supported".into(),
+        }),
+        Content::CoreStorage => Err(Error::ReadOnly {
+            reason: "a Core Storage volume is opened with mount_corestorage_writable, one logical volume at a time"
+                .into(),
         }),
         Content::Empty | Content::Unknown => Err(Error::ReadOnly {
             reason: "Disk Atlas does not recognise this volume, so it cannot write to it".into(),

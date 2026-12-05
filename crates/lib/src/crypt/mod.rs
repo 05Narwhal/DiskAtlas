@@ -29,6 +29,8 @@ mod bitlocker_tests;
 #[cfg(test)]
 mod corestorage_tests;
 #[cfg(test)]
+mod corestorage_write_tests;
+#[cfg(test)]
 mod fuzz_seeds;
 #[cfg(test)]
 mod luks_tests;

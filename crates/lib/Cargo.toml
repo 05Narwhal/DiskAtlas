@@ -68,6 +68,8 @@ atlas-fs-core = { workspace = true, features = ["testkit"] }
 atlas-hfsplus = { workspace = true, features = ["test-util"] }
 atlas-ext = { workspace = true, features = ["test-util"] }
 atlas-fat = { workspace = true, features = ["test-util"] }
+# The synthetic physical volume builder of the Core Storage write tests (Y4 C4).
+atlas-corestorage = { workspace = true, features = ["test-util"] }
 atlas-exfat = { workspace = true, features = ["test-util"] }
 atlas-iso9660 = { workspace = true, features = ["test-util"] }
 atlas-udf = { workspace = true, features = ["test-util"] }
