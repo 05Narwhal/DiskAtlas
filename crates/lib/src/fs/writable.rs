@@ -100,7 +100,9 @@ pub const WRITERS: &[WriterRow] = &[
         format: "ext",
         content: Content::Ext,
         open_writable: open_ext,
-        experimental_note: Some("Linux's e2fsck has been run on test images only, not on real disks"),
+        experimental_note: Some(
+            "Linux's e2fsck has been run on test images only, not on real disks",
+        ),
     },
 ];
 
@@ -591,7 +593,8 @@ mod tests {
         use crate::io::block::{BlockSource, MemSource};
         let pending: Arc<dyn BlockSource> =
             Arc::new(MemSource::new(atlas_ext::test_image::fixture("dirty4")));
-        super::ext_write_check(pending).expect("a journal that holds changes is replayed by the mount");
+        super::ext_write_check(pending)
+            .expect("a journal that holds changes is replayed by the mount");
         let clean: Arc<dyn BlockSource> =
             Arc::new(MemSource::new(atlas_ext::test_image::fixture("j4k")));
         super::ext_write_check(clean).expect("a clean ext volume can be written");
