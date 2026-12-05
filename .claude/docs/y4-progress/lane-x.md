@@ -135,7 +135,7 @@ Not done (X4 still, in this order; the advisor's commit review, 2026-12-05):
 - missing: the UDF lines of `writing.rs` and the UDF row of `writable.rs` (item 4) -> X4
 - unverified: a metadata partition whose mirror holds its own copy (flag 0x01 with different extents) is refused, not exercised; the Windows 2.50 volume has flag 0 -> X4
 - unverified: the scan-agreement test covers four `mkudffs` volumes and one Windows 2.50 volume; the refusals (VAT, sparable, write-once, revision, strategy 4096, write-protect) are written but not tested -> X4
-- constraint for the app step: `mount_writable` replays, so it writes at mount; the UDF preflight that runs before the confirmation must use the unreplayed mount (`mount_unreplayed`, to be exported) and say the volume will be repaired when writing is enabled, as XFS's ran over a view that refuses writes (rule 1) -> X4
+- missing: the UDF preflight that runs before the confirmation (`mount_writable` replays and so writes at mount, which must not happen before the person confirms, rule 1): it has to use the unreplayed mount (`mount_unreplayed`, not yet exported) and say the volume will be repaired when writing is enabled, as XFS's ran over a view that refuses writes -> X4
 - unverified: FID tag locations are not verified by `check` yet (the scan checks tags without a location) -> X4
 
 ```
