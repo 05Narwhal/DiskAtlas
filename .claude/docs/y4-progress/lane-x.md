@@ -138,6 +138,44 @@ Not done (X4 still, in this order; the advisor's commit review, 2026-12-05):
 - missing: the UDF preflight that runs before the confirmation (`mount_writable` replays and so writes at mount, which must not happen before the person confirms, rule 1): it has to use the unreplayed mount (`mount_unreplayed`, not yet exported) and say the volume will be repaired when writing is enabled, as XFS's ran over a view that refuses writes -> X4
 - unverified: FID tag locations are not verified by `check` yet (the scan checks tags without a location) -> X4
 
+## X4: UDF writer, session 3 (2026-12-05): vetting, the operations, crash cuts
+
+`atlas-udf` branch `y4-x` (sibling worktree `atlas-udf-y4x`), commits `cc1b683` (vetting and tests) and `ac963e7` (operations). No trailer in any commit. Nothing in the app changed: there is still no UDF row (rule 1).
+
+Done:
+- **Mounting writes nothing** (`mounting_writes_nothing` on nine volumes). The first write (`begin`) vets the volume (whole-tree scan before the stamp: refuses damage, anything the scan cannot account for, and on a closed volume any leak or wrong link count), repairs a volume Disk Atlas left open, then opens and stamps the integrity descriptor and flushes. Counts and the unique ID come from the scan. `UdfWrite::write_check()` is the preflight (reads only; `Ok(true)` = the volume will be repaired first, `Err` = refused with the reason). Every operation ends by closing the volume.
+- The advisor's small ones (a to e of the session 2 list): bitmaps flush in target sectors; the mirror's extents are compared whatever the duplicate flag says; a second integrity descriptor in the extent is refused; a minimum writer revision above 2.60 is refused; the scan agrees (clean, nothing unsure) with **Windows 1.02, 1.50, 2.00, 2.01 and 2.50** and four `mkudffs` volumes; `vat-cdr`, `vat-bdr`, `vat-dvdr`, `dvdr`, `cdr` (virtual partition) and `cdrw` (sparable) are refused with those reasons. Windows 1.02 keeps 56 bytes of extended attributes in every entry: accepted now (design "Changes during build", X4 session 3).
+- **Operations** (`write/ops.rs`): `create_file` (embedded when the whole descriptor lies in one target sector, else extents in the data partition; long ADs when the entry is in the metadata partition), `create_dir`, `overwrite`, `remove` (a file or an empty folder; refuses an entry with several names and the root), `check_name`. New entries come from the far end of the partition; a folder grows by what it holds (up to 64 blocks); an embedded folder that outgrows its sector turns into extents; name records never cross a target sector (padding with a deleted record); the folder's entry rewrite is the commit of a name. `rename` is **not written** (it answers "not finished yet").
+- **Tests** (release: `cargo test --release` 20 pass, 1 ignored, about 4 minutes; clippy `--lib` with no features and `--all-targets --all-features` clean, fmt clean): every standard operation of the test kit but rename (create 0 B, 1 B, one block, 3 blocks and a byte, 64 MiB on the 128 MiB volumes, folder, overwrite grow and shrink, remove file, remove folder, 1 500 files in a folder) on `hd102-512`, `hd201-2048`, `win201`, `win250`: our check clean after the operation and after a remount, and the read back equals the tree. Crash cuts in all three modes (`Fail`, `DropSilently`, `TearSector`) on `hd201-2048` and `win250`: after the cut the first write repairs and closes, then our check is clean and the tree is the before or the after. **No outside checker has run on an engine-written image yet.** The moment-3 advisor review came after the commit, not before it (the commit was made first so the work was durable); its findings are the list below.
+
+Carried items closed this session: the UDF preflight design (`write_check`; the replay is out of mount); the scan-agreement coverage (nine volumes) and the refusals (written and tested). The mirror compare is written, not exercised.
+
+Julian's answers: none this session; one question is advised and not yet asked (metadata partition size, item 5).
+
+For the next session, in this order (advisor, 2026-12-05):
+1. The four small bugs: the append path writes one run through one `write_at` (must go through `resolve` over the whole range: a metadata run can cross the metadata file's extents); the integrity descriptor's free-space table is indexed by position in `state.maps`, not by partition reference; refusals after `begin` leave the volume open and a `NoSpace` in `append_fid` poisons the session (run the pure checks before `begin`, poison only after a write landed, test a refused remove followed by `check` and a further operation); `write_support` says rename is allowed. (Whether they are fixed is in the last lines of this entry, "After the review".)
+2. **Structures this writer did not make**: remove a pre-existing single-link file, overwrite `big.bin` / `random.bin`, create inside `docs`, on all nine volumes, `check` clean and the originals byte-identical; count the "record across a sector" and "entry spans more than one sector" refusals. If real volumes hit them, build the rule "rebuild in a new block and switch in one sector" instead of refusing: deleting existing files is the app's main use.
+3. Cuts on `hd102-512` and `win102` too, `create-large` in `Fail`, the many-files judge checking a prefix with correct bytes, FID tag locations in the scan's check.
+4. `rename` (append the new name, update the entry's length, mark the old name deleted, rewrite `..` of a moved folder, both parents' link counts).
+5. **Measure the Windows metadata partition**: one admin job that formats a larger VHD at 2.50 and records its metadata partition's size. The 128 MiB volume's holds 2 048 blocks (about 1 900 entries); a person with many files hits it. Then `ask.ps1 -Kind decide` with the numbers: "Grow the metadata partition" or "Refuse with 'metadata partition full'". Until then the error says "volume full" (change the reason).
+6. Outside checks: `check-win.ps1` (chkdsk) on engine-written and cut `win*` images, `udfinfo` and the kernel mount (`-o unhide`) on `hd*` ones; 10 minutes of fuzz (`udf_write` target, not written yet); then the app: the UDF row of `writable.rs`, the UDF lines of `writing.rs` (preflight through `write_check`; a volume left open by another system is refused), the bin rule on a real writer, driving the app.
+
+Hand-off mechanics: fast-forward `atlas-udf` `main` from `y4-x`, then `cargo check --workspace --all-targets` in the app worktree.
+
+**Open.**
+- missing: `rename` -> X4
+- missing: the `udf_write` fuzz target and 10 minutes of fuzz -> X4
+- unverified: our check, `udfinfo` and the kernel, chkdsk, read back on engine-written images (no outside checker has run on any) -> X4
+- unverified: structures this writer did not make (removing, overwriting and creating beside files the kernel or Windows wrote); the refusals "record across a sector" and "entry spans more than one sector" may hit real volumes -> X4
+- unverified: crash cuts ran on `hd201-2048` and `win250` only; `create-large` is not cut; the many-files cut checks our check only -> X4
+- missing: the UDF lines of `writing.rs` and the UDF row of `writable.rs`, the preflight through `write_check`, the bin rule on a real writer, driving the app -> X4
+- unverified: FID tag locations are not verified by `check` (the scan checks tags without a location) -> X4
+- unverified: a metadata partition whose mirror holds its own copy is refused, not exercised; a second integrity descriptor in the extent is refused, not exercised -> X4
+- unverified: a plain file entry (FE) is written where the volume uses extended entries (EFE); chkdsk and `udfinfo` decide -> X4
+- missing: `NewTimes` is ignored (copies lose their modified dates) -> X4
+- unverified: deleted name records are never compacted or reused; each operation opens and closes the volume and each create looks the name up in the whole folder: not measured against rule 11 -> X4
+- unverified: the Windows 2.50 metadata partition cannot grow (about 1 900 entries on a 128 MiB volume): measure a larger volume, then `ask.ps1 -Kind decide` -> X4
+
 ```
 NEXT: X4 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X4 -Resume)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
