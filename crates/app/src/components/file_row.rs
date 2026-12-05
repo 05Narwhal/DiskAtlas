@@ -775,7 +775,13 @@ impl RenderOnce for FileRow {
             widths.content(self.folder.is_some(), self.resource.is_some())
         };
         // A name wider than its cell gets its full text in a tooltip after the hover delay.
-        let name_room = widths.of(Col::Name)
+        // A compact row keeps room after the name for the folder chevron.
+        let name_width = if compact.is_some() {
+            widths.of(Col::Name) - metrics::ROW_PADDING * 2. - metrics::COLUMN_GAP - px(8.)
+        } else {
+            widths.of(Col::Name)
+        };
+        let name_room = name_width
             - icon_size
             - metrics::ICON_GAP * 2.
             - if self.label > 0 {
@@ -856,7 +862,7 @@ impl RenderOnce for FileRow {
         let drag_source = self.drag_source.take();
         let inner = inner
             .child(
-                name_cell(widths.of(Col::Name))
+                name_cell(name_width)
                     .id(("row-name-cell", position))
                     .gap(metrics::ICON_GAP)
                     .child(

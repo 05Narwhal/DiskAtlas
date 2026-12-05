@@ -1292,6 +1292,7 @@ mod tests {
                 "View >",
                 "  List",
                 "  Icons",
+                "  Columns",
                 "  Space map",
                 "  -",
                 "  Show hidden items",
@@ -1336,11 +1337,12 @@ mod tests {
             &state,
         ));
         assert_eq!(
-            &got[..7],
+            &got[..8],
             [
                 "View >",
                 "  List",
                 "  Icons",
+                "  Columns",
                 "  Space map",
                 "  -",
                 "  Show hidden items*",
@@ -1356,8 +1358,8 @@ mod tests {
             in_search: true,
         });
         assert_eq!(got[0], "View >");
-        assert_eq!(got[10], "Sort by >");
-        assert_eq!(got[11], "  Relevance");
+        assert_eq!(got[11], "Sort by >");
+        assert_eq!(got[12], "  Relevance");
         assert!(!got.contains(&"Refresh".to_owned()));
         assert!(got.contains(&"  Folder".to_owned()));
     }

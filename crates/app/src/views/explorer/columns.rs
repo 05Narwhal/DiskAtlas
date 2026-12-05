@@ -113,6 +113,8 @@ pub(super) struct ColumnsState {
     settled_for: Option<(NodeId, u8)>,
     preview: Option<Entity<Details>>,
     pending_menu: Option<PendingMenu>,
+    /// A folder entered with Right: its first item is selected once it is read.
+    pending_first: Option<(SourceId, NodeId)>,
 }
 
 impl ColumnsState {
@@ -133,6 +135,7 @@ impl ColumnsState {
             settled_for: None,
             preview: None,
             pending_menu: None,
+            pending_first: None,
         }
     }
 }
@@ -419,6 +422,23 @@ impl Explorer {
     /// Opens the menu a right-click in another column asked for, once its folder is the active
     /// one and read.
     pub(super) fn apply_pending_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(folder) = self.columns.pending_first {
+            let ready = {
+                let listing = self.listing.read(cx);
+                matches!(listing.state(), LoadState::Ready)
+                    && listing
+                        .location()
+                        .is_some_and(|here| (here.source(), here.node()) == folder)
+            };
+            if ready {
+                self.columns.pending_first = None;
+                self.listing.update(cx, |listing, cx| {
+                    if !listing.is_empty() && listing.selected_count() == 0 {
+                        listing.move_cursor(Motion::First, false, cx);
+                    }
+                });
+            }
+        }
         let Some(pending) = self.columns.pending_menu.as_ref() else {
             return;
         };
@@ -456,11 +476,31 @@ impl Explorer {
                 })
             };
             if enter {
+                let target = {
+                    let listing = self.listing.read(cx);
+                    let source = listing.location().map(|here| here.source());
+                    let node = listing
+                        .cursor()
+                        .and_then(|position| listing.row(position))
+                        .map(|row| row.entry.node);
+                    source.zip(node)
+                };
+                self.columns.pending_first = target;
                 self.listing
                     .update(cx, |listing, cx| listing.activate_cursor(cx));
             }
         } else {
-            navigation.update(cx, |navigation, cx| navigation.go_up(cx));
+            // Back a column, with the folder just left selected in it (its contents stay shown).
+            let here = navigation.read(cx).current().cloned();
+            match here
+                .as_ref()
+                .and_then(|here| Some((here.parent()?, here.name().clone())))
+            {
+                Some((parent, name)) => navigation.update(cx, |navigation, cx| {
+                    navigation.navigate_focus(parent, Some(name), cx);
+                }),
+                None => navigation.update(cx, |navigation, cx| navigation.go_up(cx)),
+            }
         }
     }
 
