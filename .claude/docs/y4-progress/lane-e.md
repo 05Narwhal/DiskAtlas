@@ -131,7 +131,7 @@ The first session of E4 ended without a hand-off but had written the whole journ
 - unverified: journals on `bigalloc` volumes, on 64 KiB blocks and on volumes whose journal inode has several extents were not exercised (the fixtures' journals are one extent) -> E5
 - missing: the operations (create, rename, link, unlink, rmdir, xattrs, ACLs, `check()`, the app row) are E5's; `Session::nearly_full` is the batching hook and unused until then -> E5
 - unverified: a writer is refused on a volume whose `needs_recovery` is set and that is not recoverable (external journal, fast commits, unknown features): the refusal text shown by the app is E5's -> E5
-- unverified: single-volume decision on the torn superblock (one-group volumes have no backup): kept, documented; the kernel shares it -> Z (a line for the hand-check list, no action)
+- unverified: one-group volumes have no superblock backup, so a cut in the middle of the 1 KiB superblock rewrite (the `needs_recovery`/clean flag write) leaves a volume `e2fsck` cannot repair from a backup (150 cut images, listed in `check-summary.txt`; three-group volumes recover from the backup); kept like the kernel, documented in the README. Julian's hand-check: look at the app's refusal on such a cut image (`X:/disk-atlas-testing/y4-e/e4/cuts/`, the "no backup" ones) and say whether the text is enough -> hand-check
 - missing: crash cuts for E5's new operation kinds (link, unlink, rmdir, xattr, symlink, `set_mode`/`set_owner`/`set_times`): add each to `operations()` in `journal_tests.rs` and run `check-cuts.sh` -> E5
 - unverified: the `ext_write` fuzz target E5 adds must include the journal (`probe::fuzz_session` is the entry) and run 10 minutes in WSL -> E5
 - missing: general xattrs (`user.*`, ACLs) -> E5
