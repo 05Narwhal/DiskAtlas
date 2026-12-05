@@ -371,6 +371,11 @@ pub mod metrics {
     pub const ROW_PADDING: Pixels = px(10.);
     /// Gap between columns of the file list.
     pub const COLUMN_GAP: Pixels = px(14.);
+    /// The folder chevron after a name in the Columns view: its width, its height, and the room
+    /// a compact row keeps for it after the name.
+    pub const COLUMNS_CHEVRON_W: Pixels = px(6.);
+    pub const COLUMNS_CHEVRON_H: Pixels = px(10.);
+    pub const COLUMNS_CHEVRON_ROOM: Pixels = px(8.);
     /// Smallest width of the Name column; it takes the space the others leave.
     pub const COLUMN_NAME_MIN: Pixels = px(120.);
     /// Smallest width of the Folder column in search results; it shares the free space with the

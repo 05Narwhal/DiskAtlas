@@ -777,7 +777,10 @@ impl RenderOnce for FileRow {
         // A name wider than its cell gets its full text in a tooltip after the hover delay.
         // A compact row keeps room after the name for the folder chevron.
         let name_width = if compact.is_some() {
-            widths.of(Col::Name) - metrics::ROW_PADDING * 2. - metrics::COLUMN_GAP - px(8.)
+            widths.of(Col::Name)
+                - metrics::ROW_PADDING * 2.
+                - metrics::COLUMN_GAP
+                - metrics::COLUMNS_CHEVRON_ROOM
         } else {
             widths.of(Col::Name)
         };
@@ -924,8 +927,8 @@ impl RenderOnce for FileRow {
                     svg()
                         .path(crate::assets::icon::CHEVRON)
                         .flex_none()
-                        .w(px(6.))
-                        .h(px(10.))
+                        .w(metrics::COLUMNS_CHEVRON_W)
+                        .h(metrics::COLUMNS_CHEVRON_H)
                         .text_color(other_color),
                 )
             })

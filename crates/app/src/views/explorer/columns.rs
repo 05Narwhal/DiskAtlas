@@ -338,10 +338,21 @@ impl Explorer {
             let node = row.entry.node;
             let (here, there) = (folder.clone(), folder.clone());
             let (name_press, name_menu) = (name.clone(), name.clone());
+            // A folder row on the host takes drops like a breadcrumb does (held over, it opens).
+            let target = is_folder
+                .then(|| HostPath::of(read, position, cx))
+                .flatten()
+                .map(|target| target.path().to_path_buf());
             rows.push(
                 FileRow::new(&row, position, false, false)
                     .widths(widths)
                     .compact(is_folder)
+                    .map(|file_row| match target {
+                        Some(target) => {
+                            file_row.decorate(move |element| dnd::accept_drops(element, target))
+                        }
+                        None => file_row,
+                    })
                     .on_mouse_down(
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                             this.press_private(
