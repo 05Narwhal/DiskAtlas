@@ -148,6 +148,10 @@ The first session of E4 ended without a hand-off but had written the whole journ
 - unverified: 1 KiB-block 1 GiB volumes from `mke2fs` 1.47.4 have a 1 MiB orphan file the WSL kernel refuses; use `-E orphan_file_size=256k`, smaller images or Kali's kernel (QEMU runner `X:/disk-atlas-testing/y4-e/e3/qemu/qemu-ext4.sh`) -> E5
 - unverified: Julian's relicensing request (existing atlas-* crates with substantial read and write work to GPL-3.0-or-later): Z lists the crates and gets Julian's OK through ask.ps1 before Publish -> Z
 
+## E5: the operations, `check`, the app row (2026-12-05, in progress)
+
+Session 1 started: advisor moment 1 done (plan: the reader is replaced, not patched, after each commit, so `identity()`, free counts and feature bits are fresh; orphans are the core mechanism: create, overwrite and big removes stream into an orphan inode, `Session::open` finishes orphans instead of refusing; link/symlink/xattr/ACL, quotas, `mmp`, fuzz runs and the app drive are later sessions). Details are written below as pieces land.
+
 ```
 NEXT: E5
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
