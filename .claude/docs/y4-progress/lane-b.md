@@ -126,3 +126,23 @@ For the next B4 session (what is left of §8.2's B4): `write_support` still says
 
 NEXT: B4 (continue)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## B4 (second half): xattrs, hard links and symbolic links; every carried item closed (2026-12-05, resumed after a crash that left the code uncommitted)
+
+Done. Engine in `atlas-btrfs` `main` (06d9aa3, fast-forwarded from `y4-b`; no Claude lines in any commit): the reader (`XATTR_ITEM`: `xattrs`, `read_xattr`, `link_count` through `INODE_REF` and `INODE_EXTREF`), the writers `write_xattr`, `remove_xattr`, `link`, `remove_name`, `create_link` (symlinks; junctions refused) in `src/write/{xattr,links}.rs`, `write_support` yes to `links` (files and the volume's top folder) and `streams`. Rules, measurements and decisions are in the B4 line of `design/y4-writers.md` "Changes during build" (2026-12-05). Decisions worth a look: `btrfs.*` names are refused for write and remove until B7; `remove` and `rename` of an item with several names refuse ("remove or move it by one of its names"), as NTFS does for rename, and the app already deletes by `remove_name` where `links` is yes; `user.*` is refused on symlinks; a well-formed ACL is required.
+
+- Crash cuts, both modes (`a_cut_in_any_extra_*`, `a_torn_write_in_any_extra_*`): 6 cases (xattr, same-hash xattr, large xattr, link, link in extended references, symlink); every cut image checks clean by ours and holds the files of one step boundary. 136 of the cut images pass `check-linux.sh btrfs` (`btrfs check --readonly --check-data-csum` and a kernel mount).
+- Kernel read-back: 30 engine-written images (the end of each case and after every step) read by the kernel exactly as the engine reads them (names, link counts, attribute values, symlink targets, file hashes; `extras-verify.py`), and each survives kernel churn (`extras-kernel.sh`). The kernel unlinks, renames and adds names inside engine-written `INODE_EXTREF` items (7 images, `extref-kernel.sh`), `btrfs check` clean, `dmesg` empty.
+- Kernel-made volume edited by the engine (`links.img`: 102 names, colliding attribute names, an ACL, a 3000-byte value, four symlinks): kernel symlinks and attributes removed or replaced, names dropped from `INODE_REF` and `INODE_EXTREF` items and added; clean, kernel-read the same, halfway and at the end (`edit_a_links_image`).
+- Snapshot volumes (shared leaves) `share-0`, `share-3`, `xxh` (`--csum xxhash`), `zstd`: attributes, names and symlinks in each tree (`edit_a_snapshot_image_with_extras`, `shx-kernel.sh`): `btrfs check --check-data-csum` clean, kernel-read the same (3005 to 3008 entries), 120 new files, attribute and link churn and a mass removal, `dmesg` empty.
+- A volume made with `-O ^extref`: the name that no longer fits one reference item is refused, the volume stays clean and the incompat bit stays unset (`a_volume_without_extended_references_refuses_the_overflow`).
+- Carried items closed: older-volume and free-space-cache-v1 refusals (tests on kernel images, last session), shared tree blocks, keyed and shared references and snapshots written beside shared data (last session and the snapshot volumes above), xattrs, hard links, symlinks, and the crash cut plus both checkers for each.
+- Fuzz after the last engine change, in WSL, no finding (`b4uzz-write2.out`, `fuzz-mount2.out`): `btrfs_write` (the step now covers `write_xattr`, `remove_xattr`, `link`, `remove_name`, `create_link`) 18 707 runs in 601 s, `btrfs_mount` (its walk now calls `xattrs`, `read_xattr`, `link_count`; new seed `btrfs-synth-extras` with colliding attributes, an extended reference and a symlink) 824 875 runs in 601 s.
+- Gates: `atlas-btrfs` `cargo test --release` (52 pass, 12 ignored: the image tests), clippy `--lib --tests --all-features` and `--lib` with no features `-D warnings`, fmt; app `cargo fmt --all --check`, workspace clippy `-D warnings --all-targets --all-features`, `cargo test -p disk-atlas-lib btrfs`.
+
+**Open.**
+- missing: redo the Btrfs lines of `state/sources/writing.rs` (commit "Y4 B3: Btrfs preflight, refusal and confirmation") on F4's structure when F4 reaches `dev` -> F4
+- unverified: the Btrfs row in the running app (Enable writing, confirmation, refusal text, bin; deleting one name of a multi-name file; a symlink and attributes through the app) has no screenshot or driven run -> Z
+
+NEXT: B5
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
