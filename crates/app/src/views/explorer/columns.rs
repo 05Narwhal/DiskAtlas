@@ -338,6 +338,13 @@ impl Explorer {
             let node = row.entry.node;
             let (here, there) = (folder.clone(), folder.clone());
             let (name_press, name_menu) = (name.clone(), name.clone());
+            let glyph = if is_folder {
+                Glyph::Folder
+            } else {
+                Glyph::from_class(classify_entry(row.entry.name, false, None))
+            };
+            let drag_item = HostPath::of_hit(read, position, cx);
+            let this = cx.entity();
             // A folder row on the host takes drops like a breadcrumb does (held over, it opens).
             let target = is_folder
                 .then(|| HostPath::of(read, position, cx))
@@ -347,25 +354,54 @@ impl Explorer {
                 FileRow::new(&row, position, false, false)
                     .widths(widths)
                     .compact(is_folder)
-                    .map(|file_row| match target {
-                        Some(target) => {
-                            file_row.decorate(move |element| dnd::accept_drops(element, target))
+                    .decorate({
+                        // A click (a press that does not become a drag) makes the column the active
+                        // one; a drag from the row carries the row itself.
+                        let click =
+                            cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                                if event.standard_click() {
+                                    this.click_private(
+                                        &here,
+                                        node,
+                                        &name_press,
+                                        is_folder,
+                                        event.click_count(),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            });
+                        move |element| {
+                            let element = match target {
+                                Some(target) => dnd::accept_drops(element, target),
+                                None => element,
+                            };
+                            element.on_click(click)
+                        }
+                    })
+                    .on_mouse_down(cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&this.focus);
+                    }))
+                    .map(|file_row| match drag_item {
+                        Some(item) => {
+                            let drag_name = name.clone();
+                            file_row.drag_source(move |element| {
+                                element.on_drag(
+                                    DragPaths::default(),
+                                    move |dragged, _offset, _window, cx| {
+                                        this.update(cx, |this, _| {
+                                            this.departure.reset();
+                                            this.slow_click.cancel();
+                                        });
+                                        dragged.set(vec![item.clone()], drag_name.clone(), glyph);
+                                        DragGhost::rows(drag_name.clone(), glyph, 1, None, cx)
+                                    },
+                                )
+                            })
                         }
                         None => file_row,
                     })
-                    .on_mouse_down(
-                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                            this.press_private(
-                                &here,
-                                node,
-                                &name_press,
-                                is_folder,
-                                event,
-                                window,
-                                cx,
-                            );
-                        }),
-                    )
                     .on_context_menu(cx.listener(
                         move |this, event: &MouseDownEvent, window, cx| {
                             this.right_press_private(&there, &name_menu, event, window, cx);
@@ -377,23 +413,22 @@ impl Explorer {
         rows
     }
 
-    /// A press on a row of a column that is not the active one: that column becomes the active
+    /// A click on a row of a column that is not the active one: that column becomes the active
     /// one with the row selected; a double-click on a folder row opens the folder.
     #[allow(clippy::too_many_arguments)]
-    fn press_private(
+    fn click_private(
         &mut self,
         folder: &Location,
         node: NodeId,
         name: &SharedString,
         is_folder: bool,
-        event: &MouseDownEvent,
+        click_count: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        cx.stop_propagation();
         window.focus(&self.focus);
         let navigation = self.listing.read(cx).navigation().clone();
-        if event.click_count >= 2 && is_folder {
+        if click_count >= 2 && is_folder {
             let to = folder.child(node, name.clone());
             navigation.update(cx, |navigation, cx| navigation.navigate(to, cx));
         } else {
