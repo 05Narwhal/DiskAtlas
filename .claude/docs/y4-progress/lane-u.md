@@ -117,7 +117,7 @@ The previous U5 session committed the strip (`fe03a69`) and left two small edits
 - **Checks:** `cargo fmt --all --check`, `clippy -p disk-atlas --all-targets --all-features -D warnings` clean; `cargo test -p disk-atlas` 1445 passed, 14 ignored.
 
 **Open.**
-- missing: dragging a row of a NON-active column (a drop onto any column works, and a drag from the active column works; a press on another column's row first makes it the active one, so the press-and-drag does not carry that row) -> Julian e12051604272f7
+- missing: dragging a row of a NON-active column (a drop onto any column works, and a drag from the active column works; a press on another column's row first makes it the active one, so the press-and-drag does not carry that row) -> Julian e12051604272f7 (accepted: drag starts from the active column)
 - unverified: Enter and Space on a file in Columns, and Shift+drag of a resize handle (all columns), not driven -> Z
 - unverified: the strip's animated scroll and the bar's fade watched in motion, and a folder with thousands of children scrolled with a held key -> Z
 - unverified: macOS and Linux (nothing in the Columns code is platform specific, only Windows was built) -> Z
