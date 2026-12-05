@@ -60,6 +60,8 @@ pub enum Content {
     Xfs,
     /// A Btrfs volume.
     Btrfs,
+    /// A cramfs image (either byte order, also with the 512-byte pad).
+    Cramfs,
     /// A LUKS1 or LUKS2 encrypted volume. Mounts as a container holding one
     /// locked volume.
     Luks,
@@ -92,6 +94,7 @@ impl Content {
             Self::Ext => "ext",
             Self::Xfs => "XFS",
             Self::Btrfs => "Btrfs",
+            Self::Cramfs => "cramfs",
             Self::Luks => "LUKS",
             Self::BitLocker => "BitLocker",
             Self::Udf => "UDF",
@@ -185,6 +188,10 @@ pub static PROBES: &[Probe] = &[
         name: "iso9660",
         check: check_iso9660,
     },
+    Probe {
+        name: "cramfs",
+        check: check_cramfs,
+    },
 ];
 
 /// Reads the first [`PROBE_BYTES`] of `source` (one read) and names its
@@ -269,6 +276,9 @@ pub fn mount(source: Arc<dyn BlockSource>, content: Content) -> Result<Option<Mo
             source,
         )?)))),
         Content::Btrfs => Ok(Some(Mount::Volume(Arc::new(crate::fs::btrfs::mount(
+            source,
+        )?)))),
+        Content::Cramfs => Ok(Some(Mount::Volume(Arc::new(crate::fs::cramfs::mount(
             source,
         )?)))),
         Content::Apfs => Ok(Some(Mount::Container(apfs::mount(source)?))),
@@ -447,6 +457,16 @@ fn check_udf(head: &[u8], _len: u64) -> Option<Content> {
 }
 
 /// ISO 9660: `CD001` at byte 1 of the first volume descriptor (byte 32768).
+fn check_cramfs(head: &[u8], _len: u64) -> Option<Content> {
+    [0, 512]
+        .into_iter()
+        .any(|at| {
+            (has(head, at, &[0x45, 0x3d, 0xcd, 0x28]) || has(head, at, &[0x28, 0xcd, 0x3d, 0x45]))
+                && has(head, at.saturating_add(16), b"Compressed ROMFS")
+        })
+        .then_some(Content::Cramfs)
+}
+
 fn check_iso9660(head: &[u8], _len: u64) -> Option<Content> {
     has(head, 32769, b"CD001").then_some(Content::Iso9660)
 }
@@ -522,6 +542,11 @@ mod tests {
             ),
             (Content::Udf, "udf", fixture(&[(32769, b"NSR02")])),
             (Content::Iso9660, "iso9660", fixture(&[(32769, b"CD001")])),
+            (
+                Content::Cramfs,
+                "cramfs",
+                fixture(&[(0, &[0x45, 0x3d, 0xcd, 0x28]), (16, b"Compressed ROMFS")]),
+            ),
         ]
     }
 
@@ -680,6 +705,7 @@ mod tests {
             (Content::BitLocker, "BitLocker"),
             (Content::Udf, "UDF"),
             (Content::Iso9660, "ISO 9660"),
+            (Content::Cramfs, "cramfs"),
             (Content::Empty, "Empty"),
             (Content::Unknown, "Unknown"),
         ];

@@ -564,6 +564,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-cramfs"
+version = "26.1.0-a"
+dependencies = [
+ "atlas-fs-core",
+ "miniz_oxide 0.8.9",
+]
+
+[[package]]
 name = "atlas-dc42"
 version = "26.0.3-a"
 dependencies = [
@@ -2194,6 +2202,7 @@ dependencies = [
  "atlas-bitlocker",
  "atlas-btrfs",
  "atlas-corestorage",
+ "atlas-cramfs",
  "atlas-dc42",
  "atlas-dmg",
  "atlas-dsstore",

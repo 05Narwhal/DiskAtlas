@@ -896,6 +896,7 @@ fn run(args: &Args) -> Result<bool, String> {
                     | Content::Ext
                     | Content::Xfs
                     | Content::Btrfs
+                    | Content::Cramfs
                     | Content::Ntfs
             )
         })

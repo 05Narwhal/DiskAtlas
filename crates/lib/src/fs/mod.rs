@@ -39,6 +39,7 @@ mod bin_xfs_tests;
 #[cfg(test)]
 mod bin_y4_tests;
 pub use atlas_btrfs as btrfs;
+pub use atlas_cramfs as cramfs;
 pub use atlas_exfat as exfat;
 pub use atlas_ext as ext;
 pub use atlas_fat as fat;
@@ -58,6 +59,8 @@ mod apfs_tests;
 mod btrfs_fuzz_seeds;
 #[cfg(test)]
 mod btrfs_tests;
+#[cfg(test)]
+mod cramfs_tests;
 #[cfg(test)]
 mod exfat_fuzz_seeds;
 #[cfg(test)]
