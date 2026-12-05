@@ -108,10 +108,35 @@ Gates (2026-12-04): `cargo fmt --all --check` clean, `cargo clippy --workspace -
 Design points to hold (from the advisor):
 - **The replay accepts only Disk Atlas's own open volumes.** The first write of any change sets the LVID open, **stamps Disk Atlas's implementation identifier in the LVID implementation use, and flushes**, before anything else is written. Without the stamp a cut on a Windows-made volume leaves "open, Microsoft Windows", which the replay refuses forever. The cut harness reopens through the replay before chkdsk and `udfinfo` see the image. FIDs must not be torn by a cut (read what `CutMode::TearSector` tears; keep a FID inside one sector or pad with a deleted FID); rename writes the new name before the old one is deleted and the replay fixes the link count; wrap the writer in a ranged `BlockTarget` over the VHD (partition at LBA 128) instead of copying volumes out.
 
+(Session 1's Open block, superseded by the Open block of session 2 below: `short_ad_part` is closed there, the other two are listed again there.)
+
+## X4: UDF writer, session 2 (2026-12-05): the foundation, measured against real volumes
+
+Resumed after a session that ended without a hand-off: both worktrees were clean and held no UDF code, so nothing was redone.
+
+Done:
+- **`short_ad_part` closed** (design "Lane X, unit X4, session 2"): Windows uses long ADs with the physical partition's index for content of a file in the metadata partition, and embeds small files; the writer does not depend on the reader's unconfirmed rule.
+- **`atlas-udf` (branch `y4-x`, sibling worktree `atlas-udf-y4x`)**: `src/write/` = `tag.rs` (descriptor sealing), `bitmap.rs` (space bitmaps, in the partition, in a file's extents or embedded in a file entry, flushed one sector at a time, the entry resealed for the embedded one), `scan.rs` (a walk of the whole tree that counts every reference and every name: the basis of `check` and of the replay), `mount.rs` (`mount_writable` and `UdfWrite`: the refusals, the integrity descriptor read, stamped, opened and closed, `check` mapped to `CheckReport`, the **replay** of a volume left open by Disk Atlas: free what nothing refers to, put link counts, counts and the unique ID right, close; a volume left open by anything else is refused). The operations (`create_dir`, `create_file`, `overwrite`, `rename`, `remove`, `check_name`) answer "not finished yet" and `write_support` says none, so nothing can write yet; the app row stays out (rule 1).
+- Reader: `Entry` carries the link count, unique ID, strategy and side ICBs; `Loc` is hashable; `mount_with` hands the descriptors on.
+- **Tests** (5 packed volumes in `fixtures/`: `mkudffs` 1.02 and 2.01 at 512 and 2048 byte blocks, filled by the kernel, and the Windows 2.50 volume with its metadata partition): the scan agrees with every one (our check clean: bitmap, link counts, stream directory); a volume left open with a leaked block and a link count of 3 too many is replayed to clean on all five; an unstamped open volume is refused. `cargo test` 14 pass, clippy `--all-targets --all-features -D warnings` and `clippy --lib` with no features clean, fmt clean.
+
+Carried items from earlier hand-offs: the three XFS ones (the XFS lines of `writing.rs`, the XFS writer driven in the app, the freedesktop bin rule on the real `XfsWrite`) were **closed in session 1** (commit `2c0aba6`, `fs/bin_xfs_tests.rs`, the drive in the entry above); `short_ad_part` is closed here; the UDF lines of `writing.rs` and the UDF row of `writable.rs` and the release-bar items stay open below.
+
+Not done (X4 still, in this order; the advisor's commit review, 2026-12-05):
+0. **First, before any operation: scan before the stamp.** On the first write, before the integrity descriptor is set open and stamped, run the scan and refuse writing if it finds leaked blocks, damage or something it cannot account for; take the file count, folder count and unique ID from the scan, not from a foreign descriptor (the kernel fixture's descriptor counts 6 files where the tree holds 5; once Disk Atlas stamps and closes it, `ours` turns true and every finished operation would show a Leftover; and the replay frees every block used and unreferenced, so a volume whose structures the fixed list does not fully explain must never be stamped). Then the small ones: (a) the sector rule: `SpaceBitmap` host mode and `set_link_count` use the UDF sector size but the cut kit tears at `target.sector_size()` (512 on `MemTarget`): enforce one target sector for every resealed descriptor; (b) compare the metadata mirror's extents with the main's whatever the duplicate flag says, refuse if they differ; (c) the prevailing integrity descriptor is the last in its extent: refuse a second one after the first; (d) refuse a minimum write revision (integrity implementation use +42) above 0x0260; (e) tests: the Windows 1.02, 1.50, 2.00 and 2.01 volumes (`udf-win\*.vhd`, check each partition offset) in the scan-agreement test (the replay is safe only if the fixed list explains every Windows revision; proven for 2.50 only), and the refusals on `udf\cdr.img`, `dvdr.img`, `bdr.img` (VAT) and `cdrw.img` (sparable), each failing `mount_writable` with its reason (none exercised yet).
+1. Allocation (extent search that keeps a folder's extents merged, entries from the far end), `begin()` (open + stamp + flush before the first write), embedded small files, file entries (FE and EFE as the volume uses), folder growth with the ordered append, AED continuations, `create_dir`, `create_file`, `overwrite`, `rename`, `remove`, `check_name`, symlink read-back, times, unique IDs and the FID `ADImpUse`.
+2. Crash cuts with `testkit` (reopen through the replay, then our check clean, then the tree is the before or the after), the `udf_write` fuzz target, 10 minutes of fuzz.
+3. Outside checks: `check-win.ps1` (chkdsk) on engine-written images from the Windows volume (entries in `y4-queue\`), `udfinfo` and the kernel mount (`-o unhide`) on engine-written `mkudffs` images.
+4. App: the UDF row in `fs/writable.rs`, the UDF lines in `writing.rs`, the bin rule on a real writer, driving the app. Only after 1 to 3.
+
 **Open.**
-- unverified: the reader's `short_ad_part` rule for files in a metadata partition, against `ref-udf250` -> X4
-- missing: the UDF lines of `writing.rs` and the UDF row of `writable.rs` -> X4
-- unverified: every X4 release-bar item (our check, `udfinfo` and the kernel, chkdsk, crash cuts, fuzz, read back) -> X4
+- missing: the whole of the UDF operations, cuts and fuzz (items 1 and 2 above) -> X4
+- unverified: our check, `udfinfo` and the kernel, chkdsk, read back on engine-written images (item 3) -> X4
+- missing: the UDF lines of `writing.rs` and the UDF row of `writable.rs` (item 4) -> X4
+- unverified: a metadata partition whose mirror holds its own copy (flag 0x01 with different extents) is refused, not exercised; the Windows 2.50 volume has flag 0 -> X4
+- unverified: the scan-agreement test covers four `mkudffs` volumes and one Windows 2.50 volume; the refusals (VAT, sparable, write-once, revision, strategy 4096, write-protect) are written but not tested -> X4
+- constraint for the app step: `mount_writable` replays, so it writes at mount; the UDF preflight that runs before the confirmation must use the unreplayed mount (`mount_unreplayed`, to be exported) and say the volume will be repaired when writing is enabled, as XFS's ran over a view that refuses writes (rule 1) -> X4
+- unverified: FID tag locations are not verified by `check` yet (the scan checks tags without a location) -> X4
 
 ```
 NEXT: X4 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X4 -Resume)
