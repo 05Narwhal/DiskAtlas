@@ -103,3 +103,23 @@ Not done: the plumbing and the row are built; the strip itself is not. The sessi
 NEXT: U5 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane U -Unit U5)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## U5: the Columns view (2026-12-05)
+
+The previous U5 session committed the strip (`fe03a69`) and left two small edits uncommitted, with no entry; I kept both, drove the whole view and finished the rest. The mechanism and the per-action decisions are in the design's "Changes during build" (U5, 12-04 approach and 12-05 as built).
+
+- **Built:** the Columns mode (View menu entry, `secondary-shift-4`, saved name), one column per folder level from the window's root crumb, private listings for the ancestor columns and the child column, the preview column (the Details pane), Left (back a column, the folder just left selected) and Right (into the folder with its first item selected, or the preview), click, double-click and right-click in a non-active column, resize by the right edge (Shift: all), animated sideways scroll to keep the active column whole, the sideways bar (`h_scrollbar`, carried from U3), Search results and the Recycle Bin draw Details with the menu entry disabled and saying so.
+- **Seen in the running build** (non-elevated, lane profile, dark and light; `X:\disk-atlas-testing\y4-u\shots\u5u-right3.png`, `u5v-light.png`, `u5t-left1/left2/right2/down.png`, `u5s-r0.png` for the bar, `u5j-*` for the scrolled strip, driver `X:\disk-atlas-testing\y4-u\u5-shot.ps1`): clicks through three levels, Left twice, Right three times, Down; the bar wakes under the real mouse and shows the thumb at the right end.
+- **Timing (rule 5, debug build, 20,000-entry folder, log `listed folder`):** first page Details 7.1 / 5.5 ms, Columns 4.4 / 4.5 ms; done 190 / 218 ms against 240 / 230 ms (the ancestor columns' own listings).
+- **Also fixed:** `assets/icons/ui_palette.svg` (U3) ended in a newline and failed `every_ui_icon_is_embedded_once_and_well_formed`; the menu tests now expect the Columns entry.
+- **Checks:** `cargo fmt --all --check`, `clippy -p disk-atlas --all-targets --all-features -D warnings` clean; `cargo test -p disk-atlas` 1445 passed, 14 ignored.
+
+**Open.**
+- unverified: type-to-select by name, Enter / Space / F2 and drag and drop out of the active column in Columns, driven by hand (posted keys covered the arrows only; a drop onto a folder row of another column is not built, see the design) -> Z
+- unverified: the strip's animated scroll and the bar's fade watched in motion, and a folder with thousands of children scrolled with a held key -> Z
+- unverified: macOS and Linux (nothing in the Columns code is platform specific, but only Windows was built) -> Z
+
+```
+NEXT: U6 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane U -Unit U6)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
