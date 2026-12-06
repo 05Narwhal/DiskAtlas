@@ -15,13 +15,17 @@
 
 //! Driving a host volume's folder-size tree to the end and reporting the breakdown as it grows.
 
-use std::path::Path;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::rules::{self, Env};
 use super::{Breakdown, Measured, breakdown};
 use crate::io::space::volume_space;
+use crate::search::Index;
+use crate::search::kind::KindClass;
 use crate::sizes::{ClassBytes, HostSizes, Priority, SizeState};
 
 /// How often the breakdown is worked out again while the tree grows.
@@ -88,5 +92,76 @@ pub fn scan_host(
             return Some(progress);
         }
         std::thread::sleep(TICK);
+    }
+}
+
+/// The folders of a finished search index, answered from its entries: no disk is read.
+struct IndexTree<'a> {
+    index: &'a Index,
+    root: &'a Path,
+    /// Folder paths already found, so a rule folder below another one starts from its parent.
+    found: RefCell<HashMap<PathBuf, Option<u32>>>,
+}
+
+impl IndexTree<'_> {
+    /// The entry of the folder `dir` (a path under the volume's root).
+    fn entry_of(&self, dir: &Path) -> Option<u32> {
+        if let Some(known) = self.found.borrow().get(dir) {
+            return *known;
+        }
+        let at = if super::within(self.root, dir) {
+            Some(self.index.view_root())
+        } else {
+            let parent = self.entry_of(dir.parent()?)?;
+            let name = dir.file_name()?.to_string_lossy();
+            let below = self.index.subtree(parent);
+            let ignore_case = cfg!(any(windows, target_os = "macos"));
+            (below.start.saturating_add(1)..below.end).find(|&entry| {
+                self.index.parent(entry) == Some(parent)
+                    && self.index.is_folder(entry)
+                    && if ignore_case {
+                        self.index.name(entry).to_lowercase() == name.to_lowercase()
+                    } else {
+                        self.index.name(entry) == name
+                    }
+            })
+        };
+        self.found.borrow_mut().insert(dir.to_path_buf(), at);
+        at
+    }
+}
+
+impl Measured for IndexTree<'_> {
+    fn classes_of(&self, dir: &Path) -> Option<ClassBytes> {
+        let at = self.entry_of(dir)?;
+        let totals = self.index.kind_totals(at);
+        let mut classes = ClassBytes::default();
+        for class in KindClass::ALL {
+            if let Some(slot) = classes.by_class.get_mut(usize::from(class.bits())) {
+                *slot = totals.get(class).0;
+            }
+        }
+        Some(classes)
+    }
+}
+
+/// The breakdown of the volume at `root` from its finished search index, in one pass over the
+/// index: the answer a walk of the disk would take minutes to give. `index` must hold file sizes
+/// (an index built in this process does; one from the index service has none). The result is
+/// final (`done`), and not `partial`.
+pub fn scan_index(index: &Index, root: &Path, env: &Env) -> Progress {
+    let (capacity, free) = volume_space(root).unwrap_or((0, 0));
+    let rules = rules::rules_for(root, env);
+    let files = rules::system_files(root);
+    let tree = IndexTree {
+        index,
+        root,
+        found: RefCell::new(HashMap::new()),
+    };
+    let breakdown = breakdown(&tree, root, &rules, &files, capacity, free, false);
+    Progress {
+        breakdown,
+        files: index.kind_totals(index.view_root()).total_files(),
+        done: true,
     }
 }

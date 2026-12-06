@@ -320,6 +320,63 @@ fn a_cancelled_scan_returns_nothing() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn an_index_answers_the_same_breakdown_without_reading_the_disk() {
+    use crate::search::query::fixtures::{dir, file, index, root};
+    let idx = index(&[
+        root("vol"),
+        dir("docs", 0),
+        file("a.png", 1).size(100),
+        dir("Mine", 1),
+        file("big.png", 3).size(40),
+        dir("other", 0),
+        file("d.png", 5).size(1000),
+        file("e.txt", 5).size(7),
+        file("nosize.png", 5).no_size(),
+    ]);
+    let vol = PathBuf::from("/vol");
+    let env = Env {
+        own: vec![vol.join("docs").join("mine")],
+        ..Env::default()
+    };
+    let done = scan_index(&idx, &vol, &env);
+    assert!(done.done && !done.breakdown.partial);
+    assert_eq!(done.files, 4);
+    // The folder is found whatever its case on a case-insensitive system, and its bytes leave
+    // Pictures for Disk Atlas.
+    let at_case = if cfg!(any(windows, target_os = "macos")) {
+        40
+    } else {
+        0
+    };
+    assert_eq!(done.breakdown.of(Category::DiskAtlas), at_case);
+    assert_eq!(done.breakdown.of(Category::Pictures), 1140 - at_case);
+    assert_eq!(done.breakdown.of(Category::Documents), 7);
+    // An empty index is an empty volume, not a failure.
+    let none = scan_index(&index(&[root("vol")]), &vol, &env);
+    assert_eq!(none.breakdown.used(), 0);
+}
+
+/// Measurement (rule 5): the breakdown from an index of 6,000,000 entries, the size of Julian's C:
+/// (the rule folders are not in it, so every rule folder is a full miss: the slowest case).
+#[test]
+#[ignore = "builds a 6,000,000-entry index: run by hand"]
+#[allow(clippy::print_stdout)]
+fn the_breakdown_from_a_large_index_is_quick() {
+    let idx = crate::search::bench::synthetic(6_000_000, 7);
+    let root = PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" });
+    let env = Env::current(vec![root.join("Atlas").join("data")]);
+    let start = std::time::Instant::now();
+    let done = scan_index(&idx, &root, &env);
+    println!(
+        "scan_index over {} entries: {:?}, {} files, used {}",
+        idx.len(),
+        start.elapsed(),
+        done.files,
+        done.breakdown.used()
+    );
+}
+
 /// Measurement (rule 5): a full scan of the volumes in `DISK_ATLAS_SCAN_ROOTS` (`;` separated),
 /// timing the first progress and the end. `cargo test -p disk-atlas-lib --release --lib
 /// scans_the_volumes_it_is_told_to -- --ignored --nocapture`.

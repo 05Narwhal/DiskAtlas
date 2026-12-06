@@ -403,18 +403,24 @@ impl IndexStore {
         }
     }
 
+    /// The ready index of `source` when it holds file sizes. An index from the index service has
+    /// none: its totals would read as empty, so this is `None` for it (Settings, Storage then
+    /// walks the drive instead).
+    pub fn sized(&self, source: SourceId) -> Option<Arc<Index>> {
+        let drive = self.covers.get(&source).copied().unwrap_or(source);
+        if self.service.contains_key(&drive) {
+            return None;
+        }
+        self.ready(source)
+    }
+
     /// The bytes and files per kind class in the ready index of `source`: `within` is a folder
     /// as a path of names down from the index root (the root's own name left out), `None` for
     /// the whole root. `None` when there is no ready index or no such folder in it. Linear in
     /// the folder's subtree: call it off the UI thread.
     #[allow(dead_code, reason = "the storage bar (lane L) is the caller")]
     pub fn kind_totals(&self, source: SourceId, within: Option<&Path>) -> Option<KindTotals> {
-        // An index from the index service has no file sizes: its totals would read as empty.
-        let drive = self.covers.get(&source).copied().unwrap_or(source);
-        if self.service.contains_key(&drive) {
-            return None;
-        }
-        let index = self.ready(source)?;
+        let index = self.sized(source)?;
         let at = match within {
             None => index.view_root(),
             Some(path) => {

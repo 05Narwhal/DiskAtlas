@@ -862,7 +862,7 @@ impl Index {
 
 /// Small and generated indexes for the tests of this module and `order.rs`.
 #[cfg(test)]
-pub(super) mod fixtures {
+pub(crate) mod fixtures {
     use crate::fs::{EntryFlags, NodeKind, ScanSummary};
     use crate::mac::system_item;
     use crate::search::index::{Index, IndexFlags, IndexParts, NO_RSIZE, NO_SIZE, NO_TIME};

@@ -316,6 +316,7 @@ impl StorageScan {
                 removable: removable_drives.contains(&id),
                 work: Work::Host {
                     root,
+                    index: self.indexes.read(cx).sized(id),
                     shared: self.trees.read(cx).tree(id),
                     env: Box::new(Env::current(own_dirs.clone())),
                 },
@@ -383,6 +384,8 @@ struct Plan {
 enum Work {
     Host {
         root: PathBuf,
+        /// The drive's finished search index, when it holds sizes: the answer without a walk.
+        index: Option<Arc<disk_atlas_lib::search::Index>>,
         shared: Option<Arc<HostSizes>>,
         env: Box<Env>,
     },
@@ -401,7 +404,12 @@ fn own_folders() -> Vec<PathBuf> {
 fn run_plan(plan: Plan, cancel: &AtomicBool, sender: &async_channel::Sender<Message>) {
     let key = plan.key;
     match plan.work {
-        Work::Host { root, shared, env } => {
+        Work::Host {
+            root,
+            index,
+            shared,
+            env,
+        } => {
             if let Some(saved) = load_saved(&root) {
                 sender.try_send(Message::Cached(key.clone(), saved)).ok();
             }
@@ -410,6 +418,12 @@ fn run_plan(plan: Plan, cancel: &AtomicBool, sender: &async_channel::Sender<Mess
             if skip {
                 let used_free = space.map(|(total, free)| unreadable(total, free));
                 sender.try_send(Message::Unreadable(key, used_free)).ok();
+                return;
+            }
+            if let Some(index) = index {
+                let done = storage::scan_index(&index, &root, &env);
+                save(&root, &done);
+                sender.try_send(Message::Done(key, Some(done))).ok();
                 return;
             }
             let private = shared.is_none();
@@ -432,8 +446,8 @@ fn run_plan(plan: Plan, cancel: &AtomicBool, sender: &async_channel::Sender<Mess
         }
         Work::Open { index, capacity } => {
             let Some(index) = index else {
-                let used_free = (capacity > 0).then(|| unreadable(capacity, capacity));
-                sender.try_send(Message::Unreadable(key, used_free)).ok();
+                // Nothing says what the volume uses: no numbers rather than a false "all free".
+                sender.try_send(Message::Unreadable(key, None)).ok();
                 return;
             };
             // The volume's bytes per kind, from the index; no folder rules (the index has none).
@@ -557,6 +571,7 @@ mod tests {
                 root: Some(dir.clone()),
                 work: Work::Host {
                     root: dir.clone(),
+                    index: None,
                     shared: None,
                     env: Box::new(Env::current(Vec::new())),
                 },
@@ -590,6 +605,7 @@ mod tests {
                 root: Some(dir.clone()),
                 work: Work::Host {
                     root: dir.clone(),
+                    index: None,
                     shared: None,
                     env: Box::new(Env::current(Vec::new())),
                 },
@@ -599,6 +615,29 @@ mod tests {
         );
         assert!(load_saved(&dir).is_none());
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_open_volume_without_an_index_has_no_numbers_not_all_free() {
+        let (sender, receiver) = async_channel::unbounded();
+        run_plan(
+            Plan {
+                key: "d".into(),
+                label: "V".into(),
+                removable: false,
+                root: None,
+                work: Work::Open {
+                    index: None,
+                    capacity: 1000,
+                },
+            },
+            &AtomicBool::new(false),
+            &sender,
+        );
+        match receiver.try_recv() {
+            Ok(Message::Unreadable(key, None)) => assert_eq!(key, "d"),
+            _ => panic!("expected an unreadable row with no numbers"),
+        }
     }
 
     #[test]
