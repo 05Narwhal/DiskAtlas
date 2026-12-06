@@ -78,7 +78,28 @@ Done. Facts under `design/y4-writers.md` "Changes during build" (the F2 "part 2"
 - missing: the app wires `BinContext` (the owner setting "Owner for new files on Linux formats", the user's SID, the host) into the delete path; F1 defaults it (1000:1000, no SID) -> F4
 - unverified: a FAT volume marked not cleanly unmounted is refused for writing (lead decision); F4's confirmation text and "run Windows' disk check first" message cover it -> F4
 
+## F3: exFAT writer and hand-off (2026-12-06)
+
+Done. Facts under `design/y4-writers.md` "Changes during build" (the F3 lines, 2026-12-04/05 and 2026-12-06). The session before this one ended without a hand-off; it had committed everything (crate and app) and left Windows' `chkdsk /f` replay half run, which this session finished.
+
+- `atlas-exfat` (Libraries/Rust/atlas-exfat): **`main` = `y4-f` = d108b4d** (fast-forwarded; no trailer; both clippy gates clean, `cargo test --lib` 52 passed, 5 ignored outside/heavy tests). Writer: bitmap allocator, FAT chains and `NoFatChain` runs, entry sets with checksum and hash, folder growth, up-case folding, `VolumeDirty` and `PercentInUse`, times and attributes, crash order bitmap/FAT, data, entry set; TexFAT, a dirty volume and a medium failure are refused. A changed set whose primary is the last slot of a sector is rewritten as a new set and the old marked deleted (Julian, e1205152729968: build the relocation). Fuzz `exfat_write` 601 s, 330 482 runs after the relocation, no finding.
+- Release bar: every operation kind cut at every point in all three `CutMode`s on 4 KiB and 32 KiB clusters with an exact judge; outside, `fsck.exfat -n` + kernel read-back (313 files, size and SHA-256) CLEAN on `mkfs.exfat` 4/32/128 KiB and on copies of both Windows references, **run again after the relocation code**; `fsck.exfat -y` then `-n` clean on 10 cut images. Windows `check-win` CLEAN on those five (`f3b-*`), on the earlier five, on the straddle cut after `fsck.exfat -y` (`f3b-straddle-Fail`), and on the two `create-one-byte` cuts after `chkdsk /f` (the Windows replay for a lost cluster, which a plain chkdsk calls corruption; `fsck.exfat` does not).
+- App: `fs/bin_exfat_tests.rs` mounts `atlas_exfat::write` and runs `trash_dir_in` for each `BinHost`: passes now that `atlas-exfat` `main` has the writer. Workspace clippy `--all-targets --all-features -D warnings` clean.
+- Admin runner: three of my `chkdsk /f` scripts hung on a console prompt (the first blocked the runner 90 min until its timeout). I removed the three stale copies of my own jobs from `y4-rundmin\jobs` so they would not hang it again; `win-chkdsk-fix3.ps1` (`/f /x`, stdin from a file, 180 s limit) works. Lanes that run `chkdsk /f` should copy it.
+- Advisor: moment 3 (this session, with the cut, outside and check-win results); the earlier session's calls are not recorded.
+
+**Open.**
+- unverified: the Linux freedesktop bin (move to bin, restore, empty) is proven on a real FAT writer and the exFAT writer's shared-format bin on `fs/bin_exfat_tests.rs`, not on a real ext writer; an app-side test like it on `atlas-ext`'s writer; the writer lane E builds ext on its own branch and the test needs it on `dev` -> Z
+- unverified: the Linux freedesktop bin is not yet proven on a real XFS writer; an app-side test like `fs/bin_fat_tests.rs` on `atlas-xfs`'s writer; lane X owns the writer, not on `dev` yet -> Z
+- unverified: the Linux freedesktop bin is not yet proven on a real Btrfs writer; an app-side test like `fs/bin_fat_tests.rs` on `atlas-btrfs`'s writer; lane B owns the writer, not on `dev` yet -> Z
+- unverified: the shared-format bin (the `$I`/`$R` records) is not yet proven on a real UDF writer; an app-side test like `fs/bin_fat_tests.rs` on `atlas-udf`'s writer; lane X owns the writer, not on `dev` yet -> Z
+- unverified: `check-win.ps1`'s BitLocker unlock (`password` in expect.json) is written but not driven -> F4
+- missing: the app wires `BinContext` (the owner setting "Owner for new files on Linux formats", the user's SID, the host) into the delete path; F1 defaults it (1000:1000, no SID) -> F4
+- unverified: a FAT volume marked not cleanly unmounted is refused for writing (lead decision); F4's confirmation text and "run Windows' disk check first" message cover it -> F4
+- missing: exFAT refusals the app must say in words: TexFAT (two FATs), a volume marked dirty or with a medium failure ("run Windows' disk check first"), and growing a folder whose own entry has its primary in the last slot of a sector ("copy it to a new folder"); the engine returns the errors, the app shows no text yet -> F4
+- unverified: after a cut, Windows' own repair is `chkdsk /f` (lost cluster) and the cut between a relocated set's new and old copy leaves the name listed twice until `fsck.exfat -y` renames one; `chkdsk /f` on that duplicate state was not run (the straddle image checked was the one after `fsck.exfat -y`) -> F4 (the "run Windows' disk check first" text covers it; no further engine work)
+
 ```
-NEXT: F3 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F3)
+NEXT: F4 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F4)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
