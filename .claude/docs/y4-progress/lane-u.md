@@ -127,22 +127,23 @@ The previous U5 session committed the strip (`fe03a69`) and left two small edits
 NEXT: U6 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane U -Unit U6)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
-## U6: Settings › Storage, the scanner (2026-12-06)
+## U6: Settings › Storage, the scanner and the page (2026-12-06)
 
-The previous U6 session left the engine module and the model uncommitted with no entry; I kept both, fixed the lint, tested them, measured, and added the index path. Decisions and numbers are in the design's "Changes during build" (U6, 12-06).
+The previous U6 session left the engine module and the model uncommitted with no entry; I kept both, fixed the lint, tested, measured and added the index path. Julian then answered the hand-off check with "Fix now" (e1206201627936), so the page itself was built in this unit too. Decisions and numbers are in the design's "Changes during build" (U6, 12-06).
 
-- **Built (committed `3ca288f`, `9258845`):** `disk_atlas_lib::storage` (categories, location rules per system, the breakdown algebra with `over` and `partial`, the saved record, `scan_host` over the folder-size tree, `scan_index` over a finished search index) and `state/storage_scan.rs` (`StorageScan`: one row per local drive and per volume of an open disk or image, cached results shown at once, one background task per volume, Disk Atlas's own parts, the combined bar, `start` and `rescan`, a global `SharedStorage`). `IndexStore::sized` and `HostTrees::tree`, `Sources::local_drives` are the small hooks.
-- **Measured (rule 5):** walk of C: 509.5 s (6.16 M files), X: 75.5 s (5.41 M), first progress 1 to 3 ms; from an index of 6 M entries 174 ms. So a drive with its index is instant and the walk is the fallback.
+- **Built (committed):** `disk_atlas_lib::storage` (categories, location rules per system, the breakdown algebra with `over`, `partial` and `scaled()`, the saved record, `scan_host` over the folder-size tree, `scan_index` over a finished search index) and `state/storage_scan.rs` (`StorageScan`: a row per local drive and per volume of an open disk or image, cached results shown at once, one background task per volume, Disk Atlas's own parts, the combined bar scaled to what the disks use, `start`, `rescan`, a re-plan when drives come or go, a rescan when a drive's index becomes ready).
+- **The page** (`views/settings/usage.rs`, top of Settings › Storage and cache): "Where your space goes": the combined bar (used by category, then free), "About X of Y" when a split is an estimate, the legend list largest first with size and share, "Includes folders Disk Atlas could not read" under Other when a tree was partial, Rescan, "Show each disk" / "Show one bar" (a bar per volume with its name, Removable mark, used of total and its measuring note; the choice kept in `storage.expanded`), a fade on opening and closing (reduced motion respected). The page starts the scan when it first draws and watches the model.
+- **Seen in the running build** (lane profile, `X:\disk-atlas-testing\y4-u\shots\`, driver `u6-shot.ps1`): `u6d-auto.png` and `u6e-night-one.png` (measuring, dark), `u6d-expanded.png`, `u6e-day-each.png` (light, a bar per disk), `u6f-done-each.png` (finished after the walk of C: and X:, "About", scaled). It found one bug on the way (a page opened at launch planned before the drives were known and never measured: the model now re-plans when the sources change) and one display fix (while a tree grows, what it has not reached is left unmeasured, not counted as Other).
+- **Measured (rule 5):** walk of C: 509.5 s (6.16 M files), X: 75.5 s (5.41 M), first progress 1 to 3 ms; from an index of 6 M entries 174 ms. A drive with its index is instant; the walk is the fallback, and the model measures again from the index once it is ready.
 - **Fixed from the earlier draft:** an open volume without an index showed 100 % free; it now has no numbers.
-- **Checks:** `cargo fmt --all --check`, `clippy -p disk-atlas -p disk-atlas-lib --all-targets --all-features -D warnings` and `clippy -p disk-atlas-lib --lib -D warnings` clean; `cargo test -p disk-atlas` and `-p disk-atlas-lib --lib` pass (storage: 18 engine tests, 6 model tests); the two measurements are `#[ignore]` by hand.
-- **Not driven in the app:** nothing calls `StorageScan::start` until U7's page exists, so the model ran in tests and the measurement only, not in the running window.
+- **Checks:** `cargo fmt --all --check`, `clippy -p disk-atlas -p disk-atlas-lib --all-targets --all-features -D warnings` and `clippy -p disk-atlas-lib --lib -D warnings` clean; `cargo test -p disk-atlas` (1451) and `-p disk-atlas-lib --lib storage` pass.
 
 **Open.**
-- missing: the Storage page, the bar, "Not readable" share, scaling by `over`, Rescan button, and calling `StorageScan::start` when it opens -> U7, next session
-- missing: a drive whose index is not ready when the page opens falls back to the 509 s walk on C:; U7 should `rescan` when the drive's index becomes ready, or wait for it -> U7
-- unverified: the model driven in the running app with real drives and an open image (only tests and the lib measurement) -> U7
+- missing: the clean-up squares (Temp files, Disk Atlas data, Recycle Bins, Large and old files), each category's detail with its biggest folders and the Disk Atlas row's parts with their own Clear, and removing the tips from the disk bar (design 12.4 items 2 and 3, 12.5, 12.6) -> U7, next session
+- unverified: a removable disk, an open image's volume and a drive plugged in while the page is open, in the running page (the C:, X:, D: rows were seen) -> Z
+- unverified: the fade of the per-disk bars watched in motion -> Z
 - unverified: cause of C:'s 799 GB `over` (hard links, placeholders, sparse files) -> Z
-- unverified: macOS and Linux rules (written from the design's table, only Windows built) -> Z
+- unverified: macOS and Linux rules and page (written from the design's table, only Windows built) -> Z
 
 ```
 NEXT: U7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane U -Unit U7)
