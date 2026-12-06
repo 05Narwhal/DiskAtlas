@@ -583,7 +583,7 @@ pub fn xfs_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result
 /// only. `Ok` when writing can be turned on; a journal that holds changes is replayed by the
 /// real mount, which writes.
 pub fn ext_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result<()> {
-    atlas_ext::write_check(&*source)
+    atlas_ext::write_check(source)
 }
 
 #[cfg(test)]
