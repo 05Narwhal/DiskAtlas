@@ -661,6 +661,8 @@ pub static SETTINGS: &[SettingDef] = &[
     hidden("window.main", Section::Advanced),
     // "on" while the main window is kept above the others; absent or "off" otherwise.
     hidden("window.main.on_top", Section::Advanced),
+    // "on" while Settings, Storage shows a bar per disk instead of the combined one.
+    hidden("storage.expanded", Section::Advanced),
     // "on" while the command bar is collapsed to its strip.
     hidden("command_bar.collapsed", Section::Advanced),
     // "yes" once Home and the Recycle Bin were put in the pinned list (X2 L3).

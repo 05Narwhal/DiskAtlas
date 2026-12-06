@@ -37,12 +37,16 @@ use crate::theme::{
     scale::{radius, space, text},
 };
 
+/// The settings key of the per-disk bars' state ("on" when open).
+const EXPANDED_KEY: &str = "storage.expanded";
+
 /// What the page keeps between frames.
 pub(super) struct UsageState {
     /// The page watches the model and asked it to measure.
     watching: Option<Subscription>,
-    /// A bar per volume instead of the combined one.
-    expanded: bool,
+    /// A bar per volume instead of the combined one, once the page has been drawn (the saved
+    /// choice is read on the first frame).
+    expanded: Option<bool>,
     /// When the per-volume bars were last opened or closed, and how many times: the fade replays.
     toggled: Option<(Instant, u32)>,
     /// Rescan, then Show each volume.
@@ -53,7 +57,7 @@ impl UsageState {
     pub(super) fn new(cx: &mut Context<SettingsView>) -> Self {
         Self {
             watching: None,
-            expanded: false,
+            expanded: None,
             toggled: None,
             focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
         }
@@ -163,7 +167,9 @@ impl SettingsView {
         };
         let about = combined.partial || rows.iter().any(scaled);
         let timing = motion::timing_for(motion::STANDARD, motion::reduced(cx));
-        let expanded = self.usage.expanded;
+        let expanded = *self.usage.expanded.get_or_insert_with(|| {
+            crate::state::settings::Settings::get(cx).text_of(EXPANDED_KEY) == Some("on")
+        });
 
         let rescan = {
             let button = Self::text_button(
@@ -200,8 +206,16 @@ impl SettingsView {
             cx,
             |this, _, cx| {
                 let n = this.usage.toggled.map_or(0, |(_, n)| n).wrapping_add(1);
-                this.usage.expanded = !this.usage.expanded;
+                let open = !this.usage.expanded.unwrap_or(false);
+                this.usage.expanded = Some(open);
                 this.usage.toggled = Some((Instant::now(), n));
+                crate::state::settings::Settings::set(
+                    cx,
+                    EXPANDED_KEY,
+                    crate::state::settings::SettingValue::Text(
+                        if open { "on" } else { "off" }.into(),
+                    ),
+                );
                 cx.notify();
             },
         );
