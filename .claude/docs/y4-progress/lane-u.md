@@ -127,3 +127,24 @@ The previous U5 session committed the strip (`fe03a69`) and left two small edits
 NEXT: U6 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane U -Unit U6)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+## U6: Settings › Storage, the scanner (2026-12-06)
+
+The previous U6 session left the engine module and the model uncommitted with no entry; I kept both, fixed the lint, tested them, measured, and added the index path. Decisions and numbers are in the design's "Changes during build" (U6, 12-06).
+
+- **Built (committed `3ca288f`, `9258845`):** `disk_atlas_lib::storage` (categories, location rules per system, the breakdown algebra with `over` and `partial`, the saved record, `scan_host` over the folder-size tree, `scan_index` over a finished search index) and `state/storage_scan.rs` (`StorageScan`: one row per local drive and per volume of an open disk or image, cached results shown at once, one background task per volume, Disk Atlas's own parts, the combined bar, `start` and `rescan`, a global `SharedStorage`). `IndexStore::sized` and `HostTrees::tree`, `Sources::local_drives` are the small hooks.
+- **Measured (rule 5):** walk of C: 509.5 s (6.16 M files), X: 75.5 s (5.41 M), first progress 1 to 3 ms; from an index of 6 M entries 174 ms. So a drive with its index is instant and the walk is the fallback.
+- **Fixed from the earlier draft:** an open volume without an index showed 100 % free; it now has no numbers.
+- **Checks:** `cargo fmt --all --check`, `clippy -p disk-atlas -p disk-atlas-lib --all-targets --all-features -D warnings` and `clippy -p disk-atlas-lib --lib -D warnings` clean; `cargo test -p disk-atlas` and `-p disk-atlas-lib --lib` pass (storage: 18 engine tests, 6 model tests); the two measurements are `#[ignore]` by hand.
+- **Not driven in the app:** nothing calls `StorageScan::start` until U7's page exists, so the model ran in tests and the measurement only, not in the running window.
+
+**Open.**
+- missing: the Storage page, the bar, "Not readable" share, scaling by `over`, Rescan button, and calling `StorageScan::start` when it opens -> U7, next session
+- missing: a drive whose index is not ready when the page opens falls back to the 509 s walk on C:; U7 should `rescan` when the drive's index becomes ready, or wait for it -> U7
+- unverified: the model driven in the running app with real drives and an open image (only tests and the lib measurement) -> U7
+- unverified: cause of C:'s 799 GB `over` (hard links, placeholders, sparse files) -> Z
+- unverified: macOS and Linux rules (written from the design's table, only Windows built) -> Z
+
+```
+NEXT: U7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane U -Unit U7)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
