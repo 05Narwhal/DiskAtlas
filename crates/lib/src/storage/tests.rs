@@ -357,6 +357,39 @@ fn an_index_answers_the_same_breakdown_without_reading_the_disk() {
     assert_eq!(none.breakdown.used(), 0);
 }
 
+#[test]
+fn a_breakdown_that_counted_too_much_scales_to_what_is_used() {
+    let mut bytes = [0u64; 13];
+    bytes[Category::Pictures.index()] = 600;
+    bytes[Category::Other.index()] = 600;
+    bytes[Category::Free.index()] = 200;
+    let b = Breakdown {
+        bytes,
+        capacity: 1000,
+        over: 400,
+        partial: true,
+    };
+    let s = b.scaled();
+    assert_eq!(s.over, 0);
+    assert_eq!(s.of(Category::Pictures), 400);
+    assert_eq!(s.of(Category::Other), 400);
+    assert_eq!(s.of(Category::Free), 200);
+    assert_eq!(s.used(), 800);
+    assert!(s.partial);
+    // One that fits, or has no capacity, is unchanged; hostile numbers do not panic.
+    let fits = Breakdown { over: 0, ..b };
+    assert_eq!(fits.scaled(), fits);
+    let unknown = Breakdown { capacity: 0, ..b };
+    assert_eq!(unknown.scaled(), unknown);
+    let hostile = Breakdown {
+        bytes: [u64::MAX; 13],
+        capacity: u64::MAX,
+        over: u64::MAX,
+        partial: false,
+    };
+    assert_eq!(hostile.scaled().over, 0);
+}
+
 /// Measurement (rule 5): the breakdown from an index of 6,000,000 entries, the size of Julian's C:
 /// (the rule folders are not in it, so every rule folder is a full miss: the slowest case).
 #[test]

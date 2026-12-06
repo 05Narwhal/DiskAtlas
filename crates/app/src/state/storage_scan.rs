@@ -37,9 +37,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use disk_atlas_lib::sizes::{HostSizes, is_network_drive};
 use disk_atlas_lib::storage::{self, Breakdown, Category, Env, Progress, Saved};
-use gpui::{App, Context, Entity, EventEmitter, SharedString, Task};
+use gpui::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 
-use super::index_store::IndexStore;
+use super::index_store::{IndexEvent, IndexStore};
 use super::saved_sizes::{now_secs, root_hash};
 use super::sizes::HostTrees;
 use super::sources::{SourceKind, Sources};
@@ -114,6 +114,7 @@ pub struct StorageScan {
     cancel: Arc<AtomicBool>,
     running: usize,
     _task: Option<Task<()>>,
+    _subscriptions: [Subscription; 2],
 }
 
 impl StorageScan {
@@ -121,7 +122,21 @@ impl StorageScan {
         sources: Entity<Sources>,
         trees: Entity<HostTrees>,
         indexes: Entity<IndexStore>,
+        cx: &mut Context<Self>,
     ) -> Self {
+        // A drive's index that becomes ready after a scan began walks the drive in vain: measure
+        // again, now from the index. Before the page asked for a scan, nothing is measured.
+        let subscription = cx.subscribe(&indexes, |this, _, event, cx| {
+            if matches!(event, IndexEvent::Ready { .. }) && this.generation > 0 {
+                this.rescan(cx);
+            }
+        });
+        // Disks that appear or go (or were not known yet when the scan began) change the rows.
+        let watching = cx.observe(&sources, |this, _, cx| {
+            if this.generation > 0 && this.volumes_changed(cx) {
+                this.rescan(cx);
+            }
+        });
         Self {
             sources,
             trees,
@@ -132,6 +147,7 @@ impl StorageScan {
             cancel: Arc::new(AtomicBool::new(false)),
             running: 0,
             _task: None,
+            _subscriptions: [subscription, watching],
         }
     }
 
@@ -292,6 +308,16 @@ impl StorageScan {
         }
     }
 
+    /// Whether the volumes to measure now are not the rows' volumes.
+    fn volumes_changed(&self, cx: &App) -> bool {
+        let plans = self.plan(cx);
+        plans.len() != self.rows.len()
+            || plans
+                .iter()
+                .zip(&self.rows)
+                .any(|(plan, row)| plan.key != row.key)
+    }
+
     /// What to measure: this computer's local volumes, then the volumes of the open disks and
     /// images. Reads only the app's own tables.
     fn plan(&self, cx: &App) -> Vec<Plan> {
@@ -350,6 +376,9 @@ impl StorageScan {
 fn combine(rows: &[VolumeRow]) -> Breakdown {
     let mut all = Breakdown::default();
     for breakdown in rows.iter().filter_map(|row| row.breakdown.as_ref()) {
+        // A volume that counted more than it uses is shrunk to what it uses first, so the
+        // combined bar adds up to the disks' used space.
+        let breakdown = breakdown.scaled();
         for (sum, part) in all.bytes.iter_mut().zip(breakdown.bytes) {
             *sum = sum.saturating_add(part);
         }

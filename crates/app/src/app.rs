@@ -118,11 +118,12 @@ impl Shared {
         };
         cx.set_global(shared.clone());
         // The storage model scans nothing until the Storage page asks.
-        let storage = cx.new(|_| {
+        let storage = cx.new(|cx| {
             crate::state::storage_scan::StorageScan::new(
                 shared.sources.clone(),
                 shared.host_trees.clone(),
                 shared.index_store.clone(),
+                cx,
             )
         });
         cx.set_global(crate::state::storage_scan::SharedStorage(storage));

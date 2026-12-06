@@ -82,8 +82,20 @@ pub fn scan_host(
             SizeState::Exact(t) => (t, true, false),
             SizeState::AtLeast(t) => (t, true, true),
         };
+        // While the tree grows, what it has not reached yet is unmeasured, not "Other": the
+        // breakdown is made without a capacity (nothing fills the gap) and the capacity put back.
+        let mut counted = breakdown(
+            tree,
+            root,
+            &rules,
+            &files,
+            if done { capacity } else { 0 },
+            free,
+            partial,
+        );
+        counted.capacity = capacity;
         let progress = Progress {
-            breakdown: breakdown(tree, root, &rules, &files, capacity, free, partial),
+            breakdown: counted,
             files: totals.files,
             done,
         };

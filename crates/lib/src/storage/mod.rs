@@ -157,6 +157,26 @@ impl Breakdown {
         self.bytes.get(category.index()).copied().unwrap_or(0)
     }
 
+    /// The breakdown with the parts shrunk to what the system calls used, when they counted more
+    /// (`over` is not 0): every part but Free times `used / (used + over)`, rounded down, `over`
+    /// then 0. A breakdown that fits is returned as it is. Shown as "about" by the page, since the
+    /// split between categories is then proportional, not exact.
+    pub fn scaled(&self) -> Breakdown {
+        if self.over == 0 || self.capacity == 0 {
+            return *self;
+        }
+        let used = u128::from(self.capacity.saturating_sub(self.of(Category::Free)));
+        let counted = used.saturating_add(u128::from(self.over));
+        let mut out = *self;
+        for category in Category::ALL.into_iter().filter(|&c| c != Category::Free) {
+            let part = u128::from(self.of(category));
+            let scaled = part.saturating_mul(used).checked_div(counted).unwrap_or(0);
+            out.bytes[category.index()] = u64::try_from(scaled).unwrap_or(u64::MAX);
+        }
+        out.over = 0;
+        out
+    }
+
     /// Everything but Free: what the volume uses.
     pub fn used(&self) -> u64 {
         Category::ALL

@@ -64,6 +64,7 @@ use crate::views::log_console::mix;
 
 /// The key the window's bounds are saved under.
 mod accent;
+mod usage;
 
 const BOUNDS_KEY: &str = "window.settings";
 /// The environment variable that opens the window on a section at startup (debug builds only):
@@ -518,6 +519,13 @@ fn integration_rows(query: &str) -> Vec<&'static IntegrationDef> {
 }
 
 /// Whether the "Kept on disk" group answers `query`.
+fn space_matches(query: &str) -> bool {
+    contains_all(
+        "Where your space goes storage disks used free apps documents pictures movies music archives system temp recycle rescan",
+        query,
+    )
+}
+
 fn storage_matches(query: &str) -> bool {
     contains_all(
         "Kept on disk storage cache temporary files clear thumbnails staged copies saved indexes logs",
@@ -781,6 +789,8 @@ pub struct SettingsView {
     storage_busy: bool,
     storage_focus: [FocusHandle; 5],
     confirm_clear_all: bool,
+    /// "Where your space goes": the combined bar and the list of what fills the disks.
+    usage: usage::UsageState,
     /// Remove permission and Always allow.
     permission_focus: [FocusHandle; 2],
     /// The switches of "System integration", in [`Toggle::ALL`] order.
@@ -860,6 +870,7 @@ impl SettingsView {
             storage_busy: false,
             storage_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             confirm_clear_all: false,
+            usage: usage::UsageState::new(cx),
             permission_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             integration: Default::default(),
             integration_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -3388,6 +3399,9 @@ over the lazy dog",
                 body = body.child(Self::render_subtitle_preview(colors, cx));
             }
             Section::Advanced | Section::Browsing => {
+                if section == Section::Advanced && space_matches(&self.query) {
+                    body = body.child(self.render_space(colors, cx));
+                }
                 if section == Section::Advanced && storage_matches(&self.query) {
                     body = body.child(self.render_storage(colors, cx));
                 }
