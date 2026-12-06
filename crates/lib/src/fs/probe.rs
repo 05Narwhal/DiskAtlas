@@ -62,6 +62,8 @@ pub enum Content {
     Btrfs,
     /// A cramfs image (either byte order, also with the 512-byte pad).
     Cramfs,
+    /// A SquashFS 4 image.
+    Squashfs,
     /// A LUKS1 or LUKS2 encrypted volume. Mounts as a container holding one
     /// locked volume.
     Luks,
@@ -95,6 +97,7 @@ impl Content {
             Self::Xfs => "XFS",
             Self::Btrfs => "Btrfs",
             Self::Cramfs => "cramfs",
+            Self::Squashfs => "SquashFS",
             Self::Luks => "LUKS",
             Self::BitLocker => "BitLocker",
             Self::Udf => "UDF",
@@ -192,6 +195,10 @@ pub static PROBES: &[Probe] = &[
         name: "cramfs",
         check: check_cramfs,
     },
+    Probe {
+        name: "squashfs",
+        check: check_squashfs,
+    },
 ];
 
 /// Reads the first [`PROBE_BYTES`] of `source` (one read) and names its
@@ -279,6 +286,9 @@ pub fn mount(source: Arc<dyn BlockSource>, content: Content) -> Result<Option<Mo
             source,
         )?)))),
         Content::Cramfs => Ok(Some(Mount::Volume(Arc::new(crate::fs::cramfs::mount(
+            source,
+        )?)))),
+        Content::Squashfs => Ok(Some(Mount::Volume(Arc::new(crate::fs::squashfs::mount(
             source,
         )?)))),
         Content::Apfs => Ok(Some(Mount::Container(apfs::mount(source)?))),
@@ -456,7 +466,8 @@ fn check_udf(head: &[u8], _len: u64) -> Option<Content> {
         .then_some(Content::Udf)
 }
 
-/// ISO 9660: `CD001` at byte 1 of the first volume descriptor (byte 32768).
+/// cramfs: its magic in either byte order and `Compressed ROMFS` at byte 16, at
+/// byte 0 or (padded) byte 512.
 fn check_cramfs(head: &[u8], _len: u64) -> Option<Content> {
     [0, 512]
         .into_iter()
@@ -467,6 +478,12 @@ fn check_cramfs(head: &[u8], _len: u64) -> Option<Content> {
         .then_some(Content::Cramfs)
 }
 
+/// SquashFS: `hsqs` at byte 0 and version 4 at byte 28.
+fn check_squashfs(head: &[u8], _len: u64) -> Option<Content> {
+    (has(head, 0, b"hsqs") && has(head, 28, &[4, 0])).then_some(Content::Squashfs)
+}
+
+/// ISO 9660: `CD001` at byte 1 of the first volume descriptor (byte 32768).
 fn check_iso9660(head: &[u8], _len: u64) -> Option<Content> {
     has(head, 32769, b"CD001").then_some(Content::Iso9660)
 }
@@ -546,6 +563,11 @@ mod tests {
                 Content::Cramfs,
                 "cramfs",
                 fixture(&[(0, &[0x45, 0x3d, 0xcd, 0x28]), (16, b"Compressed ROMFS")]),
+            ),
+            (
+                Content::Squashfs,
+                "squashfs",
+                fixture(&[(0, b"hsqs"), (28, &[4, 0])]),
             ),
         ]
     }
@@ -706,6 +728,7 @@ mod tests {
             (Content::Udf, "UDF"),
             (Content::Iso9660, "ISO 9660"),
             (Content::Cramfs, "cramfs"),
+            (Content::Squashfs, "SquashFS"),
             (Content::Empty, "Empty"),
             (Content::Unknown, "Unknown"),
         ];

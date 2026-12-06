@@ -695,6 +695,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-squashfs"
+version = "26.1.0-a"
+dependencies = [
+ "atlas-fs-core",
+ "lz4_flex",
+ "lzma-rust2 0.26.0",
+ "lzokay-native",
+ "miniz_oxide 0.8.9",
+ "zstd",
+]
+
+[[package]]
 name = "atlas-udf"
 version = "26.0.3-a"
 dependencies = [
@@ -2217,6 +2229,7 @@ dependencies = [
  "atlas-ntfs",
  "atlas-partition",
  "atlas-sparsebundle",
+ "atlas-squashfs",
  "atlas-udf",
  "atlas-vdi",
  "atlas-vhd",
@@ -2226,7 +2239,7 @@ dependencies = [
  "bzip2",
  "disk-atlas-libarchive-sys",
  "flate2",
- "lzma-rust2",
+ "lzma-rust2 0.25.0",
  "memchr",
  "miniz_oxide 0.8.9",
  "notify",
@@ -4553,6 +4566,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "lz4_flex"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
+
+[[package]]
 name = "lzfse_rust"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4575,6 +4594,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ef1d73c59a56771343712b22ea5615092c612c16ba291c0979e3105dfeec4890"
 dependencies = [
  "sha2 0.11.1",
+]
+
+[[package]]
+name = "lzma-rust2"
+version = "0.26.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c7861572250348d13073a9035c6a83f3e583ec9a76a65ce92f338fe1107d8f5"
+dependencies = [
+ "sha2 0.11.1",
+]
+
+[[package]]
+name = "lzokay-native"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c83fc518c5874790cff277720d646a859d5c88fb2a58c7d7c45782384658ddd"
+dependencies = [
+ "byteorder",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -7020,7 +7058,7 @@ dependencies = [
  "flate2",
  "getrandom 0.4.3",
  "js-sys",
- "lzma-rust2",
+ "lzma-rust2 0.25.0",
  "ppmd-rust",
  "sha2 0.11.1",
  "wasm-bindgen",
@@ -10273,7 +10311,7 @@ dependencies = [
  "hmac 0.13.0",
  "indexmap",
  "libc",
- "lzma-rust2",
+ "lzma-rust2 0.25.0",
  "memchr",
  "nix 0.32.0",
  "pbkdf2 0.13.0",

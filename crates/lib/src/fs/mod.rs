@@ -49,6 +49,7 @@ pub use atlas_iso9660 as iso9660;
 pub mod native;
 pub use atlas_ntfs as ntfs;
 pub mod probe;
+pub use atlas_squashfs as squashfs;
 pub use atlas_udf as udf;
 pub use atlas_xfs as xfs;
 pub mod writable;
@@ -85,6 +86,8 @@ mod hfsplus_tests;
 mod iso9660_fuzz_seeds;
 #[cfg(test)]
 mod iso9660_tests;
+#[cfg(test)]
+mod squashfs_tests;
 #[cfg(test)]
 mod testkit_tests;
 #[cfg(test)]
