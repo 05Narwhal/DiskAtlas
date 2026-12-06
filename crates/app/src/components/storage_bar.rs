@@ -677,8 +677,6 @@ pub struct StorageBar {
     kinds: Option<KindsCache>,
     /// The cut being made, with the drive and index it is for.
     kinds_task: Option<(SourceId, usize, gpui::Task<()>)>,
-    /// Suggestions in the details (Y2 B3): what can be cleaned up on this drive.
-    tips: Entity<super::storage_tips::StorageTips>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -790,10 +788,6 @@ impl StorageBar {
         layout: Entity<WindowLayout>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let tips = {
-            let (sources, navigation, view) = (sources.clone(), navigation.clone(), view.clone());
-            cx.new(|cx| super::storage_tips::StorageTips::new(sources, navigation, view, cx))
-        };
         let subscriptions = vec![
             cx.observe(&layout, |_, _, cx| cx.notify()),
             cx.observe(&sources, |_, _, cx| cx.notify()),
@@ -809,7 +803,6 @@ impl StorageBar {
                 }
                 cx.notify();
             }),
-            cx.observe(&tips, |_, _, cx| cx.notify()),
         ];
         Self {
             sources,
@@ -840,7 +833,6 @@ impl StorageBar {
             collapse_motion: None,
             kinds: None,
             kinds_task: None,
-            tips,
             _subscriptions: subscriptions,
         }
     }
@@ -1625,11 +1617,6 @@ impl Render for StorageBar {
                         })
                 },
             ));
-        let legend_row = if mode == "full" && !chips.is_empty() {
-            Some(self.legend_row(&chips, used_total, width, cursor_at, &colors, cx))
-        } else {
-            None
-        };
 
         // Collapsed until the user opens it (Z5).
         let collapsed = !self.layout.read(cx).disk_header_open();
@@ -1639,13 +1626,11 @@ impl Render for StorageBar {
         } else {
             self.collapse_motion = None;
         }
-        // The part under the bar: the bracket, the labels and the legend. Collapsed, it is gone;
+        // The part under the bar: the bracket and the labels. Collapsed, it is gone;
         // opening or closing, its height and opacity follow the motion.
         let below_full = f32::from(metrics::STORAGE_BRACKET_HEIGHT)
             + f32::from(metrics::STORAGE_LABEL_HEIGHT)
-            + f32::from(space::S8) * 2.0
-            + if legend_row.is_some() { 56.0 } else { 0.0 }
-            + self.tips.read(cx).height();
+            + f32::from(space::S8) * 2.0;
         let below = div()
             .flex()
             .flex_col()
@@ -1660,9 +1645,7 @@ impl Render for StorageBar {
                     .h(metrics::STORAGE_BRACKET_HEIGHT)
                     .when_some(bracket, ParentElement::child),
             )
-            .child(labels)
-            .when_some(legend_row, ParentElement::child)
-            .child(self.tips.clone());
+            .child(labels);
         let below = match reveal {
             Some(r) => Some(
                 below
@@ -2291,126 +2274,6 @@ impl StorageBar {
         element.into_any_element()
     }
 
-    /// The legend: a chip per drawn kind, two lines at most, the rest folded into "and N more".
-    fn legend_row(
-        &self,
-        chips: &[(Piece, u64)],
-        used: u64,
-        width: f32,
-        cursor_at: Option<(usize, Option<Piece>)>,
-        colors: &Colors,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        // How many chips fit on two lines, guessed from the characters they hold.
-        let char_width = f32::from(text::SMALL.size) * metrics::STORAGE_CHAR_WIDTH;
-        let pad = f32::from(space::S24) + f32::from(metrics::STORAGE_CHIP_SWATCH);
-        let (mut line, mut at, mut shown) = (1usize, 0.0f32, 0usize);
-        for &(piece, bytes) in chips {
-            let chars = piece_name(piece).chars().count() + format::size(bytes).chars().count();
-            let chip =
-                chars as f32 * char_width + pad + f32::from(crate::theme::metrics::ICON_CAPTION);
-            if at + chip > width {
-                line += 1;
-                at = 0.0;
-            }
-            if line > metrics::STORAGE_LEGEND_LINES {
-                break;
-            }
-            at += chip;
-            shown += 1;
-        }
-        // "and N more" needs room too: give up one chip for it when some are folded.
-        if shown < chips.len() {
-            shown = shown.saturating_sub(1);
-        }
-        let hover = self.hover;
-        let mut row = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap_x(space::S16)
-            .gap_y(space::S4)
-            .text_size(text::SMALL.size)
-            .text_color(colors.ink2);
-        for (index, &(piece, bytes)) in chips.iter().take(shown).enumerate() {
-            let dim = hover.is_some_and(|h| h != piece);
-            let act = match piece {
-                Piece::Kind(class) => Act::Search(class),
-                _ => Act::Nothing,
-            };
-            let focused = matches!(cursor_at, Some((_, Some(p))) if p == piece);
-            let tip: SharedString = format!(
-                "{}: {}, {} of what is used",
-                piece_name(piece),
-                format::size(bytes),
-                percent(bytes, used)
-            )
-            .into();
-            let swatch = div()
-                .flex_none()
-                .size(metrics::STORAGE_CHIP_SWATCH)
-                .rounded(radius::mark())
-                .bg(piece_color(piece, colors));
-            let glyph = match piece {
-                Piece::Kind(class) => Some(Glyph::from_class(class)),
-                _ => None,
-            };
-            let mut chip = div()
-                .id(("storage-chip", index))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(space::S4)
-                .rounded(radius::mark())
-                .when(dim, |d| d.opacity(metrics::STORAGE_DIM_OPACITY))
-                .when(focused, |d| d.border_1().border_color(colors.ink))
-                .child(swatch)
-                .when_some(glyph, |d, glyph| {
-                    d.child(
-                        svg()
-                            .path(glyph.path())
-                            .flex_none()
-                            .size(crate::theme::metrics::ICON_CAPTION)
-                            .text_color(colors.tint(glyph)),
-                    )
-                })
-                .child(piece_name(piece))
-                .child(div().text_color(colors.ink3).child(format::size(bytes)))
-                .when(!self.menu.entity().is_some(), |d| {
-                    d.tooltip(move |_, cx| tooltip(tip.clone(), cx))
-                })
-                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    let next = hovered.then_some(piece);
-                    if (*hovered || this.hover == Some(piece)) && this.hover != next {
-                        this.hover = next;
-                        cx.notify();
-                    }
-                }));
-            if act != Act::Nothing {
-                chip = chip.on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.open_menu(act, e.position, window, cx);
-                    }),
-                );
-                chip = chip.cursor_pointer().on_click(cx.listener(
-                    move |this, _: &ClickEvent, _, cx| {
-                        this.perform(act, cx);
-                    },
-                ));
-            }
-            row = row.child(chip);
-        }
-        if shown < chips.len() {
-            row = row.child(
-                div()
-                    .text_color(colors.ink3)
-                    .child(format!("and {} more", chips.len() - shown)),
-            );
-        }
-        row
-    }
 }
 
 /// The bytes a kind piece stands for, as the legend counts them (small kinds folded).

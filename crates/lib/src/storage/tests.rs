@@ -390,6 +390,44 @@ fn a_breakdown_that_counted_too_much_scales_to_what_is_used() {
     assert_eq!(hostile.scaled().over, 0);
 }
 
+#[test]
+fn the_biggest_things_of_a_category_come_with_their_paths() {
+    use crate::search::query::fixtures::{dir, file, index, root};
+    let idx = index(&[
+        root("vol"),
+        dir("pics", 0),
+        file("a.png", 1).size(100),
+        file("b.png", 1).size(300),
+        file("c.txt", 1).size(9),
+        dir("Mine", 1),
+        file("big.png", 5).size(50),
+        file("log.txt", 5).size(70),
+    ]);
+    let vol = PathBuf::from("/vol");
+    let env = Env {
+        own: vec![vol.join("pics").join("mine")],
+        ..Env::default()
+    };
+    // By kind: the pictures, largest first, whatever folder they are in.
+    let pictures = biggest(&idx, &vol, &env, Category::Pictures, 2);
+    assert_eq!(pictures.files.len(), 2);
+    assert_eq!(pictures.files[0].1, 300);
+    assert!(pictures.files[0].0.ends_with("b.png"));
+    assert!(pictures.folders.is_empty());
+    // By place (case-insensitive systems only find "mine" for "Mine"): the files in it and the
+    // folders directly inside it.
+    let own = biggest(&idx, &vol, &env, Category::DiskAtlas, 5);
+    if cfg!(any(windows, target_os = "macos")) {
+        assert_eq!(own.files[0].1, 70);
+        assert!(own.files[0].0.ends_with("log.txt"));
+    } else {
+        assert!(own.files.is_empty());
+    }
+    // Free has nothing, and a limit of 0 gives nothing.
+    assert_eq!(biggest(&idx, &vol, &env, Category::Free, 5), Biggest::default());
+    assert!(biggest(&idx, &vol, &env, Category::Pictures, 0).files.is_empty());
+}
+
 /// Measurement (rule 5): the breakdown from an index of 6,000,000 entries, the size of Julian's C:
 /// (the rule folders are not in it, so every rule folder is a full miss: the slowest case).
 #[test]

@@ -90,7 +90,8 @@ fn each_systems_bin_works_on_the_exfat_writer() {
                 utc_offset_secs: 3600,
             };
             let target = Arc::new(MemTarget::new(blank(cluster, clusters)));
-            let fs = atlas_exfat::write::mount_writable(target.clone(), Default::default()).unwrap();
+            let fs =
+                atlas_exfat::write::mount_writable(target.clone(), Default::default()).unwrap();
             let docs = fs
                 .writer()
                 .unwrap()

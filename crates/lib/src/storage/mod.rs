@@ -47,7 +47,7 @@ use crate::sizes::ClassBytes;
 
 pub use rules::{Env, Rule, rules_for};
 pub use saved::Saved;
-pub use scan::{Progress, Scanned, scan_host, scan_index};
+pub use scan::{Biggest, Progress, Scanned, biggest, scan_host, scan_index};
 
 /// One part of the Storage bar.
 ///

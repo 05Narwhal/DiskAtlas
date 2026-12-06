@@ -48,7 +48,6 @@ pub mod selectable_text;
 pub mod sidebar;
 pub mod statusbar;
 pub mod storage_bar;
-pub mod storage_tips;
 pub mod tab_strip;
 pub mod text_line;
 pub mod thumb_spinner;

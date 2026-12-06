@@ -74,6 +74,7 @@ pub mod sizes;
 pub mod slow_click;
 pub mod sources;
 pub mod space_map;
+pub mod space_cleanup;
 pub mod spring;
 pub mod storage;
 pub mod storage_scan;

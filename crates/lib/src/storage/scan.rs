@@ -177,3 +177,121 @@ pub fn scan_index(index: &Index, root: &Path, env: &Env) -> Progress {
         done: true,
     }
 }
+
+/// The biggest files and folders of one category on a volume: what a click on its row shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Biggest {
+    /// Files, largest first, with the full path.
+    pub files: Vec<(PathBuf, u64)>,
+    /// Folders, largest first: the folders directly inside the category's location folders
+    /// (Program Files, the temp folders, the bins), so a category by kind has none.
+    pub folders: Vec<(PathBuf, u64)>,
+}
+
+/// Keeps the `limit` largest of what is pushed.
+struct Top {
+    limit: usize,
+    heap: std::collections::BinaryHeap<std::cmp::Reverse<(u64, u32)>>,
+}
+
+impl Top {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            heap: std::collections::BinaryHeap::new(),
+        }
+    }
+
+    fn push(&mut self, bytes: u64, entry: u32) {
+        if self.limit == 0 {
+            return;
+        }
+        if self.heap.len() < self.limit {
+            self.heap.push(std::cmp::Reverse((bytes, entry)));
+        } else if self.heap.peek().is_some_and(|small| small.0.0 < bytes) {
+            self.heap.pop();
+            self.heap.push(std::cmp::Reverse((bytes, entry)));
+        }
+    }
+
+    /// Largest first.
+    fn into_sorted(self) -> Vec<(u64, u32)> {
+        let mut all: Vec<(u64, u32)> = self.heap.into_iter().map(|r| r.0).collect();
+        all.sort_by_key(|&(bytes, entry)| (std::cmp::Reverse(bytes), entry));
+        all
+    }
+}
+
+/// The path of entry `i` of `index`, from the volume's `root`.
+fn path_of(index: &Index, root: &Path, i: u32) -> PathBuf {
+    let mut path = root.to_path_buf();
+    for (_, name) in index.crumbs(i).into_iter().skip(1) {
+        path.push(name);
+    }
+    path
+}
+
+/// The `limit` biggest files, and for a category that is a place the `limit` biggest folders
+/// inside its location folders, of `category` on the volume at `root`, from its finished index. A
+/// category by kind is the files of its kinds anywhere (a file inside a location folder of another
+/// category is counted by both lists: the list is a guide to the big things, the bar is exact).
+/// Linear in the index; call it off the UI thread.
+pub fn biggest(
+    index: &Index,
+    root: &Path,
+    env: &Env,
+    category: super::Category,
+    limit: usize,
+) -> Biggest {
+    let tree = IndexTree {
+        index,
+        root,
+        found: RefCell::new(HashMap::new()),
+    };
+    let places: Vec<u32> = rules::rules_for(root, env)
+        .iter()
+        .filter(|rule| rule.category == category)
+        .filter_map(|rule| tree.entry_of(&rule.path))
+        .collect();
+    let mut files = Top::new(limit);
+    let mut folders = Top::new(limit);
+    let mut take_files = |range: std::ops::Range<u32>, wanted: &dyn Fn(KindClass) -> bool| {
+        for i in range {
+            let Some(entry) = index.entry(i) else {
+                continue;
+            };
+            if entry.kind != crate::fs::NodeKind::File {
+                continue;
+            }
+            if let Some(bytes) = entry.size.filter(|_| wanted(index.kind_class(i))) {
+                files.push(bytes, i);
+            }
+        }
+    };
+    if places.is_empty() {
+        take_files(index.subtree(index.view_root()), &|class| {
+            super::kind_category(class) == category
+        });
+    } else {
+        for &place in &places {
+            let range = index.subtree(place);
+            take_files(range.clone(), &|_| true);
+            for child in range.start.saturating_add(1)..range.end {
+                if index.parent(child) == Some(place) && index.is_folder(child) {
+                    folders.push(index.kind_totals(child).total_bytes(), child);
+                }
+            }
+        }
+    }
+    let named = |top: Top| -> Vec<(PathBuf, u64)> {
+        top.into_sorted()
+            .into_iter()
+            .filter(|&(bytes, _)| bytes > 0)
+            .map(|(bytes, i)| (path_of(index, root, i), bytes))
+            .collect()
+    };
+    Biggest {
+        files: named(files),
+        folders: named(folders),
+    }
+}
