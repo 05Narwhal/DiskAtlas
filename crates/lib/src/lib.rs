@@ -62,6 +62,7 @@ pub mod office;
 pub use atlas_partition as partition;
 pub mod search;
 pub mod sizes;
+pub mod storage;
 pub mod sys;
 pub mod usn;
 

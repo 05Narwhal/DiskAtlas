@@ -50,7 +50,7 @@ pub fn now_secs() -> u64 {
 }
 
 /// FNV-1a 64 over the drive root's path, lower-cased where the system ignores case.
-fn root_hash(root: &Path) -> u64 {
+pub(super) fn root_hash(root: &Path) -> u64 {
     let text = root.to_string_lossy();
     let text = if cfg!(any(windows, target_os = "macos")) {
         text.to_lowercase()

@@ -893,6 +893,15 @@ pub struct HostTrees {
 impl EventEmitter<HostTreesEvent> for HostTrees {}
 
 impl HostTrees {
+    /// The tree of `source` when it exists and is made, for Settings, Storage to measure with
+    /// instead of walking the drive a second time.
+    pub fn tree(&self, source: SourceId) -> Option<Arc<HostSizes>> {
+        match self.hosts.get(&source)? {
+            HostSlot::Ready(table) => Some(Arc::clone(&table.sizes)),
+            HostSlot::Creating | HostSlot::Skipped => None,
+        }
+    }
+
     /// Follows `sources` for host sources that went away and the settings for `folder_sizes`,
     /// `folder_sizes_network` and `watch_changes`.
     pub fn new(sources: Entity<Sources>, cx: &mut Context<Self>) -> Self {

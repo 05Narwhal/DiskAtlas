@@ -2587,6 +2587,22 @@ impl Sources {
             .map(|(_, root)| root.as_path())
     }
 
+    /// Every whole local drive (not a network or optical one), with its root and the sidebar's
+    /// name for it: what Settings, Storage measures.
+    pub fn local_drives(&self) -> Vec<(SourceId, PathBuf, SharedString)> {
+        self.host_roots
+            .iter()
+            .filter(|(id, _)| self.is_local_drive(*id))
+            .map(|(id, root)| {
+                let label = self.source(*id).map_or_else(
+                    || SharedString::from(root.display().to_string()),
+                    |s| s.label.clone(),
+                );
+                (*id, root.clone(), label)
+            })
+            .collect()
+    }
+
     /// True when the host source `id` is a whole local drive (`C:\`, `/`), the kind indexed at
     /// launch (X3 Z1): not Home or a folder inside a drive, not a network or optical drive.
     pub fn is_local_drive(&self, id: SourceId) -> bool {
