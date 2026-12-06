@@ -334,6 +334,34 @@ pub fn confirm_text_xfs(label: &str, unmount: Option<&str>) -> (String, String) 
     )
 }
 
+/// The question and the detail of the alert before writing to a UDF volume is enabled
+/// (`y4-writers.md` 7): UDF has no journal; Disk Atlas marks the volume open while it writes
+/// and closed when each change is done, and puts it right at the next write if the disk was
+/// removed in between. `repair` says the volume was left open by Disk Atlas already.
+pub fn confirm_text_udf(label: &str, repair: bool, unmount: Option<&str>) -> (String, String) {
+    let mut detail = String::from(
+        "Disk Atlas will change this disk. Back it up first.\n\n\
+         UDF has no journal. Disk Atlas marks the volume as open while it writes and closes it \
+         when each change is done. If the disk is removed in between, Windows, Linux and macOS \
+         may report it as not cleanly ejected, and Disk Atlas puts it right the next time it \
+         writes to it.",
+    );
+    if repair {
+        detail.push_str(
+            "\n\nThis volume was left open by Disk Atlas. It is checked and repaired before \
+             the first change.",
+        );
+    }
+    if let Some(note) = unmount {
+        detail.push_str("\n\n");
+        detail.push_str(note);
+    }
+    (
+        format!("Enable writing to \u{201c}{label}\u{201d}?"),
+        detail,
+    )
+}
+
 /// What the NTFS question adds for a BitLocker volume (design section 11).
 const BITLOCKER_NOTE: &str = "The disk stays encrypted: what Disk Atlas writes is encrypted \
      with its BitLocker key. The password is asked once more before writing starts.";
@@ -342,6 +370,8 @@ const BITLOCKER_NOTE: &str = "The disk stays encrypted: what Disk Atlas writes i
 pub fn confirm_text_for(label: &str, found: &Preflight) -> (String, String) {
     if found.ext {
         confirm_text_ext(label, found.unmount)
+    } else if found.udf {
+        confirm_text_udf(label, found.udf_repair, found.unmount)
     } else if found.xfs {
         confirm_text_xfs(label, found.unmount)
     } else if found.btrfs {
@@ -421,6 +451,10 @@ pub struct Preflight {
     pub xfs: bool,
     /// The volume is ext2, ext3 or ext4: the confirmation names the journal.
     pub ext: bool,
+    /// The volume is UDF: the confirmation says it has no journal and is marked open.
+    pub udf: bool,
+    /// The UDF volume was left open by Disk Atlas: it is repaired before the first change.
+    pub udf_repair: bool,
     /// The APFS volume has snapshots (they are kept unchanged).
     pub snapshots: bool,
     /// The platform's note about unmounting the disk, for a volume on a disk.
@@ -511,6 +545,16 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
             found.unmount = unmount_note();
         }
         found.refused = xfs_refusal(target, helper);
+        return found;
+    }
+    if target.format == "UDF" {
+        found.udf = true;
+        if target.group == SourceGroup::Disks {
+            found.unmount = unmount_note();
+        }
+        let (refused, repair) = udf_refusal(target, helper);
+        found.refused = refused;
+        found.udf_repair = repair;
         return found;
     }
     if target.format == "HFS" {
@@ -610,6 +654,28 @@ fn xfs_refusal(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Opti
                 first.make_ascii_uppercase();
             }
             Some(text)
+        }
+    }
+}
+
+/// Why a UDF volume cannot be written (the writer's own refusals, run over a view that
+/// refuses every write; mounting writes nothing) and whether it will be repaired first.
+/// Blocking.
+fn udf_refusal(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> (Option<String>, bool) {
+    let Ok(source) = open_disk_read(&target.path, target.group, helper) else {
+        return (None, false);
+    };
+    let Ok(volume) = Slice::new(source, target.start, target.len) else {
+        return (None, false);
+    };
+    match disk_atlas_lib::fs::writable::udf_write_check(Arc::new(volume)) {
+        Ok(repair) => (None, repair),
+        Err(error) => {
+            let mut text = write_error_text(&error);
+            if let Some(first) = text.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            (Some(text), false)
         }
     }
 }
@@ -2004,6 +2070,30 @@ mod tests {
 macOS will unmount the disk.",
                 ""
             )
+        );
+    }
+
+    #[test]
+    fn the_udf_confirmation_names_the_open_mark_and_nothing_about_a_log_or_a_mac() {
+        let (question, detail) =
+            confirm_text_udf("Disc", false, Some("The disk will be unmounted."));
+        assert!(question.contains("Disc"));
+        assert!(detail.contains("UDF has no journal"));
+        assert!(detail.contains("marks the volume as open"));
+        assert!(detail.ends_with("The disk will be unmounted."));
+        for wrong in ["First Aid", "journaled", "log is replayed", "NTFS", "HFS"] {
+            assert!(!detail.contains(wrong), "{wrong}");
+        }
+        assert!(!detail.contains("left open by Disk Atlas"));
+        let found = Preflight {
+            udf: true,
+            udf_repair: true,
+            ..Preflight::default()
+        };
+        assert!(
+            confirm_text_for("Disc", &found)
+                .1
+                .contains("left open by Disk Atlas")
         );
     }
 

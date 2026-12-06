@@ -178,6 +178,33 @@ Hand-off mechanics: fast-forward `atlas-udf` `main` from `y4-x`, then `cargo che
 - unverified: deleted name records are never compacted or reused; each operation opens and closes the volume and each create looks the name up in the whole folder: not measured against rule 11 -> X4
 - unverified: the Windows 2.50 metadata partition cannot grow (about 1 900 entries on a 128 MiB volume): measure a larger volume, then `ask.ps1 -Kind decide` -> X4
 
+## X4: UDF writer, session 4 (2026-12-06): outside checkers, rename, fuzz, the app row
+
+Resumed after a session that ended without a hand-off: both worktrees were clean (`atlas-udf` `y4-x`, committed through session 3); nothing was redone. `atlas-udf` `main` is fast-forwarded to `y4-x` (head after the last commit below); no trailer in any commit.
+
+Done (engine, `atlas-udf`):
+- **Outside checkers, on engine-written images** (`tests_outside.rs` `outside_images`, `ATLAS_UDF_OUTSIDE_DIR`, `ATLAS_UDF_OUTSIDE_BASE` for the whole Windows partitions): **Windows `chkdsk` clean on 14 of 14** (queue `x4b-*`: `mkudffs` 1.02 and 2.01 at 512-byte blocks and Windows 1.02, 1.50, 2.00, 2.01, 2.50 whole partitions, each with an untouched control, every file read back equal to `expect.json`), and the **Linux kernel mount (`-o unhide`) plus `udfinfo` plus the read-back clean on all nine volumes** (`check-linux.sh udf --expect`). The first chkdsk run failed 16 of 18 and the fixes are the findings in the design ("Changes during build", X4 session 4): folder extents add up to the folder's length (folders are allocated exactly now), the file count counts names, the whole Windows partitions are the base (the packed fixtures lack their tail). The kernel found: a record is at most one block, the implementation-use length is a multiple of 4, the head (38 bytes) of a record lies in one sector.
+- **Rename and move** (`rename_body`): new name appended first, a moved folder's `..` repointed, the old name marked deleted, link counts of both parents; refuses a file with several names, the root, a move into itself, a name that exists; the old name's record is checked before anything is written. A cut in the middle leaves the item under both names (the replay counts and fixes the link count): the cut judge accepts before, after, or both names for a rename. EFE entries where the root is an EFE (and the EFE offsets of size, blocks and times fixed: `overwrite` had written the blocks into the object size), kernel permissions, `NewTimes` for create (overwrite still ignores them), "metadata partition full" (Julian: refuse, do not grow).
+- **Tests** (`cargo test --release`): the cut tests now run on `hd201-2048`, `win250`, `hd102-512`, `win102` in all three cut modes with rename and move ops; renames and moves on all nine volumes; nested items the kernel made (`docs/five.bin`: remove, overwrite, create inside, move out, move in, rename the folder) on four volumes; a removed folder is not written into. clippy `--all-targets --all-features -D warnings` and `--lib` clean, fmt clean.
+- **Fuzz** (`fuzz/fuzz_targets/udf_write.rs`: three volumes, damage to descriptors with the tag resealed or not, then create, folder, remove, rename, overwrite on live nodes; an undamaged volume must check clean after any operations): **661 s, 42 817 runs, no finding after the fixes**. It found three real bugs on the way (a write into a removed folder; an EFE overwrite sized by the FE header and a refusal that poisoned the session; a rename that wrote the new name before finding the old record unrewritable); the inputs are in `fuzz/regressions/udf_write/` (`fuzz/seeds` is ignored).
+
+Done (app, this worktree):
+- `fs/writable.rs`: the UDF row (`open_udf`), `udf_write_check` (a view that refuses writes: mounting writes nothing; `Ok(true)` = left open by Disk Atlas, repaired before the first change), a test that it reads only and refuses a bitmap-less volume. `state/sources/writing.rs`: `confirm_text_udf` (no journal; the open mark; a repair note; the platform's unmount note), the preflight branch (`udf`, `udf_repair`, `udf_refusal`), a test of the text. `fs/bin_udf_tests.rs`: **each system's bin (Windows, Linux, Mac) on the real UDF writer**, to the bin, restore, empty, `check` clean, re-read (closes the carried "bin rule on a real writer" item). Gates: `cargo fmt --all`, `cargo clippy --workspace --all-targets --all-features -- -D warnings` clean; the new tests pass.
+
+Julian's answers: e1206205123e27 "Refuse with 'metadata partition full'".
+
+Hand-off mechanics done: `atlas-udf` `main` fast-forwarded from `y4-x`; the app builds against it by path (`cargo check --workspace --all-targets` clean).
+
+**Open.**
+- unverified: the UDF writer has not been driven in the app (Enable writing on a UDF image, a copy in, a rename, a delete to the bin, Undo; dark shot of the confirmation) -> X4
+- unverified: no outside checker has run on a **cut** image (chkdsk and the kernel after the documented replay: our own first write); only our check judged the cuts; `create-large` is not cut -> X4
+- unverified: no Windows 2.60 reference (X0 listed 2.60; the Windows volume of this machine formats up to 2.50) and no `mkudffs` 2.50/2.60 volume (mkudffs cannot make them on rewritable media) -> X4
+- unverified: `check` does not verify FID tag locations, the head-in-one-sector rule or the multiple-of-4 implementation-use length of records others made; the kernel and chkdsk accepted what was written -> X4
+- unverified: a metadata partition whose mirror holds its own copy, and a second integrity descriptor in the extent, are refused, not exercised; the "metadata partition full" message is not tested -> X4
+- unverified: `overwrite` ignores `NewTimes`; deleted name records are never compacted or reused; each operation opens and closes the volume and each create looks the name up in the whole folder: not measured against rule 11 -> X4
+- missing: removing or renaming a file with several names (by name, which the call cannot say) is refused -> X4
+- unverified: the fuzz ran 11 minutes on three volumes; a longer run on the Windows 2.50 volume only has not been done -> X4
+
 ```
 NEXT: X4 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X4 -Resume)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high

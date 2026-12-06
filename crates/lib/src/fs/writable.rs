@@ -104,6 +104,14 @@ pub const WRITERS: &[WriterRow] = &[
             "Linux's e2fsck has been run on test images only, not on real disks",
         ),
     },
+    // Y4 X4: UDF 1.02 to 2.60 on rewritable media and images. Write-once (VAT) and sparable
+    // volumes, strategy 4096 and a volume another system left open stay read-only.
+    WriterRow {
+        format: "UDF",
+        content: Content::Udf,
+        open_writable: open_udf,
+        experimental_note: None,
+    },
 ];
 
 fn open_hfs(target: Arc<dyn BlockTarget>, utc_offset_secs: i32) -> Result<Arc<dyn FileSystem>> {
@@ -131,6 +139,10 @@ fn open_btrfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem
 fn open_ext(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
     let opts = atlas_ext::WriteOptions::default();
     Ok(Arc::new(atlas_ext::mount_writable(target, opts)?))
+}
+
+fn open_udf(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
+    Ok(Arc::new(atlas_udf::mount_writable(target)?))
 }
 
 fn open_xfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
@@ -586,6 +598,15 @@ pub fn ext_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result
     atlas_ext::write_check(source)
 }
 
+/// Why the UDF volume in `source` cannot be written (write-once or sparable media, an unknown
+/// revision, a volume another system left open, damage the writer cannot account for), by
+/// reading only: mounting writes nothing. `Ok(true)` when writing can be turned on but the
+/// volume was left open by Disk Atlas (a cut during a write), so it is repaired before the first
+/// change; `Ok(false)` when it is clean.
+pub fn udf_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result<bool> {
+    atlas_udf::mount_writable(Arc::new(NoWrites(source)))?.write_check()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -604,6 +625,20 @@ mod tests {
         let marked: Arc<dyn BlockSource> = Arc::new(MemSource::new(image));
         let error = super::ext_write_check(marked).expect_err("errors are refused");
         assert!(error.to_string().contains("errors"), "{error}");
+    }
+
+    #[test]
+    fn the_udf_preflight_reads_only_and_names_what_it_refuses() {
+        let image =
+            zstd::decode_all(&include_bytes!("fixtures/udf-hd201-2048.img.zst")[..]).unwrap();
+        let before = image.clone();
+        let source = Arc::new(MemTarget::new(image));
+        // A clean volume passes without repair, and nothing was written.
+        assert!(!super::udf_write_check(source.clone()).unwrap());
+        assert_eq!(source.snapshot(), before);
+        // A volume without a space bitmap (the reader's test builder makes none) is refused.
+        let bare = atlas_udf::test_image::build(&[], &atlas_udf::test_image::Opts::default());
+        assert!(super::udf_write_check(Arc::new(crate::io::block::MemSource::new(bare))).is_err());
     }
 
     #[test]
@@ -678,7 +713,9 @@ mod tests {
     fn the_writer_rows_are_the_listed_formats_and_each_one_is_dispatched() {
         assert_eq!(
             writable_formats(),
-            ["HFS", "HFS+", "HFSX", "NTFS", "APFS", "Btrfs", "XFS", "ext"]
+            [
+                "HFS", "HFS+", "HFSX", "NTFS", "APFS", "Btrfs", "XFS", "ext", "UDF"
+            ]
         );
         for row in WRITERS {
             let target: Arc<dyn BlockTarget> = Arc::new(MemTarget::new(vec![0; 4096]));

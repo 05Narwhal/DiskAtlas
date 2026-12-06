@@ -33,6 +33,8 @@ mod bin_exfat_tests;
 mod bin_fat_tests;
 pub mod bin_items;
 mod bin_linux;
+#[cfg(test)]
+mod bin_udf_tests;
 mod bin_windows;
 #[cfg(test)]
 mod bin_windows_tests;
