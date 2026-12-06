@@ -5,7 +5,8 @@
 import glob, json, os, shutil, subprocess, sys
 
 B = r"X:\disk-atlas-testing"
-F3 = B + r"\y4-f\f3"
+F3 = os.environ.get("F3_DIR", B + r"\y4-f\f3")  # F3_DIR, F3_PREFIX: a later run of the same images (f3b-)
+PFX = os.environ.get("F3_PREFIX", "f3")
 q = B + r"\y4-queue"
 WRAP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wrap-vhd.py")
 os.makedirs(q, exist_ok=True)
@@ -30,13 +31,14 @@ def marked(files, under):
 
 for kind in ("4k", "128k"):
     name = f"f3-ref-exfat-{kind}"
+    qname = name.replace("f3", PFX, 1)
     ref = load(rf"{B}\y4-bases\ref-exfat-{kind}.expect.json")
     ours = load(rf"{F3}\{name}.expect.json")
     marked(ours["files"], "atlas/")
     mine = {o["path"] for o in ours["files"]}
     keep = [f for f in ref["files"] if f["path"] not in mine]
-    shutil.copyfile(rf"{F3}\{name}.vhd", rf"{q}\{name}.vhd")
-    save(name, {"name": name, "format": "exfat", "unit": "F3", "note": "a Windows-formatted reference written by atlas-exfat",
+    shutil.copyfile(rf"{F3}\{name}.vhd", rf"{q}\{qname}.vhd")
+    save(qname, {"name": qname, "format": "exfat", "unit": "F3", "note": "a Windows-formatted reference written by atlas-exfat",
                 "dirty": False, "files": keep + ours["files"], "absent": ref.get("absent", []) + ours["absent"]})
 
 
@@ -52,9 +54,9 @@ def wrap(src, name, note, ours):
 for kind in ("4k", "32k", "128k"):
     ours = load(rf"{F3}\f3-exfat-{kind}.expect.json")
     marked(ours["files"], "")
-    wrap(rf"{F3}\f3-exfat-{kind}.img", f"f3-mkfs-exfat-{kind}", "an mkfs.exfat image written by atlas-exfat", ours)
+    wrap(rf"{F3}\f3-exfat-{kind}.img", f"{PFX}-mkfs-exfat-{kind}", "an mkfs.exfat image written by atlas-exfat", ours)
 
-for img in sorted(glob.glob(rf"{F3}\cuts-replayed\cut-exfat-*-*.img")):
+for img in [] if PFX != "f3" else sorted(glob.glob(rf"{F3}\cuts-replayed\cut-exfat-*-*.img")):
     base = os.path.basename(img)[:-4]
     ours = load(rf"{F3}\cuts\{base}.expect.json")
     wrap(img, "f3-" + base, "a crash cut of atlas-exfat after fsck.exfat -y (the documented replay)", ours)
