@@ -631,6 +631,8 @@ mod tests {
         if cfg!(windows) {
             let shouted = PathBuf::from(image.to_string_lossy().to_uppercase());
             assert!(touches_open(&shouted, &open));
+            let verbatim = PathBuf::from(format!(r"\\?\{}", image.display()).to_uppercase());
+            assert!(touches_open(&verbatim, &open));
         }
         fs::remove_dir_all(&dir).unwrap();
     }

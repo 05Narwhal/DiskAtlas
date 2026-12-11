@@ -285,7 +285,7 @@ pub fn replace_conflict(
 /// without case.
 pub(crate) fn normal(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
-    let text = text.strip_prefix(r"\?\").unwrap_or(&text);
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
     if cfg!(windows) {
         PathBuf::from(text.to_lowercase())
     } else {
