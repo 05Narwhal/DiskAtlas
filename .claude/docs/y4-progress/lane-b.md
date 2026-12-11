@@ -292,3 +292,26 @@ For the next B5 session (the bar): build the pending-changes bar with U's compon
 
 NEXT: B5 (continue)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## B5: windows found again by name after a swap (2026-12-11, session 7; usage limit, the bar is still to do)
+
+Not finished. Done (commit after c8eb3a8, no Claude lines): `state/navigation.rs` `History::name_paths`, `History::rebase`, `resolve_names` (lookups cached by path prefix, a missing or non-folder name stops at the deepest folder still there, else the root) and `Navigation::rebase` (lookups on the background executor; the window keeps the old filesystem until they are done; only the last rebase's result is used). `swap_fs_in_windows` (F's `writing.rs`) rebases by name when `Sources::rebuilt_image(id)` (the writing's content is SquashFS or cramfs), so Enable, Apply, Discard and Turn writing off all go through it; `finish_disable` swaps before the writing entry goes; `Writing::content` is `pub(super)`. Every history entry of the source is rebased, not only the shown one, so a Back entry never keeps a reader id that would name another file in the rebuilt image. Test `a_rebase_finds_every_entry_again_by_its_names`. Gates: `cargo fmt --all`, `cargo clippy -p disk-atlas --all-targets --all-features -D warnings` clean, `cargo test -p disk-atlas --bin disk-atlas -- navigation rebuild` (16 pass). Advisor moment 1 taken; moment 3 not yet (the bar's commit takes it, with this change). `navigation.rs`: a line for lane U is still to write in `lane-u.md`.
+
+Checked for the next session: `PendingFs::lookup` interns on the way, so a nested path resolves on a fresh view; quitting through a window close goes through `confirm_quit_while_copying` (`app.rs`), the place for the pending question; `Request::Quit` (`main.rs:250`, a second process) and Settings' reset-and-quit call `cx.quit()` directly and drop pending changes (the image unchanged).
+
+For the next B5 session: `components/pending_bar.rs` (yours per the shared table): per window, observes its `Navigation` and `Sources`; a generic `Sources` state (count, label, busy, the action's label "Apply", so F8 adds "Burn"); Discard with `outline_button` and a question; Apply with a filled frame copied from `picker_bar.rs` `primary_frame`, through `apply_question` with Cancel first; "Applying N changes…" with a spinner while busy; fade and slide with `motion::timing_for` (reduced motion kept); placed beside `picker_bar` (`app.rs` ~1441); remove the `#[expect(dead_code)]` in `rebuild.rs`. Then the quit question, then drive the running window (subfolder, paste, new folder, rename, delete, Apply, Discard; dark and light screenshots; `check-linux.sh` and the extraction compare on the image the app rewrote), then advisor moment 3, then the large-image timing.
+
+**Open.**
+- missing: the pending-changes bar (U's components, Apply with `apply_question`, Discard, dark and light screenshots of the running window), a question on quit through a window close with changes pending, the whole path driven in the running window with `check-linux.sh` on the app's image, advisor moment 3 over this session's navigation change and the bar -> B5
+- missing: a line in `lane-u.md` about `Navigation::rebase` / `History::rebase` in `navigation.rs` -> B5
+- unverified: tab snapshots (`NavSnapshot`) of other tabs are not reached by `swap_fs_in_windows` (as before for every format) -> B5
+- unverified: rebuild time and memory of a large image (256 MiB cramfs, a SquashFS of some GiB) were not measured -> B5
+- unverified: Apply's replace on an image kept on a FAT, exFAT or network folder (measured on NTFS only; fails safely) -> B5
+- missing: explorer paths that give `create_file` no reopenable source are refused on these images (copies from another image volume as `Source::Volume`, an archive, a phone); a host file deleted or changed before Apply fails the Apply (original whole, list kept); copy within leaves out links and special files -> B5
+- unverified: rebuilding an image whose compressor is xz with BCJ filters or lzma with a changed dictionary (kernel cannot be tried here) -> Z
+- unverified: the Btrfs row in the running app -> Z
+- unverified: a SquashFS and a cramfs image opened in the running window (list, read, Properties; dark and light) -> Z
+- unverified: the app's recursive walkers on an image where a folder lists itself as a child -> Z
+
+NEXT: B5 (continue)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
