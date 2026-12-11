@@ -236,3 +236,87 @@ fn a_copy_that_names_no_source_is_refused_and_limits_are_refused_when_recorded()
     assert_eq!(fs.pending(), 0);
     assert!(fs.lookup(root, "blank").unwrap().is_none());
 }
+
+fn small_squashfs(name: &str) -> std::path::PathBuf {
+    let dir = scratch(name);
+    let image = dir.join("a.sqfs");
+    std::fs::write(
+        &image,
+        atlas_squashfs::testkit::encoded_small(atlas_squashfs::Compressor::Gzip),
+    )
+    .unwrap();
+    image
+}
+
+#[test]
+fn a_folder_whose_first_entries_are_gone_is_still_not_empty() {
+    use super::rebuild::{Change, ChangeList};
+    let image = small_squashfs("pending-notempty");
+    // An image whose folder `d` holds three files.
+    let mut list = ChangeList::new();
+    for n in ["f1", "f2", "f3"] {
+        let change = Change::AddFile {
+            parent: "d".into(),
+            name: n.into(),
+            mode: 0o644,
+            source: Source::Bytes(n.as_bytes().to_vec().into()),
+        };
+        list.record(RebuildFormat::Squashfs, change).unwrap();
+    }
+    rebuild_squashfs(&image, &list).unwrap();
+    let fs = overlay(&image, RebuildFormat::Squashfs);
+    let w = fs.writer().unwrap();
+    let d = find(&fs, fs.root(), "d");
+    let listed = list_dir(&fs, d);
+    // The first two in the image's own order go; one stays.
+    let mut stream = fs.read_dir(d).unwrap();
+    let mut batch = crate::fs::DirBatch::new();
+    stream.next_batch(&mut batch, 2).unwrap();
+    for e in batch.iter() {
+        w.remove(e.node).unwrap();
+    }
+    assert_eq!(list_dir(&fs, d).len(), listed.len() - 2);
+    assert!(matches!(w.remove(d), Err(Error::NotEmpty)));
+}
+
+#[test]
+fn a_copy_of_a_copy_names_the_file_where_it_is_now() {
+    let image = small_squashfs("pending-copycopy");
+    let fs = overlay(&image, RebuildFormat::Squashfs);
+    let w = fs.writer().unwrap();
+    let root = fs.root();
+    let b = w.clone_file(find(&fs, root, "a"), root, "b").unwrap();
+    w.rename(find(&fs, root, "a"), root, "a2").unwrap();
+    w.clone_file(b, root, "c").unwrap();
+    // A file made later under the old name must not be what `c` copies.
+    add(w, root, "a", Source::Bytes(b"other".to_vec().into()));
+    let shown = view(&fs);
+    let changes = fs.take_changes();
+    drop(fs);
+    rebuild_squashfs(&image, &changes).unwrap();
+    let rebuilt = mount(&image, RebuildFormat::Squashfs);
+    assert_eq!(view(&*rebuilt), shown);
+    assert_eq!(
+        read_file(&*rebuilt, "c"),
+        atlas_squashfs::testkit::pattern(9000)
+    );
+}
+
+#[test]
+fn an_id_held_across_discard_finds_nothing() {
+    let image = small_squashfs("pending-ids");
+    let fs = overlay(&image, RebuildFormat::Squashfs);
+    let w = fs.writer().unwrap();
+    let root = fs.root();
+    let a = find(&fs, root, "a");
+    let made = w.create_dir(root, "made", &NewTimes::default()).unwrap();
+    fs.discard();
+    assert!(matches!(fs.metadata(a), Err(Error::NotFound { .. })));
+    assert!(matches!(fs.metadata(made), Err(Error::NotFound { .. })));
+    assert!(w.remove(a).is_err());
+    assert_eq!(fs.pending(), 0);
+    // The image's items get new ids and read as before.
+    let again = find(&fs, root, "a");
+    assert_ne!(again, a);
+    assert_eq!(read_file(&fs, "a"), atlas_squashfs::testkit::pattern(9000));
+}

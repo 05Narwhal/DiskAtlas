@@ -299,8 +299,14 @@ impl PendingFs {
     #[must_use]
     pub fn take_changes(&self) -> ChangeList {
         let mut state = lock(&self.state);
-        let fresh = State::new(self.base.root());
-        std::mem::replace(&mut *state, fresh).changes
+        // Every id but the root's dies and none is given out again, so an id the explorer
+        // still holds (a selection, a listing in flight) finds nothing rather than another item.
+        for e in state.entries.iter_mut().skip(1) {
+            e.alive = false;
+        }
+        state.children.clear();
+        state.views.clear();
+        std::mem::take(&mut state.changes)
     }
 
     /// Forgets every recorded change (the bar's Discard).
@@ -357,8 +363,17 @@ impl PendingFs {
     fn is_empty_dir(&self, id: u64) -> Result<bool> {
         let mut stream = self.read_dir(NodeId(id))?;
         let mut batch = DirBatch::new();
-        stream.next_batch(&mut batch, 1)?;
-        Ok(batch.is_empty())
+        // A batch can come back empty with more to come (the image's first entries were
+        // removed or moved away), so list until an entry shows or the folder ends.
+        loop {
+            let progress = stream.next_batch(&mut batch, 64)?;
+            if !batch.is_empty() {
+                return Ok(false);
+            }
+            if progress == DirProgress::Done {
+                return Ok(true);
+            }
+        }
     }
 }
 
@@ -848,6 +863,8 @@ impl FileSystemWrite for PendingFs {
         self.check_new(new_parent.0, name)?;
         let mode = self.mode_of(node.0)?;
         let mut state = lock(&self.state);
+        // The overlay reads the copy from where the original's bytes are; the list names the
+        // original by its path now, which the in-order replay at Apply finds with these bytes.
         let (source, data_from, attrs_from) = match item {
             Item::Base(n) => (Source::Image(state.path(node.0)?), Some(n), None),
             Item::File {
@@ -859,7 +876,7 @@ impl FileSystemWrite for PendingFs {
             parent: state.path(new_parent.0)?,
             name: name.to_owned(),
             mode,
-            source: source.clone(),
+            source: Source::Image(state.path(node.0)?),
         };
         self.record(&mut state, change)?;
         let id = state.push(Entry {
