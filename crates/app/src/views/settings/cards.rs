@@ -501,6 +501,7 @@ impl SettingsView {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let flag = Arc::clone(&cancel);
+            let mine = Arc::clone(&cancel);
             let (review, sized) = cx
                 .background_spawn(async move {
                     clean::find_large_and_old(
@@ -514,7 +515,9 @@ impl SettingsView {
                 .await;
             let alive = this
                 .update(cx, |this, cx| {
-                    let alive = matches!(this.usage.cards.review, Some(ReviewState::Working));
+                    // A result of a review that was closed (and maybe reopened) is dropped.
+                    let alive = Arc::ptr_eq(&mine, &this.usage.cards.cancel)
+                        && matches!(this.usage.cards.review, Some(ReviewState::Working));
                     if alive {
                         this.usage.cards.review = Some(ReviewState::Ready {
                             review: Box::new(review),
@@ -536,6 +539,9 @@ impl SettingsView {
                 .background_spawn(async move { clean::find_duplicates(&sized, &cancel) })
                 .await;
             this.update(cx, |this, cx| {
+                if !Arc::ptr_eq(&mine, &this.usage.cards.cancel) {
+                    return;
+                }
                 if let Some(ReviewState::Ready {
                     review, hashing, ..
                 }) = &mut this.usage.cards.review
@@ -659,7 +665,11 @@ impl SettingsView {
             return;
         }
         self.usage.cards.detail = Some(category);
-        if !self.usage.cards.details.contains_key(&category) {
+        // A detail that found no index is tried again: the drives may be read by now.
+        if !matches!(
+            self.usage.cards.details.get(&category),
+            Some(DetailState::Working | DetailState::Ready(_))
+        ) {
             self.load_detail(category, cx);
         }
         cx.notify();

@@ -156,17 +156,18 @@ The previous session of this unit committed the page, the bar without tips and t
 
 - **Built:** the four squares under the list (Temp files, Disk Atlas data above the threshold, Recycle Bins, Large and old files) each with one confirmation that names what goes and a result line; the review (nothing preselected, deletes to the bin); a category row opens its detail (biggest folders and files, Open in Disk Atlas and Reveal; the Disk Atlas row lists its parts with their own Clear); the visible setting `storage.own_threshold` (default 2 GB); the old tips' dead code (`cleanup` groups, `recycle::load`) removed (§12.6).
 - **Found by driving it:** the review sat on "Looking..." for over 25 s on C: and X: because it hashed duplicates before showing anything. It is now two steps: large and old lists at once, duplicates joined when hashed. `pagefile.sys`, `hiberfil.sys` and `swapfile.sys` were offered as "large files"; they are left out. The threshold row sat on the page's heading with no gap; fixed.
-- **Seen in the running build** (non-elevated, lane profile, dark and light; `X:\disk-atlas-testing\y4-u\shots\u6h-a`, `u6j-review`, `u6l-review1` (the list), `u6m-temp` and `u6m-bins` (the two confirmations, cancelled), `u6n-top` and `u6n-cards` (light), `u6o-own`, `u6k-temp` (a category detail); driver `u6-shot.ps1`, new steps `sh:` (shot of the focused window) and `v:` (vertical wheel)). The confirmations were cancelled: no file of Julian's was deleted.
-- **Checks:** `cargo fmt --all --check`, `clippy -p disk-atlas -p disk-atlas-lib --all-targets --all-features -D warnings` and `clippy -p disk-atlas-lib --lib -D warnings` clean; `cargo test -p disk-atlas` (1453), `-p disk-atlas-lib --lib storage` pass.
-- **U7 is covered by this unit** (its design items 12.4 squares and details, 12.6 tips); what is left of it is the Open block below.
+- **Seen in the running build** (non-elevated, lane profile, dark and light; `X:\disk-atlas-testing\y4-u\shots\u6h-a`, `u6j-review`, `u6l-review1` (the list), `u6m-temp` and `u6m-bins` (the two confirmations, cancelled), `u6n-top` and `u6n-cards` (light), `u6o-own`, `u6k-temp` (a category detail); driver `u6-shot.ps1`, new steps `sh:` (shot of the focused window) and `v:` (vertical wheel)). The confirmations were cancelled: no file of Julian's was deleted. **The Disk Atlas data square was driven to the end** on the lane profile (threshold set to 100 MB, a 3 MB log made 30 days old): the square showed 3.0 MB, the confirmation listed thumbnails and the one old log, Clear removed them ("Cleaned up: 2 items removed", the square 0 bytes, the Kept on disk rows lower; `u6p-before`, `u6q-modal`, `u6r-after`).
+- **Advisor findings fixed:** a closed review's late result is dropped by comparing the request's flag with the current one (also for the duplicates); a category detail that found no index is looked for again on the next open.
+- **Checks:** `cargo fmt --all --check`, `clippy -p disk-atlas -p disk-atlas-lib --all-targets --all-features -D warnings` and `clippy -p disk-atlas-lib --lib -D warnings` clean; `cargo test -p disk-atlas` (1453) passed on four of five runs; the one failed run (12 s, load from the driven app) was not identified and three reruns were clean; `-p disk-atlas-lib --lib storage` passes.
+- **U7's squares, details and §12.6 were built here** (the previous session had left them uncommitted); U7 is left with what is carried to it from the 12-06 entry.
 
 **Open.**
-- missing: C:\Windows\Temp deleted through an elevation helper (design 12.4); built as "only what the running app may delete, the result line says what stayed" -> Julian e1211135926f05
-- unverified: a real delete from each square (Clean up, Empty, Clear, trashing a ticked review row) was not run, to keep Julian's data; the delete paths are unit-tested on scratch folders and the confirmations were driven -> Z
+- missing: C:\Windows\Temp deleted through an elevation helper (design 12.4); Julian chose "Keep as built" (only what the running app may delete, the result line says what stayed) -> Julian e1211135926f05
+- unverified: a real delete from the Temp, Recycle Bins and review squares was not run, to keep Julian's data (the confirmations were driven and cancelled; the delete paths are unit-tested on scratch folders) -> Z
 - unverified: the review's duplicates list appearing after the hashing, a category detail on an open disk's volume, and the fades watched in motion -> Z
 - unverified: macOS and Linux temp rules in the squares (written from the design's table, only Windows built) -> Z
 
 ```
-NEXT: U8 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane U -Unit U8)
+NEXT: U7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane U -Unit U7)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
