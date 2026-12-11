@@ -194,3 +194,6 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 ## From lane X (X4, 2026-12-11)
 - `components/sidebar.rs` `writing_mark`: the "Writing on" fade is keyed by the volume's source id instead of the row index (a row moved by an unplugged disk restarted its fade from nothing; Julian's "Fix now" on e1211143135f46), and the row's own id too (`("sidebar-row", index)` became the source id: gpui keys animation state by the whole id path). Keep both when touching the sidebar.
+
+## From lane F (F4, 2026-12-11)
+- `state/settings.rs` has two Int rows on the Disks page, `linux_owner.uid` and `linux_owner.gid` ("Owner for new files on Linux formats"), and `state/portable.rs` has `set_bin_context` (it passes the bin context to a portable device's volume). Both are F4's, in lane U's files: keep them if the Disks page or the portable state is reworked, and restyle the two rows with the page. Their dark and light screenshots are Z's, with the other F4 screens.

@@ -150,7 +150,8 @@ Done. The session before this one left everything committed. This one closed F4'
 - unverified: the app's unplugged-stick path (idle close, then pull) on a real removable FAT stick -> hand-check
 - unverified: exFAT's "grow a folder whose own entry has its primary in the last slot of a sector" message reaches the operation's failure text in the window -> Z
 - unverified: the freedesktop bin on real ext, XFS and Btrfs writers and the shared-format bin on a real UDF writer -> Z
-- unverified: `state/settings.rs` and `state/portable.rs` (lane U's files) got two Int rows and `set_bin_context`; U should restyle the rows if the Disks page changes -> U
+
+The note for lane U (the two `linux_owner.*` rows and `set_bin_context` in its files) is in `lane-u.md` "From lane F", not an open item: nothing is left undone there.
 
 ```
 NEXT: F5 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F5)
