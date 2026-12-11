@@ -221,7 +221,7 @@ Done (engine, `atlas-udf`):
 
 Done (app, this worktree): the UDF row's note now says a file cut mid rename can be left under both names, delete the one you do not want (true: `remove_name`); `write_offer` and `write_target` return `None` for an optical disk (a disc is written only by Burn; line in `lane-f.md` for F8). **Driven in the running app** (debug build, scratch profile `y4-x`, posted input by pid, shots `X:\disk-atlas-testing\y4-x\app\shots2\`): the volume menu offers "Enable writing…"; the confirmation, dark (`a3`), reads as written; rename, delete of `hello.txt` (a file with two names, Shift+Delete, by name) and a 1.5 MB paste worked (`b1` to `c3`); afterwards kernel mount, `udfinfo`, read-back and Windows chkdsk (`x4e-app-driven`) CLEAN. Delete to the bin on Windows is refused ("this volume has no Recycle Bin yet, and your Windows account is not known"): the app never builds a `BinContext`, F4's carried item (line in `lane-f.md`); Undo is not offered on a volume, as the XFS drive found. In shot `c3` the sidebar row's "Writing on" label was gone while the header still said "writing on" (refresh race or a real state loss: not looked into).
 
-FUZZ_RESULT
+**Fuzz** (`udf_write` with `remove_name` added, WSL, 620 s from the seeds and the earlier findings' regression inputs): 23 045 runs, no finding. (The run started before the last two lines of `remove_name` were rewritten as an indexing-free `match`; same logic, the tests and the 138 images ran on it.)
 
 **Open.**
 - unverified: the sidebar row lost its "Writing on" label after a paste while the volume header kept "writing on" (shot `c3`, a UDF image; not reproduced) -> U1
