@@ -320,3 +320,34 @@ fn an_id_held_across_discard_finds_nothing() {
     assert_ne!(again, a);
     assert_eq!(read_file(&fs, "a"), atlas_squashfs::testkit::pattern(9000));
 }
+
+/// Closing with changes recorded is refused (Turn writing off and eject keep the list), and
+/// nothing is recorded while Apply builds the image from the list.
+#[test]
+fn close_is_refused_with_changes_and_nothing_is_recorded_while_applying() {
+    let image = small_squashfs("pending-close");
+    let fs = overlay(&image, RebuildFormat::Squashfs);
+    let w = fs.writer().unwrap();
+    let root = fs.root();
+    w.close().unwrap();
+    w.create_dir(root, "made", &NewTimes::default()).unwrap();
+    let Err(Error::ReadOnly { reason }) = w.close() else {
+        panic!("closed with a change recorded");
+    };
+    assert!(reason.contains("1 change "), "{reason}");
+    fs.set_applying(true);
+    assert!(matches!(
+        w.create_dir(root, "later", &NewTimes::default()),
+        Err(Error::ReadOnly { .. })
+    ));
+    assert_eq!(fs.pending(), 1);
+    fs.set_applying(false);
+    RebuildFormat::from_name(fs.info().format.unwrap())
+        .unwrap()
+        .rebuild(&image, &fs.changes())
+        .unwrap();
+    let rebuilt = mount(&image, RebuildFormat::Squashfs);
+    assert!(rebuilt.lookup(rebuilt.root(), "made").unwrap().is_some());
+    fs.discard();
+    w.close().unwrap();
+}

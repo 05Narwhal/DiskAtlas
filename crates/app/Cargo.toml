@@ -93,6 +93,9 @@ gpui = { workspace = true, features = ["test-support"] }
 atlas-apfs = { workspace = true, features = ["test-util"] }
 # The FAT fixture volume for the copy test of the read-only and hidden flags (Y4 F4); already a workspace crate.
 atlas-fat = { workspace = true, features = ["test-util"] }
+# Sample SquashFS and cramfs images for the tests of writing them through the pending view (Y4 B5).
+atlas-cramfs = { workspace = true, features = ["test-util"] }
+atlas-squashfs = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

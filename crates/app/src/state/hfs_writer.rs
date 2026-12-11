@@ -34,6 +34,8 @@ use disk_atlas_lib::error::{Error, Result};
 use disk_atlas_lib::fs::bin::BinContext;
 use disk_atlas_lib::fs::bin_items::{BinEntry, Clash, Restored};
 use disk_atlas_lib::fs::ntfs::security::below::{Below, BelowReport, apply_below};
+use disk_atlas_lib::fs::pending::with_source;
+use disk_atlas_lib::fs::rebuild::Source;
 use disk_atlas_lib::fs::{
     Allowed, ApplySecurity, DirBatch, DirProgress, EntryFlags, FileAttributes, FileSystem,
     FileSystemWrite, LinkKind, NewFile, NewTimes, NodeId, NodeKind, SetTimes, Timestamp,
@@ -586,14 +588,19 @@ impl HfsWriter {
                         node
                     } else {
                         let len = item.size;
-                        let node = w.create_file(
-                            parent,
-                            name,
-                            &mut reader,
-                            len,
-                            &times,
-                            &mut sent_progress,
-                        )?;
+                        // A SquashFS or cramfs image records the file until Apply and reads it
+                        // again from here then (`pending::with_source`); other volumes ignore it.
+                        let source = Source::Host(item.path.clone());
+                        let node = with_source(source, || {
+                            w.create_file(
+                                parent,
+                                name,
+                                &mut reader,
+                                len,
+                                &times,
+                                &mut sent_progress,
+                            )
+                        })?;
                         if fat {
                             carry_fat_attributes(w, node, host.as_ref());
                         }

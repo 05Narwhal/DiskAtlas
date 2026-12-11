@@ -1,0 +1,530 @@
+// Disk Atlas - A cross-platform filesystem explorer.
+//
+// Copyright (C) 2026 Julian A. Loy.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//
+// See the LICENSE file for the full license text.
+
+//! Writing a SquashFS or cramfs image (`y4-writers.md` 8.3, Y4 B5): these formats are not
+//! changed in place. Enable writing mounts a [`PendingFs`] over a read mount of the image; the
+//! explorer writes to it as to any volume and every change is recorded and shown at once.
+//! **Apply** rebuilds the image file beside the original with the recorded changes and
+//! replaces it in one step; **Discard** forgets them. Turning writing off, ejecting and closing
+//! refuse while changes are recorded (the view's `close` says so), so nothing is lost or
+//! written without Apply.
+
+use disk_atlas_lib::fs::pending::PendingFs;
+use disk_atlas_lib::fs::rebuild::{RebuildFormat, remove_stale};
+use disk_atlas_lib::image::{self, ImageFormat};
+
+use super::writing::{WriteTarget, reopen_read_only, write_error_text};
+use super::{Arc, Content, Context, FileSystem, PortableWriter, SourceId, Sources, SourcesEvent};
+
+/// Why the image of `target` cannot be rebuilt, before the question: only a raw image file
+/// that is the volume and nothing else (a rebuild writes a bare image over the file, which
+/// would throw away a container's format or the other partitions). Reads only.
+pub(super) fn refusal(target: &WriteTarget) -> Option<String> {
+    let name = target.format;
+    match image::detect(&target.path) {
+        Ok(ImageFormat::Raw) => {}
+        Ok(_) => {
+            return Some(format!(
+                "Only a plain {name} image file can be written: this one is inside another \
+                 image format"
+            ));
+        }
+        Err(error) => return Some(write_error_text(&error)),
+    }
+    let file_len = match std::fs::metadata(&target.path) {
+        Ok(meta) => meta.len(),
+        Err(error) => return Some(error.to_string()),
+    };
+    if target.start != 0 || target.len != file_len {
+        return Some(format!(
+            "Only a {name} image file that holds the volume alone can be written: this one \
+             has other parts"
+        ));
+    }
+    None
+}
+
+/// The question and the detail of the alert before writing to a SquashFS or cramfs image is
+/// enabled: nothing is written until Apply, which rewrites the whole file.
+pub(super) fn confirm_text(label: &str, format: RebuildFormat) -> (String, String) {
+    (
+        format!("Enable writing to \u{201c}{label}\u{201d}?"),
+        format!(
+            "{} images are not changed in place. Disk Atlas keeps your changes in a list and \
+             shows them at once; nothing is written until you press Apply.\n\n{}",
+            format.name(),
+            format.confirmation()
+        ),
+    )
+}
+
+/// The format a mounted rebuild format is probed as.
+fn content_of(format: RebuildFormat) -> Content {
+    match format {
+        RebuildFormat::Squashfs => Content::Squashfs,
+        RebuildFormat::Cramfs => Content::Cramfs,
+    }
+}
+
+/// Mounts the image read-only from fresh bytes with the pending view over it. Blocking.
+fn open_view(
+    target: &WriteTarget,
+    format: RebuildFormat,
+    cache: &Arc<disk_atlas_lib::io::cache::ChunkCache>,
+) -> Result<Arc<PendingFs>, String> {
+    // The view records changes by path; the sidecar merge would hide `._` files it cannot
+    // record, so the view is over the image as it is.
+    let base = reopen_read_only(target, content_of(format), None, cache, false)?;
+    Ok(Arc::new(PendingFs::new(base, format)))
+}
+
+impl Sources {
+    /// Turns writing on for the SquashFS or cramfs image `id` (after the question): a
+    /// `.rebuild` a crash left is removed and the pending view is mounted.
+    pub(super) fn enable_rebuild(
+        &mut self,
+        id: SourceId,
+        target: WriteTarget,
+        format: RebuildFormat,
+        cx: &mut Context<Self>,
+    ) {
+        let cache = Arc::clone(&self.cache);
+        self.write_busy.insert(id);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let label = target.label.clone();
+            let opened = cx
+                .background_executor()
+                .spawn(async move {
+                    match remove_stale(&target.path) {
+                        Ok(true) => tracing::info!("removed a .rebuild left by a crash"),
+                        Ok(false) => {}
+                        Err(error) => tracing::warn!(%error, "a stale .rebuild stays"),
+                    }
+                    open_view(&target, format, &cache)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.write_busy.remove(&id);
+                match opened {
+                    Ok(view) => {
+                        let fs: Arc<dyn FileSystem> = view.clone();
+                        this.finish_enable(id, fs, content_of(format), Vec::new(), cx);
+                        if let Some(writing) = this.writing.get_mut(&id) {
+                            writing.rebuild = Some(view);
+                        }
+                    }
+                    Err(text) => {
+                        cx.emit(SourcesEvent::Notice {
+                            text: format!(
+                                "Could not enable writing to \u{201c}{label}\u{201d}: {text}"
+                            ),
+                            failed: true,
+                        });
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+#[expect(
+    dead_code,
+    reason = "the pending-changes bar (the next B5 session) calls these; driven by tests now"
+)]
+impl Sources {
+    /// The number of changes waiting for Apply on `id`, `None` when it is not a rebuilt image
+    /// under write (the pending-changes bar shows itself for `Some`).
+    pub fn pending_changes(&self, id: SourceId) -> Option<usize> {
+        self.writing
+            .get(&id)?
+            .rebuild
+            .as_ref()
+            .map(|view| view.pending())
+    }
+
+    /// The text of the question before Apply.
+    pub fn apply_question(&self, id: SourceId) -> Option<(String, String)> {
+        let view = self.writing.get(&id)?.rebuild.as_ref()?;
+        let label = self.write_label(id)?;
+        let n = view.pending();
+        Some((
+            format!(
+                "Apply {n} change{} to \u{201c}{label}\u{201d}?",
+                if n == 1 { "" } else { "s" }
+            ),
+            view.format().confirmation().to_owned(),
+        ))
+    }
+
+    /// Forgets the changes recorded on `id` (the bar's Discard): the image shows as it is.
+    pub fn discard_changes(&mut self, id: SourceId, cx: &mut Context<Self>) {
+        if self.write_busy.contains(&id) {
+            return;
+        }
+        let Some(view) = self.writing.get(&id).and_then(|w| w.rebuild.clone()) else {
+            return;
+        };
+        view.discard();
+        let fs: Arc<dyn FileSystem> = view;
+        self.swap_fs_in_windows(id, &fs, cx);
+        cx.emit(SourcesEvent::WritingChanged);
+        cx.notify();
+    }
+
+    /// Rebuilds the image of `id` with the recorded changes (after the user said yes), then
+    /// shows the new image with writing still on and nothing pending. The build runs on the
+    /// background executor while the view stays readable; changes are refused meanwhile. On a
+    /// failure the original is whole and the list is kept.
+    pub fn apply_changes(&mut self, id: SourceId, cx: &mut Context<Self>) {
+        if self.write_busy.contains(&id) {
+            return;
+        }
+        let (Some(view), Some(target)) = (
+            self.writing.get(&id).and_then(|w| w.rebuild.clone()),
+            self.write_target(id),
+        ) else {
+            return;
+        };
+        if view.pending() == 0 {
+            return;
+        }
+        let format = view.format();
+        let cache = Arc::clone(&self.cache);
+        view.set_applying(true);
+        let changes = view.changes();
+        self.write_busy.insert(id);
+        cx.emit(SourcesEvent::WritingChanged);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let label = target.label.clone();
+            let count = changes.len();
+            let old = Arc::clone(&view);
+            let done = cx
+                .background_executor()
+                .spawn(async move {
+                    let started = std::time::Instant::now();
+                    format
+                        .rebuild(&target.path, &changes)
+                        .map_err(|e| (false, write_error_text(&e)))?;
+                    tracing::info!(
+                        changes = count,
+                        ms = started.elapsed().as_millis() as u64,
+                        "image rebuilt"
+                    );
+                    // The file is the new image now: the old list must not be applied again.
+                    old.discard();
+                    open_view(&target, format, &cache).map_err(|text| (true, text))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.write_busy.remove(&id);
+                view.set_applying(false);
+                let text = match done {
+                    Ok(new) => {
+                        this.replace_view(id, new, cx);
+                        cx.emit(SourcesEvent::VolumeWritten(id));
+                        cx.emit(SourcesEvent::Notice {
+                            text: format!(
+                                "Applied {count} change{} to \u{201c}{label}\u{201d}.",
+                                if count == 1 { "" } else { "s" }
+                            ),
+                            failed: false,
+                        });
+                        None
+                    }
+                    Err((true, text)) => Some(format!(
+                        "The changes were applied to \u{201c}{label}\u{201d}, but it could not \
+                         be read again: {text}. Close the image and open it again."
+                    )),
+                    Err((false, text)) => Some(format!(
+                        "Could not apply the changes to \u{201c}{label}\u{201d}: {text}. The \
+                         image is unchanged and the changes are kept."
+                    )),
+                };
+                if let Some(text) = text {
+                    cx.emit(SourcesEvent::Notice { text, failed: true });
+                }
+                cx.emit(SourcesEvent::WritingChanged);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Puts the pending view `view` (over the rebuilt image) in place of the old one.
+    fn replace_view(&mut self, id: SourceId, view: Arc<PendingFs>, cx: &mut Context<Self>) {
+        let fs: Arc<dyn FileSystem> = view.clone();
+        let Some(writer) = PortableWriter::hfs(Arc::clone(&fs)) else {
+            return;
+        };
+        let Some(writing) = self.writing.get_mut(&id) else {
+            return;
+        };
+        writing.writer = writer;
+        writing.rebuild = Some(view);
+        if let Some(source) = self.items.iter_mut().find(|source| source.id == id) {
+            source.fs = Arc::clone(&fs);
+        }
+        self.swap_fs_in_windows(id, &fs, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::hfs_writer::HfsWriter;
+    use disk_atlas_lib::fs::{DirBatch, DirProgress, NodeId, NodeKind, Stream};
+    use disk_atlas_lib::io::file::FileSource;
+    use std::fmt::Write as _;
+    use std::path::{Path, PathBuf};
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("atlas-app-rebuild-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn mount(image: &Path, format: RebuildFormat) -> Arc<dyn FileSystem> {
+        let bytes = Arc::new(FileSource::open(image).unwrap());
+        match format {
+            RebuildFormat::Squashfs => {
+                Arc::new(disk_atlas_lib::fs::squashfs::mount(bytes).unwrap())
+            }
+            RebuildFormat::Cramfs => Arc::new(disk_atlas_lib::fs::cramfs::mount(bytes).unwrap()),
+        }
+    }
+
+    fn list(fs: &dyn FileSystem, dir: NodeId) -> Vec<(String, NodeId, NodeKind)> {
+        let mut stream = fs.read_dir(dir).unwrap();
+        let mut batch = DirBatch::new();
+        let mut out = Vec::new();
+        loop {
+            batch.clear();
+            let progress = stream.next_batch(&mut batch, 64).unwrap();
+            out.extend(batch.iter().map(|e| (e.name.to_owned(), e.node, e.kind)));
+            if progress == DirProgress::Done {
+                break;
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// The lines `b5/manifest.py` (tree) and `b5/manifest-x.py` (attributes) print.
+    fn manifest(fs: &dyn FileSystem, dir: NodeId, rel: &str, out: &mut String, xs: &mut String) {
+        let crc = disk_atlas_lib::fs::cramfs::crc32;
+        for (name, node, kind) in list(fs, dir) {
+            let path = format!("{rel}/{name}");
+            let meta = fs.metadata(node).unwrap();
+            let mode = meta.owner.map_or(0, |o| o.mode) & 0o7777;
+            let mut attrs = fs.xattrs(node).unwrap_or_default();
+            attrs.sort_by(|a, b| a.name.cmp(&b.name));
+            for a in attrs {
+                let v = fs.read_xattr(node, &a.name, 1 << 24).unwrap().unwrap();
+                writeln!(xs, "x {path} {} {} {:08x}", a.name, v.len(), crc(0, &v)).unwrap();
+            }
+            match kind {
+                NodeKind::Directory => {
+                    writeln!(out, "d {path} {mode:o}").unwrap();
+                    manifest(fs, node, &path, out, xs);
+                }
+                NodeKind::Symlink => {
+                    writeln!(out, "l {path} {}", meta.link_target.unwrap()).unwrap();
+                }
+                NodeKind::File => {
+                    let src = fs.open(node, Stream::Data).unwrap();
+                    let mut data = vec![0u8; usize::try_from(src.len()).unwrap()];
+                    src.read_at(0, &mut data).unwrap();
+                    writeln!(
+                        out,
+                        "f {path} {mode:o} {} {:08x}",
+                        data.len(),
+                        crc(0, &data)
+                    )
+                    .unwrap();
+                }
+                NodeKind::Other => writeln!(out, "o {path}").unwrap(),
+            }
+        }
+    }
+
+    fn manifest_of(fs: &dyn FileSystem) -> (String, String) {
+        let (mut out, mut xs) = (String::new(), String::new());
+        manifest(fs, fs.root(), "", &mut out, &mut xs);
+        (out, xs)
+    }
+
+    /// Host files to copy in: one spanning blocks with a tail, a folder with a file and an
+    /// empty folder.
+    fn host_files(dir: &Path) -> Vec<PathBuf> {
+        let big: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(dir.join("host.bin"), big).unwrap();
+        let folder = dir.join("hostdir");
+        std::fs::create_dir_all(folder.join("empty")).unwrap();
+        std::fs::write(
+            folder.join("inner.txt"),
+            b"inner file from the host\n".repeat(200),
+        )
+        .unwrap();
+        vec![dir.join("host.bin"), folder]
+    }
+
+    /// The explorer's own write path (`HfsWriter`: copy in, new folder, rename and move, copy
+    /// within, delete) on the pending view of `image`, then Apply. Returns the view's manifest
+    /// before Apply and the rebuilt image's after it.
+    fn drive(
+        image: &Path,
+        format: RebuildFormat,
+        host: &[PathBuf],
+    ) -> ((String, String), (String, String)) {
+        let view = Arc::new(PendingFs::new(mount(image, format), format));
+        let fs: Arc<dyn FileSystem> = view.clone();
+        let w = HfsWriter::new(Arc::clone(&fs)).unwrap();
+        let root = fs.root();
+        let before = list(fs.as_ref(), root);
+        let report = w.copy_in(root, host, &|_| true).unwrap();
+        assert_eq!(report.names.len(), host.len());
+        let made = w.create_folder(root, "New folder").unwrap();
+        let files: Vec<_> = before.iter().filter(|e| e.2 == NodeKind::File).collect();
+        let folders: Vec<_> = before
+            .iter()
+            .filter(|e| e.2 == NodeKind::Directory)
+            .collect();
+        if let Some((name, node, _)) = files.first() {
+            w.rename(*node, made, &format!("moved-{name}")).unwrap();
+        }
+        if let Some((name, node, _)) = folders.first() {
+            w.copy_within(made, &[(*node, name.clone())], &|_| true)
+                .unwrap();
+        }
+        if let Some((_, node, _)) = files.get(1) {
+            w.delete(&[*node]).unwrap();
+        }
+        if let Some((_, node, _)) = folders.get(1) {
+            w.delete(&[*node]).unwrap();
+        }
+        assert!(view.pending() > 0);
+        let seen = manifest_of(fs.as_ref());
+        // Closing with changes pending is refused: the list stays.
+        assert!(w.close().is_err());
+        format.rebuild(image, &view.changes()).unwrap();
+        view.discard();
+        w.close().unwrap();
+        (seen, manifest_of(mount(image, format).as_ref()))
+    }
+
+    #[test]
+    fn changes_made_through_the_explorers_writer_are_in_the_rebuilt_image() {
+        let dir = scratch("drive");
+        let host = host_files(&dir);
+        let sq = dir.join("a.sqfs");
+        std::fs::write(
+            &sq,
+            atlas_squashfs::testkit::encoded_small(atlas_squashfs::Compressor::Gzip),
+        )
+        .unwrap();
+        let cr = dir.join("a.cramfs");
+        std::fs::write(&cr, atlas_cramfs::testkit::image(&Default::default())).unwrap();
+        for (image, format) in [(sq, RebuildFormat::Squashfs), (cr, RebuildFormat::Cramfs)] {
+            let (seen, rebuilt) = drive(&image, format, &host);
+            assert_eq!(seen, rebuilt, "{format:?}");
+            assert!(
+                rebuilt.0.contains("f /host.bin 644 300000") || rebuilt.0.contains("f /host.bin ")
+            );
+            assert!(rebuilt.0.contains("d /hostdir/empty "));
+            assert!(rebuilt.0.contains("d /New folder "));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Every B0 image changed through the explorer's writer and rebuilt, with our manifest of
+    /// the result, under `b5/app-chg` for `b5/changes-check.sh b5/app-chg` (WSL, as root).
+    #[test]
+    #[ignore = "needs the B0 images; writes under X:/disk-atlas-testing/y4-b/b5/app-chg"]
+    fn b0_images_changed_through_the_explorers_writer() {
+        let base = Path::new("X:/disk-atlas-testing/y4-b");
+        let out = base.join("b5/app-chg");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let host_dir = scratch("b0-host");
+        let host = host_files(&host_dir);
+        let mut n = 0;
+        for (sub, ext, format) in [
+            ("squashfs", "sqfs", RebuildFormat::Squashfs),
+            ("cramfs", "cramfs", RebuildFormat::Cramfs),
+        ] {
+            let mut images: Vec<_> = std::fs::read_dir(base.join("images").join(sub))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|e| e == ext))
+                .collect();
+            images.sort();
+            for src in images {
+                let name = src.file_name().unwrap().to_string_lossy().into_owned();
+                let image = out.join(&name);
+                std::fs::copy(&src, &image).unwrap();
+                let (seen, rebuilt) = drive(&image, format, &host);
+                assert_eq!(seen, rebuilt, "{name}");
+                std::fs::write(out.join(format!("{name}.txt")), &rebuilt.0).unwrap();
+                std::fs::write(out.join(format!("{name}.x.txt")), &rebuilt.1).unwrap();
+                n += 1;
+            }
+        }
+        assert!(n >= 27, "{n} images");
+        std::fs::remove_dir_all(&host_dir).unwrap();
+    }
+
+    #[test]
+    fn squashfs_and_cramfs_are_offered_writing_on_image_files_only() {
+        use super::super::SourceGroup;
+        use super::super::writing::{OfferFacts, WriteOffer, write_offer};
+        for format in ["SquashFS", "cramfs"] {
+            let facts = |group| OfferFacts {
+                format: Some(format),
+                browsable: true,
+                snapshot: false,
+                group,
+                writing: false,
+                busy: false,
+                helper: true,
+            };
+            assert_eq!(
+                write_offer(&facts(SourceGroup::DiskImages)),
+                WriteOffer::Enable
+            );
+            let WriteOffer::Blocked(why) = write_offer(&facts(SourceGroup::Disks)) else {
+                panic!("{format} on a disk was offered writing");
+            };
+            assert!(why.contains("image file"), "{why}");
+        }
+    }
+
+    #[test]
+    fn the_question_says_nothing_is_written_until_apply_and_that_the_file_is_rewritten() {
+        let (question, detail) = confirm_text("tools", RebuildFormat::Squashfs);
+        assert_eq!(question, "Enable writing to \u{201c}tools\u{201d}?");
+        assert!(detail.contains("nothing is written until you press Apply"));
+        assert!(detail.contains("rewrites the whole SquashFS image"));
+        let (_, detail) = confirm_text("boot", RebuildFormat::Cramfs);
+        assert!(detail.contains("same byte order"));
+    }
+}

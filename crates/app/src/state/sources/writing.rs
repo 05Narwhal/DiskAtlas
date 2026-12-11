@@ -29,6 +29,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use disk_atlas_lib::crypt::bitlocker;
+use disk_atlas_lib::fs::pending::PendingFs;
+use disk_atlas_lib::fs::rebuild::RebuildFormat;
 use disk_atlas_lib::fs::writable::{
     ApfsWrite, apfs_pick_volume, apfs_write_check, local_utc_offset_secs, mount_apfs_writable,
     mount_bitlocker_writable_as, mount_writable, open_image_writable, unlock_bitlocker_writable,
@@ -63,6 +65,9 @@ pub(super) struct Writing {
     /// BitLocker: the decrypted volume, read-only, with its own keys. Turning writing off
     /// mounts it again, so the volume stays unlocked without the password.
     reader: Option<Arc<dyn BlockSource>>,
+    /// SquashFS and cramfs: the pending view whose changes Apply rebuilds the image with
+    /// (`y4-writers.md` 8.3, `super::rebuild`).
+    pub(super) rebuild: Option<Arc<PendingFs>>,
 }
 
 /// An APFS container open for writing (Y3 A7, `y3-apfs-write.md` section 2): one writer for
@@ -240,13 +245,23 @@ pub fn write_offer(facts: &OfferFacts<'_>) -> WriteOffer {
     if !facts.browsable {
         return WriteOffer::Blocked("This volume cannot be read, so it cannot be written".into());
     }
-    if !facts
-        .format
-        .is_some_and(|format| writable_formats().contains(&format))
+    let rebuilt = facts.format.and_then(RebuildFormat::from_name);
+    if rebuilt.is_none()
+        && !facts
+            .format
+            .is_some_and(|format| writable_formats().contains(&format))
     {
         return WriteOffer::Blocked(format!(
             "Disk Atlas writes {} volumes only",
             writable_formats().join(", ")
+        ));
+    }
+    if let Some(format) = rebuilt
+        && facts.group != SourceGroup::DiskImages
+    {
+        return WriteOffer::Blocked(format!(
+            "Only a {} image file can be written (Disk Atlas rebuilds the file)",
+            format.name()
         ));
     }
     match facts.group {
@@ -491,6 +506,9 @@ impl VolumeKind {
 
 /// The alert for the volume `found` describes.
 pub fn confirm_text_for(label: &str, found: &Preflight) -> (String, String) {
+    if let Some(format) = found.rebuild {
+        return super::rebuild::confirm_text(label, format);
+    }
     let (question, mut detail) = match found.kind {
         VolumeKind::Ext => confirm_text_ext(label, found.unmount),
         VolumeKind::Xfs => confirm_text_xfs(label, found.unmount),
@@ -538,13 +556,13 @@ pub fn write_error_text(error: &Error) -> String {
 
 /// Where the bytes of a volume are, for opening them again.
 #[derive(Clone)]
-struct WriteTarget {
-    path: PathBuf,
-    group: SourceGroup,
-    start: u64,
-    len: u64,
-    label: SharedString,
-    format: &'static str,
+pub(super) struct WriteTarget {
+    pub(super) path: PathBuf,
+    pub(super) group: SourceGroup,
+    pub(super) start: u64,
+    pub(super) len: u64,
+    pub(super) label: SharedString,
+    pub(super) format: &'static str,
     system: Option<super::SystemKind>,
     /// The volume is BitLocker that Disk Atlas unlocked: `format` is what is inside, and
     /// the bytes on the disk are encrypted.
@@ -568,6 +586,8 @@ pub struct Preflight {
     pub snapshots: bool,
     /// The platform's note about unmounting the disk, for a volume on a disk.
     pub unmount: Option<&'static str>,
+    /// The image is SquashFS or cramfs: changes are kept until Apply rebuilds the file.
+    pub rebuild: Option<RebuildFormat>,
 }
 
 /// Opens the disk or image at `path` for reading, as the app first did. Blocking.
@@ -593,6 +613,11 @@ fn open_disk_read(
 /// Opens for reading only. Blocking.
 fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Preflight {
     let mut found = Preflight::default();
+    if let Some(format) = RebuildFormat::from_name(target.format) {
+        found.rebuild = Some(format);
+        found.refused = super::rebuild::refusal(target);
+        return found;
+    }
     if target.group == SourceGroup::DiskImages
         && let Err(refusal) = disk_atlas_lib::fs::writable::image_write_check(&target.path)
         && matches!(refusal, Error::ReadOnly { .. })
@@ -1025,7 +1050,7 @@ fn remount(volumes: &[PathBuf]) {
 
 /// Mounts the volume read-only again, from fresh bytes (a new cache key, so nothing that was
 /// read before the writes is served). Blocking.
-fn reopen_read_only(
+pub(super) fn reopen_read_only(
     target: &WriteTarget,
     content: Content,
     helper: Option<Arc<HelperSession>>,
@@ -1235,7 +1260,7 @@ impl Sources {
         source.format.as_ref().map(SharedString::as_str)
     }
 
-    fn write_target(&self, id: SourceId) -> Option<WriteTarget> {
+    pub(super) fn write_target(&self, id: SourceId) -> Option<WriteTarget> {
         let source: &Source = self.source(id)?;
         let SourceKind::Volume { disk, start, len } = source.kind else {
             return None;
@@ -1247,6 +1272,7 @@ impl Sources {
         let format = writable_formats()
             .iter()
             .copied()
+            .chain([RebuildFormat::Squashfs, RebuildFormat::Cramfs].map(RebuildFormat::name))
             .find(|name| self.format_to_write(source) == Some(*name))?;
         Some(WriteTarget {
             path: disk.path.clone(),
@@ -1289,6 +1315,10 @@ impl Sources {
             // The password is not kept after unlocking: it is asked again, and
             // `submit_write_password` goes on from there.
             self.ask_write_password(id, cx);
+            return;
+        }
+        if let Some(format) = RebuildFormat::from_name(target.format) {
+            self.enable_rebuild(id, target, format, cx);
             return;
         }
         let helper = DeviceAccess::live_session(cx);
@@ -1413,7 +1443,7 @@ impl Sources {
         .detach();
     }
 
-    fn finish_enable(
+    pub(super) fn finish_enable(
         &mut self,
         id: SourceId,
         fs: Arc<dyn FileSystem>,
@@ -1442,6 +1472,7 @@ impl Sources {
                 container: None,
                 counted: Arc::default(),
                 reader: None,
+                rebuild: None,
             },
         );
         if first_ntfs {
@@ -1735,6 +1766,7 @@ impl Sources {
                 container: Some(Arc::clone(&handle)),
                 counted: Arc::default(),
                 reader: None,
+                rebuild: None,
             },
         );
         self.swap_fs_in_windows(id, &fs, cx);
@@ -1954,7 +1986,7 @@ impl Sources {
 
     /// Points every window that shows `id` at its new filesystem, and has it list its folder
     /// again.
-    fn swap_fs_in_windows(
+    pub(super) fn swap_fs_in_windows(
         &mut self,
         id: SourceId,
         fs: &Arc<dyn FileSystem>,
@@ -2052,6 +2084,7 @@ mod tests {
             container: Some(Arc::clone(handle)),
             counted: Arc::default(),
             reader: None,
+            rebuild: None,
         };
         (writing, fs)
     }

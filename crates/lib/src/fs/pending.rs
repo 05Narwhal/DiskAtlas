@@ -35,6 +35,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use atlas_fs_core::error::{Error, Result};
@@ -264,6 +265,8 @@ pub struct PendingFs {
     base: Arc<dyn FileSystem>,
     format: RebuildFormat,
     state: Arc<Mutex<State>>,
+    /// Apply is building the new image from the recorded list: nothing more is recorded.
+    applying: AtomicBool,
 }
 
 impl PendingFs {
@@ -274,7 +277,14 @@ impl PendingFs {
             base,
             format,
             state,
+            applying: AtomicBool::new(false),
         }
+    }
+
+    /// Marks Apply as running (true) or done (false). While it runs every change is refused,
+    /// so nothing is recorded that the image being built would leave out.
+    pub fn set_applying(&self, applying: bool) {
+        self.applying.store(applying, Ordering::Release);
     }
 
     /// The format the image is rebuilt as.
@@ -356,6 +366,11 @@ impl PendingFs {
     }
 
     fn record(&self, state: &mut State, change: Change) -> Result<()> {
+        if self.applying.load(Ordering::Acquire) {
+            return Err(Error::ReadOnly {
+                reason: "the image's changes are being applied".into(),
+            });
+        }
         state.changes.record(self.format, change)
     }
 
@@ -898,7 +913,21 @@ impl FileSystemWrite for PendingFs {
         Ok(NodeId(id))
     }
 
+    /// Refuses while changes are recorded: they reach the image only through Apply, and
+    /// closing would lose them (Turn writing off and eject say so and stay as they are).
     fn close(&self) -> Result<()> {
-        Ok(())
+        match self.pending() {
+            0 => Ok(()),
+            n => Err(Error::ReadOnly {
+                reason: format!(
+                    "{n} change{} to this {} image {} not applied yet: apply or discard {} first",
+                    if n == 1 { "" } else { "s" },
+                    self.format.name(),
+                    if n == 1 { "is" } else { "are" },
+                    if n == 1 { "it" } else { "them" },
+                )
+                .into(),
+            }),
+        }
     }
 }

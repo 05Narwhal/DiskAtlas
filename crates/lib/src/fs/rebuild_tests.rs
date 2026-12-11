@@ -172,6 +172,31 @@ fn a_squashfs_image_is_rebuilt_with_the_changes() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The app keeps its read mount of the image (opened by `image::open`, as for any image) while
+/// Apply replaces the file: the replace must succeed with that handle open, and the old mount
+/// keeps reading the old bytes until it is let go (measured for Windows, B5 session 6).
+#[test]
+fn apply_replaces_the_image_while_the_read_mount_is_open() {
+    let dir = scratch("open");
+    let image = dir.join("a.sqfs");
+    std::fs::write(
+        &image,
+        atlas_squashfs::testkit::encoded_small(atlas_squashfs::Compressor::Gzip),
+    )
+    .unwrap();
+    let opened = crate::image::open(&image).unwrap();
+    let old = atlas_squashfs::mount(opened.source.clone()).unwrap();
+    let before = read_file(&old, "a");
+    rebuild_squashfs(&image, &changes()).unwrap();
+    assert!(!rebuild_path(&image).exists());
+    // The old mount still reads what it read; the file on disk is the new image.
+    assert_eq!(read_file(&old, "a"), before);
+    let new = atlas_squashfs::mount(Arc::new(FileSource::open(&image).unwrap())).unwrap();
+    assert_eq!(read_file(&new, "a"), vec![7u8; 6000]);
+    drop((old, opened, new));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn a_cramfs_image_is_rebuilt_with_the_changes() {
     let dir = scratch("cram");

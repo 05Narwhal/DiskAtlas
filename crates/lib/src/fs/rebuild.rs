@@ -151,6 +151,23 @@ pub enum RebuildFormat {
 }
 
 impl RebuildFormat {
+    /// The format a mounted volume of this name is rebuilt as (`FileSystem::info().format`),
+    /// `None` for a format that is written in place or not at all.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Squashfs, Self::Cramfs]
+            .into_iter()
+            .find(|format| format.name() == name)
+    }
+
+    /// Rebuilds the image at `original` with `changes` (see [`apply_atomically`]).
+    pub fn rebuild(self, original: &Path, changes: &ChangeList) -> Result<()> {
+        match self {
+            Self::Squashfs => rebuild_squashfs(original, changes),
+            Self::Cramfs => rebuild_cramfs(original, changes),
+        }
+    }
+
     /// The format name the mounted volume gives (`FileSystem::info().format`).
     #[must_use]
     pub fn name(self) -> &'static str {
