@@ -157,3 +157,30 @@ The note for lane U (the two `linux_owner.*` rows and `set_bin_context` in its f
 NEXT: F5 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F5)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## F5: Linux and macOS disks (2026-12-11), PARTLY DONE, hand-off at the usage limit
+
+Built, not yet driven. Uncommitted work is committed on `y4-f-fat` (not on `dev` yet).
+
+- Guard (`io/device/write_guard.rs`): data partitions (GPT basic data and Linux data, MBR 01/04/06/07/0B/0C/0E/83) are accepted when the content probe names a format with a writer row (`fs::writable::has_writer`) or BitLocker; NTFS/BitLocker by OEM id as before; APFS only in its own type; ESP, MSR, swap and the rest are never written. A bare disk is accepted whole with an HFS signature or a writable volume (superfloppy FAT/exFAT, UDF). The head read is `PROBE_BYTES`. 20 guard tests pass, including a superfloppy FAT32 boot sector, which `atlas_partition::read` does not take for an MBR.
+- Linux `list()` (`sysfs.rs` pure part + `linux.rs`): `/sys/block`, loop devices with a backing file (not snaps), no ram/zram/dm/md/nbd, optical for `sr*` or SCSI type 5, `/dev/disk/by-id` as the new `DeviceInfo::stable_path`. Hot-plug uses the app's existing poll of `list()` instead of inotify (sysfs sends no inotify events). macOS `list()` from `diskutil list -plist physical` + `info -plist` (`mounts.rs` `plist_value`, `macos_device_info`).
+- Opens are `posix::Access::{Read, ReadAsked, Write}`: a background read never raises polkit or `authopen` (the startup scan used to ask once per disk); Enable writing's guard read and the write open may ask. udisks unmount with no system bus says "unmount it first".
+- Drive test `io/device/drive_tests.rs` (ignored; loop device under `/var/tmp/y4-f5`, or a disk with the test GPT GUID), `tools/y4/f5-drive.sh` (20 cases: HFS, HFS+, HFSX, NTFS, APFS, FAT12/16/32 GPT/MBR/bare, exFAT GPT/bare, ext2/3/4 GPT/MBR, XFS, Btrfs, UDF GPT/bare; mounted-refusal on ext4), `tools/y4/f5-vhd.sh` + `tools/y4/wsl-mount.ps1` (the `wsl --mount --bare` VHD). WSL build shell: `X:/disk-atlas-testing/y4-f/f5-linux-build.sh` (workspace shell `/home/julian/y4f5-ws` with an `X:` link), macOS type-check `f5-macos-check.sh` (stand-in C compiler).
+- Windows: `cargo test -p disk-atlas-lib --lib` 750 passed; lib clippy (with and without features) clean; workspace clippy `--all-targets --all-features` reported **1 warning** (not read yet).
+- Admin job e1211155950168 (To Go `chkdsk /f /x` replay on an unlocked copy + check-win on every `f4-cut-togo-*`): queued, result not read.
+- Advisor: one call (after the reading).
+
+**Open.**
+- missing: read and fix the 1 workspace clippy warning; `cargo fmt --check`; commit-time advisor call (moment 3) for the guard -> F5
+- missing: run `f5-linux-build.sh` (test binary, `clippy --no-deps`), then `f5-drive.sh` as root on all 20 cases, `f5-vhd.sh make` + `wsl-mount.ps1` (copy it under `X:\disk-atlas-testing\y4-f\` for the admin runner, binary path argument), `f5-macos-check.sh` -> F5
+- missing: design "Changes during build" F5 lines; rebase and fast-forward onto `dev` -> F5
+- unverified: `f4-cut-togo-exfat-fail-3` after `chkdsk /f /x` and `f4-cut-togo-fat32-fail-6`: read the reports of e1211155950168 (`X:\disk-atlas-testing\y4-f\win\chkdsk-fix5.log`, the queue's `.result.json`) -> F5
+- unverified: WSLg screenshot of the Disks section listing loop devices (needs a Linux app build) -> F5
+- unverified: macOS listing, unmount and `authopen` not driven (no Mac) -> hand-check
+- unverified: udisks2 unmount/remount and polkit prompts (WSL has no systemd or system bus) -> hand-check
+- unverified: the WSL toolchain (nightly 1.102) clippy flags `atlas-hfsplus` `write.rs:2491` (needless borrow) -> F5
+
+```
+NEXT: F5 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F5 -Resume)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```

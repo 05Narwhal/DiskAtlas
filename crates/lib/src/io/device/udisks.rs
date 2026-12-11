@@ -94,7 +94,11 @@ fn block_proxy<'a>(
 /// same as the direct open (udisks2's own text for `flags` was not checked
 /// against a running daemon: an error here refuses writing, it never opens
 /// a device without the claim).
-pub(super) fn open_device(device: &Path, write: bool) -> Result<File> {
+///
+/// `interactive` false adds `auth.no_user_interaction`: polkit then never
+/// shows a dialog and refuses when it would need one (the listing and the
+/// background scan read with it; only a user's own action may ask).
+pub(super) fn open_device(device: &Path, write: bool, interactive: bool) -> Result<File> {
     let op = if write {
         "opening for writing"
     } else {
@@ -105,6 +109,9 @@ pub(super) fn open_device(device: &Path, write: bool) -> Result<File> {
     let proxy = block_proxy(&connection, &object, "org.freedesktop.UDisks2.Block")
         .map_err(|e| map_error(op, device, &e))?;
     let mut options: HashMap<&str, Value<'_>> = HashMap::new();
+    if !interactive {
+        options.insert("auth.no_user_interaction", Value::from(true));
+    }
     let mode = if write {
         let flags = (OFlags::EXCL | OFlags::SYNC).bits().cast_signed();
         options.insert("flags", Value::from(flags));
@@ -118,11 +125,24 @@ pub(super) fn open_device(device: &Path, write: bool) -> Result<File> {
     Ok(File::from(std::os::fd::OwnedFd::from(fd)))
 }
 
+/// The refusal when there is no system bus to reach udisks2 over.
+fn no_bus(device: &Path) -> Error {
+    Error::ReadOnly {
+        reason: format!(
+            "{} is mounted and this system has no udisks2 to unmount it: unmount it first",
+            device.display()
+        )
+        .into(),
+    }
+}
+
 /// `Filesystem.Unmount` on one volume (no force).
 pub(super) fn unmount(device: &Path) -> Result<()> {
     let object = object_path(device)?;
     let map = |e: zbus::Error| map_error("unmounting", device, &e);
-    let connection = Connection::system().map_err(map)?;
+    // No system bus (a container, WSL without systemd): nothing can unmount
+    // for us, so the person does it (writers §9).
+    let connection = Connection::system().map_err(|_| no_bus(device))?;
     let proxy =
         block_proxy(&connection, &object, "org.freedesktop.UDisks2.Filesystem").map_err(map)?;
     let options: HashMap<&str, Value<'_>> = HashMap::new();

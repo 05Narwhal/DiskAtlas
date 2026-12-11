@@ -28,6 +28,8 @@ use std::path::{Path, PathBuf};
 use crate::error::Result;
 use crate::io::block::{BlockSource, BlockTarget};
 
+#[cfg(all(test, target_os = "linux"))]
+mod drive_tests;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -36,6 +38,8 @@ mod macos;
 mod mounts;
 #[cfg(unix)]
 mod posix;
+#[cfg(any(target_os = "linux", test))]
+mod sysfs;
 #[cfg(target_os = "linux")]
 mod udisks;
 #[cfg(target_os = "windows")]
@@ -66,6 +70,11 @@ pub struct DeviceInfo {
     /// Media is in the drive. Always true for a fixed disk; false for an
     /// empty optical drive, which is listed with size 0 and sector size 2048.
     pub media_present: bool,
+    /// A name for the disk that stays the same across plugs and boots, when
+    /// the system keeps one: Linux's `/dev/disk/by-id/…` link (Y4 F5).
+    /// `None` on Windows and macOS, whose [`path`](Self::path) is what they
+    /// offer.
+    pub stable_path: Option<PathBuf>,
 }
 
 /// The bus a storage device is attached to, for the sidebar icon.
@@ -92,12 +101,27 @@ pub enum Bus {
 ///
 /// A disk that cannot be queried, has no media, or reports an unusable
 /// sector size is left out rather than failing the whole list.
+///
+/// **Linux** (Y4 F5) reads `/sys/block` (RAM disks, device-mapper and MD
+/// volumes and snap loop devices are left out; a loop device with a backing
+/// file is listed, which is how a disk image attached with `losetup` shows),
+/// and the stable name from `/dev/disk/by-id`. **macOS** asks `diskutil` for
+/// the whole physical disks. Plugs and unplugs are seen by listing again: the
+/// app does that every few seconds, and a listing reads only small text files.
 pub fn list() -> Result<Vec<DeviceInfo>> {
     #[cfg(target_os = "windows")]
     {
         windows::list()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::list()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::list()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         Ok(Vec::new())
     }

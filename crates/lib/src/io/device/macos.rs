@@ -42,9 +42,9 @@ use rustix::net::{
     recvmsg, socketpair,
 };
 
-use super::MountedVolume;
 use super::mounts::{self, MAX_LISTING};
-use super::posix::{Geometry, mounted_refusal};
+use super::posix::{Access, Geometry, mounted_refusal};
+use super::{DeviceInfo, MountedVolume};
 use crate::error::{Error, IoContext, Result};
 
 const AUTHOPEN: &str = "/usr/libexec/authopen";
@@ -105,6 +105,36 @@ pub(super) fn geometry(path: &Path) -> Result<Geometry> {
     Geometry::checked(len, sector).map_err(|e| Error::io(context("opening", path), e))
 }
 
+/// Most whole disks asked about: a bound against a broken `diskutil` answer.
+const MAX_DISKS: usize = 256;
+
+/// Every whole physical disk, from `diskutil list -plist physical` and one
+/// `diskutil info -plist` each (Y4 F5; built from `diskutil(8)` and not
+/// driven, like the rest of this file). A disk `diskutil` cannot describe is
+/// left out; synthesized APFS disks and attached images are not physical and
+/// are not listed (their store or image file is what is opened).
+pub(super) fn list() -> Result<Vec<DeviceInfo>> {
+    let here = Path::new("/dev");
+    let xml = run(DISKUTIL, &["list", "-plist", "physical"], here, "listing")?;
+    let ids = match mounts::plist_value(&xml, "WholeDisks") {
+        Some(mounts::PlistValue::Strings(ids)) => ids,
+        _ => Vec::new(),
+    };
+    let mut listed: Vec<(u64, DeviceInfo)> = Vec::new();
+    for id in ids.iter().take(MAX_DISKS) {
+        let node = format!("/dev/{id}");
+        let Ok(info) = run(DISKUTIL, &["info", "-plist", &node], here, "listing") else {
+            continue;
+        };
+        if let Some(device) = mounts::macos_device_info(id, &info) {
+            let number = id.trim_start_matches("disk").parse().unwrap_or(u64::MAX);
+            listed.push((number, device));
+        }
+    }
+    listed.sort_by_key(|(number, _)| *number);
+    Ok(listed.into_iter().map(|(_, device)| device).collect())
+}
+
 /// The mounted volumes of the disk at `path`, from `mount`.
 pub(super) fn mounted_volumes(path: &Path) -> Result<Vec<MountedVolume>> {
     let id = whole_disk_id(path)?;
@@ -136,11 +166,21 @@ fn raw_node(path: &Path) -> Result<PathBuf> {
 
 /// Opens the raw node: directly for reading when the user may, else (and
 /// always for writing) through `authopen`.
-pub(super) fn open_file(path: &Path, write: bool) -> Result<File> {
+///
+/// A background read ([`Access::Read`]) never goes to `authopen`, whose
+/// dialog would come up for every disk on every listing (Y4 F5): without the
+/// right it is `AccessDenied`.
+pub(super) fn open_file(path: &Path, access: Access) -> Result<File> {
     let node = raw_node(path)?;
+    let write = access == Access::Write;
     if !write {
         match OpenOptions::new().read(true).open(&node) {
             Ok(file) => return Ok(file),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && access == Access::Read => {
+                return Err(Error::AccessDenied {
+                    context: context("opening", &node),
+                });
+            }
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
             Err(e) => return Err(Error::io(context("opening", &node), e)),
         }

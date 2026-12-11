@@ -254,6 +254,172 @@ pub(super) fn plist_integer(xml: &str, key: &str) -> Option<u64> {
     }
 }
 
+/// One value of a property list, as far as the listing needs one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum PlistValue {
+    /// `<true/>` or `<false/>`.
+    Bool(bool),
+    /// `<string>`.
+    Str(String),
+    /// `<array>` of `<string>`s (other members are skipped).
+    Strings(Vec<String>),
+    /// Any other element.
+    Other,
+}
+
+/// The value after the first `<key>` element named `key`, at any depth.
+pub(super) fn plist_value(xml: &str, key: &str) -> Option<PlistValue> {
+    let mut reader = Reader::from_str(clip(xml));
+    let mut in_key = false;
+    let mut found = false;
+    // A bounded walk: the input is finite and every event consumes bytes.
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(e) if found => {
+                return match e.name().as_ref() {
+                    b"string" => Some(PlistValue::Str(element_text(&mut reader, b"string")?)),
+                    b"array" => Some(PlistValue::Strings(array_strings(&mut reader)?)),
+                    _ => Some(PlistValue::Other),
+                };
+            }
+            Event::Empty(e) if found => {
+                return Some(match e.name().as_ref() {
+                    b"true" => PlistValue::Bool(true),
+                    b"false" => PlistValue::Bool(false),
+                    b"string" => PlistValue::Str(String::new()),
+                    b"array" => PlistValue::Strings(Vec::new()),
+                    _ => PlistValue::Other,
+                });
+            }
+            Event::Start(e) => in_key = e.name().as_ref() == b"key",
+            Event::Text(t) if in_key => found = t.decode().ok()?.trim() == key,
+            Event::End(_) => in_key = false,
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
+}
+
+/// The text up to the end of the element `name` that was just opened.
+fn element_text(reader: &mut Reader<&[u8]>, name: &[u8]) -> Option<String> {
+    let mut text = String::new();
+    loop {
+        match reader.read_event().ok()? {
+            Event::Text(t) => text.push_str(&t.decode().ok()?),
+            Event::GeneralRef(r) => {
+                // `&amp;` and the other four entities of XML.
+                let name: &[u8] = &r;
+                let named = match name {
+                    b"amp" => '&',
+                    b"lt" => '<',
+                    b"gt" => '>',
+                    b"quot" => '"',
+                    b"apos" => '\'',
+                    _ => '?',
+                };
+                text.push(named);
+            }
+            Event::End(e) if e.name().as_ref() == name => return Some(text),
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
+}
+
+/// The `<string>` members of the `<array>` that was just opened (nested
+/// arrays and other members are skipped).
+fn array_strings(reader: &mut Reader<&[u8]>) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    let mut depth = 1usize;
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(e) if e.name().as_ref() == b"string" && depth == 1 => {
+                out.push(element_text(reader, b"string")?);
+            }
+            Event::Start(e) if e.name().as_ref() == b"array" => depth = depth.saturating_add(1),
+            Event::End(e) if e.name().as_ref() == b"array" => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(out);
+                }
+            }
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
+}
+
+/// The bus `diskutil info` names in `BusProtocol`.
+pub(super) fn macos_bus(protocol: &str) -> super::Bus {
+    use super::Bus;
+    match protocol.trim() {
+        "USB" => Bus::Usb,
+        "Secure Digital" => Bus::Sd,
+        "SATA" | "ATA" => Bus::Sata,
+        "PCI-Express" | "PCI" | "NVMe" | "Apple Fabric" => Bus::Nvme,
+        "SAS" | "SCSI" | "Fibre Channel Interface" => Bus::Scsi,
+        _ => Bus::Other,
+    }
+}
+
+/// The listed disk `diskN`, from the text of `diskutil info -plist
+/// /dev/diskN`; `None` when it is not a whole physical disk or its geometry
+/// is unusable. An optical drive with no disc is listed with size 0 and
+/// sector size 2048.
+pub(super) fn macos_device_info(id: &str, xml: &str) -> Option<super::DeviceInfo> {
+    let text = |key| match plist_value(xml, key) {
+        Some(PlistValue::Str(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        _ => None,
+    };
+    let flag = |key| plist_value(xml, key) == Some(PlistValue::Bool(true));
+    let whole = id
+        .strip_prefix("disk")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    if !whole || plist_value(xml, "WholeDisk") == Some(PlistValue::Bool(false)) {
+        return None;
+    }
+    if text("VirtualOrPhysical").as_deref() == Some("Virtual") {
+        // APFS containers' synthesized disks and disk images: their physical
+        // store (or the image file) is what is opened.
+        return None;
+    }
+    let optical = text("OpticalDeviceType").is_some() || text("OpticalMediaType").is_some();
+    let size = plist_integer(xml, "TotalSize")
+        .or_else(|| plist_integer(xml, "Size"))
+        .unwrap_or(0);
+    let sector = plist_integer(xml, "DeviceBlockSize")
+        .and_then(|s| u32::try_from(s).ok())
+        .unwrap_or(0);
+    let (size, sector_size, media_present) = if size == 0 {
+        if !optical {
+            return None;
+        }
+        (0, 2048, false)
+    } else {
+        if !super::is_legal_sector_size(sector) || !size.is_multiple_of(u64::from(sector)) {
+            return None;
+        }
+        (size, sector, true)
+    };
+    let bus = macos_bus(text("BusProtocol").as_deref().unwrap_or(""));
+    let removable = flag("Removable")
+        || flag("RemovableMedia")
+        || flag("Ejectable")
+        || plist_value(xml, "Internal") == Some(PlistValue::Bool(false))
+        || matches!(bus, super::Bus::Usb | super::Bus::Sd);
+    Some(super::DeviceInfo {
+        path: PathBuf::from(format!("/dev/{id}")),
+        model: text("MediaName").or_else(|| text("IORegistryEntryName")),
+        size,
+        sector_size,
+        removable,
+        bus,
+        optical,
+        media_present,
+        stable_path: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,5 +568,83 @@ mod tests {
         assert_eq!(plist_integer(xml, "Missing"), None);
         assert_eq!(plist_integer("<dict><key>A</key", "A"), None);
         assert_eq!(plist_integer("", "A"), None);
+    }
+
+    const INFO_USB: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+    <key>BusProtocol</key><string>USB</string>
+    <key>DeviceBlockSize</key><integer>512</integer>
+    <key>DeviceIdentifier</key><string>disk4</string>
+    <key>Ejectable</key><true/>
+    <key>Internal</key><false/>
+    <key>MediaName</key><string>SanDisk Cruzer &amp; Co</string>
+    <key>Removable</key><false/>
+    <key>TotalSize</key><integer>15376318464</integer>
+    <key>VirtualOrPhysical</key><string>Physical</string>
+    <key>WholeDisk</key><true/>
+</dict></plist>"#;
+
+    #[test]
+    fn plist_values_of_every_kind() {
+        assert_eq!(
+            plist_value(INFO_USB, "Ejectable"),
+            Some(PlistValue::Bool(true))
+        );
+        assert_eq!(
+            plist_value(INFO_USB, "Removable"),
+            Some(PlistValue::Bool(false))
+        );
+        assert_eq!(
+            plist_value(INFO_USB, "MediaName"),
+            Some(PlistValue::Str("SanDisk Cruzer & Co".into()))
+        );
+        assert_eq!(plist_value(INFO_USB, "TotalSize"), Some(PlistValue::Other));
+        assert_eq!(plist_value(INFO_USB, "Missing"), None);
+        let list = r#"<plist><dict><key>AllDisks</key><array><string>disk0</string><string>disk0s1</string></array>
+            <key>WholeDisks</key><array><string>disk0</string><array><string>x</string></array><string>disk4</string></array></dict></plist>"#;
+        assert_eq!(
+            plist_value(list, "WholeDisks"),
+            Some(PlistValue::Strings(vec!["disk0".into(), "disk4".into()]))
+        );
+        // Cut or broken text never panics.
+        for cut in 0..list.len() {
+            let _ = plist_value(&list[..cut], "WholeDisks");
+        }
+        assert_eq!(plist_value("<key>A</key><string>x", "A"), None);
+    }
+
+    #[test]
+    fn macos_disks_are_described_from_diskutil_info() {
+        use super::super::Bus;
+        let info = macos_device_info("disk4", INFO_USB).unwrap();
+        assert_eq!(info.path, PathBuf::from("/dev/disk4"));
+        assert_eq!(info.model.as_deref(), Some("SanDisk Cruzer & Co"));
+        assert_eq!((info.size, info.sector_size), (15_376_318_464, 512));
+        assert_eq!(info.bus, Bus::Usb);
+        assert!(info.removable && info.media_present && !info.optical);
+        // Not a whole disk, a synthesized APFS disk, a partition id.
+        assert!(macos_device_info("disk4s1", INFO_USB).is_none());
+        let virt = INFO_USB.replace(">Physical<", ">Virtual<");
+        assert!(macos_device_info("disk4", &virt).is_none());
+        let part = INFO_USB.replace(
+            "<key>WholeDisk</key><true/>",
+            "<key>WholeDisk</key><false/>",
+        );
+        assert!(macos_device_info("disk4", &part).is_none());
+        // Hostile geometry.
+        let odd = INFO_USB.replace("<integer>512</integer>", "<integer>500</integer>");
+        assert!(macos_device_info("disk4", &odd).is_none());
+        let empty = INFO_USB.replace("15376318464", "0");
+        assert!(macos_device_info("disk4", &empty).is_none());
+        // An empty optical drive is listed.
+        let dvd = empty.replace(
+            "<key>WholeDisk</key>",
+            "<key>OpticalDeviceType</key><string>DVD-RW</string><key>WholeDisk</key>",
+        );
+        let info = macos_device_info("disk5", &dvd).unwrap();
+        assert!(info.optical && !info.media_present);
+        assert_eq!(macos_bus("Apple Fabric"), Bus::Nvme);
+        assert_eq!(macos_bus("Secure Digital"), Bus::Sd);
+        assert_eq!(macos_bus("Thunderbolt"), Bus::Other);
     }
 }

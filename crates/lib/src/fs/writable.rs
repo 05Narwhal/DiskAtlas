@@ -220,6 +220,13 @@ pub fn writable_formats() -> &'static [&'static str] {
     &FORMAT_NAMES
 }
 
+/// True when a row of [`WRITERS`] writes what the probe calls `content`. The
+/// device write guard asks this of a data partition's content (Y4 F5).
+#[must_use]
+pub fn has_writer(content: Content) -> bool {
+    WRITERS.iter().any(|row| row.content == content)
+}
+
 pub use atlas_apfs::{ApfsWrite, WriteVolume as ApfsWriteVolume};
 
 /// Opens the APFS container in `target` for writing: one writer for every volume in it

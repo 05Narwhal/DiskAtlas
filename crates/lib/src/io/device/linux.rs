@@ -32,10 +32,10 @@ use std::path::{Path, PathBuf};
 
 use rustix::fs::OFlags;
 
-use super::MountedVolume;
 use super::mounts::{self, BlockDev, MAX_LISTING};
-use super::posix::{Geometry, mounted_refusal};
+use super::posix::{Access, Geometry, mounted_refusal};
 use super::udisks;
+use super::{DeviceInfo, MountedVolume, sysfs};
 use crate::error::{Error, IoContext, Result};
 
 const SYSFS: &str = "/sys/class/block";
@@ -204,8 +204,11 @@ pub(super) fn ensure_unmounted(path: &Path) -> Result<()> {
 /// Opens the device: read-only, or read-write with `O_EXCL | O_SYNC` (the
 /// kernel refuses with `EBUSY` when anything holds the disk or a partition;
 /// a write that returns is on the medium or in the drive's cache). Without
-/// the right to open it, the descriptor comes from udisks2.
-pub(super) fn open_file(path: &Path, write: bool) -> Result<File> {
+/// the right to open it, the descriptor comes from udisks2: for
+/// [`Access::Read`] without a dialog (`AccessDenied` when polkit would need
+/// one), otherwise polkit may ask.
+pub(super) fn open_file(path: &Path, access: Access) -> Result<File> {
+    let write = access == Access::Write;
     let mut options = OpenOptions::new();
     options.read(true);
     if write {
@@ -215,7 +218,14 @@ pub(super) fn open_file(path: &Path, write: bool) -> Result<File> {
     }
     match options.open(path) {
         Ok(file) => Ok(file),
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => udisks::open_device(path, write),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied && access == Access::Read => {
+            udisks::open_device(path, false, false).map_err(|_| Error::AccessDenied {
+                context: context("opening", path),
+            })
+        }
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            udisks::open_device(path, write, true)
+        }
         Err(e) if e.raw_os_error() == Some(rustix::io::Errno::BUSY.raw_os_error()) => Err(refuse(
             "the disk or one of its volumes is in use by the system: unmount it first",
         )),
@@ -231,6 +241,90 @@ pub(super) fn open_file(path: &Path, write: bool) -> Result<File> {
             e,
         )),
     }
+}
+
+/// Most `/sys/block` entries and `/dev/disk/by-id` links the listing looks
+/// at: far above any real machine, a bound against a hostile or broken sysfs.
+const MAX_ENTRIES: usize = 4096;
+
+/// A sysfs attribute as trimmed text, `None` when it is missing or unreadable.
+fn attr(dir: &Path, name: &str) -> Option<String> {
+    read_sysfs(&dir.join(name)).ok().filter(|s| !s.is_empty())
+}
+
+/// For each disk name, the `/dev/disk/by-id` link to show (see
+/// [`sysfs::preferred_by_id`]). Empty when udev keeps no such folder (WSL,
+/// containers).
+fn by_id_names() -> std::collections::HashMap<String, PathBuf> {
+    let mut found: std::collections::HashMap<String, Vec<String>> = Default::default();
+    let Ok(dir) = fs::read_dir("/dev/disk/by-id") else {
+        return Default::default();
+    };
+    for entry in dir.flatten().take(MAX_ENTRIES) {
+        let link = entry.file_name();
+        let Some(link) = link.to_str() else { continue };
+        let Ok(target) = fs::canonicalize(entry.path()) else {
+            continue;
+        };
+        if let Some(disk) = target.file_name().and_then(|n| n.to_str()) {
+            found
+                .entry(disk.to_string())
+                .or_default()
+                .push(link.to_string());
+        }
+    }
+    found
+        .into_iter()
+        .filter_map(|(disk, links)| {
+            let best = sysfs::preferred_by_id(links.iter().map(String::as_str))?;
+            Some((disk, Path::new("/dev/disk/by-id").join(best)))
+        })
+        .collect()
+}
+
+/// Every whole disk the kernel lists under `/sys/block`, in device-number
+/// order (Y4 F5). Partitions are not listed (the app reads the map itself);
+/// what is left out and why is [`sysfs::device_info`]'s. An entry that cannot
+/// be read is left out; only a missing `/sys/block` is an error.
+pub(super) fn list() -> Result<Vec<DeviceInfo>> {
+    let root = Path::new("/sys/block");
+    let entries = fs::read_dir(root).map_err(|e| Error::io(context("listing", root), e))?;
+    let by_id = by_id_names();
+    let mut listed: Vec<((u32, u32), DeviceInfo)> = Vec::new();
+    for entry in entries.flatten().take(MAX_ENTRIES) {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if sysfs::is_skipped_name(name) {
+            continue;
+        }
+        let dir = Path::new(SYSFS).join(name);
+        let Some(dev) = attr(&dir, "dev").as_deref().and_then(parse_dev) else {
+            continue;
+        };
+        let devpath = fs::canonicalize(entry.path())
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let model = attr(&dir, "device/model").or_else(|| attr(&dir, "device/name"));
+        let block = sysfs::BlockEntry {
+            name: name.to_string(),
+            devpath,
+            removable: attr(&dir, "removable").as_deref() == Some("1"),
+            size_units: attr(&dir, "size").and_then(|s| s.parse().ok()).unwrap_or(0),
+            logical_block: attr(&dir, "queue/logical_block_size")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0),
+            vendor: attr(&dir, "device/vendor"),
+            model,
+            device_type: attr(&dir, "device/type"),
+            loop_backing: attr(&dir, "loop/backing_file"),
+            by_id: by_id.get(name).cloned(),
+        };
+        if let Some(info) = sysfs::device_info(&block) {
+            listed.push((dev, info));
+        }
+    }
+    listed.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(listed.into_iter().map(|(_, info)| info).collect())
 }
 
 /// Unmounts one volume through udisks2 (polkit asks for the password).

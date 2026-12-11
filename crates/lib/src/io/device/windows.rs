@@ -216,6 +216,7 @@ fn query(path: PathBuf, optical_slot: bool) -> io::Result<Option<DeviceInfo>> {
         bus: descriptor.bus,
         optical: descriptor.optical,
         media_present: true,
+        stable_path: None,
     }))
 }
 
@@ -238,6 +239,7 @@ fn query_optical(path: PathBuf, file: &File) -> DeviceInfo {
         bus: descriptor.bus,
         optical: true,
         media_present,
+        stable_path: None,
     }
 }
 

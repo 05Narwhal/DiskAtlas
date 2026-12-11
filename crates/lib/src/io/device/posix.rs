@@ -37,6 +37,21 @@ use super::linux as sys;
 #[cfg(target_os = "macos")]
 use super::macos as sys;
 
+/// How a device is opened, which decides whether the system may ask the
+/// person for their password (Y4 F5). A background read (the listing, the
+/// scan at startup and every poll) must never put up a dialog, or each disk
+/// would ask once a few seconds; a person's own action may.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Access {
+    /// Read-only, never asking: without the right, `AccessDenied`.
+    Read,
+    /// Read-only for an action the person took (Enable writing's guard):
+    /// polkit or `authopen` may ask.
+    ReadAsked,
+    /// Read-write, always for the person's own action: may ask.
+    Write,
+}
+
 /// The size of a device and its logical sector size, as the platform reports
 /// them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,10 +131,14 @@ fn read_range(
     .map_err(|e| Error::io(IoContext::Read { offset, len }, e))
 }
 
-/// Opens the device at `path` for reading only.
+/// Opens the device at `path` for reading only, never asking for a password.
 pub(super) fn open(path: &Path) -> Result<Source> {
+    open_with(path, Access::Read)
+}
+
+fn open_with(path: &Path, access: Access) -> Result<Source> {
     let geometry = sys::geometry(path)?;
-    let file = sys::open_file(path, false)?;
+    let file = sys::open_file(path, access)?;
     Ok(Source { file, geometry })
 }
 
@@ -190,10 +209,13 @@ impl Writable {
 /// agree with what the guard saw. A refusal never gets a write handle.
 pub(super) fn open_writable(path: &Path, start: u64, len: u64) -> Result<Writable> {
     sys::ensure_unmounted(path)?;
-    let source = super::DeviceSource { inner: open(path)? };
+    // Enable writing is the person's own action: the guard's read may ask.
+    let source = super::DeviceSource {
+        inner: open_with(path, Access::ReadAsked)?,
+    };
     write_guard::check_writable_with(&source, path, &[], start, len, !cfg!(target_os = "macos"))?;
     let geometry = source.inner.geometry;
-    let file = sys::open_file(path, true)?;
+    let file = sys::open_file(path, Access::Write)?;
     // The guard checked the range against the geometry it read; nothing can
     // make the two differ except a device that changed under us.
     let inside = start

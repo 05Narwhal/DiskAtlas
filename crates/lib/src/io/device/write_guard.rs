@@ -19,15 +19,23 @@
 //! The elevated helper makes this decision itself and never takes the
 //! app's word for it. A range is writable only when it is exactly one
 //! partition of the disk's own partition map of a kind a writer exists for,
-//! or the whole disk when the disk has no map and an HFS signature, and when
-//! Windows has no volume on the disk. The kinds (Y3 F2):
+//! or the whole disk when the disk has no map and holds a volume a writer
+//! exists for, and when Windows has no volume on the disk. The kinds (Y3 F2,
+//! widened in Y4 F5 to every format with a writer):
 //!
 //! - Apple HFS, by the partition's type alone (X9 C6);
-//! - NTFS or BitLocker: a GPT basic data or MBR `0x07` partition **whose
-//!   first sector says so** (`NTFS    ` or `-FVE-FS-` at byte 3), because the
-//!   same type holds FAT and exFAT;
+//! - a data partition (GPT basic data or Linux filesystem data, MBR `0x01`,
+//!   `0x04`, `0x06`, `0x07`, `0x0B`, `0x0C`, `0x0E` or `0x83`) **whose content
+//!   says it holds a volume with a writer**: NTFS or BitLocker by the OEM id
+//!   at byte 3 (`NTFS    `, `-FVE-FS-`), or anything the content probe names
+//!   that has a row in `fs::writable` (FAT, exFAT, ext, XFS, Btrfs, UDF, ...)
+//!   or is BitLocker To Go. APFS never counts here: it has its own type;
 //! - APFS: the GPT APFS type **whose first bytes carry the container
 //!   signature** `NXSB` (at byte 32).
+//!
+//! The EFI System Partition (GPT `C12A7328-…`, MBR `0xEF`), Microsoft
+//! Reserved, recovery, swap and every other type are never written, whatever
+//! they hold.
 //!
 //! That a kind is accepted here does not make it writable: the app offers
 //! writing only for the formats in `writable_formats`, and the engine mounts
@@ -40,14 +48,33 @@ use atlas_partition::{Guid, PartitionMap, PartitionType};
 
 use super::VolumeEntry;
 use crate::error::{Error, Result};
+use crate::fs::probe::{Content, PROBE_BYTES, probe_bytes};
 use crate::io::block::BlockSource;
 
 /// Byte offset of the volume header (HFS+, HFSX) and of the master directory
 /// block (HFS): both sit 1024 bytes into the volume.
 const SIGNATURE_AT: u64 = 1024;
 
-/// Bytes of a partition's first sector the content check looks at.
-pub const HEAD_LEN: usize = 64;
+/// Bytes of a volume's start the content check looks at: what the content
+/// probe reads (ext's superblock at 1024, Btrfs's at 65536, UDF's volume
+/// recognition sequence from 32768).
+pub const HEAD_LEN: usize = PROBE_BYTES;
+
+/// True when the content probe's answer names a volume Disk Atlas can write
+/// inside a data partition or on a bare disk: a format with a writer row, or
+/// BitLocker (whose writer carries NTFS, FAT or exFAT). APFS is not one: it
+/// is written only in its own partition type.
+pub fn is_writable_content(content: Content) -> bool {
+    content != Content::Apfs
+        && (content == Content::BitLocker || crate::fs::writable::has_writer(content))
+}
+
+/// True when `head` (the start of a volume whose full length is `len`) holds
+/// a volume of a format with a writer (see [`is_writable_content`]), or an
+/// NTFS or BitLocker boot sector.
+fn head_is_writable(head: &[u8], len: u64) -> bool {
+    is_ntfs_or_bitlocker_head(head) || is_writable_content(probe_bytes(head, len))
+}
 
 /// Whether two signature bytes name an HFS family volume: `BD` (HFS), `H+`
 /// (HFS+) or `HX` (HFSX).
@@ -60,9 +87,10 @@ pub fn is_hfs_signature(sig: [u8; 2]) -> bool {
 pub enum WriteKind {
     /// Apple HFS (the type alone decides).
     Hfs,
-    /// GPT basic data or MBR `0x07`: NTFS or BitLocker if the first sector
-    /// says so; the type also holds FAT and exFAT.
-    WindowsData,
+    /// A type that holds file systems of several formats (GPT basic data and
+    /// Linux filesystem data, MBR FAT, NTFS/exFAT and Linux types): the
+    /// content decides.
+    Data,
     /// The GPT APFS type: a container if the first bytes say so.
     Apfs,
     /// Anything else: never written.
@@ -115,9 +143,16 @@ pub fn write_kind(kind: &PartitionType) -> WriteKind {
         return WriteKind::Hfs;
     }
     match kind {
-        PartitionType::Gpt(guid) if *guid == Guid::MICROSOFT_BASIC_DATA => WriteKind::WindowsData,
+        PartitionType::Gpt(guid)
+            if *guid == Guid::MICROSOFT_BASIC_DATA || *guid == Guid::LINUX_DATA =>
+        {
+            WriteKind::Data
+        }
         PartitionType::Gpt(guid) if *guid == Guid::APFS => WriteKind::Apfs,
-        PartitionType::Mbr(0x07) => WriteKind::WindowsData,
+        // FAT12, FAT16 (<32 MiB, CHS, LBA), NTFS/exFAT, FAT32 (CHS, LBA), Linux.
+        PartitionType::Mbr(0x01 | 0x04 | 0x06 | 0x07 | 0x0B | 0x0C | 0x0E | 0x83) => {
+            WriteKind::Data
+        }
         _ => WriteKind::Other,
     }
 }
@@ -162,8 +197,9 @@ fn overlaps(a: (u64, u64), b: (u64, u64)) -> bool {
 /// `windows_volume_on_disk` is true when any Windows volume has an extent on
 /// this disk. `disk_size` is the disk's size in bytes; `sector_size` its
 /// logical sector size. `head` is the first bytes (at most [`HEAD_LEN`]) of
-/// the range asked for, read by the caller; only the NTFS, BitLocker and
-/// APFS kinds look at it, and an empty `head` refuses them. Pure: no I/O.
+/// the range asked for, read by the caller; the data and APFS kinds and a
+/// disk without a map look at it, and an empty `head` refuses them (a bare
+/// disk with an HFS signature excepted). Pure: no I/O.
 pub fn check_write_range(
     layout: Layout<'_>,
     windows_volume_on_disk: bool,
@@ -199,9 +235,9 @@ pub fn check_write_range(
             }
             match entry.kind {
                 WriteKind::Hfs => {}
-                WriteKind::WindowsData if is_ntfs_or_bitlocker_head(head) => {}
-                WriteKind::WindowsData => {
-                    return Err("this partition does not hold an NTFS or BitLocker volume");
+                WriteKind::Data if head_is_writable(head, len) => {}
+                WriteKind::Data => {
+                    return Err("this partition does not hold a volume Disk Atlas can write");
                 }
                 WriteKind::Apfs if is_apfs_head(head) => {}
                 WriteKind::Apfs => {
@@ -209,7 +245,7 @@ pub fn check_write_range(
                 }
                 WriteKind::Other => {
                     return Err(
-                        "this partition is not an Apple HFS, NTFS, BitLocker or APFS partition",
+                        "this partition's type is not one Disk Atlas writes (a system, reserved or unknown partition)",
                     );
                 }
             }
@@ -228,8 +264,10 @@ pub fn check_write_range(
             if start != 0 || len != disk_size {
                 return Err("a disk without a partition map can only be written as a whole");
             }
-            if !is_hfs_signature(signature) {
-                return Err("the disk has no partition map and no HFS signature");
+            if !is_hfs_signature(signature) && !head_is_writable(head, len) {
+                return Err(
+                    "the disk has no partition map and holds no volume Disk Atlas can write",
+                );
             }
             Ok(())
         }
@@ -297,19 +335,12 @@ pub fn check_writable_with(
             let wants_head = entries.iter().any(|e| {
                 e.start == start
                     && e.len == len
-                    && matches!(e.kind, WriteKind::WindowsData | WriteKind::Apfs)
+                    && matches!(e.kind, WriteKind::Data | WriteKind::Apfs)
             });
-            let mut head = [0u8; HEAD_LEN];
-            let head_len = usize::try_from(len).map_or(HEAD_LEN, |l| l.min(HEAD_LEN));
-            let in_disk = start
-                .checked_add(len)
-                .is_some_and(|end| end <= source.len());
-            let head: &[u8] = match head.get_mut(..head_len) {
-                Some(buf) if wants_head && in_disk => {
-                    source.read_at(start, buf)?;
-                    buf
-                }
-                _ => &[],
+            let head = if wants_head {
+                read_head(source, start, len)?
+            } else {
+                Vec::new()
             };
             if !allow_apfs
                 && entries
@@ -327,7 +358,7 @@ pub fn check_writable_with(
                 source.len(),
                 start,
                 len,
-                head,
+                &head,
             )
         }
         None => {
@@ -335,6 +366,12 @@ pub fn check_writable_with(
             if source.len() >= SIGNATURE_AT.saturating_add(2) {
                 source.read_at(SIGNATURE_AT, &mut signature)?;
             }
+            // Only the whole disk can be written when it has no map.
+            let head = if start == 0 && len == source.len() {
+                read_head(source, start, len)?
+            } else {
+                Vec::new()
+            };
             check_write_range(
                 Layout::Bare { signature },
                 on_disk,
@@ -342,11 +379,27 @@ pub fn check_writable_with(
                 source.len(),
                 start,
                 len,
-                &[],
+                &head,
             )
         }
     };
     decided.map_err(refuse)
+}
+
+/// The first [`HEAD_LEN`] bytes of the range (fewer when the range is
+/// shorter); empty when the range does not lie inside the disk, so nothing is
+/// read past its end.
+fn read_head(source: &dyn BlockSource, start: u64, len: u64) -> Result<Vec<u8>> {
+    let in_disk = start
+        .checked_add(len)
+        .is_some_and(|end| end <= source.len());
+    if !in_disk {
+        return Ok(Vec::new());
+    }
+    let head_len = usize::try_from(len).map_or(HEAD_LEN, |l| l.min(HEAD_LEN));
+    let mut head = vec![0u8; head_len];
+    source.read_at(start, &mut head)?;
+    Ok(head)
 }
 
 #[cfg(test)]
@@ -609,15 +662,11 @@ mod tests {
         assert!(check(typed_disk(basic, 3, b"NTFS    ")).is_ok());
         assert!(check(typed_disk(basic, 3, b"-FVE-FS-")).is_ok());
         assert!(check(typed_disk(Guid::APFS.0, 32, b"NXSB")).is_ok());
-        // Refused: FAT and exFAT in the same partition type, a blank
+        // exFAT has a writer since Y4 F3: the content probe names it.
+        assert!(check(typed_disk(basic, 3, b"EXFAT   ")).is_ok());
+        // Refused: a FAT OEM id with no boot sector behind it, a blank
         // partition, a near miss, and a signature of the wrong kind.
-        for mark in [
-            &b"EXFAT   "[..],
-            b"MSDOS5.0",
-            b"NTFS   \0",
-            b"ntfs    ",
-            b"",
-        ] {
+        for mark in [&b"MSDOS5.0"[..], b"NTFS   \0", b"ntfs    ", b""] {
             let result = check(typed_disk(basic, 3, mark));
             assert!(matches!(result, Err(Error::ReadOnly { .. })), "{mark:?}");
         }
@@ -626,7 +675,8 @@ mod tests {
         assert!(check(typed_disk(Guid::APFS.0, 32, b"NXSA")).is_err());
         assert!(check(typed_disk(Guid::APFS.0, 31, b"NXSB")).is_err());
         // A type that is neither: never written, whatever it holds.
-        assert!(check(typed_disk(Guid::LINUX_DATA.0, 3, b"NTFS    ")).is_err());
+        assert!(check(typed_disk(Guid::EFI_SYSTEM.0, 3, b"NTFS    ")).is_err());
+        assert!(check(typed_disk(Guid::EFI_SYSTEM.0, 3, b"EXFAT   ")).is_err());
         // The HFS partition of the same disk is still accepted by type alone.
         let src = MemSource::new(typed_disk(basic, 3, b"NTFS    "));
         assert!(check_writable(&src, disk, &[], 600 * 512, 100 * 512).is_ok());
@@ -681,7 +731,7 @@ mod tests {
     }
 
     #[test]
-    fn mbr_type_7_needs_the_signature_and_other_mbr_types_are_refused() {
+    fn mbr_data_types_need_a_writable_head_and_other_mbr_types_are_refused() {
         let disk = Path::new(r"\\.\PhysicalDrive3");
         let build = |kind: u8, oem: &[u8; 8]| {
             let mut mbr = vec![0u8; 4096 * 512];
@@ -692,9 +742,15 @@ mod tests {
         let (start, len) = (64 * 512, 512 * 512);
         assert!(check_writable(&build(0x07, b"NTFS    "), disk, &[], start, len).is_ok());
         assert!(check_writable(&build(0x07, b"-FVE-FS-"), disk, &[], start, len).is_ok());
-        assert!(check_writable(&build(0x07, b"EXFAT   "), disk, &[], start, len).is_err());
-        // FAT32 and Linux types are never written, even with an NTFS head.
-        for kind in [0x0B, 0x0C, 0x83, 0xEE] {
+        // The FAT and Linux types are data types too (Y4 F5): the head decides.
+        for kind in [0x01, 0x04, 0x06, 0x0B, 0x0C, 0x0E, 0x83] {
+            assert!(check_writable(&build(kind, b"NTFS    "), disk, &[], start, len).is_ok());
+            assert!(check_writable(&build(kind, b"EXFAT   "), disk, &[], start, len).is_ok());
+            assert!(check_writable(&build(kind, b"MSDOS5.0"), disk, &[], start, len).is_err());
+        }
+        // The EFI System Partition, the GPT protective type, swap and hidden
+        // FAT are never written, even with a head that would pass.
+        for kind in [0xEF, 0xEE, 0x82, 0x1B, 0x00] {
             let src = build(kind, b"NTFS    ");
             assert!(
                 check_writable(&src, disk, &[], start, len).is_err(),
@@ -714,7 +770,7 @@ mod tests {
         assert!(!is_apfs_head(&head[1..]));
         // An unread head refuses the kinds that need one.
         let basic = MapEntry {
-            kind: WriteKind::WindowsData,
+            kind: WriteKind::Data,
             ..hfs(512 * 64, 512 * 1000)
         };
         let apfs = MapEntry {
@@ -736,12 +792,19 @@ mod tests {
             );
         }
         assert_eq!(write_kind(&PartitionType::Gpt(Guid::APFS)), WriteKind::Apfs);
+        assert_eq!(write_kind(&PartitionType::Mbr(0x07)), WriteKind::Data);
+        assert_eq!(write_kind(&PartitionType::Mbr(0x0C)), WriteKind::Data);
+        assert_eq!(write_kind(&PartitionType::Mbr(0x83)), WriteKind::Data);
         assert_eq!(
-            write_kind(&PartitionType::Mbr(0x07)),
-            WriteKind::WindowsData
+            write_kind(&PartitionType::Gpt(Guid::LINUX_DATA)),
+            WriteKind::Data
         );
         assert_eq!(write_kind(&PartitionType::Mbr(0xAF)), WriteKind::Hfs);
-        assert_eq!(write_kind(&PartitionType::Mbr(0x0C)), WriteKind::Other);
+        assert_eq!(write_kind(&PartitionType::Mbr(0xEF)), WriteKind::Other);
+        assert_eq!(
+            write_kind(&PartitionType::Gpt(Guid::EFI_SYSTEM)),
+            WriteKind::Other
+        );
     }
 
     #[test]
@@ -803,5 +866,155 @@ mod tests {
         // The undamaged disk is fine.
         let src = MemSource::new(gpt_disk());
         assert!(check_writable(&src, disk_path, &[], 64 * 512, 512 * 512).is_ok());
+    }
+
+    /// The start of a FAT32 volume as `mkfs.fat` lays it out, enough for the
+    /// content probe: jump, OEM id, 512-byte sectors, the type label at 82,
+    /// boot code text where an MBR would keep its table, and `55 AA`.
+    fn fat32_head() -> Vec<u8> {
+        let mut head = vec![0u8; 4096];
+        head[..3].copy_from_slice(&[0xEB, 0x58, 0x90]);
+        head[3..11].copy_from_slice(b"mkfs.fat");
+        head[11..13].copy_from_slice(&512u16.to_le_bytes());
+        head[13] = 8;
+        head[14..16].copy_from_slice(&32u16.to_le_bytes());
+        head[16] = 2;
+        head[21] = 0xF8;
+        head[66] = 0x29;
+        head[82..90].copy_from_slice(b"FAT32   ");
+        let text = b"This is not a bootable disk.  Please insert a bootable floppy and\r\npress any key to try again ... \r\n";
+        head[0x78..0x78 + text.len()].copy_from_slice(text);
+        head[510..512].copy_from_slice(&[0x55, 0xAA]);
+        head
+    }
+
+    /// `mark` written at byte `at` of an otherwise blank head.
+    fn marked(at: usize, mark: &[u8]) -> Vec<u8> {
+        let mut head = vec![0u8; HEAD_LEN];
+        head[at..at + mark.len()].copy_from_slice(mark);
+        head
+    }
+
+    #[test]
+    fn data_partitions_accept_every_format_with_a_writer_by_its_content() {
+        let entry = |kind| MapEntry {
+            kind,
+            ..hfs(512 * 64, 512 * 1000)
+        };
+        let decide = |kind, head: &[u8]| {
+            check_write_range(
+                Layout::Map(&[entry(kind)]),
+                false,
+                SS,
+                DISK,
+                512 * 64,
+                512 * 1000,
+                head,
+            )
+        };
+        let writable = [
+            ("FAT32", fat32_head()),
+            ("exFAT", marked(3, b"EXFAT   ")),
+            ("NTFS", marked(3, b"NTFS    ")),
+            ("BitLocker", marked(3, b"-FVE-FS-")),
+            ("ext", marked(1024 + 56, &0xEF53u16.to_le_bytes())),
+            ("XFS", marked(0, b"XFSB")),
+            ("Btrfs", marked(0x10040, b"_BHRfS_M")),
+        ];
+        for (name, head) in &writable {
+            assert_eq!(decide(WriteKind::Data, head), Ok(()), "{name}");
+            // The same content in a type that is never written: refused.
+            assert!(decide(WriteKind::Other, head).is_err(), "{name}");
+        }
+        // Not a writable volume: blank, noise, an APFS container (its own
+        // type only), a near-miss FAT sector without its boot signature.
+        let mut no_sig = fat32_head();
+        no_sig[510] = 0;
+        for (name, head) in [
+            ("blank", vec![0u8; HEAD_LEN]),
+            (
+                "noise",
+                (0..HEAD_LEN).map(|i| (i * 31 % 251) as u8).collect(),
+            ),
+            ("APFS", marked(32, b"NXSB")),
+            ("FAT without 55AA", no_sig),
+            ("empty", Vec::new()),
+        ] {
+            assert!(decide(WriteKind::Data, &head).is_err(), "{name}");
+        }
+        // A short head (a tiny partition) is read as far as it goes.
+        assert!(decide(WriteKind::Data, &fat32_head()[..511]).is_err());
+    }
+
+    #[test]
+    fn a_disk_without_a_map_may_hold_any_volume_with_a_writer() {
+        let bare = |head: &[u8], s, l| {
+            check_write_range(
+                Layout::Bare { signature: [0, 0] },
+                false,
+                SS,
+                DISK,
+                s,
+                l,
+                head,
+            )
+        };
+        assert_eq!(bare(&fat32_head(), 0, DISK), Ok(()));
+        assert_eq!(bare(&marked(3, b"EXFAT   "), 0, DISK), Ok(()));
+        assert_eq!(
+            bare(&marked(1024 + 56, &0xEF53u16.to_le_bytes()), 0, DISK),
+            Ok(())
+        );
+        // Only as a whole, and never with nothing writable on it.
+        assert!(bare(&fat32_head(), 512, DISK - 512).is_err());
+        assert!(bare(&fat32_head(), 0, DISK - 512).is_err());
+        assert!(bare(&marked(32, b"NXSB"), 0, DISK).is_err());
+        assert!(bare(&[], 0, DISK).is_err());
+        // Windows has a volume on it: refused whatever it holds.
+        assert!(
+            check_write_range(
+                Layout::Bare { signature: [0, 0] },
+                true,
+                SS,
+                DISK,
+                0,
+                DISK,
+                &fat32_head()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_superfloppy_fat_stick_is_read_as_a_bare_disk_and_accepted_whole() {
+        let disk = Path::new("/dev/sdb");
+        let mut bytes = vec![0u8; 4096 * 512];
+        bytes[..4096].copy_from_slice(&fat32_head());
+        let src = MemSource::new(bytes);
+        // The boot sector's `55 AA` does not make it a partition map.
+        assert!(atlas_partition::read(&src).unwrap().is_none());
+        assert!(check_writable(&src, disk, &[], 0, DISK).is_ok());
+        assert!(check_writable(&src, disk, &[], 512 * 64, 512 * 1000).is_err());
+    }
+
+    #[test]
+    fn linux_and_fat_partitions_of_real_maps_are_judged_by_their_content() {
+        let disk = Path::new("/dev/sdb");
+        let (start, len) = (64 * 512, 512 * 512);
+        let check = |bytes: Vec<u8>| check_writable(&MemSource::new(bytes), disk, &[], start, len);
+        let ext = 0xEF53u16.to_le_bytes();
+        assert!(check(typed_disk(Guid::LINUX_DATA.0, 1024 + 56, &ext)).is_ok());
+        assert!(check(typed_disk(Guid::MICROSOFT_BASIC_DATA.0, 1024 + 56, &ext)).is_ok());
+        assert!(check(typed_disk(Guid::LINUX_DATA.0, 0, &fat32_head())).is_ok());
+        // The EFI System Partition holds a valid FAT volume and is refused.
+        assert!(check(typed_disk(Guid::EFI_SYSTEM.0, 0, &fat32_head())).is_err());
+        // A blank Linux partition and one holding an APFS container: refused.
+        assert!(check(typed_disk(Guid::LINUX_DATA.0, 0, &[])).is_err());
+        assert!(check(typed_disk(Guid::LINUX_DATA.0, 32, b"NXSB")).is_err());
+        // An MBR stick with one FAT32 (LBA) partition holding FAT32.
+        let mut mbr = vec![0u8; 4096 * 512];
+        put(&mut mbr[..512], 0, 0x00, 0x0C, 64, 512);
+        mbr[64 * 512..64 * 512 + 4096].copy_from_slice(&fat32_head());
+        assert!(check_writable(&MemSource::new(mbr), disk, &[], start, len).is_ok());
     }
 }
