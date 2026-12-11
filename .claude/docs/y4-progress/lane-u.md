@@ -193,4 +193,4 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
 
 ## From lane X (X4, 2026-12-11)
-- `components/sidebar.rs` `writing_mark`: the "Writing on" fade is keyed by the volume's source id instead of the row index (a row moved by an unplugged disk restarted its fade from nothing; Julian's "Fix now" on e1211143135f46). Two lines; keep it when touching the sidebar.
+- `components/sidebar.rs` `writing_mark`: the "Writing on" fade is keyed by the volume's source id instead of the row index (a row moved by an unplugged disk restarted its fade from nothing; Julian's "Fix now" on e1211143135f46), and the row's own id too (`("sidebar-row", index)` became the source id: gpui keys animation state by the whole id path). Keep both when touching the sidebar.

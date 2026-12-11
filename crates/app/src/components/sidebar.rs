@@ -1449,8 +1449,12 @@ impl Sidebar {
             }
             _ => None,
         };
+        // Keyed by the source, not the row's place: the element state under it (the "Writing
+        // on" fade) survives a disk plugged in or out above the row.
         let row = div()
-            .id(("sidebar-row", index))
+            .id(gpui::ElementId::Name(SharedString::from(format!(
+                "sidebar-row-{id:?}"
+            ))))
             .group(group)
             .flex()
             .flex_row()
