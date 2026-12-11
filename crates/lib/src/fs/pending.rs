@@ -35,7 +35,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use atlas_fs_core::error::{Error, Result};
@@ -71,8 +71,32 @@ fn take_hint() -> Option<Source> {
     HINT.with(|h| h.borrow_mut().take())
 }
 
-/// The id of the root folder. Ids are indexes into `State::entries` plus one, so 0 is never used.
+/// The id of the root folder (the first entry). Every other entry's id is the view's own
+/// range start plus its index in `State::entries`, so 0 is never used.
 const ROOT: u64 = 1;
+
+/// Each view takes the next range of ids: the explorer keeps node ids across a swap to a new
+/// view (Enable, Apply, and back to the read mount), and an id of another view or of the
+/// image's reader must find nothing rather than another item. Readers give ids below 2^48 (a
+/// SquashFS inode reference; cramfs offsets are smaller), so the ranges start at 2^62.
+const RANGE: u64 = 1 << 36;
+
+/// Where the first view's range starts.
+const FIRST_RANGE: u64 = 1 << 62;
+
+/// How many ranges fit between 2^62 and 2^63; past that the ranges start again (ids of
+/// long-gone views).
+const VIEWS: u64 = 1 << 26;
+
+static NEXT_VIEW: AtomicU64 = AtomicU64::new(0);
+
+fn next_range() -> u64 {
+    let k = NEXT_VIEW
+        .fetch_add(1, Ordering::Relaxed)
+        .checked_rem(VIEWS)
+        .unwrap_or(0);
+    FIRST_RANGE.saturating_add(k.saturating_mul(RANGE))
+}
 
 #[derive(Clone)]
 enum Item {
@@ -116,11 +140,14 @@ struct State {
     children: HashMap<u64, HashMap<String, u64>>,
     views: HashMap<u64, View>,
     changes: ChangeList,
+    /// The start of this view's id range (see [`RANGE`]).
+    first: u64,
 }
 
 impl State {
     fn new(root: NodeId) -> Self {
         Self {
+            first: next_range(),
             entries: vec![Entry {
                 parent: 0,
                 name: String::new(),
@@ -137,19 +164,25 @@ impl State {
         }
     }
 
+    /// The index in `entries` of `id`, `None` for an id outside this view's range.
+    fn index(&self, id: u64) -> Option<usize> {
+        if id == ROOT {
+            return Some(0);
+        }
+        id.checked_sub(self.first)
+            .filter(|&i| i != 0 && i < RANGE)
+            .and_then(|i| usize::try_from(i).ok())
+    }
+
     fn get(&self, id: u64) -> Result<&Entry> {
-        usize::try_from(id)
-            .ok()
-            .and_then(|i| i.checked_sub(1))
+        self.index(id)
             .and_then(|i| self.entries.get(i))
             .filter(|e| e.alive)
             .ok_or(Error::NotFound { node: id })
     }
 
     fn get_mut(&mut self, id: u64) -> Result<&mut Entry> {
-        usize::try_from(id)
-            .ok()
-            .and_then(|i| i.checked_sub(1))
+        self.index(id)
             .and_then(|i| self.entries.get_mut(i))
             .filter(|e| e.alive)
             .ok_or(Error::NotFound { node: id })
@@ -197,7 +230,9 @@ impl State {
     fn push(&mut self, entry: Entry) -> u64 {
         let (parent, name) = (entry.parent, entry.name.clone());
         self.entries.push(entry);
-        let id = self.entries.len() as u64;
+        // The new entry's index is at least 1 (the root is index 0).
+        let index = self.entries.len().saturating_sub(1) as u64;
+        let id = self.first.saturating_add(index);
         self.children.entry(parent).or_default().insert(name, id);
         id
     }

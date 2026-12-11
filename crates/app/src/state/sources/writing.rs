@@ -563,10 +563,10 @@ pub(super) struct WriteTarget {
     pub(super) len: u64,
     pub(super) label: SharedString,
     pub(super) format: &'static str,
-    system: Option<super::SystemKind>,
+    pub(super) system: Option<super::SystemKind>,
     /// The volume is BitLocker that Disk Atlas unlocked: `format` is what is inside, and
     /// the bytes on the disk are encrypted.
-    bitlocker: bool,
+    pub(super) bitlocker: bool,
 }
 
 /// What a quick look at the volume found before the question is asked.
@@ -1220,6 +1220,9 @@ impl Sources {
             // busy, so a second `disable_writing` would be refused.
             let together = self.apfs_together(id);
             done.extend(together.iter().copied());
+            // A SquashFS or cramfs image's unapplied changes go: nothing is written without
+            // Experimental features, and the image is as it was.
+            self.drop_pending_when_experimental_goes(id, cx);
             self.disable_writing_with(id, together, cx);
         }
     }

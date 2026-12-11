@@ -26,7 +26,9 @@ use disk_atlas_lib::fs::rebuild::{RebuildFormat, remove_stale};
 use disk_atlas_lib::image::{self, ImageFormat};
 
 use super::writing::{WriteTarget, reopen_read_only, write_error_text};
-use super::{Arc, Content, Context, FileSystem, PortableWriter, SourceId, Sources, SourcesEvent};
+use super::{
+    Arc, Content, Context, FileSystem, PortableWriter, SourceId, SourceKind, Sources, SourcesEvent,
+};
 
 /// Why the image of `target` cannot be rebuilt, before the question: only a raw image file
 /// that is the volume and nothing else (a rebuild writes a bare image over the file, which
@@ -78,6 +80,23 @@ fn content_of(format: RebuildFormat) -> Content {
     }
 }
 
+/// After a rebuild: the volume is the whole new file, whose length changed. Mounts the
+/// pending view over it and gives the new length. Blocking.
+fn reopen_after_rebuild(
+    target: &WriteTarget,
+    format: RebuildFormat,
+    cache: &Arc<disk_atlas_lib::io::cache::ChunkCache>,
+) -> Result<(Arc<PendingFs>, u64), String> {
+    let len = std::fs::metadata(&target.path)
+        .map_err(|e| e.to_string())?
+        .len();
+    let target = WriteTarget {
+        len,
+        ..target.clone()
+    };
+    Ok((open_view(&target, format, cache)?, len))
+}
+
 /// Mounts the image read-only from fresh bytes with the pending view over it. Blocking.
 fn open_view(
     target: &WriteTarget,
@@ -91,6 +110,53 @@ fn open_view(
 }
 
 impl Sources {
+    /// Why the disk with `volumes` cannot be ejected or closed yet: one of them is an image
+    /// with changes waiting for Apply.
+    pub(super) fn pending_eject_refusal(&self, volumes: &[SourceId]) -> Option<String> {
+        volumes.iter().find_map(|id| {
+            let n = self.writing.get(id)?.rebuild.as_ref()?.pending();
+            (n > 0).then(|| {
+                format!(
+                    "\u{201c}{}\u{201d} has {n} change{} not applied yet: apply or discard {} \
+                     first.",
+                    self.write_label(*id).unwrap_or_default(),
+                    if n == 1 { "" } else { "s" },
+                    if n == 1 { "it" } else { "them" },
+                )
+            })
+        })
+    }
+
+    /// Experimental features went off: the changes recorded on `id` are discarded (the image
+    /// is untouched), with a notice naming how many, so writing can be turned off.
+    pub(super) fn drop_pending_when_experimental_goes(
+        &mut self,
+        id: SourceId,
+        cx: &mut Context<Self>,
+    ) {
+        if self.write_busy.contains(&id) {
+            return;
+        }
+        let Some(view) = self.writing.get(&id).and_then(|w| w.rebuild.clone()) else {
+            return;
+        };
+        let n = view.pending();
+        if n == 0 {
+            return;
+        }
+        view.discard();
+        cx.emit(SourcesEvent::Notice {
+            text: format!(
+                "{n} change{} to \u{201c}{}\u{201d} {} discarded because Experimental features \
+                 was turned off. The image is unchanged.",
+                if n == 1 { "" } else { "s" },
+                self.write_label(id).unwrap_or_default(),
+                if n == 1 { "was" } else { "were" },
+            ),
+            failed: true,
+        });
+    }
+
     /// Turns writing on for the SquashFS or cramfs image `id` (after the question): a
     /// `.rebuild` a crash left is removed and the pending view is mounted.
     pub(super) fn enable_rebuild(
@@ -229,15 +295,15 @@ impl Sources {
                     );
                     // The file is the new image now: the old list must not be applied again.
                     old.discard();
-                    open_view(&target, format, &cache).map_err(|text| (true, text))
+                    reopen_after_rebuild(&target, format, &cache).map_err(|text| (true, text))
                 })
                 .await;
             this.update(cx, |this, cx| {
                 this.write_busy.remove(&id);
-                view.set_applying(false);
                 let text = match done {
-                    Ok(new) => {
-                        this.replace_view(id, new, cx);
+                    Ok((new, len)) => {
+                        view.set_applying(false);
+                        this.replace_view(id, new, len, cx);
                         cx.emit(SourcesEvent::VolumeWritten(id));
                         cx.emit(SourcesEvent::Notice {
                             text: format!(
@@ -248,14 +314,19 @@ impl Sources {
                         });
                         None
                     }
+                    // The old view stays frozen: it reads the old bytes, and a change recorded
+                    // there would be applied by stale paths to the new file.
                     Err((true, text)) => Some(format!(
                         "The changes were applied to \u{201c}{label}\u{201d}, but it could not \
                          be read again: {text}. Close the image and open it again."
                     )),
-                    Err((false, text)) => Some(format!(
-                        "Could not apply the changes to \u{201c}{label}\u{201d}: {text}. The \
-                         image is unchanged and the changes are kept."
-                    )),
+                    Err((false, text)) => {
+                        view.set_applying(false);
+                        Some(format!(
+                            "Could not apply the changes to \u{201c}{label}\u{201d}: {text}. \
+                             The image is unchanged and the changes are kept."
+                        ))
+                    }
                 };
                 if let Some(text) = text {
                     cx.emit(SourcesEvent::Notice { text, failed: true });
@@ -268,8 +339,15 @@ impl Sources {
         .detach();
     }
 
-    /// Puts the pending view `view` (over the rebuilt image) in place of the old one.
-    fn replace_view(&mut self, id: SourceId, view: Arc<PendingFs>, cx: &mut Context<Self>) {
+    /// Puts the pending view `view` (over the rebuilt image, `len` bytes) in place of the old
+    /// one.
+    fn replace_view(
+        &mut self,
+        id: SourceId,
+        view: Arc<PendingFs>,
+        len: u64,
+        cx: &mut Context<Self>,
+    ) {
         let fs: Arc<dyn FileSystem> = view.clone();
         let Some(writer) = PortableWriter::hfs(Arc::clone(&fs)) else {
             return;
@@ -279,8 +357,20 @@ impl Sources {
         };
         writing.writer = writer;
         writing.rebuild = Some(view);
+        let mut disk = None;
         if let Some(source) = self.items.iter_mut().find(|source| source.id == id) {
             source.fs = Arc::clone(&fs);
+            // The volume is the whole image file (`refusal`), which has a new length.
+            if let SourceKind::Volume {
+                disk: on, len: l, ..
+            } = &mut source.kind
+            {
+                *l = len;
+                disk = Some(*on);
+            }
+        }
+        if let Some(disk) = disk.and_then(|d| self.disks.iter_mut().find(|x| x.id == d)) {
+            disk.size = len;
         }
         self.swap_fs_in_windows(id, &fs, cx);
     }
@@ -491,6 +581,41 @@ mod tests {
         }
         assert!(n >= 27, "{n} images");
         std::fs::remove_dir_all(&host_dir).unwrap();
+    }
+
+    /// Apply makes the file longer: the view after it is mounted over the whole new file,
+    /// not over the old length the source still had, and the refusal passes again.
+    #[test]
+    fn the_view_after_apply_covers_the_whole_new_file() {
+        let dir = scratch("after");
+        let host = host_files(&dir);
+        let image = dir.join("a.sqfs");
+        std::fs::write(
+            &image,
+            atlas_squashfs::testkit::encoded_small(atlas_squashfs::Compressor::Gzip),
+        )
+        .unwrap();
+        let old_len = std::fs::metadata(&image).unwrap().len();
+        let target = WriteTarget {
+            path: image.clone(),
+            group: super::super::SourceGroup::DiskImages,
+            start: 0,
+            len: old_len,
+            label: "a".into(),
+            format: "SquashFS",
+            system: None,
+            bitlocker: false,
+        };
+        assert_eq!(refusal(&target), None);
+        let (_, rebuilt) = drive(&image, RebuildFormat::Squashfs, &host);
+        let cache = Arc::new(disk_atlas_lib::io::cache::ChunkCache::new(1 << 24));
+        let (view, len) = reopen_after_rebuild(&target, RebuildFormat::Squashfs, &cache).unwrap();
+        assert!(len > old_len);
+        assert_eq!(manifest_of(view.as_ref()), rebuilt);
+        // The old length no longer describes the file: refused until the source is updated.
+        assert!(refusal(&target).is_some());
+        assert_eq!(refusal(&WriteTarget { len, ..target }), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

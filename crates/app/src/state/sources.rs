@@ -3048,6 +3048,12 @@ impl Sources {
         let (path, media_present, optical) = (disk.path.clone(), disk.media_present, disk.optical);
         let volumes: Vec<SourceId> = disk.volumes.to_vec();
         let label = self.disk_label(disk).to_string();
+        // A SquashFS or cramfs image keeps its changes until Apply: ejecting would lose them.
+        if let Some(text) = self.pending_eject_refusal(&volumes) {
+            cx.emit(SourcesEvent::Notice { text, failed: true });
+            cx.notify();
+            return;
+        }
         let now = Instant::now();
         if is_quiet(&self.ejected, &path, media_present, now) {
             // Already on its way out.

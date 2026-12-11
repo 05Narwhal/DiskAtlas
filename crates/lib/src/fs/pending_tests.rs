@@ -351,3 +351,21 @@ fn close_is_refused_with_changes_and_nothing_is_recorded_while_applying() {
     fs.discard();
     w.close().unwrap();
 }
+
+/// The explorer keeps node ids across a swap to a new view (Apply mounts a new one): an id of
+/// another view, or of the image's own reader, finds nothing.
+#[test]
+fn ids_of_another_view_or_of_the_reader_find_nothing() {
+    let image = small_squashfs("pending-views");
+    let one = overlay(&image, RebuildFormat::Squashfs);
+    let two = overlay(&image, RebuildFormat::Squashfs);
+    let a1 = find(&one, one.root(), "a");
+    let a2 = find(&two, two.root(), "a");
+    assert_ne!(a1, a2);
+    assert!(matches!(two.metadata(a1), Err(Error::NotFound { .. })));
+    assert!(matches!(one.metadata(a2), Err(Error::NotFound { .. })));
+    let reader = mount(&image, RebuildFormat::Squashfs);
+    let ra = find(reader.as_ref(), reader.root(), "a");
+    assert!(matches!(one.metadata(ra), Err(Error::NotFound { .. })));
+    assert!(one.metadata(one.root()).is_ok());
+}
