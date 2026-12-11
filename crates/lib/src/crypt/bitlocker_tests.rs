@@ -346,3 +346,124 @@ fn windows_bitlocker_to_go_layout() {
     fs.writer().unwrap().close().unwrap();
     let _ = disk;
 }
+
+/// Y4 F4, the release bar for BitLocker To Go: a file written into a FAT32 or exFAT volume inside
+/// BitLocker, cut off at every point (the three cut modes on exFAT, `Fail` on FAT32), leaves a volume
+/// whose own check finds no damage and whose files from before are all there, read through the
+/// password. The dirty marks of the file system sit in the first sector, which BitLocker keeps in its
+/// relocated header copy, so the cuts run across writes through that redirect.
+/// `Y4_F4_BASES` is the folder with `togo-exfat.vhd` and `togo-fat32.vhd`, `Y4_F4_PASSWORD` the password.
+/// In memory: nothing on disk is written.
+#[test]
+#[ignore = "needs the Windows-made BitLocker To Go bases: set Y4_F4_BASES and Y4_F4_PASSWORD"]
+fn a_write_into_a_bitlocker_to_go_volume_survives_a_cut_anywhere() {
+    use crate::fs::NewTimes;
+    use atlas_fs_core::testkit::{CutMode, run_crash_cuts};
+
+    let (Ok(bases), Ok(password)) = (
+        std::env::var("Y4_F4_BASES"),
+        std::env::var("Y4_F4_PASSWORD"),
+    ) else {
+        return;
+    };
+    for (base, modes) in [
+        (
+            "togo-exfat",
+            vec![CutMode::Fail, CutMode::DropSilently, CutMode::TearSector],
+        ),
+        ("togo-fat32", vec![CutMode::Fail]),
+    ] {
+        let disk = std::fs::read(format!("{bases}/{base}.vhd")).expect("reads the VHD");
+        let entry = &disk[446..462];
+        let first = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as usize * 512;
+        let len = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as usize * 512;
+        let volume = disk[first..first + len].to_vec();
+        drop(disk);
+        let exfat = base == "togo-exfat";
+        for mode in modes {
+            let cuts = run_crash_cuts(
+                mode,
+                &mut || volume.clone(),
+                &mut |device| {
+                    let unlocked =
+                        crate::fs::writable::unlock_bitlocker_writable(device, &password)?;
+                    let content = if exfat { Content::ExFat } else { Content::Fat };
+                    let fs =
+                        crate::fs::writable::mount_bitlocker_writable_as(unlocked, content, 0)?;
+                    let w = fs.writer().expect("a writer");
+                    let data: Vec<u8> = (0..20_000u32).map(|i| (i * 7) as u8).collect();
+                    let result = w
+                        .create_file(
+                            fs.root(),
+                            "cut.bin",
+                            &mut std::io::Cursor::new(&data),
+                            data.len() as u64,
+                            &NewTimes::default(),
+                            &mut |_| std::ops::ControlFlow::Continue(()),
+                        )
+                        .map(|_| ());
+                    let _ = w.close();
+                    result
+                },
+                &mut |_, image| {
+                    // What a person who plugs the stick in again sees: the password, then the volume.
+                    let source: Source = Arc::new(MemSource::new(image.to_vec()));
+                    let plain = bitlocker::open(source)
+                        .and_then(|v| v.unlock_source(&password))
+                        .map_err(|e| format!("unlock: {e}"))?;
+                    let report = if exfat {
+                        crate::fs::exfat::write::check(Arc::clone(&plain))
+                    } else {
+                        crate::fs::fat::write::check(Arc::clone(&plain))
+                    }
+                    .map_err(|e| format!("check: {e}"))?;
+                    if !report.is_crash_safe() {
+                        return Err(format!("damage: {:?}", report.problems));
+                    }
+                    let fs: Arc<dyn crate::fs::FileSystem> = if exfat {
+                        Arc::new(crate::fs::exfat::mount(plain).map_err(|e| format!("{e}"))?)
+                    } else {
+                        Arc::new(crate::fs::fat::mount(plain).map_err(|e| format!("{e}"))?)
+                    };
+                    let hello = fs
+                        .lookup(fs.root(), "hello.txt")
+                        .map_err(|e| format!("{e}"))?
+                        .ok_or("hello.txt is gone")?;
+                    let stream = fs
+                        .open(hello, crate::fs::Stream::Data)
+                        .map_err(|e| format!("{e}"))?;
+                    let mut text = vec![0; usize::try_from(stream.len()).unwrap_or(0)];
+                    stream.read_at(0, &mut text).map_err(|e| format!("{e}"))?;
+                    if text != b"hello disk atlas\r\n" {
+                        return Err("hello.txt changed".into());
+                    }
+                    // The new file is whole or not there.
+                    if let Some(node) = fs
+                        .lookup(fs.root(), "cut.bin")
+                        .map_err(|e| format!("{e}"))?
+                    {
+                        let n = fs
+                            .open(node, crate::fs::Stream::Data)
+                            .map_err(|e| format!("{e}"))?;
+                        if n.len() != 20_000 {
+                            return Err(format!("cut.bin is {} bytes", n.len()));
+                        }
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert!(
+                cuts.failures.is_empty(),
+                "{base} {mode:?}: {} writes, {} cuts, failures {:?}",
+                cuts.writes,
+                cuts.points.len(),
+                cuts.failures
+                    .iter()
+                    .take(5)
+                    .map(|f| format!("{}: {}", f.after, f.message))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+}

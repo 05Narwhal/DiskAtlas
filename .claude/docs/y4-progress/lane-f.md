@@ -98,8 +98,29 @@ Done. Facts under `design/y4-writers.md` "Changes during build" (the F3 lines, 2
 - unverified: a FAT volume marked not cleanly unmounted is refused for writing (lead decision); F4's confirmation text and "run Windows' disk check first" message cover it -> F4
 - missing: exFAT refusals the app must say in words: TexFAT (two FATs), a volume marked dirty or with a medium failure ("run Windows' disk check first"), and growing a folder whose own entry has its primary in the last slot of a sector ("copy it to a new folder"); the engine returns the errors, the app shows no text yet -> F4
 
+## F4: FAT and exFAT in the app, BitLocker To Go (2026-12-11), PARTLY DONE, hand-off at the usage limit
+
+The session before this one ended without a hand-off; it left the app work uncommitted (all built, now committed). Facts under `design/y4-writers.md` "Changes during build" (the two F4 lines, 2026-12-11).
+
+- App (commits on `y4-f-fat`, last 6816ee5 plus the one that holds the crash-cut test): FAT and exFAT rows in `writable.rs`; `VolumeKind` replaces the per-format booleans of `Preflight` (B3's Btrfs lines are on it, closing that carried item); the FAT/exFAT confirmation text; refusals read first by `read_check` in the engines' own words; idle close and dirty-again for FAT and exFAT; `BinContext` wired (SID, Linux ids, two `linux_owner.*` Settings rows, set at enable and before each delete); a copy from Windows keeps read-only/hidden/system on FAT and exFAT; BitLocker To Go writing (NTFS, FAT, exFAT inside BitLocker, `mount_bitlocker_writable_as`, the inner format kept at unlock). Workspace clippy `--all-targets --all-features -D warnings` clean, `cargo fmt --check` clean, `cargo test -p disk-atlas` 1456 passed.
+- Crates, all fast-forwarded into `main` with no trailer (both clippy gates clean, `--lib` tests pass): `atlas-bitlocker` (reads a To Go header whose bytes per sector are 0; `fuzz/` target `bitlocker_unlock`, 2 440 232 runs in 601 s, no finding; the uncommitted version bump that sat in its `main` was identical to my commit and is committed there), `atlas-fat` and `atlas-exfat` (`WriteOptions::under_bitlocker`, `WriteOptions` is no longer `Copy`; `fat_write` and `exfat_write` fuzz targets still build in WSL).
+- Windows: four BitLocker To Go bases (`togo-fat32`, `togo-exfat`, and `-xts` of each; password `ToGo-Test-2026`, recovery passwords beside them) made by `tools/y4/make-bitlocker-togo.ps1` (the admin runner runs the copy under `X:\disk-atlas-testing\y4-f\`, because the manager looks for `tools/` in its own checkout); `check-win` unlocked each with the password and is CLEAN on the bases and on the four written copies `f4-written-*` (`dirty: false`). The carried "check-win's BitLocker unlock is not driven" item is closed.
+- Advisor: two calls (before the approach, before the crate fast-forward).
+
+**Open.**
+- unverified: crash cuts of a write through `BitLockerTarget` with FAT32 or exFAT inside (test `a_write_into_a_bitlocker_to_go_volume_survives_a_cut_anywhere` in `crates/lib/src/crypt/bitlocker_tests.rs`, ignored, needs `Y4_F4_BASES=X:/disk-atlas-testing/y4-bases` and `Y4_F4_PASSWORD=ToGo-Test-2026`, release build); it was running when the limit hit and its result is not known: run it first -> F4
+- unverified: the To Go release bar's "fuzz target ran 10 minutes" is met for the reader (`bitlocker_unlock`) and the writers (F2/F3); nothing fuzzes a write through `BitLockerTarget` -> F4
+- unverified: the screens were not looked at in the running app (the FAT/exFAT confirmation, a refused dirty stick, the two new Settings > Disks rows, dark and light) -> F4
+- unverified: the `MSWIN4.1` To Go header (metadata GUID at 424) was not produced by Windows 11; only a synthetic volume opens -> Z
+- unverified: `bdetogo.raw` (dfvfs, Vista-style, elephant diffuser) stays refused as "not supported" -> Z
+- missing: the copy path does not carry `UnixMeta` into the Linux writers, so the two `linux_owner.*` rows name the trash folder only; each Linux writer lane (E5, X3, B3) adds the carry with its row -> Z
+- unverified: the app's unplugged-stick path (idle close, then pull) on a real removable FAT stick -> Z (hand-check)
+- unverified: exFAT's "grow a folder whose own entry has its primary in the last slot of a sector" message reaches the operation's failure text in the window -> Z
+- unverified: the freedesktop bin on real ext, XFS and Btrfs writers and the shared-format bin on a real UDF writer -> Z (carried from F2)
+- unverified: `state/settings.rs` and `state/portable.rs` (lane U's files) got two Int rows and `set_bin_context`; U should restyle the rows if the Disks page changes -> U
+
 ```
-NEXT: F4 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F4)
+NEXT: F4 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F4 -Resume)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
 
