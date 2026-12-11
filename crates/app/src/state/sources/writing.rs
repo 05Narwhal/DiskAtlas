@@ -1136,6 +1136,11 @@ impl Sources {
         if !experimental_on(cx) {
             return None;
         }
+        // A disc in a drive is written only by the Burn action (Julian, 2026-12-02: burning
+        // happens when the person clicks Burn), never through Enable writing.
+        if self.disk(disk)?.optical {
+            return None;
+        }
         let group = self.disk(disk)?.group;
         Some(write_offer(&OfferFacts {
             format: self.format_to_write(source),
@@ -1163,6 +1168,9 @@ impl Sources {
             return None;
         };
         let disk: &Disk = self.disk(disk)?;
+        if disk.optical {
+            return None;
+        }
         let format = writable_formats()
             .iter()
             .copied()

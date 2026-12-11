@@ -110,7 +110,9 @@ pub const WRITERS: &[WriterRow] = &[
         format: "UDF",
         content: Content::Udf,
         open_writable: open_udf,
-        experimental_note: None,
+        experimental_note: Some(
+            "A power cut while a folder is being moved can leave it under two names until the next write",
+        ),
     },
 ];
 
