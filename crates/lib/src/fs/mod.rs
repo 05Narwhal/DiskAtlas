@@ -51,6 +51,9 @@ pub use atlas_iso9660 as iso9660;
 pub mod native;
 pub use atlas_ntfs as ntfs;
 pub mod probe;
+pub mod rebuild;
+#[cfg(test)]
+mod rebuild_tests;
 pub use atlas_squashfs as squashfs;
 pub use atlas_udf as udf;
 pub use atlas_xfs as xfs;

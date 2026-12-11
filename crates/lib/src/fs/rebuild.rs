@@ -1,0 +1,544 @@
+// Disk Atlas - A cross-platform filesystem explorer.
+//
+// Copyright (C) 2026 Julian A. Loy.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//
+// See the LICENSE file for the full license text.
+
+//! "Writing" a read-only image by rebuilding it (Y4 B5, `y4-writers.md` 8.3).
+//!
+//! SquashFS and cramfs cannot be changed in place, so Enable writing keeps a
+//! [`ChangeList`] and **Apply** rebuilds the whole image: [`rebuild_squashfs`]
+//! and [`rebuild_cramfs`] read the original, apply the changes to its tree, and
+//! encode the result into `<name>.rebuild` beside it with the original's
+//! compressor, block size and options. Unchanged file data is copied as it is
+//! stored where the block layout allows. Then [`apply_atomically`] replaces the
+//! original in one step and keeps nothing else, so a failure or a crash at any
+//! point leaves the original whole. A `.rebuild` left by a crash is removed by
+//! [`remove_stale`] the next time the image is opened.
+//!
+//! The change list holds sources it can open again at Apply (a host path,
+//! bytes, or a node of another open volume), never one-shot readers. The same
+//! list serves the disc Burn action (lane F, F8).
+//!
+//! The caller closes its own mount of the image before [`apply_atomically`]
+//! replaces it (rule 1: a host operation never targets an image the app has
+//! open); the rebuild functions open and close the original themselves.
+
+use std::fs::{File, OpenOptions};
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use atlas_fs_core::error::{Error, IoContext, Result};
+use atlas_fs_core::fs::{FileSystem, NodeId, Stream};
+use atlas_fs_core::io::block::BlockSource;
+use atlas_fs_core::io::file::FileSource;
+
+use super::cramfs;
+use super::squashfs;
+
+/// Where a file's new bytes come from, opened again when the image is rebuilt.
+#[derive(Clone)]
+pub enum Source {
+    /// A file on the host.
+    Host(PathBuf),
+    /// Bytes held by the change list.
+    Bytes(Arc<[u8]>),
+    /// A file of another volume the app has open.
+    Volume {
+        /// The volume.
+        fs: Arc<dyn FileSystem>,
+        /// The file.
+        node: NodeId,
+    },
+}
+
+impl Source {
+    /// Opens the source. A source that has gone missing or changed type is an error the
+    /// caller lists before the rebuild starts.
+    pub fn open(&self) -> Result<Arc<dyn BlockSource>> {
+        match self {
+            Self::Host(path) => Ok(Arc::new(FileSource::open(path)?)),
+            Self::Bytes(b) => Ok(Arc::new(atlas_fs_core::io::block::MemSource::new(
+                b.to_vec(),
+            ))),
+            Self::Volume { fs, node } => fs.open(*node, Stream::Data),
+        }
+    }
+
+    /// The size in bytes, for the limits checked when a change is recorded.
+    pub fn len(&self) -> Result<u64> {
+        Ok(self.open()?.len())
+    }
+
+    /// True when the source is empty.
+    pub fn is_empty(&self) -> Result<bool> {
+        Ok(self.len()? == 0)
+    }
+}
+
+/// One recorded change. Paths are folder names joined by `/`, from the image's root.
+#[derive(Clone)]
+pub enum Change {
+    /// A new empty folder.
+    NewFolder {
+        /// The folder it goes in (empty for the root).
+        parent: String,
+        /// Its name.
+        name: String,
+    },
+    /// A new file.
+    AddFile {
+        /// The folder it goes in (empty for the root).
+        parent: String,
+        /// Its name.
+        name: String,
+        /// The permission bits.
+        mode: u16,
+        /// Its bytes.
+        source: Source,
+    },
+    /// New bytes for an existing file.
+    Overwrite {
+        /// The file.
+        path: String,
+        /// Its new bytes.
+        source: Source,
+    },
+    /// Removes a file, link or folder (and what is in it).
+    Remove {
+        /// What to remove.
+        path: String,
+    },
+    /// Gives an item a new name in the same folder.
+    Rename {
+        /// The item.
+        path: String,
+        /// The new name.
+        new_name: String,
+    },
+    /// Moves an item into another folder, keeping its name.
+    Move {
+        /// The item.
+        path: String,
+        /// The folder it goes to (empty for the root).
+        to_parent: String,
+    },
+}
+
+/// What a rebuilt image can hold, so a change is refused when it is recorded and not at Apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RebuildFormat {
+    /// SquashFS 4.
+    Squashfs,
+    /// cramfs.
+    Cramfs,
+}
+
+impl RebuildFormat {
+    /// The format name the mounted volume gives (`FileSystem::info().format`).
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Squashfs => "SquashFS",
+            Self::Cramfs => "cramfs",
+        }
+    }
+
+    fn name_limit(self) -> usize {
+        match self {
+            Self::Squashfs => 256,
+            Self::Cramfs => cramfs::MAX_NAME_LEN,
+        }
+    }
+
+    fn file_limit(self) -> u64 {
+        match self {
+            Self::Squashfs => u64::MAX,
+            Self::Cramfs => cramfs::MAX_FILE_SIZE,
+        }
+    }
+
+    /// What the confirmation says about how the image is rewritten.
+    #[must_use]
+    pub fn confirmation(self) -> &'static str {
+        match self {
+            Self::Squashfs => {
+                "This rewrites the whole SquashFS image: a new copy is built beside it, \
+                 with the same compression and block size, and then replaces the original. \
+                 Unchanged file data is copied as it is where it can be."
+            }
+            Self::Cramfs => {
+                "This rewrites the whole cramfs image: a new copy is built beside it, \
+                 with the same byte order and block size, and then replaces the original. \
+                 Unchanged file data is copied as it is where it can be."
+            }
+        }
+    }
+}
+
+/// The changes recorded since Enable writing, in order.
+#[derive(Clone, Default)]
+pub struct ChangeList {
+    changes: Vec<Change>,
+}
+
+impl ChangeList {
+    /// An empty list.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The changes, oldest first.
+    #[must_use]
+    pub fn changes(&self) -> &[Change] {
+        &self.changes
+    }
+
+    /// The number of changes, for the pending-changes bar.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.changes.len()
+    }
+
+    /// True when nothing is recorded.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty()
+    }
+
+    /// Drops every change (the bar's Discard).
+    pub fn clear(&mut self) {
+        self.changes.clear();
+    }
+
+    /// Records `change` for an image of `format`, or refuses it with the reason. The limits of
+    /// the format are checked here: a name too long, a file too big for cramfs.
+    pub fn record(&mut self, format: RebuildFormat, change: Change) -> Result<()> {
+        let name = match &change {
+            Change::NewFolder { name, .. } | Change::AddFile { name, .. } => Some(name.as_str()),
+            Change::Rename { new_name, .. } => Some(new_name.as_str()),
+            _ => None,
+        };
+        if let Some(n) = name
+            && (n.is_empty()
+                || n.len() > format.name_limit()
+                || n.contains(['/', '\0'])
+                || n == "."
+                || n == "..")
+        {
+            return Err(Error::InvalidName {
+                reason: format!(
+                    "not a {} name (1 to {} bytes, no slash)",
+                    format.name(),
+                    format.name_limit()
+                )
+                .into(),
+            });
+        }
+        if let Change::AddFile { source, .. } | Change::Overwrite { source, .. } = &change
+            && source.len()? > format.file_limit()
+        {
+            return Err(Error::Unsupported(
+                format!("a {} file is at most 16 MiB", format.name()).into(),
+            ));
+        }
+        self.changes.push(change);
+        Ok(())
+    }
+}
+
+/// The tree edits both formats share: implemented for each format's `Node`.
+trait EditNode: Sized {
+    fn node_name(&self) -> &str;
+    fn set_node_name(&mut self, name: &str);
+    /// The children of a folder, or `None` for anything else.
+    fn kids(&mut self) -> Option<&mut Vec<Self>>;
+    fn new_dir(name: &str, mode: u16) -> Self;
+    fn new_file(name: &str, mode: u16, data: Arc<dyn BlockSource>) -> Self;
+    /// Replaces a file's bytes; false for anything that is not a file.
+    fn set_data(&mut self, data: Arc<dyn BlockSource>) -> bool;
+}
+
+impl EditNode for cramfs::build::Node {
+    fn node_name(&self) -> &str {
+        &self.name
+    }
+    fn set_node_name(&mut self, name: &str) {
+        self.name = name.into();
+    }
+    fn kids(&mut self) -> Option<&mut Vec<Self>> {
+        match &mut self.content {
+            cramfs::build::Content::Dir(k) => Some(k),
+            _ => None,
+        }
+    }
+    fn new_dir(name: &str, mode: u16) -> Self {
+        Self::dir(name, mode, Vec::new())
+    }
+    fn new_file(name: &str, mode: u16, data: Arc<dyn BlockSource>) -> Self {
+        Self::file(name, mode, cramfs::build::Data::Source(data))
+    }
+    fn set_data(&mut self, data: Arc<dyn BlockSource>) -> bool {
+        match &mut self.content {
+            cramfs::build::Content::File(d) => {
+                *d = cramfs::build::Data::Source(data);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl EditNode for squashfs::build::Node {
+    fn node_name(&self) -> &str {
+        &self.name
+    }
+    fn set_node_name(&mut self, name: &str) {
+        self.name = name.into();
+    }
+    fn kids(&mut self) -> Option<&mut Vec<Self>> {
+        match &mut self.content {
+            squashfs::build::Content::Dir(k) => Some(k),
+            _ => None,
+        }
+    }
+    fn new_dir(name: &str, mode: u16) -> Self {
+        Self::dir(name, mode, Vec::new())
+    }
+    fn new_file(name: &str, mode: u16, data: Arc<dyn BlockSource>) -> Self {
+        Self::file(name, mode, squashfs::build::Data::Source(data))
+    }
+    fn set_data(&mut self, data: Arc<dyn BlockSource>) -> bool {
+        match &mut self.content {
+            squashfs::build::Content::File(d) => {
+                *d = squashfs::build::Data::Source(data);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+fn not_found(path: &str) -> Error {
+    Error::Unsupported(format!("{path} is not in the image any more").into())
+}
+
+/// The folder at `path` below `root`.
+fn folder<'a, N: EditNode>(root: &'a mut N, path: &str) -> Result<&'a mut N> {
+    let mut at = root;
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        let kids = at.kids().ok_or_else(|| not_found(path))?;
+        at = kids
+            .iter_mut()
+            .find(|k| k.node_name() == part)
+            .ok_or_else(|| not_found(path))?;
+    }
+    if at.kids().is_none() {
+        return Err(not_found(path));
+    }
+    Ok(at)
+}
+
+fn split(path: &str) -> Result<(&str, &str)> {
+    let path = path.trim_matches('/');
+    if path.is_empty() {
+        return Err(Error::Unsupported("the root cannot be changed".into()));
+    }
+    Ok(path.rsplit_once('/').unwrap_or(("", path)))
+}
+
+fn insert<N: EditNode>(parent: &mut N, node: N) -> Result<()> {
+    let kids = parent.kids().ok_or_else(|| not_found(node.node_name()))?;
+    if kids.iter().any(|k| k.node_name() == node.node_name()) {
+        return Err(Error::AlreadyExists {
+            name: node.node_name().into(),
+        });
+    }
+    kids.push(node);
+    Ok(())
+}
+
+fn take<N: EditNode>(root: &mut N, path: &str) -> Result<N> {
+    let (parent, name) = split(path)?;
+    let kids = folder(root, parent)?
+        .kids()
+        .ok_or_else(|| not_found(path))?;
+    let at = kids
+        .iter()
+        .position(|k| k.node_name() == name)
+        .ok_or_else(|| not_found(path))?;
+    Ok(kids.remove(at))
+}
+
+fn apply_changes<N: EditNode>(root: &mut N, changes: &[Change]) -> Result<()> {
+    for change in changes {
+        match change {
+            Change::NewFolder { parent, name } => {
+                insert(folder(root, parent)?, N::new_dir(name, 0o755))?;
+            }
+            Change::AddFile {
+                parent,
+                name,
+                mode,
+                source,
+            } => {
+                insert(
+                    folder(root, parent)?,
+                    N::new_file(name, *mode, source.open()?),
+                )?;
+            }
+            Change::Overwrite { path, source } => {
+                let (parent, name) = split(path)?;
+                let node = folder(root, parent)?
+                    .kids()
+                    .and_then(|k| k.iter_mut().find(|k| k.node_name() == name))
+                    .ok_or_else(|| not_found(path))?;
+                if !node.set_data(source.open()?) {
+                    return Err(Error::Unsupported(format!("{path} is not a file").into()));
+                }
+            }
+            Change::Remove { path } => {
+                take(root, path)?;
+            }
+            Change::Rename { path, new_name } => {
+                let (parent, name) = split(path)?;
+                let kids = folder(root, parent)?
+                    .kids()
+                    .ok_or_else(|| not_found(path))?;
+                if kids.iter().any(|k| k.node_name() == new_name) {
+                    return Err(Error::AlreadyExists {
+                        name: new_name.clone(),
+                    });
+                }
+                kids.iter_mut()
+                    .find(|k| k.node_name() == name)
+                    .ok_or_else(|| not_found(path))?
+                    .set_node_name(new_name);
+            }
+            Change::Move { path, to_parent } => {
+                let node = take(root, path)?;
+                insert(folder(root, to_parent)?, node)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn path_error(op: &'static str, path: &Path, source: std::io::Error) -> Error {
+    Error::io(
+        IoContext::Path {
+            op,
+            path: path.to_path_buf(),
+        },
+        source,
+    )
+}
+
+/// The file the new image is built in: `<name>.rebuild` beside `original`.
+#[must_use]
+pub fn rebuild_path(original: &Path) -> PathBuf {
+    let mut name = original.file_name().unwrap_or_default().to_os_string();
+    name.push(".rebuild");
+    original.with_file_name(name)
+}
+
+/// Removes a `.rebuild` that a crash left beside `original`; true when there was one.
+/// Call it when an image is opened, before anything reads the folder.
+pub fn remove_stale(original: &Path) -> Result<bool> {
+    let stale = rebuild_path(original);
+    match std::fs::remove_file(&stale) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(path_error("removing", &stale, e)),
+    }
+}
+
+/// Builds a new image with `build` in `<name>.rebuild`, makes it durable, and replaces
+/// `original` with it in one step. The original is not opened for writing. On an error
+/// the `.rebuild` is removed and the original is untouched, and a crash at any point
+/// leaves the original whole (and at worst a `.rebuild` for [`remove_stale`]).
+///
+/// The caller has closed every handle on `original` (on Windows the replace fails
+/// while one is open; the failure is an error and the original is still whole).
+pub fn apply_atomically<F>(original: &Path, build: F) -> Result<()>
+where
+    F: FnOnce(&mut File) -> Result<()>,
+{
+    let rebuild = rebuild_path(original);
+    remove_stale(original)?;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&rebuild)
+        .map_err(|e| path_error("creating", &rebuild, e))?;
+    let built = build(&mut file).and_then(|()| {
+        file.sync_all()
+            .map_err(|e| path_error("flushing", &rebuild, e))
+    });
+    drop(file);
+    let result = built.and_then(|()| {
+        std::fs::rename(&rebuild, original).map_err(|e| path_error("replacing", original, e))
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&rebuild);
+    }
+    result
+}
+
+fn open_original(original: &Path) -> Result<Arc<dyn BlockSource>> {
+    Ok(Arc::new(FileSource::open(original)?))
+}
+
+/// Rebuilds the SquashFS image at `original` with `changes` (see [`apply_atomically`]).
+pub fn rebuild_squashfs(original: &Path, changes: &ChangeList) -> Result<()> {
+    let build = |file: &mut File| -> Result<()> {
+        let fs = squashfs::mount(open_original(original)?)?;
+        let options = squashfs::build::Options {
+            compressor: fs.compressor(),
+            block_size: fs.block_size(),
+            compressor_options: fs.compressor_options().to_vec(),
+            mod_time: fs.mod_time(),
+            fragments: !fs.flags().has(squashfs::Flags::NO_FRAGMENTS),
+            exportable: fs.flags().has(squashfs::Flags::EXPORTABLE),
+        };
+        let mut tree = fs.tree()?;
+        apply_changes(&mut tree, changes.changes())?;
+        // The encoder writes large runs and seeks only for the superblock, so a buffer is enough.
+        let mut out = BufWriter::with_capacity(1 << 20, file);
+        squashfs::build::encode(&tree, &options, &mut out)?;
+        out.flush().map_err(|e| path_error("writing", original, e))
+    };
+    apply_atomically(original, build)
+}
+
+/// Rebuilds the cramfs image at `original` with `changes` (see [`apply_atomically`]).
+pub fn rebuild_cramfs(original: &Path, changes: &ChangeList) -> Result<()> {
+    let build = |file: &mut File| -> Result<()> {
+        let fs = cramfs::mount(open_original(original)?)?;
+        let options = cramfs::build::Options {
+            order: fs.byte_order(),
+            block_size: fs.block_size(),
+            holes: fs.flags().has(cramfs::Flags::HOLES),
+            padded: fs.base() != 0,
+            name: fs.name().chars().take(15).collect(),
+            edition: fs.fsid().1,
+        };
+        let mut tree = fs.tree()?;
+        apply_changes(&mut tree, changes.changes())?;
+        // The encoder reads back what it wrote to find the image's CRC, so it takes the file itself.
+        cramfs::build::encode(&tree, &options, file)
+    };
+    apply_atomically(original, build)
+}
