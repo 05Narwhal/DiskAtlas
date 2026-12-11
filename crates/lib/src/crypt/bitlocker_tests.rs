@@ -353,7 +353,10 @@ fn windows_bitlocker_to_go_layout() {
 /// password. The dirty marks of the file system sit in the first sector, which BitLocker keeps in its
 /// relocated header copy, so the cuts run across writes through that redirect.
 /// `Y4_F4_BASES` is the folder with `togo-exfat.vhd` and `togo-fat32.vhd`, `Y4_F4_PASSWORD` the password.
-/// In memory: nothing on disk is written.
+/// In memory: nothing on disk is written, unless `Y4_F4_CUT_QUEUE` names the Windows check queue: then
+/// the cuts after the 3rd and 6th write (6th only for the torn and dropped modes) are put there as
+/// copies of the base VHD with the cut volume inside, each with its `expect.json` (the password,
+/// `hello.txt` unchanged), for `check-win`.
 #[test]
 #[ignore = "needs the Windows-made BitLocker To Go bases: set Y4_F4_BASES and Y4_F4_PASSWORD"]
 fn a_write_into_a_bitlocker_to_go_volume_survives_a_cut_anywhere() {
@@ -365,6 +368,38 @@ fn a_write_into_a_bitlocker_to_go_volume_survives_a_cut_anywhere() {
         std::env::var("Y4_F4_PASSWORD"),
     ) else {
         return;
+    };
+    let queue = std::env::var("Y4_F4_CUT_QUEUE").ok();
+    // A cut image into the queue: the base VHD with the cut volume put back at its partition.
+    let enqueue = |base: &str, mode: CutMode, after: u64, first: usize, image: &[u8]| {
+        use sha2::{Digest, Sha256};
+        let Some(queue) = queue.as_deref() else {
+            return;
+        };
+        let tag = match mode {
+            CutMode::Fail => "fail",
+            CutMode::DropSilently => "drop",
+            CutMode::TearSector => "tear",
+        };
+        let name = format!("f4-cut-{base}-{tag}-{after}");
+        let mut disk = std::fs::read(format!("{bases}/{base}.vhd")).expect("reads the VHD");
+        disk[first..first + image.len()].copy_from_slice(image);
+        std::fs::write(format!("{queue}/{name}.vhd"), disk).expect("writes the cut VHD");
+        let hello = b"hello disk atlas\r\n";
+        let hex: String = Sha256::digest(hello)
+            .iter()
+            .map(|x| format!("{x:02x}"))
+            .collect();
+        let format = if base.contains("exfat") {
+            "exfat"
+        } else {
+            "fat32"
+        };
+        let json = format!(
+            "{{\n  \"name\": \"{name}\",\n  \"format\": \"{format}\",\n  \"unit\": \"F4\",\n  \"note\": \"cut after write {after} ({tag}) of a 20000-byte cut.bin created through BitLockerTarget in a copy of {base}; cut.bin may be whole or absent\",\n  \"password\": \"{password}\",\n  \"files\": [\n    {{ \"path\": \"hello.txt\", \"size\": {}, \"sha256\": \"{hex}\" }}\n  ]\n}}\n",
+            hello.len()
+        );
+        std::fs::write(format!("{queue}/{name}.expect.json"), json).expect("writes expect.json");
     };
     for (base, modes) in [
         (
@@ -405,7 +440,10 @@ fn a_write_into_a_bitlocker_to_go_volume_survives_a_cut_anywhere() {
                     let _ = w.close();
                     result
                 },
-                &mut |_, image| {
+                &mut |after, image| {
+                    if after == 6 || (after == 3 && mode == CutMode::Fail) {
+                        enqueue(base, mode, after, first, image);
+                    }
                     // What a person who plugs the stick in again sees: the password, then the volume.
                     let source: Source = Arc::new(MemSource::new(image.to_vec()));
                     let plain = bitlocker::open(source)
