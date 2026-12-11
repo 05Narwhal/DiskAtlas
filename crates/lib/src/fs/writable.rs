@@ -497,6 +497,49 @@ pub fn mount_bitlocker_writable_as(
     }
 }
 
+/// Why the LUKS volume in `source` must not be written even once unlocked (its payload would
+/// overlap the header or key slots), or `None` when it may be, by reading only. A volume the
+/// reader cannot open (integrity, re-encryption, another cipher) is the open's error.
+pub fn luks_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result<Option<String>> {
+    Ok(crate::crypt::luks::open_writable(Arc::new(NoWrites(source)))?.write_refusal())
+}
+
+/// Unlocks the LUKS1 or LUKS2 volume in `target` with `password` and returns its payload as a
+/// target that encrypts what is written to it (Y4 C5). Only the payload is ever written, never
+/// the header or a key slot. Nothing is written by the unlock. [`Error::WrongPassword`] for a
+/// password that opens no key slot, [`Error::ReadOnly`] with a reason for a layout that must
+/// not be written ([`luks_write_check`]).
+pub fn unlock_luks_writable(
+    target: Arc<dyn BlockTarget>,
+    password: &str,
+) -> Result<Arc<dyn BlockTarget>> {
+    unlock_luks_writable_with_limits(target, password, crate::crypt::luks::Limits::default())
+}
+
+/// [`unlock_luks_writable`] with other key-derivation [`Limits`](crate::crypt::luks::Limits).
+pub fn unlock_luks_writable_with_limits(
+    target: Arc<dyn BlockTarget>,
+    password: &str,
+    limits: crate::crypt::luks::Limits,
+) -> Result<Arc<dyn BlockTarget>> {
+    crate::crypt::luks::open_writable_with_limits(target, limits)?.unlock_target(password)
+}
+
+/// Mounts the file system inside the LUKS volume in `target` for writing: [`unlock_luks_writable`],
+/// then [`probe`](super::probe::probe) and [`mount_writable`] on the decrypted target, so every
+/// format with a writer row writes through the encryption unchanged (FAT, exFAT, ext, NTFS,
+/// XFS, Btrfs, HFS+ and the others) and the rest keep their refusal. Nothing is written by the
+/// mount.
+pub fn mount_luks_writable(
+    target: Arc<dyn BlockTarget>,
+    password: &str,
+    utc_offset_secs: i32,
+) -> Result<Arc<dyn FileSystem>> {
+    let inner = unlock_luks_writable(target, password)?;
+    let content = crate::fs::probe::probe(&*inner)?;
+    mount_writable(inner, content, utc_offset_secs)
+}
+
 /// Mounts the volume in `target` for writing, as what `content` names (from
 /// [`probe`](super::probe::probe) on the same bytes).
 ///
@@ -522,6 +565,9 @@ pub fn mount_writable(
         Content::CoreStorage => Err(Error::ReadOnly {
             reason: "a Core Storage volume is opened with mount_corestorage_writable, one logical volume at a time"
                 .into(),
+        }),
+        Content::Luks => Err(Error::ReadOnly {
+            reason: "a LUKS volume is unlocked for writing with mount_luks_writable".into(),
         }),
         Content::Empty | Content::Unknown => Err(Error::ReadOnly {
             reason: "Disk Atlas does not recognise this volume, so it cannot write to it".into(),

@@ -80,3 +80,28 @@ Resume (the session before ended without a hand-off): it had committed and fast-
 - unverified: write throughput through the window on a large file in an encrypted volume (measured on the cipher and in memory only) -> C6
 - unverified: a Mac's own view of a volume written here (Disk Utility First Aid, mount on macOS) -> hand-check
 - missing: writes into a logical range the map does not map (thin or partly converted volumes) are refused at open -> C7
+
+## C5: LUKS write (2026-12-11, session 1 of C5; usage limit reached mid-unit)
+
+Started from a launch line that said `C4 -Resume`; C4 was already on `dev` with its entry and Open block, so this session did C5 as its prompt asked. Branch fast-forwarded to `dev` (`59ce9dd`, F4) first.
+
+Engine (`atlas-luks`, `49b6108`, `y4-c` fast-forwarded into `main`; `main`'s uncommitted 26.0.3-a bump was identical to the commit's and was restored before the fast-forward): `Decrypted` is a `BlockTarget` when made over a writable medium (`with_target`): a write encrypts the whole sectors it touches, a sector it only partly covers is read and decrypted first, runs of at most 1 MiB, nothing cached, runs of 512 KiB and more en- and decrypted on up to 4 threads (reads too). `open_writable`, `Luks::unlock_target`, `Luks::payload_offset`, `Luks::write_refusal`: a payload that starts before the header copies, the LUKS2 keyslots area (`config.json_size`, `keyslots_size`) or any keyslot's area ends (LUKS1: header and active slots' key material) is never opened for writing. Integrity and re-encryption already fail at the open, writable or not (tested through `open_writable` on edited headers). Crate: 32 tests pass (5 new: every alignment on all four fixtures with every write recorded inside the payload and the header bytes unchanged; rewriting the plaintext gives identical ciphertext; the refusals; out-of-range writes write nothing); fmt; clippy `-D warnings` with no features and `--all-targets --all-features` clean.
+
+App library (`disk-atlas-lib`): `luks_write_check`, `unlock_luks_writable(_with_limits)`, `mount_luks_writable` (probe the decrypted payload, then the format's writer row), the `Content::Luks` arm of `mount_writable` (refusal naming `mount_luks_writable`). Tests `crypt/luks_write_tests.rs`: 1,122 crash cuts (standard operations, FAT32 and exFAT inside LUKS1 AES-CBC and LUKS2 AES-XTS fixtures, three cut modes, cut on the ciphertext) all judged clean after a fresh unlock by the inner check and the files before or after (the FAT and exFAT writers' own contract: a cut rename may leave both names, a cut "many-files" its first files); every operation on all four fixtures reads back and checks clean; refusals. fmt and clippy `-D warnings` on `disk-atlas-lib` clean.
+
+Not done this session: advisor moment 3 before the library commit (the usage limit); the outside check.
+
+**Open.**
+- missing: the LUKS outside check: our writes on copies of `y4-c\images\luks\*.img` (never the originals) through `mount_luks_writable` for each inner format (FAT32, exFAT, ext4, NTFS), then in WSL `cryptsetup open`, `tools/y4/check-linux.sh` per inner format and SHA-256 against the written files; NTFS (and FAT/exFAT if F's table says chkdsk) via the `y4-queue` -> C5
+- missing: crash cuts with ext4 and NTFS inside LUKS (today FAT32 and exFAT), and a 4096-byte-sector LUKS2 fixture in the cut test (which packed fixture has 4096-byte sectors is unmeasured) -> C5
+- missing: fuzz: the LUKS fuzz target gets a write path and runs 10 minutes in WSL after the last engine change -> C5
+- missing: advisor moment 3 on this session's diff (engine and the shared `writable.rs`) -> C5
+- missing: whether `Limits`' Argon2 memory cap admits dfvfs `luks2.raw` (argon2i, 1 GiB) -> C5
+- unverified: no real LUKS `--integrity` image (WSL has no dm-integrity); the refusal is tested on edited headers through both opens; one try of `cryptsetup luksFormat --integrity hmac-sha256 --integrity-no-wipe` on a file is still owed -> C5
+- missing: VeraCrypt and TrueCrypt read and write, system-encryption volumes, hidden-volume protection, keyfiles and PIM (new `atlas-veracrypt`, design §4) -> C5
+- unverified: TrueCrypt cascades with Serpent or Twofish have header-only images; checker per Julian (e1202205538397): tcplay for AES, our own read-back for the cascades -> C5
+- missing: the sheet's keyfile and PIM fields for VeraCrypt (design §2.3) -> C5
+- missing: Enable writing and the unlock for LUKS in the app (`state/sources/writing.rs`, the confirmation "Writes are encrypted with this volume's key") -> C6
+
+NEXT: C5 (continue) (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane C -Unit C5 -Resume)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high

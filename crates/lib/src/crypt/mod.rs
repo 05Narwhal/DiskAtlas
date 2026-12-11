@@ -34,3 +34,5 @@ mod corestorage_write_tests;
 mod fuzz_seeds;
 #[cfg(test)]
 mod luks_tests;
+#[cfg(test)]
+mod luks_write_tests;
