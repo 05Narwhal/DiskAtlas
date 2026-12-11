@@ -84,8 +84,15 @@ impl PreviewProvider for ImageProvider {
         if matches!(format, ImageFormat::Jpeg | ImageFormat::Tiff) {
             let orientation = super::exif::orientation(&bytes);
             if orientation > 1 {
+                // gpui's `From<gpui::ImageFormat>` for `image::ImageFormat` exists only on
+                // Windows: map the two formats that reach here ourselves.
+                let decode_as = if format == ImageFormat::Jpeg {
+                    image::ImageFormat::Jpeg
+                } else {
+                    image::ImageFormat::Tiff
+                };
                 let turned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    super::pictures::still(&bytes, format.into(), orientation)
+                    super::pictures::still(&bytes, decode_as, orientation)
                 }));
                 if let Ok(Ok(preview)) = turned {
                     return Ok(Some(Content::Pixels(preview)));

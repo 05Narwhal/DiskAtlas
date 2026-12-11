@@ -2025,7 +2025,9 @@ mod tests {
         std::fs::create_dir(folder.join("Old")).unwrap();
         std::fs::write(folder.join("Old").join("deep.txt"), b"deep").unwrap();
         // A hidden, read-only file with old dates keeps them.
+        #[cfg(windows)]
         let marked = folder.join("one.txt");
+        #[cfg(windows)]
         let then = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         #[cfg(windows)]
         {
