@@ -27,9 +27,9 @@ New-Item -ItemType Directory -Force $Bases | Out-Null
 $Password = 'ToGo-Test-2026'
 
 $Refs = @(
-    @{ Name = 'togo-fat32'; Format = 'fat32'; MiB = 100; Args = @('/FS:FAT32', '/A:4096'); Method = 'Aes128' }
+    @{ Name = 'togo-fat32'; Format = 'fat32'; MiB = 300; Args = @('/FS:FAT32', '/A:4096'); Method = 'Aes128' }
     @{ Name = 'togo-exfat'; Format = 'exfat'; MiB = 128; Args = @('/FS:exFAT', '/A:4096'); Method = 'Aes128' }
-    @{ Name = 'togo-fat32-xts'; Format = 'fat32'; MiB = 100; Args = @('/FS:FAT32', '/A:4096'); Method = 'XtsAes256' }
+    @{ Name = 'togo-fat32-xts'; Format = 'fat32'; MiB = 300; Args = @('/FS:FAT32', '/A:4096'); Method = 'XtsAes256' }
     @{ Name = 'togo-exfat-xts'; Format = 'exfat'; MiB = 128; Args = @('/FS:exFAT', '/A:4096'); Method = 'XtsAes256' }
 )
 

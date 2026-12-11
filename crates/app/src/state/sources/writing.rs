@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use disk_atlas_lib::crypt::bitlocker;
 use disk_atlas_lib::fs::writable::{
     ApfsWrite, apfs_pick_volume, apfs_write_check, local_utc_offset_secs, mount_apfs_writable,
-    mount_bitlocker_writable, mount_writable, open_image_writable, unlock_bitlocker_writable,
+    mount_bitlocker_writable_as, mount_writable, open_image_writable, unlock_bitlocker_writable,
 };
 use disk_atlas_lib::io::block::{BlockTarget, Slice};
 use gpui::App;
@@ -177,6 +177,22 @@ fn linux_ids() -> Option<(u32, u32)> {
             .and_then(|id| id.parse::<u32>().ok())
     };
     Some((field("Uid:")?, field("Gid:")?))
+}
+
+/// True for the formats writing can go through BitLocker for: NTFS, and the FAT and exFAT that
+/// BitLocker To Go encrypts on removable drives.
+pub(super) fn bitlocker_writes(format: &str) -> bool {
+    bitlocker_content(format).is_some()
+}
+
+/// The content a volume inside BitLocker has, by its format name.
+fn bitlocker_content(format: &str) -> Option<Content> {
+    match format {
+        "NTFS" => Some(Content::Ntfs),
+        "FAT12" | "FAT16" | "FAT32" => Some(Content::Fat),
+        "exFAT" => Some(Content::ExFat),
+        _ => None,
+    }
 }
 
 /// What the volume menu offers for writing.
@@ -908,6 +924,8 @@ struct BitLockerOpened {
     reader: Arc<dyn BlockSource>,
     /// Host mounts taken down for the write.
     unmounted: Vec<PathBuf>,
+    /// What is inside: NTFS, FAT or exFAT.
+    content: Content,
 }
 
 /// Opens the BitLocker volume of `target` for writing with `password`. The password is first
@@ -921,12 +939,17 @@ fn open_bitlocker_for_writing(
     let base = open_disk_read(&target.path, target.group, helper.clone())?;
     let volume: Arc<dyn BlockSource> = Arc::new(Slice::new(base, target.start, target.len)?);
     let reader = bitlocker::open(volume)?.unlock_source(password)?;
+    let content = bitlocker_content(target.format).unwrap_or(Content::Ntfs);
     let (bytes, unmounted) = open_target_bytes(target, helper)?;
-    match unlock_bitlocker_writable(bytes, password).and_then(mount_bitlocker_writable) {
+    let offset = local_utc_offset_secs();
+    match unlock_bitlocker_writable(bytes, password)
+        .and_then(|unlocked| mount_bitlocker_writable_as(unlocked, content, offset))
+    {
         Ok(fs) => Ok(BitLockerOpened {
             fs,
             reader,
             unmounted,
+            content,
         }),
         Err(error) => {
             remount(&unmounted);
@@ -1029,12 +1052,13 @@ fn reopen_unlocked_read_only(
     cache: &Arc<disk_atlas_lib::io::cache::ChunkCache>,
     merge_sidecars: bool,
 ) -> Result<Arc<dyn FileSystem>, String> {
+    let content = bitlocker_content(target.format).unwrap_or(Content::Ntfs);
     let plan = VolumePlan {
         label: target.label.to_string(),
         start: 0,
         len: reader.len(),
-        format: Content::Ntfs.format_name(),
-        content: Content::Ntfs,
+        format: target.format,
+        content,
         system: target.system,
     };
     mount_again(reader, plan, cache, merge_sidecars)
@@ -1205,8 +1229,8 @@ impl Sources {
     /// The format writing would be on for `source`: what is inside, for a BitLocker volume
     /// Disk Atlas unlocked.
     fn format_to_write<'a>(&self, source: &'a Source) -> Option<&'a str> {
-        if self.unlocked_bitlocker.contains(&source.id) {
-            return Some(Content::Ntfs.format_name());
+        if let Some(inside) = self.unlocked_bitlocker.get(&source.id) {
+            return Some(inside);
         }
         source.format.as_ref().map(SharedString::as_str)
     }
@@ -1232,7 +1256,7 @@ impl Sources {
             label: source.label.clone(),
             format,
             system: source.system,
-            bitlocker: self.unlocked_bitlocker.contains(&id),
+            bitlocker: self.unlocked_bitlocker.contains_key(&id),
         })
     }
 
@@ -1348,7 +1372,7 @@ impl Sources {
                 match opened {
                     Ok(opened) if wanted => {
                         this.volume_ask = None;
-                        this.finish_enable(id, opened.fs, Content::Ntfs, opened.unmounted, cx);
+                        this.finish_enable(id, opened.fs, opened.content, opened.unmounted, cx);
                         if let Some(writing) = this.writing.get_mut(&id) {
                             writing.reader = Some(opened.reader);
                         }
@@ -2582,6 +2606,167 @@ macOS will unmount the disk.",
                 PathBuf::from(&out).join(format!("{name}.expect.json")),
                 format!(
                     "{{\n  \"name\": \"{name}\",\n  \"unit\": \"S5\",\n  \"note\": \"written through the app's own BitLocker write path into a copy of {base}\",\n  \"password\": \"{password}\",\n  \"files\": [\n{}\n  ]\n}}\n",
+                    list.join(",\n")
+                ),
+            )
+            .unwrap();
+        }
+    }
+    /// Y4 F4: the app's own BitLocker write path on copies of Windows-made BitLocker To Go volumes (FAT32
+    /// and exFAT, `tools/y4/make-bitlocker-togo.ps1`): `DISK_ATLAS_BITLOCKER_BASES` (the y4-bases folder),
+    /// `DISK_ATLAS_BITLOCKER_PASSWORD`, `DISK_ATLAS_BITLOCKER_OUT` (the check-win queue, which gets each
+    /// written copy with an `expect.json` that carries the password).
+    #[test]
+    #[ignore = "needs Windows-made BitLocker To Go volumes: set the DISK_ATLAS_BITLOCKER_ variables"]
+    #[allow(clippy::print_stdout)]
+    fn a_bitlocker_to_go_volume_is_written_and_read_again() {
+        use crate::state::hfs_writer::HfsWriter;
+        use sha2::{Digest, Sha256};
+        use std::time::Duration;
+
+        let (Ok(bases), Ok(password), Ok(out)) = (
+            std::env::var("DISK_ATLAS_BITLOCKER_BASES"),
+            std::env::var("DISK_ATLAS_BITLOCKER_PASSWORD"),
+            std::env::var("DISK_ATLAS_BITLOCKER_OUT"),
+        ) else {
+            return;
+        };
+        for (base, format, expect_format) in [
+            ("togo-fat32", "FAT32", "fat32"),
+            ("togo-exfat", "exFAT", "exfat"),
+            ("togo-fat32-xts", "FAT32", "fat32"),
+            ("togo-exfat-xts", "exFAT", "exfat"),
+        ] {
+            let name = format!("f4-written-{base}");
+            let path = PathBuf::from(&out).join(format!("{name}.vhd"));
+            std::fs::copy(PathBuf::from(&bases).join(format!("{base}.vhd")), &path).unwrap();
+            let disk = std::fs::read(&path).unwrap();
+            // The BitLocker partition: the MBR's first entry.
+            let entry = &disk[446..462];
+            let first = u64::from(u32::from_le_bytes(entry[8..12].try_into().unwrap())) * 512;
+            let len = u64::from(u32::from_le_bytes(entry[12..16].try_into().unwrap())) * 512;
+            let target = WriteTarget {
+                path: path.clone(),
+                group: SourceGroup::DiskImages,
+                start: first,
+                len,
+                label: "togo".into(),
+                format,
+                system: None,
+                bitlocker: true,
+            };
+            let found = preflight(&target, None);
+            assert!(
+                matches!(found.kind, VolumeKind::Fat | VolumeKind::ExFat)
+                    && found.bitlocker
+                    && found.refused.is_none(),
+                "{base}: {found:?}"
+            );
+            // A wrong password opens nothing and changes nothing.
+            assert!(matches!(
+                open_bitlocker_for_writing(&target, None, "not the password 1234"),
+                Err(Error::WrongPassword)
+            ));
+            assert!(
+                std::fs::read(&path).unwrap() == disk,
+                "{base}: a wrong password wrote"
+            );
+
+            let opened = open_bitlocker_for_writing(&target, None, &password).unwrap();
+            assert_eq!(
+                opened.content,
+                if expect_format == "fat32" {
+                    Content::Fat
+                } else {
+                    Content::ExFat
+                },
+                "{base}"
+            );
+            let writer = HfsWriter::new(Arc::clone(&opened.fs)).expect("mounted for writing");
+            let root = opened.fs.root();
+            let host = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+            let folder = host.join("Written by Disk Atlas");
+            std::fs::create_dir_all(&folder).unwrap();
+            let files: Vec<(&str, Vec<u8>)> = [
+                ("note.txt", 30u32, 1u32),
+                ("data.bin", 700_000, 2),
+                ("a long name with spaces.txt", 5_000, 3),
+            ]
+            .into_iter()
+            .map(|(file, n, seed)| {
+                let bytes = (0..n).map(|i| (i * 31 + seed) as u8).collect();
+                (file, bytes)
+            })
+            .collect();
+            for (file, bytes) in &files {
+                std::fs::write(folder.join(file), bytes).unwrap();
+            }
+            writer
+                .copy_in(root, std::slice::from_ref(&folder), &|_| true)
+                .unwrap();
+            std::fs::remove_dir_all(&host).unwrap();
+            // The app's idle close: the volume is clean again, and goes dirty at the next write.
+            assert!(writer.close_if_idle(Duration::ZERO).unwrap(), "{base}");
+            writer.close().unwrap();
+            drop(writer);
+
+            // On the disk it is ciphertext: the file's first bytes are nowhere in the clear.
+            let written = std::fs::read(&path).unwrap();
+            assert!(written != disk);
+            let head = &files[1].1[..64];
+            assert!(
+                !written.chunks(512).any(|sector| sector.starts_with(head)),
+                "{base}: plain data on the disk"
+            );
+
+            // Turning writing off: the same decrypted view, mounted again.
+            let cache = Arc::new(disk_atlas_lib::io::cache::ChunkCache::new(1 << 24));
+            let fs = reopen_unlocked_read_only(&target, Arc::clone(&opened.reader), &cache, false)
+                .unwrap();
+            let dir = fs
+                .lookup(fs.root(), "Written by Disk Atlas")
+                .unwrap()
+                .expect("the folder");
+            for (file, bytes) in &files {
+                let node = fs.lookup(dir, file).unwrap().expect("the file");
+                let source = fs.open(node, disk_atlas_lib::fs::Stream::Data).unwrap();
+                let mut read = vec![0; bytes.len()];
+                assert_eq!(source.len(), bytes.len() as u64, "{file}");
+                source.read_at(0, &mut read).unwrap();
+                assert!(read == *bytes, "{base}: {file}");
+            }
+            // The writers' own checks on the decrypted volume: whole, and closed clean. (An exFAT
+            // volume Windows formatted may hold stale chains of free clusters: a leftover.)
+            let report = if expect_format == "fat32" {
+                disk_atlas_lib::fs::fat::write::check(Arc::clone(&opened.reader)).unwrap()
+            } else {
+                disk_atlas_lib::fs::exfat::write::check(Arc::clone(&opened.reader)).unwrap()
+            };
+            assert!(
+                report.problems.iter().all(|p| !p.message.contains("dirty")
+                    && !p.message.contains("cleanly")
+                    && p.kind != disk_atlas_lib::fs::ProblemKind::Damage),
+                "{base}: {report:?}"
+            );
+            println!("{base}: {report:?}");
+
+            let list: Vec<String> = files
+                .iter()
+                .map(|(file, bytes)| {
+                    let hash: String = Sha256::digest(bytes)
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect();
+                    format!(
+                        "    {{ \"path\": \"Written by Disk Atlas/{file}\", \"size\": {}, \"sha256\": \"{hash}\" }}",
+                        bytes.len()
+                    )
+                })
+                .collect();
+            std::fs::write(
+                PathBuf::from(&out).join(format!("{name}.expect.json")),
+                format!(
+                    "{{\n  \"name\": \"{name}\",\n  \"format\": \"{expect_format}\",\n  \"unit\": \"F4\",\n  \"note\": \"written through the app's own BitLocker write path into a copy of {base}\",\n  \"password\": \"{password}\",\n  \"dirty\": false,\n  \"files\": [\n{}\n  ]\n}}\n",
                     list.join(",\n")
                 ),
             )

@@ -460,6 +460,44 @@ pub fn mount_bitlocker_writable(unlocked: UnlockedWritable) -> Result<Arc<dyn Fi
     )?))
 }
 
+/// [`mount_bitlocker_writable`] for the volume inside BitLocker that `content` names: NTFS, or the FAT
+/// or exFAT that BitLocker To Go encrypts on a removable drive. BitLocker's reserved ranges must be in
+/// use in the file system inside (Windows chains them in the FAT or marks them in the bitmap, with no
+/// file owning them); the FAT and exFAT writers refuse a volume where one is free, never allocate
+/// them, and do not call them lost in `check`. `utc_offset_secs` is as for [`mount_writable`].
+pub fn mount_bitlocker_writable_as(
+    unlocked: UnlockedWritable,
+    content: Content,
+    utc_offset_secs: i32,
+) -> Result<Arc<dyn FileSystem>> {
+    match content {
+        Content::Ntfs => mount_bitlocker_writable(unlocked),
+        Content::Fat => {
+            let opts = atlas_fat::write::WriteOptions::new(utc_offset_secs)
+                .under_bitlocker(unlocked.reserved);
+            Ok(Arc::new(atlas_fat::write::mount_writable(
+                unlocked.target,
+                opts,
+            )?))
+        }
+        Content::ExFat => {
+            let opts = atlas_exfat::write::WriteOptions::new(utc_offset_secs)
+                .under_bitlocker(unlocked.reserved);
+            Ok(Arc::new(atlas_exfat::write::mount_writable(
+                unlocked.target,
+                opts,
+            )?))
+        }
+        other => Err(Error::ReadOnly {
+            reason: format!(
+                "writing to {} volumes inside BitLocker is not supported",
+                other.format_name()
+            )
+            .into(),
+        }),
+    }
+}
+
 /// Mounts the volume in `target` for writing, as what `content` names (from
 /// [`probe`](super::probe::probe) on the same bytes).
 ///

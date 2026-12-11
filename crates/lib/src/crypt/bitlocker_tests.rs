@@ -302,3 +302,47 @@ fn write_ntfs_through_bitlocker_into_copies_of_windows_bases() {
         std::fs::write(dst.with_extension("expect.json"), json).unwrap();
     }
 }
+
+/// Y4 F4 measurement: a Windows-made BitLocker To Go VHD (MBR, one partition). Unlocks it writable
+/// on a copy in memory, prints what BitLocker keeps (the reserved ranges) and the inner format, and
+/// with `Y4_F4_DUMP` writes the decrypted volume there, for looking at how Windows marks the reserved
+/// space in the file system inside. `Y4_F4_VHD` and `Y4_F4_PASSWORD`; nothing on disk is written.
+#[test]
+#[ignore = "needs a Windows-made BitLocker To Go VHD: set Y4_F4_VHD and Y4_F4_PASSWORD"]
+#[allow(clippy::print_stdout)]
+fn windows_bitlocker_to_go_layout() {
+    let Ok(path) = std::env::var("Y4_F4_VHD") else {
+        return;
+    };
+    let password = std::env::var("Y4_F4_PASSWORD").expect("Y4_F4_PASSWORD");
+    let disk = std::fs::read(&path).expect("reads the VHD");
+    let entry = &disk[446..462];
+    let first = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as usize * 512;
+    let sectors = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as usize * 512;
+    let mem = Arc::new(MemTarget::new(disk[first..first + sectors].to_vec()));
+    println!(
+        "boot sector: oem {:?}, partition at {first}, {sectors} bytes",
+        String::from_utf8_lossy(&disk[first + 3..first + 11])
+    );
+    let unlocked = crate::fs::writable::unlock_bitlocker_writable(mem.clone(), &password).unwrap();
+    println!("reserved ranges: {:?}", unlocked.reserved);
+    let source: Source = unlocked.target.clone();
+    println!("inner: {:?}", probe::probe(&*source));
+    if let Ok(out) = std::env::var("Y4_F4_DUMP") {
+        let mut all = vec![0; usize::try_from(source.len()).unwrap()];
+        source.read_at(0, &mut all).unwrap();
+        std::fs::write(out, all).unwrap();
+    }
+    // The file system inside mounts for writing with BitLocker's ranges kept out of its allocator, and
+    // its own check, told about them, finds nothing lost.
+    let content = probe::probe(&*source).unwrap();
+    let fs = crate::fs::writable::mount_bitlocker_writable_as(unlocked, content, 3600).unwrap();
+    let report = fs.writer().unwrap().check().unwrap();
+    println!("check: {report:?}");
+    // Windows keeps BitLocker's space as files (System Volume Information\FVE2.{...}), so the file system
+    // is whole; an exFAT volume it formatted may hold chains in the FAT of clusters nobody owns, which is
+    // a leftover, not damage.
+    assert!(report.is_crash_safe(), "{report:?}");
+    fs.writer().unwrap().close().unwrap();
+    let _ = disk;
+}

@@ -1830,8 +1830,9 @@ pub struct Sources {
     /// The sources read through a Windows volume, which are one volume with the host source of
     /// the same drive (Y1 V1).
     through: Vec<(SourceId, Through)>,
-    /// BitLocker volumes this app unlocked that hold NTFS: the ones writing can be on for.
-    unlocked_bitlocker: std::collections::HashSet<SourceId>,
+    /// BitLocker volumes this app unlocked that hold a format writing exists for (NTFS, FAT, exFAT),
+    /// with the format name inside: the ones writing can be on for.
+    unlocked_bitlocker: std::collections::HashMap<SourceId, &'static str>,
     /// The encrypted volume the strip asks the password of. It comes before the archives.
     volume_ask: Option<VolumeAsk>,
     /// Counts unlock attempts; only the latest applies its result.
@@ -3446,14 +3447,15 @@ impl Sources {
                 let info = fs.info();
                 let (name, inside) = (info.name, info.format);
                 if let Some(source) = self.items.iter_mut().find(|source| source.id == id) {
-                    // Writing through BitLocker is offered for NTFS inside it.
+                    // Writing through BitLocker is offered for NTFS, FAT and exFAT inside it (BitLocker
+                    // To Go holds FAT32 or exFAT).
                     if source
                         .format
                         .as_ref()
                         .is_some_and(|format| format.as_str() == Content::BitLocker.format_name())
-                        && inside == Some(Content::Ntfs.format_name())
+                        && let Some(inside) = inside.filter(|name| writing::bitlocker_writes(name))
                     {
-                        self.unlocked_bitlocker.insert(id);
+                        self.unlocked_bitlocker.insert(id, inside);
                     }
                     source.fs = if merge_sidecars {
                         SidecarFs::wrap(fs)
