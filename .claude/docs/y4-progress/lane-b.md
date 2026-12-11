@@ -220,3 +220,23 @@ Not finished (the unit stays split: engines and Apply here, the bar and the expl
 
 NEXT: B5 (continue)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## B5: the pending-changes bar (2026-12-11, session 4: reading and plan only, usage limit)
+
+No code written; the worktree was clean at the start and the only change is this entry. Reading done, with the advisor's review of the plan (moment 1), for the next session:
+- The app's write path for a mounted volume is `PortableWriter::hfs(fs)` -> `HfsWriter::new(fs)`, which needs only `fs.writer()` (a `FileSystemWrite`); the explorer lists through the same `fs`. So the plan is an **overlay `FileSystem`** in the lib (over the read-only mount, with synthesized `NodeId`s in a tagged range, parent/name tracking for the nodes it has listed, `read_dir`/`lookup`/`metadata`/`open` showing pending state, `writer()` recording into `ChangeList`). Enable writing for SquashFS and cramfs then goes through `finish_enable` with the overlay as `fs`, and nothing else in the explorer changes.
+- **The blocker to settle first:** `FileSystemWrite::create_file` / `create_file_with` / `overwrite` take `&mut dyn Read`, which the overlay cannot reopen at Apply. `HfsWriter::copy_in` (`state/hfs_writer.rs` ~500-560) opens the host file itself and knows the path. Options: a path-carrying entry (e.g. a `NewFile` field or a `PendingSource` hook the overlay's writer reads before `create_file`), a `Source::Host(path)` recorded in `copy_in` before the call, or (rejected: breaks rule 11) buffering the bytes. Copies from another open volume (`transfers.rs`, `copy_within`) must land as `Source::Volume` / `Source::Image`, not bytes. `portable.rs` is U's file and `hfs_writer.rs` F's: keep the seam small.
+- Also check: F1's bin rule for these two formats (`bin_y4_tests.rs`, `fs/bin.rs`): Delete must be a `Remove`, so `can_trash` / `write_support` say no to a bin; Apply on Windows needs every `Arc` on the image dropped first (the overlay's base mount, `swap_fs_in_windows`, preview, thumbnail, folder-size and index tasks); every exit path with pending changes (Turn writing off, `disable_all_writing`, closing the image) must Apply, Discard or refuse, never drop the list; call `remove_stale` when an image is opened.
+- Order for the next session: one vertical slice (Enable, new folder, copy in a host file, delete, rename, bar count, `RebuildFormat::confirmation`, Apply, reopened image shows it, `check-linux.sh` plus a byte compare), then the bar with U's components and dark and light screenshots, then the large-image timing (a generated 256 MiB cramfs and a multi-GiB SquashFS, time and peak RSS), then the commit-time advisor call.
+
+**Open.** (all carried again; the two B0 and B5 "missing" items about check-linux.sh, `atlas-squashfs`, rebuild engines and the cramfs fuzz run are closed by sessions 1 to 3)
+- missing: the overlay `FileSystem`, the reopenable source for `create_file` / `overwrite`, Enable writing for SquashFS and cramfs images, the pending-changes bar (U's components, dark and light screenshots of the running window), the confirmation shown, closing the app's own mount before Apply, `remove_stale` on open, Discard, the exit paths -> B5
+- unverified: rebuild time and memory of a large image (256 MiB cramfs, a SquashFS of some GiB) were not measured -> B5
+- unverified: rebuilding an image whose compressor is xz with BCJ filters or lzma with a changed dictionary (kernel cannot be tried here) -> Z
+- missing: redo the Btrfs lines of `state/sources/writing.rs` on F4's structure when F4 reaches `dev` -> F4
+- unverified: the Btrfs row in the running app -> Z
+- unverified: a SquashFS and a cramfs image opened in the running window (list, read, Properties; dark and light) -> Z
+- unverified: the app's recursive walkers on an image where a folder lists itself as a child -> Z
+
+NEXT: B5 (continue)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
