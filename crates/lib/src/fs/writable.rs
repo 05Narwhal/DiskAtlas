@@ -438,11 +438,10 @@ pub fn unlock_bitlocker_writable_with_limits(
     limits: crate::crypt::bitlocker::Limits,
 ) -> Result<UnlockedWritable> {
     let volume = crate::crypt::bitlocker::open_writable_with_limits(target, limits)?;
-    let target = volume.unlock_target(secret)?;
-    Ok(UnlockedWritable {
-        target,
-        reserved: volume.reserved_ranges(),
-    })
+    // The ranges from the header the volume is read with: one that does not say its sector
+    // size (To Go on exFAT) is resolved at unlock.
+    let (target, reserved) = volume.unlock_target_with_ranges(secret)?;
+    Ok(UnlockedWritable { target, reserved })
 }
 
 /// Mounts the NTFS volume inside an unlocked BitLocker volume for writing:
