@@ -1,0 +1,238 @@
+// Disk Atlas - A cross-platform filesystem explorer.
+//
+// Copyright (C) 2026 Julian A. Loy.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//
+// See the LICENSE file for the full license text.
+
+//! The pending view over a SquashFS or cramfs image: what it shows equals the rebuilt image.
+
+use std::ops::ControlFlow;
+use std::path::Path;
+use std::sync::Arc;
+
+use atlas_fs_core::error::Error;
+use atlas_fs_core::io::file::FileSource;
+
+use super::pending::{PendingFs, with_source};
+use super::rebuild::{RebuildFormat, Source, rebuild_cramfs, rebuild_squashfs};
+use super::rebuild_tests::{list_dir, manifest, read_file, scratch};
+use crate::fs::{FileSystem, FileSystemWrite, NewTimes, NodeId, NodeKind};
+
+fn go(_: u64) -> ControlFlow<()> {
+    ControlFlow::Continue(())
+}
+
+fn add(w: &dyn FileSystemWrite, parent: NodeId, name: &str, source: Source) -> NodeId {
+    let len = source.len().unwrap().unwrap_or(0);
+    with_source(source, || {
+        w.create_file(
+            parent,
+            name,
+            &mut std::io::empty(),
+            len,
+            &NewTimes::default(),
+            &mut go,
+        )
+    })
+    .unwrap()
+}
+
+fn find(fs: &dyn FileSystem, dir: NodeId, name: &str) -> NodeId {
+    fs.lookup(dir, name)
+        .unwrap()
+        .unwrap_or_else(|| panic!("no {name}"))
+}
+
+fn view(fs: &dyn FileSystem) -> (String, String) {
+    let (mut out, mut xs) = (String::new(), String::new());
+    manifest(fs, fs.root(), "", &mut out, &mut xs);
+    (out, xs)
+}
+
+fn overlay(image: &Path, format: RebuildFormat) -> PendingFs {
+    let source = Arc::new(FileSource::open(image).unwrap());
+    let base: Arc<dyn FileSystem> = match format {
+        RebuildFormat::Squashfs => Arc::new(atlas_squashfs::mount(source).unwrap()),
+        RebuildFormat::Cramfs => Arc::new(atlas_cramfs::mount(source).unwrap()),
+    };
+    PendingFs::new(base, format)
+}
+
+fn mount(image: &Path, format: RebuildFormat) -> Box<dyn FileSystem> {
+    let source = Arc::new(FileSource::open(image).unwrap());
+    match format {
+        RebuildFormat::Squashfs => Box::new(atlas_squashfs::mount(source).unwrap()),
+        RebuildFormat::Cramfs => Box::new(atlas_cramfs::mount(source).unwrap()),
+    }
+}
+
+#[test]
+fn every_kind_of_change_shows_at_once_and_the_rebuilt_squashfs_image_equals_the_view() {
+    let dir = scratch("pending-sqfs");
+    let image = dir.join("a.sqfs");
+    std::fs::write(
+        &image,
+        atlas_squashfs::testkit::encoded_small(atlas_squashfs::Compressor::Gzip),
+    )
+    .unwrap();
+    let host = dir.join("host.bin");
+    std::fs::write(&host, atlas_squashfs::testkit::pattern(300_000)).unwrap();
+    let fs = overlay(&image, RebuildFormat::Squashfs);
+    let w = fs.writer().unwrap();
+    let root = fs.root();
+
+    let made = w.create_dir(root, "made", &NewTimes::default()).unwrap();
+    add(w, made, "host.bin", Source::Host(host.clone()));
+    // An overwrite keeps the id, shows the new size, and keeps the attributes.
+    let a = find(&fs, root, "a");
+    let n = 5;
+    with_source(Source::Bytes(b"new a".to_vec().into()), || {
+        w.overwrite(a, &mut std::io::empty(), n, &NewTimes::default(), &mut go)
+    })
+    .unwrap();
+    assert_eq!(fs.metadata(a).unwrap().size, Some(5));
+    assert_eq!(read_file(&fs, "a"), b"new a");
+    assert!(!fs.xattrs(a).unwrap().is_empty());
+    // A folder renamed, then a change inside it under its new name.
+    let d = find(&fs, root, "d");
+    w.rename(d, root, "dd").unwrap();
+    add(w, d, "in.txt", Source::Bytes(b"inside".to_vec().into()));
+    assert_eq!(read_file(&fs, "dd/in.txt"), b"inside");
+    assert!(fs.lookup(root, "d").unwrap().is_none());
+    // A move, a move with a new name, a removal and a copy within the image.
+    w.rename(find(&fs, root, "z"), made, "z").unwrap();
+    // One name of a hard link moves; the other stays and still reads the same bytes.
+    w.rename(find(&fs, root, "h1"), made, "h1b").unwrap();
+    assert_eq!(read_file(&fs, "h2"), atlas_squashfs::testkit::pattern(100));
+    assert_eq!(
+        read_file(&fs, "made/h1b"),
+        atlas_squashfs::testkit::pattern(100)
+    );
+    w.remove(find(&fs, root, "l")).unwrap();
+    w.clone_file(find(&fs, root, "h2"), made, "copy-h2")
+        .unwrap();
+    // A folder with something in it is not removed in one step.
+    assert!(matches!(w.remove(made), Err(Error::NotEmpty)));
+    // A folder does not go into itself.
+    assert!(w.rename(made, made, "x").is_err());
+    let names: Vec<String> = list_dir(&fs, root).into_iter().map(|e| e.0).collect();
+    assert_eq!(names, ["a", "dd", "h2", "made"]);
+
+    let shown = view(&fs);
+    let changes = fs.take_changes();
+    assert_eq!(changes.len(), 10);
+    // Taking the changes shows the image as it is again.
+    assert!(fs.lookup(root, "made").unwrap().is_none());
+    drop(fs);
+    rebuild_squashfs(&image, &changes).unwrap();
+    let rebuilt = mount(&image, RebuildFormat::Squashfs);
+    assert_eq!(view(&*rebuilt), shown);
+}
+
+#[test]
+fn the_rebuilt_cramfs_image_equals_the_view() {
+    let dir = scratch("pending-cramfs");
+    let image = dir.join("a.cramfs");
+    std::fs::write(
+        &image,
+        atlas_cramfs::testkit::image(&atlas_cramfs::build::Options::default()),
+    )
+    .unwrap();
+    let fs = overlay(&image, RebuildFormat::Cramfs);
+    let w = fs.writer().unwrap();
+    let root = fs.root();
+    let entries = list_dir(&fs, root);
+    let file = entries.iter().find(|e| e.2 == NodeKind::File).unwrap().1;
+    let folder = entries
+        .iter()
+        .find(|e| e.2 == NodeKind::Directory)
+        .unwrap()
+        .1;
+
+    let made = w.create_dir(root, "made", &NewTimes::default()).unwrap();
+    add(
+        w,
+        made,
+        "new.txt",
+        Source::Bytes(b"new file".to_vec().into()),
+    );
+    with_source(Source::Bytes(b"shorter".to_vec().into()), || {
+        w.overwrite(
+            file,
+            &mut std::io::empty(),
+            7,
+            &NewTimes::default(),
+            &mut go,
+        )
+    })
+    .unwrap();
+    w.rename(folder, made, "moved").unwrap();
+    w.clone_file(file, root, "copy").unwrap();
+
+    let shown = view(&fs);
+    let changes = fs.take_changes();
+    drop(fs);
+    rebuild_cramfs(&image, &changes).unwrap();
+    let rebuilt = mount(&image, RebuildFormat::Cramfs);
+    assert_eq!(view(&*rebuilt), shown);
+}
+
+#[test]
+fn a_copy_that_names_no_source_is_refused_and_limits_are_refused_when_recorded() {
+    let dir = scratch("pending-refuse");
+    let image = dir.join("a.cramfs");
+    std::fs::write(
+        &image,
+        atlas_cramfs::testkit::image(&atlas_cramfs::build::Options::default()),
+    )
+    .unwrap();
+    let fs = overlay(&image, RebuildFormat::Cramfs);
+    let w = fs.writer().unwrap();
+    let root = fs.root();
+    let t = NewTimes::default();
+    // No source: refused, bytes are never kept. An empty file needs none.
+    let refused = w.create_file(root, "x", &mut &b"hello"[..], 5, &t, &mut go);
+    assert!(matches!(refused, Err(Error::Unsupported(_))));
+    w.create_file(root, "blank", &mut std::io::empty(), 0, &t, &mut go)
+        .unwrap();
+    // The hint is gone after the call that had it, even when that call failed.
+    let _ = with_source(Source::Bytes(b"x".to_vec().into()), || {
+        w.create_file(root, "", &mut std::io::empty(), 1, &t, &mut go)
+    });
+    assert!(
+        w.create_file(root, "y", &mut std::io::empty(), 1, &t, &mut go)
+            .is_err()
+    );
+    // cramfs: a file over 16 MiB and a name over its limit.
+    let big = Source::Bytes(vec![0u8; (16 << 20) + 1].into());
+    let too_big = with_source(big, || {
+        w.create_file(
+            root,
+            "big",
+            &mut std::io::empty(),
+            (16 << 20) + 1,
+            &t,
+            &mut go,
+        )
+    });
+    assert!(too_big.is_err());
+    assert!(w.create_dir(root, &"n".repeat(300), &t).is_err());
+    assert!(matches!(
+        w.create_dir(root, "blank", &t),
+        Err(Error::AlreadyExists { .. })
+    ));
+    assert_eq!(fs.pending(), 1);
+    assert!(fs.lookup(root, "big").unwrap().is_none());
+    fs.discard();
+    assert_eq!(fs.pending(), 0);
+    assert!(fs.lookup(root, "blank").unwrap().is_none());
+}

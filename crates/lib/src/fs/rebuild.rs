@@ -174,6 +174,26 @@ impl RebuildFormat {
         }
     }
 
+    /// Refuses a name the rebuilt image cannot hold.
+    pub fn check_name(self, name: &str) -> Result<()> {
+        if name.is_empty()
+            || name.len() > self.name_limit()
+            || name.contains(['/', '\0'])
+            || name == "."
+            || name == ".."
+        {
+            return Err(Error::InvalidName {
+                reason: format!(
+                    "not a {} name (1 to {} bytes, no slash)",
+                    self.name(),
+                    self.name_limit()
+                )
+                .into(),
+            });
+        }
+        Ok(())
+    }
+
     /// What the confirmation says about how the image is rewritten.
     #[must_use]
     pub fn confirmation(self) -> &'static str {
@@ -236,21 +256,8 @@ impl ChangeList {
             Change::Rename { new_name, .. } => Some(new_name.as_str()),
             _ => None,
         };
-        if let Some(n) = name
-            && (n.is_empty()
-                || n.len() > format.name_limit()
-                || n.contains(['/', '\0'])
-                || n == "."
-                || n == "..")
-        {
-            return Err(Error::InvalidName {
-                reason: format!(
-                    "not a {} name (1 to {} bytes, no slash)",
-                    format.name(),
-                    format.name_limit()
-                )
-                .into(),
-            });
+        if let Some(n) = name {
+            format.check_name(n)?;
         }
         if let Change::AddFile { source, .. } | Change::Overwrite { source, .. } = &change
             && source.len()?.is_some_and(|n| n > format.file_limit())

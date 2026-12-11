@@ -51,6 +51,9 @@ pub use atlas_hfs as hfs;
 pub use atlas_hfsplus as hfsplus;
 pub use atlas_iso9660 as iso9660;
 pub mod native;
+pub mod pending;
+#[cfg(test)]
+mod pending_tests;
 pub use atlas_ntfs as ntfs;
 pub mod probe;
 pub mod rebuild;

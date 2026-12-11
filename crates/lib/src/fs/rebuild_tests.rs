@@ -33,7 +33,7 @@ use crate::fs::rebuild::{
 };
 use crate::fs::{FileSystem, Stream};
 
-fn scratch(name: &str) -> PathBuf {
+pub(super) fn scratch(name: &str) -> PathBuf {
     let dir =
         std::env::temp_dir().join(format!("atlas-rebuild-test-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -41,7 +41,7 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-fn read_file(fs: &dyn FileSystem, path: &str) -> Vec<u8> {
+pub(super) fn read_file(fs: &dyn FileSystem, path: &str) -> Vec<u8> {
     let mut node = fs.root();
     for part in path.split('/') {
         node = fs
@@ -483,7 +483,7 @@ fn a_source_that_went_missing_fails_before_anything_changes() {
 
 // ---- Rebuilding the B0 images with one change of every kind, for the outside checkers ----
 
-fn list_dir(
+pub(super) fn list_dir(
     fs: &dyn FileSystem,
     dir: crate::fs::NodeId,
 ) -> Vec<(String, crate::fs::NodeId, crate::fs::NodeKind)> {
@@ -503,7 +503,7 @@ fn list_dir(
 }
 
 /// The lines `b5/manifest.py` and `manifest-x.py` print for a tree on disk.
-fn manifest(
+pub(super) fn manifest(
     fs: &dyn FileSystem,
     dir: crate::fs::NodeId,
     rel: &str,
