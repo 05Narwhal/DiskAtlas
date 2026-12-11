@@ -286,3 +286,40 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: E5
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## E5: quotas written (2026-12-11, session 5 of E5)
+
+**Built** (in `atlas-ext`, branch `y4-e` at `1c6cc67`, **not yet fast-forwarded into the crate's `main`**). `src/write/quota.rs`: usage charged once per transaction at commit (inodes touched by `WInode::store`, `alloc_inode`, `free_inode`, compared with their committed state); new ids get entries, new leaves and nodes at the file's end; files judged whole at open and in the preflight; `check()` compares every entry with the usage worked out from the inodes. Project inheritance under `PROJINHERIT`; move or link of another project's item into one refused (`EXDEV`, measured). The quota refusal is gone (`refusal`); the bare probe writers refuse quota volumes. Without a journal, `orphan::begin` no longer lists the replace's nameless inode (see Verified). App: one doc comment in `fs/writable.rs`; design notes "E5, fifth session".
+
+**Verified.** Measured: `e2fsck -fn` catches a wrong count (rc 4), accepts zero-usage entries, does not judge the tree; kernel project inheritance; kernel `EXDEV`. Crate: full release suite 100 passed (with `q4` and `q1` in the cut suites) **before** the last two changes; after them only 29 quick tests (ops, links, orphans, quotas). Clippy clean with all features and `--lib` with none, fmt. `ops_probe` on `qb4`, `qb1`, `qbig` (bigalloc) × 3 seeds × 400 ops with owner changes: `e2fsck -fn` clean, own check clean; the kernel read 601 files each, 0 wrong; the kernel added 23–24 ids to our trees and removed ids from them, our writer then worked, both checkers clean (`kins.sh`, `kdel.sh`). Cuts (`cuts5`): `q4` 1 958 images, 0 bad (58 torn superblocks on this one-group fixture); `q1` 6 not repaired by `e2fsck -fy`: all are replace cuts with an orphan listed and a bitmap checksum apart (`why1..4.sh`), fixed by not listing without a journal, **not re-cut**. Fuzz `ext_write` 601 s, 56 267 runs with quota and mmp seeds, no finding.
+
+**Advisor.** Moment 1 (bitmap liveness, superblock-named exclusions, measure first, own oracle, kernel insert). Moment 3: blocked the commit on the 6 `q1` cuts (cause found and fixed as above), asked for a cut of the new-id path (op added, not run) and a kernel-removal test (done, clean).
+
+**Not done: the re-run was stopped by Claude Code for low memory (2.7 GB free with six lanes building); not restarted, as instructed.**
+
+**For the next E5 session.** Crate `y4-e` at `1c6cc67`. First, with memory free: `cargo test --release --lib` with `ATLAS_EXT_CUT_DIR=...\e5\cuts6`, then judge with `quota/cutsq.sh` (`PATS="q4_ _q1_ _p2_ _p4_ _p8_"`); then the app's `cargo check --workspace --all-targets` and `writable` tests against the crate, fast-forward `atlas-ext` `main`. Then xattrs, driving the app, casefold in QEMU.
+
+**Open.**
+- missing: full crate suite and cut judgement after the plain-volume orphan change and the new "ops: owner to new ids" cut operation (run killed for low memory) -> E5
+- missing: `atlas-ext` `main` not fast-forwarded to `1c6cc67`; the app not built against it (low memory) -> E5
+- missing: general xattrs (`user.*`, `trusted.*`) and POSIX ACLs in the external attribute block -> E5
+- unverified: the app's move into a project folder shows a refusal where Linux's `mv` copies; per-commit cost of quota charging not measured (rule 5) -> E5
+- unverified: `q1` and `q4` are one-group fixtures (torn superblocks have no backup); remake with two groups or list them with the others -> E5
+- unverified: `mmp` writing: no crash cuts through an open on an `mmp` volume, the app's refusal texts and the 11–22 s open not looked at -> E5
+- unverified: ext in the running app (listing, disk strip, selection marks, node ids, Enable writing and refusal texts, Properties for links) not looked at -> E5
+- unverified: casefold volumes written only through `ops.rs` checked with `e2fsck`; Kali's kernel in QEMU not run -> E5
+- unverified: our `check` has no negative control for two files owning one block, a folder's shape, an orphan list or an attribute block's owner count; it reads through the session's cache -> E5
+- unverified: orphan-file checksum measured with generation 0 only; `Ext::orphans()` lists slots without checking the block checksum -> E5
+- unverified: attribute values in their own inodes, `largedir`, block sizes other than 1 and 4 KiB, `meta_bg` with `s_first_meta_bg` above 0, 64 KiB-block folders never exercised on a real image -> E5
+- unverified: crash cuts for a big replace on a small journal, a shrinking replace, an inline replace, a cut inside `Session::open`'s finishing, multi-transaction streamed creation, `make_file`'s failure tail, finishing an orphan-file entry -> E5
+- unverified: `extra_isize` of new inodes is 32; a first write beyond byte 60 goes straight to extents (kernel not measured) -> E5
+- unverified: shared bigalloc clusters of node and data kept on release; unwritten bigalloc extents converted on one image; an attribute block assumed to start its cluster -> E5
+- unverified: larger kernel-written journals (wrapped, revokes), journals on bigalloc, 64 KiB blocks or a journal inode of several extents -> E5
+- unverified: the `needs_recovery`-not-recoverable refusal text and the `noof-replayed.img` refusal text not looked at -> E5
+- unverified: one-group volumes have no superblock backup; Julian's hand-check of the app's refusal on such a cut image (`X:/disk-atlas-testing/y4-e/e4/cuts/`) -> hand-check
+- unverified: Julian's relicensing request for existing atlas-* crates: Z lists them and gets his OK before Publish -> Z
+
+```
+NEXT: E5
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```

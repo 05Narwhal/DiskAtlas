@@ -669,10 +669,11 @@ pub fn xfs_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result
     .map(|_| ())
 }
 
-/// Why the ext volume in `source` cannot be written (unknown features, quotas, multi-mount
-/// protection, an external journal, errors the kernel marked, unfinished deletions), by reading
-/// only. `Ok` when writing can be turned on; a journal that holds changes is replayed by the
-/// real mount, which writes.
+/// Why the ext volume in `source` cannot be written (unknown features, quota files that do not
+/// read right, multi-mount protection held by another system, an external journal, errors the
+/// kernel marked, unfinished deletions that cannot be finished), by reading only. `Ok` when
+/// writing can be turned on; a journal that holds changes is replayed by the real mount, which
+/// writes.
 pub fn ext_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result<()> {
     atlas_ext::write_check(source)
 }
