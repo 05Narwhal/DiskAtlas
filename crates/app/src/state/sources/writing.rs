@@ -2300,7 +2300,7 @@ macOS will unmount the disk.",
             WriteOffer::Blocked(why) => why,
             other => panic!("expected a refusal, got {other:?}"),
         };
-        assert!(blocked(facts(Some("UDF"), SourceGroup::DiskImages)).contains("NTFS"));
+        assert!(blocked(facts(Some("ISO 9660"), SourceGroup::DiskImages)).contains("NTFS"));
         assert_eq!(
             write_offer(&facts(Some("NTFS"), SourceGroup::DiskImages)),
             WriteOffer::Enable
