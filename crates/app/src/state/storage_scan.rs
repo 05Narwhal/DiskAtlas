@@ -164,6 +164,36 @@ impl StorageScan {
         self.running > 0
     }
 
+    /// The bins of the open volumes that have one (for the Recycle Bins card). Reads memory only.
+    pub fn volume_bins(&self, cx: &App) -> Vec<super::recycle::VolumeBin> {
+        super::recycle::volume_bins(self.sources.read(cx), cx)
+    }
+
+    /// Every local drive's root with its finished search index when it has one that holds file
+    /// sizes (for the review of large files and the category details).
+    pub fn drive_indexes(
+        &self,
+        cx: &App,
+    ) -> Vec<(PathBuf, Option<Arc<disk_atlas_lib::search::Index>>)> {
+        let sources = self.sources.read(cx);
+        let indexes = self.indexes.read(cx);
+        sources
+            .local_drives()
+            .into_iter()
+            .map(|(id, root, _)| (root, indexes.sized(id)))
+            .collect()
+    }
+
+    /// The disks and images the app has open: no clean-up touches them.
+    pub fn open_paths(&self, cx: &App) -> Vec<PathBuf> {
+        self.sources
+            .read(cx)
+            .disks()
+            .iter()
+            .map(|disk| disk.path.clone())
+            .collect()
+    }
+
     /// All volumes together: each category summed, Free included.
     pub fn combined(&self) -> Breakdown {
         combine(&self.rows)

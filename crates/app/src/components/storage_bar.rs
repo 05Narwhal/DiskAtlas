@@ -2273,7 +2273,6 @@ impl StorageBar {
         }
         element.into_any_element()
     }
-
 }
 
 /// The bytes a kind piece stands for, as the legend counts them (small kinds folded).

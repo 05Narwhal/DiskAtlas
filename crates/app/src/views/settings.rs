@@ -64,6 +64,7 @@ use crate::views::log_console::mix;
 
 /// The key the window's bounds are saved under.
 mod accent;
+mod cards;
 mod usage;
 
 const BOUNDS_KEY: &str = "window.settings";

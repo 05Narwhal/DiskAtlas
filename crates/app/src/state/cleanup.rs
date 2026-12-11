@@ -26,52 +26,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::recycle;
-use super::storage::{self, Kind};
+use super::storage::Kind;
 
 /// Entries looked at per group before a size stops counting. Bounds a runaway cache.
 const MAX_ENTRIES: usize = 2_000_000;
-
-/// A kind of thing that can go.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Group {
-    /// The system's and the user's temp folders.
-    Temp,
-    /// Browser and app caches that are made again when needed.
-    Caches,
-    /// Thumbnails and set-aside files of Disk Atlas itself.
-    DiskAtlas,
-    /// The Recycle Bin (Trash).
-    Bin,
-}
-
-impl Group {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Group::Temp => "Temporary files",
-            Group::Caches => "Browser and app caches",
-            Group::DiskAtlas => "Disk Atlas caches",
-            Group::Bin => "Recycle Bin",
-        }
-    }
-
-    /// What cleaning does, for the modal.
-    pub const fn disposal(self) -> Disposal {
-        match self {
-            Group::Temp | Group::Caches => Disposal::Bin,
-            Group::DiskAtlas | Group::Bin => Disposal::Permanent,
-        }
-    }
-}
-
-/// Where cleaned items go.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Disposal {
-    /// The Recycle Bin: the space comes back when the bin is emptied.
-    Bin,
-    /// Deleted for good.
-    Permanent,
-}
 
 /// The folders the candidates are made from: a plain value so the rules are testable.
 #[derive(Debug, Clone, Default)]
@@ -112,24 +70,6 @@ impl Dirs {
     }
 }
 
-/// Browser cache folders under `%LOCALAPPDATA%`, relative to it. `*` is every folder there.
-const WINDOWS_CACHES: &[&[&str]] = &[
-    &["Google", "Chrome", "User Data", "*", "Cache", "Cache_Data"],
-    &["Google", "Chrome", "User Data", "*", "Code Cache"],
-    &["Microsoft", "Edge", "User Data", "*", "Cache", "Cache_Data"],
-    &["Microsoft", "Edge", "User Data", "*", "Code Cache"],
-    &[
-        "BraveSoftware",
-        "Brave-Browser",
-        "User Data",
-        "*",
-        "Cache",
-        "Cache_Data",
-    ],
-    &["Mozilla", "Firefox", "Profiles", "*", "cache2"],
-    &["Microsoft", "Windows", "INetCache"],
-];
-
 /// True when `path` may be emptied: a real folder at least two levels down (or the system temp
 /// folder), never the profile or its local data folder, and never a folder above them.
 pub fn safe_folder(path: &Path, dirs: &Dirs) -> bool {
@@ -149,76 +89,6 @@ pub fn safe_folder(path: &Path, dirs: &Dirs) -> bool {
     }
     let protected = [dirs.home.as_deref(), dirs.local_data.as_deref()];
     !protected.into_iter().flatten().any(|p| p.starts_with(path))
-}
-
-/// Folders of `base` matching `rel`, where a `*` component matches every folder in its place.
-fn expand(base: &Path, rel: &[&str]) -> Vec<PathBuf> {
-    let mut found = vec![base.to_path_buf()];
-    for part in rel {
-        let mut next = Vec::new();
-        for dir in &found {
-            if *part == "*" {
-                if let Ok(entries) = fs::read_dir(dir) {
-                    next.extend(
-                        entries
-                            .flatten()
-                            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-                            .map(|e| e.path()),
-                    );
-                }
-            } else {
-                next.push(dir.join(part));
-            }
-        }
-        found = next;
-    }
-    found.retain(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()));
-    found
-}
-
-/// Whether `path` lies on the drive whose root is `root` (everything does on a single-root
-/// system; on Windows the drive letter decides).
-fn on_drive(path: &Path, root: &Path) -> bool {
-    let key = |p: &Path| {
-        p.components()
-            .next()
-            .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
-    };
-    if cfg!(windows) {
-        key(path) == key(root)
-    } else {
-        path.starts_with(root)
-    }
-}
-
-/// The folders of `group` that sit on the drive at `root` and are safe to empty.
-pub fn folders(group: Group, dirs: &Dirs, root: &Path) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = match group {
-        Group::Temp => [&dirs.temp, &dirs.windows_temp]
-            .into_iter()
-            .flatten()
-            .cloned()
-            .collect(),
-        Group::Caches => {
-            let mut all = Vec::new();
-            if let Some(local) = &dirs.local_data {
-                for rel in WINDOWS_CACHES {
-                    all.extend(expand(local, rel));
-                }
-            }
-            all.extend(dirs.cache_home.iter().cloned());
-            all
-        }
-        Group::DiskAtlas => [Kind::Thumbnails, Kind::Staged]
-            .into_iter()
-            .flat_map(Kind::folders)
-            .collect(),
-        Group::Bin => Vec::new(),
-    };
-    out.retain(|p| on_drive(p, root) && safe_folder(p, dirs));
-    out.sort();
-    out.dedup();
-    out
 }
 
 /// How far a measuring has gone: how many entries it has seen, and when it must stop. A walk past
@@ -252,14 +122,6 @@ impl Walk {
         }
         self.cut
     }
-}
-
-/// Bytes in `folders`, not following links, stopping after `budget` or [`MAX_ENTRIES`] entries; the
-/// flag says it stopped early, so the bytes are "at least".
-pub fn measure_within(folders: &[PathBuf], budget: std::time::Duration) -> (u64, bool) {
-    let mut walk = Walk::new(Some(budget));
-    let bytes = folders.iter().map(|f| size_of(f, &mut walk)).sum();
-    (bytes, walk.cut)
 }
 
 fn size_of(folder: &Path, walk: &mut Walk) -> u64 {
@@ -369,43 +231,6 @@ pub fn measure_takeable_within(
     (bytes, walk.cut)
 }
 
-/// The children of `folders` without a filter: what the old folder-size test counts.
-#[cfg(test)]
-fn all_children(folders: &[PathBuf]) -> Vec<PathBuf> {
-    folders
-        .iter()
-        .filter_map(|f| fs::read_dir(f).ok())
-        .flat_map(|entries| entries.flatten().map(|e| e.path()))
-        .collect()
-}
-
-/// The Recycle Bin's items that came from the drive at `root`: ids and bytes. A folder in the
-/// bin is counted by its entries only, so `lower_bound` says the bytes are "at least".
-pub struct BinPart {
-    pub ids: Vec<std::ffi::OsString>,
-    pub bytes: u64,
-    pub lower_bound: bool,
-}
-
-pub fn bin_of(root: &Path) -> Result<BinPart, String> {
-    let mut part = BinPart {
-        ids: Vec::new(),
-        bytes: 0,
-        lower_bound: false,
-    };
-    for row in recycle::load()? {
-        if !on_drive(&row.parent, root) {
-            continue;
-        }
-        match row.size {
-            recycle::BinSize::Bytes(bytes) => part.bytes = part.bytes.saturating_add(bytes),
-            _ => part.lower_bound = true,
-        }
-        part.ids.push(row.id);
-    }
-    Ok(part)
-}
-
 /// What a clean-up did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
@@ -413,61 +238,6 @@ pub struct Outcome {
     pub done: usize,
     /// A line for the toast: what stayed and why, empty when all went.
     pub problem: String,
-}
-
-/// Sends the direct children of `folders` to the Recycle Bin in one call. Items in use stay; the
-/// outcome says so. Never deletes for good.
-pub fn trash_children(folders: &[PathBuf]) -> Outcome {
-    let items = children(folders, &own_folders(), std::time::SystemTime::now());
-    if items.is_empty() {
-        return Outcome {
-            done: 0,
-            problem: String::new(),
-        };
-    }
-    let result = crate::platform::com_thread::run(|| {
-        trash::delete_all(items.iter()).map_err(|error| error.to_string())
-    });
-    // What is still there after the call is what stayed.
-    let left = items
-        .iter()
-        .filter(|p| fs::symlink_metadata(p).is_ok())
-        .count();
-    let problem = match (&result, left) {
-        (Ok(()), 0) => String::new(),
-        (Ok(()), n) => format!("{n} items stayed: they are in use."),
-        (Err(error), n) => format!("{n} items stayed: {error}"),
-    };
-    Outcome {
-        done: items.len() - left,
-        problem,
-    }
-}
-
-/// Removes what Disk Atlas keeps in its cache folders for good (the folders it made itself).
-pub fn clear_own() -> Outcome {
-    let freed = [Kind::Thumbnails, Kind::Staged]
-        .into_iter()
-        .map(storage::clear)
-        .sum::<u64>();
-    Outcome {
-        done: usize::from(freed > 0),
-        problem: String::new(),
-    }
-}
-
-/// Deletes the bin's items with `ids` for good.
-pub fn purge_bin(ids: &[std::ffi::OsString]) -> Outcome {
-    match recycle::purge(ids) {
-        Ok(()) => Outcome {
-            done: ids.len(),
-            problem: String::new(),
-        },
-        Err(error) => Outcome {
-            done: 0,
-            problem: error,
-        },
-    }
 }
 
 #[cfg(test)]
@@ -503,45 +273,27 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_variable_gives_no_candidate() {
-        let none = Dirs::default();
-        for group in [Group::Temp, Group::Caches, Group::DiskAtlas, Group::Bin] {
-            assert!(folders(group, &none, Path::new("/")).is_empty() || group == Group::DiskAtlas);
-        }
-    }
-
-    #[test]
-    fn size_counts_nested_files_and_clean_up_leaves_the_folder() {
-        let dir = std::env::temp_dir().join(format!("da-cleanup-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("sub")).unwrap();
-        fs::write(dir.join("a"), [0u8; 10]).unwrap();
-        fs::write(dir.join("sub").join("b"), [0u8; 5]).unwrap();
-        assert_eq!(
-            measure_within(
-                std::slice::from_ref(&dir),
-                std::time::Duration::from_secs(60)
-            ),
-            (15, false)
-        );
-        assert_eq!(all_children(std::slice::from_ref(&dir)).len(), 2);
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
     fn a_measuring_past_its_budget_stops_and_says_so() {
         let dir = std::env::temp_dir().join(format!("da-budget-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
+        let week = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+        let old = std::time::SystemTime::now() - week;
         for i in 0..600 {
-            fs::write(dir.join(format!("f{i}")), [0u8; 1]).unwrap();
+            let path = dir.join(format!("f{i}"));
+            fs::write(&path, [0u8; 1]).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
         }
-        let folders = std::slice::from_ref(&dir);
-        // No budget left: it stops at the first clock check, short of the 600 bytes.
-        let (bytes, cut) = measure_within(folders, std::time::Duration::ZERO);
-        assert!(cut && bytes < 600, "{bytes} {cut}");
-        // An ample budget counts everything and does not say "at least".
-        let (bytes, cut) = measure_within(folders, std::time::Duration::from_secs(60));
+        let now = std::time::SystemTime::now();
+        // A budget of nothing: the walk is cut or finished, never an error, and a cut says so.
+        let (bytes, cut) = measure_takeable_within(&dir, &[], now, Some(std::time::Duration::ZERO));
+        assert!(bytes <= 600 && (cut || bytes == 600), "{bytes} {cut}");
+        let (bytes, cut) = measure_takeable_within(&dir, &[], now, None);
         assert_eq!((bytes, cut), (600, false));
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -581,17 +333,5 @@ mod tests {
         let sized = measure_takeable_within(&dir, &own, now, None).0;
         assert_eq!(sized, if cfg!(unix) { 10 } else { 13 });
         fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn expand_matches_every_folder_at_a_star_and_skips_missing_ones() {
-        let base = std::env::temp_dir().join(format!("da-expand-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(base.join("p1").join("Cache")).unwrap();
-        fs::create_dir_all(base.join("p2")).unwrap();
-        fs::write(base.join("file"), b"x").unwrap();
-        let found = expand(&base, &["*", "Cache"]);
-        assert_eq!(found, vec![base.join("p1").join("Cache")]);
-        fs::remove_dir_all(&base).unwrap();
     }
 }

@@ -215,11 +215,6 @@ mod system {
     }
 }
 
-/// Lists the host's bin, newest deletion first.
-pub fn load() -> Result<Vec<BinRow>, String> {
-    system::load()
-}
-
 /// The host's rows for the merged view: none where the system's bin cannot be listed (macOS).
 pub fn load_host() -> Result<Vec<BinRow>, String> {
     if HOST_SUPPORTED {

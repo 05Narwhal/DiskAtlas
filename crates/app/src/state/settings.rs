@@ -663,6 +663,21 @@ pub static SETTINGS: &[SettingDef] = &[
     hidden("window.main.on_top", Section::Advanced),
     // "on" while Settings, Storage shows a bar per disk instead of the combined one.
     hidden("storage.expanded", Section::Advanced),
+    choice(
+        "storage.own_threshold",
+        Section::Advanced,
+        "Suggest clearing Disk Atlas data above",
+        "Settings, Storage shows a clean-up square for thumbnails, old indexes and logs once they take more than this",
+        &[
+            ("off", "Never"),
+            ("100mb", "100 MB"),
+            ("1gb", "1 GB"),
+            ("2gb", "2 GB"),
+            ("5gb", "5 GB"),
+            ("10gb", "10 GB"),
+        ],
+        "2gb",
+    ),
     // "on" while the command bar is collapsed to its strip.
     hidden("command_bar.collapsed", Section::Advanced),
     // "yes" once Home and the Recycle Bin were put in the pinned list (X2 L3).

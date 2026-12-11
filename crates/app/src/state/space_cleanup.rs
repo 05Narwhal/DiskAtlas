@@ -241,6 +241,9 @@ pub fn is_open(path: &Path, open: &[PathBuf]) -> bool {
     open.iter().any(|o| path.starts_with(o))
 }
 
+/// Files as `(path, bytes)`.
+type Sized = Vec<(PathBuf, u64)>;
+
 /// Files of the host drive at `root` from its finished `index`: the big ones over `large`, and
 /// those at least [`DUPLICATE_FLOOR`] long, as `(path, bytes)`.
 fn index_candidates(
@@ -249,7 +252,7 @@ fn index_candidates(
     large: u64,
     open: &[PathBuf],
     cancel: &AtomicBool,
-) -> (Vec<(PathBuf, u64)>, Vec<(PathBuf, u64)>) {
+) -> (Sized, Sized) {
     let (mut big, mut sized) = (Vec::new(), Vec::new());
     let range = index.subtree(index.view_root());
     for i in range {
@@ -283,7 +286,12 @@ fn index_candidates(
 
 /// Files of `folder` last written before `now - age`, as `(path, bytes)`; the walk stops after
 /// [`WALK_LIMIT`] entries and never follows links.
-fn old_files(folder: &Path, age: Duration, now: SystemTime, open: &[PathBuf]) -> Vec<(PathBuf, u64)> {
+fn old_files(
+    folder: &Path,
+    age: Duration,
+    now: SystemTime,
+    open: &[PathBuf],
+) -> Vec<(PathBuf, u64)> {
     let mut out = Vec::new();
     let mut stack = vec![folder.to_path_buf()];
     let mut seen = 0usize;
@@ -516,7 +524,11 @@ mod tests {
         };
         // Fresh files are left alone.
         let now = SystemTime::now();
-        assert!(plan_temp(&dirs, &[], now, Duration::from_secs(5)).items.is_empty());
+        assert!(
+            plan_temp(&dirs, &[], now, Duration::from_secs(5))
+                .items
+                .is_empty()
+        );
         // Two days on they are old; Disk Atlas's own folder inside is spared.
         let later = now + Duration::from_secs(2 * 24 * 60 * 60);
         let own = [tmp.join("folder")];

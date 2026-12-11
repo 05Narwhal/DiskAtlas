@@ -14,7 +14,7 @@
 // See the LICENSE file for the full license text.
 
 //! Settings › Storage and cache, "Where your space goes" (Y4 U6, design `y4-app.md` §12.4 items
-//! 1 and 3, the bar and the list; the clean-up cards are U7's).
+//! 1 and 3, the bar and the list, and the clean-up squares under it).
 //!
 //! One combined bar for every volume (used by category, then free), a legend list under it, and a
 //! button that opens a bar per volume. The numbers come from [`StorageScan`], which measures when
@@ -26,8 +26,8 @@ use std::time::Instant;
 
 use disk_atlas_lib::storage::{Breakdown, Category};
 use gpui::{
-    AnimationExt as _, Context, Div, Hsla, IntoElement, ParentElement, SharedString, Styled,
-    Subscription, div, prelude::*, px, relative,
+    AnimationExt as _, Context, Div, Hsla, IntoElement, ParentElement, SharedString, Stateful,
+    Styled, Subscription, div, prelude::*, px, relative,
 };
 
 use super::SettingsView;
@@ -51,6 +51,8 @@ pub(super) struct UsageState {
     toggled: Option<(Instant, u32)>,
     /// Rescan, then Show each volume.
     focus: [gpui::FocusHandle; 2],
+    /// The clean-up squares, the review and the category details.
+    pub(super) cards: super::cards::Cards,
 }
 
 impl UsageState {
@@ -60,6 +62,7 @@ impl UsageState {
             expanded: None,
             toggled: None,
             focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            cards: super::cards::Cards::default(),
         }
     }
 }
@@ -298,13 +301,24 @@ impl SettingsView {
         for (category, bytes) in parts {
             let note = (category == Category::Other && combined.partial)
                 .then_some("Includes folders Disk Atlas could not read");
-            card = card.child(Self::space_row(category, bytes, used, note, &colors));
+            let open = self.usage.cards.open_detail() == Some(category);
+            let id = format!("space-row-{}", category.label());
+            let focus = self.usage.cards.focus(&id, cx);
+            let row = Self::space_row(category, bytes, used, note, Some((&focus, open)), &colors);
+            let row = super::cards::pressing(row, cx, move |this, _, cx| {
+                this.toggle_detail(category, cx);
+            });
+            card = card.child(row);
+            if open {
+                card = card.child(self.render_detail(category, colors, cx));
+            }
         }
         if shown.of(Category::Free) > 0 {
             card = card.child(Self::space_row(
                 Category::Free,
                 shown.of(Category::Free),
                 shown.capacity.max(1),
+                None,
                 None,
                 &colors,
             ));
@@ -314,6 +328,8 @@ impl SettingsView {
             .flex_col()
             .child(Self::group_head("Where your space goes", true, colors))
             .child(card)
+            .child(div().h(space::S12))
+            .child(self.render_cards(colors, cx))
             .child(div().h(space::S24))
     }
 
@@ -376,15 +392,22 @@ impl SettingsView {
         bytes: u64,
         whole: u64,
         note: Option<&'static str>,
+        click: Option<(&gpui::FocusHandle, bool)>,
         colors: &Colors,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let share = (bytes as f64 / whole as f64 * 100.0).clamp(0.0, 100.0);
         let share = if share > 0.0 && share < 1.0 {
             "<1%".to_owned()
         } else {
             format!("{share:.0}%")
         };
+        let colors = *colors;
+        let colors = &colors;
         div()
+            .id(SharedString::from(format!(
+                "space-row-{}",
+                category.label()
+            )))
             .flex()
             .flex_row()
             .items_center()
@@ -392,6 +415,18 @@ impl SettingsView {
             .min_h(px(36.0))
             .border_t_1()
             .border_color(colors.line)
+            .when_some(click, |row, (focus, open)| {
+                let line = colors.line;
+                let hover = colors.field;
+                row.key_context(crate::keymap::BUTTON)
+                    .track_focus(focus)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .focus(move |style| {
+                        crate::theme::keyboard_only(style, |style| style.border_color(line))
+                    })
+                    .when(open, |row| row.bg(hover))
+            })
             .child(
                 div()
                     .flex_none()
