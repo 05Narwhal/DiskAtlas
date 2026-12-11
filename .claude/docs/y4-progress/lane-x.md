@@ -244,7 +244,7 @@ The moment-3 review session 5 did not record (advisor, on the committed code), a
 - **`overwrite` now records the dates it is given** (`NewTimes.modified`, and `created` on extended entries; none given = now, the creation date kept). Test `overwrite_keeps_the_dates_it_is_given` on the four volumes.
 - **The sidebar's "Writing on" mark** (Julian's "Fix now" on e1211143135f46): shots `c2` and `c3` show the disk list one row shorter after the paste (another lane's VHD went away), so the FIX row moved up. The mark's fade-in was keyed by the row's place, so a moved row started its fade again from nothing; a window in the background presents no new frames, so a PrintWindow shot keeps the invisible frame. Nothing in `Sources` loses the writing entry: the header and the row read the same map, by exact id. The fade is now keyed by the volume's source id (`components/sidebar.rs` `writing_mark`; a line in `lane-u.md`). Cause from the code and the shots, not reproduced in the running app.
 
-Asked: e1211150435dc1 (renaming a file that has several names: "Keep refusing" recommended; deleting one name already works). Not blocking.
+Julian's answers: e1211150435dc1 "Keep refusing" (renaming a file that has several names stays refused; deleting one of its names works).
 
 Gates: `atlas-udf` `cargo test --release` (see the commit), clippy `--all-targets --all-features -D warnings` and `--lib` with no features clean, fmt clean; app: `cargo fmt --all`, `cargo clippy -p disk-atlas --all-targets --all-features -D warnings` clean, `cargo check --workspace --all-targets` after the fast-forward.
 
@@ -257,7 +257,7 @@ Gates: `atlas-udf` `cargo test --release` (see the commit), clippy `--all-target
 - unverified: each UDF operation opens and closes the volume and each create looks the name up in the whole folder: not timed against rule 11 (X7 needs the same paths for the append plan) -> X7
 - unverified: `check` does not verify FID tag locations, the head-in-one-sector rule or the multiple-of-4 implementation-use length of records other systems made -> X7
 - unverified: a metadata partition whose mirror holds its own copy, a second integrity descriptor in the extent and the "metadata partition full" message are refused or written, not exercised -> X7
-- missing: renaming a file that has several names is refused (the trait's rename is by node; removing one name works) -> Julian e1211150435dc1
+- missing: renaming a file that has several names is refused, as Julian chose (the trait's rename is by node; removing one name works) -> Julian e1211150435dc1
 
 ```
 NEXT: X7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X7)
