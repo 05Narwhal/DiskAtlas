@@ -295,6 +295,15 @@ pub static SETTINGS: &[SettingDef] = &[
             false,
         )
     },
+    // Y4 U8: apps that call `atlas-picker` get Disk Atlas as their file dialog; off, the system's
+    // dialog (`picker::FOR_APPS_SETTING`, exit 3 of `--pick`). The Linux portal is not affected.
+    boolean(
+        "general.picker_for_apps",
+        Section::General,
+        "Let other apps use Disk Atlas as their file dialog",
+        "Apps built with atlas-picker open this picker when they ask for a file or folder. Off, they show the system's dialog",
+        true,
+    ),
     // Y2 item 15: gates "Enable writing" (the gate itself is lane H's, H1).
     boolean(
         "experimental.enabled",

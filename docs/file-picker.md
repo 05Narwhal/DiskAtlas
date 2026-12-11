@@ -61,6 +61,24 @@ and to Disk Atlas's log file.
 | 0 | The user picked; the JSON is on standard output. |
 | 1 | The user cancelled (Cancel, Esc, or closing the window). Nothing on standard output. |
 | 2 | Bad arguments. The reason is on standard error. No window opens. |
+| 3 | The user turned the picker off for other apps (Settings > General > "Let other apps use Disk Atlas as their file dialog"). Nothing on standard output, no window: show the system's dialog instead. The Linux portal below is not affected. |
+
+## Asking first: `--pick status`
+
+```
+> disk-atlas.exe --pick status
+{"version":"26.1.0-beta","enabled":true}
+```
+
+Opens no window and exits 0. `version` is the build's version; `enabled` is the setting above.
+A build older than this question answers exit 2 ("unknown mode"). The `atlas-picker` crate
+uses it for `is_available()`; a pick itself does not need it, since exit 3 says the same.
+
+## From Rust: `atlas-picker`
+
+The `atlas-picker` crate finds Disk Atlas, runs it as below, maps the exit codes and falls back
+to the system's dialog (feature `native-fallback`) when Disk Atlas is missing, too old or turned
+off. See its README.
 
 ## Calling it
 

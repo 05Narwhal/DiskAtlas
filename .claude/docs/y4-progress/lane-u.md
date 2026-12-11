@@ -197,3 +197,23 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 ## From lane F (F4, 2026-12-11)
 - `state/settings.rs` has two Int rows on the Disks page, `linux_owner.uid` and `linux_owner.gid` ("Owner for new files on Linux formats"), and `state/portable.rs` has `set_bin_context` (it passes the bin context to a portable device's volume). Both are F4's, in lane U's files: keep them if the Disks page or the portable state is reworked, and restyle the two rows with the page. Their dark and light screenshots are Z's, with the other F4 screens.
+
+## U8: `atlas-picker` client crate (2026-12-11)
+
+The previous U8 session hit the usage limit after reading only (no code); this session built the unit. Decisions in design "Changes during build" (U8).
+
+- **Crate** `Libraries\Rust\atlas-picker` (new repo, `main` plus worktree `atlas-picker-y4u` on `y4-u`, version `26.1.0-a`, GPL-3.0-or-later, README with a Tauri example, CHANGELOG). `Dialog::open_file / open_files / save_file / folder` with title, start folder, default name, filters, starting filter, `parent` (raw-window-handle; Win32 and X11 passed on), `allow_disks`, `program`; `pick()` and `pick_async()` (thread and one-shot future); `status()` and `is_available()` through `--pick status`; finds Disk Atlas through `ATLAS_PICKER_PROGRAM`, the installer's registry entries (HKCU then HKLM), App Paths, `PATH`, macOS bundle id `com.julianloy.diskatlas`, Linux `diskatlas.desktop`. Feature `native-fallback` (default): rfd 0.17 when Disk Atlas is missing, gone or turned off. Dependencies (rule 7): `raw-window-handle` 0.6, `serde_json` 1, `rfd` 0.17 (optional), `winreg` 0.56 (Windows), `windows-sys` 0.61 (dev, the example's window).
+- **App**: General row "Let other apps use Disk Atlas as their file dialog" (default on); `--pick` exits 3 when it is off; `--pick status` (no window); the Linux portal is exempt through `DISK_ATLAS_PICK_VIA_PORTAL`; `docs/file-picker.md` documents exit 3, `status` and the crate.
+- **Tests**: crate 12 unit (answer parsing with hostile answers, command line, desktop-file `Exec`, async panic), 14 contract cases against a fake `disk-atlas` (this test binary, `harness = false`): every exit code, multi-file, every option passed, malformed and 20 MiB answers, an 8 MiB stderr flood, a missing install with the fallback (seam) and without (`--no-default-features`), status on/off/too old, `pick_async`; the §13 snippet as a doc-test. App: 3 new tests in `picker.rs`; `cargo test -p disk-atlas` 1457 passed.
+- **Gates**: crate clippy `-D warnings` with all features and with none (Windows and WSL Linux), `cargo test` on Windows and Linux (WSL kali), `cargo clippy --target x86_64-apple-darwin` clean, `cargo package` clean (16 files). App clippy clean, fmt.
+- **Driven (Windows, lane profile, worktree build)**: `--pick status` answers in 45-70 ms; with the row off `--pick open` exits 3 at once and status says `enabled:false`; with the portal variable set the pick opens anyway. The example (`cargo run --example pick`) shows the picker owned by and centred over its window: `X:\disk-atlas-testing\y4-u\shots\u8-picker-over-example-dark.png` (open-files, Images filter), `u8-picker-over-example-light.png` (save, `export.zip`, Zip archives); the fallback with no Disk Atlas: `u8-fallback-system-dialog.png` (Windows dialog with title, filter, owner). The row: `u8-settings-row-dark.png`, `u8-settings-row-light.png`. Script: `X:\disk-atlas-testing\y4-u\u8-drive.ps1`.
+- **Linux**: the crate builds and its tests pass in WSL; the example there fell back (no Disk Atlas installed in WSL, no portal answering) and returned "cancelled". Disk Atlas's own picker through the crate on Linux and the whole crate on macOS are not driven.
+
+**Open.**
+- unverified: the crate driving a Linux build of Disk Atlas (WSLg) and the xdg-portal fallback with a real portal -> hand-check
+- unverified: the crate on macOS (only type-checked: `mdfind` lookup, bundle id, rfd fallback on the main thread) -> hand-check
+
+```
+NEXT: U9 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane U -Unit U9)
+MODEL: sonnet   ADVISOR: opus   EFFORT: medium
+```

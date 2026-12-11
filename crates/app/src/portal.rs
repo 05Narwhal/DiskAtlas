@@ -551,6 +551,7 @@ mod service {
             };
             let child = Command::new(exe)
                 .args(&prepared.args)
+                .env(crate::picker::VIA_PORTAL_ENV, "1")
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())

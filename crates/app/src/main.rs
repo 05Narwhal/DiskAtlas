@@ -404,11 +404,21 @@ fn main() {
     if args.iter().any(|arg| arg == "--portal") {
         std::process::exit(portal::run());
     }
+    // `atlas-picker` asks whether the picker is there and on (Y4 U8): no window, no GPUI.
+    if picker::is_status_request(&args) {
+        picker::answer_status();
+    }
     // The file picker: its own window, never the running one. A bad command line is exit code 2
-    // with the reason on standard error and nothing on standard output.
+    // with the reason on standard error and nothing on standard output; a pick the user turned
+    // off in Settings is exit code 3 (the Linux portal excepted).
     let pick = args.iter().any(|arg| arg == "--pick").then(|| {
-        picker::parse(args.iter().cloned())
-            .unwrap_or_else(|message| picker::bad_arguments(&message))
+        let pick = picker::parse(args.iter().cloned())
+            .unwrap_or_else(|message| picker::bad_arguments(&message));
+        let enabled = state::settings::Settings::load().bool_of(picker::FOR_APPS_SETTING);
+        if !picker::allowed(enabled, std::env::var_os(picker::VIA_PORTAL_ENV).is_some()) {
+            picker::refuse_disabled();
+        }
+        pick
     });
     let own_mode = !args.iter().any(single_instance::is_other_mode_flag);
     let new_window = args

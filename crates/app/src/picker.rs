@@ -423,9 +423,93 @@ pub fn cancel() -> ! {
     std::process::exit(1)
 }
 
+/// The setting "Let other apps use Disk Atlas as their file dialog" (Y4 U8, `y4-app.md` §13).
+pub const FOR_APPS_SETTING: &str = "general.picker_for_apps";
+/// The exit code of a pick the user turned off with [`FOR_APPS_SETTING`]: nothing on standard
+/// output, no window. `atlas-picker` then shows the system's dialog.
+pub const EXIT_DISABLED: i32 = 3;
+/// Set by the Linux portal on the pick it starts: the portal is chosen by its own setting, so
+/// [`FOR_APPS_SETTING`] does not turn it off.
+pub const VIA_PORTAL_ENV: &str = "DISK_ATLAS_PICK_VIA_PORTAL";
+
+/// True for `disk-atlas --pick status`, the question `atlas-picker` asks before it relies on
+/// the picker. A build without it answers "unknown mode" with exit 2, which the crate reads as
+/// "too old".
+pub fn is_status_request(args: &[OsString]) -> bool {
+    matches!(args, [pick, mode] if pick == "--pick" && mode == "status")
+}
+
+/// The answer to `--pick status`: one JSON line with this build's version and the setting.
+pub fn status_json(version: &str, enabled: bool) -> String {
+    let mut line = String::from("{\"version\":");
+    json_string(version, &mut line);
+    line.push_str(if enabled {
+        ",\"enabled\":true}"
+    } else {
+        ",\"enabled\":false}"
+    });
+    line
+}
+
+/// Answers `--pick status` and ends the process (exit 0). Reads the settings file only.
+pub fn answer_status() -> ! {
+    let enabled = crate::state::settings::Settings::load().bool_of(FOR_APPS_SETTING);
+    let line = status_json(env!("CARGO_PKG_VERSION"), enabled);
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{line}");
+    let _ = out.flush();
+    drop(out);
+    std::process::exit(0)
+}
+
+/// Whether a pick may open: the setting is on, or the Linux portal asked.
+pub fn allowed(enabled: bool, via_portal: bool) -> bool {
+    enabled || via_portal
+}
+
+/// Ends a pick the user turned off: the reason on standard error, nothing on standard output,
+/// exit [`EXIT_DISABLED`].
+#[allow(clippy::print_stderr)]
+pub fn refuse_disabled() -> ! {
+    eprintln!("disk-atlas: \"Let other apps use Disk Atlas as their file dialog\" is off");
+    std::process::exit(EXIT_DISABLED)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_is_only_the_exact_two_arguments() {
+        let os = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+        assert!(is_status_request(&os(&["--pick", "status"])));
+        assert!(!is_status_request(&os(&[
+            "--pick", "status", "--title", "x"
+        ])));
+        assert!(!is_status_request(&os(&["--pick", "open"])));
+        assert!(!is_status_request(&os(&["status"])));
+        // `status` is never a mode of a real pick.
+        assert!(parse(args(&["--pick", "status"])).is_err());
+    }
+
+    #[test]
+    fn status_json_escapes_the_version_and_says_the_setting() {
+        assert_eq!(
+            status_json("26.1.0-beta", true),
+            r#"{"version":"26.1.0-beta","enabled":true}"#
+        );
+        assert_eq!(
+            status_json("a\"b", false),
+            r#"{"version":"a\"b","enabled":false}"#
+        );
+    }
+
+    #[test]
+    fn the_portal_is_not_turned_off_by_the_apps_setting() {
+        assert!(allowed(true, false));
+        assert!(allowed(false, true));
+        assert!(!allowed(false, false));
+    }
 
     fn args(list: &[&str]) -> impl Iterator<Item = OsString> {
         list.iter()
