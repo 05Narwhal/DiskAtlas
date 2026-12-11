@@ -102,10 +102,14 @@ pub fn plan_temp(dirs: &Dirs, own: &[PathBuf], now: SystemTime, budget: Duration
 
 /// Deletes `items` for good, one by one, so an item in use does not stop the rest. The outcome
 /// counts what went and says what stayed.
-pub fn delete_items(items: &[PathBuf]) -> Outcome {
+pub fn delete_items(items: &[PathBuf], open: &[PathBuf]) -> Outcome {
     let mut done = 0usize;
     let mut stayed = 0usize;
     for item in items {
+        if touches_open(item, open) {
+            stayed += 1;
+            continue;
+        }
         match ops::delete_permanently(&[HostPath::external(item.clone())]) {
             Ok(()) => done += 1,
             Err(_) => stayed += 1,
@@ -116,7 +120,9 @@ pub fn delete_items(items: &[PathBuf]) -> Outcome {
         problem: if stayed == 0 {
             String::new()
         } else {
-            format!("{stayed} items stayed: they are in use, or this account may not remove them.")
+            format!(
+                "{stayed} items stayed: they are in use, open in Disk Atlas, or this account may not remove them."
+            )
         },
     }
 }
@@ -238,7 +244,19 @@ pub struct Review {
 /// True when `path` is one of `open` (the disks and images this app has open) or inside one: a
 /// host operation never targets what the app has open.
 pub fn is_open(path: &Path, open: &[PathBuf]) -> bool {
-    open.iter().any(|o| path.starts_with(o))
+    let path = ops::normal(path);
+    open.iter().any(|o| path.starts_with(ops::normal(o)))
+}
+
+/// True when `path` is, is inside, or holds one of `open`: a folder of temp files may hold an
+/// image the app has open. Checked again when a delete runs, because the user can open an image
+/// between the list and the confirmation.
+pub fn touches_open(path: &Path, open: &[PathBuf]) -> bool {
+    let path = ops::normal(path);
+    open.iter().any(|o| {
+        let o = ops::normal(o);
+        path.starts_with(&o) || o.starts_with(&path)
+    })
 }
 
 /// Windows' paging, hibernation and swap files at a drive's root: the system holds them, so a
@@ -458,7 +476,17 @@ pub fn find_large_and_old(
 }
 
 /// Sends `paths` to the Recycle Bin through the app's own host operation.
-pub fn trash_paths(paths: &[PathBuf]) -> Result<(), String> {
+pub fn trash_paths(paths: &[PathBuf], open: &[PathBuf]) -> Result<(), String> {
+    // Rule 1: a host operation never targets a disk or image the app has open.
+    if let Some(path) = paths.iter().find(|path| touches_open(path, open)) {
+        return Err(format!(
+            "\u{201c}{}\u{201d} is open in Disk Atlas, so nothing was moved. Close it first.",
+            path.file_name().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned()
+            )
+        ));
+    }
     let host: Vec<HostPath> = paths.iter().cloned().map(HostPath::external).collect();
     ops::trash(&host)
 }
@@ -569,10 +597,41 @@ mod tests {
         };
         assert!(temp_folders(&root).is_empty());
         // Deleting goes item by item and reports what stayed.
-        let outcome = delete_items(&[tmp.join("a.tmp"), tmp.join("missing.tmp")]);
+        let outcome = delete_items(&[tmp.join("a.tmp"), tmp.join("missing.tmp")], &[]);
         assert_eq!(outcome.done, 1);
         assert!(outcome.problem.starts_with("1 items stayed"));
         assert!(!tmp.join("a.tmp").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_delete_refuses_what_the_app_has_open_even_if_it_was_opened_after_the_list() {
+        let dir = scratch("open-guard");
+        let image = dir.join("big.img");
+        let other = dir.join("other.img");
+        let folder = dir.join("held");
+        fs::create_dir_all(&folder).unwrap();
+        let inner = folder.join("inside.img");
+        for file in [&image, &other, &inner] {
+            write(file, b"x");
+        }
+        let open = [image.clone(), inner.clone()];
+        // Trash: the whole batch is refused, nothing moves.
+        let error = trash_paths(&[other.clone(), image.clone()], &open).unwrap_err();
+        assert!(error.contains("big.img"), "{error}");
+        assert!(other.exists() && image.exists());
+        // Temp: the open image stays, a folder holding one stays, the rest goes.
+        let loose = dir.join("loose.tmp");
+        write(&loose, b"x");
+        let outcome = delete_items(&[image.clone(), folder.clone(), loose.clone()], &open);
+        assert_eq!(outcome.done, 1);
+        assert!(outcome.problem.starts_with("2 items stayed"));
+        assert!(image.exists() && inner.exists() && !loose.exists());
+        // The match is not case sensitive on Windows and ignores the verbatim prefix.
+        if cfg!(windows) {
+            let shouted = PathBuf::from(image.to_string_lossy().to_uppercase());
+            assert!(touches_open(&shouted, &open));
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 

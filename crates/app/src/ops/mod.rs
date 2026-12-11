@@ -283,7 +283,7 @@ pub fn replace_conflict(
 
 /// A path as it is compared for "is this the open image": no `\?\` prefix, and on Windows
 /// without case.
-fn normal(path: &Path) -> PathBuf {
+pub(crate) fn normal(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
     let text = text.strip_prefix(r"\?\").unwrap_or(&text);
     if cfg!(windows) {

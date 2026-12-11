@@ -365,7 +365,11 @@ impl SettingsView {
             detail,
             "Clean up",
             facts,
-            move |this, cx| this.run_clean(Card::Temp, cx, move || clean::delete_items(&items)),
+            move |this, cx| {
+                // Read when the delete runs: an image may have been opened since the list.
+                let open = open_now(cx);
+                this.run_clean(Card::Temp, cx, move || clean::delete_items(&items, &open))
+            },
         );
     }
 
@@ -618,10 +622,12 @@ impl SettingsView {
     fn trash_now(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let gone = paths.clone();
         self.usage.cards.busy = Some(Card::Large);
+        // Read when the delete runs: an image may have been opened since the list was made.
+        let open = open_now(cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { clean::trash_paths(&paths) })
+                .background_spawn(async move { clean::trash_paths(&paths, &open) })
                 .await;
             this.update(cx, |this, cx| {
                 this.usage.cards.busy = None;
@@ -1264,4 +1270,9 @@ impl SettingsView {
             .child(open_button)
             .child(reveal_button)
     }
+}
+
+/// The disks and images Disk Atlas has open at this moment.
+fn open_now(cx: &gpui::App) -> Vec<PathBuf> {
+    storage_scan::shared(cx).map_or_else(Vec::new, |model| model.read(cx).open_paths(cx))
 }
