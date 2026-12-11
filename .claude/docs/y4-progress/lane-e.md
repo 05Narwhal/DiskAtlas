@@ -252,3 +252,37 @@ The first session of E4 ended without a hand-off but had written the whole journ
 NEXT: E5
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## E5: quotas measured (2026-12-11, session 4 of E5, a resume)
+
+**Built.** No code. The resumed session found both worktrees clean and the crate's `main` at `d34ed43` (`mmp` writing, committed by session 3). Measured the quota files the kernel and `mke2fs` 1.47.4 write (`X:/disk-atlas-testing/y4-e/e5/quota1.sh`, images and dumped files in `e5/quota/`): the 1 KiB quota blocks, the header, the four-level tree indexed by the id's bytes, the leaf of 14 entries of 72 bytes, and what is charged (`i_blocks` x 512 and one inode for the root folder and every inode from `s_first_ino`; reserved inodes not). A new id grows the file (new nodes). Written down with the build plan in `y4-writers.md` ("E5, fourth session").
+
+**Verified.** `e2fsck -fn` clean on the kernel-written quota image; `debugfs list_quota` matches the counts worked out from the files (uid 0: 7 blocks, 3 inodes; project 0: 9 blocks, 4 inodes; project 7: 2 blocks, 1 inode).
+
+**Advisor.** Moment 1: quotas before xattrs (Julian's "Fix now", e1211142212bb5), measure before code, one choke point at commit that compares inode images, a hand-made wrong count as the oracle's negative control, and the branch rebased on `dev` before the hand-off. The measurement used the rest of this session's budget (about 80k tokens): the build goes to the next E5 session with the plan in the design.
+
+**For the next E5 session.** Work in `.worktrees/y4-e` and `atlas-ext-y4e` (crate `main` at `d34ed43`, nothing uncommitted). First: the quota writer from the plan in `y4-writers.md` ("E5, fourth session"), new `src/write/quota.rs` called from `Session::commit`; the negative control first (`e2fsck -fn` on `q-files.img` with one `bytes used` changed by hand). Then general xattrs (check the app's copy path for `write_xattr` first: §5.6 asks only that ACLs be kept on copy within ext), then the app driven on an ext image. Call WSL scripts from PowerShell, not Git Bash.
+
+**Open.**
+- missing: writing volumes with internal or project quotas (Julian e12030940367d1 "Write them too", then "Fix now" e1211142212bb5): measured and planned (`y4-writers.md`, "E5, fourth session"), not built; `write::refusal` refuses them -> E5
+- missing: general xattrs (`user.*`, `trusted.*`) and POSIX ACLs in the external attribute block (`write_xattr`, `remove_xattr`, ACL copy within ext); `ibody.rs` serialises the in-inode area only -> E5
+- unverified: `mmp` writing (`atlas-ext` `src/write/mmp.rs`, 6 tests and `mmp3.sh` on a real kernel): no crash cuts through an open on an `mmp` volume, no `ext_write` fuzz run on an `mmp` seed (the waits are skipped under `--cfg fuzzing`), the app's refusal texts ("in use by ...") and an 11 to 22 s open with the UI waiting not looked at -> E5
+- unverified: ext in the running app (listing, disk strip, selection marks, inode-number node ids, the Enable writing text, the refusal texts incl. the orphan-file ones, Properties for links) not looked at -> E5
+- unverified: casefold volumes checked with `e2fsck` only after operations through `ops.rs` (this WSL kernel cannot mount them); read and write them in Kali's kernel in QEMU as E3 did (`X:/disk-atlas-testing/y4-e/e3/qemu/qemu-ext4.sh`) -> E5
+- unverified: our `check` has no negative control for "two files own one block", a folder's shape, the allocation counts after `ops.rs`, an orphan list or an attribute block's owner count; it reads through the session's block cache (the trait asks for what is on the target); it looks at the journal's superblock not at all -> E5
+- unverified: the orphan-file checksum was measured with generation 0 only (a non-zero one would be refused, not misjudged); `Ext::orphans()` on the reader side lists slots without checking the block checksum -> E5
+- unverified: attribute values in their own inodes (removal of such an item is refused), `largedir`, block sizes other than 1 and 4 KiB, the allocator on `meta_bg` with `s_first_meta_bg` above 0, folders with 64 KiB blocks, a folder at the `largedir` maximum never exercised on a real image -> E5
+- unverified: crash cuts for a replace of a big old file on a small journal, a replace that shrinks, a replace of an inline file, a cut in the middle of `Session::open`'s finishing then a reopen, streamed creation with data in several transactions, the tail of `make_file` that removes a half-written file; none for finishing an orphan-file entry -> E5
+- unverified: `extra_isize` of new inodes is 32 (or the inode's room), not the superblock's wanted and minimum values; a new empty file whose first write starts beyond byte 60 goes straight to extents (kernel's choice not measured) -> E5
+- unverified: a cluster that holds both a node and data blocks of one `bigalloc` file is kept when a node is released; kernel-written `bigalloc` files with unwritten extents converted on one image only; an attribute block is assumed to start its cluster (refused when it does not) -> E5
+- unverified: recovery of a larger kernel-written log (many transactions, a wrapped log, revokes), journals on `bigalloc`, 64 KiB blocks or with a journal inode of several extents were not exercised -> E5
+- unverified: 1 KiB-block 1 GiB volumes from `mke2fs` 1.47.4 have a 1 MiB orphan file the WSL kernel refuses; use `-E orphan_file_size=256k`, smaller images or Kali's kernel (QEMU runner) -> E5
+- unverified: a writer is refused on a volume whose `needs_recovery` is set and that is not recoverable (external journal, fast commits, unknown features): the text `ext_refusal` shows was not looked at -> E5
+- unverified: the kernel-crashed `noof-replayed.img` (head 12, `i_dtime` a date) is refused at open as hostile; `e2fsck` repairs it; the text shown was not looked at -> E5
+- unverified: one-group volumes have no superblock backup, so a cut in the middle of the 1 KiB superblock rewrite leaves a volume `e2fsck` cannot repair from a backup (314 cut images, `cuts3/check.log`; kept like the kernel, documented in the README). Julian's hand-check: look at the app's refusal on such a cut image (`X:/disk-atlas-testing/y4-e/e4/cuts/`, the "no backup" ones) and say whether the text is enough -> hand-check
+- unverified: Julian's relicensing request (existing atlas-* crates with substantial read and write work to GPL-3.0-or-later): Z lists the crates and gets Julian's OK through ask.ps1 before Publish; already published MIT/Apache versions stay under their licence -> Z
+
+```
+NEXT: E5
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
