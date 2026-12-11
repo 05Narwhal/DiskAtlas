@@ -15,9 +15,10 @@
 
 //! Where the user is: the current folder, the path walked to it, and back/forward history.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use disk_atlas_lib::fs::{FileSystem, NodeId};
+use disk_atlas_lib::fs::{FileSystem, NodeId, NodeKind};
 use gpui::{Context, EventEmitter, SharedString};
 
 use super::sources::{Source, SourceId};
@@ -273,6 +274,60 @@ impl History {
         })
     }
 
+    /// The names below the root of each entry of `source`, each path once: what
+    /// [`Self::rebase`] needs found in a filesystem with new node ids.
+    pub fn name_paths(&self, source: SourceId) -> Vec<Vec<SharedString>> {
+        let mut paths: Vec<Vec<SharedString>> = Vec::new();
+        for entry in self.entries.iter().filter(|entry| entry.source == source) {
+            let names = below_root(entry);
+            if !paths.contains(&names) {
+                paths.push(names);
+            }
+        }
+        paths
+    }
+
+    /// Points every entry of `source` at `fs`, whose node ids are not the old ones (a
+    /// SquashFS or cramfs image under write was mounted again): each entry's folder is the one
+    /// `found` (from [`resolve_names`]) gives for its names, or its deepest folder still there,
+    /// or the root. The arrival is `Some` when the folder shown now is one of them.
+    pub fn rebase(
+        &mut self,
+        source: SourceId,
+        fs: &Arc<dyn FileSystem>,
+        found: &HashMap<Vec<SharedString>, Vec<NodeId>>,
+    ) -> Option<Arrival> {
+        let mut shown = false;
+        for (index, entry) in self.entries.iter_mut().enumerate() {
+            if entry.source != source {
+                continue;
+            }
+            let names = below_root(entry);
+            let ids = found.get(&names).map_or(&[][..], Vec::as_slice);
+            let Some(top) = entry.crumbs.first() else {
+                continue;
+            };
+            let mut crumbs = vec![Crumb {
+                node: fs.root(),
+                name: top.name.clone(),
+            }];
+            crumbs.extend(ids.iter().zip(&names).map(|(&node, name)| Crumb {
+                node,
+                name: name.clone(),
+            }));
+            entry.fs = Arc::clone(fs);
+            if let Some(moved) = entry.with_crumbs(crumbs) {
+                *entry = moved;
+            }
+            shown |= index == self.index;
+        }
+        let location = self.current().filter(|_| shown)?.clone();
+        Some(Arrival {
+            location,
+            focus: None,
+        })
+    }
+
     /// Goes to `to`, dropping any forward entries. `None` (and no change) when `to` is the folder
     /// already shown.
     pub fn navigate(&mut self, to: Location) -> Option<Arrival> {
@@ -435,6 +490,50 @@ impl EventEmitter<NavigationEvent> for Navigation {}
 /// The entity every input goes through to change the folder.
 pub struct Navigation {
     history: History,
+    /// Counts [`Self::rebase`] calls: only the last one's lookups are used.
+    rebases: u64,
+}
+
+/// The crumb names of `entry` below its root.
+fn below_root(entry: &Location) -> Vec<SharedString> {
+    entry
+        .crumbs
+        .iter()
+        .skip(1)
+        .map(|crumb| crumb.name.clone())
+        .collect()
+}
+
+/// Finds each path of folder names (below the root) in `fs` as far as it goes: the ids of the
+/// folders found, in order; the first name that is missing or not a folder ends it. Paths
+/// that share a start look it up once. Blocking: for a background executor.
+pub fn resolve_names(
+    fs: &dyn FileSystem,
+    paths: &[Vec<SharedString>],
+) -> HashMap<Vec<SharedString>, Vec<NodeId>> {
+    let mut known: HashMap<Vec<SharedString>, Option<NodeId>> = HashMap::new();
+    let mut found = HashMap::new();
+    for path in paths {
+        let mut ids = Vec::new();
+        let mut at = fs.root();
+        let mut prefix = Vec::new();
+        for name in path {
+            prefix.push(name.clone());
+            let next = *known.entry(prefix.clone()).or_insert_with(|| {
+                fs.lookup(at, name).ok().flatten().filter(|&node| {
+                    fs.metadata(node)
+                        .is_ok_and(|meta| meta.kind == NodeKind::Directory)
+                })
+            });
+            let Some(node) = next else {
+                break;
+            };
+            ids.push(node);
+            at = node;
+        }
+        found.insert(path.clone(), ids);
+    }
+    found
 }
 
 impl Navigation {
@@ -442,6 +541,7 @@ impl Navigation {
     pub fn new() -> Self {
         Self {
             history: History::new(),
+            rebases: 0,
         }
     }
 
@@ -500,6 +600,32 @@ impl Navigation {
     pub fn swap_fs(&mut self, source: SourceId, fs: &Arc<dyn FileSystem>, cx: &mut Context<Self>) {
         let arrival = self.history.swap_fs(source, fs);
         Self::arrived(arrival, cx);
+    }
+
+    /// Points the history at the new filesystem of `source`, whose node ids are new, finding
+    /// each folder again by its names ([`History::rebase`]), and reloads when it was shown.
+    /// The names are looked up on the background executor; until then the window keeps the
+    /// old filesystem.
+    pub fn rebase(&mut self, source: SourceId, fs: &Arc<dyn FileSystem>, cx: &mut Context<Self>) {
+        let paths = self.history.name_paths(source);
+        self.rebases = self.rebases.wrapping_add(1);
+        let rebase = self.rebases;
+        let fs = Arc::clone(fs);
+        cx.spawn(async move |this, cx| {
+            let lookup = Arc::clone(&fs);
+            let found = cx
+                .background_executor()
+                .spawn(async move { resolve_names(lookup.as_ref(), &paths) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.rebases == rebase {
+                    let arrival = this.history.rebase(source, &fs, &found);
+                    Self::arrived(arrival, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Goes to `to`.
@@ -638,6 +764,58 @@ mod tests {
         snapshot.retain_sources(|_| false);
         assert!(snapshot.is_empty());
         assert!(snapshot.current().is_none());
+    }
+
+    /// A source over a scratch folder holding `a/b/c`, and the folder.
+    fn tree_source(tag: &str) -> (Source, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("atlas-nav-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a").join("b").join("c")).unwrap();
+        let mut src = source(1);
+        src.fs = Arc::new(NativeFs::new(dir.clone(), "test").unwrap());
+        (src, dir)
+    }
+
+    #[test]
+    fn a_rebase_finds_every_entry_again_by_its_names() {
+        let (src, dir) = tree_source("rebase");
+        let mut history = History::new();
+        // Ids of another filesystem (a view the image had before): only the names are right.
+        let old = Location::root(&src)
+            .child(NodeId(1 << 62 | 5), "a")
+            .child(NodeId(1 << 62 | 6), "b");
+        history.navigate(old.clone());
+        history.navigate(old.child(NodeId(1 << 62 | 7), "c"));
+        let paths = history.name_paths(src.id);
+        assert_eq!(paths.len(), 2);
+        let found = resolve_names(src.fs.as_ref(), &paths);
+        let arrival = history.rebase(src.id, &src.fs, &found);
+        assert!(arrival.is_some(), "the shown folder is rebased");
+        let here = history.current().unwrap();
+        assert_eq!(names(here), ["source1", "a", "b", "c"]);
+        let fs = &src.fs;
+        let a = fs.lookup(fs.root(), "a").unwrap().unwrap();
+        let b = fs.lookup(a, "b").unwrap().unwrap();
+        let c = fs.lookup(b, "c").unwrap().unwrap();
+        let ids: Vec<NodeId> = here.crumbs().iter().map(|crumb| crumb.node).collect();
+        assert_eq!(ids, [fs.root(), a, b, c]);
+        // Back is rebased too.
+        history.go_back().unwrap();
+        assert_eq!(history.current().unwrap().node(), b);
+
+        // A folder renamed away: the entries stop at the deepest folder still there.
+        std::fs::rename(dir.join("a").join("b"), dir.join("a").join("x")).unwrap();
+        let found = resolve_names(src.fs.as_ref(), &history.name_paths(src.id));
+        history.rebase(src.id, &src.fs, &found);
+        assert_eq!(names(history.current().unwrap()), ["source1", "a"]);
+        assert_eq!(history.current().unwrap().node(), a);
+        // A file where a folder was is no folder.
+        std::fs::remove_dir_all(dir.join("a")).unwrap();
+        std::fs::write(dir.join("a"), b"not a folder").unwrap();
+        let found = resolve_names(src.fs.as_ref(), &history.name_paths(src.id));
+        history.rebase(src.id, &src.fs, &found);
+        assert_eq!(names(history.current().unwrap()), ["source1"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn name_now(history: &History) -> String {

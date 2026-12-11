@@ -110,6 +110,14 @@ fn open_view(
 }
 
 impl Sources {
+    /// Whether `id` is a SquashFS or cramfs image under write (its reader and its pending
+    /// views give the same folders different node ids).
+    pub(super) fn rebuilt_image(&self, id: SourceId) -> bool {
+        self.writing
+            .get(&id)
+            .is_some_and(|writing| matches!(writing.content, Content::Squashfs | Content::Cramfs))
+    }
+
     /// Why the disk with `volumes` cannot be ejected or closed yet: one of them is an image
     /// with changes waiting for Apply.
     pub(super) fn pending_eject_refusal(&self, volumes: &[SourceId]) -> Option<String> {

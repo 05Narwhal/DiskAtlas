@@ -54,7 +54,7 @@ pub(super) struct Writing {
     /// The write side; the same object as the source's filesystem.
     pub(super) writer: PortableWriter,
     /// What the bytes held when writing was turned on, to mount them read-only again.
-    content: Content,
+    pub(super) content: Content,
     /// Volumes the host had mounted that were unmounted to write the disk (Linux, macOS), to
     /// mount again when writing is turned off.
     remount: Vec<PathBuf>,
@@ -1617,6 +1617,8 @@ impl Sources {
         };
         let label = source.label.clone();
         source.fs = Arc::clone(&fs);
+        // Before the writing goes: a SquashFS or cramfs view's windows are found again by name.
+        self.swap_fs_in_windows(id, &fs, cx);
         // The writer is closed: letting go of it here does no writing.
         // The writer is closed and its handle goes with it; only then can the host mount the
         // volumes it lost to the write (Linux, macOS). Mounting may wait on the host: not here.
@@ -1627,7 +1629,6 @@ impl Sources {
                 .spawn(async move { self::remount(&remount) })
                 .detach();
         }
-        self.swap_fs_in_windows(id, &fs, cx);
         cx.emit(SourcesEvent::WritingChanged);
         // The volume changed under its search index: it is built again.
         cx.emit(SourcesEvent::VolumeWritten(id));
@@ -2001,8 +2002,17 @@ impl Sources {
             .iter()
             .filter_map(gpui::WeakEntity::upgrade)
             .collect();
+        // A SquashFS or cramfs image under write swaps between its reader and a pending view,
+        // whose node ids differ: those windows find their folders again by name.
+        let by_name = self.rebuilt_image(id);
         for navigation in windows {
-            navigation.update(cx, |navigation, cx| navigation.swap_fs(id, fs, cx));
+            navigation.update(cx, |navigation, cx| {
+                if by_name {
+                    navigation.rebase(id, fs, cx);
+                } else {
+                    navigation.swap_fs(id, fs, cx);
+                }
+            });
         }
     }
 
