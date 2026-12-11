@@ -91,6 +91,8 @@ zbus.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 # The APFS fixture container for the tests of the writer registry (Y3 A7); already a workspace crate.
 atlas-apfs = { workspace = true, features = ["test-util"] }
+# The FAT fixture volume for the copy test of the read-only and hidden flags (Y4 F4); already a workspace crate.
+atlas-fat = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

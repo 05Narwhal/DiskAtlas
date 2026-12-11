@@ -385,6 +385,12 @@ impl HfsWriter {
         // of a sparse file, the named streams, the links and the hard-linked sets
         // (`y3-ntfs-write.md` section 11). The other formats take what they took before.
         let ntfs = self.fs.info().format == Some("NTFS");
+        // FAT and exFAT keep the read-only, hidden, system and archive flags of a Windows source
+        // (Y4 F4); they have no dates or streams to carry beyond what they took before.
+        let fat = matches!(
+            self.fs.info().format,
+            Some("FAT12" | "FAT16" | "FAT32" | "exFAT")
+        );
         let plan = plan_sources_with_links(
             sources,
             PlanLimits {
@@ -477,7 +483,9 @@ impl HfsWriter {
                     continue;
                 }
                 let node = if item.is_dir {
-                    let host = ntfs.then(|| std::fs::metadata(&item.path).ok()).flatten();
+                    let host = (ntfs || fat)
+                        .then(|| std::fs::metadata(&item.path).ok())
+                        .flatten();
                     let times = host.as_ref().map(host_times).unwrap_or_default();
                     let dates = ntfs
                         .then(|| host_facts::open_folder(&item.path).ok())
@@ -578,7 +586,18 @@ impl HfsWriter {
                         node
                     } else {
                         let len = item.size;
-                        w.create_file(parent, name, &mut reader, len, &times, &mut sent_progress)?
+                        let node = w.create_file(
+                            parent,
+                            name,
+                            &mut reader,
+                            len,
+                            &times,
+                            &mut sent_progress,
+                        )?;
+                        if fat {
+                            carry_fat_attributes(w, node, host.as_ref());
+                        }
+                        node
                     };
                     done = done.saturating_add(item.size);
                     report.files = report.files.saturating_add(1);
@@ -971,6 +990,20 @@ fn host_times(md: &std::fs::Metadata) -> NewTimes {
 
 /// The attributes of a host item that a copy into NTFS carries: read-only, hidden, system,
 /// archive and compressed. `None` where the host has no such attributes.
+/// Gives the new FAT or exFAT file `node` the read-only, hidden and system flags of its Windows source
+/// (the archive flag is the volume's own default). A volume that refuses leaves the file as made.
+fn carry_fat_attributes(w: &dyn FileSystemWrite, node: NodeId, host: Option<&std::fs::Metadata>) {
+    let carried = FileAttributes::READ_ONLY | FileAttributes::HIDDEN | FileAttributes::SYSTEM;
+    let Some(bits) = host.and_then(host_attributes).map(|bits| bits & carried) else {
+        return;
+    };
+    if bits != 0
+        && let Err(error) = w.set_attributes(node, FileAttributes(bits | FileAttributes::ARCHIVE))
+    {
+        tracing::warn!(%error, "a copied file kept its default attributes");
+    }
+}
+
 #[cfg(windows)]
 fn host_attributes(md: &std::fs::Metadata) -> Option<u32> {
     use std::os::windows::fs::MetadataExt;
@@ -1775,6 +1808,72 @@ mod tests {
     /// of Windows' own `recycle-item` volume, `DISK_ATLAS_NTFS_BASES=<the y3-bases folder>`; the
     /// host must be Windows). The checker finds nothing wrong afterwards; with
     /// `DISK_ATLAS_KEEP_IMAGE=<file>` the volume is also written there for the outside checkers.
+    /// Y4 F4: a copy from Windows to FAT keeps the read-only, hidden and system flags of file and folder.
+    #[cfg(windows)]
+    #[test]
+    fn a_fat_volume_keeps_the_flags_of_a_windows_source() {
+        use disk_atlas_lib::io::block::MemTarget;
+
+        let host = std::env::temp_dir().join(format!("da-f4-attrs-{}", std::process::id()));
+        let folder = host.join("Flagged folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("locked.txt"), b"locked").unwrap();
+        std::fs::write(folder.join("plain.txt"), b"plain").unwrap();
+        let attrib = |args: &[&str], path: &std::path::Path| {
+            let status = std::process::Command::new("attrib")
+                .args(args)
+                .arg(path)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        attrib(&["+R", "+H"], &folder.join("locked.txt"));
+        attrib(&["+H"], &folder);
+
+        let image = atlas_fat::test_volume::standard(atlas_fat::boot::FatKind::Fat32).image;
+        let shared = Arc::new(MemTarget::new(image));
+        let target = Arc::clone(&shared);
+        let fs = disk_atlas_lib::fs::writable::mount_writable(
+            target,
+            disk_atlas_lib::fs::probe::Content::Fat,
+            0,
+        )
+        .unwrap();
+        let writer = HfsWriter::new(Arc::clone(&fs)).expect("mounted for writing");
+        writer
+            .copy_in(fs.root(), std::slice::from_ref(&folder), &|_| true)
+            .unwrap();
+        attrib(&["-R", "-H"], &folder.join("locked.txt"));
+        attrib(&["-H"], &folder);
+        std::fs::remove_dir_all(&host).ok();
+
+        // The folder reads back hidden; the files' short entries carry the flags (the reader reports
+        // only the hidden one, so the read-only bit is read from the entry's bytes).
+        let root = fs
+            .lookup(fs.root(), "Flagged folder")
+            .unwrap()
+            .expect("the folder");
+        let folder_meta = fs.metadata(root).unwrap();
+        assert!(
+            folder_meta
+                .flags
+                .contains(disk_atlas_lib::fs::EntryFlags::HIDDEN),
+            "{folder_meta:?}"
+        );
+        let image = shared.snapshot();
+        let attribute_of = |short: &[u8; 11]| {
+            let at = image
+                .windows(11)
+                .position(|w| w == short)
+                .unwrap_or_else(|| panic!("no entry {}", String::from_utf8_lossy(short)));
+            image[at + 11]
+        };
+        let locked = attribute_of(b"LOCKED  TXT");
+        assert_eq!(locked & 0x03, 0x03, "read-only and hidden: {locked:#x}");
+        let plain = attribute_of(b"PLAIN   TXT");
+        assert_eq!(plain & 0x07, 0, "no flags: {plain:#x}");
+    }
+
     #[cfg(windows)]
     #[test]
     #[ignore = "needs the Windows-made bases: set DISK_ATLAS_NTFS_BASES"]
