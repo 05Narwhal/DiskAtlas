@@ -240,3 +240,29 @@ No code written; the worktree was clean at the start and the only change is this
 
 NEXT: B5 (continue)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## B5: the pending view over SquashFS and cramfs images (2026-12-11, session 5; the app wiring and the bar are still to do)
+
+Not finished (resumed after session 4 ended without a hand-off; nothing was uncommitted). Done, in the app lib (no atlas crate changed; `atlas-cramfs` 7e97eb9 and `atlas-squashfs` b23bfb0 stay on their `main`): **`fs/pending.rs` `PendingFs`**, the overlay session 4 planned: a `FileSystem` and `FileSystemWrite` over the read-only mount that records every write in the `ChangeList` and shows it at once (new folder, new file, overwrite, rename, move, rename-and-move as a checked pair, remove, copy within the image through `clone_file`), with its own id for every name (a SquashFS file with several names is acted on under the name it was reached through; ids never reused after `take_changes` / `discard`), `with_source(Source, || ...)` for the reopenable source of `create_file` / `overwrite` (no source: only an empty file; never buffered), `write_support` that allows only what `Change` holds, `pending()`, `changes()`, `take_changes()`, `discard()`. `RebuildFormat::check_name` factored out of `ChangeList::record`. Decisions: the "Changes during build" line "B5, 2026-12-11, session 5" in `design/y4-writers.md` (also removed a duplicated B5 line there).
+
+- Proof (our reader only; the outside checkers come with the app's end-to-end run): `pending_tests.rs`, 6 tests: every kind of change on a SquashFS sample shows at once and the image rebuilt from the taken list reads exactly as the view did (names, modes, sizes, CRC-32, targets, attributes; 10 changes, among them a folder renamed then written into, one name of a hard link moved while the other reads the same bytes, a 300 000-byte host file); the same on cramfs; no source is refused and the hint is gone after the call; cramfs limits and a clashing name refused when recorded, nothing recorded; Discard. The advisor's commit-time review (moment 3) found three bugs, fixed with a test each: a folder whose first listed entries were removed counted as empty (a recursive Remove would have dropped its other files); a copy of a copy named the first original's old path (Apply would fail or copy the wrong file); ids were reused after Discard (a stale selection could remove another file).
+- Gates: `cargo fmt --all --check`, workspace clippy `-D warnings --all-targets --all-features` clean, `cargo test -p disk-atlas-lib --lib -- pending rebuild` (13 pass, 1 ignored), `graphify update .`. Commits d0d72b1, 857e59b (no Claude lines).
+
+For the next B5 session (app slice, then the bar):
+- First `PendingFs::replay(base, format, &ChangeList)` in the lib (re-applies each change through the writer by path: `with_source` for added and overwritten files, `clone_file` for `Image` sources; test: the replayed view equals the view before), so a failed Apply (source gone, disk full) re-mounts and replays instead of losing the list; the app keeps the list until Apply succeeds.
+- The app: Enable writing for SquashFS and cramfs through `finish_enable` with the `PendingFs` as `fs` (F's `writing.rs`, structure of F4 if on `dev`); the `copy_in` seam in F's `state/hfs_writer.rs` (~line 518-560: wrap `create_file` / `create_file_with` in `with_source(Source::Host(item.path))`; one small rebased commit with advisor moment 3, or a line in `lane-f.md`); copies from another open volume in `transfers.rs` as `Source::Volume`; F1's bin rule for `SquashFS` and `cramfs` (`bin_y4_tests.rs`: Delete must be a remove); before Apply drop every `Arc` on the overlay and the mount (preview, thumbnail, folder sizes, index); `remove_stale` when an image is opened; Turn writing off, `disable_all_writing` and closing the image with pending changes must Apply, Discard or refuse. Then one end-to-end run: `check-linux.sh` and a byte compare on an image changed through the app.
+- Then the bar with U's components, dark and light screenshots; then the large-image timing (256 MiB cramfs, a SquashFS of some GiB: time and peak RSS).
+
+**Open.**
+- missing: `PendingFs::replay` so a failed Apply keeps the list -> B5
+- missing: the app wiring (Enable writing for SquashFS and cramfs with `PendingFs`, the `copy_in` source seam in `hfs_writer.rs`, cross-volume copies as `Source::Volume`, the bin rule check, closing every handle before Apply, `remove_stale` on open, the exit paths with pending changes), an end-to-end run checked by `check-linux.sh` with a byte compare -> B5
+- missing: the pending-changes bar (U's components, the confirmation `RebuildFormat::confirmation`, Apply and Discard, dark and light screenshots of the running window) -> B5
+- unverified: rebuild time and memory of a large image (256 MiB cramfs, a SquashFS of some GiB) were not measured -> B5
+- unverified: rebuilding an image whose compressor is xz with BCJ filters or lzma with a changed dictionary (kernel cannot be tried here) -> Z
+- missing: redo the Btrfs lines of `state/sources/writing.rs` on F4's structure when F4 reaches `dev` -> F4
+- unverified: the Btrfs row in the running app -> Z
+- unverified: a SquashFS and a cramfs image opened in the running window (list, read, Properties; dark and light) -> Z
+- unverified: the app's recursive walkers on an image where a folder lists itself as a child -> Z
+
+NEXT: B5 (continue)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
