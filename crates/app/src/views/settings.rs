@@ -3381,6 +3381,9 @@ over the lazy dog",
         let mut body = div().flex().flex_col();
         if !rows.is_empty() {
             body = body.child(Self::card(colors).children(rows));
+            if section == Section::Advanced {
+                body = body.child(div().h(space::S24));
+            }
         }
         if section == Section::Appearance && accent_matches(&self.query) {
             body = body.child(self.render_accent(colors, cx));

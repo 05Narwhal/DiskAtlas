@@ -21,7 +21,7 @@
 //!   Atlas's own ([`plan_temp`]), deleted for good.
 //! - **Disk Atlas data**: what the app keeps and can make again ([`plan_own`]): thumbnails,
 //!   saved indexes not touched for 30 days, logs older than 14 days.
-//! - **Large and old files**: a list to pick from, never preselected ([`find_review`]): files over
+//! - **Large and old files**: a list to pick from, never preselected ([`find_large_and_old`]): files over
 //!   1 GB, Downloads older than 90 days, and files with the same size and the same bytes.
 
 use std::collections::HashMap;
@@ -241,6 +241,19 @@ pub fn is_open(path: &Path, open: &[PathBuf]) -> bool {
     open.iter().any(|o| path.starts_with(o))
 }
 
+/// Windows' paging, hibernation and swap files at a drive's root: the system holds them, so a
+/// review never offers them.
+fn is_system_file(path: &Path, root: &Path) -> bool {
+    path.parent() == Some(root)
+        && path.file_name().is_some_and(|name| {
+            let name = name.to_string_lossy().to_ascii_lowercase();
+            matches!(
+                name.as_str(),
+                "pagefile.sys" | "hiberfil.sys" | "swapfile.sys"
+            )
+        })
+}
+
 /// Files as `(path, bytes)`.
 type Sized = Vec<(PathBuf, u64)>;
 
@@ -273,7 +286,7 @@ fn index_candidates(
         for (_, name) in crumbs.into_iter().skip(1) {
             path.push(name);
         }
-        if is_open(&path, open) {
+        if is_open(&path, open) || is_system_file(&path, root) {
             continue;
         }
         if bytes >= large {
@@ -416,16 +429,17 @@ fn items(mut files: Vec<(PathBuf, u64)>, why: Why) -> Vec<Item> {
         .collect()
 }
 
-/// The review: `drives` are the local drives' roots with their finished indexes, `downloads` the
-/// user's Downloads folder, `open` the disks and images the app has open (never listed). Blocking;
-/// `cancel` stops it.
-pub fn find_review(
+/// The review's first half: `drives` are the local drives' roots with their finished indexes,
+/// `downloads` the user's Downloads folder, `open` the disks and images the app has open (never
+/// listed). Gives the large and old lists and the files [`find_duplicates`] should look through, so
+/// the page can show the lists while the hashing runs. Blocking; `cancel` stops it.
+pub fn find_large_and_old(
     drives: &[(PathBuf, std::sync::Arc<Index>)],
     downloads: Option<&Path>,
     open: &[PathBuf],
     now: SystemTime,
     cancel: &AtomicBool,
-) -> Review {
+) -> (Review, Sized) {
     let (mut large, mut sized) = (Vec::new(), Vec::new());
     for (root, index) in drives {
         let (big, all) = index_candidates(index, root, LARGE, open, cancel);
@@ -435,11 +449,12 @@ pub fn find_review(
     let old = downloads
         .map(|folder| old_files(folder, OLD_DOWNLOAD, now, open))
         .unwrap_or_default();
-    Review {
+    let review = Review {
         large: items(large, Why::Large),
         old: items(old, Why::OldDownload),
-        duplicates: find_duplicates(&sized, cancel),
-    }
+        duplicates: Vec::new(),
+    };
+    (review, sized)
 }
 
 /// Sends `paths` to the Recycle Bin through the app's own host operation.
@@ -461,6 +476,18 @@ mod tests {
 
     fn write(path: &Path, bytes: &[u8]) {
         fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn the_systems_own_files_are_never_offered() {
+        let root = Path::new("C:\\");
+        assert!(is_system_file(&root.join("pagefile.sys"), root));
+        assert!(is_system_file(&root.join("HIBERFIL.SYS"), root));
+        assert!(!is_system_file(
+            &root.join("data").join("pagefile.sys"),
+            root
+        ));
+        assert!(!is_system_file(&root.join("movie.mkv"), root));
     }
 
     #[test]
@@ -551,8 +578,10 @@ mod tests {
 
     #[test]
     fn a_review_lists_nothing_for_nothing_and_the_lists_are_bounded() {
-        let none = find_review(&[], None, &[], SystemTime::now(), &AtomicBool::new(false));
+        let (none, sized) =
+            find_large_and_old(&[], None, &[], SystemTime::now(), &AtomicBool::new(false));
         assert_eq!(none, Review::default());
+        assert!(sized.is_empty());
         let many: Vec<(PathBuf, u64)> = (0..500)
             .map(|n| (PathBuf::from(format!("/f{n}")), n as u64))
             .collect();

@@ -424,8 +424,15 @@ fn the_biggest_things_of_a_category_come_with_their_paths() {
         assert!(own.files.is_empty());
     }
     // Free has nothing, and a limit of 0 gives nothing.
-    assert_eq!(biggest(&idx, &vol, &env, Category::Free, 5), Biggest::default());
-    assert!(biggest(&idx, &vol, &env, Category::Pictures, 0).files.is_empty());
+    assert_eq!(
+        biggest(&idx, &vol, &env, Category::Free, 5),
+        Biggest::default()
+    );
+    assert!(
+        biggest(&idx, &vol, &env, Category::Pictures, 0)
+            .files
+            .is_empty()
+    );
 }
 
 /// Measurement (rule 5): the breakdown from an index of 6,000,000 entries, the size of Julian's C:

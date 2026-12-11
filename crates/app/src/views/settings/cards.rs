@@ -77,6 +77,8 @@ enum ReviewState {
         all: bool,
         /// Some drive had no index yet, so its files are not in the lists.
         partial: bool,
+        /// The duplicates are still being hashed.
+        hashing: bool,
     },
 }
 
@@ -498,25 +500,48 @@ impl SettingsView {
         self.usage.cards.review = Some(ReviewState::Working);
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let review = cx
+            let flag = Arc::clone(&cancel);
+            let (review, sized) = cx
                 .background_spawn(async move {
-                    clean::find_review(
+                    clean::find_large_and_old(
                         &ready,
                         downloads.as_deref(),
                         &open,
                         SystemTime::now(),
-                        &cancel,
+                        &flag,
                     )
                 })
                 .await;
+            let alive = this
+                .update(cx, |this, cx| {
+                    let alive = matches!(this.usage.cards.review, Some(ReviewState::Working));
+                    if alive {
+                        this.usage.cards.review = Some(ReviewState::Ready {
+                            review: Box::new(review),
+                            picked: HashSet::new(),
+                            all: false,
+                            partial,
+                            hashing: !sized.is_empty(),
+                        });
+                        cx.notify();
+                    }
+                    alive
+                })
+                .unwrap_or(false);
+            if !alive || sized.is_empty() {
+                return;
+            }
+            // The duplicates take longer (they read files); the rest is on screen meanwhile.
+            let groups = cx
+                .background_spawn(async move { clean::find_duplicates(&sized, &cancel) })
+                .await;
             this.update(cx, |this, cx| {
-                if matches!(this.usage.cards.review, Some(ReviewState::Working)) {
-                    this.usage.cards.review = Some(ReviewState::Ready {
-                        review: Box::new(review),
-                        picked: HashSet::new(),
-                        all: false,
-                        partial,
-                    });
+                if let Some(ReviewState::Ready {
+                    review, hashing, ..
+                }) = &mut this.usage.cards.review
+                {
+                    review.duplicates = groups;
+                    *hashing = false;
                     cx.notify();
                 }
             })
@@ -900,6 +925,7 @@ impl SettingsView {
             picked,
             all,
             partial,
+            hashing,
         } = state
         else {
             return panel.child(
@@ -909,7 +935,7 @@ impl SettingsView {
                     .child("Looking for large files, old downloads and duplicates\u{2026}"),
             );
         };
-        let (all, partial) = (*all, *partial);
+        let (all, partial, hashing) = (*all, *partial, *hashing);
         let picked = picked.clone();
         let review = (**review).clone();
         let picked_bytes: u64 = review
@@ -920,7 +946,10 @@ impl SettingsView {
             .filter(|item| picked.contains(&item.path))
             .map(|item| item.bytes)
             .sum();
-        let none = review.large.is_empty() && review.old.is_empty() && review.duplicates.is_empty();
+        let none = !hashing
+            && review.large.is_empty()
+            && review.old.is_empty()
+            && review.duplicates.is_empty();
         if none {
             panel = panel.child(
                 div()
@@ -953,6 +982,14 @@ impl SettingsView {
             for group in review.duplicates.iter().take(shown) {
                 panel = panel.child(self.review_section("", group, &picked, true, colors, cx));
             }
+        }
+        if hashing {
+            panel = panel.child(
+                div()
+                    .text_size(text::SMALL.size)
+                    .text_color(colors.ink3)
+                    .child("Looking for duplicates\u{2026}"),
+            );
         }
         if partial {
             panel = panel.child(
