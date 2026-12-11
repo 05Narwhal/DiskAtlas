@@ -266,3 +266,28 @@ For the next B5 session (app slice, then the bar):
 
 NEXT: B5 (continue)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## B5: Enable writing, Apply and Discard for SquashFS and cramfs images (2026-12-11, session 6; the bar's UI is still to do)
+
+Not finished (the pending-changes bar and its screenshots are next). Done (commits 4f87f83, ca8563f, no Claude lines; no atlas crate changed): **the app wiring of the image rebuild.** Lib: `RebuildFormat::from_name` / `::rebuild`; `PendingFs::set_applying` (changes refused while Apply builds), `close` refused while changes are pending, every view takes its own id range above 2^62 (an id a window kept from the reader or an earlier view finds nothing). App: new `state/sources/rebuild.rs` (`refusal`: only a raw image file that is the volume alone; the question from `RebuildFormat::confirmation`; `enable_rebuild` with `remove_stale` and a fresh read mount without the sidecar merge; `pending_changes`, `apply_question`, `apply_changes`, `discard_changes` for the bar; `pending_eject_refusal`; `drop_pending_when_experimental_goes`), hooks in F's `writing.rs` (offer, target, preflight, question, enable, `disable_all_writing`; written before F4 is on `dev`, as B3's Btrfs lines), the copy-in source seam in F's `hfs_writer.rs` (`with_source(Source::Host(item.path))` around the non-NTFS `create_file`), an eject guard in `sources.rs`, dev-dependencies `atlas-cramfs` / `atlas-squashfs` (`test-util`) in the app's `Cargo.toml`.
+
+- Measured (Windows, NTFS host folder): **Apply's rename replaces the image while the app's read mount (`image::open`, default share mode) is open**, and the old mount keeps reading the old bytes (`apply_replaces_the_image_while_the_read_mount_is_open`). So Apply needs no handle chasing and **`PendingFs::replay` is not needed**: the list is kept (`changes()`, not `take_changes()`) until the rename succeeded, and a failure leaves the view and the original as they were.
+- Proof: the explorer's own writer (`HfsWriter`: copy in a 300 000-byte host file and a folder with a file and an empty folder, new folder, rename-and-move, copy within of a folder, delete) on the pending view of **all 28 B0 images** (22 SquashFS, 6 cramfs), the view equals the rebuilt image (`b0_images_changed_through_the_explorers_writer`), and **`check-linux.sh` plus the extraction compare pass on all 28** (`b5/changes-check.sh b5/app-chg`, `b5/app-chg-check.out`). App tests: the same on the testkit images, the view after Apply covers the new file length, the offer (image files only), the question. The advisor's review (moment 3) found four bugs, fixed in ca8563f: the volume length after Apply was the old one (a truncated mount), ids could repeat between views, eject lost the list (the refusal came after the writers were taken), a rebuild that could not be read again unfroze a stale view.
+- Gates: `cargo fmt --all`, workspace clippy `-D warnings --all-targets --all-features` and lib clippy `--lib` clean, `cargo test -p disk-atlas-lib --lib -- pending rebuild bin_y4 writable` (43 pass), `cargo test -p disk-atlas --bin disk-atlas -- writing rebuild hfs_writer sources` (78 pass), `graphify update .`.
+- Decisions (in `design/y4-writers.md` "Changes during build", B5 session 6): Turn writing off and eject refuse while changes are pending; Experimental off discards them with a notice naming the count (the image is unchanged); quitting drops them (the image is unchanged; a quit question belongs to the bar); `remove_stale` runs at Enable writing, not at every open.
+
+For the next B5 session (the bar): build the pending-changes bar with U's components over `Sources::pending_changes(id)` (count), `apply_question(id)` (the confirmation), `apply_changes(id)` and `discard_changes(id)`, remove the `#[expect(dead_code)]` on that `impl` in `state/sources/rebuild.rs`; drive it in the running window (Enable on a SquashFS and a cramfs image, a paste, new folder, rename, delete, Apply, Discard; dark and light screenshots); then the large-image timing (256 MiB cramfs, a SquashFS of some GiB: time and peak RSS; the app logs `image rebuilt ms=`).
+
+**Open.**
+- missing: the pending-changes bar (U's components, Apply with `apply_question`, Discard, dark and light screenshots of the running window, a question on quit with changes pending) -> B5
+- unverified: rebuild time and memory of a large image (256 MiB cramfs, a SquashFS of some GiB) were not measured -> B5
+- unverified: Apply's replace on an image kept on a FAT, exFAT or network folder (measured on NTFS only; without POSIX rename it fails safely, original whole, list kept, but could never succeed) -> B5
+- missing: explorer paths that give `create_file` no reopenable source are refused on these images ("names no source it can read again"): copies from another image volume, an archive or a phone; a host file that is deleted or changed before Apply fails the Apply (original whole, list kept); copy within leaves out links and special files (`PendingFs` has no `create_link`) -> B5
+- unverified: rebuilding an image whose compressor is xz with BCJ filters or lzma with a changed dictionary (kernel cannot be tried here) -> Z
+- missing: redo the Btrfs lines and the SquashFS / cramfs hooks of `state/sources/writing.rs` on F4's structure when F4 reaches `dev` -> F4
+- unverified: the Btrfs row in the running app -> Z
+- unverified: a SquashFS and a cramfs image opened in the running window (list, read, Properties; dark and light) -> Z
+- unverified: the app's recursive walkers on an image where a folder lists itself as a child -> Z
+
+NEXT: B5 (continue)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
