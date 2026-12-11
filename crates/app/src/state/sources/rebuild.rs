@@ -331,6 +331,12 @@ impl Sources {
                 if let Some(text) = text {
                     cx.emit(SourcesEvent::Notice { text, failed: true });
                 }
+                // Experimental went off while the image was rebuilt (that skipped this busy
+                // source): writing goes off now, the list with it.
+                if !super::writing::experimental_on(cx) {
+                    this.drop_pending_when_experimental_goes(id, cx);
+                    this.disable_writing(id, cx);
+                }
                 cx.emit(SourcesEvent::WritingChanged);
                 cx.notify();
             })

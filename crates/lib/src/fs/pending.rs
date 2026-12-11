@@ -71,9 +71,9 @@ fn take_hint() -> Option<Source> {
     HINT.with(|h| h.borrow_mut().take())
 }
 
-/// The id of the root folder (the first entry). Every other entry's id is the view's own
-/// range start plus its index in `State::entries`, so 0 is never used.
-const ROOT: u64 = 1;
+// The root folder (the first entry) keeps the image reader's own root id, so a window at the
+// image's root stays there when the explorer swaps the reader for a view and back. Every other
+// entry's id is the view's own range start plus its index in `State::entries`.
 
 /// Each view takes the next range of ids: the explorer keeps node ids across a swap to a new
 /// view (Enable, Apply, and back to the read mount), and an id of another view or of the
@@ -142,12 +142,15 @@ struct State {
     changes: ChangeList,
     /// The start of this view's id range (see [`RANGE`]).
     first: u64,
+    /// The root folder's id: the reader's.
+    root: u64,
 }
 
 impl State {
     fn new(root: NodeId) -> Self {
         Self {
             first: next_range(),
+            root: root.0,
             entries: vec![Entry {
                 parent: 0,
                 name: String::new(),
@@ -166,7 +169,7 @@ impl State {
 
     /// The index in `entries` of `id`, `None` for an id outside this view's range.
     fn index(&self, id: u64) -> Option<usize> {
-        if id == ROOT {
+        if id == self.root {
             return Some(0);
         }
         id.checked_sub(self.first)
@@ -213,7 +216,7 @@ impl State {
     fn path(&self, id: u64) -> Result<String> {
         let mut names = Vec::new();
         let mut at = id;
-        while at != ROOT {
+        while at != self.root {
             // Each step goes to a parent made before the child or moved above it, so a chain
             // longer than the entries is a bug, not a loop to follow.
             if names.len() > self.entries.len() {
@@ -433,7 +436,7 @@ impl FileSystem for PendingFs {
     }
 
     fn root(&self) -> NodeId {
-        NodeId(ROOT)
+        self.base.root()
     }
 
     fn metadata(&self, node: NodeId) -> Result<Metadata> {
@@ -670,7 +673,7 @@ impl FileSystemWrite for PendingFs {
             Err(_) => return WriteSupport::none("this item is no longer there"),
         };
         let mut support = WriteSupport::all();
-        if node.0 == ROOT {
+        if node.0 == self.base.root().0 {
             support.rename = Allowed::No("the root folder cannot be renamed".into());
             support.remove = Allowed::No("the root folder cannot be removed".into());
         }
@@ -791,7 +794,7 @@ impl FileSystemWrite for PendingFs {
     }
 
     fn rename(&self, node: NodeId, new_parent: NodeId, new_name: &str) -> Result<()> {
-        if node.0 == ROOT {
+        if node.0 == self.base.root().0 {
             return Err(Error::unsupported("renaming the root folder"));
         }
         let (old_parent, old_name) = {
@@ -880,7 +883,7 @@ impl FileSystemWrite for PendingFs {
     }
 
     fn remove(&self, node: NodeId) -> Result<()> {
-        if node.0 == ROOT {
+        if node.0 == self.base.root().0 {
             return Err(Error::unsupported("removing the root folder"));
         }
         let kind = lock(&self.state).get(node.0)?.kind;

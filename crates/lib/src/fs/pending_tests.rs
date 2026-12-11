@@ -367,5 +367,8 @@ fn ids_of_another_view_or_of_the_reader_find_nothing() {
     let reader = mount(&image, RebuildFormat::Squashfs);
     let ra = find(reader.as_ref(), reader.root(), "a");
     assert!(matches!(one.metadata(ra), Err(Error::NotFound { .. })));
-    assert!(one.metadata(one.root()).is_ok());
+    // The root keeps the reader's id: a window at the image's root stays there across the swap.
+    assert_eq!(one.root(), reader.root());
+    assert_eq!(two.root(), reader.root());
+    assert_eq!(find(&two, reader.root(), "a"), a2);
 }
