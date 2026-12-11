@@ -108,7 +108,7 @@ The session before this one ended without a hand-off; it left the app work uncom
 - Advisor: two calls (before the approach, before the crate fast-forward).
 
 **Open.**
-- unverified: crash cuts of a write through `BitLockerTarget` with FAT32 or exFAT inside (test `a_write_into_a_bitlocker_to_go_volume_survives_a_cut_anywhere` in `crates/lib/src/crypt/bitlocker_tests.rs`, ignored, needs `Y4_F4_BASES=X:/disk-atlas-testing/y4-bases` and `Y4_F4_PASSWORD=ToGo-Test-2026`, release build); it was running when the limit hit and its result is not known: run it first -> F4
+- (resolved after the hand-off) crash cuts of a write through `BitLockerTarget`: `a_write_into_a_bitlocker_to_go_volume_survives_a_cut_anywhere` PASSED (release build, 19 s, exFAT in all three cut modes and FAT32 in `Fail`: no damage, hello.txt unchanged, cut.bin whole or absent); Windows has not replayed those cut images
 - unverified: the To Go release bar's "fuzz target ran 10 minutes" is met for the reader (`bitlocker_unlock`) and the writers (F2/F3); nothing fuzzes a write through `BitLockerTarget` -> F4
 - unverified: the screens were not looked at in the running app (the FAT/exFAT confirmation, a refused dirty stick, the two new Settings > Disks rows, dark and light) -> F4
 - unverified: the `MSWIN4.1` To Go header (metadata GUID at 424) was not produced by Windows 11; only a synthetic volume opens -> Z
