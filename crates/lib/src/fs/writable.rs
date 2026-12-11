@@ -111,7 +111,7 @@ pub const WRITERS: &[WriterRow] = &[
         content: Content::Udf,
         open_writable: open_udf,
         experimental_note: Some(
-            "A power cut while a folder is being moved can leave it under two names until the next write",
+            "A power cut while a file is being renamed or moved can leave it under both names; delete the one you do not want",
         ),
     },
 ];

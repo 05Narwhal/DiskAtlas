@@ -209,3 +209,27 @@ Hand-off mechanics done: `atlas-udf` `main` fast-forwarded from `y4-x`; the app 
 NEXT: X4 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X4 -Resume)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## X4: UDF writer, session 5 (2026-12-11): the release bar on cut images, folders never named twice, the app driven
+
+Resumed after a session that ended without a hand-off: the worktree held two uncommitted app edits (an optical guard in `writing.rs` and the UDF row's note, which had a string with a run of spaces in it); kept, the note fixed, committed (`55e1717`). The carried XFS items and the stale UDF ones of the prompt were already closed (session 1 and session 4 entries); nothing was redone. `atlas-udf` `main` is fast-forwarded to `y4-x` (head `986b125`); no trailer in any commit.
+
+Done (engine, `atlas-udf`):
+- **Outside checkers on crash-cut images** (the release-bar item no earlier session had): `outside_cut_images` writes the images a cut leaves after the documented replay (our own first write), with an `expect.json` of what the replayed volume holds (before, after, or a rename's both names, asserted by our reader first). `create-large` in `Fail` on the Windows 2.50 volume is included. **Windows chkdsk CLEAN on 138 of 138** (queues `x4d-*` 108 and `x4f-*` 30: `hd102-512`, `win250`, `win102`, every operation kind of the test kit, TearSector and DropSilently, plus the folder move and `remove_name`); **kernel mount (`-o unhide`), `udfinfo` and read-back CLEAN on 106 hd images** (`hd102-512`, `hd201-2048`).
+- **A folder is never left under two names.** The new test op `move-folder` (a folder to another parent) found that a cut at 2 or 3 writes left the folder named in both parents. The replay now keeps the name in the folder its own `..` points at and marks the others deleted (`drop_second_folder_names`); the cut test fails on every volume without it. Files may stay under both names after a cut rename (the replay counts them) and are deleted by name: **`remove_name`** (the trait's by-name remove; the UDF `write_support` sets `links` so the app calls it; `link()` stays unsupported and nothing in the app calls it for UDF: the copy path's link call is NTFS-only). It is cut-tested (`cuts_of_remove_name`, all three modes on `hd102-512` and `hd201-2048`: one name or both, never none, the bytes whole, our check clean), exported to the checkers, in the fuzz target, and refuses rather than guesses when two records of the item in a folder do not match the name; `require_live` after `begin`.
+- Tests: `cargo test --release` 32 pass, 3 ignored (about 6 minutes); clippy `--all-targets --all-features -D warnings` and `--lib` no features clean; fmt clean.
+
+Done (app, this worktree): the UDF row's note now says a file cut mid rename can be left under both names, delete the one you do not want (true: `remove_name`); `write_offer` and `write_target` return `None` for an optical disk (a disc is written only by Burn; line in `lane-f.md` for F8). **Driven in the running app** (debug build, scratch profile `y4-x`, posted input by pid, shots `X:\disk-atlas-testing\y4-x\app\shots2\`): the volume menu offers "Enable writing…"; the confirmation, dark (`a3`), reads as written; rename, delete of `hello.txt` (a file with two names, Shift+Delete, by name) and a 1.5 MB paste worked (`b1` to `c3`); afterwards kernel mount, `udfinfo`, read-back and Windows chkdsk (`x4e-app-driven`) CLEAN. Delete to the bin on Windows is refused ("this volume has no Recycle Bin yet, and your Windows account is not known"): the app never builds a `BinContext`, F4's carried item (line in `lane-f.md`); Undo is not offered on a volume, as the XFS drive found. In shot `c3` the sidebar row's "Writing on" label was gone while the header still said "writing on" (refresh race or a real state loss: not looked into).
+
+FUZZ_RESULT
+
+**Open.**
+- unverified: the sidebar row lost its "Writing on" label after a paste while the volume header kept "writing on" (shot `c3`, a UDF image; not reproduced) -> U1
+- missing: Delete to the bin of a UDF (or FAT, exFAT) volume on Windows needs the user's SID in a `BinContext` the app never builds -> F4
+- unverified: the optical guard (`write_offer` and `write_target` return `None` for an optical disk) has no test -> F8
+- unverified: no Windows 2.60 volume (this machine formats up to 2.50) and no `mkudffs` 2.50 or 2.60 volume -> hand-check
+- missing: `overwrite` ignores `NewTimes` (create uses them); deleted name records are never compacted or reused -> X7
+- unverified: each UDF operation opens and closes the volume and each create looks the name up in the whole folder: not timed against rule 11 (X7 needs the same paths for the append plan) -> X7
+- unverified: `check` does not verify FID tag locations, the head-in-one-sector rule or the multiple-of-4 implementation-use length of records other systems made -> X7
+- unverified: a metadata partition whose mirror holds its own copy, a second integrity descriptor in the extent and the "metadata partition full" message are refused or written, not exercised -> X7
+- missing: renaming a file that has several names is refused (the trait's rename is by node; removing one name works) -> X7

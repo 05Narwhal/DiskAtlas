@@ -102,3 +102,8 @@ Done. Facts under `design/y4-writers.md` "Changes during build" (the F3 lines, 2
 NEXT: F4 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F4)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## Requests from lane X (X4, 2026-12-11)
+
+- `state/sources/writing.rs`: `write_offer` and `write_target` now return `None` for a disk with `optical` set (a disc is written only by Burn, never by Enable writing; otherwise any UDF disc in a real drive would get the writer row of X4). F8: route Burn around that guard, do not remove it; it has no test yet (F8 writes one with the Burn path).
+- Driving the app on a UDF image (X4, Windows): Delete to the bin says "this volume has no Recycle Bin yet, and your Windows account is not known" (`BinContext::default()` has no SID, the app never builds a `BinContext`); Shift+Delete works. That is F4's carried item "the app wires `BinContext` into the delete path", now seen in the running app for UDF (it hits FAT and exFAT the same way).
