@@ -24,6 +24,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use atlas_fs_core::io::block::BlockSource;
 use atlas_fs_core::io::file::FileSource;
 
 use crate::fs::rebuild::{
@@ -273,47 +274,141 @@ fn limits_are_refused_when_a_change_is_recorded() {
     assert!(list.is_empty());
 }
 
-#[test]
-fn a_failure_anywhere_in_apply_leaves_the_original_whole() {
-    let dir = scratch("cut");
-    let image = dir.join("a.sqfs");
-    let bytes = atlas_squashfs::testkit::encoded_small(atlas_squashfs::Compressor::Gzip);
-    std::fs::write(&image, &bytes).unwrap();
+/// Cuts every `stride` bytes of a rebuild (changes applied, as Apply does) and checks that the
+/// original is whole afterwards and no `.rebuild` remains.
+fn cut_everywhere<F>(name: &str, image_bytes: &[u8], stride: u64, build: F)
+where
+    F: Fn(&Path, &mut FailAfter<'_>) -> atlas_fs_core::error::Result<()>,
+{
+    let dir = scratch(name);
+    let image = dir.join("image");
+    std::fs::write(&image, image_bytes).unwrap();
     // How long the rebuilt image is, to place the cuts across all of it.
-    rebuild_squashfs(&image, &ChangeList::new()).unwrap();
+    apply_atomically(&image, |f| {
+        build(
+            &image,
+            &mut FailAfter {
+                inner: f,
+                left: u64::MAX,
+            },
+        )
+    })
+    .unwrap();
     let total = std::fs::metadata(&image).unwrap().len();
-    std::fs::write(&image, &bytes).unwrap();
-    let fs = atlas_squashfs::mount(Arc::new(FileSource::open(&image).unwrap())).unwrap();
-    let tree = fs.tree().unwrap();
-    let options = atlas_squashfs::build::Options {
-        compressor: fs.compressor(),
-        block_size: fs.block_size(),
-        compressor_options: fs.compressor_options().to_vec(),
-        ..atlas_squashfs::build::Options::default()
-    };
-    drop(fs);
+    std::fs::write(&image, image_bytes).unwrap();
     let mut cuts = 0;
     let mut at = 0;
-    while at < total + 64 {
+    while at < total {
         let r = apply_atomically(&image, |f| {
-            let mut w = FailAfter { inner: f, left: at };
-            atlas_squashfs::build::encode(&tree, &options, &mut w)
+            build(&image, &mut FailAfter { inner: f, left: at })
         });
-        if at < total {
-            assert!(r.is_err(), "cut at {at} of {total} did not fail");
-            cuts += 1;
-        }
-        // Whatever happened, the image on disk is the original or a whole new one, never half.
-        if r.is_err() {
-            assert_eq!(std::fs::read(&image).unwrap(), bytes, "cut at {at}");
-        } else {
-            atlas_squashfs::mount(Arc::new(FileSource::open(&image).unwrap())).unwrap();
-            std::fs::write(&image, &bytes).unwrap();
-        }
-        assert!(!rebuild_path(&image).exists(), "cut at {at}");
-        at += 37;
+        assert!(r.is_err(), "cut at {at} of {total} did not fail");
+        cuts += 1;
+        assert_eq!(
+            std::fs::read(&image).unwrap(),
+            image_bytes,
+            "{name}: cut at {at}"
+        );
+        assert!(!rebuild_path(&image).exists(), "{name}: cut at {at}");
+        at += stride;
     }
-    assert!(cuts > 50, "{cuts} cuts");
+    assert!(cuts > 30, "{name}: {cuts} cuts");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_failure_anywhere_in_apply_leaves_the_original_whole() {
+    use crate::fs::rebuild::{build_cramfs, build_squashfs};
+    let bytes = atlas_squashfs::testkit::encoded_small(atlas_squashfs::Compressor::Gzip);
+    cut_everywhere("cut-sq", &bytes, 37, |path, out| {
+        build_squashfs(path, &changes(), out)
+    });
+    let bytes = atlas_cramfs::testkit::image(&atlas_cramfs::build::Options::default());
+    let list = {
+        let mut l = ChangeList::new();
+        l.record(
+            RebuildFormat::Cramfs,
+            Change::NewFolder {
+                parent: String::new(),
+                name: "made".into(),
+            },
+        )
+        .unwrap();
+        l.record(
+            RebuildFormat::Cramfs,
+            Change::AddFile {
+                parent: "made".into(),
+                name: "n".into(),
+                mode: 0o644,
+                source: Source::Bytes(vec![5u8; 9000].into()),
+            },
+        )
+        .unwrap();
+        l
+    };
+    cut_everywhere("cut-cram", &bytes, 61, |path, out| {
+        build_cramfs(path, &list, out)
+    });
+}
+
+#[test]
+fn overwriting_one_name_of_a_hard_link_keeps_the_other_and_a_copy_within_the_image_works() {
+    let dir = scratch("hard");
+    let image = dir.join("a.sqfs");
+    std::fs::write(
+        &image,
+        atlas_squashfs::testkit::encoded_small(atlas_squashfs::Compressor::Gzip),
+    )
+    .unwrap();
+    let fmt = RebuildFormat::Squashfs;
+    let mut list = ChangeList::new();
+    list.record(
+        fmt,
+        Change::Overwrite {
+            path: "h2".into(),
+            source: Source::Bytes(b"new h2".to_vec().into()),
+        },
+    )
+    .unwrap();
+    list.record(
+        fmt,
+        Change::AddFile {
+            parent: String::new(),
+            name: "copy-of-a".into(),
+            mode: 0o600,
+            source: Source::Image("a".into()),
+        },
+    )
+    .unwrap();
+    rebuild_squashfs(&image, &list).unwrap();
+    let fs = atlas_squashfs::mount(Arc::new(FileSource::open(&image).unwrap())).unwrap();
+    assert_eq!(read_file(&fs, "h2"), b"new h2");
+    assert_eq!(read_file(&fs, "h1"), atlas_squashfs::testkit::pattern(100));
+    assert_eq!(
+        read_file(&fs, "copy-of-a"),
+        atlas_squashfs::testkit::pattern(9000)
+    );
+    assert_eq!(read_file(&fs, "a"), atlas_squashfs::testkit::pattern(9000));
+    let (h1, h2) = (
+        fs.lookup(fs.root(), "h1").unwrap().unwrap(),
+        fs.lookup(fs.root(), "h2").unwrap().unwrap(),
+    );
+    assert_ne!(h1, h2);
+    // A copy of a file that is not in the image is refused, and the image stays as it was.
+    let before = std::fs::read(&image).unwrap();
+    let mut bad = ChangeList::new();
+    bad.record(
+        fmt,
+        Change::AddFile {
+            parent: String::new(),
+            name: "x".into(),
+            mode: 0o600,
+            source: Source::Image("nope".into()),
+        },
+    )
+    .unwrap();
+    assert!(rebuild_squashfs(&image, &bad).is_err());
+    assert_eq!(std::fs::read(&image).unwrap(), before);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -384,4 +479,224 @@ fn a_source_that_went_missing_fails_before_anything_changes() {
     assert_eq!(std::fs::read(&image).unwrap(), bytes);
     let _: &Path = &image;
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// ---- Rebuilding the B0 images with one change of every kind, for the outside checkers ----
+
+fn list_dir(
+    fs: &dyn FileSystem,
+    dir: crate::fs::NodeId,
+) -> Vec<(String, crate::fs::NodeId, crate::fs::NodeKind)> {
+    let mut stream = fs.read_dir(dir).unwrap();
+    let mut batch = crate::fs::DirBatch::new();
+    let mut out = Vec::new();
+    loop {
+        batch.clear();
+        let progress = stream.next_batch(&mut batch, 64).unwrap();
+        out.extend(batch.iter().map(|e| (e.name.to_owned(), e.node, e.kind)));
+        if progress == crate::fs::DirProgress::Done {
+            break;
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// The lines `b5/manifest.py` and `manifest-x.py` print for a tree on disk.
+fn manifest(
+    fs: &dyn FileSystem,
+    dir: crate::fs::NodeId,
+    rel: &str,
+    out: &mut String,
+    xs: &mut String,
+) {
+    use crate::fs::NodeKind;
+    use std::fmt::Write as _;
+    for (name, node, kind) in list_dir(fs, dir) {
+        let path = format!("{rel}/{name}");
+        let meta = fs.metadata(node).unwrap();
+        let mode = meta.owner.map_or(0, |o| o.mode) & 0o7777;
+        let mut attrs = fs.xattrs(node).unwrap_or_default();
+        attrs.sort_by(|a, b| a.name.cmp(&b.name));
+        for a in attrs {
+            let v = fs.read_xattr(node, &a.name, 1 << 24).unwrap().unwrap();
+            writeln!(
+                xs,
+                "x {path} {} {} {:08x}",
+                a.name,
+                v.len(),
+                atlas_cramfs::crc32(0, &v)
+            )
+            .unwrap();
+        }
+        match kind {
+            NodeKind::Directory => {
+                writeln!(out, "d {path} {mode:o}").unwrap();
+                manifest(fs, node, &path, out, xs);
+            }
+            NodeKind::Symlink => writeln!(out, "l {path} {}", meta.link_target.unwrap()).unwrap(),
+            NodeKind::File => {
+                let src = fs.open(node, Stream::Data).unwrap();
+                let mut data = vec![0u8; usize::try_from(src.len()).unwrap()];
+                src.read_at(0, &mut data).unwrap();
+                writeln!(
+                    out,
+                    "f {path} {mode:o} {} {:08x}",
+                    data.len(),
+                    atlas_cramfs::crc32(0, &data)
+                )
+                .unwrap();
+            }
+            NodeKind::Other => writeln!(out, "o {path}").unwrap(),
+        }
+    }
+}
+
+/// One change of every kind against whatever the image holds: a longer and a shorter overwrite,
+/// a copy within the image, a file from the host that spans blocks and has a tail, a new
+/// folder with a file in it, a move, a rename and a removal.
+fn changes_for(fs: &dyn FileSystem, format: RebuildFormat, host: &Path) -> ChangeList {
+    use crate::fs::NodeKind;
+    let mut folders = Vec::new();
+    let mut files = Vec::new();
+    for (name, node, kind) in list_dir(fs, fs.root()) {
+        match kind {
+            NodeKind::Directory => folders.push(name),
+            NodeKind::File => files.push(name),
+            _ => {}
+        }
+        if kind == NodeKind::Directory {
+            for (n2, _, k2) in list_dir(fs, node) {
+                if k2 == NodeKind::File {
+                    files.push(format!("{}/{n2}", folders.last().unwrap()));
+                }
+            }
+        }
+    }
+    // Files that do not sit in a folder the changes below touch.
+    let free: Vec<&String> = files
+        .iter()
+        .filter(|f| {
+            !folders
+                .iter()
+                .take(3)
+                .any(|d| f.starts_with(&format!("{d}/")))
+        })
+        .collect();
+    let mut list = ChangeList::new();
+    let mut add = |c: Change| list.record(format, c).unwrap();
+    if let Some(f) = free.first() {
+        add(Change::AddFile {
+            parent: String::new(),
+            name: "copy.bin".into(),
+            mode: 0o640,
+            source: Source::Image((*f).clone()),
+        });
+        add(Change::Overwrite {
+            path: (*f).clone(),
+            source: Source::Bytes(vec![0x5a; 70_000].into()),
+        });
+    }
+    if let Some(f) = free.get(1) {
+        add(Change::Overwrite {
+            path: (*f).clone(),
+            source: Source::Bytes(b"short".to_vec().into()),
+        });
+    }
+    add(Change::AddFile {
+        parent: String::new(),
+        name: "added.bin".into(),
+        mode: 0o644,
+        source: Source::Host(host.to_path_buf()),
+    });
+    add(Change::NewFolder {
+        parent: String::new(),
+        name: "newdir".into(),
+    });
+    add(Change::AddFile {
+        parent: "newdir".into(),
+        name: "small.txt".into(),
+        mode: 0o644,
+        source: Source::Bytes(b"inside".to_vec().into()),
+    });
+    if folders.len() >= 3 {
+        add(Change::Move {
+            path: folders[2].clone(),
+            to_parent: folders[1].clone(),
+        });
+    }
+    if folders.len() >= 2 {
+        add(Change::Rename {
+            path: folders[1].clone(),
+            new_name: "renamed-dir".into(),
+        });
+    }
+    if !folders.is_empty() {
+        add(Change::Remove {
+            path: folders[0].clone(),
+        });
+    }
+    list
+}
+
+/// Rebuilds every B0 SquashFS and cramfs image with `changes_for` and writes the result and our
+/// manifest of it under `b5/rebuild-chg`, for `b5/changes-check.sh`.
+#[test]
+#[ignore = "needs the B0 images; writes under b5/rebuild-chg"]
+fn b0_images_rebuilt_with_changes() {
+    let root = PathBuf::from(
+        std::env::var_os("DISK_ATLAS_Y4B_DIR")
+            .unwrap_or_else(|| "X:/disk-atlas-testing/y4-b".into()),
+    );
+    let out_dir = root.join("b5/rebuild-chg");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let host = out_dir.join("host-300000.bin");
+    std::fs::write(&host, atlas_squashfs::testkit::pattern(300_000)).unwrap();
+    let mut n = 0;
+    for (sub, ext, format) in [
+        ("images/squashfs", "sqfs", RebuildFormat::Squashfs),
+        ("images/cramfs", "cramfs", RebuildFormat::Cramfs),
+    ] {
+        for e in std::fs::read_dir(root.join(sub)).unwrap() {
+            let path = e.unwrap().path();
+            if path.extension().and_then(|x| x.to_str()) != Some(ext) {
+                continue;
+            }
+            let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
+            let target = out_dir.join(format!("{name}.{ext}"));
+            std::fs::copy(&path, &target).unwrap();
+            let src: Arc<dyn BlockSource> = Arc::new(FileSource::open(&path).unwrap());
+            let list = match format {
+                RebuildFormat::Squashfs => {
+                    changes_for(&atlas_squashfs::mount(src).unwrap(), format, &host)
+                }
+                RebuildFormat::Cramfs => {
+                    changes_for(&atlas_cramfs::mount(src).unwrap(), format, &host)
+                }
+            };
+            match format {
+                RebuildFormat::Squashfs => rebuild_squashfs(&target, &list).unwrap(),
+                RebuildFormat::Cramfs => rebuild_cramfs(&target, &list).unwrap(),
+            }
+            let (mut m, mut x) = (String::new(), String::new());
+            let src: Arc<dyn BlockSource> = Arc::new(FileSource::open(&target).unwrap());
+            match format {
+                RebuildFormat::Squashfs => {
+                    let fs = atlas_squashfs::mount(src).unwrap();
+                    manifest(&fs, fs.root(), "", &mut m, &mut x);
+                }
+                RebuildFormat::Cramfs => {
+                    let fs = atlas_cramfs::mount(src).unwrap();
+                    assert!(fs.verify_crc().unwrap(), "{name}");
+                    manifest(&fs, fs.root(), "", &mut m, &mut x);
+                }
+            }
+            assert!(m.contains("/added.bin 644 300000 "), "{name}\n{m}");
+            assert!(m.contains("/newdir/small.txt 644 6 "), "{name}");
+            std::fs::write(out_dir.join(format!("{name}.{ext}.txt")), m).unwrap();
+            std::fs::write(out_dir.join(format!("{name}.{ext}.x.txt")), x).unwrap();
+            n += 1;
+        }
+    }
+    assert!(n >= 25, "only {n} images");
 }

@@ -34,7 +34,7 @@
 //! open); the rebuild functions open and close the original themselves.
 
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -60,6 +60,10 @@ pub enum Source {
         /// The file.
         node: NodeId,
     },
+    /// A file of the image being rebuilt, by its path in it (copying within the image). It is
+    /// resolved against the image's tree at Apply, so the change list never holds the app's own
+    /// mount of the image, and its stored blocks are copied as they are.
+    Image(String),
 }
 
 impl Source {
@@ -72,17 +76,19 @@ impl Source {
                 b.to_vec(),
             ))),
             Self::Volume { fs, node } => fs.open(*node, Stream::Data),
+            Self::Image(path) => Err(Error::Unsupported(
+                format!("{path} is read from the image when it is rebuilt").into(),
+            )),
         }
     }
 
-    /// The size in bytes, for the limits checked when a change is recorded.
-    pub fn len(&self) -> Result<u64> {
-        Ok(self.open()?.len())
-    }
-
-    /// True when the source is empty.
-    pub fn is_empty(&self) -> Result<bool> {
-        Ok(self.len()? == 0)
+    /// The size in bytes, for the limits checked when a change is recorded (`None` for a file
+    /// of the image itself, which the image already held).
+    pub fn len(&self) -> Result<Option<u64>> {
+        match self {
+            Self::Image(_) => Ok(None),
+            other => Ok(Some(other.open()?.len())),
+        }
     }
 }
 
@@ -247,7 +253,7 @@ impl ChangeList {
             });
         }
         if let Change::AddFile { source, .. } | Change::Overwrite { source, .. } = &change
-            && source.len()? > format.file_limit()
+            && source.len()?.is_some_and(|n| n > format.file_limit())
         {
             return Err(Error::Unsupported(
                 format!("a {} file is at most 16 MiB", format.name()).into(),
@@ -260,17 +266,30 @@ impl ChangeList {
 
 /// The tree edits both formats share: implemented for each format's `Node`.
 trait EditNode: Sized {
+    /// The format's file data.
+    type Data: Clone;
     fn node_name(&self) -> &str;
     fn set_node_name(&mut self, name: &str);
     /// The children of a folder, or `None` for anything else.
     fn kids(&mut self) -> Option<&mut Vec<Self>>;
     fn new_dir(name: &str, mode: u16) -> Self;
-    fn new_file(name: &str, mode: u16, data: Arc<dyn BlockSource>) -> Self;
+    fn new_file(name: &str, mode: u16, data: Self::Data) -> Self;
+    /// A file's data, or `None` for anything that is not a file.
+    fn file_data(&self) -> Option<Self::Data>;
     /// Replaces a file's bytes; false for anything that is not a file.
-    fn set_data(&mut self, data: Arc<dyn BlockSource>) -> bool;
+    fn set_data(&mut self, data: Self::Data) -> bool;
+    fn from_source(source: Arc<dyn BlockSource>) -> Self::Data;
+}
+
+/// The seconds since 1970 now, for what the user creates or overwrites.
+fn now() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX))
 }
 
 impl EditNode for cramfs::build::Node {
+    type Data = cramfs::build::Data;
     fn node_name(&self) -> &str {
         &self.name
     }
@@ -286,21 +305,31 @@ impl EditNode for cramfs::build::Node {
     fn new_dir(name: &str, mode: u16) -> Self {
         Self::dir(name, mode, Vec::new())
     }
-    fn new_file(name: &str, mode: u16, data: Arc<dyn BlockSource>) -> Self {
-        Self::file(name, mode, cramfs::build::Data::Source(data))
+    fn new_file(name: &str, mode: u16, data: Self::Data) -> Self {
+        Self::file(name, mode, data)
     }
-    fn set_data(&mut self, data: Arc<dyn BlockSource>) -> bool {
+    fn file_data(&self) -> Option<Self::Data> {
+        match &self.content {
+            cramfs::build::Content::File(d) => Some(d.clone()),
+            _ => None,
+        }
+    }
+    fn set_data(&mut self, data: Self::Data) -> bool {
         match &mut self.content {
             cramfs::build::Content::File(d) => {
-                *d = cramfs::build::Data::Source(data);
+                *d = data;
                 true
             }
             _ => false,
         }
     }
+    fn from_source(source: Arc<dyn BlockSource>) -> Self::Data {
+        cramfs::build::Data::Source(source)
+    }
 }
 
 impl EditNode for squashfs::build::Node {
+    type Data = squashfs::build::Data;
     fn node_name(&self) -> &str {
         &self.name
     }
@@ -314,19 +343,35 @@ impl EditNode for squashfs::build::Node {
         }
     }
     fn new_dir(name: &str, mode: u16) -> Self {
-        Self::dir(name, mode, Vec::new())
+        let mut n = Self::dir(name, mode, Vec::new());
+        n.mtime = now();
+        n
     }
-    fn new_file(name: &str, mode: u16, data: Arc<dyn BlockSource>) -> Self {
-        Self::file(name, mode, squashfs::build::Data::Source(data))
+    fn new_file(name: &str, mode: u16, data: Self::Data) -> Self {
+        let mut n = Self::file(name, mode, data);
+        n.mtime = now();
+        n
     }
-    fn set_data(&mut self, data: Arc<dyn BlockSource>) -> bool {
+    fn file_data(&self) -> Option<Self::Data> {
+        match &self.content {
+            squashfs::build::Content::File(d) => Some(d.clone()),
+            _ => None,
+        }
+    }
+    fn set_data(&mut self, data: Self::Data) -> bool {
         match &mut self.content {
             squashfs::build::Content::File(d) => {
-                *d = squashfs::build::Data::Source(data);
+                *d = data;
+                // The name is its own file now: the other names of the old one keep the old bytes.
+                self.id = None;
+                self.mtime = now();
                 true
             }
             _ => false,
         }
+    }
+    fn from_source(source: Arc<dyn BlockSource>) -> Self::Data {
+        squashfs::build::Data::Source(source)
     }
 }
 
@@ -381,6 +426,21 @@ fn take<N: EditNode>(root: &mut N, path: &str) -> Result<N> {
     Ok(kids.remove(at))
 }
 
+/// The data a source stands for, found in the tree for a file of the image itself.
+fn data_of<N: EditNode>(root: &mut N, source: &Source) -> Result<N::Data> {
+    match source {
+        Source::Image(path) => {
+            let (parent, name) = split(path)?;
+            folder(root, parent)?
+                .kids()
+                .and_then(|k| k.iter().find(|k| k.node_name() == name))
+                .and_then(EditNode::file_data)
+                .ok_or_else(|| not_found(path))
+        }
+        other => Ok(N::from_source(other.open()?)),
+    }
+}
+
 fn apply_changes<N: EditNode>(root: &mut N, changes: &[Change]) -> Result<()> {
     for change in changes {
         match change {
@@ -393,18 +453,17 @@ fn apply_changes<N: EditNode>(root: &mut N, changes: &[Change]) -> Result<()> {
                 mode,
                 source,
             } => {
-                insert(
-                    folder(root, parent)?,
-                    N::new_file(name, *mode, source.open()?),
-                )?;
+                let data = data_of(root, source)?;
+                insert(folder(root, parent)?, N::new_file(name, *mode, data))?;
             }
             Change::Overwrite { path, source } => {
                 let (parent, name) = split(path)?;
+                let data = data_of(root, source)?;
                 let node = folder(root, parent)?
                     .kids()
                     .and_then(|k| k.iter_mut().find(|k| k.node_name() == name))
                     .ok_or_else(|| not_found(path))?;
-                if !node.set_data(source.open()?) {
+                if !node.set_data(data) {
                     return Err(Error::Unsupported(format!("{path} is not a file").into()));
                 }
             }
@@ -501,44 +560,58 @@ fn open_original(original: &Path) -> Result<Arc<dyn BlockSource>> {
     Ok(Arc::new(FileSource::open(original)?))
 }
 
+/// Builds the rebuilt SquashFS image of `original` with `changes` into `out`.
+pub(crate) fn build_squashfs<W: Write + Seek>(
+    original: &Path,
+    changes: &ChangeList,
+    out: &mut W,
+) -> Result<()> {
+    let fs = squashfs::mount(open_original(original)?)?;
+    let options = squashfs::build::Options {
+        compressor: fs.compressor(),
+        block_size: fs.block_size(),
+        compressor_options: fs.compressor_options().to_vec(),
+        mod_time: now(),
+        fragments: !fs.flags().has(squashfs::Flags::NO_FRAGMENTS),
+        exportable: fs.flags().has(squashfs::Flags::EXPORTABLE),
+    };
+    let mut tree = fs.tree()?;
+    apply_changes(&mut tree, changes.changes())?;
+    squashfs::build::encode(&tree, &options, out)
+}
+
+/// Builds the rebuilt cramfs image of `original` with `changes` into `out`. The encoder
+/// reads back what it wrote to find the image's CRC.
+pub(crate) fn build_cramfs<W: Read + Write + Seek>(
+    original: &Path,
+    changes: &ChangeList,
+    out: &mut W,
+) -> Result<()> {
+    let fs = cramfs::mount(open_original(original)?)?;
+    let options = cramfs::build::Options {
+        order: fs.byte_order(),
+        block_size: fs.block_size(),
+        holes: fs.flags().has(cramfs::Flags::HOLES),
+        padded: fs.base() != 0,
+        name: fs.name().chars().take(15).collect(),
+        edition: fs.fsid().1,
+    };
+    let mut tree = fs.tree()?;
+    apply_changes(&mut tree, changes.changes())?;
+    cramfs::build::encode(&tree, &options, out)
+}
+
 /// Rebuilds the SquashFS image at `original` with `changes` (see [`apply_atomically`]).
 pub fn rebuild_squashfs(original: &Path, changes: &ChangeList) -> Result<()> {
-    let build = |file: &mut File| -> Result<()> {
-        let fs = squashfs::mount(open_original(original)?)?;
-        let options = squashfs::build::Options {
-            compressor: fs.compressor(),
-            block_size: fs.block_size(),
-            compressor_options: fs.compressor_options().to_vec(),
-            mod_time: fs.mod_time(),
-            fragments: !fs.flags().has(squashfs::Flags::NO_FRAGMENTS),
-            exportable: fs.flags().has(squashfs::Flags::EXPORTABLE),
-        };
-        let mut tree = fs.tree()?;
-        apply_changes(&mut tree, changes.changes())?;
+    apply_atomically(original, |file| {
         // The encoder writes large runs and seeks only for the superblock, so a buffer is enough.
         let mut out = BufWriter::with_capacity(1 << 20, file);
-        squashfs::build::encode(&tree, &options, &mut out)?;
+        build_squashfs(original, changes, &mut out)?;
         out.flush().map_err(|e| path_error("writing", original, e))
-    };
-    apply_atomically(original, build)
+    })
 }
 
 /// Rebuilds the cramfs image at `original` with `changes` (see [`apply_atomically`]).
 pub fn rebuild_cramfs(original: &Path, changes: &ChangeList) -> Result<()> {
-    let build = |file: &mut File| -> Result<()> {
-        let fs = cramfs::mount(open_original(original)?)?;
-        let options = cramfs::build::Options {
-            order: fs.byte_order(),
-            block_size: fs.block_size(),
-            holes: fs.flags().has(cramfs::Flags::HOLES),
-            padded: fs.base() != 0,
-            name: fs.name().chars().take(15).collect(),
-            edition: fs.fsid().1,
-        };
-        let mut tree = fs.tree()?;
-        apply_changes(&mut tree, changes.changes())?;
-        // The encoder reads back what it wrote to find the image's CRC, so it takes the file itself.
-        cramfs::build::encode(&tree, &options, file)
-    };
-    apply_atomically(original, build)
+    apply_atomically(original, |file| build_cramfs(original, changes, file))
 }
