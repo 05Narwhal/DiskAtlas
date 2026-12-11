@@ -184,3 +184,5 @@ Built, not yet driven. Uncommitted work is committed on `y4-f-fat` (not on `dev`
 NEXT: F5 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F5 -Resume)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+- **Request from X7 (2026-12-11), `atlas-fs-core`:** a way for a writer to set a target's length: `BlockTarget::set_len(&self, len: u64) -> Result<()>` with a default `Err(Unsupported)`, implemented by `FileTarget` (the file's `set_len`) and `MemTarget` (grow with zeros or cut), and `Slice` refusing. X7's VAT writer appends to a write-once image and must leave it ending exactly at its new VAT (`udfinfo` and the kernel look for the VAT in the last sector: X0's "cut to vatblock+1"). Until it lands X7 writes VAT images through its own file target in `atlas-udf`'s tests. Lane X can make the small rebased commit itself with advisor moment 3 if lane F prefers.

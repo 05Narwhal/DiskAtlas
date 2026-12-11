@@ -267,3 +267,38 @@ Gates: `atlas-udf` `cargo test --release` 34 pass, 3 ignored (332 s), clippy `--
 NEXT: X7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X7)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## X7: UDF write-once and sparable, session 1 (2026-12-11): measured, and both read
+
+Started from X4's hand-off (both worktrees clean, `atlas-udf` `main` at `655533b`). Advisor moment 1 after the reading. No trailer in any commit.
+
+Found at the start: **the reader did not read VAT or sparable volumes at all** (`parse_maps` turned both into `Unsupported`), and the writer's VAT/sparable refusal came only from that reader error. `atlas-optical` (F7) does not exist yet, so X7 defines the append plan's shape.
+
+Done (engine, `atlas-udf` `y4-x`):
+- **Measured** the VAT (1.50 and 2.00+) and the sparing tables on X0's `mkudffs` images (`y4-x\x7\vatdump.py`); layouts and decisions in the design's "Changes during build" (X7 session 1). osta.org was unreachable, so the layouts come from the images.
+- **The writer refuses VAT and sparable itself** (`mount_unreplayed` matches the map kinds) before the reader learned them, so X4's in-place writer can never run on them; `write_once_and_sparable_volumes_are_refused` and the new `the_in_place_writer_refuses_them` hold, the app's `udf_write_check` goes through the same mount.
+- **Reader**: `PartMap::Virtual` (through the VAT) and `PartMap::Sparable` (through the sparing table); the VAT searched backwards from the last recorded sector for the last whole one (`mount_recorded(source, sector)` for F7's track information, the source's end otherwise; bounded); the first whole sparing table copy. Tests (`src/tests_disc.rs`, 8): every VAT fixture (1.50, 2.00, 2.01, dvdr, bdr 2.50 and 2.60, and the whole 64 MiB `cdr`, `dvdr`) opens at its VAT; the hint; **a cut after a VAT opens at the last whole one** (a newer VAT wins, a torn one and plain data after it are passed over); hostile VATs (header length, entries beyond the partition or unmapped, a lying tag location, nothing recorded) fail cleanly; `cdrw` and `dvdrw` read what the kernel wrote; **a remapped packet is read from its spare** (with a control that fails without the table entry); torn and hostile sparing tables. New fixtures `vat-cdr-1.50`, `vat-cdr-2.00`, `vat-bdr-2.60`, `dvdrw`; four VAT images added to the `udf_mount` fuzz seeds.
+- Docs: the crate header, README feature line, fixture README.
+
+Done (this worktree): the design notes; a request in `lane-f.md` for `BlockTarget::set_len` (a VAT image must end at its VAT).
+
+**Moment-3 review** (advisor, on `97cd552`), and what came of it (`d524536`):
+- **The two open layout questions were settled with the kernel** (hand-made variants, `y4-x\x7\variants.py`, read-only mounts in `kernel-variants*.log`): a descriptor in a virtual partition carries its **virtual** block as tag location (as the reader had it); a sparing table's original location is a **partition block**, not an absolute sector, which **the reader had wrong**: fixed. Both are permanent tests that fail on the wrong rule (`a_virtual_block_is_read_where_the_vat_points` on a root moved to virtual 1 -> physical 42 with the original zeroed; the remap test with the absolute form as a control).
+- The VAT search reads a run that fails a tag at a time and skips unreadable blocks (test with a source that fails in the unrecorded tail); a sparable volume reports its capacity (it reported none).
+- The app gate of the first commit had run against the old crate (the workspace points at `atlas-udf` `main`); rerun after the fast-forward.
+
+Gates: `atlas-udf` `cargo test --release` 43 pass, 3 ignored (519 s); clippy `--all-targets --all-features -D warnings` and `--lib` with no features clean; fmt clean. **Fuzz** `udf_mount` (WSL, `y4-x\x7\fuzz-mount.sh`, seeds with the four VAT images): 467 792 runs in 621 s on `97cd552` and **344 057 runs in 621 s on `d524536`**, no finding. `atlas-udf` `main` fast-forwarded to `d524536`; app `cargo check --workspace --all-targets` clean and `cargo test -p disk-atlas-lib --lib udf` 5 pass against it.
+
+**Open.**
+- missing: the VAT writer (every change appended after the last written sector, a new VAT and its ICB as the last sector, overwrite, rename and remove as appends; no LVID open/close: the VAT is the commit point; a change list is one appended session, a single operation a batch of one), the sparable writer (X4's writer through the remap, packet-aligned whole-packet writes, the tables kept equal; next, as the cheapest: the kernel mounts cdrw read-write), the append plan as a stream (its type shape published early in `lane-f.md` for F7/F8), the new volume for a blank disc, crash cuts, our check, `udfinfo` and the kernel on engine-written images, the writer fuzz -> X7
+- missing: `BlockTarget::set_len` in `atlas-fs-core` (a VAT image must end at its VAT; request in `lane-f.md`) -> F (or X7 as a small rebased commit with moment 3)
+- unverified: "no whole VAT" is a generic corrupt error; F8 has to tell a cut first burn (an unfinished disc) from damage -> X7
+- missing: deleted name records are never compacted or reused (rewritable and sparable volumes only) -> X7
+- unverified: each UDF operation opens and closes the volume and each create looks the name up in the whole folder: not timed against rule 11 (to be measured at the VAT batch boundary) -> X7
+- unverified: `check` does not verify FID tag locations, the head-in-one-sector rule or the multiple-of-4 implementation-use length of records other systems made (any new rule run first against every reference volume as a control: it must not reject foreign discs) -> X7
+- unverified: a metadata partition whose mirror holds its own copy, a second integrity descriptor in the extent and the "metadata partition full" message are refused or written, not exercised -> X7
+
+```
+NEXT: X7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X7 -Resume)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
