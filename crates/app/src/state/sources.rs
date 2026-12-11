@@ -61,7 +61,7 @@ use gpui::{
 use std::sync::{Mutex, OnceLock};
 
 mod writing;
-pub use writing::{WriteOffer, confirm_text_for, experimental_on, write_error_text};
+pub use writing::{WriteOffer, bin_context, confirm_text_for, experimental_on, write_error_text};
 
 /// Names a source for as long as the app runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

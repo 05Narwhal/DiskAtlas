@@ -114,6 +114,36 @@ pub const WRITERS: &[WriterRow] = &[
             "A power cut while a file is being renamed or moved can leave it under both names; delete the one you do not want",
         ),
     },
+    // Y4 F2: fsck.fat and Windows' chkdsk accept what the writer leaves on mkfs.fat images and on
+    // Windows-made volumes, also after a write cut off at any point (the leftovers a cut makes
+    // are put right by the checkers' own repair). The probe finds one content for the three sizes;
+    // the first row mounts.
+    WriterRow {
+        format: "FAT12",
+        content: Content::Fat,
+        open_writable: open_fat,
+        experimental_note: None,
+    },
+    WriterRow {
+        format: "FAT16",
+        content: Content::Fat,
+        open_writable: open_fat,
+        experimental_note: None,
+    },
+    WriterRow {
+        format: "FAT32",
+        content: Content::Fat,
+        open_writable: open_fat,
+        experimental_note: None,
+    },
+    // Y4 F3: fsck.exfat and Windows' chkdsk (after chkdsk /f for a cut) accept what the writer
+    // leaves, on mkfs.exfat images and on Windows-made volumes.
+    WriterRow {
+        format: "exFAT",
+        content: Content::ExFat,
+        open_writable: open_exfat,
+        experimental_note: None,
+    },
 ];
 
 fn open_hfs(target: Arc<dyn BlockTarget>, utc_offset_secs: i32) -> Result<Arc<dyn FileSystem>> {
@@ -132,6 +162,16 @@ fn open_hfs_plus(
 fn open_ntfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
     let opts = atlas_ntfs::write::WriteOptions::default();
     Ok(Arc::new(atlas_ntfs::write::mount_writable(target, opts)?))
+}
+
+fn open_fat(target: Arc<dyn BlockTarget>, utc_offset_secs: i32) -> Result<Arc<dyn FileSystem>> {
+    let opts = atlas_fat::write::WriteOptions::new(utc_offset_secs);
+    Ok(Arc::new(atlas_fat::write::mount_writable(target, opts)?))
+}
+
+fn open_exfat(target: Arc<dyn BlockTarget>, utc_offset_secs: i32) -> Result<Arc<dyn FileSystem>> {
+    let opts = atlas_exfat::write::WriteOptions::new(utc_offset_secs);
+    Ok(Arc::new(atlas_exfat::write::mount_writable(target, opts)?))
 }
 
 fn open_btrfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
@@ -609,6 +649,21 @@ pub fn udf_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result
     atlas_udf::mount_writable(Arc::new(NoWrites(source)))?.write_check()
 }
 
+/// Why the FAT12, FAT16 or FAT32 volume in `source` cannot be written (not removed cleanly, a
+/// FAT32 version the writer does not know, a second FAT kept as the active one, a medium shorter
+/// than the volume), by reading only: the mark the real mount writes is not written. `Ok` when
+/// writing can be turned on.
+pub fn fat_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result<()> {
+    atlas_fat::write::write_check(source)
+}
+
+/// Why the exFAT volume in `source` cannot be written (not removed cleanly or a medium failure,
+/// TexFAT, a damaged up-case table, a medium shorter than the volume), by reading only. `Ok` when
+/// writing can be turned on.
+pub fn exfat_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result<()> {
+    atlas_exfat::write::write_check(source)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -697,7 +752,7 @@ mod tests {
     #[test]
     fn other_formats_and_wrapped_volumes_are_refused_with_a_reason() {
         for content in [
-            Content::Fat,
+            Content::Iso9660,
             Content::Apfs,
             Content::HfsWrapped,
             Content::Empty,
@@ -712,11 +767,42 @@ mod tests {
     }
 
     #[test]
+    fn a_fat_or_exfat_volume_left_dirty_is_refused_in_words_and_a_clean_one_passes() {
+        use crate::io::block::MemSource;
+        // Mounting for writing marks the volume dirty; a closed volume is clean again.
+        let fat =
+            MemTarget::new(atlas_fat::test_volume::standard(atlas_fat::boot::FatKind::Fat32).image);
+        let fat = Arc::new(fat);
+        let mounted = open_fat(fat.clone(), 0).unwrap();
+        let exfat = Arc::new(MemTarget::new(atlas_exfat::test_volume::blank(4096, 2048)));
+        let exfat_mounted = open_exfat(exfat.clone(), 0).unwrap();
+        for (target, check, name) in [
+            (fat.clone(), fat_write_check as fn(_) -> Result<()>, "FAT"),
+            (exfat.clone(), exfat_write_check, "exFAT"),
+        ] {
+            let dirty = Arc::new(MemSource::new(target.snapshot()));
+            let error = check(dirty).expect_err(name);
+            let text = error.to_string();
+            assert!(text.contains("disk check"), "{name}: {text}");
+        }
+        mounted.writer().unwrap().close().unwrap();
+        exfat_mounted.writer().unwrap().close().unwrap();
+        for (target, check, name) in [
+            (fat, fat_write_check as fn(_) -> Result<()>, "FAT"),
+            (exfat, exfat_write_check, "exFAT"),
+        ] {
+            let clean = Arc::new(MemSource::new(target.snapshot()));
+            check(clean).unwrap_or_else(|error| panic!("{name}: {error}"));
+        }
+    }
+
+    #[test]
     fn the_writer_rows_are_the_listed_formats_and_each_one_is_dispatched() {
         assert_eq!(
             writable_formats(),
             [
-                "HFS", "HFS+", "HFSX", "NTFS", "APFS", "Btrfs", "XFS", "ext", "UDF"
+                "HFS", "HFS+", "HFSX", "NTFS", "APFS", "Btrfs", "XFS", "ext", "UDF", "FAT12",
+                "FAT16", "FAT32", "exFAT"
             ]
         );
         for row in WRITERS {

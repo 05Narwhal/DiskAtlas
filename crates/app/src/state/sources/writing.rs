@@ -43,6 +43,8 @@ use super::{
     device, image, mount_volume, open_through_helper, probe_content,
 };
 
+use disk_atlas_lib::fs::bin::{BinContext, BinHost};
+use disk_atlas_lib::fs::writable;
 use disk_atlas_lib::fs::writable::writable_formats;
 
 /// What a volume under write carries besides its source.
@@ -87,8 +89,16 @@ impl ContainerHandle {
     }
 }
 
-/// Quiet time after which an NTFS volume under write is marked clean again.
+/// Quiet time after which an NTFS, FAT or exFAT volume under write is marked clean again (their
+/// writers mark it dirty again at the next write).
 const NTFS_IDLE_CLOSE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The formats whose writer takes a write after a close and marks the volume dirty again: a disk
+/// pulled out without ejecting, once the last write is a few seconds old, is then not "not removed
+/// cleanly" (FAT and exFAT refuse such a disk until Windows' disk check has run).
+fn closes_when_idle(content: Content) -> bool {
+    matches!(content, Content::Ntfs | Content::Fat | Content::ExFat)
+}
 
 /// How a volume under write is closed: its own writer, then the container's when it was the
 /// last volume with writing on.
@@ -135,6 +145,38 @@ impl Writing {
 pub fn experimental_on(cx: &App) -> bool {
     cx.try_global::<crate::state::settings::Settings>()
         .is_some_and(|settings| settings.bool_of("experimental.enabled"))
+}
+
+/// Who is deleting and which owner the Linux formats' trash gets: the signed-in account (its SID
+/// on Windows, its user ID on Linux) and the settings "User ID / Group ID for new files on Linux
+/// formats". Cheap: reads settings and, on Linux, one `/proc` line.
+pub fn bin_context(cx: &App) -> BinContext {
+    let mut context = BinContext::default();
+    if let Some(settings) = cx.try_global::<crate::state::settings::Settings>() {
+        let id = |key: &str| u32::try_from(settings.int_of(key)).unwrap_or(1000);
+        context.linux_owner = (id("linux_owner.uid"), id("linux_owner.gid"));
+    }
+    if cfg!(windows) {
+        context.host = BinHost::Windows {
+            sid: crate::platform::device_helper::current_user_sid(),
+        };
+    } else if let Some((uid, gid)) = linux_ids().filter(|_| cfg!(target_os = "linux")) {
+        context.host = BinHost::Linux { uid, gid };
+    }
+    context
+}
+
+/// The running user's and group's IDs from `/proc/self/status`; `None` when it cannot be read.
+fn linux_ids() -> Option<(u32, u32)> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let field = |name: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|id| id.parse::<u32>().ok())
+    };
+    Some((field("Uid:")?, field("Gid:")?))
 }
 
 /// What the volume menu offers for writing.
@@ -366,28 +408,89 @@ pub fn confirm_text_udf(label: &str, repair: bool, unmount: Option<&str>) -> (St
 const BITLOCKER_NOTE: &str = "The disk stays encrypted: what Disk Atlas writes is encrypted \
      with its BitLocker key. The password is asked once more before writing starts.";
 
+/// The question and the detail of the alert before writing to a FAT12, FAT16, FAT32 or exFAT
+/// volume is enabled (`y4-writers.md` 4.3). `name` is "FAT" or "exFAT". Neither has a journal,
+/// and a disk removed mid-write is marked not cleanly removed: Disk Atlas then opens it read-only
+/// until Windows' disk check has run, so the text says to eject first.
+pub fn confirm_text_fat(label: &str, name: &str, unmount: Option<&str>) -> (String, String) {
+    let mut detail = format!(
+        "Disk Atlas will change this disk. Back it up first.\n\n\
+         {name} has no journal: if the disk is pulled out during a write, files being written \
+         can be lost, and Windows\u{2019} disk check repairs the rest.\n\n\
+         Eject the disk, or turn writing off, before unplugging it. A disk that was not removed \
+         cleanly stays read-only in Disk Atlas until Windows\u{2019} disk check has run on it."
+    );
+    if let Some(note) = unmount {
+        detail.push_str("\n\n");
+        detail.push_str(note);
+    }
+    (
+        format!("Enable writing to \u{201c}{label}\u{201d}?"),
+        detail,
+    )
+}
+
+/// The kind of volume the question is about: which text it gets and which refusals are looked
+/// for. One variant per writer row; a new writer adds its variant and the compiler lists every
+/// `match` that must answer for it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum VolumeKind {
+    /// HFS, HFS+ and HFSX: the text names the journal and First Aid.
+    #[default]
+    Hfs,
+    /// NTFS: the text names the log Disk Atlas does not use.
+    Ntfs,
+    /// APFS: the text says what a lost second means.
+    Apfs,
+    /// Btrfs: the last committed state is kept.
+    Btrfs,
+    /// XFS: the log is replayed after a crash.
+    Xfs,
+    /// ext2, ext3 and ext4: the text names the journal.
+    Ext,
+    /// FAT12, FAT16 and FAT32: no journal, Windows' disk check repairs.
+    Fat,
+    /// exFAT: no journal, Windows' disk check repairs.
+    ExFat,
+    /// UDF: no journal, the volume is marked open while written.
+    Udf,
+}
+
+impl VolumeKind {
+    /// The kind of the volume whose format reads `format` (`FileSystem::info().format`).
+    pub fn of(format: &str) -> Self {
+        match format {
+            "NTFS" => Self::Ntfs,
+            "APFS" => Self::Apfs,
+            "Btrfs" => Self::Btrfs,
+            "XFS" => Self::Xfs,
+            "ext" => Self::Ext,
+            "FAT12" | "FAT16" | "FAT32" => Self::Fat,
+            "exFAT" => Self::ExFat,
+            "UDF" => Self::Udf,
+            _ => Self::Hfs,
+        }
+    }
+}
+
 /// The alert for the volume `found` describes.
 pub fn confirm_text_for(label: &str, found: &Preflight) -> (String, String) {
-    if found.ext {
-        confirm_text_ext(label, found.unmount)
-    } else if found.udf {
-        confirm_text_udf(label, found.udf_repair, found.unmount)
-    } else if found.xfs {
-        confirm_text_xfs(label, found.unmount)
-    } else if found.btrfs {
-        confirm_text_btrfs(label, found.unmount)
-    } else if found.apfs {
-        confirm_text_apfs(label, found.snapshots, found.unmount)
-    } else if found.ntfs {
-        let (question, mut detail) = confirm_text_ntfs(label, found.unmount);
-        if found.bitlocker {
-            detail.push_str("\n\n");
-            detail.push_str(BITLOCKER_NOTE);
-        }
-        (question, detail)
-    } else {
-        confirm_text(label, found.journaled)
+    let (question, mut detail) = match found.kind {
+        VolumeKind::Ext => confirm_text_ext(label, found.unmount),
+        VolumeKind::Xfs => confirm_text_xfs(label, found.unmount),
+        VolumeKind::Btrfs => confirm_text_btrfs(label, found.unmount),
+        VolumeKind::Apfs => confirm_text_apfs(label, found.snapshots, found.unmount),
+        VolumeKind::Ntfs => confirm_text_ntfs(label, found.unmount),
+        VolumeKind::Fat => confirm_text_fat(label, "FAT", found.unmount),
+        VolumeKind::ExFat => confirm_text_fat(label, "exFAT", found.unmount),
+        VolumeKind::Udf => confirm_text_udf(label, found.udf_repair, found.unmount),
+        VolumeKind::Hfs => confirm_text(label, found.journaled),
+    };
+    if found.bitlocker {
+        detail.push_str("\n\n");
+        detail.push_str(BITLOCKER_NOTE);
     }
+    (question, detail)
 }
 
 /// The attributes bit that marks a journaled HFS+ or HFSX volume.
@@ -439,20 +542,10 @@ pub struct Preflight {
     pub journaled: Option<bool>,
     /// Why writing cannot work at all, found without opening anything for writing.
     pub refused: Option<String>,
-    /// The volume is NTFS: the confirmation names its log and has no journal line.
-    pub ntfs: bool,
-    /// The NTFS volume is inside BitLocker: it stays encrypted and the password is asked.
+    /// What kind of volume it is: which confirmation it gets.
+    pub kind: VolumeKind,
+    /// The volume is inside BitLocker: it stays encrypted and the password is asked.
     pub bitlocker: bool,
-    /// The volume is APFS: the confirmation says what a lost second means.
-    pub apfs: bool,
-    /// The volume is Btrfs: the confirmation says the last committed state is kept.
-    pub btrfs: bool,
-    /// The volume is XFS: the confirmation says the log is replayed after a crash.
-    pub xfs: bool,
-    /// The volume is ext2, ext3 or ext4: the confirmation names the journal.
-    pub ext: bool,
-    /// The volume is UDF: the confirmation says it has no journal and is marked open.
-    pub udf: bool,
     /// The UDF volume was left open by Disk Atlas: it is repaired before the first change.
     pub udf_repair: bool,
     /// The APFS volume has snapshots (they are kept unchanged).
@@ -495,66 +588,52 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
         found.refused = Some(text);
         return found;
     }
+    found.kind = VolumeKind::of(target.format);
     if target.bitlocker {
         // Nothing inside can be looked at without the key: the writable mount runs its own
         // refusals once the password is given.
-        found.ntfs = true;
+        if found.kind == VolumeKind::Hfs {
+            found.kind = VolumeKind::Ntfs;
+        }
         found.bitlocker = true;
         if target.group == SourceGroup::Disks {
             found.unmount = unmount_note();
         }
         return found;
     }
-    if target.format == "NTFS" {
-        found.ntfs = true;
+    if found.kind != VolumeKind::Hfs {
         if target.group == SourceGroup::Disks {
             found.unmount = unmount_note();
         }
-        found.refused = ntfs_refusal(target, helper);
-        return found;
-    }
-    if target.format == "APFS" {
-        found.apfs = true;
-        if target.group == SourceGroup::Disks {
-            found.unmount = unmount_note();
+        match found.kind {
+            VolumeKind::Ntfs => found.refused = ntfs_refusal(target, helper),
+            VolumeKind::Apfs => {
+                let (refused, snapshots) = apfs_refusal(target, helper);
+                found.refused = refused;
+                found.snapshots = snapshots;
+            }
+            VolumeKind::Btrfs => {
+                found.refused = read_check(target, helper, writable::btrfs_write_check);
+            }
+            VolumeKind::Ext => {
+                found.refused = read_check(target, helper, writable::ext_write_check)
+            }
+            VolumeKind::Xfs => {
+                found.refused = read_check(target, helper, writable::xfs_write_check)
+            }
+            VolumeKind::Fat => {
+                found.refused = read_check(target, helper, writable::fat_write_check)
+            }
+            VolumeKind::ExFat => {
+                found.refused = read_check(target, helper, writable::exfat_write_check);
+            }
+            VolumeKind::Udf => {
+                let (refused, repair) = udf_refusal(target, helper);
+                found.refused = refused;
+                found.udf_repair = repair;
+            }
+            VolumeKind::Hfs => {}
         }
-        let (refused, snapshots) = apfs_refusal(target, helper);
-        found.refused = refused;
-        found.snapshots = snapshots;
-        return found;
-    }
-    if target.format == "Btrfs" {
-        found.btrfs = true;
-        if target.group == SourceGroup::Disks {
-            found.unmount = unmount_note();
-        }
-        found.refused = btrfs_refusal(target, helper);
-        return found;
-    }
-    if target.format == "ext" {
-        found.ext = true;
-        if target.group == SourceGroup::Disks {
-            found.unmount = unmount_note();
-        }
-        found.refused = ext_refusal(target, helper);
-        return found;
-    }
-    if target.format == "XFS" {
-        found.xfs = true;
-        if target.group == SourceGroup::Disks {
-            found.unmount = unmount_note();
-        }
-        found.refused = xfs_refusal(target, helper);
-        return found;
-    }
-    if target.format == "UDF" {
-        found.udf = true;
-        if target.group == SourceGroup::Disks {
-            found.unmount = unmount_note();
-        }
-        let (refused, repair) = udf_refusal(target, helper);
-        found.refused = refused;
-        found.udf_repair = repair;
         return found;
     }
     if target.format == "HFS" {
@@ -606,47 +685,17 @@ fn ntfs_refusal(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Opt
     }
 }
 
-/// Why a Btrfs volume cannot be written (the writer's own refusals, run over a view that
-/// refuses every write). `None` when it passes or the volume could not be looked at (the open
-/// itself then says why). Blocking.
-fn btrfs_refusal(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Option<String> {
+/// Why a volume cannot be written: its writer's own refusals (`check` is the format's
+/// `*_write_check` of `disk_atlas_lib::fs::writable`), run by reading only. `None` when it passes
+/// or the volume could not be looked at (the open itself then says why). Blocking.
+fn read_check(
+    target: &WriteTarget,
+    helper: Option<Arc<HelperSession>>,
+    check: fn(Arc<dyn BlockSource>) -> EngineResult<()>,
+) -> Option<String> {
     let source = open_disk_read(&target.path, target.group, helper).ok()?;
     let volume = Slice::new(source, target.start, target.len).ok()?;
-    match disk_atlas_lib::fs::writable::btrfs_write_check(Arc::new(volume)) {
-        Ok(()) => None,
-        Err(error) => {
-            let mut text = write_error_text(&error);
-            if let Some(first) = text.get_mut(..1) {
-                first.make_ascii_uppercase();
-            }
-            Some(text)
-        }
-    }
-}
-
-/// Why an ext volume cannot be written (the writer's own refusals, by reading only). `None` when
-/// it passes or the volume could not be looked at. Blocking.
-fn ext_refusal(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Option<String> {
-    let source = open_disk_read(&target.path, target.group, helper).ok()?;
-    let volume = Slice::new(source, target.start, target.len).ok()?;
-    match disk_atlas_lib::fs::writable::ext_write_check(Arc::new(volume)) {
-        Ok(()) => None,
-        Err(error) => {
-            let mut text = write_error_text(&error);
-            if let Some(first) = text.get_mut(..1) {
-                first.make_ascii_uppercase();
-            }
-            Some(text)
-        }
-    }
-}
-
-/// Why an XFS volume cannot be written (the writer's own refusals, run over a view that
-/// refuses every write). `None` when it passes or the volume could not be looked at. Blocking.
-fn xfs_refusal(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Option<String> {
-    let source = open_disk_read(&target.path, target.group, helper).ok()?;
-    let volume = Slice::new(source, target.start, target.len).ok()?;
-    match disk_atlas_lib::fs::writable::xfs_write_check(Arc::new(volume)) {
+    match check(Arc::new(volume)) {
         Ok(()) => None,
         Err(error) => {
             let mut text = write_error_text(&error);
@@ -1351,6 +1400,7 @@ impl Sources {
         let Some(writer) = PortableWriter::hfs(Arc::clone(&fs)) else {
             return;
         };
+        writer.set_bin_context(bin_context(cx));
         let Some(source) = self.items.iter_mut().find(|source| source.id == id) else {
             // The disk went away while it opened: the writer was never written to.
             return;
@@ -1358,7 +1408,7 @@ impl Sources {
         let label = source.label.clone();
         source.fs = Arc::clone(&fs);
         // One timer serves every NTFS volume under write.
-        let first_ntfs = content == Content::Ntfs && self.ntfs_writers().is_empty();
+        let first_ntfs = closes_when_idle(content) && self.ntfs_writers().is_empty();
         self.writing.insert(
             id,
             Writing {
@@ -1385,7 +1435,7 @@ impl Sources {
     fn ntfs_writers(&self) -> Vec<PortableWriter> {
         self.writing
             .values()
-            .filter(|writing| writing.content == Content::Ntfs)
+            .filter(|writing| closes_when_idle(writing.content))
             .map(|writing| writing.writer.clone())
             .collect()
     }
@@ -2016,12 +2066,85 @@ mod tests {
         assert!(detail.contains("last committed state"));
         assert!(detail.ends_with("The disk will be unmounted."));
         let found = Preflight {
-            btrfs: true,
+            kind: VolumeKind::Btrfs,
             ..Preflight::default()
         };
         let (_, from_found) = confirm_text_for("Data", &found);
         assert!(!from_found.contains("journal"));
         assert!(from_found.contains("last committed state"));
+    }
+
+    #[test]
+    fn fat_and_exfat_are_offered_writing_and_get_their_own_text() {
+        for format in ["FAT12", "FAT16", "FAT32", "exFAT"] {
+            assert_eq!(
+                write_offer(&facts(Some(format), SourceGroup::DiskImages)),
+                WriteOffer::Enable,
+                "{format}"
+            );
+            assert!(matches!(
+                VolumeKind::of(format),
+                VolumeKind::Fat | VolumeKind::ExFat
+            ));
+        }
+        for kind in [VolumeKind::Fat, VolumeKind::ExFat] {
+            let found = Preflight {
+                kind,
+                unmount: Some("The disk will be unmounted while writing is on."),
+                ..Preflight::default()
+            };
+            let (question, detail) = confirm_text_for("Camera", &found);
+            assert!(question.contains("Camera"));
+            assert!(detail.contains("has no journal"), "{detail}");
+            assert!(detail.contains("disk check"), "{detail}");
+            assert!(detail.contains("Eject the disk"), "{detail}");
+            assert!(detail.ends_with("The disk will be unmounted while writing is on."));
+            for wrong in [
+                "First Aid",
+                "macOS",
+                "NTFS",
+                "HFS",
+                "log is replayed",
+                "ext2",
+            ] {
+                assert!(!detail.contains(wrong), "{wrong}: {detail}");
+            }
+        }
+        let (_, exfat) = confirm_text_for(
+            "Card",
+            &Preflight {
+                kind: VolumeKind::ExFat,
+                ..Preflight::default()
+            },
+        );
+        assert!(exfat.contains("exFAT has no journal"));
+    }
+
+    #[test]
+    fn a_bitlocker_volume_gets_the_key_note_whatever_is_inside() {
+        for kind in [VolumeKind::Ntfs, VolumeKind::Fat, VolumeKind::ExFat] {
+            let found = Preflight {
+                kind,
+                bitlocker: true,
+                ..Preflight::default()
+            };
+            assert!(
+                confirm_text_for("Stick", &found)
+                    .1
+                    .ends_with(BITLOCKER_NOTE)
+            );
+        }
+    }
+
+    #[test]
+    fn every_writer_row_has_a_kind_with_its_own_text() {
+        // A format added to WRITERS without a VolumeKind would be told it is an HFS volume.
+        for format in writable_formats() {
+            let kind = VolumeKind::of(format);
+            if kind == VolumeKind::Hfs {
+                assert!(format.starts_with("HFS"), "{format} has no VolumeKind");
+            }
+        }
     }
 
     #[test]
@@ -2031,7 +2154,7 @@ mod tests {
         assert!(detail.contains("log is replayed"));
         assert!(detail.ends_with("The disk will be unmounted."));
         let found = Preflight {
-            xfs: true,
+            kind: VolumeKind::Xfs,
             ..Preflight::default()
         };
         let (_, from_found) = confirm_text_for("Data", &found);
@@ -2044,7 +2167,7 @@ mod tests {
     #[test]
     fn the_ext_confirmation_names_the_journal_and_ext2_and_nothing_about_a_mac() {
         let found = Preflight {
-            ext: true,
+            kind: VolumeKind::Ext,
             ..Preflight::default()
         };
         let (question, detail) = confirm_text_for("Data", &found);
@@ -2066,7 +2189,7 @@ mod tests {
         assert!(with.contains("Snapshots on this volume are kept unchanged"));
         assert!(with.ends_with("macOS will unmount the disk."));
         let found = Preflight {
-            apfs: true,
+            kind: VolumeKind::Apfs,
             snapshots: true,
             ..Preflight::default()
         };
@@ -2094,7 +2217,7 @@ macOS will unmount the disk.",
         }
         assert!(!detail.contains("left open by Disk Atlas"));
         let found = Preflight {
-            udf: true,
+            kind: VolumeKind::Udf,
             udf_repair: true,
             ..Preflight::default()
         };
@@ -2153,7 +2276,7 @@ macOS will unmount the disk.",
             WriteOffer::Blocked(why) => why,
             other => panic!("expected a refusal, got {other:?}"),
         };
-        assert!(blocked(facts(Some("FAT32"), SourceGroup::DiskImages)).contains("NTFS"));
+        assert!(blocked(facts(Some("UDF"), SourceGroup::DiskImages)).contains("NTFS"));
         assert_eq!(
             write_offer(&facts(Some("NTFS"), SourceGroup::DiskImages)),
             WriteOffer::Enable
@@ -2195,7 +2318,7 @@ macOS will unmount the disk.",
     #[test]
     fn the_ntfs_question_names_the_log_and_never_the_journal() {
         let found = Preflight {
-            ntfs: true,
+            kind: VolumeKind::Ntfs,
             unmount: Some("macOS will unmount the disk while writing is on."),
             ..Preflight::default()
         };
@@ -2209,7 +2332,7 @@ macOS will unmount the disk.",
         let (_, image) = confirm_text_for(
             "Archive",
             &Preflight {
-                ntfs: true,
+                kind: VolumeKind::Ntfs,
                 ..Preflight::default()
             },
         );
@@ -2292,7 +2415,7 @@ macOS will unmount the disk.",
     #[test]
     fn the_question_for_a_bitlocker_volume_says_it_stays_encrypted() {
         let mut found = Preflight {
-            ntfs: true,
+            kind: VolumeKind::Ntfs,
             ..Preflight::default()
         };
         assert!(
@@ -2353,7 +2476,7 @@ macOS will unmount the disk.",
             };
             let found = preflight(&target, None);
             assert!(
-                found.ntfs && found.bitlocker && found.refused.is_none(),
+                found.kind == VolumeKind::Ntfs && found.bitlocker && found.refused.is_none(),
                 "{found:?}"
             );
 

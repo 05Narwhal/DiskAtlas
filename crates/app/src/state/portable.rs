@@ -179,6 +179,14 @@ impl PortableWriter {
         each!(self, fs => fs.create_folder(dir, name))
     }
 
+    /// Sets who is deleting and the owner of the Linux formats' trash for the next
+    /// [`PortableWriter::trash`]. Only a mounted volume has a bin.
+    pub fn set_bin_context(&self, context: disk_atlas_lib::fs::bin::BinContext) {
+        if let Backend::Hfs(fs) = &self.backend {
+            fs.set_bin_context(context);
+        }
+    }
+
     /// Items can go to the volume's own bin (a phone or camera has none).
     pub fn can_trash(&self) -> bool {
         match &self.backend {

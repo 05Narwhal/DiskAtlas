@@ -3934,6 +3934,7 @@ impl Explorer {
         }
         let (writer, from, label) = (target.writer, target.dir, target.label);
         let from_path = target.path;
+        writer.set_bin_context(crate::state::sources::bin_context(cx));
         self.run_op(window, cx, move || {
             match writer.trash(from, Some(&from_path), &rows) {
                 Ok(()) => OpOutcome::default(),
@@ -3966,6 +3967,9 @@ impl Explorer {
             .map(|item| (item.node, item.name.clone()))
             .collect();
         let label = selection.from.label;
+        route
+            .writer
+            .set_bin_context(crate::state::sources::bin_context(cx));
         self.run_op(window, cx, move || {
             match route.writer.trash(route.dir, Some(&route.path), &rows) {
                 Ok(()) => OpOutcome::default(),

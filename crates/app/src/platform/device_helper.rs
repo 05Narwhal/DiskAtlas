@@ -192,6 +192,19 @@ pub fn install() -> Result<(), HelperError> {
     }
 }
 
+/// The signed-in Windows account's SID as text (`S-1-5-21-...`), which names a Recycle Bin's
+/// folder. `None` off Windows or when the token cannot be read.
+pub fn current_user_sid() -> Option<String> {
+    #[cfg(windows)]
+    {
+        win::current_user_sid().ok()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Removes the helper service, behind one UAC prompt.
 pub fn uninstall() -> Result<(), HelperError> {
     #[cfg(windows)]

@@ -31,6 +31,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
 use disk_atlas_lib::error::{Error, Result};
+use disk_atlas_lib::fs::bin::BinContext;
 use disk_atlas_lib::fs::bin_items::{BinEntry, Clash, Restored};
 use disk_atlas_lib::fs::ntfs::security::below::{Below, BelowReport, apply_below};
 use disk_atlas_lib::fs::{
@@ -72,6 +73,9 @@ pub struct HfsWriter {
     closed: AtomicBool,
     /// When the last operation ended, for [`HfsWriter::close_if_idle`].
     quiet_since: Mutex<Instant>,
+    /// Who is deleting and which owner the Linux formats' trash gets (the app's settings and the
+    /// signed-in account), for [`HfsWriter::trash`].
+    bin: RwLock<BinContext>,
 }
 
 /// The gate held shared for one operation; its end starts the quiet time again.
@@ -100,7 +104,14 @@ impl HfsWriter {
             gate: RwLock::new(()),
             closed: AtomicBool::new(false),
             quiet_since: Mutex::new(Instant::now()),
+            bin: RwLock::new(BinContext::default()),
         })
+    }
+
+    /// Sets who is deleting and the owner of the Linux formats' trash: what the next
+    /// [`HfsWriter::trash`] uses.
+    pub fn set_bin_context(&self, context: BinContext) {
+        *self.bin.write().unwrap_or_else(PoisonError::into_inner) = context;
     }
 
     /// The volume's write side, with the gate held shared for as long as the guard lives.
@@ -287,8 +298,19 @@ impl HfsWriter {
         }
         let (_gate, _writer) = self.write()?;
         self.dirty.store(true, Ordering::Release);
-        disk_atlas_lib::fs::bin::move_to_trash_from(self.fs.as_ref(), from, from_path, items)
-            .map(|_| ())
+        let context = self
+            .bin
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        disk_atlas_lib::fs::bin::move_to_trash_in(
+            self.fs.as_ref(),
+            &context,
+            from,
+            from_path,
+            items,
+        )
+        .map(|_| ())
     }
 
     /// Puts `entries` of the volume's bin back (`disk_atlas_lib::fs::bin_items`): `on_clash`

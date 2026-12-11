@@ -535,6 +535,33 @@ pub static SETTINGS: &[SettingDef] = &[
         },
         platforms: Platforms::ALL,
     },
+    // Y4 F4: the owner the Linux formats' trash and new files get (`y4-writers.md` 2.1).
+    SettingDef {
+        key: "linux_owner.uid",
+        section: Section::Disks,
+        label: "User ID on Linux formats",
+        help: "The user the trash folder of ext, XFS, Btrfs and the other Linux formats belongs to (1000 is the first account on most Linux systems)",
+        kind: SettingKind::Int {
+            min: 0,
+            max: 65_534,
+            default: 1000,
+            unit: "",
+        },
+        platforms: Platforms::ALL,
+    },
+    SettingDef {
+        key: "linux_owner.gid",
+        section: Section::Disks,
+        label: "Group ID on Linux formats",
+        help: "The group the trash folder of ext, XFS, Btrfs and the other Linux formats belongs to",
+        kind: SettingKind::Int {
+            min: 0,
+            max: 65_534,
+            default: 1000,
+            unit: "",
+        },
+        platforms: Platforms::ALL,
+    },
     // Quick Look
     SettingDef {
         platforms: Platforms {
