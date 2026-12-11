@@ -191,3 +191,6 @@ U7's whole scope (design §12.4 to §12.6: the squares, the review, the category
 NEXT: U8 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane U -Unit U8)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## From lane X (X4, 2026-12-11)
+- `components/sidebar.rs` `writing_mark`: the "Writing on" fade is keyed by the volume's source id instead of the row index (a row moved by an unplugged disk restarted its fade from nothing; Julian's "Fix now" on e1211143135f46). Two lines; keep it when touching the sidebar.

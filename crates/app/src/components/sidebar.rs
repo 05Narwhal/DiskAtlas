@@ -1542,7 +1542,7 @@ impl Sidebar {
                 self.sources
                     .read(cx)
                     .is_writing(id)
-                    .then(|| writing_mark(index, colors, cx)),
+                    .then(|| writing_mark(index, id, colors, cx)),
             )
             .children(detail.map(|detail| match detail {
                 Detail::Fact(text) => detail_text(("sidebar-detail", index), text, colors),
@@ -2669,8 +2669,15 @@ const NAME_FLOOR: Pixels = px(20.);
 const DETAIL_MARGIN: Pixels = space::S4;
 
 /// The small "Writing on" at the right of a volume that writing is enabled for. It fades in
-/// when it appears; with reduced motion the fade is the short one.
-fn writing_mark(index: usize, colors: &Colors, cx: &gpui::App) -> impl IntoElement {
+/// when it appears; with reduced motion the fade is the short one. The fade is keyed by the
+/// volume, not the row's place: a disk plugged in or out above it moves the row, and a fade
+/// keyed by place started again from nothing (a mark seen missing after a disk went away).
+fn writing_mark(
+    index: usize,
+    id: crate::state::sources::SourceId,
+    colors: &Colors,
+    cx: &gpui::App,
+) -> impl IntoElement {
     let timing = motion::timing_for(motion::QUICK, motion::reduced(cx));
     detail_text(
         ("sidebar-writing-fact", index),
@@ -2679,7 +2686,7 @@ fn writing_mark(index: usize, colors: &Colors, cx: &gpui::App) -> impl IntoEleme
     )
     .text_color(colors.ink2)
     .with_animation(
-        ("sidebar-writing", index),
+        gpui::ElementId::Name(SharedString::from(format!("sidebar-writing-{id:?}"))),
         timing.animation(),
         |mark, delta| mark.opacity(delta),
     )
