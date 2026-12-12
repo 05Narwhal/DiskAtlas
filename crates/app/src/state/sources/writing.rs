@@ -549,6 +549,10 @@ pub fn confirm_text_for(label: &str, found: &Preflight) -> (String, String) {
         detail.push_str("\n\n");
         detail.push_str(BITLOCKER_NOTE);
     }
+    if let Some(note) = &found.image_note {
+        detail.push_str("\n\n");
+        detail.push_str(note);
+    }
     (question, detail)
 }
 
@@ -613,6 +617,8 @@ pub struct Preflight {
     pub unmount: Option<&'static str>,
     /// The image is SquashFS or cramfs: changes are kept until Apply rebuilds the file.
     pub rebuild: Option<RebuildFormat>,
+    /// What the image adds to the question: how a compressed or signed DMG is saved (Y4 F6).
+    pub image_note: Option<String>,
 }
 
 /// Opens the disk or image at `path` for reading, as the app first did. Blocking.
@@ -653,6 +659,9 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
         }
         found.refused = Some(text);
         return found;
+    }
+    if target.group == SourceGroup::DiskImages {
+        found.image_note = disk_atlas_lib::fs::writable::image_write_note(&target.path);
     }
     found.kind = VolumeKind::of(target.format);
     if target.bitlocker {
@@ -2257,6 +2266,22 @@ mod tests {
             assert!(!from_found.contains(wrong), "{wrong}: {from_found}");
         }
         assert!(from_found.contains("log"));
+    }
+
+    #[test]
+    fn a_compressed_or_signed_image_adds_how_it_is_saved_to_the_question() {
+        let found = Preflight {
+            image_note: Some(
+                "This disk image is stored compressed (zlib): saving appends. Saving removes the \
+                 image\u{2019}s code signature."
+                    .to_owned(),
+            ),
+            ..Preflight::default()
+        };
+        let (_, detail) = confirm_text_for("Disk", &found);
+        assert!(detail.ends_with("code signature."), "{detail}");
+        let (_, plain) = confirm_text_for("Disk", &Preflight::default());
+        assert!(!plain.contains("signature"), "{plain}");
     }
 
     #[test]

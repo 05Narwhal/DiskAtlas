@@ -411,7 +411,7 @@ use crate::error::{Error, Result};
 use crate::fs::probe::Content;
 use crate::fs::{FileSystem, hfs, hfsplus};
 use crate::image::{self, ImageFormat};
-use crate::io::block::{BlockTarget, WritableSlice};
+use crate::io::block::{BlockSource, BlockTarget, WritableSlice};
 use crate::io::file::{FileSource, FileTarget};
 
 /// A BitLocker volume unlocked for writing (Y3 F4): the decrypted volume as a
@@ -605,15 +605,79 @@ pub fn mount_writable(
 }
 
 /// True for the image formats [`open_image_writable`] can open: raw images,
-/// fixed VHDs and raw-chunk UDIF DMGs. The app asks this before it opens
-/// anything; the open itself can still refuse one image of these formats (a
-/// dynamic VHD, a compressed or checksummed DMG) with its own reason.
+/// fixed VHDs, UDIF DMGs (raw chunks in place, compressed or checksummed
+/// ones by appending), sparse images and sparse bundles. The app asks this
+/// before it opens anything; the open itself can still refuse one image of
+/// these formats (a dynamic VHD, a sparse image that needs more than its
+/// first band table) with its own reason.
 #[must_use]
 pub fn image_format_writable(format: ImageFormat) -> bool {
     matches!(
         format,
-        ImageFormat::Raw | ImageFormat::Vhd | ImageFormat::Udif
+        ImageFormat::Raw
+            | ImageFormat::Vhd
+            | ImageFormat::Udif
+            | ImageFormat::SparseImage
+            | ImageFormat::SparseBundle
     )
+}
+
+/// How a UDIF image is written: raw chunks in place, or by appending.
+enum UdifMode {
+    /// Every chunk raw, no checksum: [`UdifTarget`](image::udif::UdifTarget).
+    InPlace,
+    /// Anything else the engine can store again: [`UdifWriter`](image::udif::UdifWriter).
+    Append(image::udif::Facts),
+}
+
+/// The format of the image at `path` as the writers see it: [`image::detect`], except that a
+/// file that looks raw but ends in the zeros of a UDIF save that was cut off after the file grew
+/// is a UDIF image (a raw writer would destroy it). The zero-tail look reads up to 512 MiB, about
+/// 0.4 s for a raw image that ends in free space, so only the write path pays it.
+fn write_format(path: &Path) -> Result<ImageFormat> {
+    let format = image::detect(path)?;
+    if format == ImageFormat::Raw && image::udif::is_udif(&FileSource::open(path)?) {
+        return Ok(ImageFormat::Udif);
+    }
+    Ok(format)
+}
+
+/// Decides how the UDIF image in `file` is written, or why it is refused.
+fn udif_mode(file: Arc<dyn BlockSource>) -> Result<UdifMode> {
+    match image::udif::UdifTarget::check(file.clone()) {
+        Ok(()) => Ok(UdifMode::InPlace),
+        Err(Error::ReadOnly { .. }) => image::udif::UdifWriter::check(file).map(UdifMode::Append),
+        Err(other) => Err(other),
+    }
+}
+
+/// What the confirmation should add for the image at `path`, beyond the
+/// volume's own text: how the image is saved when that is not what a person
+/// expects (a compressed DMG appends and never reuses space; a signed one
+/// loses its signature). `None` when there is nothing to add or the image
+/// cannot be written. Opens for reading only.
+#[must_use]
+pub fn image_write_note(path: &Path) -> Option<String> {
+    if write_format(path).ok()? != ImageFormat::Udif {
+        return None;
+    }
+    let file: Arc<dyn BlockSource> = Arc::new(FileSource::open(path).ok()?);
+    let UdifMode::Append(facts) = udif_mode(file).ok()? else {
+        return None;
+    };
+    let mut note = format!(
+        "This disk image is stored {}: each save writes the changed parts again at the end of the \
+         file and does not reuse the old space, so the file grows with every save.",
+        if facts.method == "uncompressed" {
+            "with checksums".to_owned()
+        } else {
+            format!("compressed ({})", facts.method)
+        }
+    );
+    if facts.signed {
+        note.push_str(" Saving removes the image\u{2019}s code signature.");
+    }
+    Some(note)
 }
 
 /// Says whether [`open_image_writable`] would accept the image at `path`, and
@@ -621,14 +685,20 @@ pub fn image_format_writable(format: ImageFormat) -> bool {
 /// file for reading only, so the app can ask before the user is asked to
 /// confirm, and so an image that is refused never gets a write handle.
 pub fn image_write_check(path: &Path) -> Result<ImageFormat> {
-    let format = image::detect(path)?;
+    let format = write_format(path)?;
     match format {
         ImageFormat::Raw => {}
         ImageFormat::Vhd => {
             image::vhd::VhdTarget::check(&FileSource::open(path)?)?;
         }
         ImageFormat::Udif => {
-            image::udif::UdifTarget::check(Arc::new(FileSource::open(path)?))?;
+            udif_mode(Arc::new(FileSource::open(path)?))?;
+        }
+        ImageFormat::SparseImage => {
+            image::sparseimage::SparseImageTarget::check(Arc::new(FileSource::open(path)?))?;
+        }
+        ImageFormat::SparseBundle => {
+            image::sparsebundle::SparseBundleTarget::check(path)?;
         }
         _ => {
             return Err(Error::ReadOnly {
@@ -651,7 +721,16 @@ pub fn image_write_check(path: &Path) -> Result<ImageFormat> {
 ///   reachable ([`VhdTarget`](image::vhd::VhdTarget));
 /// - a UDIF DMG whose chunks are all raw and that carries no checksum: the
 ///   property list and the trailer are never written
-///   ([`UdifTarget`](image::udif::UdifTarget)).
+///   ([`UdifTarget`](image::udif::UdifTarget));
+/// - any other UDIF DMG the engine can store again (zlib, bzip2, LZFSE or LZMA chunks, CRC-32
+///   checksums, a code signature, which is removed): a save writes the changed chunks after the
+///   old data and the new trailer last, so a cut leaves the old image or the new one
+///   ([`UdifWriter`](image::udif::UdifWriter), Y4 F6);
+/// - a sparse image whose disk fits its first band table: bands in place, a new band's table
+///   entry written after its data ([`SparseImageTarget`](image::sparseimage::SparseImageTarget));
+/// - a sparse bundle: band files in place, a new one made as long as the band
+///   ([`SparseBundleTarget`](image::sparsebundle::SparseBundleTarget)); its folder is not opened
+///   as one file.
 ///
 /// Every other image fails with [`Error::ReadOnly`] and a reason ("this image
 /// format is read-only" for a format with no writer). The file is opened with
@@ -659,11 +738,20 @@ pub fn image_write_check(path: &Path) -> Result<ImageFormat> {
 pub fn open_image_writable(path: &Path, start: u64, len: u64) -> Result<Arc<dyn BlockTarget>> {
     // Read-only first: no write handle exists for an image that is refused.
     let format = image_write_check(path)?;
-    let file: Arc<dyn BlockTarget> = Arc::new(FileTarget::open(path)?);
-    let disk: Arc<dyn BlockTarget> = match format {
-        ImageFormat::Vhd => Arc::new(image::vhd::VhdTarget::new(file)?),
-        ImageFormat::Udif => Arc::new(image::udif::UdifTarget::new(file)?),
-        _ => file,
+    // A bundle is a folder of band files: it has no one file to open.
+    let disk: Arc<dyn BlockTarget> = if format == ImageFormat::SparseBundle {
+        Arc::new(image::sparsebundle::SparseBundleTarget::new(path)?)
+    } else {
+        let file: Arc<dyn BlockTarget> = Arc::new(FileTarget::open(path)?);
+        match format {
+            ImageFormat::Vhd => Arc::new(image::vhd::VhdTarget::new(file)?),
+            ImageFormat::Udif => match udif_mode(Arc::new(FileSource::open(path)?))? {
+                UdifMode::InPlace => Arc::new(image::udif::UdifTarget::new(file)?),
+                UdifMode::Append(_) => Arc::new(image::udif::UdifWriter::new(file)?),
+            },
+            ImageFormat::SparseImage => Arc::new(image::sparseimage::SparseImageTarget::new(file)?),
+            _ => file,
+        }
     };
     if start == 0 && len == disk.len() {
         return Ok(disk);
@@ -1102,6 +1190,148 @@ mod tests {
         );
     }
 
+    /// A folder made through `path` in an HFS+ volume that lies inside the image: written with
+    /// the volume's own writer, then found again by a fresh read of the image.
+    fn hfs_plus_through_an_image(path: &Path, volume_len: u64, name: &str) {
+        use crate::fs::hfsplus;
+        use atlas_fs_core::fs::NewTimes;
+
+        let target = open_image_writable(path, 0, volume_len).unwrap();
+        let fs = mount_writable(target, Content::HfsPlus, 0).unwrap();
+        let writer = fs.writer().unwrap();
+        let dir = writer
+            .create_dir(fs.root(), name, &NewTimes::default())
+            .unwrap();
+        writer
+            .create_dir(dir, "inner", &NewTimes::default())
+            .unwrap();
+        writer.close().unwrap();
+        drop(fs);
+        let image = image::open(path).unwrap();
+        let fresh = hfsplus::mount(image.source).unwrap();
+        let found = fresh
+            .lookup(fresh.root(), name)
+            .unwrap()
+            .expect("the folder");
+        assert!(fresh.lookup(found, "inner").unwrap().is_some());
+    }
+
+    #[test]
+    fn an_hfs_plus_volume_is_written_inside_each_new_image_kind() {
+        use crate::fs::hfsplus::test_blank::{Blank, blank};
+        use atlas_dmg::udif::tests::{Block, ChunkSpec, build};
+
+        let volume = blank(&Blank::default());
+        let len = volume.len() as u64;
+        // Compressed DMG (zlib).
+        let dmg = build(
+            &[Block {
+                first: 0,
+                chunks: vec![ChunkSpec::zlib(0, volume.clone())],
+            }],
+            len / 512,
+        );
+        let path = temp_path("hfs-zlib.dmg");
+        std::fs::write(&path, &dmg.bytes).unwrap();
+        hfs_plus_through_an_image(&path, len, "in-a-dmg");
+        std::fs::remove_file(&path).unwrap();
+
+        // Sparse image: 64 KiB bands, only the bands with data stored.
+        let band = 64 * 1024usize;
+        let bands = volume.len().div_ceil(band);
+        assert!(bands <= 1008, "{bands}");
+        let mut image = vec![0u8; 4096];
+        image[..4].copy_from_slice(b"sprs");
+        image[4..8].copy_from_slice(&3u32.to_be_bytes());
+        image[8..12].copy_from_slice(&((band / 512) as u32).to_be_bytes());
+        image[16..20].copy_from_slice(&((volume.len() / 512) as u32).to_be_bytes());
+        let mut slot = 0usize;
+        for (i, chunk) in volume.chunks(band).enumerate() {
+            if chunk.iter().all(|b| *b == 0) {
+                continue;
+            }
+            image[64 + slot * 4..68 + slot * 4].copy_from_slice(&(i as u32 + 1).to_be_bytes());
+            let mut full = chunk.to_vec();
+            full.resize(band, 0);
+            image.extend_from_slice(&full);
+            slot += 1;
+        }
+        let path = temp_path("hfs.sparseimage");
+        std::fs::write(&path, &image).unwrap();
+        hfs_plus_through_an_image(&path, len, "in-a-sparseimage");
+        std::fs::remove_file(&path).unwrap();
+
+        // Sparse bundle: 64 KiB bands, only the bands with data present.
+        use atlas_sparsebundle::sparsebundle::tests::plist_xml;
+        let dir = temp_path("hfs.sparsebundle");
+        std::fs::create_dir_all(dir.join("bands")).unwrap();
+        std::fs::write(
+            dir.join("Info.plist"),
+            plist_xml(&[
+                (
+                    "diskimage-bundle-type",
+                    "<string>com.apple.diskimage.sparsebundle</string>",
+                ),
+                ("bundle-backingstore-version", "<integer>1</integer>"),
+                ("band-size", &format!("<integer>{band}</integer>")),
+                ("size", &format!("<integer>{}</integer>", volume.len())),
+            ]),
+        )
+        .unwrap();
+        std::fs::write(dir.join("token"), b"").unwrap();
+        for (i, chunk) in volume.chunks(band).enumerate() {
+            if chunk.iter().any(|b| *b != 0) {
+                std::fs::write(dir.join("bands").join(format!("{i:x}")), chunk).unwrap();
+            }
+        }
+        hfs_plus_through_an_image(&dir, len, "in-a-sparsebundle");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// How much a compressed DMG grows per folder made inside it, when each folder is its own
+    /// save (the journal flushes on close). Printed, not asserted: it is a measurement for
+    /// the design notes.
+    #[test]
+    #[ignore = "a measurement, prints"]
+    #[allow(clippy::print_stderr)]
+    fn a_compressed_dmg_grows_by_this_much_per_save() {
+        use crate::fs::hfsplus::test_blank::{Blank, blank};
+        use atlas_dmg::udif::tests::{Block, ChunkSpec, build};
+        use atlas_fs_core::fs::NewTimes;
+
+        let volume = blank(&Blank::default());
+        let len = volume.len() as u64;
+        let dmg = build(
+            &[Block {
+                first: 0,
+                chunks: vec![ChunkSpec::zlib(0, volume)],
+            }],
+            len / 512,
+        );
+        let path = temp_path("growth.dmg");
+        std::fs::write(&path, &dmg.bytes).unwrap();
+        let start = dmg.bytes.len() as u64;
+        eprintln!("volume {len} bytes, dmg {start} bytes");
+        for save in 1..=100u32 {
+            let target = open_image_writable(&path, 0, len).unwrap();
+            let fs = mount_writable(target, Content::HfsPlus, 0).unwrap();
+            let writer = fs.writer().unwrap();
+            writer
+                .create_dir(fs.root(), &format!("folder-{save}"), &NewTimes::default())
+                .unwrap();
+            writer.close().unwrap();
+            drop(fs);
+            if matches!(save, 1 | 2 | 10 | 50 | 100) {
+                let now = std::fs::metadata(&path).unwrap().len();
+                eprintln!(
+                    "after {save} saves: {now} bytes ({} per save)",
+                    (now - start) / u64::from(save)
+                );
+            }
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+
     #[test]
     fn dynamic_vhds_and_a_vhd_with_a_wrong_size_are_refused() {
         let data = vec![0u8; 4096];
@@ -1120,7 +1350,7 @@ mod tests {
     }
 
     #[test]
-    fn a_raw_chunk_dmg_is_written_through_and_a_compressed_one_is_refused() {
+    fn a_raw_chunk_dmg_is_written_through_and_a_compressed_one_is_saved_by_appending() {
         use atlas_dmg::udif::tests::{Block, ChunkSpec, build, pattern};
 
         let raw = build(
@@ -1160,10 +1390,37 @@ mod tests {
         );
         let path = temp_path("zlib.dmg");
         std::fs::write(&path, &zlib.bytes).unwrap();
-        assert!(matches!(
-            open_image_writable(&path, 0, 4 * 512),
-            Err(Error::ReadOnly { .. })
-        ));
+        let note = image_write_note(&path).expect("a compressed image has a note");
+        assert!(note.contains("zlib") && note.contains("grows"), "{note}");
+        assert_eq!(image_write_note(&temp_path("raw.dmg")), None);
+        let target = open_image_writable(&path, 0, 4 * 512).unwrap();
+        target.write_at(100, b"changed").unwrap();
+        target.flush().unwrap();
+        drop(target);
+        // The saved image reads back as the disk it was, with the change.
+        let image = image::open(&path).unwrap();
+        let mut disk = vec![0u8; 4 * 512];
+        image.source.read_at(0, &mut disk).unwrap();
+        let mut want = pattern(4 * 512, 3);
+        want[100..107].copy_from_slice(b"changed");
+        assert_eq!(disk, want);
+        // A save that was cut off after the file grew is still a UDIF image, not a raw one.
+        let mut cut = std::fs::read(&path).unwrap();
+        cut.resize(cut.len() + 5000, 0);
+        std::fs::write(&path, &cut).unwrap();
+        assert_eq!(
+            image::detect(&path).unwrap(),
+            ImageFormat::Raw,
+            "the reader's sniff stays cheap"
+        );
+        assert_eq!(image_write_check(&path).unwrap(), ImageFormat::Udif);
+        let target = open_image_writable(&path, 0, 4 * 512).unwrap();
+        drop(target);
+        assert_eq!(
+            std::fs::read(&path).unwrap().len() + 5000,
+            cut.len(),
+            "cut back to the last trailer"
+        );
         std::fs::remove_file(&path).unwrap();
     }
 
@@ -1173,10 +1430,78 @@ mod tests {
             (ImageFormat::Raw, true),
             (ImageFormat::Vhd, true),
             (ImageFormat::Udif, true),
+            (ImageFormat::SparseImage, true),
+            (ImageFormat::SparseBundle, true),
             (ImageFormat::Vhdx, false),
         ] {
             assert_eq!(image_format_writable(format), writable, "{format:?}");
         }
+    }
+
+    #[test]
+    fn a_sparse_image_is_written_and_one_with_a_second_band_table_is_refused() {
+        // 4 bands of 1 KiB; band 2 stored.
+        let mut bytes = vec![0u8; 4096];
+        bytes[..4].copy_from_slice(b"sprs");
+        bytes[4..8].copy_from_slice(&3u32.to_be_bytes());
+        bytes[8..12].copy_from_slice(&2u32.to_be_bytes());
+        bytes[16..20].copy_from_slice(&8u32.to_be_bytes());
+        bytes[64..68].copy_from_slice(&2u32.to_be_bytes());
+        bytes.extend(std::iter::repeat_n(0x11u8, 1024));
+        let path = temp_path("w.sparseimage");
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(image_write_check(&path).unwrap(), ImageFormat::SparseImage);
+        let target = open_image_writable(&path, 0, 4096).unwrap();
+        target.write_at(3000, b"new band").unwrap();
+        target.write_at(1030, b"in place").unwrap();
+        target.flush().unwrap();
+        drop(target);
+        let image = image::open(&path).unwrap();
+        let mut disk = vec![0u8; 4096];
+        image.source.read_at(0, &mut disk).unwrap();
+        assert_eq!(&disk[3000..3008], b"new band");
+        assert_eq!(&disk[1030..1038], b"in place");
+        assert_eq!(disk[1100], 0x11);
+        // More bands than the first header holds.
+        bytes[16..20].copy_from_slice(&(2048u32 * 1009).to_be_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+        let Err(Error::ReadOnly { reason }) = image_write_check(&path) else {
+            panic!("a sparse image of two band tables was not refused with ReadOnly");
+        };
+        assert!(reason.contains("first header"), "{reason}");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_sparse_bundle_is_written_through_its_folder() {
+        use atlas_sparsebundle::sparsebundle::tests::plist_xml;
+        let dir = temp_path("w.sparsebundle");
+        std::fs::create_dir_all(dir.join("bands")).unwrap();
+        let info = plist_xml(&[
+            (
+                "diskimage-bundle-type",
+                "<string>com.apple.diskimage.sparsebundle</string>",
+            ),
+            ("bundle-backingstore-version", "<integer>1</integer>"),
+            ("band-size", "<integer>4096</integer>"),
+            ("size", "<integer>16384</integer>"),
+        ]);
+        std::fs::write(dir.join("Info.plist"), &info).unwrap();
+        std::fs::write(dir.join("token"), b"").unwrap();
+        assert_eq!(image_write_check(&dir).unwrap(), ImageFormat::SparseBundle);
+        let target = open_image_writable(&dir, 0, 16384).unwrap();
+        target.write_at(5000, b"band one").unwrap();
+        target.flush().unwrap();
+        drop(target);
+        let image = image::open(&dir).unwrap();
+        let mut got = [0u8; 8];
+        image.source.read_at(5000, &mut got).unwrap();
+        assert_eq!(&got, b"band one");
+        assert_eq!(
+            std::fs::read(dir.join("Info.plist")).unwrap(),
+            info.as_bytes()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
