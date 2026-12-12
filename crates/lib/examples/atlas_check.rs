@@ -898,6 +898,7 @@ fn run(args: &Args) -> Result<bool, String> {
                     | Content::Btrfs
                     | Content::Cramfs
                     | Content::Squashfs
+                    | Content::Littlefs
                     | Content::Ntfs
             )
         })

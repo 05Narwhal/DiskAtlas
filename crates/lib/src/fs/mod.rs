@@ -50,6 +50,7 @@ pub use atlas_fat as fat;
 pub use atlas_hfs as hfs;
 pub use atlas_hfsplus as hfsplus;
 pub use atlas_iso9660 as iso9660;
+pub use atlas_littlefs as littlefs;
 pub mod native;
 pub mod pending;
 #[cfg(test)]
@@ -96,6 +97,8 @@ mod hfsplus_tests;
 mod iso9660_fuzz_seeds;
 #[cfg(test)]
 mod iso9660_tests;
+#[cfg(test)]
+mod littlefs_tests;
 #[cfg(test)]
 mod squashfs_tests;
 #[cfg(test)]

@@ -656,6 +656,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-littlefs"
+version = "26.1.0-a"
+dependencies = [
+ "atlas-fs-core",
+]
+
+[[package]]
 name = "atlas-luks"
 version = "26.0.3-a"
 dependencies = [
@@ -2229,6 +2236,7 @@ dependencies = [
  "atlas-hfs",
  "atlas-hfsplus",
  "atlas-iso9660",
+ "atlas-littlefs",
  "atlas-luks",
  "atlas-ntfs",
  "atlas-partition",

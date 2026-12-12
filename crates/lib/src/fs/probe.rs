@@ -64,6 +64,8 @@ pub enum Content {
     Cramfs,
     /// A SquashFS 4 image.
     Squashfs,
+    /// A littlefs 2 volume (a microcontroller's flash).
+    Littlefs,
     /// A LUKS1 or LUKS2 encrypted volume. Mounts as a container holding one
     /// locked volume.
     Luks,
@@ -98,6 +100,7 @@ impl Content {
             Self::Btrfs => "Btrfs",
             Self::Cramfs => "cramfs",
             Self::Squashfs => "SquashFS",
+            Self::Littlefs => "littlefs",
             Self::Luks => "LUKS",
             Self::BitLocker => "BitLocker",
             Self::Udf => "UDF",
@@ -199,6 +202,10 @@ pub static PROBES: &[Probe] = &[
         name: "squashfs",
         check: check_squashfs,
     },
+    Probe {
+        name: "littlefs",
+        check: check_littlefs,
+    },
 ];
 
 /// Reads the first [`PROBE_BYTES`] of `source` (one read) and names its
@@ -289,6 +296,9 @@ pub fn mount(source: Arc<dyn BlockSource>, content: Content) -> Result<Option<Mo
             source,
         )?)))),
         Content::Squashfs => Ok(Some(Mount::Volume(Arc::new(crate::fs::squashfs::mount(
+            source,
+        )?)))),
+        Content::Littlefs => Ok(Some(Mount::Volume(Arc::new(crate::fs::littlefs::mount(
             source,
         )?)))),
         Content::Apfs => Ok(Some(Mount::Container(apfs::mount(source)?))),
@@ -478,6 +488,25 @@ fn check_cramfs(head: &[u8], _len: u64) -> Option<Content> {
         .then_some(Content::Cramfs)
 }
 
+/// littlefs: the superblock entry (name tag `0x0ff`, then `littlefs`) at byte 4 of block 0 or of
+/// block 1, whose size is not known yet, so every power of two the probe bytes reach is tried.
+fn check_littlefs(head: &[u8], _len: u64) -> Option<Content> {
+    let named = |at: usize| {
+        has(head, at.saturating_add(8), b"littlefs")
+            && bytes_at(head, at.saturating_add(4), 4) == Some(&[0xf0, 0x0f, 0xff, 0xf7][..])
+    };
+    let mut block = 128usize;
+    (named(0) || {
+        let mut found = false;
+        while block <= head.len() {
+            found |= named(block);
+            block = block.saturating_mul(2);
+        }
+        found
+    })
+    .then_some(Content::Littlefs)
+}
+
 /// SquashFS: `hsqs` at byte 0 and version 4 at byte 28.
 fn check_squashfs(head: &[u8], _len: u64) -> Option<Content> {
     (has(head, 0, b"hsqs") && has(head, 28, &[4, 0])).then_some(Content::Squashfs)
@@ -568,6 +597,11 @@ mod tests {
                 Content::Squashfs,
                 "squashfs",
                 fixture(&[(0, b"hsqs"), (28, &[4, 0])]),
+            ),
+            (
+                Content::Littlefs,
+                "littlefs",
+                fixture(&[(4, &[0xf0, 0x0f, 0xff, 0xf7]), (8, b"littlefs")]),
             ),
         ]
     }
@@ -729,6 +763,7 @@ mod tests {
             (Content::Iso9660, "ISO 9660"),
             (Content::Cramfs, "cramfs"),
             (Content::Squashfs, "SquashFS"),
+            (Content::Littlefs, "littlefs"),
             (Content::Empty, "Empty"),
             (Content::Unknown, "Unknown"),
         ];
