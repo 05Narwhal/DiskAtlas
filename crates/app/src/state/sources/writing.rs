@@ -367,6 +367,26 @@ pub fn confirm_text_btrfs(label: &str, unmount: Option<&str>) -> (String, String
     )
 }
 
+/// The question and the detail of the alert before writing to a littlefs volume is enabled
+/// (`y4-writers.md` 8.4): every change replaces a whole metadata block or links new blocks in
+/// last, so a disk removed mid-write keeps the folder as it was and nothing needs repairing.
+pub fn confirm_text_littlefs(label: &str, unmount: Option<&str>) -> (String, String) {
+    let mut detail = String::from(
+        "Disk Atlas will change this image or flash dump. Back it up first.\n\n\
+         littlefs keeps the earlier state of a folder if the write is cut off: the change that \
+         was being written is lost, and nothing needs repairing afterwards. A device that mounts \
+         this volume must use littlefs 2.0 or 2.1.",
+    );
+    if let Some(note) = unmount {
+        detail.push_str("\n\n");
+        detail.push_str(note);
+    }
+    (
+        format!("Enable writing to \u{201c}{label}\u{201d}?"),
+        detail,
+    )
+}
+
 /// The question and the detail of the alert before writing to an ext2, ext3 or ext4 volume is
 /// enabled (`y4-writers.md` 5.5): ext3 and ext4 log every change in their journal and ext2 has
 /// none, so the text covers both.
@@ -485,6 +505,8 @@ pub enum VolumeKind {
     ExFat,
     /// UDF: no journal, the volume is marked open while written.
     Udf,
+    /// littlefs: a cut leaves the earlier state.
+    Littlefs,
 }
 
 impl VolumeKind {
@@ -499,6 +521,7 @@ impl VolumeKind {
             "FAT12" | "FAT16" | "FAT32" => Self::Fat,
             "exFAT" => Self::ExFat,
             "UDF" => Self::Udf,
+            name if name.starts_with("littlefs") => Self::Littlefs,
             _ => Self::Hfs,
         }
     }
@@ -518,6 +541,7 @@ pub fn confirm_text_for(label: &str, found: &Preflight) -> (String, String) {
         VolumeKind::Fat => confirm_text_fat(label, "FAT", found.unmount),
         VolumeKind::ExFat => confirm_text_fat(label, "exFAT", found.unmount),
         VolumeKind::Udf => confirm_text_udf(label, found.udf_repair, found.unmount),
+        VolumeKind::Littlefs => confirm_text_littlefs(label, found.unmount),
         VolumeKind::Hfs => confirm_text(label, found.journaled),
     };
     if found.bitlocker {
@@ -673,7 +697,7 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
                 found.refused = refused;
                 found.udf_repair = repair;
             }
-            VolumeKind::Hfs => {}
+            VolumeKind::Littlefs | VolumeKind::Hfs => {}
         }
         return found;
     }

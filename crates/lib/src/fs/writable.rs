@@ -136,6 +136,17 @@ pub const WRITERS: &[WriterRow] = &[
         open_writable: open_fat,
         experimental_note: None,
     },
+    // Y4 B6: littlefs-python (the reference implementation) mounts, reads and walks what the writer
+    // leaves, also after a write cut off at any point. Every pair is written whole to its older
+    // block, so a cut leaves the old pair or the new one.
+    WriterRow {
+        format: "littlefs",
+        content: Content::Littlefs,
+        open_writable: open_littlefs,
+        experimental_note: Some(
+            "littlefs-python has read the images of the test volumes, not those of real devices",
+        ),
+    },
     // Y4 F3: fsck.exfat and Windows' chkdsk (after chkdsk /f for a cut) accept what the writer
     // leaves, on mkfs.exfat images and on Windows-made volumes.
     WriterRow {
@@ -176,6 +187,10 @@ fn open_exfat(target: Arc<dyn BlockTarget>, utc_offset_secs: i32) -> Result<Arc<
 
 fn open_btrfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
     Ok(Arc::new(crate::fs::btrfs::mount_writable(target)?))
+}
+
+fn open_littlefs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
+    Ok(Arc::new(crate::fs::littlefs::mount_writable(target)?))
 }
 
 fn open_ext(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
@@ -893,7 +908,7 @@ mod tests {
             writable_formats(),
             [
                 "HFS", "HFS+", "HFSX", "NTFS", "APFS", "Btrfs", "XFS", "ext", "UDF", "FAT12",
-                "FAT16", "FAT32", "exFAT"
+                "FAT16", "FAT32", "littlefs", "exFAT"
             ]
         );
         for row in WRITERS {
