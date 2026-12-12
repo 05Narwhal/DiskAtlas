@@ -210,15 +210,20 @@ pub enum PlanItem {
 }
 impl AppendPlan {
     pub fn sectors(&self) -> u64;
-    /// Chunks of at most `max_sectors`, in order, each read from its source once (the buffer is reused by the caller's choice: `FnMut(sector, &[u8])`).
-    pub fn stream(&self, max_sectors: u32, sink: &mut dyn FnMut(u64, &[u8]) -> Result<()>) -> Result<()>;
+    /// Chunks of at most `max_sectors`, in order; each source range is read once; a chunk never crosses `commit_sector`.
+    /// `Chunk { sector: u64, data: &[u8] (whole sectors), commit: bool }`: flush (SYNCHRONIZE CACHE) before the first chunk with `commit` set.
+    pub fn stream(&self, max_sectors: u32, sink: &mut dyn FnMut(Chunk<'_>) -> Result<()>) -> Result<()>;
     /// An image: the same chunks through `BlockTarget::write_at` at `sector * sector_size`, a flush before `commit_sector`.
     pub fn write_to(&self, target: &dyn BlockTarget) -> Result<()>;
 }
 // Building one (the change list is recorded on this value, nothing is written until `plan`):
-pub fn mount_append(source: Arc<dyn BlockSource>, last_recorded: u64, next_writable: u64, end: u64) -> Result<UdfAppend>; // an appendable disc: `end` = the disc's last usable sector + 1
-pub fn new_volume(spec: &NewVolume) -> Result<UdfAppend>;   // a blank disc: media (cdr, dvdr, bdr), sector size, capacity, label; its plan starts at sector 0 of the track
-impl UdfAppend { /* create_dir, create_file (a BlockSource for the data), overwrite, rename, remove: FileSystemWrite-like, by node and name */ pub fn plan(self) -> Result<AppendPlan>; }
+pub fn mount_append(source: Arc<dyn BlockSource>, last_recorded: u64, next_writable: u64, end: u64) -> Result<UdfAppend>; // BUILT (X7 session 2): `next_writable` must be above `last_recorded`; `end` = the disc's last usable sector + 1; UDF 2.00+ VAT only (1.50 refused until X7 builds it)
+pub fn new_volume(spec: &NewVolume) -> Result<UdfAppend>;   // NEXT, not built: a blank disc: media (cdr, dvdr, bdr), sector size, capacity, label; its plan starts at sector 0 of the track
+impl UdfAppend {
+    // BUILT: create_dir(parent: NodeId, name, &NewTimes) -> NodeId; create_file(parent, name, Arc<dyn BlockSource>, len, &NewTimes) -> NodeId; volume() -> &Udf (the disc as it is)
+    // NEXT, not built: overwrite, rename, remove
+    pub fn plan(self) -> Result<AppendPlan>;
+}
 ```
 
-A change list is one plan; a single operation is a plan of one. `plan` fails (nothing written) when the plan does not fit before `end`, naming the sectors missing. The plan never reads the disc beyond `last_recorded` and never writes below `first_sector`. For a sparable (CD-RW, DVD-RW) or any rewritable disc there is no plan: `mount_writable` writes in place (whole packets for sparable media), and F7 hands it a `BlockTarget` over the drive.
+A change list is one plan; a single operation is a plan of one. `plan` fails (nothing written) with `Error::NoSpace { needed, free, what }` (bytes) when the plan does not fit before `end`. **Status: the VAT row of the release bar is NOT passing yet** (X7's Open block lists what is missing); F8 can code against the shape above, which only grows (overwrite, rename, remove, `new_volume`). The plan never reads the disc beyond `last_recorded` and never writes below `first_sector`. For a sparable (CD-RW, DVD-RW) or any rewritable disc there is no plan: `mount_writable` writes in place (whole packets for sparable media), and F7 hands it a `BlockTarget` over the drive.

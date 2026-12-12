@@ -302,3 +302,44 @@ Gates: `atlas-udf` `cargo test --release` 43 pass, 3 ignored (519 s); clippy `--
 NEXT: X7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X7 -Resume)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## X7: UDF write-once and sparable, session 2 (2026-12-12): sparable written, the append plan, the first VAT writer
+
+Resumed after the previous session (X7 session 1, committed, worktrees clean; `atlas-udf` `y4-x` at `d524536`). No trailer in any commit. Advisor: moment 1 (plan: sparable first, publish the plan's type, VAT second), moment 3 twice (sparable, then the VAT commit); both reviews found real problems, listed below. Details and measurements: the design's "Changes during build" (X7 session 2).
+
+Done (engine, `atlas-udf` `y4-x`):
+- **Sparable (CD-RW, DVD-RW) volumes are written in place, a whole packet at a time** (`write/packet.rs`; X4's writer unchanged on top). Tests (`write/tests_sparable.rs`): every standard operation on a medium that fails any write that is not whole packets, X4's crash cuts (Fail, DropSilently, TearSector) on `cdrw-empty`, `dvdrw-empty` (new fixtures, fresh `mkudffs`) and the kernel-written `cdrw`, `dvdrw`; a partial write across two packets; a hand-made orphan entry is still a leak. Outside: kernel read-only mount and `udfinfo` CLEAN on engine-written copies; **kernel read-write mount** of an engine-written copy writes a file, a folder and a removal, sparing tables byte-equal after, our check clean on the result.
+- **Found and fixed**: `mkudffs` puts `*UDF Non-Allocatable Space` in the system stream directory's embedded data; the mount only counted the directory's own block, so every `mkudffs` sparable volume looked leaked and was refused. The mount now walks the stream directory's records. (A first fix, an exemption of empty entries, was rejected in review: it hid real leaks.)
+- **The append plan** (`write/plan.rs`: `AppendPlan`, `PlanItem`, `Chunk`; `stream`, `write_to`, `validate`) and its shape published in `lane-f.md` (corrected after review to what the code is).
+- **The VAT append writer** (`write/vat.rs`: `mount_append`, `UdfAppend::{create_dir, create_file, plan}`; 2.00+ VAT): new files and folders and a second change list on the first, an existing folder rewritten, the new VAT as the last sector. Tests (`write/tests_vat.rs`): seven write-once images read back; a cut after every sector of the plan opens at the old VAT, the whole plan at the new; a second plan; a plan may not start on the old VAT's entry. Outside (`check-linux`, kernel read-only mount with `lastblock` and `udfinfo`): CLEAN with files equal on cdr, dvdr, vat-cdr-2.00, vat-bdr-2.60, after one and after two change lists.
+- App: the writer row's comments say sparable is written (`crates/lib/src/fs/writable.rs`; no behaviour change: the app's write check goes through `mount_writable`).
+
+Gates: `atlas-udf` `cargo test --release` on `cfeda48`: 52 pass, 5 ignored, doctest 1 pass (531 s); clippy `--all-targets --all-features -D warnings` and `--lib` with no features clean; fmt clean; `atlas-udf` `main` fast-forwarded to `cfeda48`; app `cargo fmt --all`, `cargo clippy -p disk-atlas-lib -p disk-atlas --all-targets --all-features -D warnings` clean, `cargo test -p disk-atlas-lib --lib udf` 5 pass. **Not run this session**: the `udf_write` fuzz (no VAT or sparable seed yet) and the outside cut images for the new volumes (Open).
+
+**The VAT row is NOT passing the release bar.** Missing, in the order to do them:
+
+**Open.**
+- missing: **file data is recorded through the VAT, one entry per block** (the table grows 4 bytes per data block and every session rewrites it whole; the reader refuses a VAT over 64 MiB, about 32 GiB of data; a 25 GB BD-R burns up to about 48 MB of VAT per session). Fix first: data in the physical partition with long ADs (partition reference = the physical map), only entries and folder blocks in the VAT, confirmed with a kernel mount; check what `Scan::run` does with a block in a partition not in its `parts` list (`mount_append` passes only the virtual partition); reuse a rewritten folder's old virtual blocks; parse the names into the `HashSet` when a folder is read (the rule-11 item for this path) -> X7
+- missing: our check for VAT volumes (scan damage, the VAT header's counts against the scan, unique IDs, link counts, every live entry inside the partition and at or below the last recorded sector, no physical block mapped twice), run on every VAT test image and cut image, with a negative control -> X7
+- unverified: the kernel and `udfinfo` have only seen a VAT embedded in its entry; an image whose table exceeds one block (about 450 entries or more) must be written and checked outside -> X7
+- missing: the VAT cuts through `run_crash_cuts` in all three modes with the judge (disc opens, our check clean, tree equals the old in full or the new), not only prefixes -> X7
+- missing: overwrite, rename and remove as appends, the 1.50 VAT form, `new_volume` for a blank disc, the VAT writer fuzz target (`udf_write` with VAT seeds), outside cut images for the VAT and for the sparable volumes (`outside_cut_images` on `cdrw-empty`, `dvdrw-empty`, then `lin-cuts.sh`), a sparable seed in the `udf_write` fuzz and 10 minutes of it -> X7
+- unverified: a write on a sparable volume with a remapped packet (session 1's variant; `packet.rs` says writes follow the remap, no test shows it) -> X7
+- unverified: "previous VAT ICB" in the new VAT's header is the old entry's physical block; no other implementation's reading of it was seen -> X7
+- unverified: "no whole VAT" is a generic corrupt error; F8 has to tell a cut first burn from damage -> X7
+- missing: `BlockTarget::set_len` in `atlas-fs-core` (a VAT image file must end at its VAT; the plan's `end_sector` says where; request in `lane-f.md`) -> F
+- missing: deleted name records are never compacted or reused (rewritable and sparable volumes only) -> X7
+- unverified: each in-place UDF operation opens and closes the volume and each create looks the name up in the whole folder: not timed against rule 11 -> X7
+- unverified: `check` does not verify FID tag locations, the head-in-one-sector rule or the multiple-of-4 implementation-use length of records other systems made (any new rule run first against every reference volume as a control) -> X7
+- unverified: a metadata partition whose mirror holds its own copy, a second integrity descriptor in the extent and the "metadata partition full" message are refused or written, not exercised -> X7
+- unverified: the sidebar mark keyed by source id is not driven in the app -> Z
+- missing: Delete to the bin of a UDF (or FAT, exFAT) volume on Windows needs the user's SID in a `BinContext` the app never builds -> F4
+- unverified: the optical guard (`write_offer` and `write_target` return `None` for an optical disk) has no test -> F8
+- unverified: no Windows 2.60 volume and no `mkudffs` 2.50 or 2.60 volume with a metadata partition -> hand-check
+- missing: renaming a file that has several names is refused, as Julian chose -> Julian e1211150435dc1
+- note: `atlas-udf`'s README still says "Read-only" under its limits (stale since X4) -> X7
+
+```
+NEXT: X7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X7 -Resume)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```

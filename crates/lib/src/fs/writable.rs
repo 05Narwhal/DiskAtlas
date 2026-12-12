@@ -104,8 +104,8 @@ pub const WRITERS: &[WriterRow] = &[
             "Linux's e2fsck has been run on test images only, not on real disks",
         ),
     },
-    // Y4 X4: UDF 1.02 to 2.60 on rewritable media and images. Write-once (VAT) and sparable
-    // volumes, strategy 4096 and a volume another system left open stay read-only.
+    // Y4 X4, X7: UDF 1.02 to 2.60 on rewritable media and images, sparable (CD-RW, DVD-RW) images
+    // included, written a whole packet at a time. Write-once (VAT) volumes, strategy 4096 and a volume another system left open stay read-only here.
     WriterRow {
         format: "UDF",
         content: Content::Udf,
@@ -731,7 +731,7 @@ pub fn ext_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result
     atlas_ext::write_check(source)
 }
 
-/// Why the UDF volume in `source` cannot be written (write-once or sparable media, an unknown
+/// Why the UDF volume in `source` cannot be written (write-once media, an unknown
 /// revision, a volume another system left open, damage the writer cannot account for), by
 /// reading only: mounting writes nothing. `Ok(true)` when writing can be turned on but the
 /// volume was left open by Disk Atlas (a cut during a write), so it is repaired before the first
