@@ -373,9 +373,10 @@ pub fn confirm_text_btrfs(label: &str, unmount: Option<&str>) -> (String, String
 pub fn confirm_text_littlefs(label: &str, unmount: Option<&str>) -> (String, String) {
     let mut detail = String::from(
         "Disk Atlas will change this image or flash dump. Back it up first.\n\n\
-         littlefs keeps the earlier state of a folder if the write is cut off: the change that \
-         was being written is lost, and nothing needs repairing afterwards. A device that mounts \
-         this volume must use littlefs 2.0 or 2.1.",
+         If the write is cut off, the volume keeps the state from before the change or after it, \
+         and nothing needs repairing: a move that was interrupted is finished the next time \
+         anything writes to the volume (a device's own littlefs may hide one name next to it until \
+         then). The device must use littlefs 2.0 or 2.1.",
     );
     if let Some(note) = unmount {
         detail.push_str("\n\n");
