@@ -343,3 +343,41 @@ Gates: `atlas-udf` `cargo test --release` on `cfeda48`: 52 pass, 5 ignored, doct
 NEXT: X7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X7 -Resume)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## X7: UDF write-once and sparable, session 3 (2026-12-12): file data in the physical partition, the VAT check, the cuts
+
+Resumed after session 2 (hand-off committed, worktrees clean; `atlas-udf` `y4-x` at `cfeda48`). No trailer in any commit. Advisor: moment 1 (the order of the six steps; stop-and-ask if the kernel refused data in the physical partition: it did not), moment 3 once; the review found three real gaps, all fixed (below). Details and measurements: the design's "Changes during build" (X7 session 3).
+
+Done (engine, `atlas-udf` `y4-x`, fast-forwarded into `main` at `fbd2265`):
+- **File data is recorded in the physical partition with long ADs** (partition reference = the physical map); the VAT holds only entries and folder blocks. The kernel (`check-linux.sh udf --expect`: read-only mount with `lastblock`, `udfinfo`, every file compared) is CLEAN on cdr, dvdr, vat-cdr-2.00, vat-bdr-2.60 after one and after two change lists, and on 1000-name images (`x4-x7-many-*`: a table of several blocks below its entry, a folder of nine blocks). Images and script: `X:\disk-atlas-testing\y4-x\x7\out2`, `out3`, `lin-vat.sh`.
+- A rewritten folder keeps its virtual blocks (surplus unmapped); a folder's names are read once when it is loaded (no per-create lookup; 1000 creates in 1 ms, asserted under 2 s), compared folded like `Udf::lookup` (found in review: the first version was case-sensitive); `plan` fails `NoSpace` past the partition (it saturated to block 0), `mount_append` refuses a position before the partition; the scan marks the physical partition.
+- **`check_append`** (our check for write-once volumes, `write/vat.rs`): tree damage, table entries inside the partition, live virtual blocks mapped and at or below the VAT's entry, no physical block used twice (entries, folder blocks and data), **no data block shared by two files** (found in review), header counts against the walk, unique IDs, link counts; old copies are not a leak. **Control: clean on all seven `mkudffs` and kernel write-once images and on ours after one and two change lists.** Negative controls: six hand-made damages each fail with their own message.
+- **Crash cuts** (`tests_vat_check.rs`): Fail, DropSilently and TearSector on cdr, vat-dvdr, vat-bdr-2.60, the disc opening as the old or the new tree **in full** (`verify` exact; found in review: the first judge allowed extra names and proved nothing; it now has negative controls) with the check clean; the sector-granular prefix cuts run the check too.
+
+Gates: `atlas-udf` `cargo test --release --all-features` 56 pass, 6 ignored, doctest 1 pass (401 s) before the review fixes, then `tests_vat*` (10 pass) after; clippy `--all-targets --all-features -D warnings` and `--lib` with no features clean; fmt clean. App: see the end of this entry. **Not run this session**: the `udf_write` fuzz, outside images for the sparable and cut cases.
+
+**The VAT row is NOT passing the release bar yet.**
+
+**Open.**
+- missing: overwrite, rename and remove on a write-once volume as appends (overwrite: new data and the entry moved to a new place under the same virtual block; remove: the name record dropped from its folder, a link count patched for a file with other names; rename: a remove and an add, a moved folder's parent record and the two parents' link counts) with the check and the cuts on each -> X7
+- missing: the 1.50 VAT form (`mount_append` refuses it), `new_volume` for a blank disc (the layout `mkudffs --media-type=cdr|dvdr|bdr` makes, measured first), the `udf_write` fuzz with VAT and sparable seeds and 10 minutes of it, outside cut images for the VAT and the sparable volumes (`outside_cut_images`, then `lin-cuts.sh`) -> X7
+- unverified: how Windows reads data recorded through long ADs into the physical partition (no write-once image mounts there): Julian's disc check at the end, and OSTA's text on whether it is allowed for a file in the virtual partition was not at hand -> hand-check
+- unverified: a write on a sparable volume with a remapped packet (`packet.rs` says writes follow the remap, no test shows it) -> X7
+- unverified: "previous VAT ICB" in the new VAT's header is the old entry's physical block; no other implementation's reading of it was seen -> X7
+- unverified: "no whole VAT" is a generic corrupt error; F8 has to tell a cut first burn from damage -> X7
+- missing: `BlockTarget::set_len` in `atlas-fs-core` (a VAT image file must end at its VAT; request in `lane-f.md`) -> F
+- missing: deleted name records are never compacted or reused (rewritable and sparable volumes only) -> X7
+- unverified: each in-place UDF operation (X4's writer) opens and closes the volume and each create looks the name up in the whole folder: not timed against rule 11 (fixed and timed for the VAT path only) -> X7
+- unverified: `check` (in-place) does not verify FID tag locations, the head-in-one-sector rule or the multiple-of-4 implementation-use length of records other systems made (any new rule run first against every reference volume as a control) -> X7
+- unverified: a metadata partition whose mirror holds its own copy, a second integrity descriptor in the extent and the "metadata partition full" message are refused or written, not exercised -> X7
+- unverified: a file larger than about 114 GB needs more long ADs than one entry holds (the plan fails cleanly); not exercised -> X7
+- unverified: the sidebar mark keyed by source id is not driven in the app -> Z
+- missing: Delete to the bin of a UDF (or FAT, exFAT) volume on Windows needs the user's SID in a `BinContext` the app never builds -> F4
+- unverified: the optical guard (`write_offer` and `write_target` return `None` for an optical disk) has no test -> F8
+- unverified: no Windows 2.60 volume and no `mkudffs` 2.50 or 2.60 volume with a metadata partition -> hand-check
+- missing: renaming a file that has several names is refused, as Julian chose -> Julian e1211150435dc1
+
+```
+NEXT: X7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X7 -Resume)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
