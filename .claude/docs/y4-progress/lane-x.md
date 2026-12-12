@@ -418,7 +418,7 @@ Done (engine, `atlas-udf` `y4-x`, fast-forwarded into `main` at `9dffebe`):
 - unverified: no Windows 2.60 volume and no `mkudffs` 2.50 or 2.60 volume with a metadata partition -> hand-check
 - unverified: the sidebar mark keyed by source id is not driven in the app; Delete to the bin on a UDF volume in the running app -> Z
 - unverified: the optical guard (`write_offer` and `write_target` return `None` for an optical disk) has no test -> F8
-- settled: renaming a file that has several names stays refused (Julian, e1211150435dc1)
+- missing: renaming a file that has several names is refused, as Julian chose (removing one name works) -> Julian e1211150435dc1
 
 ```
 NEXT: X7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X7 -Resume)
