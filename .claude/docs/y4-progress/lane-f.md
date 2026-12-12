@@ -281,3 +281,35 @@ Resumed after a session that ended without a hand-off: its `UdifWriter` (committ
 NEXT: F7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F7)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## F7: `atlas-optical` (2026-12-13), PARTLY DONE: slice 1 of 3, hand-off before the transports
+
+The unit is larger than one session (the advisor planned it in three slices, each committed). Done: **slice 1**. The crate is `atlas-optical` (new repo at `Libraries\Rust\atlas-optical`, branch `y4-f` in the sibling worktree `atlas-optical-y4f`, fast-forwarded into `main` at `85ded12`; version `26.1.0-a`, GPL-3.0-or-later, README with a feature table, CHANGELOG, no app dependency, no `unsafe` yet). Decisions and the one assumption that must be checked are under `design/y4-writers.md` "Changes during build" (the F7 block).
+
+- `mmc`: every command block the design lists (INQUIRY, TUR, REQUEST SENSE, READ CAPACITY, READ (10), WRITE (10), SYNCHRONIZE CACHE, GET CONFIGURATION, GET EVENT STATUS NOTIFICATION, READ DISC and TRACK INFORMATION, MODE SENSE and SELECT (write parameters page), RESERVE TRACK, CLOSE TRACK SESSION, SET CD SPEED, SET STREAMING, PREVENT ALLOW, START STOP UNIT) and the hostile parsers for the answers; `sense` (fixed and descriptor formats); `media` (nine kinds with their write model and unit size); `Drive` (`state()` with `label()` "Blank DVD+R" / "DVD+R, 1.2 GB free, appendable", `can_write()`, `read`, `write`, `sync`, `close`, `prevent_removal`, `eject`, `source()` as a `BlockSource`; bounded busy polls).
+- **Emulated drive** (`testkit`): DVD+R, DVD+RW, DVD-RW, DVD-RAM and BD-RE, as a `Transport`; write cache, cuts with three fates, finalize, tray lock, no-disc, a drive that cannot write. CD-R, CD-RW, DVD-R and BD-R are **refused** until slice 2 models them (the advisor: an emulator that does not model each media's rules makes every test pass and the real disc come out wrong).
+- Tests: 10 unit (command layouts, a ROM drive that lists write profiles is not a burner, lying lengths, every prefix and byte flip of valid answers) and 10 on the emulator (state labels, next-address and unit-padding rules, finalize, tray lock, BD-RE alignment, `DriveSource` for any byte range, **a cut before every command of a three-chunk burn (7 commands) with each of three fates, 24 runs, the disc always on a unit boundary and still writable** (these check the emulator's own padding model, not a drive)). `cargo clippy --all-targets --features testkit,fuzzing -D warnings` and `--lib` clean, `cargo fmt` clean. The `mmc_parse` fuzz target is written (`fuzz/`), **not run** (Linux nightly, slice 3).
+- Advisor: two calls this session (after the reading; at the commit). The first set the slices, the emulator-as-`Transport` rule, the burner-from-write-features rule, the padding trap, and the non-admin listing and measurement plan below. The second found the lane-X request in the wrong file, the cut-run count, and the emulator's READ DISC INFORMATION session fields (fixed: an empty last session counts, the last-session status has its own codes), and listed the items below.
+
+### F7's question on the plan (for lane X and F8)
+
+`AppendPlan::stream` flushes (SYNCHRONIZE CACHE) before `commit_sector`. On DVD±R and BD-R the drive pads the last write unit when it flushes (MMC-6 as read, not measured), so a flush at an unaligned `commit_sector` moves the next writable address, and the VAT items land at the padded address, not the planned one. Needed from lane X before F8's end-to-end burn can pass: the plan's `commit_sector` and `end_sector` aligned to the media's write unit (a `mount_append` input `unit: u32`: 1 for CD, 16 for DVD, 32 for BD; the plan pads with zeros before the VAT), **or** F8's burner skips the mid-plan flush on sequential media. F7 recommends the first: the padding costs at most one unit and the commit order stays checkable. Also open for X: whether the last recorded address (which `mount_recorded` wants as the VAT ICB's sector) is the padded end on a real drive.
+
+### Left for the next sessions of F7
+
+0. From the commit-time review: `WriteParams::select_data` sets Track Mode 1 (audio with pre-emphasis); a CD data track is 4 or 5 (derive it from the write type in slice 2; harmless on DVD and BD). A cut mid-unit (`Survive::Prefix`) must leave a DVD ECC block or BD cluster unreadable (a medium error), not half old and half new: decide per media and model it, so the "opens at its last whole VAT" bar tests a state a real disc can be in.
+
+1. **Slice 2** (the media rules, then the burn): CD-R (link blocks, TAO gaps, reserved tracks, session lead-in and lead-out sizes), CD-RW (32-block packets), DVD-R (incremental, RESERVE TRACK), BD-R (SRM, 32-block clusters) in the emulator; `DriveTarget: BlockTarget` for overwrite media (whole 32-block packets for CD-RW sparable); the burn session that streams an `AppendPlan` (lock the tray, SET CD SPEED / SET STREAMING to the highest speed, write parameters, write in `max_transfer` chunks, flush before the commit chunk, close, unlock), its cut tests on every media, a dev-dependency test with `atlas-udf` once `new_volume` exists.
+2. **Slice 3** (platforms): `transport/windows.rs` (SPTD on `\\.\CdRomN`; adapter alignment mask and `MaximumTransferLength` from `StorageAdapterProperty` feed `max_transfer`), `transport/linux.rs` (`SG_IO` on `/dev/sr*`), `transport/macos.rs` (IOKit SCSI task interface: **if it stays a stub, the Open block must say so**), each `unsafe` block with a SAFETY comment and advisor moment 3; read-only measurements (INQUIRY, GET CONFIGURATION, READ CAPACITY) on a mounted ISO's virtual `\\.\CdRomN` as non-admin and through the admin runner (answers "needs administrator?"), and over `SG_IO` on the `wsl --mount --bare` VHD's `/dev/sdX`; the burner flag on `DeviceInfo` (`windows.rs`, `sysfs.rs`, `mounts.rs`; a path that needs no admin, cached per device and media change) and the crate in the workspace and app `Cargo.toml`; the 10-minute fuzz run in WSL.
+
+**Open.**
+- unverified: no real or virtual optical drive was reached: the transports are not written, the sense codes and the "sync pads the unit, the padded end is the last recorded address" rule are from MMC-6 as read, not measured -> F7
+- unverified: the CD-R link blocks and TAO gaps, CD-RW packets, DVD-R incremental and BD-R SRM rules are not in the emulator yet -> F7
+- unverified: the `mmc_parse` fuzz target was not run -> F7
+- missing: `new_volume` and the unit-aligned plan in `atlas-udf` (see "F7's question on the plan") -> X7
+- unverified: the emulator's answers were checked against my reading of MMC-6 and the advisor's, not a real drive; a cut mid-unit leaves a mix of old and new blocks, which a real DVD or BD would not read -> F7
+
+```
+NEXT: F7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F7 -Resume)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```

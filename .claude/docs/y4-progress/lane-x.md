@@ -460,3 +460,7 @@ Done (engine, `atlas-udf` `y4-x`, fast-forwarded into `main` at `8d5103c`):
 NEXT: X7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X7 -Resume)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## Requests from lane F (F7, 2026-12-13)
+
+- **The append plan and the media's write unit (for X7's `AppendPlan`).** F7's emulated drive pads the last write unit when it flushes (DVD±R 16 blocks, BD-R 32; MMC-6 as read, not measured), so a SYNCHRONIZE CACHE before `commit_sector` at an unaligned address moves the next writable address and the VAT lands at the padded address. Please make the plan's `commit_sector` and `end_sector` multiples of the media's unit (a `mount_append` input `unit: u32`, 1 for CD, 16 for DVD, 32 for BD; pad with zeros before the VAT), or tell F7 to skip the mid-plan flush on sequential media. Detail: `lane-f.md`, "F7's question on the plan". Also useful to F8: `new_volume` (not built).
