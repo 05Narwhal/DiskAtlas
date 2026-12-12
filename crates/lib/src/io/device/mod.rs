@@ -366,7 +366,8 @@ pub fn mount(volume: &Path) -> Result<PathBuf> {
 }
 
 /// A byte range of a physical disk opened for reading and writing, as a
-/// [`BlockTarget`]. Writes must be sector-aligned in offset and length.
+/// [`BlockTarget`]. On Windows writes must be sector-aligned in offset and length (the helper widens
+/// them); on Linux and macOS any write is taken and the partial sectors at its ends are patched.
 #[derive(Debug)]
 pub struct WritableDevice {
     inner: WritableInner,

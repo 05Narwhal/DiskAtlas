@@ -28,6 +28,8 @@ mod codec;
 mod frame;
 mod messages;
 
+#[cfg(unix)]
+pub(crate) use client::write_aligned;
 pub use client::{Closer, HelperSession, RemoteDevice, RemoteTarget};
 pub use codec::{Decoder, Encoder};
 pub use frame::{Frame, read_frame, write_frame};

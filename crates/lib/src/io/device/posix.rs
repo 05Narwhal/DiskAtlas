@@ -149,6 +149,8 @@ pub(super) struct Writable {
     geometry: Geometry,
     start: u64,
     len: u64,
+    /// Held across one read-modify-write of a partial sector.
+    lock: std::sync::Mutex<()>,
 }
 
 impl Writable {
@@ -168,13 +170,32 @@ impl Writable {
         read_range(&self.file, range, self.start, offset, buf)
     }
 
-    /// Writes `buf` at `offset` of the range. Offset and length must be
-    /// multiples of the sector size; the write never leaves the range.
+    /// Writes `buf` at `offset` of the range, at any offset and length: a
+    /// partial sector at either end is read, patched and written back
+    /// (`write_aligned`, the helper's tested widening), under one lock so
+    /// that two writers cannot patch the same sector at once. The write never
+    /// leaves the range.
     pub(super) fn write_at(&self, offset: u64, buf: &[u8]) -> Result<()> {
         check_range(offset, buf.len(), self.len)?;
         if buf.is_empty() {
             return Ok(());
         }
+        let _one_at_a_time = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::ipc::write_aligned(
+            offset,
+            buf,
+            self.geometry.sector_size,
+            self.len,
+            |at, out| self.read_at(at, out),
+            |at, bytes| self.write_sectors(at, bytes),
+        )
+    }
+
+    /// Writes whole sectors at a sector-aligned `offset` of the range.
+    fn write_sectors(&self, offset: u64, buf: &[u8]) -> Result<()> {
         let len = u64::try_from(buf.len()).unwrap_or(u64::MAX);
         let write_error = |e| Error::io(IoContext::Write { offset, len }, e);
         let sector = u64::from(self.geometry.sector_size);
@@ -235,6 +256,7 @@ pub(super) fn open_writable(path: &Path, start: u64, len: u64) -> Result<Writabl
         geometry,
         start,
         len,
+        lock: std::sync::Mutex::new(()),
     })
 }
 

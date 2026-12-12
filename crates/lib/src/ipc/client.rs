@@ -692,7 +692,7 @@ where
 /// or the end is read with `read`, patched and written back; the aligned
 /// middle goes out in chunks. The range must lie within `size`, which must be
 /// a multiple of `sector_size`; both are checked here.
-fn write_aligned<R, W>(
+pub(crate) fn write_aligned<R, W>(
     offset: u64,
     buf: &[u8],
     sector_size: u32,

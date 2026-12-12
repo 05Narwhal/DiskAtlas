@@ -323,7 +323,7 @@ pub(super) fn list() -> Result<Vec<DeviceInfo>> {
             listed.push((dev, info));
         }
     }
-    listed.sort_by(|a, b| a.0.cmp(&b.0));
+    listed.sort_by_key(|a| a.0);
     Ok(listed.into_iter().map(|(_, info)| info).collect())
 }
 

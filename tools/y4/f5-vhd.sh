@@ -21,7 +21,7 @@ case ${1:-} in
 make)
     VHD=$2; RAW=/var/tmp/y4-f5/f5-vhd.raw
     mkdir -p /var/tmp/y4-f5; rm -f "$RAW"; truncate -s 256M "$RAW"
-    sgdisk -q -o -U "$F5_GUID" -n 1:2048:+96M -t "1:$GPT_BASIC" -n 2:0:-1M -t "2:$GPT_LINUX" "$RAW" >/dev/null
+    sgdisk -o -U "$F5_GUID" -n 1:2048:+96M -t "1:$GPT_BASIC" -n 2:0:-1M -t "2:$GPT_LINUX" "$RAW" >/dev/null
     LOOP=$(losetup -P --find --show "$RAW")
     mkfs.fat -F 32 -s 1 -n F5VHD "${LOOP}p1" >/dev/null && mkfs.ext4 -q -F -L F5VHD "${LOOP}p2"
     rc=$?; losetup -d "$LOOP"

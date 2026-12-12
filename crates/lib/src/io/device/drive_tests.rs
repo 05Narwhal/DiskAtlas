@@ -165,12 +165,16 @@ fn write_all(fs: &dyn FileSystem) {
         .create_file(fs.root(), "gone.txt", &mut &b"bye"[..], 3, &times, &mut go)
         .unwrap();
     w.remove(gone).unwrap();
-    let report = w.check().unwrap();
-    assert!(
-        report.problems.is_empty(),
-        "our check: {:?}",
-        report.problems
-    );
+    // HFS (the classic format) has no volume check yet: that one answer is fine, any other is not.
+    match w.check() {
+        Ok(report) => assert!(
+            report.problems.is_empty(),
+            "our check: {:?}",
+            report.problems
+        ),
+        Err(crate::error::Error::Unsupported(_)) => {}
+        Err(e) => panic!("our check: {e}"),
+    }
     w.close().unwrap();
 }
 
@@ -184,6 +188,7 @@ fn assert_read_back(fs: &dyn FileSystem) {
 
 /// Run with the volume unmounted: the whole path, then the read-back.
 #[test]
+#[allow(clippy::print_stderr)] // the progress line f5-drive.sh reads
 #[ignore = "needs a device: tools/y4/f5-drive.sh in WSL as root"]
 fn y4_f5_every_writer_through_a_device() {
     let dev = checked_device();
@@ -205,6 +210,8 @@ fn y4_f5_every_writer_through_a_device() {
         container.close().unwrap();
         let again = writable::mount_apfs_writable(target).unwrap();
         assert_read_back(&*again.volume(0).unwrap());
+        // A writable mount marks the container in use until it is closed.
+        again.close().unwrap();
         return;
     }
     let fs = writable::mount_writable(Arc::clone(&target), content, 0).unwrap();

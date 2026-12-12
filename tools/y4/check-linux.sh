@@ -389,7 +389,14 @@ PY
         ;;
     apfs)
         need apfsck
-        run apfsck -cw "$DEV"
+        # `apfsck -c` also reports a stale block zero ("the filesystem was not unmounted cleanly"); Julian decided
+        # (y3-apfs-write.md A3, e11300708519b6) that block 0 is never rewritten, so that one line is accepted and
+        # nothing else is: `-w` (all warnings) must be silent, and `-cw` may say only that line.
+        run apfsck -w "$DEV"
+        echo "--- apfsck -cw $DEV"
+        apfsck -cw "$DEV" >"$TMP/out" 2>&1
+        head -n 50 "$TMP/out"
+        if grep -qv '^Block zero: the filesystem was not unmounted cleanly\.$' "$TMP/out"; then fail "apfsck -cw reports more than the accepted block 0 line"; fi
         [ -z "$EXPECT" ] || die "no outside APFS reader: --expect is not available for apfs"
         ;;
     *) die "unknown format: $FMT" ;;
