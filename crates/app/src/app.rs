@@ -350,7 +350,9 @@ impl Workspace {
         let quick_look = cx.new(|cx| QuickLook::new(listing.clone(), cx));
         let details =
             cx.new(|cx| Details::new(listing.clone(), quick_look.clone(), transfers.clone(), cx));
-        let close_guard = confirm_quit_while_copying(transfers.clone(), window, cx);
+        let sources_of_listing = listing.read(cx).sources().clone();
+        let close_guard =
+            confirm_quit_while_copying(transfers.clone(), sources_of_listing, window, cx);
         // The details pane opens as the saved default says, and its preview well follows the
         // selection.
         let details_visible = layout.read(cx).details_open();
@@ -1445,28 +1447,65 @@ impl Render for Workspace {
     }
 }
 
-/// Closing the window with a copy running asks once ("A copy is still running. Quit anyway?").
-/// A second close while the question is open is ignored. "Quit anyway" cancels the copy, so the
-/// job removes the file being written, and quits.
+/// Closing the window with a copy running, or with changes to a SquashFS or cramfs image not
+/// applied yet, asks once ("A copy is still running. Quit anyway?"). A second close while the
+/// question is open is ignored. "Quit anyway" cancels the copy, so the job removes the file being
+/// written, drops the unapplied changes (the images stay as they are on disk) and quits.
 fn confirm_quit_while_copying(
     transfers: Entity<Transfers>,
+    sources: Entity<crate::state::sources::Sources>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> CloseGuard {
     let asking = Rc::new(Cell::new(false));
     let guard: CloseGuard = Rc::new(move |window, cx| {
-        // One queue serves every window: only the last main window's close ends a copy.
-        if !transfers.read(cx).busy() || crate::views::aux_window::main_count(cx) > 1 {
+        // One queue serves every window: only the last main window's close ends a copy. The
+        // pending changes belong to this window's sources.
+        let copying = transfers.read(cx).busy() && crate::views::aux_window::main_count(cx) <= 1;
+        let (changes, images) = sources.read(cx).pending_total();
+        if !copying && changes == 0 {
             return crate::views::aux_window::close_from_system(window, cx);
         }
         if asking.replace(true) {
             return false;
         }
+        let plural = |n: usize| if n == 1 { "" } else { "s" };
+        let unapplied = format!(
+            "{changes} change{} to {images} image{} {} not applied yet and would be lost. \
+             The image{} stay{} as {} on disk.",
+            plural(changes),
+            plural(images),
+            if changes == 1 { "is" } else { "are" },
+            plural(images),
+            if images == 1 { "s" } else { "" },
+            if images == 1 { "it is" } else { "they are" },
+        );
+        let (title, detail, keep) = match (copying, changes > 0) {
+            (true, true) => (
+                "A copy is still running and changes are not applied. Quit anyway?",
+                format!(
+                    "The file being copied is left out. Files already copied stay where they \
+                     are. {unapplied}"
+                ),
+                "Keep working",
+            ),
+            (true, false) => (
+                "A copy is still running. Quit anyway?",
+                "The file being copied is left out. Files already copied stay where they are."
+                    .to_owned(),
+                "Keep copying",
+            ),
+            _ => (
+                "Changes are not applied yet. Quit anyway?",
+                unapplied,
+                "Keep working",
+            ),
+        };
         let answer = window.prompt(
             PromptLevel::Warning,
-            "A copy is still running. Quit anyway?",
-            Some("The file being copied is left out. Files already copied stay where they are."),
-            &["Quit anyway", "Keep copying"],
+            title,
+            Some(&detail),
+            &["Quit anyway", keep],
             cx,
         );
         let asking = Rc::clone(&asking);

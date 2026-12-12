@@ -63,6 +63,8 @@ pub struct StatusBar {
     thumbnails: Entity<Thumbnails>,
     /// The fork question above the footer.
     strip: Entity<ForkStrip>,
+    /// The changes of a SquashFS or cramfs image waiting for Apply, above the footer.
+    pending: Entity<crate::components::pending_bar::PendingBar>,
     /// The password question of an encrypted archive above the footer.
     password: Entity<PasswordStrip>,
     /// For the "Opening ..." line while an archive opens.
@@ -109,6 +111,8 @@ impl StatusBar {
         let details_at = Rc::new(Cell::new(Bounds::default()));
         let strip = cx.new(|cx| ForkStrip::new(transfers.clone(), window, cx));
         let password = cx.new(|cx| PasswordStrip::new(sources.clone(), window, cx));
+        let pending = cx
+            .new(|cx| crate::components::pending_bar::PendingBar::new(listing.clone(), window, cx));
         let panel =
             cx.new(|cx| DetailsPanel::new(transfers.clone(), Rc::clone(&details_at), window, cx));
         Self {
@@ -117,6 +121,7 @@ impl StatusBar {
             transfers,
             thumbnails,
             strip,
+            pending,
             password,
             sources,
             panel,
@@ -502,6 +507,7 @@ impl Render for StatusBar {
                 .flex_col()
                 .child(self.strip.clone())
                 .child(self.password.clone())
+                .child(self.pending.clone())
                 .child(self.panel.clone())
                 .child(row)
         };

@@ -217,11 +217,24 @@ impl Sources {
     }
 }
 
-#[expect(
-    dead_code,
-    reason = "the pending-changes bar (the next B5 session) calls these; driven by tests now"
-)]
+/// What the pending-changes bar shows for an image under write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingState {
+    /// Changes waiting for Apply.
+    pub count: usize,
+    /// An Apply is building the new image.
+    pub applying: bool,
+}
+
 impl Sources {
+    /// The bar's state for `id`: `None` when it is not a rebuilt image under write, or has no
+    /// changes and no Apply running.
+    pub fn pending_state(&self, id: SourceId) -> Option<PendingState> {
+        let count = self.pending_changes(id)?;
+        let applying = self.write_busy.contains(&id);
+        (count > 0 || applying).then_some(PendingState { count, applying })
+    }
+
     /// The number of changes waiting for Apply on `id`, `None` when it is not a rebuilt image
     /// under write (the pending-changes bar shows itself for `Some`).
     pub fn pending_changes(&self, id: SourceId) -> Option<usize> {
@@ -230,6 +243,17 @@ impl Sources {
             .rebuild
             .as_ref()
             .map(|view| view.pending())
+    }
+
+    /// The changes waiting for Apply on every image under write, and how many images hold them
+    /// (the quit question).
+    pub fn pending_total(&self) -> (usize, usize) {
+        self.writing
+            .values()
+            .filter_map(|writing| writing.rebuild.as_ref())
+            .map(|view| view.pending())
+            .filter(|n| *n > 0)
+            .fold((0, 0), |(changes, images), n| (changes + n, images + 1))
     }
 
     /// The text of the question before Apply.

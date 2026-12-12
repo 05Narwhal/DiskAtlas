@@ -1,0 +1,371 @@
+// Disk Atlas - A cross-platform filesystem explorer.
+//
+// Copyright (C) 2026 Julian A. Loy.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//
+// See the LICENSE file for the full license text.
+
+//! The pending-changes bar (`y4-writers.md` 8.3, Y4 B5): a SquashFS or cramfs image under write
+//! is rebuilt, not changed in place, so what the user did waits as a list until **Apply** builds
+//! the new image (or **Discard** forgets it). The bar sits above the footer like the fork and
+//! password strips and shows while the folder listed belongs to such an image with changes
+//! recorded or an Apply running.
+//!
+//! Apply and Discard both ask first, in the bar itself (the question, what an Apply does, Cancel
+//! first). The bar takes the keyboard for the question and gives it back when it goes; Escape
+//! cancels it. Everything it does goes through [`Sources`]; nothing here touches a disk.
+//!
+//! The action's label is data ([`ACTION`]) so the disc **Burn** of lane F can use the same bar.
+
+use std::time::Instant;
+
+use gpui::{
+    Animation, AnimationExt as _, Context, Entity, FocusHandle, IntoElement, Render, SharedString,
+    Subscription, Window, div, prelude::*, px, relative,
+};
+
+use crate::components::copy_ui::outline_button;
+use crate::components::picker_bar::primary_frame;
+use crate::components::sidebar::tooltip;
+use crate::keymap::{COPY_STRIP, controls, transfers as actions};
+use crate::state::listing::Listing;
+use crate::state::sources::{PendingState, SourceId, Sources};
+use crate::theme::{
+    Theme, metrics, motion,
+    scale::{radius, space, text},
+};
+
+/// The button that carries the changes out.
+const ACTION: &str = "Apply";
+
+/// What the bar is asking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    Apply(SourceId),
+    Discard(SourceId),
+}
+
+/// The bar. One per explorer window.
+pub struct PendingBar {
+    listing: Entity<Listing>,
+    sources: Entity<Sources>,
+    discard: FocusHandle,
+    apply: FocusHandle,
+    cancel: FocusHandle,
+    confirm: FocusHandle,
+    asking: Option<Ask>,
+    /// Whether the bar was showing at the last change, to slide it in once.
+    shown: bool,
+    /// Where the keyboard was before a question took it.
+    previous: Option<FocusHandle>,
+    entrance: Option<motion::Entrance>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl PendingBar {
+    /// The bar of the window that lists `listing`.
+    pub fn new(listing: Entity<Listing>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let sources = listing.read(cx).sources().clone();
+        let subscriptions = vec![
+            cx.observe_in(&sources, window, |this, _, window, cx| {
+                this.changed(window, cx)
+            }),
+            cx.observe_in(&listing, window, |this, _, window, cx| {
+                this.changed(window, cx)
+            }),
+        ];
+        Self {
+            listing,
+            sources,
+            discard: cx.focus_handle().tab_stop(true),
+            apply: cx.focus_handle().tab_stop(true),
+            cancel: cx.focus_handle().tab_stop(true),
+            confirm: cx.focus_handle().tab_stop(true),
+            asking: None,
+            shown: false,
+            previous: None,
+            entrance: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// The image the window lists and what waits on it.
+    fn state(&self, cx: &gpui::App) -> Option<(SourceId, PendingState)> {
+        let source = self.listing.read(cx).location()?.source();
+        Some((source, self.sources.read(cx).pending_state(source)?))
+    }
+
+    fn holds_focus(&self, window: &Window) -> bool {
+        [&self.discard, &self.apply, &self.cancel, &self.confirm]
+            .iter()
+            .any(|handle| handle.is_focused(window))
+    }
+
+    /// Sources or the listing changed: slide in or out, and drop a question about an image that
+    /// has nothing waiting any more (the window moved on, or Apply ended).
+    fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state(cx);
+        let showing = state.is_some();
+        if let Some(ask) = self.asking {
+            let still = state.is_some_and(|(source, now)| {
+                let id = match ask {
+                    Ask::Apply(id) | Ask::Discard(id) => id,
+                };
+                id == source && !now.applying
+            });
+            if !still {
+                self.end_ask(window);
+            }
+        }
+        if showing && !self.shown {
+            self.entrance = Some(motion::Entrance::new(
+                motion::FOLDER_SLIDE,
+                motion::STANDARD,
+                Instant::now(),
+                motion::reduced(cx),
+            ));
+        }
+        self.shown = showing;
+        cx.notify();
+    }
+
+    fn start_ask(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asking.is_none() {
+            self.previous = window.focused(cx);
+        }
+        self.asking = Some(ask);
+        self.entrance = Some(motion::Entrance::new(
+            motion::FOLDER_SLIDE,
+            motion::QUICK,
+            Instant::now(),
+            motion::reduced(cx),
+        ));
+        // Cancel first: Enter on the question never does the harder thing.
+        window.focus(&self.cancel);
+        cx.notify();
+    }
+
+    fn end_ask(&mut self, window: &mut Window) {
+        self.asking = None;
+        if let Some(previous) = self.previous.take()
+            && self.holds_focus(window)
+        {
+            window.focus(&previous);
+        }
+    }
+
+    fn cancel_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_ask(window);
+        cx.notify();
+    }
+
+    fn confirm_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ask) = self.asking else { return };
+        self.end_ask(window);
+        self.sources.update(cx, |sources, cx| match ask {
+            Ask::Apply(id) => sources.apply_changes(id, cx),
+            Ask::Discard(id) => sources.discard_changes(id, cx),
+        });
+        cx.notify();
+    }
+}
+
+fn changes_text(count: usize) -> String {
+    format!("{count} change{}", if count == 1 { "" } else { "s" })
+}
+
+impl Render for PendingBar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some((source, state)) = self.state(cx) else {
+            return div().into_any_element();
+        };
+        let colors = Theme::get(cx).colors;
+        let reduced = motion::reduced(cx);
+
+        let frame = self
+            .entrance
+            .and_then(|entrance| entrance.at(Instant::now()));
+        if frame.is_some() {
+            window.request_animation_frame();
+        }
+        let (offset, opacity) = frame.unwrap_or((0.0, 1.0));
+        let row = div()
+            .id("pending-bar")
+            .relative()
+            .top(px(offset))
+            .opacity(opacity)
+            .flex_none()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(space::S12)
+            .pl(metrics::ROW_INSET + metrics::ROW_PADDING)
+            .pr(metrics::ROW_PADDING)
+            .py(space::S8)
+            .border_t_1()
+            .border_color(colors.line)
+            .bg(colors.well)
+            .text_size(text::SMALL.size)
+            .text_color(colors.ink)
+            .whitespace_nowrap();
+
+        if state.applying {
+            // The build runs on the background executor; the bar shows that it is working.
+            let band = div()
+                .absolute()
+                .top_0()
+                .h_full()
+                .w(relative(metrics::BUSY_BAR_BAND))
+                .rounded(radius::mark())
+                .bg(colors.ink3);
+            let band = if reduced {
+                band.left(relative((1.0 - metrics::BUSY_BAR_BAND) / 2.0))
+                    .into_any_element()
+            } else {
+                band.with_animation(
+                    "pending-bar-busy",
+                    Animation::new(motion::BUSY_PASS).repeat(),
+                    |band, t| {
+                        let travel = 1.0 + metrics::BUSY_BAR_BAND;
+                        band.left(relative(-metrics::BUSY_BAR_BAND + t * travel))
+                    },
+                )
+                .into_any_element()
+            };
+            return row
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(format!("Applying {}\u{2026}", changes_text(state.count))),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .overflow_hidden()
+                        .flex_none()
+                        .w(px(120.))
+                        .h(px(3.))
+                        .rounded(radius::mark())
+                        .bg(colors.line)
+                        .child(band),
+                )
+                .into_any_element();
+        }
+
+        let sources = self.sources.read(cx);
+        match self.asking {
+            Some(Ask::Apply(id)) => {
+                let (title, detail) = sources.apply_question(id).unwrap_or_default();
+                let full = SharedString::from(format!("{title} {detail}"));
+                let cancel = outline_button("pending-cancel", "Cancel", &self.cancel, &colors)
+                    .on_action(cx.listener(|this, _: &controls::Press, window, cx| {
+                        this.cancel_ask(window, cx);
+                    }))
+                    .on_click(cx.listener(|this, _, window, cx| this.cancel_ask(window, cx)));
+                let confirm = primary_frame("pending-confirm", ACTION, &self.confirm, &colors)
+                    .cursor_pointer()
+                    .on_action(cx.listener(|this, _: &controls::Press, window, cx| {
+                        this.confirm_ask(window, cx);
+                    }))
+                    .on_click(cx.listener(|this, _, window, cx| this.confirm_ask(window, cx)));
+                row.key_context(COPY_STRIP)
+                    .on_action(cx.listener(|this, _: &actions::CancelAsk, window, cx| {
+                        this.cancel_ask(window, cx);
+                    }))
+                    .child(
+                        div()
+                            .id("pending-question")
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .tooltip(move |_, cx| tooltip(full.clone(), cx))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_color(colors.ink2)
+                                    .child(SharedString::from(detail)),
+                            ),
+                    )
+                    .child(cancel)
+                    .child(confirm)
+                    .into_any_element()
+            }
+            Some(Ask::Discard(_)) => {
+                let cancel = outline_button("pending-cancel", "Cancel", &self.cancel, &colors)
+                    .on_action(cx.listener(|this, _: &controls::Press, window, cx| {
+                        this.cancel_ask(window, cx);
+                    }))
+                    .on_click(cx.listener(|this, _, window, cx| this.cancel_ask(window, cx)));
+                let confirm =
+                    outline_button("pending-confirm-discard", "Discard", &self.confirm, &colors)
+                        .on_action(cx.listener(|this, _: &controls::Press, window, cx| {
+                            this.confirm_ask(window, cx);
+                        }))
+                        .on_click(cx.listener(|this, _, window, cx| this.confirm_ask(window, cx)));
+                row.key_context(COPY_STRIP)
+                    .on_action(cx.listener(|this, _: &actions::CancelAsk, window, cx| {
+                        this.cancel_ask(window, cx);
+                    }))
+                    .child(div().flex_1().min_w_0().truncate().child(format!(
+                        "Discard {}? The image on disk stays as it is.",
+                        changes_text(state.count)
+                    )))
+                    .child(cancel)
+                    .child(confirm)
+                    .into_any_element()
+            }
+            None => {
+                let label = sources.write_label(source).unwrap_or_default();
+                let words = SharedString::from(format!(
+                    "{} not applied to {label} yet",
+                    changes_text(state.count)
+                ));
+                let full = words.clone();
+                let discard = outline_button("pending-discard", "Discard", &self.discard, &colors)
+                    .on_action(cx.listener(move |this, _: &controls::Press, window, cx| {
+                        this.start_ask(Ask::Discard(source), window, cx);
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.start_ask(Ask::Discard(source), window, cx);
+                    }));
+                let apply = primary_frame("pending-apply", ACTION, &self.apply, &colors)
+                    .cursor_pointer()
+                    .on_action(cx.listener(move |this, _: &controls::Press, window, cx| {
+                        this.start_ask(Ask::Apply(source), window, cx);
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.start_ask(Ask::Apply(source), window, cx);
+                    }));
+                row.child(
+                    div()
+                        .id("pending-words")
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .tooltip(move |_, cx| tooltip(full.clone(), cx))
+                        .child(words),
+                )
+                .child(discard)
+                .child(apply)
+                .into_any_element()
+            }
+        }
+    }
+}

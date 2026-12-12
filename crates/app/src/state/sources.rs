@@ -61,6 +61,7 @@ use gpui::{
 use std::sync::{Mutex, OnceLock};
 
 mod rebuild;
+pub use rebuild::PendingState;
 mod writing;
 pub use writing::{WriteOffer, bin_context, confirm_text_for, experimental_on, write_error_text};
 

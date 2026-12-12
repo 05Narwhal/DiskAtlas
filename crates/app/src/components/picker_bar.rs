@@ -539,10 +539,15 @@ impl PickerBar {
 
 /// The primary button's frame: filled like the details pane's copy button, so it reads as the
 /// one action. Usable or not, the caller adds the handlers.
-fn primary_frame(label: &'static str, focus: &FocusHandle, colors: &Colors) -> Stateful<Div> {
+pub(crate) fn primary_frame(
+    id: &'static str,
+    label: &'static str,
+    focus: &FocusHandle,
+    colors: &Colors,
+) -> Stateful<Div> {
     let ring = colors.sheet;
     div()
-        .id("picker-primary")
+        .id(id)
         .key_context(BUTTON)
         .track_focus(focus)
         .flex_none()
@@ -578,7 +583,12 @@ impl Render for PickerBar {
             self.flips += 1;
         }
         let (rest, from) = if enabled { (1.0, 0.4) } else { (0.4, 1.0) };
-        let primary = primary_frame(args.mode.button(), &self.primary_focus, &colors);
+        let primary = primary_frame(
+            "picker-primary",
+            args.mode.button(),
+            &self.primary_focus,
+            &colors,
+        );
         let primary = if enabled {
             primary
                 .cursor_pointer()

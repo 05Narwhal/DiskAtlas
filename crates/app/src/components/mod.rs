@@ -39,6 +39,7 @@ pub mod middle_text;
 pub mod modal;
 pub mod pane_resize;
 pub mod path_field;
+pub mod pending_bar;
 pub mod permission;
 pub mod picker_bar;
 pub mod reflow;
