@@ -382,3 +382,39 @@ Gates: `atlas-udf` `cargo test --release --all-features` 56 pass, 6 ignored, doc
 NEXT: X7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X7 -Resume)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## X7: UDF write-once and sparable, session 4 (2026-12-12): overwrite, rename and remove as appends
+
+Resumed after session 3 (hand-off committed, worktrees clean; `atlas-udf` `y4-x` at `370e65e`). No trailer in any commit. Advisor: moment 1 (scope: the three operations only, with the traps below), moment 3 after the commit (below). Scope was cut on purpose: `new_volume`, the 1.50 form and the fuzz seeds were left for the next session. Details: the design's "Changes during build" (X7 session 4).
+
+Done (engine, `atlas-udf` `y4-x`, fast-forwarded into `main` at `7ce9b8f`):
+- **`UdfAppend::{remove, overwrite, rename}`** (`write/vat.rs`). Remove is by `(parent, name)`: the record is dropped from the folder's rewritten bytes (a rewritten folder is compacted: records marked deleted are dropped when it is loaded); a file with other names is written again under the same virtual block with one link less; a file with no name left and an empty folder get their virtual blocks unmapped; link and header counts follow. Overwrite: new data (long ADs in the physical partition, or embedded), the entry again under the same virtual block, the dates given (`patch_entry` takes `NewTimes`). Rename and move: the record moves (own bytes on a move, a rebuilt record for a new name, same target and unique ID), a moved folder's `..` is repointed and both parents' counts change; refused with the list unchanged: a name that exists (folded), a folder into itself or below it, a file with several names (Julian, e1211150435dc1), a node the list already removed. Nodes made by the same list are changed in place (`new_files` is a map by virtual block). Shape published in `lane-f.md` for F8.
+- **Tests** (`write/tests_vat_ops.rs`, 8 + 1 ignored): overwrite, remove, rename and a mixed list on cdr, vat-dvdr and vat-bdr-2.60: our `check_append` clean, the tree equal to the steps exactly, nothing below the plan changed; lists in a row; **the cuts through `run_crash_cuts` in Fail, DropSilently and TearSector** with the exact old-or-new judge (negative controls: the judge fails a plan with a step missing); refusals leave the list as it was (a follow-up list plans clean); staged nodes; a file with two names (a test-only hard link): rename refused, one name removed keeps the other with its bytes, the last removed takes the file. **Kernel** (`lin-vat.sh`: read-only mount with `lastblock`, `udfinfo`, every file against the expectation) CLEAN on the 12 engine-written images (`X:\disk-atlas-testing\y4-x\x7\out4`, 3 media x overwrite, remove, rename, mixed).
+- Gates: `atlas-udf` `cargo test --release --all-features` 66 pass, 7 ignored (529 s), clippy `--all-targets --all-features -D warnings` and `--lib` with no features clean, fmt clean; app: `cargo fmt --all --check` clean, `cargo check --workspace --all-targets` clean, `cargo test -p disk-atlas-lib --lib udf` 5 pass. Not run: the app's clippy and `cargo test --workspace` (no app code changed; `lane-f.md` and the design are the only edits here).
+- **Rule 11 measured, and it fails** (`tests_ops::creating_many_files_is_not_quadratic`, ignored until fixed): the in-place writer (X4's, rewritable and sparable volumes) took 0.05 s for 300 creates and **2 s for 2400**: 8 times the files, 42 times the time. Each create looks the name up through the reader in the whole folder. The VAT path was fixed and timed in session 3 (1000 creates in 1 ms); the in-place path needs the same name cache (a per-folder set kept in the writer, cleared by remove, rename and the replay, extended by create), then the ignore comes off.
+
+**Not done, deliberately** (advisor: cut the scope): `new_volume`, the 1.50 VAT form, the `udf_write` fuzz with VAT and sparable seeds and its 10 minutes, outside cut images (the kernel is not an oracle for a cut VAT disc: it looks for the VAT at the last block it is told, so a disc cut after plain data does not open there by design; our reader searches backwards and judges every cut; for the sparable volumes `outside_cut_images` on `cdrw-empty` and `dvdrw-empty` then `lin-cuts.sh` is still to run).
+
+**The VAT row is NOT passing the release bar yet** (no fuzz over the VAT writer, no new volume, no 1.50 form).
+
+**Open.**
+- missing: the `udf_write` fuzz target reaching the VAT writer (`mount_append` with create, overwrite, rename, remove on a hostile disc) and a sparable seed, then 10 minutes of it in WSL -> X7
+- missing: `new_volume` for a blank disc (measure what `mkudffs --media-type=cdr|dvdr|bdr` lays down first: `udf/desc/` has the descriptor positions), and the 1.50 VAT form (`mount_append` refuses it) -> X7
+- missing: the in-place writer's per-create folder lookup (rule 11 failure above), the test in `tests_ops.rs` is the proof -> X7
+- unverified: outside cut images for the sparable volumes (`outside_cut_images` on `cdrw-empty`, `dvdrw-empty`, `lin-cuts.sh`) and a write on a sparable volume with a remapped packet (`packet.rs` follows the remap; no test shows it) -> X7
+- unverified: "previous VAT ICB" in the new VAT's header is the old entry's physical block; no other implementation's reading of it was seen -> X7
+- unverified: "no whole VAT" is a generic corrupt error; F8 has to tell a cut first burn from damage (an existing variant, not a new one in `atlas-fs-core`) -> X7
+- missing: deleted name records and freed virtual blocks are never reused on the in-place volumes (the VAT path drops deleted records when it rewrites a folder; its table never shrinks and an unmapped virtual block is not reused) -> X7
+- unverified: `check` (in-place) does not verify FID tag locations, the head-in-one-sector rule or the multiple-of-4 implementation-use length of records other systems made (any new rule run first against every reference volume as a control) -> X7
+- unverified: a metadata partition whose mirror holds its own copy, a second integrity descriptor in the extent and the "metadata partition full" message are refused or written, not exercised -> X7
+- unverified: a file larger than about 114 GB needs more long ADs than one entry holds (the plan fails cleanly); not exercised -> X7
+- unverified: how Windows reads data recorded through long ADs into the physical partition (no write-once image mounts there) -> hand-check
+- unverified: no Windows 2.60 volume and no `mkudffs` 2.50 or 2.60 volume with a metadata partition -> hand-check
+- unverified: the sidebar mark keyed by source id is not driven in the app; Delete to the bin on a UDF volume in the running app -> Z
+- unverified: the optical guard (`write_offer` and `write_target` return `None` for an optical disk) has no test -> F8
+- settled: renaming a file that has several names stays refused (Julian, e1211150435dc1)
+
+```
+NEXT: X7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X7 -Resume)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```

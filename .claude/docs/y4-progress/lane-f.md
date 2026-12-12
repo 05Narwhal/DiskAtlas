@@ -223,7 +223,13 @@ pub fn mount_append(source: Arc<dyn BlockSource>, last_recorded: u64, next_writa
 pub fn new_volume(spec: &NewVolume) -> Result<UdfAppend>;   // NEXT, not built: a blank disc: media (cdr, dvdr, bdr), sector size, capacity, label; its plan starts at sector 0 of the track
 impl UdfAppend {
     // BUILT: create_dir(parent: NodeId, name, &NewTimes) -> NodeId; create_file(parent, name, Arc<dyn BlockSource>, len, &NewTimes) -> NodeId; volume() -> &Udf (the disc as it is)
-    // NEXT, not built: overwrite, rename, remove
+    // BUILT (X7 session 4), all by name or node of the disc as it is, and all on the same change list as the creates:
+    //   remove(parent: NodeId, name: &str) -> Result<()>            // a file, or an empty folder; a file with other names keeps them
+    //   overwrite(node: NodeId, Arc<dyn BlockSource>, len, &NewTimes) -> Result<()>   // a file only (IsADirectory otherwise)
+    //   rename(old_parent, old_name, new_parent, new_name) -> Result<()>   // also a move; a file with several names is refused
+    // A node made by this list can be overwritten, renamed (by name), removed; a node removed by the list is NotFound afterwards.
+    // A refusal (NotFound, AlreadyExists, NotEmpty, IsADirectory, a folder into itself) leaves the list as it was.
+    // `volume()` is the disc, not the list: look names up there, not for what the list made (use the NodeIds the creates returned).
     pub fn plan(self) -> Result<AppendPlan>;
 }
 ```
