@@ -262,3 +262,82 @@ fn the_wrong_password_a_read_only_layout_and_luks_in_mount_writable_are_refused(
     assert_eq!(Inner::ExFat.content(), Content::ExFat);
     assert!(fs.writer().is_some());
 }
+
+/// Y4 C5 outside check: our writes on copies of C0's six LUKS images (inner FAT32, exFAT, ext4 and
+/// NTFS), through `mount_luks_writable`, for `y4-c\scripts\c5-luks-check.sh` (`cryptsetup open` in
+/// WSL, the inner checker, SHA-256 of every file written against `<copy>.expect.json`). `Y4_C5_IMAGES`
+/// is the folder of C0's images (read only), `Y4_C5_OUT` the folder the copies go to.
+#[test]
+#[ignore = "writes copies of C0's images: needs Y4_C5_IMAGES and Y4_C5_OUT"]
+fn luks_write_on_images() {
+    use crate::fs::NewTimes;
+    use sha2::{Digest, Sha256};
+    use std::ops::ControlFlow;
+
+    let (Ok(images), Ok(out)) = (std::env::var("Y4_C5_IMAGES"), std::env::var("Y4_C5_OUT")) else {
+        return;
+    };
+    let password = std::env::var("Y4_C5_PASSWORD")
+        .unwrap_or_else(|_| "correct horse battery staple 42".into());
+    let bytes = |n: usize, seed: u8| -> Vec<u8> {
+        (0..n)
+            .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed))
+            .collect()
+    };
+    for (name, format) in [
+        ("l1-xts256", "fat32"),
+        ("l1-xts512", "exfat"),
+        ("l1-essiv", "ext"),
+        ("l2-xts256-pbkdf2", "ntfs"),
+        ("l2-xts512-argon2id", "ext"),
+        ("l2-xts512-4k-exfat", "exfat"),
+        ("l2-xts512-4k-ext4", "ext"),
+    ] {
+        let dst = std::path::Path::new(&out).join(format!("{name}.img"));
+        std::fs::copy(std::path::Path::new(&images).join(format!("{name}.img")), &dst)
+            .expect("copies the image");
+        let target = Arc::new(crate::io::file::FileTarget::open(&dst).expect("opens the copy"));
+        let fs = mount_luks_writable(target, &password, 0).unwrap();
+        let w = fs.writer().expect("a writer");
+        let times = NewTimes::default();
+        let mut go = |_: u64| ControlFlow::Continue(());
+        let dir = w.create_dir(fs.root(), "Written by Disk Atlas", &times).unwrap();
+        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut put = |parent, name: &str, data: Vec<u8>| {
+            let id = w
+                .create_file(parent, name, &mut &data[..], data.len() as u64, &times, &mut go)
+                .unwrap();
+            (id, data)
+        };
+        let (_, note) = put(dir, "note.txt", bytes(30, 1));
+        files.push(("Written by Disk Atlas/note.txt".into(), note));
+        let (_, big) = put(dir, "data.bin", bytes(3 << 20, 2));
+        files.push(("Written by Disk Atlas/data.bin".into(), big));
+        let (over, _) = put(dir, "over.txt", bytes(100, 3));
+        let new = bytes(70_001, 4);
+        w.overwrite(over, &mut &new[..], new.len() as u64, &times, &mut |_| {
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+        files.push(("Written by Disk Atlas/over.txt".into(), new));
+        let (moved, data) = put(dir, "before-rename.txt", bytes(5000, 5));
+        w.rename(moved, dir, "after-rename.txt").unwrap();
+        files.push(("Written by Disk Atlas/after-rename.txt".into(), data));
+        let (gone, _) = put(dir, "gone.txt", bytes(9000, 6));
+        w.remove(gone).unwrap();
+        w.close().unwrap();
+        drop(fs);
+        let entries: Vec<String> = files
+            .iter()
+            .map(|(p, b)| {
+                let hex: String = Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect();
+                format!("{{ \"path\": \"{p}\", \"size\": {}, \"sha256\": \"{hex}\" }}", b.len())
+            })
+            .collect();
+        let json = format!(
+            "{{\n  \"name\": \"c5-{name}\",\n  \"format\": \"{format}\",\n  \"unit\": \"C5\",\n  \"note\": \"{format} written through mount_luks_writable into a copy of {name}\",\n  \"files\": [\n    {}\n  ],\n  \"absent\": [ \"Written by Disk Atlas/gone.txt\", \"Written by Disk Atlas/before-rename.txt\" ]\n}}\n",
+            entries.join(",\n    ")
+        );
+        std::fs::write(dst.with_extension("expect.json"), json).unwrap();
+    }
+}
