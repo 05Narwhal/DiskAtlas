@@ -295,8 +295,6 @@ pub(crate) struct CopyInReport {
     pub skipped_links: u64,
     /// Items left out because a device cannot take their name.
     pub skipped_names: u64,
-    /// Files made by sharing the source's blocks (a copy within one volume that can clone).
-    pub shared: u64,
 }
 
 #[cfg(test)]

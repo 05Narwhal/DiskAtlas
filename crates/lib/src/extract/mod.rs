@@ -241,8 +241,6 @@ pub struct CopySummary {
     pub skipped_system: u64,
     /// Names changed to be legal or unique on the host.
     pub renamed: u64,
-    /// Files of a copy within one volume that share the blocks of their source.
-    pub shared: u64,
     /// The job was cancelled.
     pub cancelled: bool,
     /// Up to [`MAX_FIRST_FAILURES`]: the volume path and the error text.

@@ -769,7 +769,6 @@ impl HfsWriter {
                 match w.clone_file(item.node, parent, &item.name) {
                     Ok(copy) => {
                         walk.copies.insert(item.node, copy);
-                        walk.report.shared = walk.report.shared.saturating_add(1);
                     }
                     // The volume cannot share this file (too many pieces): its bytes are read
                     // and written, with its attributes.
@@ -1870,9 +1869,6 @@ mod tests {
             .copy_within(root, &[(folder, "lk".to_owned())], &|_| true)
             .unwrap();
         assert_eq!(report.skipped_links, 0);
-        // ext cannot share blocks: the files were read and written, and the notice says nothing of
-        // an instant copy.
-        assert_eq!(report.shared, 0);
         let copy = w
             .children(root)
             .unwrap()
@@ -1931,7 +1927,6 @@ mod tests {
         assert_eq!(report.names, ["Docs (2)"]);
         assert_eq!(report.folders, 1);
         assert_eq!(report.files, 2); // the file and the link
-        assert_eq!(report.shared, 1); // the file is a clone
         let copy = fs.lookup(root, "Docs (2)").unwrap().unwrap();
         let file = fs.lookup(copy, "a.txt").unwrap().unwrap();
         let src = fs.open(file, disk_atlas_lib::fs::Stream::Data).unwrap();

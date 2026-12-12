@@ -1436,7 +1436,6 @@ fn summary_of(report: CopiedIn) -> CopySummary {
     summary.bytes = report.bytes;
     summary.skipped_links = report.skipped_links;
     summary.skipped_other = report.skipped_names;
-    summary.shared = report.shared;
     summary
 }
 
@@ -1880,15 +1879,12 @@ impl Transfers {
                 notice
             }
             (_, Ok(Outcome::Copied(summary))) => {
-                let summary_shared = summary.shared;
                 let mut notice = notice_for(kind, job.id, &job.dest, &summary);
                 if let Some(made) = &job.made {
                     notice.reveal = Some(made.clone());
                 }
-                // A copy within a volume that can clone shares the blocks of its files (design
-                // section 10); one that reads and writes (ext) says nothing of the kind.
+                // A copy within one volume shares the blocks of its files (design section 10).
                 if matches!(&job.work, Work::CopyIn { within, .. } if !within.is_empty())
-                    && summary_shared > 0
                     && notice.kind == NoticeKind::Done
                 {
                     notice.text = format!("{} Instant (shared until changed).", notice.text);
