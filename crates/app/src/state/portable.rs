@@ -38,6 +38,8 @@ pub struct CopiedIn {
     pub bytes: u64,
     pub skipped_links: u64,
     pub skipped_names: u64,
+    /// Files that share the blocks of their source.
+    pub shared: u64,
 }
 
 /// How a copy to a device is going, after every chunk sent.
@@ -308,6 +310,7 @@ impl PortableWriter {
             bytes: report.bytes,
             skipped_links: report.skipped_links,
             skipped_names: report.skipped_names,
+            shared: report.shared,
         })
     }
 
@@ -332,6 +335,7 @@ impl PortableWriter {
             bytes: report.bytes,
             skipped_links: report.skipped_links,
             skipped_names: report.skipped_names,
+            shared: report.shared,
         })
     }
 }

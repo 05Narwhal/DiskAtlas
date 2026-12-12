@@ -669,6 +669,7 @@ impl HfsWriter {
             report: CopyInReport::default(),
             total: plans.iter().map(WithinPlan::bytes).sum(),
             progress,
+            copies: std::collections::HashMap::new(),
         };
         self.dirty.store(true, Ordering::Release);
         writer.batch(&mut |w| {
@@ -758,8 +759,18 @@ impl HfsWriter {
                 }) {
                     return Err(Error::Cancelled);
                 }
+                if let Some(&copy) = walk.copies.get(&item.node)
+                    && w.link(copy, parent, &item.name).is_ok()
+                {
+                    // A further name of a hard-linked file: one more name for the copy.
+                    walk.report.files = walk.report.files.saturating_add(1);
+                    return Ok(());
+                }
                 match w.clone_file(item.node, parent, &item.name) {
-                    Ok(_) => {}
+                    Ok(copy) => {
+                        walk.copies.insert(item.node, copy);
+                        walk.report.shared = walk.report.shared.saturating_add(1);
+                    }
                     // The volume cannot share this file (too many pieces): its bytes are read
                     // and written, with its attributes.
                     Err(Error::Unsupported(_)) => {
@@ -795,6 +806,7 @@ impl HfsWriter {
                                 }
                             },
                         )?;
+                        walk.copies.insert(item.node, made);
                         if item.hidden {
                             let _ = w.set_attributes(made, FileAttributes(FileAttributes::HIDDEN));
                         }
@@ -817,7 +829,13 @@ impl HfsWriter {
                     )
                 });
                 match made {
-                    Some(Ok(_)) => walk.report.files = walk.report.files.saturating_add(1),
+                    Some(Ok(link)) => {
+                        walk.report.files = walk.report.files.saturating_add(1);
+                        // The link's owner is kept where the volume has owners (best effort).
+                        if let Some(owner) = item.owner {
+                            let _ = w.set_owner(link, owner.user, owner.group);
+                        }
+                    }
                     Some(Err(Error::Unsupported(_))) | None => {
                         walk.report.skipped_links = walk.report.skipped_links.saturating_add(1);
                     }
@@ -1044,6 +1062,9 @@ struct Within<'a> {
     /// Bytes of the files in the plan, for the progress.
     total: u64,
     progress: &'a dyn Fn(CopyInProgress<'_>) -> bool,
+    /// The copy made of each source file so far: a second name for the same source node (a
+    /// hard link) becomes a second name for the copy, where the volume has hard links.
+    copies: std::collections::HashMap<NodeId, NodeId>,
 }
 
 /// One item of a copy within a volume, read before anything is written.
@@ -1816,6 +1837,65 @@ mod tests {
         assert!(judged.problems.is_empty(), "{:?}", judged.problems);
     }
 
+    /// A copy within an ext volume keeps a hard-linked pair as one file with two names and the
+    /// owner of a symbolic link.
+    #[test]
+    fn copy_within_an_ext_volume_keeps_hard_links_and_link_owners() {
+        use disk_atlas_lib::fs::{LinkKind, NewTimes};
+        use disk_atlas_lib::io::block::{BlockTarget, MemTarget};
+        let target = Arc::new(MemTarget::new(atlas_ext::test_image::fixture("plain")));
+        let ext = atlas_ext::mount_writable(
+            target as Arc<dyn BlockTarget>,
+            atlas_ext::WriteOptions::default(),
+        )
+        .unwrap();
+        let fs: Arc<dyn FileSystem> = Arc::new(ext);
+        let w = HfsWriter::new(Arc::clone(&fs)).unwrap();
+        let wr = fs.writer().unwrap();
+        let t = NewTimes::default();
+        let root = fs.root();
+        let folder = wr.create_dir(root, "lk", &t).unwrap();
+        let body = b"one file";
+        let file = wr
+            .create_file(folder, "a", &mut &body[..], 8, &t, &mut |_| {
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+        wr.link(file, folder, "b").unwrap();
+        let link = wr
+            .create_link(folder, "s", "a", LinkKind::Symlink { directory: false }, &t)
+            .unwrap();
+        wr.set_owner(link, 33, 44).unwrap();
+        let report = w
+            .copy_within(root, &[(folder, "lk".to_owned())], &|_| true)
+            .unwrap();
+        assert_eq!(report.skipped_links, 0);
+        // ext cannot share blocks: the files were read and written, and the notice says nothing of
+        // an instant copy.
+        assert_eq!(report.shared, 0);
+        let copy = w
+            .children(root)
+            .unwrap()
+            .into_iter()
+            .find(|(_, name)| name == "lk (2)")
+            .expect("the copy")
+            .0;
+        let inside: std::collections::HashMap<String, NodeId> = w
+            .children(copy)
+            .unwrap()
+            .into_iter()
+            .map(|(node, name)| (name, node))
+            .collect();
+        assert_eq!(inside.len(), 3);
+        // One inode with two names, not the source's and not two files.
+        assert_eq!(inside["a"], inside["b"]);
+        assert_ne!(inside["a"], file);
+        let owner = fs.metadata(inside["s"]).unwrap().owner.expect("owner");
+        assert_eq!((owner.user, owner.group), (33, 44));
+        let judged = wr.check().unwrap();
+        assert!(judged.problems.is_empty(), "{:?}", judged.problems);
+    }
+
     /// A copy within an APFS volume (the fixture container): a file is cloned, a folder
     /// walked, a link kept, a taken name numbered, and the result is a clean container.
     #[test]
@@ -1851,6 +1931,7 @@ mod tests {
         assert_eq!(report.names, ["Docs (2)"]);
         assert_eq!(report.folders, 1);
         assert_eq!(report.files, 2); // the file and the link
+        assert_eq!(report.shared, 1); // the file is a clone
         let copy = fs.lookup(root, "Docs (2)").unwrap().unwrap();
         let file = fs.lookup(copy, "a.txt").unwrap().unwrap();
         let src = fs.open(file, disk_atlas_lib::fs::Stream::Data).unwrap();
