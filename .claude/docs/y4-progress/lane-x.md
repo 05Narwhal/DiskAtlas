@@ -465,3 +465,41 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 - **The append plan and the media's write unit (for X7's `AppendPlan`).** F7's emulated drive pads the last write unit when it flushes (DVD±R 16 blocks, BD-R 32; MMC-6 as read, not measured), so a SYNCHRONIZE CACHE before `commit_sector` at an unaligned address moves the next writable address and the VAT lands at the padded address. Please make the plan's `commit_sector` and `end_sector` multiples of the media's unit (a `mount_append` input `unit: u32`, 1 for CD, 16 for DVD, 32 for BD; pad with zeros before the VAT), or tell F7 to skip the mid-plan flush on sequential media. Detail: `lane-f.md`, "F7's question on the plan". Also useful to F8: `new_volume` (not built).
 - **Answered (F7, 2026-12-13): `UdfAppend::with_write_unit(16 | 32)` is on `atlas-udf` `main` at `5d8893f`** (commit starts on a unit, VAT table in blocks of its own, zeros between it and the VAT entry, the entry the last sector of a unit; default 1 = the old plan). `y4-x` (at `1c0df60`, `new_volume`) must be rebased onto `main` before X's next fast-forward (the change is in `src/write/vat.rs`: a `unit` field, `to_unit`, the builder, one test in `tests_vat.rs`). `new_volume`'s first plan must take the same unit (a blank DVD or BD burn goes through the same flush). Julian (e12131405075ac): "Leave new_volume to X7".
+
+## X7: UDF write-once and sparable, session 6 (2026-12-13): the 1.50 VAT form
+
+Resumed after session 5 (worktrees clean, hand-off committed; `atlas-udf` `y4-x` at `8d5103c`). No trailer in any commit. Advisor: moment 1 (order: the 1.50 form first and committed, then `new_volume`; check the 1.50 layout against the dump) and moment 3 after the first commit (it came after the commit, as in earlier sessions); the review found a gap in tests and the fuzz, closed below. The session spent its budget on reading and the 1.50 form: **`new_volume` was not started** (the advisor agreed: do not start it without room to finish it).
+
+Done (engine, `atlas-udf` `y4-x`, fast-forwarded into `main` at `90ca58f`):
+- **`mount_append` and the plan write the 1.50 VAT form**: a plain FE of file type 0, the table then the 32-byte identifier (kept from the VAT being replaced) and the previous VAT; no header, so no counts; a volume with extended entries and a 1.50 table is refused. The reader keeps the identifier in `Vat.header`. Details: the design's "Changes during build" (X7 session 6).
+- **Checks**: `vat-cdr-1.50` is in every write-once test list (append, cuts through `run_crash_cuts` in all three modes with the exact judge, overwrite/rename/remove/mixed, the many-names case whose table is several blocks, `write_image`); negative control: an identifier damaged with the tag resealed is not a VAT, the undamaged image opens. **Kernel CLEAN on 37 of 37** engine-written 1.50 images (`y4-x\x7\out8k` and `out9k`, `lin-vat.sh`), the many-names one included. **Fuzz** `udf_append` with the 1.50 volume: 138 556 runs in 621 s, no finding (`fuzz-append6.log`).
+- Docs: README (both VAT forms; "not yet": new volumes), the shape note in `lane-f.md` (`mount_append` takes both forms).
+
+Gates: `atlas-udf` `cargo test --release --all-features` 71 pass, 8 ignored, doctest 1 pass (431 s, run before the last test-list edits; then `tests_vat` 19 pass and `tests_disc` 11 pass after them); clippy `--all-targets --all-features -D warnings` clean, fmt clean (the `--lib` no-features clippy ran before the commit; no library code changed after it). The app is unchanged: `cargo check --workspace --all-targets` clean against `main` at `90ca58f`.
+
+**The VAT row is NOT passing the release bar yet**: `new_volume` (a blank disc) is missing.
+
+Carried items of the prompt, mapped: the X4 ones (deleted records, rule 11 of the in-place path, FID tag locations, the mirror and second integrity descriptor) are session 5's Open items below; "overwrite, rename and remove as appends", "the 1.50 VAT form", "the `udf_write`/VAT fuzz" and "outside cut images for the VAT volumes" are **done** (sessions 4 and 5 and above); the in-place superlinear create is **fixed** (session 5); "cut images for the sparable volumes" are **done** (session 5: kernel CLEAN 72 of 72). The other lines of `open-items.jsonl` for X7 are earlier copies of these.
+
+**Open.**
+- missing: `new_volume` for a blank disc: the layouts are dumped (`y4-x\x7\layout-{cdr,dvdr,bdr}.txt`, `layout.py`; compare field by field against the truncated `udf\vat-*.img`, masking time stamps, uuid and CRCs; gaps are explicit zero chunks because write-once media is written in order); build, then `udfinfo`, a kernel mount with `lastblock`, `check_append`, one `mount_append` plan on top and the kernel again; a cut of a **first** burn must report an unfinished disc (an existing error variant), not damage -> X7
+- unverified: **the write unit**: do a plan's end and its VAT sit on the media's write unit (CD, DVD 16-sector ECC block, BD 32-sector cluster; the truncated `mkudffs` images end on one, the VAT its last sector) as a drive requires? Decides a parameter shared by `new_volume` and the appends; publish it in `lane-f.md` with the plan's shape. Check before `new_volume` -> X7
+- unverified: a write on a sparable volume with a remapped packet (`packet.rs` follows the remap; no test shows it) -> X7
+- unverified: "previous VAT ICB" in the new VAT's header (and the 1.50 tail) is the old entry's physical block; no other implementation's reading of it was seen -> X7
+- unverified: "no whole VAT" is a generic corrupt error; F8 has to tell a cut first burn from damage (an existing variant, not a new one in `atlas-fs-core`) -> X7
+- missing: freed virtual blocks of the VAT path are never reused (its table never shrinks); deleted name records on the in-place volumes are never compacted or reused -> X7
+- missing: a folder that grows beside files with data ends with more extents than its entry holds (1200 files of 3000 bytes in one folder pass, 1600 fail with 'an entry whose descriptor spans more than one sector'); fix: grow the folder into a new contiguous run when the extents run out (records sealed for the new place), then raise the count in `creating_many_files_with_data_is_not_quadratic` -> X7
+- unverified: `check` (in-place) does not verify FID tag locations, the head-in-one-sector rule or the multiple-of-4 implementation-use length of records other systems made (any new rule run first against every reference volume as a control) -> X7
+- unverified: a metadata partition whose mirror holds its own copy, a second integrity descriptor in the extent and the "metadata partition full" message are refused or written, not exercised -> X7
+- unverified: a file larger than about 114 GB needs more long ADs than one entry holds (the plan fails cleanly); not exercised; a folder of 100 000 names was not timed (each in-place operation opens and closes the volume) -> X7
+- missing: `atlas-udf`'s CHANGELOG has no entry for the writers (it stops at 26.0.2-a) -> Z (the release text)
+- unverified: how Windows reads data recorded through long ADs into the physical partition (no write-once image mounts there) -> hand-check
+- unverified: no Windows 2.60 volume and no `mkudffs` 2.50 or 2.60 volume with a metadata partition -> hand-check
+- unverified: the sidebar mark keyed by source id is not driven in the app; Delete to the bin on a UDF volume in the running app -> Z
+- unverified: the optical guard (`write_offer` and `write_target` return `None` for an optical disk) has no test -> F8
+- missing: renaming a file that has several names is refused, as Julian chose (removing one name works) -> Julian e1211150435dc1
+
+```
+NEXT: X7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X7 -Resume)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```

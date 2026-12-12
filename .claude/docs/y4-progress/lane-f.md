@@ -219,7 +219,7 @@ impl AppendPlan {
     pub fn write_to(&self, target: &dyn BlockTarget) -> Result<()>;
 }
 // Building one (the change list is recorded on this value, nothing is written until `plan`):
-pub fn mount_append(source: Arc<dyn BlockSource>, last_recorded: u64, next_writable: u64, end: u64) -> Result<UdfAppend>; // BUILT (X7 session 2): `next_writable` must be above `last_recorded`; `end` = the disc's last usable sector + 1; UDF 2.00+ VAT only (1.50 refused until X7 builds it)
+pub fn mount_append(source: Arc<dyn BlockSource>, last_recorded: u64, next_writable: u64, end: u64) -> Result<UdfAppend>; // BUILT (X7 session 2): `next_writable` must be above `last_recorded`; `end` = the disc's last usable sector + 1; both VAT forms (2.00+, and 1.50: plain entries of file type 0; session 6)
 pub fn new_volume(spec: &NewVolume) -> Result<UdfAppend>;   // NEXT, not built: a blank disc: media (cdr, dvdr, bdr), sector size, capacity, label; its plan starts at sector 0 of the track
 impl UdfAppend {
     // BUILT: create_dir(parent: NodeId, name, &NewTimes) -> NodeId; create_file(parent, name, Arc<dyn BlockSource>, len, &NewTimes) -> NodeId; volume() -> &Udf (the disc as it is)
