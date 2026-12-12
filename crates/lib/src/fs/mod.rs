@@ -42,6 +42,7 @@ mod bin_windows_tests;
 mod bin_xfs_tests;
 #[cfg(test)]
 mod bin_y4_tests;
+pub use atlas_affs as affs;
 pub use atlas_btrfs as btrfs;
 pub use atlas_cramfs as cramfs;
 pub use atlas_exfat as exfat;
@@ -51,7 +52,6 @@ pub use atlas_hfs as hfs;
 pub use atlas_hfsplus as hfsplus;
 pub use atlas_iso9660 as iso9660;
 pub use atlas_littlefs as littlefs;
-pub use atlas_affs as affs;
 pub mod native;
 pub mod pending;
 #[cfg(test)]
@@ -66,6 +66,8 @@ pub use atlas_udf as udf;
 pub use atlas_xfs as xfs;
 pub mod writable;
 
+#[cfg(test)]
+mod affs_tests;
 #[cfg(test)]
 mod apfs_tests;
 #[cfg(test)]
@@ -100,8 +102,6 @@ mod iso9660_fuzz_seeds;
 mod iso9660_tests;
 #[cfg(test)]
 mod littlefs_tests;
-#[cfg(test)]
-mod affs_tests;
 #[cfg(test)]
 mod squashfs_tests;
 #[cfg(test)]
