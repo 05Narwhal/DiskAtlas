@@ -259,3 +259,25 @@ Done apart from the Open block. The earlier session's guard, Linux and macOS lis
 NEXT: F6 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F6)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## F6: compressed DMGs, sparse images and sparse bundles (2026-12-12), DONE
+
+Resumed after a session that ended without a hand-off: its `UdifWriter` (committed in `atlas-dmg-y4f`) was kept and finished; its sparse writer had never been written (`sparseimage.rs` declared a `mod write;` over an empty folder), so both sparse writers are new here. Facts, measurements and the choices are under `design/y4-crypto-images.md` "Changes during build" (the F6 block, 2026-12-12). Julian's answer to e1212190312eef: **single header only**, so a sparse image whose disk needs more than 1008 bands is refused for writing, with a message that says why.
+
+- **`atlas-dmg`** `UdifWriter` (compressed zlib / bzip2 / LZFSE / LZMA chunks, CRC-32 checksums, signature dropped, MD5 refused): changed units are stored again after the old data, behind a copy of the old trailer, the new trailer last. `is_udif` and the cut-off save (valid trailer, then zeros). 84 tests, clippy with and without features clean on Windows and Linux.
+- **`atlas-sparsebundle`** `SparseImageTarget` (band in place; a new band is data first, table entry second; zeros allocate nothing; a full table reuses a free entry after zeroing and flushing it) and `SparseBundleTarget` (band files in place, a missing one created as long as the band; `flush` reaches bands that left the handle cache). An empty bundle `token` is no longer "encrypted". The reader accepts stray bytes after the last mapped slot up to the span of the first header. 53 tests.
+- **App**: `image_format_writable`, `image_write_check`, `open_image_writable` take the three formats (a bundle through its folder); a UDIF that `UdifTarget` refuses goes to `UdifWriter`; `image_write_note` and `Preflight::image_note` add how a DMG is saved to the confirmation; a cut-off DMG save is found on the write path only (`image::detect` stays cheap).
+- **Release bar.** Crash cuts: UDIF (every point of a save), sparse image (four writes, three modes); bundle by hand-built cut states only. Outside checks: 9 DMGs written with 6 saves each, `fstool verify` VALID and `fstool convert` equal to our read-back on all nine, `7z t` Everything is Ok on the two GPT ones (the others fail on the originals too); `fstool convert` of a written sparse image and a written bundle equal to the expected disk (two samples each, one with new bands). Our check of the inner file system: an HFS+ volume written through a zlib DMG, a sparse image and a bundle, found again by a fresh mount. Fuzz, 600 s each in WSL, no artifact: `sparseimage_write` 164,217 runs, `udif_write` 302,476.
+- **Gates (rebased on `dev` 15119f8, the crates' `main` paths):** workspace clippy `--all-targets --all-features -D warnings` clean (its one warning is the `proc-macro-error2` future-incompat note), `-p disk-atlas-lib --lib` clippy clean, `cargo fmt --all --check` clean, `-p disk-atlas-lib --lib` 760 passed, the app test by name passed; both new crates clippy-clean and tested on Linux (WSL), 53 and 83 tests.
+- Advisor: two calls this session (after the reading; at the commit), which found the evicted-band flush, the stray-band refusal after a power cut, the `detect` cost on raw images, the fuzz target that rarely wrote, and the 7z control.
+
+**Open.**
+- unverified: `hdiutil verify` and attaching on a Mac for a saved compressed DMG, a written sparse image and a written bundle (no Mac) -> hand-check
+- unverified: the compressed-DMG confirmation paragraph and an image written in a running window were not looked at (the text is tested, the window is not) -> Z
+- unverified: the sparse bundle has no `CutDevice` coverage (its medium is a folder of files): only the hand-built states a cut can leave are tested -> Z
+- unverified: the Apple targets were not type-checked with the new crates (`sync_dir` is Unix code, compiled and clippy-clean on Linux) -> Z
+
+```
+NEXT: F7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F7)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```

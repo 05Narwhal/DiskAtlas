@@ -595,6 +595,7 @@ dependencies = [
  "bzip2",
  "lzfse_rust",
  "lzma-rs",
+ "lzma-rust2 0.26.0",
  "miniz_oxide 0.8.9",
  "quick-xml 0.41.0",
 ]
