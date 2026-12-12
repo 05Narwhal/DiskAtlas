@@ -217,3 +217,19 @@ The previous U8 session hit the usage limit after reading only (no code); this s
 NEXT: U9 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane U -Unit U9)
 MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 ```
+
+## U9: the website clipping (2026-12-12)
+
+The previous session left nothing (website repo clean, no U9 entry). Cause and fix are in design "Changes during build" (U9).
+
+- **Cause:** the hover pin sat in its chip's flat plane inside the 3D ring; its wide family-name label was sliced where planes cross and overlapped the family chip. **Fix:** the pin is its own plane (sibling, 2.5 rem out along the normal), hangs below the chip, hidden while idle; `Pin` has a `below` prop. Website `main` `e683506`.
+- **Checks:** `yarn lint`, `yarn build` (524 pages) clean; looked at in headless Edge at 1440 and 390 wide (hover ISO 9660: the pin whole below the chip, no overlap). Preview: https://disk-atlas-g1e5h6f20-jl-studios.vercel.app (review filed to Julian). Production left to Z.
+
+**Open.**
+- unverified: Julian's look at the preview on a real GPU (a faint hairline on the family chip in the headless render may be a software artefact) -> Julian review
+- unverified: light theme (the site is dark only) and a real touch device -> none needed
+
+```
+NEXT: Z (when all six lanes are done; lane U has no unit left)
+MODEL: sonnet   ADVISOR: opus   EFFORT: medium
+```
