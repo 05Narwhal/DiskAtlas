@@ -396,3 +396,43 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: E5
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## E5: grown volumes, hard links in a copy, check controls, the app looked at (2026-12-12, session 9 of E5, a resume)
+
+**Found at start.** Session 8 had an entry. `atlas-ext-y4e` held one uncommitted change (`src/write/layout.rs`), the fix for the `resize2fs`-grown refusal that session 8 had listed: a group with no superblock copy has an empty `base` range `s..s`, which `Layout::new` counted as overlapping a flex_bg table crossing its start. Kept and finished. No sibling worktree held anything else.
+
+**Built.** Crate `y4-e` at `9442587` (**not yet fast-forwarded into `main`**, see the end): `layout.rs` (non-empty-range guard in `Layout::new` and `is_metadata`, the error names the group, two unit tests: a table across a copy-less group is accepted, one on a superblock copy is refused); `check.rs` (the root folder had no name in any folder and was never judged: it counts as named once now); `check_tests.rs` (negative controls: two inodes with one `i_block`, a link count that is not the names, a folder with the wrong links). App `e7a58c8`: a hard-linked file met twice in a copy within a volume becomes one more name for the copy (`link`, read-through if the volume refuses), a copied symbolic link keeps its owner (`set_owner`), `shared` count through `CopyInReport`, `CopiedIn`, `CopySummary`; the "Instant (shared until changed)" notice shows only when files were cloned (it said so for ext, which reads and writes). Tests: `copy_within_an_ext_volume_keeps_hard_links_and_link_owners`, `shared` asserted 1 on APFS and 0 on ext.
+
+**Verified.** `mbg2.img` (40 MiB grown to 700 MiB by `resize2fs`): mounts for writing, `xattr_probe` and `ops_probe` seeds 1 and 2: `e2fsck -fn` clean, our check clean, the WSL kernel read 190 listed files, 0 wrong. `bat.sh` (block sizes 2, 8 and 16 KiB, `large_dir`, `ea_inode`, 64-bit, `meta_bg`): `BAT-OK`, check 0 problems on each. Crate: full release suite 112 passed, 1 ignored, 0 failed (1884 s, `full-release10.log`) on the layout fix; after the `check` change and `check_tests`: 97 quick tests passed (`--skip journal_tests`) and `journal_tests` 18 passed (1662 s, `journal11.log`, 19 161 cut images in `cuts11`, judged below). Clippy `--all-features --all-targets` and `--lib` with none, `cargo fmt --check`: clean. App: `copy_within` tests 3 passed, `copy` 25 passed, clippy `-p disk-atlas -p disk-atlas-lib --all-targets -D warnings` clean.
+
+**Driven in the running app** (non-elevated, scratch profile `profiles\y4-e` with `experimental.enabled = true`, a copy of `d4k4` opened with `DISK_ATLAS_OPEN_IMAGE`; driver `X:\disk-atlas-testing\y4-e\e5\drive\e-shot.ps1`, shots in `drive\shots\`): the ext listing, the shaded disk strip, the header "read-only" then "writing on", the volume's context menu with "Enable writing...", the confirmation text (journal and ext2 wording), the toast, a copy of a folder within the volume (1 541 items; `e2fsck -fn` clean afterwards, `big (2)` listed by `debugfs`), dark and light. The "Instant" text seen in that run is the one fixed above (not re-seen after the fix).
+
+**Not done.** Not seen in the window: selection marks, node ids, Properties for a link, the refusal texts (`mmp`, `needs_recovery`, one-group cut image), a copy of a hard-linked pair through the window; Kali's kernel in QEMU for casefold; the `check` negative controls for a folder's shape and an orphan list; crash cuts of the big-replace family; `Ext::orphans()` on a real orphan.
+
+**Advisor.** Moment 1 at the start: the same bug in `is_metadata`, a negative control for the loosened refusal, kernel read-back, not to close the `s_first_meta_bg` item, the gate order, start with the stub. Moment 3: see the line below if it was reached.
+
+**Open.**
+- missing: the cut images of `cuts11` judged by `e2fsck` and our check (`cutsq11.log`) and the fast-forward of `atlas-ext` `main` to `9442587` -> E5
+- missing: a copy within ext does not keep a hard-linked pair when only one name is in the selection or the two names are in different top-level items of a later job (by design: one job, one map); not driven in the window -> E5
+- unverified: the app's move into a project folder shows a refusal where Linux's `mv` copies; per-commit cost of quota charging not measured (rule 5) -> E5
+- unverified: `q1`, `q4`, `p4`, `j3`, `j4k`, `v2` are one-group fixtures (torn superblocks have no backup); remake with two groups or leave listed -> E5
+- unverified: `mmp` writing: no crash cuts through an open on an `mmp` volume, the app's refusal texts and the 11-22 s open not looked at -> E5
+- unverified: ext in the running app: selection marks, node ids, Properties for links, the refusal texts, a copy of a hard-linked pair not looked at (listing, strip, Enable writing, confirmation, copy within the volume, dark and light were) -> E5
+- unverified: casefold volumes written only through `ops.rs` checked with `e2fsck`; Kali's kernel in QEMU not run (the WSL kernel cannot mount casefold) -> E5
+- unverified: our `check` has no negative control for a folder's shape or an orphan list (shared block, link counts, root and the attribute block's owner count have one); it reads through the session's cache -> E5
+- unverified: orphan-file checksum measured with generation 0 only; `Ext::orphans()` lists slots without checking the block checksum, never run on a volume with a real orphan -> E5
+- unverified: attribute values in their own inodes (`ea_inode`: refused on write, read only), `largedir`, `mmp` and block sizes other than 1 and 4 KiB in the reader; `meta_bg` with `s_first_meta_bg` above 0 (the `resize2fs` image is `^meta_bg`) and 64 KiB-block folders never exercised on a real image (2, 8 and 16 KiB, `large_dir`, `ea_inode`, 64-bit with 128-byte inodes and `meta_bg` as made by `mke2fs` ran in `bat.sh`) -> E5
+- unverified: crash cuts for a big replace on a small journal, a shrinking replace, an inline replace, a cut inside `Session::open`'s finishing, multi-transaction streamed creation, `make_file`'s failure tail, finishing an orphan-file entry, an open on an `mmp` volume -> E5
+- unverified: `extra_isize` of new inodes is 32; a first write beyond byte 60 goes straight to extents (kernel not measured) -> E5
+- unverified: shared bigalloc clusters of node and data kept on release; unwritten bigalloc extents converted on one image; an attribute block assumed to start its cluster -> E5
+- unverified: larger kernel-written journals (wrapped, revokes), journals on bigalloc, 64 KiB blocks or a journal inode of several extents -> E5
+- unverified: 1 KiB-block volumes of 1 GiB made by `mke2fs` 1.47.4 have a 1 MiB orphan file this WSL kernel refuses to mount; kernel checks there need `-E orphan_file_size=256k`, smaller images or Kali's kernel -> E5
+- unverified: the app's `fuzz/ext_mount` target ran 301 s (16 998 runs, no finding) in a WSL copy of the worktree with the atlas paths turned into `/mnt/x/` (`fuzzapp.sh`); the fuzz crate in the repo still has Windows paths only -> hand-check
+- unverified: the `needs_recovery`-not-recoverable refusal text and the `noof-replayed.img` refusal text not looked at -> E5
+- unverified: one-group volumes have no superblock backup; Julian's hand-check of the app's refusal on such a cut image (`X:/disk-atlas-testing/y4-e/e4/cuts/`) -> hand-check
+- unverified: Julian's relicensing request for existing atlas-* crates: Z lists them and gets his OK before Publish -> Z
+
+```
+NEXT: E5
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
