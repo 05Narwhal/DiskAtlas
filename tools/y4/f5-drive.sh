@@ -100,7 +100,7 @@ run_case() { # the fields of one CASES line
         # read-back after a fresh mount stands for it.
         expect=(--expect "$WORK/f5-$name.expect.json"); [ "$fmt" = apfs ] && expect=()
         if bash "$HERE/check-linux.sh" "$fmt" "$img" "${part[@]}" "${expect[@]}" >>"$log" 2>&1; then
-            echo "ok   $name: written through $through, our check and read-back, check-linux CLEAN"
+            echo "ok   $name: written through $through, the writer's own check where it has one, read-back, outside checker CLEAN"
         else
             echo "FAIL $name: check-linux (see $log)"; fail=1
         fi

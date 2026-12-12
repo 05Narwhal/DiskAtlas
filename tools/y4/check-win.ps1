@@ -124,10 +124,22 @@ function Get-MountedFormat($v, [string]$VolRoot) {
     $fs.ToLower()
 }
 function Invoke-Chkdsk([string]$VolRoot) {
-    # No /f, /r or /x, ever.
-    $out = & chkdsk.exe (Get-VolumeDevice $VolRoot) 2>&1 | Out-String
-    $code = $LASTEXITCODE
-    [pscustomobject]@{ Exit = $code; Output = $out; Lines = @($out -split "`r?`n" | Where-Object { $_.Trim() }).Count }
+    # No /f, /r or /x, ever. Its input is a file holding N (a question it asks is answered "no", never left waiting for a
+    # console that is not there) and it has 4 minutes: a chkdsk that idles is killed and the image fails with that said
+    # (F5: one waited 23 minutes on the admin runner).
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ("chk-" + [guid]::NewGuid().ToString('N'))
+    'N' | Set-Content "$tmp.in"
+    try {
+        $p = Start-Process chkdsk.exe -ArgumentList (Get-VolumeDevice $VolRoot) -RedirectStandardInput "$tmp.in" `
+            -RedirectStandardOutput "$tmp.out" -RedirectStandardError "$tmp.err" -PassThru -WindowStyle Hidden
+        if (-not $p.WaitForExit(240000)) {
+            try { $p.Kill() } catch {}
+            return [pscustomobject]@{ Exit = -1; Output = 'chkdsk did not finish in 4 minutes and was stopped'; Lines = 99 }
+        }
+        $out = (Get-Content "$tmp.out" -Raw -ErrorAction SilentlyContinue) + (Get-Content "$tmp.err" -Raw -ErrorAction SilentlyContinue)
+        $lines = @("$out" -split "`r?`n" | Where-Object { $_.Trim() }).Count
+        [pscustomobject]@{ Exit = $p.ExitCode; Output = "$out"; Lines = $lines }
+    } finally { Remove-Item "$tmp.*" -Force -ErrorAction SilentlyContinue }
 }
 # Errors and warnings of the file system drivers since $Since. Events trail the dismount, so wait first.
 function Get-FsEvents([datetime]$Since) {

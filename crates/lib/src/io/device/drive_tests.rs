@@ -126,7 +126,22 @@ fn expected() -> Vec<(&'static str, Vec<u8>)> {
 
 /// Every operation kind the writers share: create a folder, create two
 /// files, overwrite one, rename and move one, create and remove a third.
-fn write_all(fs: &dyn FileSystem) {
+/// Whether the writer answers `check()`. The HFS family, NTFS and APFS writers do not (their volume checkers live
+/// outside the writer API and the outside tools, `fsck.hfsplus`, `ntfsfix` and `apfsck`, are this test's check for
+/// them); every other format must.
+fn has_volume_check(content: &Content) -> bool {
+    !matches!(
+        content,
+        Content::Hfs
+            | Content::HfsPlus
+            | Content::Hfsx
+            | Content::HfsWrapped
+            | Content::Ntfs
+            | Content::Apfs
+    )
+}
+
+fn write_all(fs: &dyn FileSystem, has_check: bool) {
     let w = fs.writer().expect("mounted without a writer");
     let times = NewTimes::default();
     let mut go = |_| ControlFlow::Continue(());
@@ -165,14 +180,14 @@ fn write_all(fs: &dyn FileSystem) {
         .create_file(fs.root(), "gone.txt", &mut &b"bye"[..], 3, &times, &mut go)
         .unwrap();
     w.remove(gone).unwrap();
-    // HFS (the classic format) has no volume check yet: that one answer is fine, any other is not.
+    // A format without a writer-side check says Unsupported (see `has_volume_check`); any other answer must be clean.
     match w.check() {
         Ok(report) => assert!(
             report.problems.is_empty(),
             "our check: {:?}",
             report.problems
         ),
-        Err(crate::error::Error::Unsupported(_)) => {}
+        Err(crate::error::Error::Unsupported(_)) if !has_check => {}
         Err(e) => panic!("our check: {e}"),
     }
     w.close().unwrap();
@@ -205,7 +220,7 @@ fn y4_f5_every_writer_through_a_device() {
     if content == Content::Apfs {
         let container = writable::mount_apfs_writable(Arc::clone(&target)).unwrap();
         let volume = container.volume(0).unwrap();
-        write_all(&*volume);
+        write_all(&*volume, false);
         drop(volume);
         container.close().unwrap();
         let again = writable::mount_apfs_writable(target).unwrap();
@@ -215,7 +230,7 @@ fn y4_f5_every_writer_through_a_device() {
         return;
     }
     let fs = writable::mount_writable(Arc::clone(&target), content, 0).unwrap();
-    write_all(&*fs);
+    write_all(&*fs, has_volume_check(&content));
     drop(fs);
     drop(target);
     // Read back through a read-only open of the same device.

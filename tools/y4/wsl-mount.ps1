@@ -4,7 +4,7 @@
 # The admin runner resolves tools/ from its own checkout, so lane F runs the copy under X:\disk-atlas-testing\y4-f\.
 param(
     [string]$Vhd = 'X:\disk-atlas-testing\y4-f\f5\f5-vhd.vhd',
-    [string]$Bin = '/home/julian/y4f5-target/debug/disk_atlas_lib-f5',
+    [string]$Bin = '/home/julian/y4f5-target/debug/f5-test-bin',
     [string]$Logs = '/mnt/x/disk-atlas-testing/y4-f/f5/vhd',
     [string]$Script = '/mnt/x/Documents/Coding/Projects/Desktop-Apps/Cargo/disk-atlas/.worktrees/y4-f/tools/y4/f5-vhd.sh'
 )
