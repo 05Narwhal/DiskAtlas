@@ -23,6 +23,7 @@
 
 pub use atlas_bitlocker::bitlocker;
 pub use atlas_luks::{kdf, luks, source, xts};
+pub mod veracrypt;
 
 #[cfg(test)]
 mod bitlocker_tests;
@@ -36,3 +37,5 @@ mod fuzz_seeds;
 mod luks_tests;
 #[cfg(test)]
 mod luks_write_tests;
+#[cfg(test)]
+mod veracrypt_write_tests;

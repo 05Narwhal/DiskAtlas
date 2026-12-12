@@ -10,7 +10,8 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-disk-atlas-lib = { path = "../crates/lib" }
+# `fuzz-util`: the VeraCrypt volume builder of the veracrypt_mount target (Y4 C5).
+disk-atlas-lib = { path = "../crates/lib", features = ["fuzz-util"] }
 
 # Keeps the fuzz crate out of the main workspace, so the workspace builds on
 # stable without it.
@@ -191,6 +192,13 @@ bench = false
 [[bin]]
 name = "archive_rar"
 path = "fuzz_targets/archive_rar.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "veracrypt_mount"
+path = "fuzz_targets/veracrypt_mount.rs"
 test = false
 doc = false
 bench = false

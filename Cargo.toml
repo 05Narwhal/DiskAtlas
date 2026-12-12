@@ -79,6 +79,8 @@ atlas-ext = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Librari
 # Core Storage reader: FileVault 2 and Mac OS Extended (Encrypted) volumes (Y4 C3: rule 10, GPL-3.0-or-later;
 # crate lives outside this repo).
 atlas-corestorage = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-corestorage" }
+# VeraCrypt and TrueCrypt volumes: header unlock, every cipher and cascade, hidden volumes, the decrypting device (Y4 C5). GPL-3.0-or-later.
+atlas-veracrypt = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-veracrypt" }
 
 # cramfs reader and encoder (Y4 B5: rule 10, GPL-3.0-or-later; crate lives outside this repo).
 atlas-cramfs = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-cramfs" }

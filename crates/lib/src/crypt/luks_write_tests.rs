@@ -33,10 +33,10 @@ use crate::fs::probe::Content;
 use crate::fs::writable::{luks_write_check, mount_luks_writable, mount_writable};
 use crate::io::block::{BlockSource, BlockTarget, MemSource, MemTarget};
 
-const MODES: [CutMode; 3] = [CutMode::Fail, CutMode::DropSilently, CutMode::TearSector];
+pub(super) const MODES: [CutMode; 3] = [CutMode::Fail, CutMode::DropSilently, CutMode::TearSector];
 
 #[derive(Clone, Copy, Debug)]
-enum Inner {
+pub(super) enum Inner {
     Fat32,
     ExFat,
     /// ext4 with 4 KiB blocks and a journal (`atlas-ext`'s packed `j4k`).
@@ -69,7 +69,7 @@ impl Inner {
     }
 
     /// Whether a crash may leave what the check found (damage only), and everything it found.
-    fn check(self, source: Arc<dyn BlockSource>) -> Result<(bool, Vec<String>)> {
+    pub(super) fn check(self, source: Arc<dyn BlockSource>) -> Result<(bool, Vec<String>)> {
         let of = |r: CheckReport| {
             (
                 r.is_crash_safe(),
@@ -110,7 +110,7 @@ impl Inner {
         })
     }
 
-    fn mount(self, source: Arc<dyn BlockSource>) -> Result<Arc<dyn FileSystem>> {
+    pub(super) fn mount(self, source: Arc<dyn BlockSource>) -> Result<Arc<dyn FileSystem>> {
         Ok(match self {
             Self::Fat32 => Arc::new(atlas_fat::mount(source)?),
             Self::ExFat => Arc::new(atlas_exfat::mount(source)?),
@@ -150,9 +150,9 @@ fn sample_cut(fixture: &str, inner: Inner, op: &str, mode: CutMode, after: u64, 
 }
 
 /// A target that notes the offset and length of every write it passes on.
-struct Recorder {
-    inner: Arc<MemTarget>,
-    writes: std::sync::Mutex<Vec<(u64, usize)>>,
+pub(super) struct Recorder {
+    pub(super) inner: Arc<MemTarget>,
+    pub(super) writes: std::sync::Mutex<Vec<(u64, usize)>>,
 }
 
 impl BlockSource for Recorder {
@@ -263,7 +263,17 @@ fn judge(
     own: &[String],
     image: &[u8],
 ) -> std::result::Result<(), String> {
-    let source: Arc<dyn BlockSource> = Arc::new(MemSource::new(plaintext(image)?));
+    judge_plain(inner, op, own, plaintext(image)?)
+}
+
+/// What an operation cut anywhere may leave, judged on the decrypted bytes (shared with the VeraCrypt cuts).
+pub(super) fn judge_plain(
+    inner: Inner,
+    op: &ops::Op,
+    own: &[String],
+    plain: Vec<u8>,
+) -> std::result::Result<(), String> {
+    let source: Arc<dyn BlockSource> = Arc::new(MemSource::new(plain));
     let (safe, problems) = inner
         .check(Arc::clone(&source))
         .map_err(|e| format!("check: {e}"))?;

@@ -18,11 +18,14 @@ path = "src/lib.rs"
 [features]
 default = ["rar"]
 rar = ["dep:disk-atlas-libarchive-sys"]
+# The VeraCrypt volume builder, for the veracrypt_mount fuzz target (Y4 C5).
+fuzz-util = ["atlas-veracrypt/test-util"]
 
 [dependencies]
 atlas-fs-core.workspace = true
 atlas-ext.workspace = true
 atlas-corestorage.workspace = true
+atlas-veracrypt.workspace = true
 atlas-hfsplus.workspace = true
 atlas-fat.workspace = true
 atlas-exfat.workspace = true
