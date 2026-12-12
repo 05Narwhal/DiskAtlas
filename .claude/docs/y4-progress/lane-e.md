@@ -359,6 +359,39 @@ NEXT: E5
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
 
+## E5: extended attributes gated, the copy within ext (2026-12-12, session 8 of E5, a resume)
+
+**Found at start.** Session 7 (xattrs) ended without an entry: crate `y4-e` at `a63797b` (two commits, clean tree, no trailer in any commit), the design notes uncommitted, the full suite and the gate not run on the final commit, `atlas-ext` `main` still at `1c6cc67`. Its `ext_write` fuzz had run (602 s, 40 390 runs, no finding: `xattr/fuzz-ext-write.log`) and its attribute cuts and kernel checks were in the design note. Nothing was redone.
+
+**Built.** Crate: nothing new. App (`dcdfbbe`): `HfsWriter::can_copy_within` is true for `ext` as well as APFS; `plan_within` keeps each item's `Owner`; `apply_within` makes folders with `create_dir_as` and the read-through file with `create_file_with` (`UnixMeta` from the owner), so a copy within an ext volume keeps mode, owner, `user.*`/`security.*`/`trusted.*` and POSIX ACLs (read and written through the within-volume path already in place). ext keeps the trait's default `batch`, so each item commits on its own (no journal-overflow risk for a big tree). Test `copy_within_an_ext_volume_keeps_mode_owner_and_attributes` (the `plain` fixture: a folder with owner 7:8 mode 750 holding a file 1234:5678 mode 640 with an attribute and an access ACL; the copy "e5src (2)" has all of it, the bytes, and our check reports no problem). `atlas-ext` dev-dependency with `test-util` in the app.
+
+**Verified.** Crate: full release suite on `a63797b`: **110 passed, 0 failed, 1 ignored** (1387 s, `full-release9.log`), `cargo fmt --check`, clippy with `--all-features --all-targets` and `--lib` with none: clean. Cut images (`ATLAS_EXT_CUT_DIR=...\e5\cuts9`, 19 161 images) judged with `quota/cutsq.sh` by `e2fsck -fn` and our check: **19 167 judged, 0 bad, 0 unsafe bitmap differences** (`cutsq9.log`: `q1` 1 584, `p2` 1 242, `p4` 1 239, `p8` 1 245; `cutsq9b.log`: `q4` 2 413, `j1` 2 182, `j3` 2 377, `j4k` 2 053, `j8` 2 161, `v2` 2 389, `recover` 282; the journaled fixtures need the patterns without a leading underscore, the first run with them missed them and was rerun after the advisor caught it); 2 904 of the images are the seven attribute kinds; plain volumes that need `-fy` are leaks as before; torn-superblock cuts on one-group fixtures (`q4` 74, `q1` 105, `p4` 104, `j3` 105, `j4k` 74, `v2` 104, `recover` 2) have no backup. `atlas-ext` `main` fast-forwarded to `a63797b`. App: `cargo check --workspace --all-targets` 0 errors; `cargo fmt --all`; clippy `-p disk-atlas --all-targets -D warnings` clean; `disk-atlas` tests `hfs_writer` 14 passed, `copy_within` 2 passed; `disk-atlas-lib` `writable` 24 passed, `ext` 87 passed.
+
+**Not done.** Looked at `resize2fs`-grown volumes only to the extent of `dumpe2fs` on `mbg2.img` (40 MiB grown to 700 MiB with `^resize_inode,^meta_bg`; flex_bg tables of groups 81 and up sit in group 80, group 0's block bitmap was moved to 2573): our write mount refuses it ("a bitmap or inode table on the descriptors", `layout.rs`) while `e2fsck` calls it clean. Nothing is written when it refuses. Which group trips the check is not known (the error names none). The app was not driven.
+
+**Advisor.** Moment 3: stopped the claim "0 bad on every pattern" (journaled fixtures were not matched by the patterns, ~5 400 of 19 161 judged), asked for the library tests against the new `main`, the `batch` default, a trailer search of session 7's commits and the Open block carried honestly. All done above.
+
+**Open.**
+- missing: a copy within ext does not keep hard links (each name becomes its own file) and a symbolic link in a copy keeps no owner; the app's copy within an ext volume (and its refusal texts) not looked at in the running app -> E5
+- missing: the write mount refuses a `resize2fs`-grown volume that `e2fsck` calls clean (`layout.rs` "a bitmap or inode table on the descriptors"; `mbg.sh`, `mbg2.img`); find which group trips it (name the group in the error) and decide whether our idea of a backup's descriptor extent or the check is wrong -> E5
+- unverified: the app's move into a project folder shows a refusal where Linux's `mv` copies; per-commit cost of quota charging not measured (rule 5) -> E5
+- unverified: `q1`, `q4`, `p4`, `j3`, `j4k`, `v2` are one-group fixtures (torn superblocks have no backup); remake with two groups or leave listed -> E5
+- unverified: `mmp` writing: no crash cuts through an open on an `mmp` volume, the app's refusal texts and the 11-22 s open not looked at -> E5
+- unverified: ext in the running app (listing, disk strip, selection marks, node ids, Enable writing and refusal texts, Properties for links, the copy within the volume) not looked at -> E5
+- unverified: casefold volumes written only through `ops.rs` checked with `e2fsck`; Kali's kernel in QEMU not run (the WSL kernel cannot mount casefold) -> E5
+- unverified: our `check` has no negative control for two files owning one block, a folder's shape or an orphan list (the attribute block's owner count has one, `xattr_tests.rs`); it reads through the session's cache -> E5
+- unverified: orphan-file checksum measured with generation 0 only; `Ext::orphans()` lists slots without checking the block checksum, never run on a volume with a real orphan -> E5
+- unverified: attribute values in their own inodes (`ea_inode`: refused on write, read only), `largedir`, `mmp` and block sizes other than 1 and 4 KiB in the reader; `meta_bg` with `s_first_meta_bg` above 0, 64 KiB-block folders never exercised on a real image (2, 8 and 16 KiB, `large_dir`, `ea_inode`, `64bit` with 128-byte inodes and `meta_bg` as made by `mke2fs` ran in `bat.sh`) -> E5
+- unverified: crash cuts for a big replace on a small journal, a shrinking replace, an inline replace, a cut inside `Session::open`'s finishing, multi-transaction streamed creation, `make_file`'s failure tail, finishing an orphan-file entry, an open on an `mmp` volume -> E5
+- unverified: `extra_isize` of new inodes is 32; a first write beyond byte 60 goes straight to extents (kernel not measured); two files naming one block not detected when a tree is loaded (belongs in `check()`) -> E5
+- unverified: shared bigalloc clusters of node and data kept on release; unwritten bigalloc extents converted on one image; an attribute block assumed to start its cluster -> E5
+- unverified: larger kernel-written journals (wrapped, revokes), journals on bigalloc, 64 KiB blocks or a journal inode of several extents -> E5
+- unverified: 1 KiB-block volumes of 1 GiB made by `mke2fs` 1.47.4 have a 1 MiB orphan file this WSL kernel refuses to mount; kernel checks there need `-E orphan_file_size=256k`, smaller images or Kali's kernel -> E5
+- unverified: the app's `fuzz/ext_mount` target not rebuilt or run since the switch (the fuzz crate's atlas paths are Windows paths; only the crate's own targets ran, `ext_write` 602 s clean) -> E5
+- unverified: the `needs_recovery`-not-recoverable refusal text and the `noof-replayed.img` refusal text not looked at -> E5
+- unverified: one-group volumes have no superblock backup; Julian's hand-check of the app's refusal on such a cut image (`X:/disk-atlas-testing/y4-e/e4/cuts/`) -> hand-check
+- unverified: Julian's relicensing request for existing atlas-* crates: Z lists them and gets his OK before Publish -> Z
+
 ```
 NEXT: E5
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
