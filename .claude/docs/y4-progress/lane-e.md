@@ -323,3 +323,43 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: E5
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## E5: quotas gated (2026-12-12, session 6 of E5, a resume)
+
+**Built.** No code. Found both worktrees clean, ran the gate session 5 had left open, fast-forwarded `atlas-ext` `main` to `1c6cc67`.
+
+**Verified.** Full crate suite, release, with `ATLAS_EXT_CUT_DIR=...\e5\cuts7`: **100 passed, 0 failed, 1 ignored** (1278 s; `full-release7.log`), 16 257 distinct cut images kept. Judged with `quota/cutsq.sh` (now takes `D` from the environment; `cutsq7.log`): `q4` 2 031 images, `_q1_` 1 401, `_p2_` 1 086, `_p4_` 1 083, `_p8_` 1 089, `j1` 1 827, `j3` 1 974, `j4k` 1 698, `j8` 1 806, `v2` 1 986, `recover` 282: **0 bad on every pattern** (the 6 `q1` replace cuts of session 5 are gone: a plain volume does not list the replace's nameless inode). 0 unsafe bitmap differences; the plain volumes that need `-fy` are leaks as before; torn-superblock cuts on one-group fixtures (`q4` 60, `q1` 88, `p4` 87, `j3` 88, `j4k` 60, `v2` 88, `recover` 2) have no backup, the others were repaired from one. The cut operation "owner to new ids" ran (939 images with `owner` in the name). App against the crate: `cargo check --workspace --all-targets` 0 errors; `writable` tests 22 passed.
+
+**Found (no code needed in the app).** `state/hfs_writer.rs` is the generic within-volume copy for every writable format: it reads every item's attributes with `FileSystem::xattrs` and `read_xattr` and writes them with `FileSystemWrite::write_xattr`, best effort. So ext to ext keeps `user.*`, `security.*` and POSIX ACLs (in their on-disk form, which round-trips) as soon as `atlas-ext`'s `mount_write` implements `write_xattr` and `remove_xattr`; today both are the trait's `Unsupported`. `ibody.rs` already lays out the in-inode area; the external block (header, entries sorted, hashes, owner count, block checksum, copy on write when the count is above 1, values in their own inodes refused) is what is missing.
+
+**Advisor.** Moment 1 (this session): close the gate first and make it durable, point `cutsq.sh` at the new directory, fast-forward before the app check, settle the xattr scope from section 5.6 (copy within ext keeps ACLs; not general editing), measure `e2fsck`'s view of entry hashes, sort order and the header hash on hand-made blocks before coding, and hand xattrs off rather than start them half-built (the session's budget).
+
+**For the next E5 session.** Work in `.worktrees/y4-e` and `atlas-ext-y4e` (branch `y4-e` and crate `main` both at `1c6cc67`, nothing uncommitted). (1) Xattrs: measure first (clean room: `mke2fs` images, `setfattr`/`setfacl` in the WSL kernel, `debugfs ea_list`/`ea_get`, `e2fsck -fn` on a block with a wrong entry hash, a wrong header hash, unsorted entries; how the kernel splits entries between the inode and the block; the hash formula from the output on a few names and values), then `write_xattr`/`remove_xattr` through a new `src/write/xattr.rs` at the same commit choke point as the quotas, a copy on write of a shared block, tests (valid, malformed, hostile), cuts, `ext_write` fuzz seeds, an app copy test between two ext images. (2) Drive the app on an ext image in dark and light. (3) Casefold in Kali's kernel in QEMU. (4) The `check` negative controls. Then `NEXT: E6`.
+
+**Open.**
+- missing: `write_xattr` and `remove_xattr` in `mount_write.rs` (general xattrs `user.*`, `trusted.*`, `security.*` and the ACLs, in the external attribute block, kept in the on-disk form): the app needs no change, see "For the next E5 session" -> E5
+- unverified: the app's move into a project folder shows a refusal where Linux's `mv` copies; per-commit cost of quota charging not measured (rule 5) -> E5
+- unverified: `q1` and `q4` are one-group fixtures (60 and 88 torn-superblock cuts have no backup, as the other one-group fixtures); remake with two groups or leave listed -> E5
+- unverified: `mmp` writing: no crash cuts through an open on an `mmp` volume, the app's refusal texts and the 11–22 s open not looked at -> E5
+- unverified: ext in the running app (listing, disk strip, selection marks, node ids, Enable writing and refusal texts, Properties for links) not looked at -> E5
+- unverified: casefold volumes written only through `ops.rs` checked with `e2fsck`; Kali's kernel in QEMU not run -> E5
+- unverified: our `check` has no negative control for two files owning one block, a folder's shape, an orphan list or an attribute block's owner count; it reads through the session's cache -> E5
+- unverified: orphan-file checksum measured with generation 0 only; `Ext::orphans()` lists slots without checking the block checksum -> E5
+- unverified: attribute values in their own inodes, `largedir`, block sizes other than 1 and 4 KiB, `meta_bg` with `s_first_meta_bg` above 0, 64 KiB-block folders never exercised on a real image -> E5
+- unverified: crash cuts for a big replace on a small journal, a shrinking replace, an inline replace, a cut inside `Session::open`'s finishing, multi-transaction streamed creation, `make_file`'s failure tail, finishing an orphan-file entry -> E5
+- unverified: `extra_isize` of new inodes is 32; a first write beyond byte 60 goes straight to extents (kernel not measured) -> E5
+- unverified: shared bigalloc clusters of node and data kept on release; unwritten bigalloc extents converted on one image; an attribute block assumed to start its cluster -> E5
+- unverified: larger kernel-written journals (wrapped, revokes), journals on bigalloc, 64 KiB blocks or a journal inode of several extents -> E5
+- unverified: the `needs_recovery`-not-recoverable refusal text and the `noof-replayed.img` refusal text not looked at -> E5
+- unverified: one-group volumes have no superblock backup; Julian's hand-check of the app's refusal on such a cut image (`X:/disk-atlas-testing/y4-e/e4/cuts/`) -> hand-check
+- unverified: Julian's relicensing request for existing atlas-* crates: Z lists them and gets his OK before Publish -> Z
+
+```
+NEXT: E5
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
+
+```
+NEXT: E5
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
