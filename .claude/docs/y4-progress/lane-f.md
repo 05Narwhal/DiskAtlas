@@ -304,7 +304,9 @@ The unit is larger than one session (the advisor planned it in three slices, eac
 
 **Open.**
 - unverified: no real or virtual optical drive was reached: the transports are not written, the sense codes and the "sync pads the unit, the padded end is the last recorded address" rule are from MMC-6 as read, not measured -> F7
-- unverified: the CD-R link blocks and TAO gaps, CD-RW packets, DVD-R incremental and BD-R SRM rules are not in the emulator yet -> F7
+- missing: slice 2 of F7: the CD-R, CD-RW, DVD-R and BD-R rules in the emulator, `DriveTarget`, the burn session streaming an `AppendPlan`, the cut tests on every media -> F7
+- missing: slice 3 of F7: the Windows, Linux and macOS transports, the burner flag in the device listing (`DeviceInfo` in `windows.rs`, `sysfs.rs`, `mounts.rs`), the crate in the workspace and app `Cargo.toml`, the read-only measurements -> F7
+- missing: F8 (the burn in the app) is not started and waits for X7 and B5 -> F8
 - unverified: the `mmc_parse` fuzz target was not run -> F7
 - missing: `new_volume` and the unit-aligned plan in `atlas-udf` (see "F7's question on the plan") -> X7
 - unverified: the emulator's answers were checked against my reading of MMC-6 and the advisor's, not a real drive; a cut mid-unit leaves a mix of old and new blocks, which a real DVD or BD would not read -> F7
