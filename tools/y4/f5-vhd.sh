@@ -30,8 +30,28 @@ make)
     ;;
 drive)
     BIN=$2; LOGS=$3; mkdir -p "$LOGS"
-    mapfile -t DISKS < <(lsblk -dno NAME,PTUUID | awk -v g="$F5_GUID" 'tolower($2) == g { print $1 }')
-    [ ${#DISKS[@]} = 1 ] || { echo "FAIL: ${#DISKS[@]} disks carry the test GUID (need exactly one): ${DISKS[*]}"; exit 1; }
+    # The disk shows up a moment after `wsl --mount`: look for up to 20 s.
+    for _ in $(seq 1 20); do
+        # lsblk's PTUUID comes from udev, which WSL has not: the GPT header's disk GUID is read from LBA 1 (offset 56).
+        mapfile -t DISKS < <(python3 - "$F5_GUID" <<'PY'
+import os, sys, uuid
+want = uuid.UUID(sys.argv[1])
+for name in sorted(os.listdir("/sys/block")):
+    if name.startswith(("loop", "ram", "zram", "sr", "dm-", "md", "nbd")):
+        continue
+    try:
+        with open("/dev/" + name, "rb") as f:
+            f.seek(512)
+            head = f.read(92)
+    except OSError:
+        continue
+    if head[:8] == b"EFI PART" and uuid.UUID(bytes_le=head[56:72]) == want:
+        print(name)
+PY
+        )
+        [ ${#DISKS[@]} -ge 1 ] && break; sleep 1
+    done
+    [ ${#DISKS[@]} = 1 ] || { echo "FAIL: ${#DISKS[@]} disks carry the test GUID (need exactly one): ${DISKS[*]}"; lsblk -o NAME,SIZE,PTTYPE,PTUUID,MODEL; exit 1; }
     DISK=${DISKS[0]}; DEV=/dev/$DISK
     echo "the test VHD is $DEV ($(cat /sys/block/$DISK/device/model 2>/dev/null | xargs))"
     export Y4_F5_DEV=$DEV Y4_F5_DISK_GUID=$F5_GUID
