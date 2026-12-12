@@ -186,3 +186,39 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
 
 - **Request from X7 (2026-12-11), `atlas-fs-core`:** a way for a writer to set a target's length: `BlockTarget::set_len(&self, len: u64) -> Result<()>` with a default `Err(Unsupported)`, implemented by `FileTarget` (the file's `set_len`) and `MemTarget` (grow with zeros or cut), and `Slice` refusing. X7's VAT writer appends to a write-once image and must leave it ending exactly at its new VAT (`udfinfo` and the kernel look for the VAT in the last sector: X0's "cut to vatblock+1"). Until it lands X7 writes VAT images through its own file target in `atlas-udf`'s tests. Lane X can make the small rebased commit itself with advisor moment 3 if lane F prefers.
+
+## Shape of X7's append plan, for F7 and F8 (X7, 2026-12-12; built in `atlas-udf` `write::plan`, this is the contract)
+
+A write-once disc (and a blank one) is written from a **change list** by one value, `AppendPlan`, which an image and a drive both consume; there is no second code path. F7 streams it to the drive, X7's tests write it to an image at the same offsets.
+
+```rust
+pub struct AppendPlan {
+    pub sector_size: u32,
+    /// The disc's next writable address the plan was built for; items start here and are contiguous.
+    pub first_sector: u64,
+    /// One past the last sector written. The VAT's ICB is sector `end_sector - 1`:
+    /// pass `end_sector - 1` to `mount_recorded` to open the disc afterwards.
+    pub end_sector: u64,
+    /// From this sector on, the items are the commit (the VAT and its ICB). Everything before it
+    /// must be on the disc (SYNCHRONIZE CACHE) before it is written; a cut before it leaves the disc as it was.
+    pub commit_sector: u64,
+    pub items: Vec<PlanItem>,          // ascending, contiguous, whole sectors
+}
+pub enum PlanItem {
+    Bytes { sector: u64, data: Vec<u8> },                                          // descriptors, folder data, padding
+    Source { sector: u64, source: Arc<dyn BlockSource>, offset: u64, len: u64 },   // file data, read once; the last sector is zero-padded
+}
+impl AppendPlan {
+    pub fn sectors(&self) -> u64;
+    /// Chunks of at most `max_sectors`, in order, each read from its source once (the buffer is reused by the caller's choice: `FnMut(sector, &[u8])`).
+    pub fn stream(&self, max_sectors: u32, sink: &mut dyn FnMut(u64, &[u8]) -> Result<()>) -> Result<()>;
+    /// An image: the same chunks through `BlockTarget::write_at` at `sector * sector_size`, a flush before `commit_sector`.
+    pub fn write_to(&self, target: &dyn BlockTarget) -> Result<()>;
+}
+// Building one (the change list is recorded on this value, nothing is written until `plan`):
+pub fn mount_append(source: Arc<dyn BlockSource>, last_recorded: u64, next_writable: u64, end: u64) -> Result<UdfAppend>; // an appendable disc: `end` = the disc's last usable sector + 1
+pub fn new_volume(spec: &NewVolume) -> Result<UdfAppend>;   // a blank disc: media (cdr, dvdr, bdr), sector size, capacity, label; its plan starts at sector 0 of the track
+impl UdfAppend { /* create_dir, create_file (a BlockSource for the data), overwrite, rename, remove: FileSystemWrite-like, by node and name */ pub fn plan(self) -> Result<AppendPlan>; }
+```
+
+A change list is one plan; a single operation is a plan of one. `plan` fails (nothing written) when the plan does not fit before `end`, naming the sectors missing. The plan never reads the disc beyond `last_recorded` and never writes below `first_sector`. For a sparable (CD-RW, DVD-RW) or any rewritable disc there is no plan: `mount_writable` writes in place (whole packets for sparable media), and F7 hands it a `BlockTarget` over the drive.
