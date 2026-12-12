@@ -238,13 +238,14 @@ Done apart from the Open block. The earlier session's guard, Linux and macOS lis
 - **Driven on a real SCSI disk** (`tools/y4/f5-vhd.sh` + `wsl-mount.ps1` through the admin runner, `wsl --mount --bare` of a 256 MiB fixed VHD with GPT: FAT32 and ext4): the drive test passes on `/dev/sde` for both partitions and `check-linux.sh` is CLEAN on each. The script now finds the disk by the GPT header's disk GUID (WSL has no udev, `lsblk` PTUUID is empty) and waits up to 20 s for it.
 - **macOS:** `cargo check -p disk-atlas-lib --no-default-features --target {x86_64,aarch64}-apple-darwin` passes in WSL (stand-in C compiler; no SDK; the `rar` feature's CMake build is left out). Nothing macOS ran.
 - **Gates (rebased on `dev` 42e29e1, rerun after the rebase):** workspace clippy `--all-targets --all-features -D warnings` clean, `cargo fmt --all --check` clean, `-p disk-atlas-lib --lib` 757 passed, Linux (WSL) clippy `-p disk-atlas-lib --all-targets --no-deps` clean. `atlas-hfsplus` `main` 1b63f7d (a needless borrow the newer clippy flags; both its gates clean): not lane F's crate, named here for its owner.
-- Advisor: two calls (after the reading, and before the fast-forward: it caught the APFS gate needing Julian, the over-wide `Unsupported` arm, the hanging chkdsk and the CRLF).
+- Advisor: four calls over the unit (two in the first resumed session: after the reading, and before the fast-forward, which caught the APFS gate needing Julian, the over-wide `Unsupported` arm, the hanging chkdsk and the CRLF; two in this one: after the reading, and before the fast-forward, which caught the unchecked sibling crate worktrees, the stray conflict-marker risk and X7's unanswered request). The five `atlas-*-y4f` worktrees (`atlas-apfs`, `-bitlocker`, `-exfat`, `-fat`, `-fs-core`) are clean and level with their `main` (`atlas-apfs-y4f` is 6 behind, nothing ahead).
 
 **Open.**
-- unverified: the Disks section on Linux (loop devices and the VHD disk listed, the Enable writing confirmation) was not looked at in a running window: no Linux GPUI build under WSLg was made -> Z (hand-check, on a Linux desktop)
+- missing: `BlockTarget::set_len(&self, len) -> Result<()>` in `atlas-fs-core` (default `Err(Unsupported)`, `FileTarget` and `MemTarget` implement it, `WritableSlice` refuses), asked by X7 for its VAT writer ("Request from X7", above); `len()` is a plain field in both targets today, so it needs interior mutability. X7 writes its VAT images through its own file target until then. A sparse image grows too, so F6 builds it with its writer -> F6
+- unverified: the Disks section on Linux (loop devices and the VHD disk listed, the Enable writing confirmation) was not looked at in a running window: no Linux GPUI build under WSLg was made -> Z
 - unverified: macOS `list()` (`diskutil` plists), unmount and `authopen` were type-checked for both Apple targets in WSL but never ran (no Mac) -> hand-check
 - unverified: udisks2 unmount and remount and the polkit prompt (WSL has no systemd or system bus; only the "unmount it first" refusal ran) -> hand-check
-- unverified: the guard's partition-type choices on a real USB stick (a Windows or Linux stick is not at hand); the VHD stands in as a SCSI disk -> hand-check
+- unverified: the guard's partition-type choices on a real USB stick (none at hand; the VHD stands in as a SCSI disk) -> hand-check
 - unverified: APFS on Linux has no outside file comparison (`apfsck` and our own read-back only); block 0 stays stale on purpose (Julian e12121645157a5) -> hand-check
 
 ```
