@@ -424,3 +424,36 @@ Done (engine, `atlas-udf` `y4-x`, fast-forwarded into `main` at `9dffebe`):
 NEXT: X7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X7 -Resume)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## X7: UDF write-once and sparable, session 5 (2026-12-12): rule 11 fixed, the fuzz bar met
+
+Resumed after session 4 (worktrees clean, hand-off committed; `atlas-udf` `y4-x` at `9dffebe`). No trailer in any commit. Advisor: moment 1 (scope: rule 11, the fuzz target, its seeds and both runs; `new_volume` and the 1.50 form stay open), moment 3 after the commit. Details: the design's "Changes during build" (X7 session 5).
+
+Done (engine, `atlas-udf` `y4-x`, fast-forwarded into `main` at `aa005e3`):
+- **Rule 11 on the in-place writer, isolated and fixed.** Timed per phase (2400 creates, 1.29 s): the name check before each create took **1.23 s**; `alloc_entry` 0.0006 s, `append_fid` 0.008 s, the commit 0.056 s. The check was `Udf::lookup`, a walk of the whole folder with an allocation per name, per create. Now `UdfWrite` keeps the folded names of the folders a run of creates went through (`State::names`, a map by folder, at most 64 folders): built once per folder, `begin` clears it for every operation but a create, a create keeps it and adds its name only when it succeeded (an early error leaves it empty). Measured after: **300 creates 0.015 s, 4800 creates 0.305 s** (16x the files, 20x the time; before: 8x the files, 42x the time). The ignored test is on, with 4800 against 300 and a limit of 48x the small time plus 0.5 s; `the_name_cache_follows_every_operation` (a folded duplicate, a name freed by remove and taken again, a rename out and in, a second folder, check clean).
+- **`udf_append`** (`fuzz/fuzz_targets/udf_append.rs`): the VAT writer on damaged discs (cdr, dvdr, vat-cdr-2.00, vat-bdr-2.60 padded to 64 MiB; descriptor damage with or without the tag put right; 24 operations: create, folder, remove, rename, overwrite). Asserts: every plan chunk lies in `[first, end)` whatever the damage, the plan writes (a failed write is a panic), no sector below `first` differs from what the damage left, and on an undamaged disc `check_append` is clean after the plan. **Negative controls**: the header's file count one too high -> the empty input panics at the clean-check; the plan starting one sector early -> `plan()` refuses with "gap or overlap" (the library's own validation, so the chunk assertion is not what catches that one). A first run crashed on the seed `damage-0`: a bug of the target (it counted its own damage patches as plan writes), fixed by comparing against a snapshot taken after the damage. **10 minutes: 137 178 runs, no finding.** `udf_write` got the sparable volumes (`cdrw-empty`, `dvdrw-empty`) and seeds for them (`fuzz/make_seeds.py` writes both targets' hand-made seeds; `fuzz/seeds` is ignored by git): **10 minutes: 17 395 runs (the 64 MiB images make it slow), no finding.** A separate target closes "the `udf_write` fuzz target reaching the VAT writer".
+- **Outside cut images for the sparable volumes**: `outside_cut_images` now covers `cdrw-empty` and `dvdrw-empty` (filters `ATLAS_UDF_OUTSIDE_IMAGE`, `ATLAS_UDF_OUTSIDE_ONLY`; 3 cut points per mode): create-blocks-and-a-byte, overwrite-grow, remove-file, 2 modes, 2 media = 36 images, **the kernel (`lin-cuts.sh` form, read-only mount and the expectation) is CLEAN on 36 of 36** (`y4-x\x7\out7`, `lin-cuts7.log`; the images are deleted, 2 GB).
+- Gates: `atlas-udf` `cargo test --release --all-features` 69 pass, 8 ignored (527 s, after the cache change), clippy `--all-targets --all-features -D warnings` and `--lib` with no features clean, fmt clean (the fuzz crate separately). The app: no code changed (docs only).
+
+**Not done** (advisor: cut the scope): `new_volume` (a blank disc's layout is still to be measured from `mkudffs --media-type=cdr|dvdr|bdr`) and the 1.50 VAT form. **The VAT row is NOT passing the release bar** until `new_volume` and the 1.50 form are done (they are what F8's blank discs need).
+
+**Open.**
+- missing: `new_volume` for a blank disc (measure what `mkudffs --media-type=cdr|dvdr|bdr` lays down first: `udf/desc/` has the descriptor positions), and the 1.50 VAT form (`mount_append` refuses it) -> X7
+- unverified: a write on a sparable volume with a remapped packet (`packet.rs` follows the remap; no test shows it) -> X7
+- unverified: "previous VAT ICB" in the new VAT's header is the old entry's physical block; no other implementation's reading of it was seen -> X7
+- unverified: "no whole VAT" is a generic corrupt error; F8 has to tell a cut first burn from damage (an existing variant, not a new one in `atlas-fs-core`) -> X7
+- missing: freed virtual blocks of the VAT path are never reused (its table never shrinks); deleted name records on the in-place volumes are never compacted or reused (the VAT path drops them when it rewrites a folder) -> X7
+- unverified: `check` (in-place) does not verify FID tag locations, the head-in-one-sector rule or the multiple-of-4 implementation-use length of records other systems made (any new rule run first against every reference volume as a control) -> X7
+- unverified: a metadata partition whose mirror holds its own copy, a second integrity descriptor in the extent and the "metadata partition full" message are refused or written, not exercised -> X7
+- unverified: a file larger than about 114 GB needs more long ADs than one entry holds (the plan fails cleanly); not exercised -> X7
+- unverified: the in-place create path is now linear in the name check; each operation still opens and closes the volume, and `append_fid` reads the folder per create (4800 creates 0.3 s): a 100 000-file folder was not timed -> X7
+- unverified: how Windows reads data recorded through long ADs into the physical partition (no write-once image mounts there) -> hand-check
+- unverified: no Windows 2.60 volume and no `mkudffs` 2.50 or 2.60 volume with a metadata partition -> hand-check
+- unverified: the sidebar mark keyed by source id is not driven in the app; Delete to the bin on a UDF volume in the running app -> Z
+- unverified: the optical guard (`write_offer` and `write_target` return `None` for an optical disk) has no test -> F8
+- missing: renaming a file that has several names is refused, as Julian chose (removing one name works) -> Julian e1211150435dc1
+
+```
+NEXT: X7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X7 -Resume)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
