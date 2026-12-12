@@ -13,6 +13,8 @@ Done; facts under `design/y4-writers.md` "Changes during build" (the F0 lines).
 - Questions: e12022124016be (how to judge `fsck.fat` on Windows volumes): **Accept the label finding**.
 - Advisor: 1 (approach: small partitions, event providers, shortName, admin scripts must be on dev first); 2 (run the Linux checker on the Windows references, 4 KiB sectors, carry the code page to F2); 3 (the `fsck.fat` findings are a stop-and-ask: ask, do not loosen).
 
+- **X7's `set_len` request (answered, 2026-12-12):** lane X7 built `BlockTarget::set_len` in `atlas-fs-core` `main` (6bf65dd) while this session was writing the same thing, so F5 dropped its copy. F5 added on top (`atlas-fs-core` `main` 5dbc478, `y4-f` = `main`; both clippy gates and `cargo fmt --check` clean, `--lib` 58 passed): `MemTarget::set_len` reserves before it resizes, so a length that cannot be allocated (`u64::MAX`) is an error, not an abort, with a test. Workspace clippy clean after it.
+
 **Open.**
 - unverified: Windows stored the alias bytes of `Ünïcode name ✓.txt` as DC / CF (this PC: OEMCP 437), not CP437's values for Ü / Ï; F2 settles the OEM code page from the references before writing names, and asks Julian (`-Kind decide`) if it contradicts writers §4.1 -> F2
 - unverified: Windows leaves FAT32's FSInfo free count and next-free stale, so the untouched FAT32 references fail `check-linux.sh` on that one line; F2 shows an image it wrote on such a reference passes -> F2
@@ -241,7 +243,6 @@ Done apart from the Open block. The earlier session's guard, Linux and macOS lis
 - Advisor: four calls over the unit (two in the first resumed session: after the reading, and before the fast-forward, which caught the APFS gate needing Julian, the over-wide `Unsupported` arm, the hanging chkdsk and the CRLF; two in this one: after the reading, and before the fast-forward, which caught the unchecked sibling crate worktrees, the stray conflict-marker risk and X7's unanswered request). The five `atlas-*-y4f` worktrees (`atlas-apfs`, `-bitlocker`, `-exfat`, `-fat`, `-fs-core`) are clean and level with their `main` (`atlas-apfs-y4f` is 6 behind, nothing ahead).
 
 **Open.**
-- missing: `BlockTarget::set_len(&self, len) -> Result<()>` in `atlas-fs-core` (default `Err(Unsupported)`, `FileTarget` and `MemTarget` implement it, `WritableSlice` refuses), asked by X7 for its VAT writer ("Request from X7", above); `len()` is a plain field in both targets today, so it needs interior mutability. X7 writes its VAT images through its own file target until then. A sparse image grows too, so F6 builds it with its writer -> F6
 - unverified: the Disks section on Linux (loop devices and the VHD disk listed, the Enable writing confirmation) was not looked at in a running window: no Linux GPUI build under WSLg was made -> Z
 - unverified: macOS `list()` (`diskutil` plists), unmount and `authopen` were type-checked for both Apple targets in WSL but never ran (no Mac) -> hand-check
 - unverified: udisks2 unmount and remount and the polkit prompt (WSL has no systemd or system bus; only the "unmount it first" refusal ran) -> hand-check
