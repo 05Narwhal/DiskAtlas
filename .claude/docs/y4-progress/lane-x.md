@@ -358,6 +358,8 @@ Gates: `atlas-udf` `cargo test --release --all-features` 56 pass, 6 ignored, doc
 
 **The VAT row is NOT passing the release bar yet.**
 
+**Fix now (Julian, e1212181111e65): `BlockTarget::set_len` built here, not left to F.** `atlas-fs-core` `main` at `6bf65dd`: `BlockTarget::set_len(len)` (default refuses; `FileTarget` truncates or grows the file, `MemTarget` grows with zeros or cuts; a slice and a device refuse), with tests (grow with zeros, cut then out of bounds, a slice refuses, a file's real length). `atlas-udf`: `AppendPlan::write_image` writes the plan (growing the image first when it reaches past its end) and then sets the length to the plan's last sector, so an image ends at its VAT; test: two plans in a row, each opening without a hint from the image alone (`an_image_written_with_write_image_ends_at_its_vat`). `atlas-udf` `main` fast-forwarded. Gates: `atlas-fs-core` 57 lib tests pass, clippy `--all-targets --all-features` and `--lib` clean, fmt clean; `atlas-udf` clippy both ways clean, `tests_vat` pass; app `cargo check --workspace --all-targets`, clippy, `cargo test -p disk-atlas-lib --lib udf` (5) and `bin_udf` (1) pass. F6's line in `lane-f.md` ("`set_len` ... -> F6") is now done; F6 only uses it (a sparse image writer).
+
 **Open.**
 - missing: overwrite, rename and remove on a write-once volume as appends (overwrite: new data and the entry moved to a new place under the same virtual block; remove: the name record dropped from its folder, a link count patched for a file with other names; rename: a remove and an add, a moved folder's parent record and the two parents' link counts) with the check and the cuts on each -> X7
 - missing: the 1.50 VAT form (`mount_append` refuses it), `new_volume` for a blank disc (the layout `mkudffs --media-type=cdr|dvdr|bdr` makes, measured first), the `udf_write` fuzz with VAT and sparable seeds and 10 minutes of it, outside cut images for the VAT and the sparable volumes (`outside_cut_images`, then `lin-cuts.sh`) -> X7
@@ -365,14 +367,13 @@ Gates: `atlas-udf` `cargo test --release --all-features` 56 pass, 6 ignored, doc
 - unverified: a write on a sparable volume with a remapped packet (`packet.rs` says writes follow the remap, no test shows it) -> X7
 - unverified: "previous VAT ICB" in the new VAT's header is the old entry's physical block; no other implementation's reading of it was seen -> X7
 - unverified: "no whole VAT" is a generic corrupt error; F8 has to tell a cut first burn from damage -> X7
-- missing: `BlockTarget::set_len` in `atlas-fs-core` (a VAT image file must end at its VAT; request in `lane-f.md`) -> F
 - missing: deleted name records are never compacted or reused (rewritable and sparable volumes only) -> X7
 - unverified: each in-place UDF operation (X4's writer) opens and closes the volume and each create looks the name up in the whole folder: not timed against rule 11 (fixed and timed for the VAT path only) -> X7
 - unverified: `check` (in-place) does not verify FID tag locations, the head-in-one-sector rule or the multiple-of-4 implementation-use length of records other systems made (any new rule run first against every reference volume as a control) -> X7
 - unverified: a metadata partition whose mirror holds its own copy, a second integrity descriptor in the extent and the "metadata partition full" message are refused or written, not exercised -> X7
 - unverified: a file larger than about 114 GB needs more long ADs than one entry holds (the plan fails cleanly); not exercised -> X7
 - unverified: the sidebar mark keyed by source id is not driven in the app -> Z
-- missing: Delete to the bin of a UDF (or FAT, exFAT) volume on Windows needs the user's SID in a `BinContext` the app never builds -> F4
+- unverified: Delete to the bin on a UDF (or FAT, exFAT) volume in the running app: `BinContext` is wired now (`state/sources/writing.rs`; `bin_udf_tests` pass), lane X only saw the old message before F4 reached `dev` -> Z
 - unverified: the optical guard (`write_offer` and `write_target` return `None` for an optical disk) has no test -> F8
 - unverified: no Windows 2.60 volume and no `mkudffs` 2.50 or 2.60 volume with a metadata partition -> hand-check
 - missing: renaming a file that has several names is refused, as Julian chose -> Julian e1211150435dc1
