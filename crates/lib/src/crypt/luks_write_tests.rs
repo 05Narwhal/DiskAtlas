@@ -39,6 +39,10 @@ const MODES: [CutMode; 3] = [CutMode::Fail, CutMode::DropSilently, CutMode::Tear
 enum Inner {
     Fat32,
     ExFat,
+    /// ext4 with 4 KiB blocks and a journal (`atlas-ext`'s packed `j4k`).
+    Ext,
+    /// A real `mkntfs` volume of 8 MiB, from `Y4_C5_IMAGES\ntfs-8m.img` (ignored tests only).
+    Ntfs,
 }
 
 impl Inner {
@@ -46,6 +50,12 @@ impl Inner {
         match self {
             Self::Fat32 => atlas_fat::test_volume::standard(atlas_fat::boot::FatKind::Fat32).image,
             Self::ExFat => atlas_exfat::test_volume::blank(4096, 2048),
+            Self::Ext => atlas_ext::test_image::fixture("j4k"),
+            Self::Ntfs => std::fs::read(
+                std::path::Path::new(&std::env::var("Y4_C5_IMAGES").expect("Y4_C5_IMAGES"))
+                    .join("ntfs-8m.img"),
+            )
+            .expect("reads ntfs-8m.img"),
         }
     }
 
@@ -53,22 +63,104 @@ impl Inner {
         match self {
             Self::Fat32 => Content::Fat,
             Self::ExFat => Content::ExFat,
+            Self::Ext => Content::Ext,
+            Self::Ntfs => Content::Ntfs,
         }
     }
 
-    fn check(self, source: Arc<dyn BlockSource>) -> Result<CheckReport> {
-        match self {
-            Self::Fat32 => atlas_fat::write::check(source),
-            Self::ExFat => atlas_exfat::write::check(source),
-        }
+    /// Whether a crash may leave what the check found (damage only), and everything it found.
+    fn check(self, source: Arc<dyn BlockSource>) -> Result<(bool, Vec<String>)> {
+        let of = |r: CheckReport| {
+            (
+                r.is_crash_safe(),
+                r.problems.iter().map(|p| format!("{p:?}")).collect(),
+            )
+        };
+        Ok(match self {
+            Self::Fat32 => of(atlas_fat::write::check(source)?),
+            Self::ExFat => of(atlas_exfat::write::check(source)?),
+            // `write_check` is the reader-side check; the allocation check runs on the open for
+            // writing (the next unlock) and is the ext writer's own contract.
+            Self::Ext => match atlas_ext::write_check(source) {
+                Ok(()) => (true, Vec::new()),
+                Err(e) => (false, vec![e.to_string()]),
+            },
+            Self::Ntfs => {
+                let r = atlas_ntfs::check::check(source);
+                (
+                    r.is_crash_safe(),
+                    r.problems.iter().map(|p| format!("{p:?}")).collect(),
+                )
+            }
+        })
     }
 
     fn mount(self, source: Arc<dyn BlockSource>) -> Result<Arc<dyn FileSystem>> {
         Ok(match self {
             Self::Fat32 => Arc::new(atlas_fat::mount(source)?),
             Self::ExFat => Arc::new(atlas_exfat::mount(source)?),
+            Self::Ext => Arc::new(atlas_ext::mount(source)?),
+            Self::Ntfs => Arc::new(atlas_ntfs::mount(source)?),
         })
     }
+}
+
+/// A target that notes the offset and length of every write it passes on.
+struct Recorder {
+    inner: Arc<MemTarget>,
+    writes: std::sync::Mutex<Vec<(u64, usize)>>,
+}
+
+impl BlockSource for Recorder {
+    fn len(&self) -> u64 {
+        self.inner.len()
+    }
+    fn sector_size(&self) -> u32 {
+        self.inner.sector_size()
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        self.inner.read_at(offset, buf)
+    }
+}
+
+impl BlockTarget for Recorder {
+    fn write_at(&self, offset: u64, buf: &[u8]) -> Result<()> {
+        self.writes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((offset, buf.len()));
+        self.inner.write_at(offset, buf)
+    }
+    fn flush(&self) -> Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// The ext writer's one exposure to a torn sector (its own cut tests): the superblock, which the
+/// journal does not cover, is written in place. The indexes (in the count of device writes) of the
+/// writes of `op` on `image` that carry plaintext bytes 1024 to 2047 of the payload.
+fn superblock_writes(image: &[u8], op: &ops::Op) -> Vec<u64> {
+    let payload = luks::open(Arc::new(MemSource::new(image.to_vec())))
+        .unwrap()
+        .payload_offset();
+    let recorder = Arc::new(Recorder {
+        inner: Arc::new(MemTarget::new(image.to_vec())),
+        writes: std::sync::Mutex::new(Vec::new()),
+    });
+    let fs = mount_luks_writable(recorder.clone(), PASSWORD, 0).unwrap();
+    op.run(fs.as_ref()).unwrap();
+    let _ = fs.writer().map(|w| w.close());
+    let writes = recorder.writes.lock().unwrap().clone();
+    writes
+        .iter()
+        .enumerate()
+        .filter(|(_, (at, len))| {
+            at.saturating_sub(payload) <= 1024
+                && (at + *len as u64).saturating_sub(payload) >= 2048
+                && *at >= payload
+        })
+        .map(|(i, _)| i as u64)
+        .collect()
 }
 
 /// `fixture` with its payload grown to hold `inner` (the payload of these fixtures runs to the
@@ -128,11 +220,11 @@ fn judge(
     image: &[u8],
 ) -> std::result::Result<(), String> {
     let source: Arc<dyn BlockSource> = Arc::new(MemSource::new(plaintext(image)?));
-    let report = inner
+    let (safe, problems) = inner
         .check(Arc::clone(&source))
         .map_err(|e| format!("check: {e}"))?;
-    if !report.is_crash_safe() {
-        return Err(format!("damage: {:?}", report.problems));
+    if !safe {
+        return Err(format!("damage: {problems:?}"));
     }
     let fs = inner.mount(source).map_err(|e| format!("mount: {e}"))?;
     // The FAT and exFAT writers' own contract (their cut tests): a rename cut between its two
@@ -151,6 +243,32 @@ fn judge(
             wanted.push(part.after());
         }
     }
+    // ext writes a new file in two transactions (the name and inode, then the data in as many as it
+    // takes), and an overwrite replaces data in place: every path an operation changes may be
+    // missing, empty or partly written. What it does not touch must be exactly as before.
+    if matches!(inner, Inner::Ext) {
+        let (before, after) = (op.before(), op.after());
+        let changed: std::collections::BTreeSet<&String> = before
+            .0
+            .keys()
+            .chain(after.0.keys())
+            .filter(|k| before.0.get(*k) != after.0.get(*k))
+            .collect();
+        let wrong = ops::verify(fs.as_ref(), &after, true, own);
+        if wrong.iter().all(|w| {
+            w.split_once(": ").is_some_and(|(p, _)| {
+                changed
+                    .iter()
+                    .any(|c| c.as_str() == p || p.starts_with(&format!("{c}/")))
+            })
+        }) {
+            return Ok(());
+        }
+        return Err(format!(
+            "outside what the operation changes: {:?}",
+            wrong.into_iter().take(4).collect::<Vec<_>>()
+        ));
+    }
     let mut found = Vec::new();
     for tree in &wanted {
         let wrong = ops::verify(fs.as_ref(), tree, true, own);
@@ -162,16 +280,28 @@ fn judge(
     Err(format!("neither before nor after: {found:?}"))
 }
 
-#[test]
-#[allow(clippy::print_stderr)]
-fn the_standard_operations_survive_a_cut_anywhere_under_luks() {
+/// Every standard operation cut at every point and in every way, on each fixture and inner format;
+/// the number of cuts, all judged clean.
+fn cut_everywhere(fixtures: &[&str], inners: &[Inner]) -> usize {
     let mut cuts = 0;
-    for fixture in ["luks1_cbc", "luks2_pbkdf2"] {
-        for inner in [Inner::Fat32, Inner::ExFat] {
+    for &fixture in fixtures {
+        for &inner in inners {
             let own = own_names(fixture, inner);
             for op in ops::standard(4096).into_iter().filter(|op| !op.heavy) {
                 let image = prepared(fixture, inner, &op);
-                for mode in MODES {
+                let sb_writes = if matches!(inner, Inner::Ext) {
+                    superblock_writes(&image, &op)
+                } else {
+                    Vec::new()
+                };
+                // The NTFS writer's own contract (its cut tests) is a cut between whole writes: no
+                // journal covers a record torn inside a sector, so only `Fail` is judged for it.
+                let modes: &[CutMode] = if matches!(inner, Inner::Ntfs) {
+                    &[CutMode::Fail]
+                } else {
+                    &MODES
+                };
+                for &mode in modes {
                     let report = run_crash_cuts(
                         mode,
                         &mut || image.clone(),
@@ -181,7 +311,17 @@ fn the_standard_operations_survive_a_cut_anywhere_under_luks() {
                             let _ = fs.writer().map(|w| w.close());
                             result
                         },
-                        &mut |_, image| judge(inner, &op, &own, image),
+                        &mut |after, image| match judge(inner, &op, &own, image) {
+                            // The ext writer's own exposure: a torn in-place superblock write.
+                            Err(e)
+                                if mode == CutMode::TearSector
+                                    && sb_writes.contains(&after)
+                                    && e.contains("superblock") =>
+                            {
+                                Ok(())
+                            }
+                            other => other,
+                        },
                     )
                     .unwrap();
                     assert!(
@@ -194,13 +334,47 @@ fn the_standard_operations_survive_a_cut_anywhere_under_luks() {
             }
         }
     }
+    cuts
+}
+
+#[test]
+#[allow(clippy::print_stderr)]
+fn the_standard_operations_survive_a_cut_anywhere_under_luks() {
+    let cuts = cut_everywhere(
+        &["luks1_cbc", "luks2_pbkdf2"],
+        &[Inner::Fat32, Inner::ExFat, Inner::Ext],
+    );
     eprintln!("{cuts} cuts, every one judged clean");
+}
+
+/// `luks2_argon2` is the packed fixture with 4096-byte sectors (`make_fixtures.sh`): a write of a
+/// few bytes reads, decrypts, patches and encrypts a whole 4 KiB sector, and a tear lands inside it.
+#[test]
+#[allow(clippy::print_stderr)]
+fn the_standard_operations_survive_a_cut_anywhere_under_4096_byte_sectors() {
+    let cuts = cut_everywhere(&["luks2_argon2"], &[Inner::Fat32, Inner::ExFat, Inner::Ext]);
+    eprintln!("{cuts} cuts on 4096-byte sectors, every one judged clean");
+}
+
+/// NTFS inside LUKS: a real `mkntfs` volume of 8 MiB (`Y4_C5_IMAGES\ntfs-8m.img`).
+#[test]
+#[ignore = "needs Y4_C5_IMAGES with ntfs-8m.img"]
+#[allow(clippy::print_stderr)]
+fn the_standard_operations_survive_a_cut_anywhere_with_ntfs_inside_luks() {
+    if std::env::var("Y4_C5_IMAGES").is_err() {
+        return;
+    }
+    let cuts = cut_everywhere(
+        &["luks1_cbc", "luks2_pbkdf2", "luks2_argon2"],
+        &[Inner::Ntfs],
+    );
+    eprintln!("{cuts} cuts with NTFS inside, every one judged clean");
 }
 
 #[test]
 fn every_operation_reads_back_through_a_fresh_unlock_and_checks_clean() {
     for fixture in ["luks1_xts", "luks1_cbc", "luks2_pbkdf2", "luks2_argon2"] {
-        for inner in [Inner::Fat32, Inner::ExFat] {
+        for inner in [Inner::Fat32, Inner::ExFat, Inner::Ext] {
             let own = own_names(fixture, inner);
             for op in ops::standard(4096).into_iter().filter(|op| !op.heavy) {
                 let t = Arc::new(MemTarget::new(prepared(fixture, inner, &op)));
@@ -210,12 +384,11 @@ fn every_operation_reads_back_through_a_fresh_unlock_and_checks_clean() {
                 drop(fs);
                 let plain = plaintext(&t.snapshot()).unwrap();
                 let source: Arc<dyn BlockSource> = Arc::new(MemSource::new(plain));
-                let report = inner.check(Arc::clone(&source)).unwrap();
+                let (_, problems) = inner.check(Arc::clone(&source)).unwrap();
                 assert!(
-                    report.problems.is_empty(),
-                    "{fixture} {inner:?} {}: {:?}",
-                    op.name,
-                    report.problems
+                    problems.is_empty(),
+                    "{fixture} {inner:?} {}: {problems:?}",
+                    op.name
                 );
                 let fs = inner.mount(source).unwrap();
                 let wrong = ops::verify(fs.as_ref(), &op.after(), true, &own);
@@ -294,18 +467,30 @@ fn luks_write_on_images() {
         ("l2-xts512-4k-ext4", "ext"),
     ] {
         let dst = std::path::Path::new(&out).join(format!("{name}.img"));
-        std::fs::copy(std::path::Path::new(&images).join(format!("{name}.img")), &dst)
-            .expect("copies the image");
+        std::fs::copy(
+            std::path::Path::new(&images).join(format!("{name}.img")),
+            &dst,
+        )
+        .expect("copies the image");
         let target = Arc::new(crate::io::file::FileTarget::open(&dst).expect("opens the copy"));
         let fs = mount_luks_writable(target, &password, 0).unwrap();
         let w = fs.writer().expect("a writer");
         let times = NewTimes::default();
         let mut go = |_: u64| ControlFlow::Continue(());
-        let dir = w.create_dir(fs.root(), "Written by Disk Atlas", &times).unwrap();
+        let dir = w
+            .create_dir(fs.root(), "Written by Disk Atlas", &times)
+            .unwrap();
         let mut files: Vec<(String, Vec<u8>)> = Vec::new();
         let mut put = |parent, name: &str, data: Vec<u8>| {
             let id = w
-                .create_file(parent, name, &mut &data[..], data.len() as u64, &times, &mut go)
+                .create_file(
+                    parent,
+                    name,
+                    &mut &data[..],
+                    data.len() as u64,
+                    &times,
+                    &mut go,
+                )
                 .unwrap();
             (id, data)
         };
@@ -330,8 +515,14 @@ fn luks_write_on_images() {
         let entries: Vec<String> = files
             .iter()
             .map(|(p, b)| {
-                let hex: String = Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect();
-                format!("{{ \"path\": \"{p}\", \"size\": {}, \"sha256\": \"{hex}\" }}", b.len())
+                let hex: String = Sha256::digest(b)
+                    .iter()
+                    .map(|x| format!("{x:02x}"))
+                    .collect();
+                format!(
+                    "{{ \"path\": \"{p}\", \"size\": {}, \"sha256\": \"{hex}\" }}",
+                    b.len()
+                )
             })
             .collect();
         let json = format!(
