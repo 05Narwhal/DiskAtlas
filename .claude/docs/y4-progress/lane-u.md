@@ -225,9 +225,10 @@ The previous session left nothing (website repo clean, no U9 entry). Cause and f
 - **Cause:** the hover pin sat in its chip's flat plane inside the 3D ring; its wide family-name label was sliced where planes cross and overlapped the family chip. **Fix:** the pin is its own plane (sibling, 2.5 rem out along the normal), hangs below the chip, hidden while idle; `Pin` has a `below` prop. Website `main` `e683506`.
 - **Checks:** `yarn lint`, `yarn build` (524 pages) clean; looked at in headless Edge at 1440 and 390 wide (hover ISO 9660: the pin whole below the chip, no overlap). Preview: https://disk-atlas-g1e5h6f20-jl-studios.vercel.app (review filed to Julian). Production left to Z.
 
+- **Julian's "fix now" (e1212161828155):** the hairline on the family chip was real, not a software artefact (same with the D3D11 flags): neighbouring chip planes split it. Family chips now sit 1.5 rem out on their normal (`a55b87d`); a pixel scan of the chip row shows no seam. The site is dark only (no light rule exists) and the pin is limited to a fine hovering pointer, so there is no touch or light case. New preview: https://disk-atlas-c5uwdck2p-jl-studios.vercel.app
+
 **Open.**
-- unverified: Julian's look at the preview on a real GPU (a faint hairline on the family chip in the headless render may be a software artefact) -> Julian review
-- unverified: light theme (the site is dark only) and a real touch device -> none needed
+- none; the preview is Julian's to look at (review filed), production is Z's release step
 
 ```
 NEXT: Z (when all six lanes are done; lane U has no unit left)
