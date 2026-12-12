@@ -66,6 +66,8 @@ pub enum Content {
     Squashfs,
     /// A littlefs 2 volume (a microcontroller's flash).
     Littlefs,
+    /// An Amiga OFS or FFS volume (an ADF floppy or an HDF hard disk image).
+    Amiga,
     /// A LUKS1 or LUKS2 encrypted volume. Mounts as a container holding one
     /// locked volume.
     Luks,
@@ -101,6 +103,7 @@ impl Content {
             Self::Cramfs => "cramfs",
             Self::Squashfs => "SquashFS",
             Self::Littlefs => "littlefs",
+            Self::Amiga => "Amiga FFS/OFS",
             Self::Luks => "LUKS",
             Self::BitLocker => "BitLocker",
             Self::Udf => "UDF",
@@ -206,6 +209,10 @@ pub static PROBES: &[Probe] = &[
         name: "littlefs",
         check: check_littlefs,
     },
+    Probe {
+        name: "amiga",
+        check: check_amiga,
+    },
 ];
 
 /// Reads the first [`PROBE_BYTES`] of `source` (one read) and names its
@@ -299,6 +306,9 @@ pub fn mount(source: Arc<dyn BlockSource>, content: Content) -> Result<Option<Mo
             source,
         )?)))),
         Content::Littlefs => Ok(Some(Mount::Volume(Arc::new(crate::fs::littlefs::mount(
+            source,
+        )?)))),
+        Content::Amiga => Ok(Some(Mount::Volume(Arc::new(crate::fs::affs::mount(
             source,
         )?)))),
         Content::Apfs => Ok(Some(Mount::Container(apfs::mount(source)?))),
@@ -488,11 +498,10 @@ fn check_cramfs(head: &[u8], _len: u64) -> Option<Content> {
         .then_some(Content::Cramfs)
 }
 
-/// Amiga: `DOS` and a type byte 0 to 7 at byte 0 of the boot block, on a source big enough to hold
-/// a root block and a bitmap (the volume itself is checked when it is mounted).
-fn check_amiga(head: &[u8], len: u64) -> Option<Content> {
-    (has(head, 0, b"DOS") && head.get(3).is_some_and(|t| *t <= 7) && len >= 8192)
-        .then_some(Content::Amiga)
+/// Amiga: `DOS` and a type byte 0 to 7 at byte 0 of the boot block (the volume itself is checked when it is mounted: a tiny
+/// source fails there with an error).
+fn check_amiga(head: &[u8], _len: u64) -> Option<Content> {
+    (has(head, 0, b"DOS") && head.get(3).is_some_and(|t| *t <= 7)).then_some(Content::Amiga)
 }
 
 /// littlefs: the superblock entry (name tag `0x0ff`, then `littlefs`) at byte 4 of block 0 or of
@@ -610,6 +619,7 @@ mod tests {
                 "littlefs",
                 fixture(&[(4, &[0xf0, 0x0f, 0xff, 0xf7]), (8, b"littlefs")]),
             ),
+            (Content::Amiga, "amiga", fixture(&[(0, b"DOS\x03")])),
         ]
     }
 
@@ -771,6 +781,7 @@ mod tests {
             (Content::Cramfs, "cramfs"),
             (Content::Squashfs, "SquashFS"),
             (Content::Littlefs, "littlefs"),
+            (Content::Amiga, "Amiga FFS/OFS"),
             (Content::Empty, "Empty"),
             (Content::Unknown, "Unknown"),
         ];

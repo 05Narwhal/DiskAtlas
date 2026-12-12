@@ -37,7 +37,8 @@ fn an_amiga_image_is_probed_and_mounted() {
 }
 
 #[test]
-fn a_dos_boot_block_on_a_tiny_source_is_not_probed() {
-    let source = MemSource::new(b"DOS\x03 and nothing else".to_vec());
-    assert_ne!(probe::probe(&source).unwrap(), Content::Amiga);
+fn a_dos_boot_block_on_a_tiny_source_fails_to_mount() {
+    let source: Arc<dyn BlockSource> =
+        Arc::new(MemSource::new(b"DOS\x03 and nothing else".to_vec()));
+    assert!(probe::mount(source, Content::Amiga).is_err());
 }
