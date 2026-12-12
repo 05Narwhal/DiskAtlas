@@ -488,6 +488,13 @@ fn check_cramfs(head: &[u8], _len: u64) -> Option<Content> {
         .then_some(Content::Cramfs)
 }
 
+/// Amiga: `DOS` and a type byte 0 to 7 at byte 0 of the boot block, on a source big enough to hold
+/// a root block and a bitmap (the volume itself is checked when it is mounted).
+fn check_amiga(head: &[u8], len: u64) -> Option<Content> {
+    (has(head, 0, b"DOS") && head.get(3).is_some_and(|t| *t <= 7) && len >= 8192)
+        .then_some(Content::Amiga)
+}
+
 /// littlefs: the superblock entry (name tag `0x0ff`, then `littlefs`) at byte 4 of block 0 or of
 /// block 1, whose size is not known yet, so every power of two the probe bytes reach is tried.
 fn check_littlefs(head: &[u8], _len: u64) -> Option<Content> {

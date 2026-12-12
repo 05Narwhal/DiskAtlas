@@ -83,6 +83,8 @@ atlas-cramfs = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libr
 
 # littlefs reader and writer (Y4 B6: rule 10, GPL-3.0-or-later; crate lives outside this repo).
 atlas-littlefs = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-littlefs" }
+# Amiga OFS and FFS reader (Y4 B6: rule 10, GPL-3.0-or-later; crate lives outside this repo).
+atlas-affs = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-affs" }
 
 # SquashFS reader (Y4 B5: rule 10, GPL-3.0-or-later; crate lives outside this repo).
 atlas-squashfs = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-squashfs" }

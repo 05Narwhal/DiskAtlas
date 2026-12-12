@@ -519,6 +519,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-affs"
+version = "26.1.0-a"
+dependencies = [
+ "atlas-fs-core",
+]
+
+[[package]]
 name = "atlas-apfs"
 version = "26.0.3-a"
 dependencies = [
@@ -2221,6 +2228,7 @@ dependencies = [
 name = "disk-atlas-lib"
 version = "26.0.1-alpha"
 dependencies = [
+ "atlas-affs",
  "atlas-apfs",
  "atlas-bitlocker",
  "atlas-btrfs",

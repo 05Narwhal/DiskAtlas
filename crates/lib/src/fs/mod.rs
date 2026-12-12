@@ -51,6 +51,7 @@ pub use atlas_hfs as hfs;
 pub use atlas_hfsplus as hfsplus;
 pub use atlas_iso9660 as iso9660;
 pub use atlas_littlefs as littlefs;
+pub use atlas_affs as affs;
 pub mod native;
 pub mod pending;
 #[cfg(test)]
@@ -99,6 +100,8 @@ mod iso9660_fuzz_seeds;
 mod iso9660_tests;
 #[cfg(test)]
 mod littlefs_tests;
+#[cfg(test)]
+mod affs_tests;
 #[cfg(test)]
 mod squashfs_tests;
 #[cfg(test)]
