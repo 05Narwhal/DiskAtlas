@@ -227,8 +227,7 @@ The previous session left nothing (website repo clean, no U9 entry). Cause and f
 
 - **Julian's "fix now" (e1212161828155):** the hairline on the family chip was real, not a software artefact (same with the D3D11 flags): neighbouring chip planes split it. Family chips now sit 1.5 rem out on their normal (`a55b87d`); a pixel scan of the chip row shows no seam. The site is dark only (no light rule exists) and the pin is limited to a fine hovering pointer, so there is no touch or light case. New preview: https://disk-atlas-c5uwdck2p-jl-studios.vercel.app (Julian's review was filed; production is Z's release step, not an open item of this unit)
 
-**Open.**
-- none
+**Open.** none
 
 ```
 NEXT: Z (when all six lanes are done; lane U has no unit left)
