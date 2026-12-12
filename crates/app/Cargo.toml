@@ -91,6 +91,8 @@ zbus.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 # The APFS fixture container for the tests of the writer registry (Y3 A7); already a workspace crate.
 atlas-apfs = { workspace = true, features = ["test-util"] }
+# The ext fixtures for the copy test within an ext volume (Y4 E5); already a workspace crate.
+atlas-ext = { workspace = true, features = ["test-util"] }
 # The FAT fixture volume for the copy test of the read-only and hidden flags (Y4 F4); already a workspace crate.
 atlas-fat = { workspace = true, features = ["test-util"] }
 # Sample SquashFS and cramfs images for the tests of writing them through the pending view (Y4 B5).

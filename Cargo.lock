@@ -2138,6 +2138,7 @@ dependencies = [
  "async-channel 2.5.0",
  "atlas-apfs",
  "atlas-cramfs",
+ "atlas-ext",
  "atlas-fat",
  "atlas-squashfs",
  "chrono",

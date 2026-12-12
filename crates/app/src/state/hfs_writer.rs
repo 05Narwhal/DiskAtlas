@@ -38,8 +38,8 @@ use disk_atlas_lib::fs::pending::with_source;
 use disk_atlas_lib::fs::rebuild::Source;
 use disk_atlas_lib::fs::{
     Allowed, ApplySecurity, DirBatch, DirProgress, EntryFlags, FileAttributes, FileSystem,
-    FileSystemWrite, LinkKind, NewFile, NewTimes, NodeId, NodeKind, SetTimes, Timestamp,
-    WriteSupport,
+    FileSystemWrite, LinkKind, NewFile, NewTimes, NodeId, NodeKind, Owner, SetTimes, Timestamp,
+    UnixMeta, WriteSupport,
 };
 
 use crate::platform::host_facts::{self, SkipHoles};
@@ -634,8 +634,10 @@ impl HfsWriter {
     /// blocks of a file (`clone_file`). Never waits on the volume's data.
     pub fn can_copy_within(&self) -> bool {
         // Cloning is a property of a file (`write_support(file).clone`); a volume offers the copy
-        // where its files share blocks: APFS. HFS+ would lose forks in a plain copy.
-        self.writable() && self.fs.info().format == Some("APFS")
+        // where its files share blocks: APFS. HFS+ would lose forks in a plain copy. ext shares
+        // nothing but its copy keeps what a paste through the host would lose: mode, owner,
+        // extended attributes and ACLs, read and written inside the one session.
+        self.writable() && matches!(self.fs.info().format, Some("APFS" | "ext"))
     }
 
     /// Copies `items` (node and name, rows of this volume) into the folder `dir` of the same
@@ -708,6 +710,7 @@ impl HfsWriter {
             },
             hidden: md.flags.contains(EntryFlags::HIDDEN),
             link_target: md.link_target,
+            owner: md.owner,
             xattrs: Vec::new(),
             children: Vec::new(),
         };
@@ -732,7 +735,10 @@ impl HfsWriter {
     ) -> Result<()> {
         match item.kind {
             NodeKind::Directory => {
-                let made = w.create_dir(parent, &item.name, &item.times)?;
+                let made = match item.owner {
+                    Some(owner) => w.create_dir_as(parent, &item.name, &item.times, owner)?,
+                    None => w.create_dir(parent, &item.name, &item.times)?,
+                };
                 walk.report.folders = walk.report.folders.saturating_add(1);
                 if item.hidden {
                     let _ = w.set_attributes(made, FileAttributes(FileAttributes::HIDDEN));
@@ -765,12 +771,17 @@ impl HfsWriter {
                             walk.report.files,
                             walk.progress,
                         );
-                        let made = w.create_file(
+                        let spec = NewFile {
+                            len: item.size,
+                            times: item.times,
+                            unix: item.owner.map(UnixMeta::from),
+                            ..NewFile::default()
+                        };
+                        let made = w.create_file_with(
                             parent,
                             &item.name,
                             &mut reader,
-                            item.size,
-                            &item.times,
+                            &spec,
                             &mut |sent| {
                                 if progress(CopyInProgress {
                                     bytes_done: base.saturating_add(sent),
@@ -1044,6 +1055,9 @@ struct WithinPlan {
     times: NewTimes,
     hidden: bool,
     link_target: Option<String>,
+    /// Mode and owner as the volume records them (ext, HFS+, APFS), kept by a copy that reads
+    /// and writes the bytes.
+    owner: Option<Owner>,
     xattrs: Vec<(String, Vec<u8>)>,
     children: Vec<WithinPlan>,
 }
@@ -1698,6 +1712,108 @@ mod tests {
             .unwrap();
         assert_eq!(mem.log().last().map(String::as_str), Some("remove dir"));
         assert!(mem.nodes.lock().unwrap().is_empty());
+    }
+
+    /// A copy within an ext volume (Y4 E5): nothing is shared, so a file is read and written
+    /// through, and a file and a folder keep mode, owner, an attribute and the ACL; the volume
+    /// is clean afterwards.
+    #[test]
+    fn copy_within_an_ext_volume_keeps_mode_owner_and_attributes() {
+        use disk_atlas_lib::fs::NewTimes;
+        use disk_atlas_lib::io::block::{BlockTarget, MemTarget};
+        use std::io::Cursor;
+        let target = Arc::new(MemTarget::new(atlas_ext::test_image::fixture("plain")));
+        let ext = atlas_ext::mount_writable(
+            target as Arc<dyn BlockTarget>,
+            atlas_ext::WriteOptions::default(),
+        )
+        .unwrap();
+        let fs: Arc<dyn FileSystem> = Arc::new(ext);
+        let w = HfsWriter::new(Arc::clone(&fs)).unwrap();
+        assert!(w.can_copy_within());
+        let wr = fs.writer().unwrap();
+        let t = NewTimes::default();
+        let root = fs.root();
+        let mut acl = vec![1, 0, 0, 0];
+        for (tag, perm) in [(1u16, 6u16), (4, 4), (0x10, 4), (0x20, 0)] {
+            acl.extend(tag.to_le_bytes());
+            acl.extend(perm.to_le_bytes());
+        }
+        let folder = wr
+            .create_dir_as(
+                root,
+                "e5src",
+                &t,
+                Owner {
+                    user: 7,
+                    group: 8,
+                    mode: 0o750,
+                },
+            )
+            .unwrap();
+        let body = b"copied through";
+        let file = wr
+            .create_file(folder, "a.txt", &mut &body[..], 14, &t, &mut |_| {
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+        wr.set_owner(file, 1234, 5678).unwrap();
+        wr.set_mode(file, 0o640).unwrap();
+        for (name, value) in [
+            ("user.note", &b"hello"[..]),
+            ("system.posix_acl_access", &acl[..]),
+        ] {
+            wr.write_xattr(
+                file,
+                name,
+                &mut Cursor::new(value.to_vec()),
+                value.len() as u64,
+                &mut |_| ControlFlow::Continue(()),
+            )
+            .unwrap();
+        }
+        let report = w
+            .copy_within(root, &[(folder, "e5src".to_owned())], &|_| true)
+            .unwrap();
+        assert_eq!((report.folders, report.files), (1, 1));
+        assert_eq!(report.names, vec!["e5src (2)".to_owned()]);
+        let copy = w
+            .children(root)
+            .unwrap()
+            .into_iter()
+            .find(|(_, name)| name == "e5src (2)")
+            .expect("the copy of the folder")
+            .0;
+        let facts = |node: NodeId| {
+            let owner = fs.metadata(node).unwrap().owner.expect("owner");
+            (owner.user, owner.group, owner.mode & 0o7777)
+        };
+        assert_eq!(facts(copy), (7, 8, 0o750));
+        let inside = w.children(copy).unwrap();
+        assert_eq!(inside.len(), 1);
+        let (made, name) = &inside[0];
+        assert_eq!(name, "a.txt");
+        assert_eq!(facts(*made), (1234, 5678, 0o640));
+        assert_ne!(*made, file);
+        assert_eq!(
+            fs.read_xattr(*made, "user.note", 1 << 10)
+                .unwrap()
+                .as_deref(),
+            Some(&b"hello"[..])
+        );
+        assert_eq!(
+            fs.read_xattr(*made, "system.posix_acl_access", 1 << 10)
+                .unwrap()
+                .as_deref(),
+            Some(&acl[..])
+        );
+        let source = fs.open(*made, disk_atlas_lib::fs::Stream::Data).unwrap();
+        assert_eq!(source.len(), 14);
+        let mut data = [0u8; 14];
+        source.read_at(0, &mut data).unwrap();
+        assert_eq!(&data, body);
+        let judged = wr.check().unwrap();
+        assert!(judged.problems.is_empty(), "{:?}", judged.problems);
     }
 
     /// A copy within an APFS volume (the fixture container): a file is cloned, a folder
