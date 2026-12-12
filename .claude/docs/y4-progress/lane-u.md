@@ -233,3 +233,7 @@ The previous session left nothing (website repo clean, no U9 entry). Cause and f
 NEXT: Z (when all six lanes are done; lane U has no unit left)
 MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 ```
+
+## From lane B (B5, 2026-12-12)
+- `state/navigation.rs` has `History::name_paths`, `History::rebase`, `resolve_names` and `Navigation::rebase`: after the filesystem of an image is swapped for another one whose node ids differ (Enable writing, Apply, Discard, Turn writing off on a SquashFS or cramfs image), every history entry of the source is found again by its folder names on the background executor (a missing name stops at the deepest folder still there, else the root). `swap_fs_in_windows` (`state/sources/writing.rs`) calls it for those images; `Navigation::swap_fs` is unchanged for every other format. Keep it when the navigation is reworked (the Columns view, tab tear-off).
+- `components/pending_bar.rs` (B5's) is the strip above the footer for a SquashFS or cramfs image with unapplied changes (Apply and Discard, each with its question in the bar; the busy state). It sits in `StatusBar` beside the fork and password strips and uses `picker_bar::primary_frame` (now `pub(crate)` with an id argument). Restyle it with the other strips.

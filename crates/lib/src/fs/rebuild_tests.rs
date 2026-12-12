@@ -725,3 +725,52 @@ fn b0_images_rebuilt_with_changes() {
     }
     assert!(n >= 25, "only {n} images");
 }
+
+/// Times one Apply on a large image (`DISK_ATLAS_BIG_IMAGE`, a `.sqfs` or `.cramfs` file; the
+/// copy it works on is `<image>.work`): a new folder, a new 1 MiB file and a rename, so every
+/// unchanged block takes the raw-copy path. Prints the time and sizes; the peak memory is read
+/// from outside (`b5/measure-rss.ps1`).
+#[test]
+#[ignore = "needs a large image; see b5/measure-rss.ps1"]
+#[allow(
+    clippy::print_stdout,
+    reason = "a measurement tool run by hand with --nocapture"
+)]
+fn rebuild_time_of_a_large_image() {
+    let image =
+        PathBuf::from(std::env::var_os("DISK_ATLAS_BIG_IMAGE").expect("DISK_ATLAS_BIG_IMAGE"));
+    let format = if image.extension().and_then(|e| e.to_str()) == Some("cramfs") {
+        RebuildFormat::Cramfs
+    } else {
+        RebuildFormat::Squashfs
+    };
+    let work = image.with_extension(format!(
+        "{}.work",
+        image.extension().and_then(|e| e.to_str()).unwrap_or("img")
+    ));
+    std::fs::copy(&image, &work).unwrap();
+    let host = work.with_extension("host");
+    std::fs::write(&host, vec![7u8; 1 << 20]).unwrap();
+    let mut list = ChangeList::new();
+    for change in [
+        Change::NewFolder {
+            parent: String::new(),
+            name: "added".into(),
+        },
+        Change::AddFile {
+            parent: "added".into(),
+            name: "one-mib.bin".into(),
+            mode: 0o644,
+            source: Source::Host(host.clone()),
+        },
+    ] {
+        list.record(format, change).unwrap();
+    }
+    let before = std::fs::metadata(&work).unwrap().len();
+    let started = std::time::Instant::now();
+    format.rebuild(&work, &list).unwrap();
+    let ms = started.elapsed().as_millis();
+    let after = std::fs::metadata(&work).unwrap().len();
+    println!("REBUILD {format:?} bytes {before} -> {after} in {ms} ms");
+    std::fs::remove_file(&host).ok();
+}

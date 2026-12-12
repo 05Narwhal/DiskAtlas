@@ -298,7 +298,7 @@ impl Render for PendingBar {
                             )
                             .child(
                                 div()
-                                    .truncate()
+                                    .whitespace_normal()
                                     .text_color(colors.ink2)
                                     .child(SharedString::from(detail)),
                             ),
