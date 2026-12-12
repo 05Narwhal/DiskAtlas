@@ -727,7 +727,7 @@ fn b0_images_rebuilt_with_changes() {
 }
 
 /// Times one Apply on a large image (`DISK_ATLAS_BIG_IMAGE`, a `.sqfs` or `.cramfs` file; the
-/// copy it works on is `<image>.work`): a new folder, a new 1 MiB file and a rename, so every
+/// copy it works on is `<image>.work`): a new folder and a new 1 MiB file in it, so every
 /// unchanged block takes the raw-copy path. Prints the time and sizes; the peak memory is read
 /// from outside (`b5/measure-rss.ps1`).
 #[test]
@@ -773,4 +773,61 @@ fn rebuild_time_of_a_large_image() {
     let after = std::fs::metadata(&work).unwrap().len();
     println!("REBUILD {format:?} bytes {before} -> {after} in {ms} ms");
     std::fs::remove_file(&host).ok();
+}
+
+#[test]
+fn naming_what_was_just_made_is_one_change() {
+    let f = RebuildFormat::Squashfs;
+    let mut list = ChangeList::new();
+    let rename = |path: &str, to: &str| Change::Rename {
+        path: path.into(),
+        new_name: to.into(),
+    };
+    list.record(
+        f,
+        Change::NewFolder {
+            parent: "docs".into(),
+            name: "New folder".into(),
+        },
+    )
+    .unwrap();
+    list.record(f, rename("docs/New folder", "taxes")).unwrap();
+    assert_eq!(list.len(), 1);
+    assert!(matches!(
+        &list.changes()[0],
+        Change::NewFolder { parent, name } if parent == "docs" && name == "taxes"
+    ));
+    // Another name of the same path, a root item, and a later change do not fold wrongly.
+    list.record(f, rename("docs/New folder", "x")).unwrap();
+    assert_eq!(list.len(), 2, "the old name no longer names the new folder");
+    let mut root = ChangeList::new();
+    root.record(
+        f,
+        Change::NewFolder {
+            parent: String::new(),
+            name: "a".into(),
+        },
+    )
+    .unwrap();
+    root.record(
+        f,
+        Change::Remove {
+            path: "other".into(),
+        },
+    )
+    .unwrap();
+    root.record(f, rename("a", "b")).unwrap();
+    assert_eq!(root.len(), 3, "a change came between the two");
+    // A name the format refuses is refused before it can fold, and the folder keeps its name.
+    let mut bad = ChangeList::new();
+    bad.record(
+        f,
+        Change::NewFolder {
+            parent: String::new(),
+            name: "a".into(),
+        },
+    )
+    .unwrap();
+    assert!(bad.record(f, rename("a", &"n".repeat(300))).is_err());
+    assert!(matches!(&bad.changes()[0], Change::NewFolder { name, .. } if name == "a"));
 }

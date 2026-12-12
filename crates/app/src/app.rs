@@ -1447,10 +1447,58 @@ impl Render for Workspace {
     }
 }
 
-/// Closing the window with a copy running, or with changes to a SquashFS or cramfs image not
-/// applied yet, asks once ("A copy is still running. Quit anyway?"). A second close while the
-/// question is open is ignored. "Quit anyway" cancels the copy, so the job removes the file being
-/// written, drops the unapplied changes (the images stay as they are on disk) and quits.
+/// What closing a window asks, or `None` when it closes at once: the title, the detail and the
+/// label of the button that keeps the app open. Only the last main window's close ends a copy
+/// or drops unapplied changes (one queue and one set of sources serve every window), so a close
+/// of any other window never asks.
+fn quit_question(
+    last_window: bool,
+    copying: bool,
+    changes: usize,
+    images: usize,
+) -> Option<(&'static str, String, &'static str)> {
+    if !last_window || (!copying && changes == 0) {
+        return None;
+    }
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    let unapplied = format!(
+        "{changes} change{} to {images} image{} {} not applied yet and would be lost. \
+         The image{} stay{} as {} on disk.",
+        plural(changes),
+        plural(images),
+        if changes == 1 { "is" } else { "are" },
+        plural(images),
+        if images == 1 { "s" } else { "" },
+        if images == 1 { "it is" } else { "they are" },
+    );
+    Some(match (copying, changes > 0) {
+        (true, true) => (
+            "A copy is still running and changes are not applied. Quit anyway?",
+            format!(
+                "The file being copied is left out. Files already copied stay where they are. \
+                 {unapplied}"
+            ),
+            "Keep working",
+        ),
+        (true, false) => (
+            "A copy is still running. Quit anyway?",
+            "The file being copied is left out. Files already copied stay where they are."
+                .to_owned(),
+            "Keep copying",
+        ),
+        _ => (
+            "Changes are not applied yet. Quit anyway?",
+            unapplied,
+            "Keep working",
+        ),
+    })
+}
+
+/// Closing the last window with a copy running, or with changes to a SquashFS or cramfs image
+/// not applied yet, asks once ("A copy is still running. Quit anyway?"; see [`quit_question`]).
+/// A second close while the question is open is ignored. "Quit anyway" cancels the copy, so the
+/// job removes the file being written, drops the unapplied changes (the images stay as they are
+/// on disk) and quits.
 fn confirm_quit_while_copying(
     transfers: Entity<Transfers>,
     sources: Entity<crate::state::sources::Sources>,
@@ -1459,48 +1507,16 @@ fn confirm_quit_while_copying(
 ) -> CloseGuard {
     let asking = Rc::new(Cell::new(false));
     let guard: CloseGuard = Rc::new(move |window, cx| {
-        // One queue serves every window: only the last main window's close ends a copy. The
-        // pending changes belong to this window's sources.
-        let copying = transfers.read(cx).busy() && crate::views::aux_window::main_count(cx) <= 1;
+        let last = crate::views::aux_window::main_count(cx) <= 1;
         let (changes, images) = sources.read(cx).pending_total();
-        if !copying && changes == 0 {
+        let Some((title, detail, keep)) =
+            quit_question(last, transfers.read(cx).busy(), changes, images)
+        else {
             return crate::views::aux_window::close_from_system(window, cx);
-        }
+        };
         if asking.replace(true) {
             return false;
         }
-        let plural = |n: usize| if n == 1 { "" } else { "s" };
-        let unapplied = format!(
-            "{changes} change{} to {images} image{} {} not applied yet and would be lost. \
-             The image{} stay{} as {} on disk.",
-            plural(changes),
-            plural(images),
-            if changes == 1 { "is" } else { "are" },
-            plural(images),
-            if images == 1 { "s" } else { "" },
-            if images == 1 { "it is" } else { "they are" },
-        );
-        let (title, detail, keep) = match (copying, changes > 0) {
-            (true, true) => (
-                "A copy is still running and changes are not applied. Quit anyway?",
-                format!(
-                    "The file being copied is left out. Files already copied stay where they \
-                     are. {unapplied}"
-                ),
-                "Keep working",
-            ),
-            (true, false) => (
-                "A copy is still running. Quit anyway?",
-                "The file being copied is left out. Files already copied stay where they are."
-                    .to_owned(),
-                "Keep copying",
-            ),
-            _ => (
-                "Changes are not applied yet. Quit anyway?",
-                unapplied,
-                "Keep working",
-            ),
-        };
         let answer = window.prompt(
             PromptLevel::Warning,
             title,
@@ -1749,5 +1765,50 @@ mod quick_look_window {
         cx.simulate_keystrokes(panel, "ctrl-tab ctrl-shift-tab");
         assert!(is_open(cx, main));
         assert_eq!(windows_open(cx), 2);
+    }
+}
+
+#[cfg(test)]
+mod quit_question_tests {
+    use super::quit_question;
+
+    #[test]
+    fn only_the_last_window_asks_and_only_with_something_to_lose() {
+        // Another main window stays open: nothing is lost, the close is just a close.
+        assert!(quit_question(false, true, 3, 1).is_none());
+        assert!(quit_question(false, false, 3, 1).is_none());
+        // Nothing running and nothing pending.
+        assert!(quit_question(true, false, 0, 0).is_none());
+        // Pending changes alone.
+        let (title, detail, keep) = quit_question(true, false, 2, 1).unwrap();
+        assert!(title.starts_with("Changes are not applied"));
+        assert!(
+            detail.contains("2 changes to 1 image are not applied"),
+            "{detail}"
+        );
+        assert!(
+            detail.contains("The image stays as it is on disk"),
+            "{detail}"
+        );
+        assert_eq!(keep, "Keep working");
+        let (_, detail, _) = quit_question(true, false, 1, 2).unwrap();
+        assert!(
+            detail.contains("1 change to 2 images is not applied"),
+            "{detail}"
+        );
+        assert!(
+            detail.contains("The images stay as they are on disk"),
+            "{detail}"
+        );
+        // A copy alone keeps its old words; both name both.
+        let (title, _, keep) = quit_question(true, true, 0, 0).unwrap();
+        assert_eq!(title, "A copy is still running. Quit anyway?");
+        assert_eq!(keep, "Keep copying");
+        let (title, detail, _) = quit_question(true, true, 1, 1).unwrap();
+        assert!(title.contains("copy") && title.contains("changes"));
+        assert!(
+            detail.contains("1 change to 1 image is not applied"),
+            "{detail}"
+        );
     }
 }

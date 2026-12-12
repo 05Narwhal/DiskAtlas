@@ -283,8 +283,32 @@ impl ChangeList {
                 format!("a {} file is at most 16 MiB", format.name()).into(),
             ));
         }
+        // Naming the item just made (the explorer makes "New folder" and then renames it) is one
+        // change, not two: nothing between the two can refer to the old name.
+        if let Change::Rename { path, new_name } = &change {
+            let made =
+                match self.changes.last_mut() {
+                    Some(
+                        Change::NewFolder { parent, name } | Change::AddFile { parent, name, .. },
+                    ) if join_path(parent, name) == *path => Some(name),
+                    _ => None,
+                };
+            if let Some(name) = made {
+                new_name.clone_into(name);
+                return Ok(());
+            }
+        }
         self.changes.push(change);
         Ok(())
+    }
+}
+
+/// `dir/name`, or `name` for the root (an empty `dir`).
+fn join_path(dir: &str, name: &str) -> String {
+    if dir.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{dir}/{name}")
     }
 }
 
