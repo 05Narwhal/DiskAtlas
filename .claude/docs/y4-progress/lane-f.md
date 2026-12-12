@@ -182,6 +182,8 @@ Built, not yet driven. Uncommitted work is committed on `y4-f-fat` (not on `dev`
 - unverified: udisks2 unmount/remount and polkit prompts (WSL has no systemd or system bus) -> hand-check
 - unverified: the WSL toolchain (nightly 1.102) clippy flags `atlas-hfsplus` `write.rs:2491` (needless borrow) -> F5
 
+- from C5 (2026-12-12): `atlas-fat` refuses a `mkfs.fat -F 32` volume with only 12,288 clusters (4096-byte sectors, `y4-c\images\luks\l2-xts512-4k.img`: "FAT boot sector: root entries 0"): it takes the cluster count as FAT16 as the specification says, while Linux mounts it. Not C5's crate; lane F decides whether a FAT32 boot sector (`BPB_RootEntCnt` 0, `BPB_FATSz32` set) is read as FAT32 whatever the count.
+
 ```
 NEXT: F5 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F5 -Resume)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high

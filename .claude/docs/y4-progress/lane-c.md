@@ -103,5 +103,15 @@ Not done this session: advisor moment 3 before the library commit (the usage lim
 - missing: the sheet's keyfile and PIM fields for VeraCrypt (design §2.3) -> C5
 - missing: Enable writing and the unlock for LUKS in the app (`state/sources/writing.rs`, the confirmation "Writes are encrypted with this volume's key") -> C6
 
+## C5, session 3 (2026-12-12; the session before ended without a hand-off)
+
+State found: session 2 had committed the LUKS outside check (`643ce5c`) and the first ext, NTFS and 4096-byte cuts (`256f0c2`), and left uncommitted a stricter ext judge, NTFS in drop-silently mode, a `sample_cut` hook and design notes; `atlas-veracrypt-y4c` held two clean commits (header unlock for every PRF but Argon2, `Decrypted` read and write, 5 tests that return at once without `Y4_C5_VC`).
+
+LUKS, closed this session:
+- The stricter ext judge (open for writing on a copy, `close`, then the allocation check) first failed 23 of 35 cuts of `overwrite-grow`: the judge dropped the volume without closing it, so the RECOVER flag set by the open was still there. Fixed in the test (close first). Counts now, all judged clean: 2,394 cuts (LUKS1 CBC and LUKS2 XTS fixtures with FAT32, exFAT, ext4), 1,197 on 4096-byte sectors (`luks2_argon2`: FAT32, exFAT, ext4), 660 with NTFS inside (fail and drop-silently), 4,251 in all.
+- Outside check of the cuts: 66 sampled cut images (create-empty, rename-in-place, many-files at 0, 2, 5, 9 writes; four inner formats; three modes) through `cryptsetup open --readonly` and `check-linux.sh --replay` (`y4-c\scripts\c5-cuts-check.sh`): 64 clean; 2 ext images fail (`cut-ext-create-empty-TearSector-0`, `cut-ext-rename-in-place-TearSector-0`): a sector-torn first write of the 1 KiB superblock; `e2fsck` and the kernel cannot open it, and this fixture is a single block group (4096 blocks of 4 KiB), so there is no backup superblock. This is the exposure lane E decided in E4 and E5 (one-group volumes have no backup, three-group ones recover from the backup, the kernel has the same exposure; kept and documented in `atlas-ext`'s README and the design notes). The LUKS layer is clean: the same bytes on bare ext fail the same way. The LUKS row's ext column in the release table therefore depends on lane E's release-bar call for torn superblocks, and the judge here lets exactly those cuts pass. One-line note for E in `lane-e.md`.
+- Fuzz: `luks_mount` with the write path ran 601 s in WSL (1,928 runs, exit 0, no artifact) on the code of `49b6108`.
+- `Limits::default()` admits dfvfs `luks2.raw` (2 GiB cap against its 1 GiB); `--integrity` could not be made in WSL (design note).
+
 NEXT: C5 (continue) (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane C -Unit C5 -Resume)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high

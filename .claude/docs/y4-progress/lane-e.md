@@ -319,6 +319,8 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - unverified: one-group volumes have no superblock backup; Julian's hand-check of the app's refusal on such a cut image (`X:/disk-atlas-testing/y4-e/e4/cuts/`) -> hand-check
 - unverified: Julian's relicensing request for existing atlas-* crates: Z lists them and gets his OK before Publish -> Z
 
+- from C5 (2026-12-12): the same torn-superblock exposure as E4 and E5 shows through LUKS: 2 of 66 sampled cut images (`cut-ext-create-empty-TearSector-0`, `cut-ext-rename-in-place-TearSector-0`; a one-group 4 KiB `mkfs.ext4` volume, a torn first write of the superblock) fail `e2fsck` and the kernel, with no backup superblock. Cited only: the LUKS row's ext column in `release.md` rests on lane E's release-bar decision for it (the bar says the checkers pass or the documented replay does).
+
 ```
 NEXT: E5
 MODEL: sonnet   ADVISOR: opus   EFFORT: high

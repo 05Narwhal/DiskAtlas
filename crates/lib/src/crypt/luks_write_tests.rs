@@ -79,12 +79,27 @@ impl Inner {
         Ok(match self {
             Self::Fat32 => of(atlas_fat::write::check(source)?),
             Self::ExFat => of(atlas_exfat::write::check(source)?),
-            // `write_check` is the reader-side check; the allocation check runs on the open for
-            // writing (the next unlock) and is the ext writer's own contract.
-            Self::Ext => match atlas_ext::write_check(source) {
-                Ok(()) => (true, Vec::new()),
-                Err(e) => (false, vec![e.to_string()]),
-            },
+            // The ext writer's own judge: open for writing on a copy (which replays the journal) and
+            // run the allocation check (bitmaps, free counts, every inode's blocks).
+            Self::Ext => {
+                let mut bytes = vec![0u8; usize::try_from(source.len()).unwrap_or(0)];
+                source.read_at(0, &mut bytes)?;
+                let copy = Arc::new(MemTarget::new(bytes));
+                let recovered =
+                    atlas_ext::mount_writable(copy.clone(), atlas_ext::WriteOptions::default())
+                        .and_then(|fs| {
+                            // Closing marks the volume clean again (the open flagged it as being written).
+                            use atlas_fs_core::fs::FileSystemWrite as _;
+                            fs.close()
+                        })
+                        .map(|()| copy.snapshot());
+                match recovered.and_then(|bytes| {
+                    atlas_ext::write::probe::check(Arc::new(MemTarget::new(bytes)))
+                }) {
+                    Ok(problems) => (problems.is_empty(), problems),
+                    Err(e) => (false, vec![e.to_string()]),
+                }
+            }
             Self::Ntfs => {
                 let r = atlas_ntfs::check::check(source);
                 (
@@ -103,6 +118,35 @@ impl Inner {
             Self::Ntfs => Arc::new(atlas_ntfs::mount(source)?),
         })
     }
+}
+
+/// With `Y4_C5_CUTS` set to a folder: a sample of the cut images (a few cut points of three operations
+/// on one LUKS2 fixture) with an `expect.json` each, for `y4-c\scripts\c5-luks-check.sh` (the outside
+/// checker on what a cut leaves, with the documented replay).
+fn sample_cut(fixture: &str, inner: Inner, op: &str, mode: CutMode, after: u64, image: &[u8]) {
+    let Ok(dir) = std::env::var("Y4_C5_CUTS") else {
+        return;
+    };
+    if fixture != "luks2_pbkdf2"
+        || !["create-empty", "rename-in-place", "many-files"].contains(&op)
+        || ![0, 2, 5, 9].contains(&after)
+    {
+        return;
+    }
+    let format = match inner {
+        Inner::Fat32 => "fat32",
+        Inner::ExFat => "exfat",
+        Inner::Ext => "ext",
+        Inner::Ntfs => "ntfs",
+    };
+    let name = format!("cut-{format}-{op}-{mode:?}-{after}");
+    let base = std::path::Path::new(&dir).join(&name);
+    std::fs::write(base.with_extension("img"), image).expect("writes the cut image");
+    std::fs::write(
+        base.with_extension("expect.json"),
+        format!("{{ \"name\": \"{name}\", \"format\": \"{format}\", \"unit\": \"C5\", \"files\": [] }}\n"),
+    )
+    .expect("writes expect.json");
 }
 
 /// A target that notes the offset and length of every write it passes on.
@@ -294,10 +338,10 @@ fn cut_everywhere(fixtures: &[&str], inners: &[Inner]) -> usize {
                 } else {
                     Vec::new()
                 };
-                // The NTFS writer's own contract (its cut tests) is a cut between whole writes: no
-                // journal covers a record torn inside a sector, so only `Fail` is judged for it.
+                // The NTFS writer's own cut tests have no tear mode (nothing journals a record torn
+                // inside a sector), so `TearSector` is not judged for it.
                 let modes: &[CutMode] = if matches!(inner, Inner::Ntfs) {
-                    &[CutMode::Fail]
+                    &[CutMode::Fail, CutMode::DropSilently]
                 } else {
                     &MODES
                 };
@@ -311,16 +355,19 @@ fn cut_everywhere(fixtures: &[&str], inners: &[Inner]) -> usize {
                             let _ = fs.writer().map(|w| w.close());
                             result
                         },
-                        &mut |after, image| match judge(inner, &op, &own, image) {
-                            // The ext writer's own exposure: a torn in-place superblock write.
-                            Err(e)
-                                if mode == CutMode::TearSector
-                                    && sb_writes.contains(&after)
-                                    && e.contains("superblock") =>
-                            {
-                                Ok(())
+                        &mut |after, image| {
+                            sample_cut(fixture, inner, op.name, mode, after, image);
+                            match judge(inner, &op, &own, image) {
+                                // The ext writer's own exposure: a torn in-place superblock write.
+                                Err(e)
+                                    if mode == CutMode::TearSector
+                                        && sb_writes.contains(&after)
+                                        && e.contains("superblock") =>
+                                {
+                                    Ok(())
+                                }
+                                other => other,
                             }
-                            other => other,
                         },
                     )
                     .unwrap();
