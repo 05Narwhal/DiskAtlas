@@ -119,7 +119,7 @@ fn superblock_writes(image: &[u8], op: &ops::Op) -> Vec<u64> {
 }
 
 /// With `Y4_C5_CUTS` set to a folder: a sample of the cut images with an `expect.json` each, for
-/// `y4-c\scripts\c5-vc-cuts-check.sh`.
+/// `y4-c\scripts\c5-vc-check.sh <folder> --replay`.
 fn sample_cut(inner: Inner, op: &str, mode: CutMode, after: u64, image: &[u8]) {
     let Ok(dir) = std::env::var("Y4_C5_CUTS") else {
         return;
@@ -204,6 +204,39 @@ fn the_standard_operations_survive_a_cut_anywhere_under_veracrypt() {
         }
     }
     eprintln!("{cuts} cuts under VeraCrypt, every one judged clean");
+    if let Ok(dir) = std::env::var("Y4_C5_CUTS") {
+        // The count survives a filtered test log.
+        std::fs::write(
+            std::path::Path::new(&dir).join("cuts-count.txt"),
+            format!("{cuts}\n"),
+        )
+        .expect("writes the count");
+    }
+}
+
+/// `problem` (a `Debug`-printed check problem) is `baseline`'s complaint again: the same kind and, where the message
+/// starts with a count ("3485 FAT entries of ..."), the same text after the count and a count no larger.
+fn not_worse(baseline: &str, problem: &str) -> bool {
+    let split = |s: &str| -> (String, Option<u64>, String) {
+        let (kind, message) = s.split_once("message: \"").unwrap_or((s, ""));
+        let digits: String = message.chars().take_while(char::is_ascii_digit).collect();
+        (
+            kind.to_string(),
+            digits.parse().ok(),
+            message[digits.len()..].to_string(),
+        )
+    };
+    let (bk, bn, bt) = split(baseline);
+    let (pk, pn, pt) = split(problem);
+    // A number inside the text after the count (the first leftover entry) may differ.
+    let strip = |t: &str| t.split(" (").next().unwrap_or("").to_string();
+    bk == pk
+        && strip(&bt) == strip(&pt)
+        && match (bn, pn) {
+            (Some(b), Some(p)) => p <= b,
+            (None, None) => bt == pt,
+            _ => false,
+        }
 }
 
 #[test]
@@ -228,14 +261,11 @@ fn every_operation_reads_back_through_a_fresh_unlock_and_checks_clean() {
             let source: Arc<dyn BlockSource> =
                 Arc::new(MemSource::new(plaintext(&t.snapshot()).unwrap()));
             let (_, problems) = inner.check(Arc::clone(&source)).unwrap();
-            // The same complaint with another count (the leftover FAT entries shrink when a write reuses a
-            // cluster) is the baseline's, not a new one.
+            // The same complaint with a count no larger than the baseline's (the leftover FAT entries shrink
+            // when a write reuses a cluster) is the baseline's, not a new one.
             let new: Vec<_> = problems
                 .iter()
-                .filter(|p| {
-                    let kind = |s: &str| s.split("message:").next().unwrap_or("").to_string();
-                    !baseline.iter().any(|b| kind(b) == kind(p))
-                })
+                .filter(|p| !baseline.iter().any(|b| not_worse(b, p)))
                 .collect();
             assert!(
                 new.is_empty(),
@@ -372,16 +402,50 @@ fn veracrypt_write_on_images() {
             .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed))
             .collect()
     };
-    for (file, format) in [
-        ("fs-fat32", "fat32"),
-        ("fs-exfat", "exfat"),
-        ("fs-ext4", "ext"),
-        ("fs-ntfs", "ntfs"),
+    // The TrueCrypt volumes (tcplay-made, AES, FAT16 inside) go to `<out>/tc` for `c5-tc-check.sh`.
+    std::fs::create_dir_all(std::path::Path::new(&out).join("tc")).unwrap();
+    for (file, ext, format) in [
+        ("fs-fat32", "hc", "fat32"),
+        ("fs-exfat", "hc", "exfat"),
+        ("fs-ext4", "hc", "ext"),
+        ("fs-ntfs", "hc", "ntfs"),
+        ("h-sha256", "hc", "fat"),
+        ("h-blake2s", "hc", "fat"),
+        ("h-whirlpool", "hc", "fat"),
+        ("h-streebog", "hc", "fat"),
+        ("h-argon2", "hc", "fat"),
+        ("c-serpent", "hc", "fat"),
+        ("c-twofish", "hc", "fat"),
+        ("c-camellia", "hc", "fat"),
+        ("c-kuznyechik", "hc", "fat"),
+        ("c-aes-twofish", "hc", "fat"),
+        ("c-aes-twofish-serpent", "hc", "fat"),
+        ("c-camellia-kuznyechik", "hc", "fat"),
+        ("c-camellia-serpent", "hc", "fat"),
+        ("c-kuznyechik-aes", "hc", "fat"),
+        ("c-kuznyechik-serpent-camellia", "hc", "fat"),
+        ("c-kuznyechik-twofish", "hc", "fat"),
+        ("c-serpent-aes", "hc", "fat"),
+        ("c-serpent-twofish-aes", "hc", "fat"),
+        ("c-twofish-serpent", "hc", "fat"),
+        ("tc-ripemd160", "tc", "fat"),
+        ("tc-sha512", "tc", "fat"),
+        ("tc-whirlpool", "tc", "fat"),
     ] {
-        let dst = std::path::Path::new(&out).join(format!("{file}.hc"));
-        std::fs::copy(images.join(format!("{file}.hc")), &dst).expect("copies the container");
+        let tc = ext == "tc";
+        let folder = if tc {
+            std::path::Path::new(&out).join("tc")
+        } else {
+            std::path::Path::new(&out).to_path_buf()
+        };
+        let dst = folder.join(format!("{file}.{ext}"));
+        std::fs::copy(images.join(format!("{file}.{ext}")), &dst).expect("copies the container");
         let target = Arc::new(crate::io::file::FileTarget::open(&dst).expect("opens the copy"));
-        let fs = mount_veracrypt_writable(target, &creds(), &Options::default(), 0).unwrap();
+        let credentials = Credentials {
+            pim: if tc { 0 } else { 1 },
+            ..creds()
+        };
+        let fs = mount_veracrypt_writable(target, &credentials, &Options::default(), 0).unwrap();
         let w = fs.writer().expect("a writer");
         let times = NewTimes::default();
         let mut go = |_: u64| ControlFlow::Continue(());
