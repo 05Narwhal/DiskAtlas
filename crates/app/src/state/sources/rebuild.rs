@@ -612,6 +612,29 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A disc's change list has no bin (`enable_disc` sets it): a bin folder would be burned
+    /// with the rest, for good on a write-once disc. Delete then records a removal.
+    #[test]
+    fn a_binless_writer_does_not_offer_the_bin() {
+        let dir = scratch("binless");
+        let sq = dir.join("a.sqfs");
+        std::fs::write(
+            &sq,
+            atlas_squashfs::testkit::encoded_small(atlas_squashfs::Compressor::Gzip),
+        )
+        .unwrap();
+        let fs: Arc<dyn FileSystem> = Arc::new(PendingFs::new(
+            mount(&sq, RebuildFormat::Squashfs),
+            RebuildFormat::Squashfs,
+        ));
+        let w = HfsWriter::new(fs).unwrap();
+        assert!(w.can_trash());
+        w.set_binless();
+        assert!(!w.can_trash());
+        assert!(w.can_delete());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Every B0 image changed through the explorer's writer and rebuilt, with our manifest of
     /// the result, under `b5/app-chg` for `b5/changes-check.sh b5/app-chg` (WSL, as root).
     #[test]

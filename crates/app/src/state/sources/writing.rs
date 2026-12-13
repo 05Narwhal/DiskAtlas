@@ -152,6 +152,39 @@ pub fn experimental_on(cx: &App) -> bool {
         .is_some_and(|settings| settings.bool_of("experimental.enabled"))
 }
 
+/// Where the bytes of the volume `source` (on `disk`) are, for opening them for writing. `None`
+/// for anything that is not a writable volume of a device or image, and **always `None` for a
+/// disc**: it has no device path to open for writing; its change list is `disc.rs`'s, and the
+/// drive is opened for writing at Burn only (`y4-writers.md` section 10).
+fn volume_target(
+    source: &Source,
+    disk: &Disk,
+    format: Option<&str>,
+    bitlocker: bool,
+) -> Option<WriteTarget> {
+    let SourceKind::Volume { start, len, .. } = source.kind else {
+        return None;
+    };
+    if disk.optical {
+        return None;
+    }
+    let format = writable_formats()
+        .iter()
+        .copied()
+        .chain([RebuildFormat::Squashfs, RebuildFormat::Cramfs].map(RebuildFormat::name))
+        .find(|name| format == Some(*name))?;
+    Some(WriteTarget {
+        path: disk.path.clone(),
+        group: disk.group,
+        start,
+        len,
+        label: source.label.clone(),
+        format,
+        system: source.system,
+        bitlocker,
+    })
+}
+
 /// Who is deleting and which owner the Linux formats' trash gets: the signed-in account (its SID
 /// on Windows, its user ID on Linux) and the settings "User ID / Group ID for new files on Linux
 /// formats". Cheap: reads settings and, on Linux, one `/proc` line.
@@ -1384,30 +1417,15 @@ impl Sources {
 
     pub(super) fn write_target(&self, id: SourceId) -> Option<WriteTarget> {
         let source: &Source = self.source(id)?;
-        let SourceKind::Volume { disk, start, len } = source.kind else {
+        let SourceKind::Volume { disk, .. } = source.kind else {
             return None;
         };
-        let disk: &Disk = self.disk(disk)?;
-        // Never for a disc: it has no device path to open for writing. Its change list is
-        // `disc.rs`'s, and the drive is opened for writing at Burn only.
-        if disk.optical {
-            return None;
-        }
-        let format = writable_formats()
-            .iter()
-            .copied()
-            .chain([RebuildFormat::Squashfs, RebuildFormat::Cramfs].map(RebuildFormat::name))
-            .find(|name| self.format_to_write(source) == Some(*name))?;
-        Some(WriteTarget {
-            path: disk.path.clone(),
-            group: disk.group,
-            start,
-            len,
-            label: source.label.clone(),
-            format,
-            system: source.system,
-            bitlocker: self.unlocked_bitlocker.contains_key(&id),
-        })
+        volume_target(
+            source,
+            self.disk(disk)?,
+            self.format_to_write(source),
+            self.unlocked_bitlocker.contains_key(&id),
+        )
     }
 
     /// The label of the volume, for the question.
@@ -2545,6 +2563,59 @@ macOS will unmount the disk.",
             !writable_formats().contains(&"ISO 9660"),
             "a disc format is not a writer row"
         );
+    }
+
+    /// A disc has no device path to open for writing, whatever the drive and the format: the
+    /// offer (`write_offer`) is not the path to a write, and `volume_target` is the other half
+    /// of the guard. The same volume on a plain disk gets a target.
+    #[test]
+    fn a_disc_never_gets_a_write_target() {
+        use super::super::{Availability, Bus, DiskId, Source, SourceId, Unavailable};
+        let source = Source {
+            id: SourceId(1),
+            group: SourceGroup::Disks,
+            label: "Disc".into(),
+            format: Some("UDF".into()),
+            fs: Unavailable::arc("Disc"),
+            kind: SourceKind::Volume {
+                disk: DiskId(1),
+                start: 0,
+                len: 1 << 20,
+            },
+            availability: Availability::Browsable,
+            system: None,
+            role: None,
+            snapshot: None,
+        };
+        let disk = |optical: bool, burner: bool| Disk {
+            id: DiskId(1),
+            group: SourceGroup::Disks,
+            label: "Drive".into(),
+            path: PathBuf::from("drive"),
+            size: 1 << 20,
+            removable: optical,
+            bus: Bus::Other,
+            optical,
+            burner,
+            media_present: true,
+            scheme: None,
+            unallocated: 0,
+            volumes: vec![SourceId(1)],
+            whole: None,
+            portable: None,
+        };
+        // Every format a writer has, on a plain disk: a target (the control).
+        let plain = volume_target(&source, &disk(false, false), Some("exFAT"), false);
+        assert!(plain.is_some_and(|t| t.format == "exFAT" && !t.bitlocker));
+        // The same, on a disc, burner or not, UDF or any other writable format name: none.
+        for burner in [false, true] {
+            for format in ["UDF", "exFAT", "FAT32", "HFS+", "SquashFS", "ISO 9660"] {
+                assert!(
+                    volume_target(&source, &disk(true, burner), Some(format), false).is_none(),
+                    "{format} burner={burner}"
+                );
+            }
+        }
     }
 
     #[test]

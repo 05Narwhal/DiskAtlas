@@ -78,6 +78,10 @@ pub struct HfsWriter {
     /// Who is deleting and which owner the Linux formats' trash gets (the app's settings and the
     /// signed-in account), for [`HfsWriter::trash`].
     bin: RwLock<BinContext>,
+    /// Set for a change list that is burned later (a disc): a delete there is recorded as a
+    /// removal, never as a move into a bin folder (the folder would be burned, for good on a
+    /// write-once disc).
+    binless: AtomicBool,
 }
 
 /// The gate held shared for one operation; its end starts the quiet time again.
@@ -107,7 +111,14 @@ impl HfsWriter {
             closed: AtomicBool::new(false),
             quiet_since: Mutex::new(Instant::now()),
             bin: RwLock::new(BinContext::default()),
+            binless: AtomicBool::new(false),
         })
+    }
+
+    /// Marks the volume as one that has no bin: [`HfsWriter::can_trash`] says no, so Delete
+    /// removes.
+    pub fn set_binless(&self) {
+        self.binless.store(true, Ordering::Release);
     }
 
     /// Sets who is deleting and the owner of the Linux formats' trash: what the next
@@ -280,7 +291,7 @@ impl HfsWriter {
 
     /// Items can be moved to the volume's own bin (H3).
     pub fn can_trash(&self) -> bool {
-        self.writable()
+        self.writable() && !self.binless.load(Ordering::Acquire)
     }
 
     /// Moves `items` (node and name), which are in `from`, into the volume's own bin: a rename

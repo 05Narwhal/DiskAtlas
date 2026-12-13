@@ -175,6 +175,8 @@ impl Sources {
         let fs: Arc<dyn FileSystem> = view.clone();
         self.finish_enable(id, fs, Content::Udf, Vec::new(), cx);
         if let Some(writing) = self.writing.get_mut(&id) {
+            // A bin folder would be burned with the rest, and on a write-once disc for good.
+            writing.writer.set_binless();
             writing.rebuild = Some(view);
         }
         self.discs.insert(

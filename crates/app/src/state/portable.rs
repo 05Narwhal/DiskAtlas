@@ -187,6 +187,13 @@ impl PortableWriter {
         }
     }
 
+    /// The volume has no bin (a disc's change list): Delete removes.
+    pub fn set_binless(&self) {
+        if let Backend::Hfs(fs) = &self.backend {
+            fs.set_binless();
+        }
+    }
+
     /// Items can go to the volume's own bin (a phone or camera has none).
     pub fn can_trash(&self) -> bool {
         match &self.backend {
