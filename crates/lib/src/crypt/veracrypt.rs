@@ -116,3 +116,171 @@ fn mount_inside(payload: Arc<Decrypted>) -> Result<Arc<dyn FileSystem>> {
         ))),
     }
 }
+
+/// What a person types for a VeraCrypt volume, in the one string the unlock sheet hands over: the password, the PIM
+/// and the keyfile paths, apart by U+001F (a control character a password cannot hold, the sheet filters them out).
+/// The keyfiles are read when the volume is opened, on the thread that derives the key.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VeraSecret {
+    /// The password as typed (may be empty when keyfiles carry the secret).
+    pub password: String,
+    /// The PIM; 0 is VeraCrypt's default.
+    pub pim: u32,
+    /// Keyfiles, in the order given (the order does not change the result).
+    pub keyfiles: Vec<std::path::PathBuf>,
+}
+
+/// Most of a keyfile VeraCrypt reads: its first mebibyte.
+pub const KEYFILE_LIMIT: u64 = 1024 * 1024;
+/// Most keyfiles taken.
+pub const KEYFILES_MAX: usize = 16;
+/// Largest PIM taken (VeraCrypt's own limit is much lower for system volumes; the iteration cap guards the rest).
+pub const PIM_MAX: u32 = 99_999_999;
+
+const SEPARATOR: char = '\u{1f}';
+
+impl VeraSecret {
+    /// The string for the sheet's submit.
+    pub fn encode(&self) -> String {
+        let mut text = self.password.replace(SEPARATOR, "");
+        text.push(SEPARATOR);
+        text.push_str(&self.pim.to_string());
+        for path in self.keyfiles.iter().take(KEYFILES_MAX) {
+            text.push(SEPARATOR);
+            text.push_str(&path.to_string_lossy());
+        }
+        text
+    }
+
+    /// The secret in `text` ([`Self::encode`]). A plain password with no separator is taken as the password alone.
+    pub fn parse(text: &str) -> Result<Self> {
+        let mut parts = text.split(SEPARATOR);
+        let password = parts.next().unwrap_or_default().to_owned();
+        let pim = match parts.next() {
+            None | Some("") => 0,
+            Some(digits) => digits
+                .parse::<u32>()
+                .ok()
+                .filter(|pim| *pim <= PIM_MAX)
+                .ok_or_else(|| {
+                    crate::error::Error::unsupported("the PIM is not a number VeraCrypt takes")
+                })?,
+        };
+        let keyfiles: Vec<_> = parts
+            .filter(|path| !path.is_empty())
+            .map(Into::into)
+            .collect();
+        if keyfiles.len() > KEYFILES_MAX {
+            return Err(crate::error::Error::unsupported(format!(
+                "at most {KEYFILES_MAX} keyfiles are taken"
+            )));
+        }
+        Ok(Self {
+            password,
+            pim,
+            keyfiles,
+        })
+    }
+
+    /// Reads the keyfiles (the first mebibyte of each) and runs `then` with the credentials. Blocking.
+    pub fn with_credentials<R>(
+        &self,
+        then: impl FnOnce(&Credentials<'_>) -> Result<R>,
+    ) -> Result<R> {
+        use std::io::Read;
+        let mut bytes: Vec<Vec<u8>> = Vec::with_capacity(self.keyfiles.len());
+        for path in &self.keyfiles {
+            let mut data = Vec::new();
+            std::fs::File::open(path)
+                .and_then(|file| file.take(KEYFILE_LIMIT).read_to_end(&mut data))
+                .map_err(|error| {
+                    crate::error::Error::unsupported(format!(
+                        "the keyfile {} could not be read: {error}",
+                        path.display()
+                    ))
+                })?;
+            bytes.push(data);
+        }
+        let views: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();
+        let credentials = Credentials {
+            password: self.password.as_bytes(),
+            pim: self.pim,
+            keyfiles: &views,
+        };
+        let result = then(&credentials);
+        for data in &mut bytes {
+            data.fill(0);
+        }
+        result
+    }
+}
+
+/// A volume the person said is VeraCrypt (or TrueCrypt): what unlocks it, as the sidebar's locked row holds it.
+/// The secret is the [`VeraSecret`] string; nothing of it is kept.
+pub struct VeraCryptLocked {
+    source: Arc<dyn BlockSource>,
+    options: Options,
+}
+
+impl VeraCryptLocked {
+    /// The volume in `source` (a partition, a disk or a container file). `options.system` is for a system-encrypted
+    /// drive passed whole.
+    pub fn new(source: Arc<dyn BlockSource>, options: Options) -> Self {
+        Self { source, options }
+    }
+}
+
+impl crate::fs::LockedVolume for VeraCryptLocked {
+    fn hint(&self) -> Option<String> {
+        None
+    }
+
+    fn unlock(&self, password: &str) -> Result<Arc<dyn FileSystem>> {
+        let secret = VeraSecret::parse(password)?;
+        secret.with_credentials(|credentials| {
+            mount_veracrypt(Arc::clone(&self.source), credentials, &self.options)
+        })
+    }
+}
+
+#[cfg(test)]
+mod secret_tests {
+    use super::*;
+
+    #[test]
+    fn a_secret_round_trips_and_a_plain_password_is_a_password() {
+        let secret = VeraSecret {
+            password: "pass word".into(),
+            pim: 485,
+            keyfiles: vec!["C:\\keys\\a.bin".into(), "b.key".into()],
+        };
+        assert_eq!(VeraSecret::parse(&secret.encode()).unwrap(), secret);
+        let plain = VeraSecret::parse("hunter2").unwrap();
+        assert_eq!(
+            (plain.password.as_str(), plain.pim, plain.keyfiles.len()),
+            ("hunter2", 0, 0)
+        );
+    }
+
+    #[test]
+    fn a_hostile_secret_is_refused_or_cut() {
+        assert!(VeraSecret::parse("p\u{1f}notanumber").is_err());
+        assert!(VeraSecret::parse("p\u{1f}4294967295").is_err());
+        let many = format!("p\u{1f}0{}", "\u{1f}k".repeat(KEYFILES_MAX + 1));
+        assert!(VeraSecret::parse(&many).is_err());
+        let missing = VeraSecret {
+            keyfiles: vec!["Z:/does/not/exist.key".into()],
+            ..Default::default()
+        };
+        let error = missing.with_credentials(|_| Ok(())).unwrap_err();
+        assert!(error.to_string().contains("keyfile"));
+        let embedded = VeraSecret {
+            password: "a\u{1f}b".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            VeraSecret::parse(&embedded.encode()).unwrap().password,
+            "ab"
+        );
+    }
+}
