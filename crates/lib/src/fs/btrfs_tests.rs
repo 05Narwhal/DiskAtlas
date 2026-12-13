@@ -83,3 +83,67 @@ fn a_file_written_through_the_app_entry_reads_back_after_a_fresh_mount() {
     file.read_at(0, &mut back).unwrap();
     assert_eq!(back, data);
 }
+
+#[test]
+fn a_file_copied_into_a_compressing_folder_through_the_app_entry_is_written_compressed() {
+    use crate::fs::NewTimes;
+    use crate::fs::writable::mount_writable;
+    use crate::io::block::{BlockTarget, MemTarget};
+    use std::ops::ControlFlow;
+
+    let tiny = load("tiny");
+    let mut bytes = vec![0u8; tiny.len() as usize];
+    tiny.read_at(0, &mut bytes).unwrap();
+    // The superblock's incompat flags: nothing asks for zstd yet.
+    let incompat = |image: &[u8]| {
+        u64::from_le_bytes(image[0x1_0000 + 0xBC..0x1_0000 + 0xC4].try_into().unwrap())
+    };
+    assert_eq!(incompat(&bytes) & 0x10, 0);
+    let target = Arc::new(MemTarget::new(bytes));
+    let fs = mount_writable(target.clone() as Arc<dyn BlockTarget>, Content::Btrfs, 0).unwrap();
+    let writer = fs.writer().unwrap();
+    let times = NewTimes::default();
+    let folder = writer.create_dir(fs.root(), "squeezed", &times).unwrap();
+    writer
+        .write_xattr(
+            folder,
+            "btrfs.compression",
+            &mut &b"zstd"[..],
+            4,
+            &mut |_| ControlFlow::Continue(()),
+        )
+        .unwrap();
+    // 20 000 bytes of text-like data compress to far less than a sector each.
+    let data: Vec<u8> = (0..20_000u32)
+        .map(|i| b"the quick brown fox "[(i % 20) as usize])
+        .collect();
+    writer
+        .create_file(
+            folder,
+            "copy.txt",
+            &mut &data[..],
+            data.len() as u64,
+            &times,
+            &mut |_| ControlFlow::Continue(()),
+        )
+        .unwrap();
+    assert!(writer.check().unwrap().is_clean());
+    drop(fs);
+    let image = target.snapshot();
+    assert_eq!(
+        incompat(&image) & 0x10,
+        0x10,
+        "the zstd bit is set with the first extent"
+    );
+    let again: Arc<dyn BlockSource> = Arc::new(MemTarget::new(image));
+    let Some(probe::Mount::Volume(fs)) = probe::mount(again, Content::Btrfs).unwrap() else {
+        panic!("expected a volume");
+    };
+    let folder = fs.lookup(fs.root(), "squeezed").unwrap().unwrap();
+    let entry = fs.lookup(folder, "copy.txt").unwrap().unwrap();
+    let file = fs.open(entry, crate::fs::Stream::Data).unwrap();
+    assert_eq!(file.len(), data.len() as u64);
+    let mut back = vec![0u8; data.len()];
+    file.read_at(0, &mut back).unwrap();
+    assert_eq!(back, data);
+}
