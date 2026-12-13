@@ -564,6 +564,7 @@ version = "26.0.3-a"
 dependencies = [
  "atlas-fs-core",
  "blake2",
+ "lzokay-native",
  "miniz_oxide 0.8.9",
  "sha2 0.11.1",
  "zstd",
