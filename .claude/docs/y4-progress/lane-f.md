@@ -405,6 +405,6 @@ Resumed after a crash: the burner flag (`964e4cb`, app repo) and `10e398f` (`atl
 - missing: `disk-atlas-lib` cannot be built in WSL (the workspace names its path dependencies with `X:/` paths), so Linux-only lib code (here the `/proc/sys/dev/cdrom/info` parser) is checked by extracting it into a scratch crate; the workspace would need relative paths -> Z
 
 ```
-NEXT: F8 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F8)
+NEXT: F7 (Julian's answer on the CD-R and DVD-R flush, e12131910424bf, is applied there; the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F7 -Resume)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
