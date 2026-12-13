@@ -415,6 +415,8 @@ pub(super) fn macos_device_info(id: &str, xml: &str) -> Option<super::DeviceInfo
         removable,
         bus,
         optical,
+        // `diskutil info` does not say whether a drive burns; the IOKit transport (F7) will.
+        burner: false,
         media_present,
         stable_path: None,
     })

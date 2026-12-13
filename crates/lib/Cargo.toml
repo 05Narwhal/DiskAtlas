@@ -31,6 +31,7 @@ atlas-fat.workspace = true
 atlas-exfat.workspace = true
 atlas-iso9660.workspace = true
 atlas-udf.workspace = true
+atlas-optical.workspace = true
 atlas-ntfs.workspace = true
 atlas-btrfs.workspace = true
 atlas-cramfs.workspace = true

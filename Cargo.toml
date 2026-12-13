@@ -39,6 +39,8 @@ atlas-exfat = { version = "26.0.3-a", path = "X:/Documents/Coding/Projects/Libra
 atlas-iso9660 = { version = "26.0.3-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-iso9660" }
 # UDF reader (K2: extracted from the engine; crate lives outside this repo).
 atlas-udf = { version = "26.0.3-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-udf" }
+# Optical drives: the MMC commands, burning, the emulated drive (Y4 F7; lives outside this repo). The engine reads a drive's write features for the burner flag; F8 burns with it.
+atlas-optical = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-optical" }
 # NTFS reader (K2: extracted from the engine; crate lives outside this repo).
 atlas-ntfs = { version = "26.0.3-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-ntfs" }
 # Btrfs reader (K2: extracted from the engine; crate lives outside this repo).

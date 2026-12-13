@@ -207,6 +207,7 @@ fn query(path: PathBuf, optical_slot: bool) -> io::Result<Option<DeviceInfo>> {
     // A drive that cannot name itself is still a readable disk: list it
     // without a model rather than hide it.
     let descriptor = descriptor(&file).unwrap_or(Descriptor::UNKNOWN);
+    let burner = descriptor.optical && is_burner(&path, descriptor.model.as_deref());
     Ok(Some(DeviceInfo {
         path,
         model: descriptor.model,
@@ -215,6 +216,7 @@ fn query(path: PathBuf, optical_slot: bool) -> io::Result<Option<DeviceInfo>> {
         removable: descriptor.removable,
         bus: descriptor.bus,
         optical: descriptor.optical,
+        burner,
         media_present: true,
         stable_path: None,
     }))
@@ -230,6 +232,7 @@ fn query_optical(path: PathBuf, file: &File) -> DeviceInfo {
         Some(Ok(Some(g))) => (g.size, g.sector_size),
         _ => (0, OPTICAL_SECTOR),
     };
+    let burner = is_burner(&path, descriptor.model.as_deref());
     DeviceInfo {
         path,
         model: descriptor.model,
@@ -238,9 +241,60 @@ fn query_optical(path: PathBuf, file: &File) -> DeviceInfo {
         removable: true,
         bus: descriptor.bus,
         optical: true,
+        burner,
         media_present,
         stable_path: None,
     }
+}
+
+/// `IOCTL_CDROM_GET_CONFIGURATION` (`CTL_CODE(IOCTL_CDROM_BASE, 0x16, METHOD_BUFFERED,
+/// FILE_READ_ACCESS)`): the drive's MMC GET CONFIGURATION answer, on a **read-only** handle.
+const IOCTL_CDROM_GET_CONFIGURATION: u32 = 0x0002_4058;
+
+/// Whether the optical drive at `path` writes discs (Y4 F7), from its write features through
+/// GET CONFIGURATION on a read-only handle: nothing is opened for writing to list a drive. The
+/// answer belongs to the drive, not to the disc in it, so it is kept per path and model; a failed
+/// query (a drive that is busy) is not kept and counts as no burner this time.
+fn is_burner(path: &Path, model: Option<&str>) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Known = Mutex<HashMap<(PathBuf, Option<String>), bool>>;
+    static KNOWN: OnceLock<Known> = OnceLock::new();
+    let key = (path.to_path_buf(), model.map(str::to_owned));
+    let known = KNOWN.get_or_init(Mutex::default);
+    if let Some(&answer) = known
+        .lock()
+        .ok()
+        .and_then(|k| k.get(&key).copied())
+        .as_ref()
+    {
+        return answer;
+    }
+    let Some(answer) = query_burner(path) else {
+        return false;
+    };
+    if let Ok(mut k) = known.lock()
+        && k.len() < 64
+    {
+        k.insert(key, answer);
+    }
+    answer
+}
+
+/// The read-only GET CONFIGURATION query, `None` when the drive does not answer.
+fn query_burner(path: &Path) -> Option<bool> {
+    let file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(path)
+        .ok()?;
+    // GET_CONFIGURATION_IOCTL_INPUT: feature 0 (the profile list), request type 0 (all features),
+    // then two reserved pointers.
+    let input = [0u8; 8 + 2 * size_of::<usize>()];
+    let mut out = vec![0u8; 16 * 1024];
+    let n = ioctl(&file, IOCTL_CDROM_GET_CONFIGURATION, &input, &mut out).ok()?;
+    let config = atlas_optical::mmc::Configuration::parse(out.get(..n)?).ok()?;
+    Some(config.is_writer())
 }
 
 /// Opens a drive with read access only.
@@ -1197,6 +1251,32 @@ fn collect_holders<'a>(names: impl IntoIterator<Item = &'a [u16]>) -> Vec<String
 
 #[cfg(test)]
 mod tests {
+    /// Measured on a mounted ISO's virtual DVD-ROM (a drive that reads only): the listing opens it
+    /// read-only, asks GET CONFIGURATION and says it is not a burner. Run by hand with a disc
+    /// image mounted: `cargo test -p disk-atlas-lib --lib optical_drives_report -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs a mounted disc image or an optical drive"]
+    #[allow(clippy::print_stderr)]
+    fn optical_drives_report_whether_they_burn() {
+        let started = std::time::Instant::now();
+        let drives: Vec<_> = list().unwrap().into_iter().filter(|d| d.optical).collect();
+        eprintln!("first listing {:?}", started.elapsed());
+        let again = std::time::Instant::now();
+        let _ = list().unwrap();
+        eprintln!("second listing {:?}", again.elapsed());
+        for d in &drives {
+            eprintln!(
+                "{} {:?} media {} burner {} raw query {:?}",
+                d.path.display(),
+                d.model,
+                d.media_present,
+                d.burner,
+                super::query_burner(&d.path)
+            );
+        }
+        assert!(!drives.is_empty(), "no optical drive listed");
+    }
+
     use super::*;
 
     /// A zeroed buffer the size of the descriptor header plus `extra` bytes,

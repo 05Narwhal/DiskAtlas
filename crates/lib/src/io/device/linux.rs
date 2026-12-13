@@ -290,6 +290,10 @@ pub(super) fn list() -> Result<Vec<DeviceInfo>> {
     let root = Path::new("/sys/block");
     let entries = fs::read_dir(root).map_err(|e| Error::io(context("listing", root), e))?;
     let by_id = by_id_names();
+    // Which drives write discs: the kernel's own table, no device is opened.
+    let writers = fs::read_to_string("/proc/sys/dev/cdrom/info")
+        .map(|t| sysfs::cdrom_writers(&t))
+        .unwrap_or_default();
     let mut listed: Vec<((u32, u32), DeviceInfo)> = Vec::new();
     for entry in entries.flatten().take(MAX_ENTRIES) {
         let name = entry.file_name();
@@ -318,6 +322,7 @@ pub(super) fn list() -> Result<Vec<DeviceInfo>> {
             device_type: attr(&dir, "device/type"),
             loop_backing: attr(&dir, "loop/backing_file"),
             by_id: by_id.get(name).cloned(),
+            burner: writers.iter().any(|w| w == name),
         };
         if let Some(info) = sysfs::device_info(&block) {
             listed.push((dev, info));

@@ -704,6 +704,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-optical"
+version = "26.1.0-a"
+dependencies = [
+ "atlas-fs-core",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "atlas-partition"
 version = "26.0.3-a"
 dependencies = [
@@ -2305,6 +2313,7 @@ dependencies = [
  "atlas-littlefs",
  "atlas-luks",
  "atlas-ntfs",
+ "atlas-optical",
  "atlas-partition",
  "atlas-qcow2",
  "atlas-sparsebundle",

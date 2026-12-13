@@ -67,6 +67,11 @@ pub struct DeviceInfo {
     pub bus: Bus,
     /// A CD, DVD or Blu-ray drive.
     pub optical: bool,
+    /// The drive can write discs (Y4 F7): CD, DVD or Blu-ray, from the drive's own write features
+    /// (Windows: GET CONFIGURATION on a read-only handle; Linux: the kernel's
+    /// `/proc/sys/dev/cdrom/info`). Always false for a fixed disk, and on macOS (not read there
+    /// yet). Burning needs it and a confirmed Burn; listing never opens a drive for writing.
+    pub burner: bool,
     /// Media is in the drive. Always true for a fixed disk; false for an
     /// empty optical drive, which is listed with size 0 and sector size 2048.
     pub media_present: bool,

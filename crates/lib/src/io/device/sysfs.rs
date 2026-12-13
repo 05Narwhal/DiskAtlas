@@ -48,6 +48,44 @@ pub(super) struct BlockEntry {
     pub loop_backing: Option<String>,
     /// A `/dev/disk/by-id` link to the disk, when udev made one.
     pub by_id: Option<PathBuf>,
+    /// `/proc/sys/dev/cdrom/info` says this drive writes some kind of disc.
+    pub burner: bool,
+}
+
+/// The drives of `/proc/sys/dev/cdrom/info` that can write a disc: one column per drive, one row
+/// per capability (`drive name:` then `Can write CD-R:`, `Can write CD-RW:`, `Can write DVD-R:`,
+/// `Can write DVD-RAM:` with 0 or 1 each). Anything else in the text is ignored; a row with
+/// fewer columns than the names leaves the later drives at 0.
+pub(super) fn cdrom_writers(text: &str) -> Vec<String> {
+    let mut names: Vec<&str> = Vec::new();
+    let mut writes: Vec<bool> = Vec::new();
+    for line in text.lines().take(64) {
+        let Some((label, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let columns = || rest.split_whitespace().take(256);
+        if label == "drive name" {
+            names = columns().collect();
+            writes = vec![false; names.len()];
+        } else if matches!(
+            label,
+            "Can write CD-R" | "Can write CD-RW" | "Can write DVD-R" | "Can write DVD-RAM"
+        ) {
+            for (i, column) in columns().enumerate() {
+                if column == "1"
+                    && let Some(w) = writes.get_mut(i)
+                {
+                    *w = true;
+                }
+            }
+        }
+    }
+    names
+        .into_iter()
+        .zip(writes)
+        .filter(|(_, w)| *w)
+        .map(|(n, _)| n.to_owned())
+        .collect()
 }
 
 /// Kernel names that are never a disk to open: RAM disks, compressed swap,
@@ -140,6 +178,7 @@ pub(super) fn device_info(entry: &BlockEntry) -> Option<DeviceInfo> {
         removable: entry.removable || matches!(bus, Bus::Usb | Bus::Sd),
         bus,
         optical,
+        burner: optical && entry.burner,
         media_present,
         stable_path: entry.by_id.clone(),
     })
@@ -324,5 +363,35 @@ mod tests {
         );
         assert_eq!(preferred_by_id(["wwn-0x2", "wwn-0x1"]), Some("wwn-0x1"));
         assert_eq!(preferred_by_id([]), None);
+    }
+}
+
+#[cfg(test)]
+mod cdrom_info_tests {
+    use super::cdrom_writers;
+
+    /// The file as the kernel prints it with two drives, a DVD writer and a DVD reader.
+    const TWO_DRIVES: &str = "CD-ROM information, Id: cdrom.c 3.20 2003/12/17\n\ndrive name:\t\tsr1\tsr0\ndrive speed:\t\t48\t48\ndrive # of slots:\t1\t1\nCan close tray:\t\t1\t1\nCan read DVD:\t\t1\t1\nCan write CD-R:\t\t1\t0\nCan write CD-RW:\t1\t0\nCan write DVD-R:\t1\t0\nCan write DVD-RAM:\t1\t0\nCan read MRW:\t\t1\t1\nCan write MRW:\t\t1\t0\nCan write RAM:\t\t1\t0\n";
+    /// The file with no drive (measured in WSL 2, kali-linux, 2026-12-13).
+    const NO_DRIVE: &str = "CD-ROM information, Id: cdrom.c 3.20 2003/12/17\n\ndrive name:\t\ndrive speed:\t\nCan write CD-R:\t\nCan write CD-RW:\nCan write DVD-R:\nCan write DVD-RAM:\nCan write MRW:\t\nCan write RAM:\t\n";
+
+    #[test]
+    fn the_writing_drives_are_the_ones_with_a_write_row_set() {
+        assert_eq!(cdrom_writers(TWO_DRIVES), ["sr1"]);
+        assert!(cdrom_writers(NO_DRIVE).is_empty());
+        assert!(cdrom_writers("").is_empty());
+    }
+
+    #[test]
+    fn hostile_text_gives_no_burner_and_no_panic() {
+        // More columns than names, rows before the names, a name row twice, binary junk.
+        let text = "Can write CD-R:\t1\t1\ndrive name:\ta\nCan write CD-R:\t1\t1\t1\ndrive name:\tb\nCan write DVD-R:\t\u{0}\u{1}1\n";
+        assert!(cdrom_writers(text).is_empty());
+        let long = format!(
+            "drive name:{}\nCan write CD-R:{}",
+            " x".repeat(100_000),
+            " 1".repeat(100_000)
+        );
+        assert!(cdrom_writers(&long).len() <= 256);
     }
 }
