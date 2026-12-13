@@ -3712,4 +3712,88 @@ macOS will unmount the disk.",
             .unwrap();
         }
     }
+
+    /// Y4 C6: an encrypted APFS volume turned on for writing through the app's path
+    /// (`DISK_ATLAS_APFS_ENC`: a copy of C2's `sample-orig.apfs`, password `apfs-TEST`): the volume
+    /// is looked at without the password, a wrong one writes nothing, the right one unlocks it in the
+    /// writer, what is written is ciphertext on the disk and reads back after unlocking again.
+    #[test]
+    #[ignore = "needs C2's encrypted sample: set DISK_ATLAS_APFS_ENC to a scratch copy"]
+    fn an_encrypted_apfs_volume_is_written_through_the_app_and_read_again() {
+        use crate::state::hfs_writer::HfsWriter;
+
+        let Ok(path) = std::env::var("DISK_ATLAS_APFS_ENC") else {
+            return;
+        };
+        let path = PathBuf::from(path);
+        let before = std::fs::read(&path).unwrap();
+        let whole = image::open(&path).unwrap().source;
+        let len = whole.len();
+        let found = apfs_write_check(Arc::clone(&whole)).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].locked, "{found:?}");
+        let label = found[0].name.clone();
+        let target = WriteTarget {
+            path: path.clone(),
+            group: SourceGroup::DiskImages,
+            start: 0,
+            len,
+            label: label.clone().into(),
+            format: "APFS",
+            system: None,
+            encryption: Some(Encryption::Apfs),
+        };
+        let looked = preflight(&target, None);
+        assert!(
+            looked.refused.is_none() && looked.encryption == Some(Encryption::Apfs),
+            "{looked:?}"
+        );
+        assert!(matches!(
+            open_apfs_for_writing(&target, None, None, &[], Some("not the password")),
+            Err(Error::WrongPassword)
+        ));
+        assert!(
+            std::fs::read(&path).unwrap() == before,
+            "a wrong password wrote"
+        );
+
+        let opened = open_apfs_for_writing(&target, None, None, &[], Some("apfs-TEST")).unwrap();
+        let writer = HfsWriter::new(Arc::clone(&opened.fs)).expect("mounted for writing");
+        let host = std::env::temp_dir().join(format!("c6-apfs-{}", std::process::id()));
+        let folder = host.join("Written by Disk Atlas");
+        std::fs::create_dir_all(&folder).unwrap();
+        let note = b"a secret sentence written through the app, longer than a few bytes".to_vec();
+        std::fs::write(folder.join("note.txt"), &note).unwrap();
+        writer
+            .copy_in(opened.fs.root(), std::slice::from_ref(&folder), &|_| true)
+            .unwrap();
+        std::fs::remove_dir_all(&host).unwrap();
+        writer.close().unwrap();
+        opened.handle.write.finish().unwrap();
+        drop(writer);
+        drop(opened);
+
+        let written = std::fs::read(&path).unwrap();
+        assert!(written != before, "nothing was written");
+        assert!(
+            !written.windows(16).any(|w| w == &note[..16]),
+            "plain data on the disk"
+        );
+        let volumes = disk_atlas_lib::fs::apfs::mount(image::open(&path).unwrap().source).unwrap();
+        let disk_atlas_lib::fs::VolumeState::Locked(locked) =
+            volumes.into_iter().next().unwrap().state
+        else {
+            panic!("the volume reads as locked again")
+        };
+        let fs = locked.unlock("apfs-TEST").unwrap();
+        let dir = fs
+            .lookup(fs.root(), "Written by Disk Atlas")
+            .unwrap()
+            .expect("the folder");
+        let file = fs.lookup(dir, "note.txt").unwrap().expect("the file");
+        let source = fs.open(file, disk_atlas_lib::fs::Stream::Data).unwrap();
+        let mut got = vec![0u8; note.len()];
+        source.read_at(0, &mut got).unwrap();
+        assert_eq!(got, note);
+    }
 }
