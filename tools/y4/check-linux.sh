@@ -353,6 +353,7 @@ PY
                 grep -q 'Filesystem is clean' "$TMP/out" || fail "xdftool fsck: the file system is not clean"
                 run "$XDF" "$TMP/aff.$AFFEXT" list
                 # DOS\6 and DOS\7 (long names): fstool cannot read them, so xdftool is the only reader.
+                # AFF_NO_FSTOOL=1 leaves fstool out (one `fstool cat` a file: too slow for 10 000 files).
                 AFFLONG=0; [ "$(head -c 4 "$IMG" | tail -c 1 | od -An -tu1 | tr -d ' ')" -ge 6 ] && AFFLONG=1
                 if [ -n "$EXPECT" ]; then
                     run "$XDF" "$TMP/aff.$AFFEXT" unpack "$TMP/xtree" || fail "xdftool could not unpack the files"
@@ -365,7 +366,7 @@ PY
         if [ "$FMT" != affs ] && grep -q -E 'could not be (verified|repaired)|needs to be repaired|was found corrupt|Invalid ' "$TMP/out"; then
             fail "fsck reported damage"
         fi
-        if { [ "$FMT" = affs ] || [ -n "$EXPECT" ]; } && [ "${AFFLONG:-0}" != 1 ]; then
+        if { [ "$FMT" = affs ] || [ -n "$EXPECT" ]; } && [ "${AFFLONG:-0}" != 1 ] && [ -z "${AFF_NO_FSTOOL:-}" ]; then
             need "$FSTOOL"
             run "$FSTOOL" ls "$DEV" /
             if [ -n "$EXPECT" ]; then
