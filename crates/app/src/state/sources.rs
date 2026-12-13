@@ -3527,9 +3527,21 @@ impl Sources {
                 .background_executor()
                 .spawn(async move {
                     // A volume locked again after writes is mounted afresh first.
-                    let used = fresh
-                        .and_then(|fresh| writing::fresh_unlocker(&fresh, helper, &cache))
-                        .unwrap_or(locked);
+                    let used = match fresh {
+                        Some(fresh) => match writing::fresh_unlocker(&fresh, helper, &cache) {
+                            Some(used) => used,
+                            // The stale unlocker would serve blocks from before the writes.
+                            None => {
+                                return (
+                                    Err(Error::Unsupported(
+                                        "The disk could not be read again. Try once more.".into(),
+                                    )),
+                                    locked,
+                                );
+                            }
+                        },
+                        None => locked,
+                    };
                     (used.unlock(&password), used)
                 })
                 .await;
