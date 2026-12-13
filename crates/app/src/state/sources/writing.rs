@@ -3570,6 +3570,202 @@ macOS will unmount the disk.",
         }
     }
 
+    /// Y4 C6: the app's own write path through VeraCrypt, on copies of C0's containers:
+    /// `DISK_ATLAS_VC_IMAGES` (C0's `images/vc`), `DISK_ATLAS_ENC_OUT`. For a plain container, a PIM and a
+    /// keyfile one: a wrong secret changes no byte, the open leaves the headers, the file written is not in
+    /// plain on the disk, it reads back through the kept reader, and a volume locked again unlocks through a
+    /// fresh mount and reads it too (the stale-unlocker case). For `hidden.hc`: writing the outer volume with
+    /// the hidden password given leaves the hidden volume's bytes as they were.
+    #[test]
+    #[ignore = "needs C0's VeraCrypt containers: set DISK_ATLAS_VC_IMAGES and DISK_ATLAS_ENC_OUT"]
+    #[allow(clippy::print_stdout)]
+    fn veracrypt_volumes_are_written_through_the_app_and_read_again() {
+        use crate::state::hfs_writer::HfsWriter;
+        use disk_atlas_lib::crypt::veracrypt::VeraSecret;
+        use std::time::Duration;
+
+        let (Ok(images), Ok(out)) = (
+            std::env::var("DISK_ATLAS_VC_IMAGES"),
+            std::env::var("DISK_ATLAS_ENC_OUT"),
+        ) else {
+            return;
+        };
+        let password = "correct horse battery staple 42";
+        let keyfile = PathBuf::from(&images).join("keyfile.bin");
+        // (container, inner format, secret, hidden password of the same volume if protected)
+        let cases: Vec<(&str, &'static str, VeraSecret)> = vec![
+            (
+                "fs-fat32.hc",
+                "FAT32",
+                VeraSecret {
+                    password: password.into(),
+                    pim: 1,
+                    ..Default::default()
+                },
+            ),
+            (
+                "p-pim7.hc",
+                "FAT32",
+                VeraSecret {
+                    password: password.into(),
+                    pim: 7,
+                    ..Default::default()
+                },
+            ),
+            (
+                "k-keyfile.hc",
+                "FAT32",
+                VeraSecret {
+                    password: password.into(),
+                    pim: 1,
+                    keyfiles: vec![keyfile],
+                    ..Default::default()
+                },
+            ),
+            (
+                "hidden.hc",
+                "FAT32",
+                VeraSecret {
+                    password: password.into(),
+                    pim: 1,
+                    hidden_password: Some("hidden horse battery staple 43".into()),
+                    ..Default::default()
+                },
+            ),
+        ];
+        for (file, format, secret) in cases {
+            let path = PathBuf::from(&out).join(format!("c6-app-{file}"));
+            std::fs::copy(PathBuf::from(&images).join(file), &path).unwrap();
+            let before = std::fs::read(&path).unwrap();
+            let target = WriteTarget {
+                path: path.clone(),
+                group: SourceGroup::DiskImages,
+                start: 0,
+                len: before.len() as u64,
+                label: "VeraCrypt".into(),
+                format,
+                system: None,
+                encryption: Some(Encryption::VeraCrypt),
+            };
+            let found = preflight(&target, None);
+            assert!(
+                found.encryption == Some(Encryption::VeraCrypt) && found.refused.is_none(),
+                "{file}: {found:?}"
+            );
+            let (_, detail) = confirm_text_for("Data", &found);
+            assert!(
+                detail.contains("hidden volume"),
+                "{file}: the question warns about a hidden volume: {detail}"
+            );
+            let wrong = VeraSecret {
+                password: "not the password 1234".into(),
+                ..secret.clone()
+            };
+            assert!(matches!(
+                open_encrypted_for_writing(&target, None, &wrong.encode()),
+                Err(Error::WrongPassword)
+            ));
+            assert!(
+                std::fs::read(&path).unwrap() == before,
+                "{file}: a wrong secret wrote"
+            );
+            let hidden_before = secret.hidden_password.as_ref().map(|hidden| {
+                let source = disk_atlas_lib::io::block::MemSource::new(before.clone());
+                let credentials = disk_atlas_lib::crypt::veracrypt::Credentials {
+                    password: hidden.as_bytes(),
+                    pim: secret.pim,
+                    keyfiles: &[],
+                };
+                let inner = disk_atlas_lib::crypt::veracrypt::raw::open(Arc::new(source))
+                    .unwrap()
+                    .unlock_source(&credentials, &Default::default())
+                    .unwrap();
+                let mut bytes = vec![0; inner.len() as usize];
+                inner.read_at(0, &mut bytes).unwrap();
+                bytes
+            });
+
+            let opened = open_encrypted_for_writing(&target, None, &secret.encode()).unwrap();
+            let after_open = std::fs::read(&path).unwrap();
+            assert!(
+                after_open[..128 << 10] == before[..128 << 10],
+                "{file}: the open wrote the header"
+            );
+            let writer = HfsWriter::new(Arc::clone(&opened.fs)).expect("mounted for writing");
+            let host = std::env::temp_dir().join(format!("c6-vc-{file}-{}", std::process::id()));
+            let folder = host.join("Written by Disk Atlas");
+            std::fs::create_dir_all(&folder).unwrap();
+            let big: Vec<u8> = (0..2u32 << 20)
+                .map(|i| (i.wrapping_mul(31) >> 3) as u8)
+                .collect();
+            std::fs::write(folder.join("note.txt"), b"hello through the app").unwrap();
+            std::fs::write(folder.join("big.bin"), &big).unwrap();
+            writer
+                .copy_in(opened.fs.root(), std::slice::from_ref(&folder), &|_| true)
+                .unwrap();
+            std::fs::remove_dir_all(&host).unwrap();
+            let _ = writer.close_if_idle(Duration::ZERO).unwrap();
+            writer.close().unwrap();
+            drop(writer);
+
+            let written = std::fs::read(&path).unwrap();
+            assert!(written != before, "{file}: nothing was written");
+            assert!(
+                !written
+                    .chunks(512)
+                    .any(|sector| sector.starts_with(&big[..64])),
+                "{file}: plain data on the disk"
+            );
+            let read_back = |fs: &Arc<dyn FileSystem>| {
+                let dir = fs
+                    .lookup(fs.root(), "Written by Disk Atlas")
+                    .unwrap()
+                    .expect("the folder");
+                let node = fs.lookup(dir, "big.bin").unwrap().expect("the file");
+                let source = fs.open(node, disk_atlas_lib::fs::Stream::Data).unwrap();
+                let mut read = vec![0; big.len()];
+                source.read_at(0, &mut read).unwrap();
+                assert!(read == big, "{file}: the big file differs");
+            };
+            let cache = Arc::new(disk_atlas_lib::io::cache::ChunkCache::new(1 << 24));
+            let fs = reopen_unlocked_read_only(
+                &target,
+                opened.content,
+                Arc::clone(&opened.reader),
+                &cache,
+                false,
+            )
+            .unwrap();
+            read_back(&fs);
+            // Locked again, then unlocked through a fresh mount: what was written is there.
+            let fresh = FreshMount {
+                target: target.clone(),
+                container: None,
+            };
+            let unlocker = fresh_unlocker(&fresh, None, &cache).expect("a fresh unlocker");
+            let fs = unlocker.unlock(&secret.encode()).expect("unlocks again");
+            read_back(&fs);
+            if let (Some(hidden), Some(hidden_password)) =
+                (hidden_before, secret.hidden_password.as_ref())
+            {
+                let source = disk_atlas_lib::io::block::MemSource::new(written);
+                let credentials = disk_atlas_lib::crypt::veracrypt::Credentials {
+                    password: hidden_password.as_bytes(),
+                    pim: secret.pim,
+                    keyfiles: &[],
+                };
+                let inner = disk_atlas_lib::crypt::veracrypt::raw::open(Arc::new(source))
+                    .unwrap()
+                    .unlock_source(&credentials, &Default::default())
+                    .unwrap();
+                let mut bytes = vec![0; inner.len() as usize];
+                inner.read_at(0, &mut bytes).unwrap();
+                assert!(bytes == hidden, "{file}: the hidden volume changed");
+            }
+            println!("{file}: written, read back, unlocked again through a fresh mount");
+        }
+    }
+
     /// Y4 C6: the app's own write path through LUKS and Core Storage, on copies of C0's images:
     /// `DISK_ATLAS_ENC_IMAGES` (a folder with `l1-xts256.img` (FAT32), `l2-xts512-argon2id.img` (ext4),
     /// `l2-xts512-4k-exfat.img` and, when it holds one, `fvdetest.qcow2`), `DISK_ATLAS_ENC_OUT` (where
