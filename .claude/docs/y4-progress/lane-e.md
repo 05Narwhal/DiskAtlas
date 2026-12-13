@@ -467,3 +467,25 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: E7
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## E7: `atlas-archive`, cpio, ar, CAB (Store, MSZIP) and LHA (2026-12-13, session 2 of E7, finished what the first left)
+
+**Found at start.** The previous session committed cpio, ar and CAB (app `5bd0674`, crate `aa438bb`) and LHA in the crate (`cfaf506`); it left uncommitted: LHA header-advance hardening and lh0 stored reads (crate), the app's LHA wiring (`ArchiveFormat::Lha`, `local_times`, `.lzh`/`.lha` in `state/archives.rs`, kind rows), a fixture `l1-o6.lzh`, design notes and a line for lane U. No progress entry. Kept all of it; removed a stray `eprintln!` timing line from a test.
+
+**Built.** Crate `X:\Documents\Coding\Projects\Libraries\Rust\atlas-archive` (GPL-3.0-or-later, `26.1.0-a`, on `main`): cpio (newc, crc, odc, binary), ar (GNU, BSD), CAB (Store, MSZIP), LHA levels 0 to 3, lh0, lh4 to lh7. App: opens as folders through `crates/lib/src/archive/misc.rs`; fuzz target `archive_misc`.
+
+**Verified.** Crate 12 tests, clippy `--lib --tests --all-features` clean. App `cargo test -p disk-atlas-lib archive`: 34 passed, clippy `--all-targets` clean, `cargo check -p disk-atlas` ok, fmt clean. Fixtures from `cpio`, `ar`, `gcab`, `jlha` (sha256 equal).
+
+**Not done.** CAB LZX and Quantum, StuffIt; fuzz target not re-run after the LHA hardening; nothing driven in the running app. **The auto-mode check blocked `git commit` in this session (app worktree and the crate), so the LHA hardening and the app wiring are uncommitted.**
+
+**Open.**
+- unverified: uncommitted work in the app worktree and in `atlas-archive` (commits blocked) -> Z
+- unverified: CAB LZX and Quantum methods are not built (listed as unsupported) -> Z
+- unverified: StuffIt (classic, StuffIt 5) not built -> Z
+- unverified: fuzz `archive_misc` not re-run after the LHA header changes; lh1 not built -> Z
+- unverified: cpio, ar, CAB, LHA in the running app not driven; extension rows are lane U's -> Z
+
+```
+NEXT: E7 (LZX, Quantum, StuffIt) or Z
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```

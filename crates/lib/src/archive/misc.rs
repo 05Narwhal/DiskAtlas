@@ -18,12 +18,13 @@
 //! folder is decoded once into the extraction cache and its files are ranges
 //! of that.
 
-use std::sync::Arc;
+use std::io::Write;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use atlas_archive::{Data, Entry, Kind, Limits as ArcLimits, ar, cab, cpio};
+use atlas_archive::{Data, Entry, Kind, Limits as ArcLimits, ar, cab, cpio, lha};
 
 use super::index::{EntryInfo, IndexBuilder, NO_REC};
-use super::{ArchiveFormat, Backend, Opened, Rec, Shared};
+use super::{ArchiveFormat, Backend, Opened, ProgressFn, Rec, Shared};
 use crate::error::{Error, Result};
 use crate::fs::{NodeKind, Owner, Timestamp};
 use crate::io::block::{BlockSource, Slice};
@@ -38,11 +39,20 @@ enum Loc {
         offset: u64,
         size: u64,
     },
+    Member {
+        index: usize,
+        size: u64,
+    },
     Missing,
 }
 
 struct MiscBackend {
     cab: Option<cab::Cab>,
+    lha: Option<lha::Lha>,
+    local: bool,
+    /// The last CAB folder decoded: its files are opened one after another, and a
+    /// folder small enough for memory is not kept by `materialize`.
+    last: Mutex<Option<(usize, Arc<dyn BlockSource>)>>,
     locs: Vec<Loc>,
 }
 
@@ -57,12 +67,16 @@ pub(crate) fn list(shared: &Shared, format: ArchiveFormat) -> Result<Opened> {
         ),
     };
     let src: &dyn BlockSource = &*shared.source;
-    let (entries, cab) = match format {
-        ArchiveFormat::Cpio => (cpio::list(src, &limits)?, None),
-        ArchiveFormat::Ar => (ar::list(src, &limits)?, None),
+    let (entries, cab, lha) = match format {
+        ArchiveFormat::Cpio => (cpio::list(src, &limits)?, None, None),
+        ArchiveFormat::Ar => (ar::list(src, &limits)?, None, None),
         ArchiveFormat::Cab => {
             let c = cab::Cab::parse(src, &limits)?;
-            (c.entries().to_vec(), Some(c))
+            (c.entries().to_vec(), Some(c), None)
+        }
+        ArchiveFormat::Lha => {
+            let l = lha::Lha::parse(src, &limits)?;
+            (l.entries().to_vec(), None, Some(l))
         }
         _ => return Err(Error::unsupported("not a cpio, ar or CAB archive")),
     };
@@ -87,6 +101,10 @@ pub(crate) fn list(shared: &Shared, format: ArchiveFormat) -> Result<Opened> {
                     offset,
                     size: e.size,
                 },
+                Data::Member { index } => Loc::Member {
+                    index: usize::try_from(index).unwrap_or(usize::MAX),
+                    size: e.size,
+                },
                 Data::None | Data::Missing => Loc::Missing,
             };
             let index =
@@ -107,7 +125,13 @@ pub(crate) fn list(shared: &Shared, format: ArchiveFormat) -> Result<Opened> {
     Ok(Opened {
         index,
         recs,
-        backend: Box::new(MiscBackend { cab, locs }),
+        backend: Box::new(MiscBackend {
+            cab,
+            lha,
+            local: entries.iter().any(|e| e.local_time),
+            last: Mutex::new(None),
+            locs,
+        }),
     })
 }
 
@@ -133,6 +157,10 @@ fn add(builder: &mut IndexBuilder, e: &Entry, kind: NodeKind, rec: u32) -> Resul
 }
 
 impl Backend for MiscBackend {
+    fn local_times(&self) -> bool {
+        self.local
+    }
+
     fn open(&self, shared: &Shared, rec: &Rec) -> Result<Arc<dyn BlockSource>> {
         let loc = usize::try_from(rec.id)
             .ok()
@@ -144,6 +172,17 @@ impl Backend for MiscBackend {
                 offset,
                 size,
             )?)),
+            Loc::Member { index, size } => {
+                let lha = self
+                    .lha
+                    .as_ref()
+                    .ok_or_else(|| Error::unsupported("entry has no content"))?;
+                shared.materialize(index as u64, Some(size), &mut |out| {
+                    counted(shared, Some(size), out, |w| {
+                        lha.extract(&*shared.source, index, w)
+                    })
+                })
+            }
             Loc::Missing => Err(Error::unsupported(
                 "this file continues in another cabinet of the set",
             )),
@@ -167,12 +206,75 @@ impl Backend for MiscBackend {
                     ),
                 };
                 // One cache entry per folder: its files are ranges of it.
-                let whole = shared.materialize(u64::MAX - folder as u64, declared, &mut |out| {
-                    cab.decode_folder(&*shared.source, folder, out, &limits)
-                        .map(|_| ())
-                })?;
+                let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+                let whole = match &*last {
+                    Some((f, src)) if *f == folder => Arc::clone(src),
+                    _ => {
+                        let src = shared.materialize(
+                            u64::MAX.saturating_sub(folder as u64),
+                            declared,
+                            &mut |out| {
+                                counted(shared, declared, out, |w| {
+                                    cab.decode_folder(&*shared.source, folder, w, &limits)
+                                        .map(|_| ())
+                                })
+                            },
+                        )?;
+                        *last = Some((folder, Arc::clone(&src)));
+                        src
+                    }
+                };
+                drop(last);
                 Ok(Arc::new(Slice::new(whole, offset, size)?))
             }
         }
     }
+}
+
+/// Passes decoded bytes on, reports progress and stops when the callback says so.
+struct Counting<'a> {
+    inner: &'a mut dyn Write,
+    done: u64,
+    total: Option<u64>,
+    progress: Option<ProgressFn>,
+    cancelled: bool,
+}
+
+impl Write for Counting<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.inner.write_all(buf)?;
+        self.done = self.done.saturating_add(buf.len() as u64);
+        if let Some(p) = &self.progress
+            && !p(self.done, self.total)
+        {
+            self.cancelled = true;
+            return Err(std::io::Error::other("cancelled"));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Runs `decode` on a counting writer over `out`; a stop asked for by the progress callback is `Cancelled`.
+fn counted(
+    shared: &Shared,
+    total: Option<u64>,
+    out: &mut dyn Write,
+    decode: impl FnOnce(&mut dyn Write) -> Result<()>,
+) -> Result<()> {
+    let mut w = Counting {
+        inner: out,
+        done: 0,
+        total,
+        progress: shared.opts.progress.clone(),
+        cancelled: false,
+    };
+    let result = decode(&mut w);
+    if w.cancelled {
+        return Err(Error::Cancelled);
+    }
+    result
 }

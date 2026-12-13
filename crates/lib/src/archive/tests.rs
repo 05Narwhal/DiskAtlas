@@ -993,6 +993,7 @@ fn cpio_ar_and_cab_open_as_folders() {
         ("newc.cpio", ArchiveFormat::Cpio, "a.txt"),
         ("gnu.a", ArchiveFormat::Ar, "a.txt"),
         ("mszip.cab", ArchiveFormat::Cab, "a.txt"),
+        ("l1-o6.lzh", ArchiveFormat::Lha, "a.txt"),
     ] {
         let bytes = misc_fixture(name);
         assert_eq!(
@@ -1036,4 +1037,70 @@ fn cut_cpio_ar_and_cab_return_errors_not_panics() {
             at += if at < 400 { 1 } else { 2999 };
         }
     }
+}
+
+/// With `memory_entry` 1 every folder and member goes through the extraction cache.
+#[test]
+fn cab_and_lha_through_the_extraction_cache() {
+    let limits = Limits {
+        memory_entry: 1,
+        ..Limits::default()
+    };
+    for (name, big) in [("mszip.cab", 63_098usize), ("l1-o6.lzh", 63_098)] {
+        let bytes = misc_fixture(name);
+        let source: Arc<dyn crate::io::block::BlockSource> = Arc::new(MemSource::new(bytes));
+        let fs = ArchiveFs::open(source, name, options(limits)).unwrap();
+        assert_eq!(
+            read_path(&fs, "a.txt").unwrap(),
+            b"hello archive\n",
+            "{name}"
+        );
+        assert_eq!(read_path(&fs, "big.txt").unwrap().len(), big, "{name}");
+        assert_eq!(read_path(&fs, "rand.bin").unwrap().len(), 33_000, "{name}");
+    }
+}
+
+#[test]
+fn detect_does_not_take_other_files_for_the_new_formats() {
+    let mut random = vec![0u8; 4096];
+    let mut s = 12345u32;
+    for b in &mut random {
+        s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        *b = (s >> 24) as u8;
+    }
+    let heads: [&[u8]; 6] = [
+        b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR",
+        b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj",
+        b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x03\0",
+        b"just some plain text, nothing to see here\n",
+        &[0xc7, 0x71, 0, 0, 0, 0, 0, 0],
+        &random,
+    ];
+    for h in heads {
+        assert_eq!(detect(h, "file.bin"), None);
+    }
+}
+
+/// Rule 5: reading every file of a solid CAB folder of about 3.6 MB decodes the folder once.
+/// `DISK_ATLAS_CAB_MANY=<path to a cab of many small files>`; run with `--ignored --nocapture`.
+#[test]
+#[ignore = "needs DISK_ATLAS_CAB_MANY"]
+fn cab_many_small_files_decode_once() {
+    let Ok(path) = std::env::var("DISK_ATLAS_CAB_MANY") else {
+        return;
+    };
+    let bytes = std::fs::read(path).unwrap();
+    let source: Arc<dyn crate::io::block::BlockSource> = Arc::new(MemSource::new(bytes));
+    let fs = ArchiveFs::open(source, "many.cab", options(Limits::default())).unwrap();
+    let names = paths(&fs);
+    let started = std::time::Instant::now();
+    let mut total = 0usize;
+    for n in &names {
+        total += read_path(&fs, n).unwrap().len();
+    }
+    assert!(
+        total > 0 && started.elapsed().as_secs() < 60,
+        "{} files",
+        names.len()
+    );
 }

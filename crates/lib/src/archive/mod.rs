@@ -87,6 +87,8 @@ pub enum ArchiveFormat {
     Ar,
     /// Microsoft Cabinet, through `atlas-archive`.
     Cab,
+    /// LHA or LZH, through `atlas-archive`.
+    Lha,
 }
 
 impl ArchiveFormat {
@@ -108,6 +110,7 @@ impl ArchiveFormat {
             Self::Cpio => "cpio",
             Self::Ar => "ar",
             Self::Cab => "cab",
+            Self::Lha => "lha",
         }
     }
 
@@ -123,7 +126,8 @@ impl ArchiveFormat {
             | Self::Tar
             | Self::Cpio
             | Self::Ar
-            | Self::Cab => None,
+            | Self::Cab
+            | Self::Lha => None,
         }
     }
 }
@@ -285,6 +289,11 @@ pub(crate) struct Rec {
 /// Format-specific entry opening.
 pub(crate) trait Backend: Send + Sync {
     fn open(&self, shared: &Shared, rec: &Rec) -> Result<Arc<dyn BlockSource>>;
+
+    /// True when the entries' times are wall-clock times of the maker's zone.
+    fn local_times(&self) -> bool {
+        false
+    }
 }
 
 /// What a format reader returns after listing.
@@ -324,6 +333,9 @@ pub fn detect(head: &[u8], name_hint: &str) -> Option<ArchiveFormat> {
     }
     if atlas_archive::ar::sniff(head) {
         return Some(ArchiveFormat::Ar);
+    }
+    if atlas_archive::lha::sniff(head) {
+        return Some(ArchiveFormat::Lha);
     }
     let codec = if head.starts_with(&[0x1f, 0x8b]) {
         Codec::Gzip
@@ -432,7 +444,7 @@ impl ArchiveFs {
                     "RAR support was not built (feature `rar`)",
                 ));
             }
-            ArchiveFormat::Cpio | ArchiveFormat::Ar | ArchiveFormat::Cab => {
+            ArchiveFormat::Cpio | ArchiveFormat::Ar | ArchiveFormat::Cab | ArchiveFormat::Lha => {
                 misc::list(&shared, format)?
             }
             ArchiveFormat::Tar => tar::list(&shared, None)?,
@@ -523,7 +535,7 @@ impl FileSystem for ArchiveFs {
         info.format = Some(self.format.name());
         // Zip keeps MS-DOS times on the creator's clock (`zip::timestamp` reads them as UTC);
         // tar and 7z keep UTC, and libarchive turns RAR's into UTC.
-        info.local_times = matches!(self.format, ArchiveFormat::Zip | ArchiveFormat::Cab);
+        info.local_times = matches!(self.format, ArchiveFormat::Zip) || self.backend.local_times();
         info
     }
 
