@@ -2544,12 +2544,15 @@ impl Sidebar {
                     .update(cx, |navigation, cx| navigation.navigate(to, cx));
             }))
             // A volume no format recognises lives here, and "Open as VeraCrypt volume…" is in its menu.
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    this.open_menu_for(Hit::Source(id), event.position, window, cx);
-                }),
-            )
+            // A system partition (ESP, Recovery, Preboot) keeps no menu: Enable writing is not for it.
+            .when(source.system.is_none(), |item| {
+                item.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        this.open_menu_for(Hit::Source(id), event.position, window, cx);
+                    }),
+                )
+            })
             .child(
                 div()
                     .text_color(colors.ink2)
