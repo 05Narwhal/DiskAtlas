@@ -86,6 +86,8 @@ mod ext_fuzz_seeds;
 #[cfg(test)]
 mod ext_tests;
 #[cfg(test)]
+mod f2fs_tests;
+#[cfg(test)]
 mod fat_fuzz_seeds;
 #[cfg(test)]
 mod fat_tests;
@@ -111,8 +113,6 @@ mod testkit_tests;
 mod udf_fuzz_seeds;
 #[cfg(test)]
 mod udf_tests;
-#[cfg(test)]
-mod f2fs_tests;
 #[cfg(test)]
 mod xfs_fuzz_seeds;
 #[cfg(test)]

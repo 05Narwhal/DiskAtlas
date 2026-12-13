@@ -618,3 +618,29 @@ Gates: `atlas-udf` `cargo test --release --all-features` 89 pass, 12 ignored, do
 NEXT: X5 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X5)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## X5: F2FS reader, `atlas-f2fs` (2026-12-13), done
+The previous session of X5 left nothing (no crate, no entry, no stash; every sibling worktree clean). Built from scratch. Advisor: moment 1 after the reading, moment 3 before the entry; its points (a 20 GB test buffer, the folder stream's contract, which read paths the fixtures really exercise, the fuzz numbers, fscrypt) are in. No trailer in any commit.
+
+Done (new crate `atlas-f2fs`, GPL-3.0-or-later, 26.1.0-a, worktree `atlas-f2fs-y4x` on `y4-x`, fast-forwarded into `main` at **`e608b5b`**; no `unsafe`, no app dependency):
+- **Reader**: superblock (both copies, checksum when the volume has one, every area checked against the block count and the source), checkpoint packs (checksum, footer, newer valid one, SIT/NAT bitmaps incl. the payload and large-bitmap layouts), NAT with its two copies and the journal of the current segments, inodes (extra attributes, inline xattr size, inode checksum), direct, indirect and double indirect nodes with a node cache, holes and never-written blocks, inline data and inline folders, hash-table folders (a lookup reads one bucket per level, with the TEA name hash), casefold and encrypted folders (names as base64, files do not open), xattrs (inline area plus node), symlinks (a link to a folder is marked and opens as the folder), hard links, compressed clusters (LZO, LZ4, zstd, and LZO-RLE with our own decoder), segment table for free space and the allocation map, `extents()`, `identity()`, `unmounted_cleanly()`.
+- **Folders stream** a bounded number of blocks per call (`DIR_BLOCKS_PER_CALL` 16) and keep the entries before a damaged block (test with a damaged block of a 700-name folder).
+- **Evidence** (the design note "X5, 2026-12-13" has every measurement): the CRC variants, the inode checksum seed, bit orders, the name hash without the top bit cleared, all measured against kernel-made images. Fixtures: `x5-plain`, `x5-extra`, `x5-dirty` (copied while mounted, checkpoint flags 0x44) from the WSL kernel with a manifest of its read-only mount (type, size, mode, owner, time, links, inode, sha256, attribute names of 732 entries incl. a 14 MB file, a sparse file reaching the double indirect range, a 700-name folder, 255-byte and non-ASCII names, links, fifo, special bits), and `x5-lzo`, `x5-lz4`, `x5-zstd`, `x5-lzo-rle` (casefold + compression, Kali kernel 7.2.15 in QEMU, nine files each incl. random data, zero runs, a partial last cluster). `fsck.f2fs --dry-run` rc 0 on the four QEMU images.
+- **App**: `Content::F2fs` (magic at byte 1024), probe line, mount arm, `pub use atlas_f2fs as f2fs`, Cargo lines, `f2fs_tests.rs` (probe and mount through the app engine, on three fixtures). **No `writable.rs` row** (X6). The reader reports `info().format = Some("F2FS")`, the string F1's bin rule matches.
+- **New dependency (rule 7)**: `sha2` 0.10 (MIT OR Apache-2.0, dev-dependency only, checks file contents against the kernel's sha256). The crate's `zstd`, `lz4_flex` and `lzokay-native` are the same crates and versions `atlas-squashfs` reads with.
+
+Gates: `atlas-f2fs` `cargo test --all-features` 15 pass + doctest (about 16 s), clippy `--all-targets --all-features -D warnings` and `--lib` with no features clean, fmt clean. App: `cargo clippy --workspace --all-targets --all-features -D warnings` and `cargo fmt --all --check` clean; `cargo test -p disk-atlas-lib --lib` f2fs and probe tests pass. **Fuzz** (WSL): `f2fs_patched` (the input damages the metadata of a real fixture image, since a flat input never gets past the size check) **24 937 runs in 621 s, no finding**, on the code before the last link-resolution change (about 50 lines, covered by tests); `f2fs_mount` (flat input) ran 19.8 M runs at coverage 48 and never got past the size check: it is not a fuzz result.
+
+**Open.**
+- unverified: the normal (not compact) checkpoint summary layout (NAT journal at 3584 of the first summary block, SIT journal at 3584 of the third) and checkpoints with `cp_payload` > 0 or the large-NAT-bitmap flag are written from the layout documentation, no fixture has them (every fixture is compact, a copy taken while mounted too) -> X6
+- unverified: encrypted folders and files: the flag `FS_ENCRYPT_FL` (0x800 in `i_flags`) is taken from the uapi flag list, no image has an encrypted folder (the WSL kernel has no fscrypt, so `f2fscrypt set_policy` fails; the QEMU kernel has it but its busybox guest has no tool) -> X6
+- unverified: casefold name comparison is Unicode `to_lowercase`, not the kernel's normalisation plus full case folding (ß, final sigma, composed against decomposed), and a casefold lookup scans the folder (the kernel hashes the folded name); X6 needs that hash to write -> X6
+- unverified: the extended attribute values of POSIX ACLs (`system.posix_acl_*`) are returned as stored (F2FS's own header and entries), not converted to the POSIX form; no fixture has ACLs -> X6
+- unverified: a volume that was not unmounted cleanly is read at its last checkpoint, nothing is rolled forward from the fsync'd node chain; `unmounted_cleanly()` says so and the writer must refuse such a volume -> X6
+- unverified: volumes with more than 2 TiB (`cp_payload` > 0, a SIT bitmap in payload blocks), zoned and multi-device volumes (refused) were not built -> X6
+- unverified: an F2FS image opened in the running app (sidebar mark, browsing, the details pane's Unix owner and mode) was not driven; only the probe and mount through the app engine are tested -> hand-check
+
+```
+NEXT: X6 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X6)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```

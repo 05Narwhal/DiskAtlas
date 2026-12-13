@@ -623,7 +623,11 @@ mod tests {
             (Content::Fat, "fat", fat_fixture()),
             (Content::Ext, "ext", fixture(&[(1080, &[0x53, 0xEF])])),
             (Content::Xfs, "xfs", fixture(&[(0, b"XFSB")])),
-            (Content::F2fs, "f2fs", fixture(&[(1024, &[0x10, 0x20, 0xF5, 0xF2])])),
+            (
+                Content::F2fs,
+                "f2fs",
+                fixture(&[(1024, &[0x10, 0x20, 0xF5, 0xF2])]),
+            ),
             (Content::Btrfs, "btrfs", fixture(&[(0x10040, b"_BHRfS_M")])),
             (
                 Content::Luks,
