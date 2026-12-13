@@ -2525,6 +2525,7 @@ impl Sidebar {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let target = source.clone();
+        let id = source.id;
         let is_current = current == Some(source.id);
         let (hover, pressed) = (colors.sidebar_hover, colors.field);
         let item = div()
@@ -2542,6 +2543,13 @@ impl Sidebar {
                 this.navigation
                     .update(cx, |navigation, cx| navigation.navigate(to, cx));
             }))
+            // A volume no format recognises lives here, and "Open as VeraCrypt volume…" is in its menu.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.open_menu_for(Hit::Source(id), event.position, window, cx);
+                }),
+            )
             .child(
                 div()
                     .text_color(colors.ink2)
