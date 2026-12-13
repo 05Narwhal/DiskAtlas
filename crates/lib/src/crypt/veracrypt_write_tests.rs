@@ -504,3 +504,52 @@ fn veracrypt_write_on_images() {
         std::fs::write(dst.with_extension("expect.json"), json).unwrap();
     }
 }
+
+/// Y4 C5, system encryption: the drive `c5-make-sysenc.py` made (an MBR drive, a FAT16 partition at 1 MiB, SHA-512,
+/// PIM 1; `veracrypt --mount-options=system` maps it) mounts for reading and for writing with `Options::system`,
+/// an operation reads back through a fresh unlock, and the boot track, the header and everything before the
+/// partition are as they were. Without `system` it is not a volume.
+#[test]
+fn a_system_encrypted_drive_reads_and_writes_and_its_boot_track_stays() {
+    if dir().is_none() {
+        return;
+    }
+    let bytes = image("sys-abs.img");
+    let system = Options {
+        system: true,
+        ..Options::default()
+    };
+    assert!(matches!(
+        mount_veracrypt(
+            Arc::new(MemSource::new(bytes.clone())),
+            &creds(),
+            &Options::default()
+        ),
+        Err(Error::WrongPassword)
+    ));
+    let read = mount_veracrypt(Arc::new(MemSource::new(bytes.clone())), &creds(), &system).unwrap();
+    let own = ops::top_names(read.as_ref()).unwrap();
+    drop(read);
+    let op = ops::standard(4096)
+        .into_iter()
+        .find(|op| op.name == "create-empty")
+        .expect("the create-empty operation");
+    let t = Arc::new(MemTarget::new(bytes.clone()));
+    let fs = mount_veracrypt_writable(t.clone(), &creds(), &system, 0).unwrap();
+    op.prepare(fs.as_ref()).unwrap();
+    op.run(fs.as_ref()).unwrap();
+    fs.writer().unwrap().close().unwrap();
+    drop(fs);
+    let after = t.snapshot();
+    assert!(
+        after[..1 << 20] == bytes[..1 << 20],
+        "the boot track, the header or the space before the partition changed"
+    );
+    // For `c5-sysenc-check.sh` (veracrypt --mount-options=system, then fsck.fat on the mapped partition).
+    if let Ok(out) = std::env::var("Y4_C5_OUT") {
+        std::fs::write(std::path::Path::new(&out).join("sys-written.img"), &after).unwrap();
+    }
+    let read = mount_veracrypt(Arc::new(MemSource::new(after)), &creds(), &system).unwrap();
+    let wrong = ops::verify(read.as_ref(), &op.after(), true, &own);
+    assert!(wrong.is_empty(), "{wrong:?}");
+}

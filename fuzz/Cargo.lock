@@ -238,6 +238,8 @@ dependencies = [
  "atlas-hfsplus",
  "base64",
  "bzip2",
+ "lzfse_rust",
+ "lzma-rust2 0.26.1",
  "miniz_oxide 0.8.9",
  "quick-xml",
 ]

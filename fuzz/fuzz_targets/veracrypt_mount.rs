@@ -38,6 +38,14 @@ const OPTIONS: Options = Options {
     max_iterations: 20_000,
 };
 
+/// A system-encryption drive: the header at sector 62 of the host, VeraCrypt family, the iteration rule of system volumes.
+const SYSTEM: Options = Options {
+    family: None,
+    system: true,
+    backup: false,
+    max_iterations: 20_000,
+};
+
 fn creds() -> Credentials<'static> {
     Credentials {
         password: PASSWORD,
@@ -50,6 +58,10 @@ fuzz_target!(|data: &[u8]| {
     // 1. The input as a volume.
     if let Ok(v) = open(Arc::new(MemSource::new(data))) {
         let _ = v.unlock_source(&creds(), &OPTIONS);
+    }
+    // 1b. The input as a system-encrypted drive (its header place is inside the first 32 KiB).
+    if let Ok(v) = open(Arc::new(MemSource::new(data))) {
+        let _ = v.unlock_source(&creds(), &SYSTEM);
     }
     // 2. A volume with the input's header: salt 64 bytes, body 448, the rest the data; flags in the first byte.
     let Some((&flags, rest)) = data.split_first() else {
