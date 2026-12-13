@@ -437,6 +437,9 @@ fn veracrypt_write_on_images() {
         let tc = ext == "tc";
         let folder = if tc {
             std::path::Path::new(&out).join("tc")
+        } else if ext == "img" {
+            std::fs::create_dir_all(std::path::Path::new(&out).join("sys")).unwrap();
+            std::path::Path::new(&out).join("sys")
         } else {
             std::path::Path::new(&out).to_path_buf()
         };
