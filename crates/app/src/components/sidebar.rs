@@ -55,7 +55,9 @@ use crate::state::dnd::{DragPaths, DragPin, accept_drops};
 use crate::state::extras::{self, Extra};
 use crate::state::goto;
 use crate::state::history;
-use crate::state::menus::{BUILT, DiskFacts, MenuState, MenuTarget, VolumeFacts, build};
+use crate::state::menus::{
+    BUILT, DiskFacts, LockOffer, MenuState, MenuTarget, VolumeFacts, build,
+};
 use crate::state::navigation::{Location, Navigation};
 use crate::state::order::SortSpec;
 use crate::state::pins::{self, CloudPlace, SyncRequests};
@@ -514,6 +516,13 @@ impl Sidebar {
                             image: source.group == SourceGroup::DiskImages,
                             browsable: source.availability.is_browsable(),
                             write: sources.write_offer(id, cx),
+                            lock: if sources.is_locked(id) {
+                                Some(LockOffer::Unlock)
+                            } else if sources.can_lock(id) {
+                                Some(LockOffer::Lock)
+                            } else {
+                                None
+                            },
                         }))
                     }
                     SourceKind::WholeDisk { disk } => {
@@ -1253,6 +1262,32 @@ impl Sidebar {
             .ok();
         })
         .detach();
+    }
+
+    /// "Unlock…": asks the password of the locked volume.
+    fn context_unlock_volume(
+        &mut self,
+        _: &context::UnlockVolume,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Hit::Source(id)) = self.hit {
+            self.sources
+                .update(cx, |sources, cx| sources.ask_unlock(id, cx));
+        }
+    }
+
+    /// "Lock": the volume leaves its windows, its key is let go and its row asks for the password.
+    fn context_lock_volume(
+        &mut self,
+        _: &context::LockVolume,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Hit::Source(id)) = self.hit {
+            self.sources
+                .update(cx, |sources, cx| sources.lock_volume(id, cx));
+        }
     }
 
     /// "Turn writing off": closes the writer and mounts the volume read-only again.
@@ -3247,6 +3282,8 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::context_pin_up))
             .on_action(cx.listener(Self::context_pin_down))
             .on_action(cx.listener(Self::context_search))
+            .on_action(cx.listener(Self::context_unlock_volume))
+            .on_action(cx.listener(Self::context_lock_volume))
             .on_action(cx.listener(Self::context_enable_writing))
             .on_action(cx.listener(Self::context_turn_writing_off))
             .on_action(cx.listener(Self::context_properties))

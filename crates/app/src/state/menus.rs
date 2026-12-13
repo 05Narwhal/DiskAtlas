@@ -148,6 +148,17 @@ pub struct VolumeFacts {
     /// What the menu offers for writing to it; `None` for a place that is not a volume of a disk
     /// or image.
     pub write: Option<WriteOffer>,
+    /// The volume is encrypted: locked ("Unlock…") or unlocked here ("Lock", Y4 C6).
+    pub lock: Option<LockOffer>,
+}
+
+/// What the menu offers for an encrypted volume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockOffer {
+    /// The volume is locked: ask for its password.
+    Unlock,
+    /// The volume was unlocked here: lock it again.
+    Lock,
 }
 
 /// What was right-clicked. [`build`] is a pure function of this and a [`MenuState`].
@@ -831,6 +842,14 @@ fn volume_menu(facts: &VolumeFacts, state: &MenuState) -> Vec<Vec<MenuItem>> {
         group
             .push(MenuItem::action("Search this volume", context::SearchVolume).icon(Icon::Search));
     }
+    // No lock glyph exists yet (lane U draws one: `lane-u.md`), so these two carry none.
+    match facts.lock {
+        Some(LockOffer::Unlock) => {
+            group.push(MenuItem::action("Unlock\u{2026}", context::UnlockVolume))
+        }
+        Some(LockOffer::Lock) => group.push(MenuItem::action("Lock", context::LockVolume)),
+        None => {}
+    }
     let mut write = Vec::new();
     match &facts.write {
         Some(WriteOffer::Enable) => write.push(
@@ -1436,6 +1455,7 @@ mod tests {
             image: false,
             browsable: true,
             write: None,
+            lock: None,
         }));
         assert_eq!(
             volume,
@@ -1452,6 +1472,7 @@ mod tests {
             image: true,
             browsable: false,
             write: None,
+            lock: None,
         }));
         assert_eq!(
             unreadable,
@@ -1491,6 +1512,7 @@ mod tests {
                 image,
                 browsable,
                 write: None,
+                lock: None,
             })
         };
         let targets = [
@@ -1599,6 +1621,7 @@ mod tests {
                 image: true,
                 browsable: true,
                 write,
+                lock: None,
             }))
         };
         assert!(volume(Some(WriteOffer::Enable)).contains(&"Enable writing\u{2026}".to_owned()));

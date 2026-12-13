@@ -181,6 +181,10 @@ pub mod context {
             Properties,
             /// Open a volume and start a search in it.
             SearchVolume,
+            /// Ask the password of the locked volume the menu was opened on.
+            UnlockVolume,
+            /// Lock the unlocked volume the menu was opened on again.
+            LockVolume,
             /// Ask, then turn writing on for the volume the menu was opened on.
             EnableWriting,
             /// Close the writer of the volume the menu was opened on and mount it read-only.

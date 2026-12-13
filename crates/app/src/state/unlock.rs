@@ -29,7 +29,8 @@ impl RecoveryLayout {
     /// The layout of the volume format named `format`, or `None` when it has no recovery key.
     pub fn of(format: &str) -> Option<Self> {
         match format {
-            "APFS" => Some(Self::Apple),
+            // FileVault 2 prints its personal recovery key the way APFS does.
+            "APFS" | "Core Storage" => Some(Self::Apple),
             "BitLocker" => Some(Self::BitLocker),
             _ => None,
         }
@@ -115,5 +116,10 @@ mod tests {
         assert!(raw.chars().all(|c| c.is_ascii_digit()));
         assert_eq!(layout.pattern().len(), layout.grouped(&raw).len());
         assert_eq!(RecoveryLayout::of("LUKS"), None);
+        assert_eq!(
+            RecoveryLayout::of("Core Storage"),
+            RecoveryLayout::of("APFS"),
+            "a FileVault 2 recovery key is typed like an APFS one"
+        );
     }
 }

@@ -3416,6 +3416,15 @@ impl Sources {
         let Some(source) = self.source(id) else {
             return;
         };
+        if self.container_under_write(id) {
+            // A read mount made now would read blocks the writer reuses.
+            cx.emit(SourcesEvent::Notice {
+                text: "Turn writing off for this disk\u{2019}s other volumes before unlocking this one."
+                    .to_owned(),
+                failed: true,
+            });
+            return;
+        }
         let name = source.label.clone();
         let format = source.format.clone().unwrap_or_default();
         let hint = self

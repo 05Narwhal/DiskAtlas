@@ -269,7 +269,7 @@ impl Encryption {
             Self::BitLocker => bitlocker_writes(inside).then_some(inside),
             Self::Luks => known.then_some(inside),
             Self::CoreStorage => (known && matches!(inside, "HFS+" | "HFSX")).then_some(inside),
-            Self::Apfs => None, // step 2 of C6
+            Self::Apfs => (inside == "APFS").then_some(inside),
         }
     }
 
@@ -824,7 +824,9 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
         found.image_note = disk_atlas_lib::fs::writable::image_write_note(&target.path);
     }
     found.kind = VolumeKind::of(target.format);
-    if let Some(encryption) = target.encryption {
+    // APFS looks at its own container below (the writer unlocks a volume when it opens).
+    found.encryption = target.encryption.filter(|e| *e == Encryption::Apfs);
+    if let Some(encryption) = target.encryption.filter(|e| *e != Encryption::Apfs) {
         // Nothing inside can be looked at without the key: the writable mount runs its own
         // refusals once the password is given. What the container itself says can be read.
         if found.kind == VolumeKind::Hfs && encryption == Encryption::BitLocker {
@@ -1022,7 +1024,12 @@ fn apfs_refusal(
         Ok(index) => index,
         Err(error) => return (Some(capital(write_error_text(&error))), false),
     };
-    if let Some(reason) = found.get(index).and_then(|v| v.refusal.clone()) {
+    // A locked volume is refused only until its password is given (the writer unlocks it).
+    if let Some(reason) = found
+        .get(index)
+        .filter(|v| !v.locked)
+        .and_then(|v| v.refusal.clone())
+    {
         return (Some(capital(reason)), false);
     }
     let snapshots = disk_atlas_lib::fs::apfs::mount(volume)
@@ -1056,6 +1063,7 @@ fn open_apfs_for_writing(
     helper: Option<Arc<HelperSession>>,
     existing: Option<Arc<ContainerHandle>>,
     siblings: &[(SourceId, String)],
+    secret: Option<&str>,
 ) -> EngineResult<ApfsOpened> {
     let (handle, new) = match existing {
         Some(handle) => (handle, false),
@@ -1078,8 +1086,15 @@ fn open_apfs_for_writing(
             }
         }
     };
-    let opened = apfs_pick_volume(handle.write.volumes(), &target.label)
-        .and_then(|index| handle.write.volume(index));
+    let opened = apfs_pick_volume(handle.write.volumes(), &target.label).and_then(|index| {
+        // An encrypted volume opens with its password (proved by the caller on a read view
+        // first, so a typo never unmounts the disk); one that is not encrypted needs none.
+        let locked = handle.write.volumes().get(index).is_some_and(|v| v.locked);
+        match secret {
+            Some(secret) if locked => handle.write.unlock(index, secret),
+            _ => handle.write.volume(index),
+        }
+    });
     let fs: Arc<dyn FileSystem> = match opened {
         Ok(volume) => volume,
         Err(error) => {
@@ -1165,6 +1180,16 @@ fn open_target_bytes(
     Ok((bytes, unmounted))
 }
 
+/// The password of an encrypted APFS volume being turned on for writing.
+struct ApfsUnlock {
+    secret: String,
+    /// What unlocked the volume for reading: it proves the password on a read view before the
+    /// disk is opened for writing.
+    proof: Arc<dyn disk_atlas_lib::fs::LockedVolume>,
+    /// The unlock request this belongs to (a cancelled question drops its result).
+    request: u64,
+}
+
 /// An encrypted volume opened for writing.
 struct EncryptedOpened {
     fs: Arc<dyn FileSystem>,
@@ -1218,7 +1243,11 @@ fn open_encrypted_for_writing(
     match target.encryption {
         Some(Encryption::Luks) => open_luks_for_writing(target, helper, secret),
         Some(Encryption::CoreStorage) => open_corestorage_for_writing(target, helper, secret),
-        _ => open_bitlocker_for_writing(target, helper, secret),
+        Some(Encryption::BitLocker) => open_bitlocker_for_writing(target, helper, secret),
+        // APFS opens through its container (`Sources::enable_apfs`), never through this.
+        Some(Encryption::Apfs) | None => Err(Error::ReadOnly {
+            reason: "this volume is not opened this way".into(),
+        }),
     }
 }
 
@@ -1651,7 +1680,7 @@ impl Sources {
         }
         let helper = DeviceAccess::live_session(cx);
         if target.format == "APFS" {
-            self.enable_apfs(id, target, helper, cx);
+            self.enable_apfs(id, target, helper, None, cx);
             return;
         }
         self.write_busy.insert(id);
@@ -1715,6 +1744,39 @@ impl Sources {
         self.unlock_request = self.unlock_request.wrapping_add(1);
         let request = self.unlock_request;
         let helper = DeviceAccess::live_session(cx);
+        if target.encryption == Some(Encryption::Apfs) {
+            // The container opens once for all its volumes: its own path, with the password
+            // (and the volume this app unlocked it with, to prove it first).
+            let proof = self
+                .unlocked_keep
+                .iter()
+                .find(|(have, _)| *have == id)
+                .map(|(_, unlocker)| Arc::clone(unlocker));
+            match proof {
+                Some(proof) => self.enable_apfs(
+                    id,
+                    target,
+                    helper,
+                    Some(ApfsUnlock {
+                        secret: password,
+                        proof,
+                        request,
+                    }),
+                    cx,
+                ),
+                None => {
+                    self.volume_ask = None;
+                    cx.notify();
+                }
+            }
+            if let Some(ask) = self.volume_ask.as_mut()
+                && !self.write_busy.contains(&id)
+            {
+                // The container was busy and nothing started: the sheet asks again.
+                ask.trying = false;
+            }
+            return;
+        }
         self.write_busy.insert(id);
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -2022,6 +2084,22 @@ impl Sources {
             .collect()
     }
 
+    /// True when another volume of `id`'s disk is under write through an APFS container writer.
+    pub(super) fn container_under_write(&self, id: SourceId) -> bool {
+        let Some(&SourceKind::Volume { disk, start, .. }) = self.source(id).map(|s| &s.kind) else {
+            return false;
+        };
+        self.items.iter().any(|other| {
+            other.id != id
+                && matches!(other.kind,
+                    SourceKind::Volume { disk: d, start: s, .. } if d == disk && s == start)
+                && self
+                    .writing
+                    .get(&other.id)
+                    .is_some_and(|writing| writing.container.is_some())
+        })
+    }
+
     /// Forgets the containers no volume under write uses any more.
     pub(super) fn prune_containers(&mut self) {
         let writing = &self.writing;
@@ -2033,17 +2111,29 @@ impl Sources {
     }
 
     /// Turns writing on for an APFS volume: the container opens once, all its volumes share
-    /// the writer, and the other volumes read through it from then on.
+    /// the writer, and the other volumes read through it from then on. `unlock` is the password
+    /// of an encrypted volume (Y4 C6): proved on a read view first, then the writer unlocks it.
     fn enable_apfs(
         &mut self,
         id: SourceId,
         target: WriteTarget,
         helper: Option<Arc<HelperSession>>,
+        unlock: Option<ApfsUnlock>,
         cx: &mut Context<Self>,
     ) {
         let key = (target.path.clone(), target.start);
-        let siblings = self.apfs_siblings(id);
+        let mut siblings = self.apfs_siblings(id);
+        // Another encrypted volume of the container that this app unlocked has no key in the
+        // writer: it would keep reading through a mount made before the writes, whose blocks
+        // the writer reuses. It locks again (its password is asked again afterwards).
+        let encrypted: Vec<SourceId> = siblings
+            .iter()
+            .map(|(sibling, _)| *sibling)
+            .filter(|sibling| self.unlocked_keep.iter().any(|(have, _)| have == sibling))
+            .collect();
+        siblings.retain(|(sibling, _)| !encrypted.contains(sibling));
         let mut family: Vec<SourceId> = siblings.iter().map(|(sibling, _)| *sibling).collect();
+        family.extend(encrypted.iter().copied());
         family.push(id);
         // One writer per container: while one volume is being turned on or off, its siblings
         // wait (the offer says "Working on it").
@@ -2051,21 +2141,62 @@ impl Sources {
             return;
         }
         let existing = self.apfs_containers.get(&key).cloned();
+        if existing.is_some() && !encrypted.is_empty() {
+            self.volume_ask = None;
+            cx.emit(SourcesEvent::Notice {
+                text: "Lock the other encrypted volumes of this disk first.".to_owned(),
+                failed: true,
+            });
+            cx.notify();
+            return;
+        }
         self.write_busy.extend(family.iter().copied());
+        let request = unlock.as_ref().map(|unlock| unlock.request);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let label = target.label.clone();
             let opened = cx
                 .background_executor()
-                .spawn(async move { open_apfs_for_writing(&target, helper, existing, &siblings) })
+                .spawn(async move {
+                    if let Some(unlock) = &unlock {
+                        // Two key derivations by design; a wrong password stops here, before
+                        // the disk is opened for writing.
+                        drop(unlock.proof.unlock(&unlock.secret)?);
+                    }
+                    open_apfs_for_writing(
+                        &target,
+                        helper,
+                        existing,
+                        &siblings,
+                        unlock.as_ref().map(|unlock| unlock.secret.as_str()),
+                    )
+                })
                 .await;
             this.update(cx, |this, cx| {
                 for one in &family {
                     this.write_busy.remove(one);
                 }
+                // Cancelled while the key was derived: the volume is given back as it was.
+                let wanted = request.is_none_or(|request| this.unlock_request == request);
                 match opened {
-                    Ok(opened) => this.finish_enable_apfs(id, key, opened, cx),
+                    Ok(opened) if wanted => {
+                        this.volume_ask = None;
+                        this.finish_enable_apfs(id, key, opened, cx);
+                        for sibling in encrypted {
+                            this.relock(sibling, cx);
+                        }
+                    }
+                    Ok(opened) => this.abandon_apfs(opened, cx),
+                    Err(_) if !wanted => {}
+                    Err(Error::WrongPassword) => {
+                        if let Some(ask) = this.volume_ask.as_mut() {
+                            ask.wrong = true;
+                            ask.trying = false;
+                        }
+                        cx.notify();
+                    }
                     Err(error) => {
+                        this.volume_ask = None;
                         tracing::warn!(%error, "writing could not be enabled");
                         cx.emit(SourcesEvent::Notice {
                             text: format!(
@@ -2081,6 +2212,24 @@ impl Sources {
             .ok();
         })
         .detach();
+    }
+
+    /// An APFS volume was opened for writing and then not wanted (the question was cancelled):
+    /// nothing was written, the container closes again when this call opened it.
+    fn abandon_apfs(&mut self, opened: ApfsOpened, cx: &mut Context<Self>) {
+        let ApfsOpened { handle, .. } = opened;
+        if handle.open.fetch_sub(1, Ordering::AcqRel) == 1 {
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(error) = handle.write.finish() {
+                        tracing::warn!(%error, "closing an APFS container that was not used failed");
+                    }
+                    let unmounted =
+                        std::mem::take(&mut *ContainerHandle::unlocked(&handle.remount));
+                    self::remount(&unmounted);
+                })
+                .detach();
+        }
     }
 
     fn finish_enable_apfs(
@@ -2312,6 +2461,10 @@ impl Sources {
                         .map(|(_, fs)| Arc::clone(fs));
                     if let Some(fs) = found {
                         self.put_fs(one, fs, cx);
+                    } else if self.can_lock(one) {
+                        // An encrypted volume mounts locked from the disk: it asks for its
+                        // password again (its writer view goes with the closed container).
+                        self.relock(one, cx);
                     }
                 }
                 changed.extend(siblings);
