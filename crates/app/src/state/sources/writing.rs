@@ -355,7 +355,9 @@ pub fn confirm_text_btrfs(label: &str, unmount: Option<&str>) -> (String, String
     let mut detail = String::from(
         "Disk Atlas will change this disk. Back it up first.\n\n\
          Btrfs keeps the last committed state if the disk is removed while writing: changes \
-         still being written are lost, and nothing needs repairing afterwards.",
+         still being written are lost, and nothing needs repairing afterwards.\n\n\
+         A file in a folder (or a file) set to compress is written compressed with zstd, zlib \
+         or LZO, as that setting says; everything else is written as it is.",
     );
     if let Some(note) = unmount {
         detail.push_str("\n\n");
@@ -2207,6 +2209,7 @@ mod tests {
         let (question, detail) = confirm_text_btrfs("Data", Some("The disk will be unmounted."));
         assert!(question.contains("Data"));
         assert!(detail.contains("last committed state"));
+        assert!(detail.contains("zstd, zlib or LZO"));
         assert!(detail.ends_with("The disk will be unmounted."));
         let found = Preflight {
             kind: VolumeKind::Btrfs,
