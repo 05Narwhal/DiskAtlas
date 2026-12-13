@@ -269,11 +269,10 @@ impl Sources {
         }
         if state.stale {
             cx.emit(SourcesEvent::Notice {
-                text: format!(
-                    "The disc may have changed since your changes were made (a burn stopped \
+                text: "The disc may have changed since your changes were made (a burn stopped \
                      part way). Turn writing off and on again to see it as it is, then make \
                      the changes again."
-                ),
+                    .into(),
                 failed: true,
             });
             return;
@@ -385,6 +384,9 @@ enum Verified {
     Unchecked(String),
 }
 
+/// The disc read again after a burn, with the length of its new extent, or why not.
+type Reopened = Result<(Arc<dyn FileSystem>, u64), String>;
+
 /// What a burn did, for the notice and for showing the disc again.
 struct Done {
     /// Nothing was written: why (the drive, the disc or the list refused before the first write).
@@ -397,7 +399,7 @@ struct Done {
     stale: bool,
     verified: Verified,
     /// The disc read again, with the length of its new extent.
-    reopened: Option<Result<(Arc<dyn FileSystem>, u64), String>>,
+    reopened: Option<Reopened>,
 }
 
 /// Opens the drive, plans, writes, verifies and mounts the disc again. Blocking. **Once the

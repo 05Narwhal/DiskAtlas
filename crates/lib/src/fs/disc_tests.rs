@@ -29,7 +29,7 @@ use atlas_optical::emu::{EmulatedDrive, Survive};
 use atlas_optical::{Drive, Media};
 use atlas_udf::{check_append, mount_recorded};
 
-use super::disc::{BurnError, BurnSettings, DiscKind, prepare};
+use super::disc::{BurnError, BurnSettings, DiscKind, open_blank, prepare};
 use super::rebuild::{Change, ChangeList, RebuildFormat, Source};
 
 const BLOCKS: u64 = 32768;
@@ -468,6 +468,42 @@ fn the_blank_volume_a_full_disc_gets_is_small_in_memory() {
             volume.plan.end_sector < 2048,
             "{media:?} on {sectors} sectors lays out {} sectors in memory",
             volume.plan.end_sector
+        );
+    }
+}
+
+/// A blank write-once disc gives the empty volume to sit the change list on, and it is the same
+/// path that burns: a first burn on the very drive `open_blank` read works. A disc with data,
+/// and a rewritable one, are refused with a reason and nothing is read past the drive's state.
+#[test]
+fn open_blank_gives_the_empty_volume_of_a_blank_disc_and_refuses_any_other() {
+    for media in [Media::CdR, Media::DvdR, Media::DvdPlusR, Media::BdR] {
+        let (_emu, drive) = fresh(media);
+        let blank = open_blank(&drive, "New disc").unwrap_or_else(|e| panic!("{media:?}: {e}"));
+        assert_eq!(blank.name, format!("Blank {}", media.name()), "{media:?}");
+        let free = drive.state().unwrap().track.unwrap().free_blocks;
+        assert_eq!(blank.free_bytes, u64::from(free) * 2048, "{media:?}");
+        assert!(blank.free_bytes > 0, "{media:?}");
+        let mut seen = BTreeMap::new();
+        tree(blank.base.as_ref(), blank.base.root(), "", &mut seen);
+        assert!(seen.is_empty(), "{media:?}: an empty volume, not {seen:?}");
+        // Reading the drive wrote nothing: it is still blank, and a burn on it works.
+        assert_eq!(
+            burn(&drive, &first_changes(), Some(blank.base)),
+            DiscKind::Blank,
+            "{media:?}"
+        );
+        // Now it has data: never erased or formatted.
+        let Err(BurnError::Cannot(why)) = open_blank(&drive, "Again") else {
+            panic!("{media:?}: a written disc must be refused");
+        };
+        assert!(why.contains("not blank"), "{media:?}: {why}");
+    }
+    for media in [Media::CdRw, Media::DvdPlusRw, Media::BdRe] {
+        let (_emu, drive) = fresh(media);
+        assert!(
+            matches!(open_blank(&drive, "x"), Err(BurnError::Cannot(_))),
+            "{media:?}"
         );
     }
 }

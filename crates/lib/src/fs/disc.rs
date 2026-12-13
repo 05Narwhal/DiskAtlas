@@ -650,6 +650,52 @@ pub fn blank_base(state: &DriveState, label: &str) -> Result<Arc<dyn FileSystem>
     Ok(Arc::new(mount_recorded(source, end.saturating_sub(1))?))
 }
 
+/// A blank disc as Enable writing on its whole-disk row sees it.
+pub struct BlankDisc {
+    /// The disc's row text ("Blank DVD+R").
+    pub name: String,
+    /// The empty UDF volume it would get, as a read mount for the pending view to sit on.
+    pub base: Arc<dyn FileSystem>,
+    /// The room on the disc, in bytes.
+    pub free_bytes: u64,
+}
+
+/// Reads `drive` (read commands only) and, when the disc is a blank write-once disc, the empty
+/// volume it would get. Any other disc is refused with the reason: a disc that has data is a
+/// volume row's business, and Disk Atlas never erases or formats one (`y4-writers.md` section
+/// 10: a blank disc is the one place a new volume is made).
+pub fn open_blank(drive: &Drive, label: &str) -> std::result::Result<BlankDisc, BurnError> {
+    let state = drive.state()?;
+    let Some(media) = state.media else {
+        return Err(BurnError::Cannot(
+            "There is no disc Disk Atlas can write in this drive.".into(),
+        ));
+    };
+    if !state.writer {
+        return Err(BurnError::Cannot("This drive cannot write discs.".into()));
+    }
+    let blank = state
+        .disc
+        .as_ref()
+        .is_some_and(|d| d.status == atlas_optical::mmc::DiscStatus::Empty);
+    if !blank || blank_media(media).is_none() {
+        return Err(BurnError::Cannot(format!(
+            "This {} is not blank, and Disk Atlas never erases or formats a disc. Open it from \
+             its volume to add to it where its format allows.",
+            media.name()
+        )));
+    }
+    let free_bytes = state
+        .track
+        .as_ref()
+        .map_or(0, |t| u64::from(t.free_blocks).saturating_mul(2048));
+    Ok(BlankDisc {
+        name: state.label(),
+        base: blank_base(&state, label)?,
+        free_bytes,
+    })
+}
+
 /// The usable sectors of a blank disc's track.
 fn blank_sectors(state: &DriveState) -> u64 {
     state.track.as_ref().map_or(0, |t| {
