@@ -2512,7 +2512,9 @@ macOS will unmount the disk.",
             ..disc(Some("UDF"))
         });
         assert!(why.contains("macOS"), "{why}");
-        // An ISO 9660 disc, or a disc with no volume at all, is never formatted or erased.
+        // An ISO 9660 disc is never formatted or erased. A disc with no volume (blank) is the
+        // one formatting exception (`y4-writers.md` section 10), reached through the whole-disk
+        // row, which is not built yet: until then it is refused here.
         for format in [Some("ISO 9660"), None] {
             let why = blocked(disc(format));
             assert!(why.contains("UDF discs only"), "{why}");

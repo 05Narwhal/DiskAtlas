@@ -108,6 +108,9 @@ pub(super) struct DiscState {
     pub(super) finish_disc: bool,
     /// Read every file back after the burn. On unless the person turned it off.
     pub(super) verify: bool,
+    /// A burn failed after it started: the disc may differ from the tree the list was made
+    /// against, so another Burn waits until writing is turned off and on again.
+    stale: bool,
 }
 
 /// The discs under write.
@@ -181,6 +184,7 @@ impl Sources {
                 shared: Arc::default(),
                 finish_disc: false,
                 verify: true,
+                stale: false,
             },
         );
     }
@@ -261,6 +265,17 @@ impl Sources {
         if view.pending() == 0 {
             return;
         }
+        if state.stale {
+            cx.emit(SourcesEvent::Notice {
+                text: format!(
+                    "The disc may have changed since your changes were made (a burn stopped \
+                     part way). Turn writing off and on again to see it as it is, then make \
+                     the changes again."
+                ),
+                failed: true,
+            });
+            return;
+        }
         let (base, shared) = (Arc::clone(&state.base), Arc::clone(&state.shared));
         let (finish_disc, verify) = (state.finish_disc, state.verify);
         let cache = Arc::clone(&self.cache);
@@ -295,92 +310,41 @@ impl Sources {
         cx.spawn(async move |this, cx| {
             let label = target.label.clone();
             let old = Arc::clone(&view);
-            let worker = Arc::clone(&shared);
+            let job = BurnWork {
+                target,
+                changes,
+                base,
+                shared,
+                finish_disc,
+                verify,
+                cache,
+            };
             let done = cx
                 .background_executor()
-                .spawn(async move {
-                    let started = std::time::Instant::now();
-                    let different = (|| -> Result<Vec<String>, disc::BurnError> {
-                        let drive = disc::open_drive(&target.path)?;
-                        let settings = BurnSettings {
-                            label: "Disk Atlas disc".into(),
-                            finish_disc,
-                        };
-                        let job = disc::prepare(&drive, &changes, &settings, Some(base))?;
-                        let burning = Arc::clone(&worker);
-                        job.run(&drive, finish_disc, &worker.cancel, &move |p| {
-                            burning.step(Phase::Burning, p);
-                        })?;
-                        if verify {
-                            let verifying = Arc::clone(&worker);
-                            job.verify(&drive, &worker.cancel, &move |p| {
-                                verifying.step(Phase::Verifying, p);
-                            })
-                        } else {
-                            Ok(Vec::new())
-                        }
-                    })()
-                    .map_err(|error| (false, error.to_string()))?;
-                    tracing::info!(
-                        changes = count,
-                        ms = started.elapsed().as_millis() as u64,
-                        "disc burned"
-                    );
-                    // The disc is what it is now: the old list must not be burned again.
-                    old.discard();
-                    let reopened = reopen_read_only(&target, Content::Udf, None, &cache, false)
-                        .map_err(|text| (true, text))?;
-                    Ok::<_, (bool, String)>((different, reopened, target.len))
-                })
+                .spawn(async move { burn_blocking(job, &old) })
                 .await;
             this.update(cx, |this, cx| {
                 this.write_busy.remove(&id);
                 view.set_applying(false);
-                let (text, failed) = match done {
-                    Ok((different, fs, len)) => {
-                        let base = Arc::clone(&fs);
-                        let new = Arc::new(PendingFs::new(fs, RebuildFormat::Udf));
-                        this.replace_view(id, new, len, cx);
-                        if let Some(state) = this.discs.get_mut(&id) {
-                            state.base = base;
-                        }
-                        cx.emit(SourcesEvent::VolumeWritten(id));
-                        if different.is_empty() {
-                            (
-                                format!(
-                                    "Burned {count} change{} to \u{201c}{label}\u{201d}.",
-                                    if count == 1 { "" } else { "s" }
-                                ),
-                                false,
-                            )
-                        } else {
-                            (
-                                format!(
-                                    "Burned to \u{201c}{label}\u{201d}, but {} file{} did not \
-                                     read back the same: {}.",
-                                    different.len(),
-                                    if different.len() == 1 { "" } else { "s" },
-                                    different.join(", ")
-                                ),
-                                true,
-                            )
-                        }
+                let (text, failed) = outcome_text(&done, &label, count);
+                // The disc is what it is now whenever something was written: show it as it is.
+                if let Some(Ok((fs, len))) = done.reopened {
+                    let base = Arc::clone(&fs);
+                    let new = Arc::new(PendingFs::new(fs, RebuildFormat::Udf));
+                    this.replace_view(id, new, len, cx);
+                    if let Some(state) = this.discs.get_mut(&id) {
+                        state.base = base;
                     }
-                    Err((true, text)) => (
-                        format!(
-                            "The disc was burned, but could not be read again: {text}. Close \
-                             the disc and open it again."
-                        ),
-                        true,
-                    ),
-                    Err((false, text)) => (
-                        format!(
-                            "Could not burn \u{201c}{label}\u{201d}: {text}. The changes are \
-                             kept; a write-once disc keeps what was written before it stopped."
-                        ),
-                        true,
-                    ),
-                };
+                    cx.emit(SourcesEvent::VolumeWritten(id));
+                }
+                // A burn that failed after it started may have changed the disc under a list
+                // made against the old tree: another Burn is refused until writing is turned
+                // off and on again.
+                if done.stale
+                    && let Some(state) = this.discs.get_mut(&id)
+                {
+                    state.stale = true;
+                }
                 cx.emit(SourcesEvent::Notice { text, failed });
                 if !super::writing::experimental_on(cx) {
                     this.drop_pending_when_experimental_goes(id, cx);
@@ -392,6 +356,191 @@ impl Sources {
             .ok();
         })
         .detach();
+    }
+}
+
+/// What the background thread of a burn needs.
+struct BurnWork {
+    target: WriteTarget,
+    changes: disk_atlas_lib::fs::rebuild::ChangeList,
+    base: Arc<dyn FileSystem>,
+    shared: Arc<Shared>,
+    finish_disc: bool,
+    verify: bool,
+    cache: Arc<disk_atlas_lib::io::cache::ChunkCache>,
+}
+
+/// How the read-back went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Verified {
+    /// Verify was off.
+    Skipped,
+    /// Every file equals its source.
+    Same,
+    /// These files differ from their sources.
+    Different(Vec<String>),
+    /// The read-back was cancelled or could not run: what the burn wrote is unchecked.
+    Unchecked(String),
+}
+
+/// What a burn did, for the notice and for showing the disc again.
+struct Done {
+    /// Nothing was written: why (the drive, the disc or the list refused before the first write).
+    refused: Option<String>,
+    /// The write ran and failed or was cancelled: why.
+    failed: Option<String>,
+    /// The write finished.
+    wrote: bool,
+    /// The write started and did not finish: the disc may differ from the list's tree.
+    stale: bool,
+    verified: Verified,
+    /// The disc read again, with the length of its new extent.
+    reopened: Option<Result<(Arc<dyn FileSystem>, u64), String>>,
+}
+
+/// Opens the drive, plans, writes, verifies and mounts the disc again. Blocking. **Once the
+/// write has finished the list is discarded and the disc is read again whatever the read-back
+/// does**, so a cancelled or failed verify never leaves a burn that already happened armed.
+fn burn_blocking(work: BurnWork, view: &PendingFs) -> Done {
+    let mut done = Done {
+        refused: None,
+        failed: None,
+        wrote: false,
+        stale: false,
+        verified: Verified::Skipped,
+        reopened: None,
+    };
+    let started = std::time::Instant::now();
+    let BurnWork {
+        target,
+        changes,
+        base,
+        shared,
+        finish_disc,
+        verify,
+        cache,
+    } = work;
+    let drive = match disc::open_drive(&target.path) {
+        Ok(drive) => drive,
+        Err(error) => {
+            done.refused = Some(error.to_string());
+            return done;
+        }
+    };
+    let settings = BurnSettings {
+        label: "Disk Atlas disc".into(),
+        finish_disc,
+    };
+    let job = match disc::prepare(&drive, &changes, &settings, Some(base)) {
+        Ok(job) => job,
+        Err(error) => {
+            done.refused = Some(error.to_string());
+            return done;
+        }
+    };
+    let burning = Arc::clone(&shared);
+    match job.run(&drive, finish_disc, &shared.cancel, &move |p| {
+        burning.step(Phase::Burning, p);
+    }) {
+        Ok(()) => done.wrote = true,
+        Err(error) => {
+            done.failed = Some(error.to_string());
+            done.stale = true;
+        }
+    }
+    if done.wrote {
+        done.verified = if verify {
+            let verifying = Arc::clone(&shared);
+            match job.verify(&drive, &shared.cancel, &move |p| {
+                verifying.step(Phase::Verifying, p);
+            }) {
+                Ok(bad) if bad.is_empty() => Verified::Same,
+                Ok(bad) => Verified::Different(bad),
+                Err(error) => Verified::Unchecked(error.to_string()),
+            }
+        } else {
+            Verified::Skipped
+        };
+        // The disc is what it is now: the old list must not be burned again.
+        view.discard();
+    }
+    if done.wrote || done.stale {
+        // The new extent: an appended session's VAT lies past the old end.
+        let len = drive
+            .capacity()
+            .map(|c| (u64::from(c.last_lba) + 1).saturating_mul(2048))
+            .unwrap_or(target.len);
+        let at = WriteTarget {
+            len,
+            ..target.clone()
+        };
+        done.reopened =
+            Some(reopen_read_only(&at, Content::Udf, None, &cache, false).map(|fs| (fs, len)));
+    }
+    tracing::info!(
+        ms = started.elapsed().as_millis() as u64,
+        wrote = done.wrote,
+        "disc burn ended"
+    );
+    done
+}
+
+/// The notice after a burn, and whether it is a failure.
+fn outcome_text(done: &Done, label: &str, count: usize) -> (String, bool) {
+    let changes = format!("{count} change{}", if count == 1 { "" } else { "s" });
+    let reopened = match &done.reopened {
+        Some(Err(text)) => {
+            format!(" The disc could not be read again ({text}): close it and open it again.")
+        }
+        _ => String::new(),
+    };
+    if let Some(why) = &done.refused {
+        return (
+            format!(
+                "Could not burn \u{201c}{label}\u{201d}: {why} Nothing was written; the changes \
+                 are kept."
+            ),
+            true,
+        );
+    }
+    if let Some(why) = &done.failed {
+        return (
+            format!(
+                "The burn to \u{201c}{label}\u{201d} stopped: {why}. A write-once disc keeps \
+                 what was written before it stopped, so turn writing off and on again to see \
+                 the disc as it is.{reopened}"
+            ),
+            true,
+        );
+    }
+    match &done.verified {
+        Verified::Same => (
+            format!(
+                "Burned {changes} to \u{201c}{label}\u{201d} and checked every file.{reopened}"
+            ),
+            done.reopened.as_ref().is_some_and(Result::is_err),
+        ),
+        Verified::Skipped => (
+            format!("Burned {changes} to \u{201c}{label}\u{201d}. Verify was off.{reopened}"),
+            done.reopened.as_ref().is_some_and(Result::is_err),
+        ),
+        Verified::Different(bad) => (
+            format!(
+                "Burned to \u{201c}{label}\u{201d}, but {} file{} did not read back the same: \
+                 {}.{reopened}",
+                bad.len(),
+                if bad.len() == 1 { "" } else { "s" },
+                bad.join(", ")
+            ),
+            true,
+        ),
+        Verified::Unchecked(why) => (
+            format!(
+                "Burned {changes} to \u{201c}{label}\u{201d}; the read-back stopped ({why}), so \
+                 the files were not checked.{reopened}"
+            ),
+            true,
+        ),
     }
 }
 
@@ -410,6 +559,64 @@ mod tests {
         let (title, detail) = burn_question("Photos", 1, true);
         assert!(title.starts_with("Burn 1 change to"));
         assert!(detail.contains("closed for good"));
+    }
+
+    fn done(wrote: bool) -> Done {
+        Done {
+            refused: None,
+            failed: None,
+            wrote,
+            stale: false,
+            verified: Verified::Same,
+            reopened: None,
+        }
+    }
+
+    /// A burn that already happened is never reported as one that did not, and a verify that
+    /// stopped says the files are unchecked (the list is discarded in `burn_blocking` either way).
+    #[test]
+    fn the_notice_after_a_burn_says_what_happened_and_what_is_kept() {
+        let (text, failed) = outcome_text(&done(true), "Backup", 2);
+        assert!(text.starts_with("Burned 2 changes") && text.contains("checked every file"));
+        assert!(!failed);
+        let cancelled = Done {
+            verified: Verified::Unchecked("The burn was cancelled.".into()),
+            ..done(true)
+        };
+        let (text, failed) = outcome_text(&cancelled, "Backup", 1);
+        assert!(text.starts_with("Burned 1 change to"), "{text}");
+        assert!(text.contains("not checked") && failed);
+        assert!(!text.contains("changes are kept"), "{text}");
+        let differ = Done {
+            verified: Verified::Different(vec!["a/b".into()]),
+            ..done(true)
+        };
+        assert!(outcome_text(&differ, "Backup", 1).0.contains("a/b"));
+        let refused = Done {
+            refused: Some("This drive cannot write discs.".into()),
+            ..done(false)
+        };
+        let (text, failed) = outcome_text(&refused, "Backup", 1);
+        assert!(text.contains("Nothing was written; the changes are kept") && failed);
+        let stopped = Done {
+            failed: Some("The burn was cancelled.".into()),
+            stale: true,
+            ..done(false)
+        };
+        let (text, _) = outcome_text(&stopped, "Backup", 1);
+        assert!(
+            text.contains("keeps what was written") && !text.contains("are kept"),
+            "{text}"
+        );
+        let unreadable = Done {
+            reopened: Some(Err("no".into())),
+            ..done(true)
+        };
+        assert!(
+            outcome_text(&unreadable, "Backup", 1)
+                .0
+                .contains("open it again")
+        );
     }
 
     #[test]

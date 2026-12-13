@@ -644,3 +644,5 @@ Gates: `atlas-f2fs` `cargo test --all-features` 15 pass + doctest (about 16 s), 
 NEXT: X6 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X6)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+- (from F8, 2026-12-13) `atlas-udf` `main` moved to `5bac2c9`: new `NO_ANCHOR` and `is_no_anchor` (a disc with blocks and no anchor volume descriptor pointer), one test, one CHANGELOG line. `y4-x` must rebase onto `main` before its next commit (the sibling worktree is `atlas-udf-y4f`, branch `y4-f`, equal to `main`).
