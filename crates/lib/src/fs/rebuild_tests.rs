@@ -698,10 +698,12 @@ fn b0_images_rebuilt_with_changes() {
                 RebuildFormat::Cramfs => {
                     changes_for(&atlas_cramfs::mount(src).unwrap(), format, &host)
                 }
+                RebuildFormat::Udf => unreachable!(),
             };
             match format {
                 RebuildFormat::Squashfs => rebuild_squashfs(&target, &list).unwrap(),
                 RebuildFormat::Cramfs => rebuild_cramfs(&target, &list).unwrap(),
+                RebuildFormat::Udf => unreachable!(),
             }
             let (mut m, mut x) = (String::new(), String::new());
             let src: Arc<dyn BlockSource> = Arc::new(FileSource::open(&target).unwrap());
@@ -715,6 +717,7 @@ fn b0_images_rebuilt_with_changes() {
                     assert!(fs.verify_crc().unwrap(), "{name}");
                     manifest(&fs, fs.root(), "", &mut m, &mut x);
                 }
+                RebuildFormat::Udf => unreachable!(),
             }
             assert!(m.contains("/added.bin 644 300000 "), "{name}\n{m}");
             assert!(m.contains("/newdir/small.txt 644 6 "), "{name}");

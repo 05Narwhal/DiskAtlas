@@ -89,6 +89,8 @@ atlas-f2fs = { workspace = true, features = ["test-util"] }
 atlas-littlefs = { workspace = true, features = ["test-util"] }
 atlas-affs = { workspace = true, features = ["test-util"] }
 atlas-udf = { workspace = true, features = ["test-util"] }
+# The emulated drive the burn tests (`fs/disc_tests.rs`) burn to.
+atlas-optical = { workspace = true, features = ["testkit"] }
 atlas-btrfs = { workspace = true, features = ["test-util"] }
 atlas-xfs = { workspace = true, features = ["test-util"] }
 atlas-hfs = { workspace = true, features = ["test-util"] }

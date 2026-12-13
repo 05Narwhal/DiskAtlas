@@ -148,6 +148,10 @@ pub enum RebuildFormat {
     Squashfs,
     /// cramfs.
     Cramfs,
+    /// A UDF disc: the changes are recorded the same way, and **Burn** writes them to the drive
+    /// ([`super::disc`], Y4 F8), not [`Self::rebuild`]. Never found by [`Self::from_name`]: an
+    /// image of UDF is written in place.
+    Udf,
 }
 
 impl RebuildFormat {
@@ -165,6 +169,9 @@ impl RebuildFormat {
         match self {
             Self::Squashfs => rebuild_squashfs(original, changes),
             Self::Cramfs => rebuild_cramfs(original, changes),
+            Self::Udf => Err(Error::Unsupported(
+                "a disc is written by Burn, not rebuilt".into(),
+            )),
         }
     }
 
@@ -174,6 +181,7 @@ impl RebuildFormat {
         match self {
             Self::Squashfs => "SquashFS",
             Self::Cramfs => "cramfs",
+            Self::Udf => "UDF",
         }
     }
 
@@ -181,6 +189,8 @@ impl RebuildFormat {
         match self {
             Self::Squashfs => 256,
             Self::Cramfs => cramfs::MAX_NAME_LEN,
+            // A UDF file identifier is at most 255 bytes of dstring (one byte of compression id).
+            Self::Udf => 254,
         }
     }
 
@@ -188,6 +198,7 @@ impl RebuildFormat {
         match self {
             Self::Squashfs => u64::MAX,
             Self::Cramfs => cramfs::MAX_FILE_SIZE,
+            Self::Udf => u64::MAX,
         }
     }
 
@@ -224,6 +235,10 @@ impl RebuildFormat {
                 "This rewrites the whole cramfs image: a new copy is built beside it, \
                  with the same byte order and block size, and then replaces the original. \
                  Unchanged file data is copied as it is where it can be."
+            }
+            Self::Udf => {
+                "Nothing reaches the drive until you press Burn. A write-once disc keeps \
+                 everything written to it for good."
             }
         }
     }

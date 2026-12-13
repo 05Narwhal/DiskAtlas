@@ -52,6 +52,9 @@ pub use atlas_hfs as hfs;
 pub use atlas_hfsplus as hfsplus;
 pub use atlas_iso9660 as iso9660;
 pub use atlas_littlefs as littlefs;
+pub mod disc;
+#[cfg(test)]
+mod disc_tests;
 pub mod native;
 pub mod pending;
 #[cfg(test)]
