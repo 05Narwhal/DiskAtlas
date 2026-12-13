@@ -63,6 +63,8 @@ atlas-vhd = { version = "26.0.3-a", path = "X:/Documents/Coding/Projects/Librari
 atlas-vmdk = { version = "26.0.3-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-vmdk" }
 # VDI reader (K3: extracted from the engine; crate lives outside this repo).
 atlas-vdi = { version = "26.0.3-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-vdi" }
+# qcow2 reader and writer (Y4 E6: rule 10; crate lives outside this repo).
+atlas-qcow2 = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-qcow2" }
 # LUKS1 and LUKS2 reader (K3: extracted from the engine; crate lives outside this repo).
 atlas-luks = { version = "26.0.3-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-luks" }
 # BitLocker reader (K3: extracted from the engine; crate lives outside this repo).

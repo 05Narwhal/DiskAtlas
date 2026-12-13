@@ -702,6 +702,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-qcow2"
+version = "26.1.0-a"
+dependencies = [
+ "atlas-fs-core",
+ "miniz_oxide 0.8.9",
+ "zstd",
+]
+
+[[package]]
 name = "atlas-sparsebundle"
 version = "26.0.3-a"
 dependencies = [
@@ -2249,6 +2258,7 @@ dependencies = [
  "atlas-luks",
  "atlas-ntfs",
  "atlas-partition",
+ "atlas-qcow2",
  "atlas-sparsebundle",
  "atlas-squashfs",
  "atlas-udf",

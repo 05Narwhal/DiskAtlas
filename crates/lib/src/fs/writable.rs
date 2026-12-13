@@ -605,7 +605,7 @@ pub fn mount_writable(
 }
 
 /// True for the image formats [`open_image_writable`] can open: raw images,
-/// fixed VHDs, UDIF DMGs (raw chunks in place, compressed or checksummed
+/// fixed VHDs, qcow2 images, UDIF DMGs (raw chunks in place, compressed or checksummed
 /// ones by appending), sparse images and sparse bundles. The app asks this
 /// before it opens anything; the open itself can still refuse one image of
 /// these formats (a dynamic VHD, a sparse image that needs more than its
@@ -616,6 +616,7 @@ pub fn image_format_writable(format: ImageFormat) -> bool {
         format,
         ImageFormat::Raw
             | ImageFormat::Vhd
+            | ImageFormat::Qcow2
             | ImageFormat::Udif
             | ImageFormat::SparseImage
             | ImageFormat::SparseBundle
@@ -658,7 +659,15 @@ fn udif_mode(file: Arc<dyn BlockSource>) -> Result<UdifMode> {
 /// cannot be written. Opens for reading only.
 #[must_use]
 pub fn image_write_note(path: &Path) -> Option<String> {
-    if write_format(path).ok()? != ImageFormat::Udif {
+    let format = write_format(path).ok()?;
+    if format == ImageFormat::Qcow2 {
+        return Some(
+            "This is a QEMU disk image (qcow2): the file grows as parts of the disk are written \
+             for the first time, and a backing file, if there is one, is never changed."
+                .to_owned(),
+        );
+    }
+    if format != ImageFormat::Udif {
         return None;
     }
     let file: Arc<dyn BlockSource> = Arc::new(FileSource::open(path).ok()?);
@@ -690,6 +699,9 @@ pub fn image_write_check(path: &Path) -> Result<ImageFormat> {
         ImageFormat::Raw => {}
         ImageFormat::Vhd => {
             image::vhd::VhdTarget::check(&FileSource::open(path)?)?;
+        }
+        ImageFormat::Qcow2 => {
+            image::qcow2::Qcow2::check_writable(&FileSource::open(path)?)?;
         }
         ImageFormat::Udif => {
             udif_mode(Arc::new(FileSource::open(path)?))?;
@@ -730,7 +742,10 @@ pub fn image_write_check(path: &Path) -> Result<ImageFormat> {
 ///   entry written after its data ([`SparseImageTarget`](image::sparseimage::SparseImageTarget));
 /// - a sparse bundle: band files in place, a new one made as long as the band
 ///   ([`SparseBundleTarget`](image::sparsebundle::SparseBundleTarget)); its folder is not opened
-///   as one file.
+///   as one file;
+/// - a qcow2 image (version 2 or 3, Y4 E6): clusters are allocated on write and counted before
+///   they are used, so a cut leaves leaked space at worst
+///   ([`Qcow2`](image::qcow2::Qcow2)); the backing files are read only.
 ///
 /// Every other image fails with [`Error::ReadOnly`] and a reason ("this image
 /// format is read-only" for a format with no writer). The file is opened with
@@ -741,6 +756,9 @@ pub fn open_image_writable(path: &Path, start: u64, len: u64) -> Result<Arc<dyn 
     // A bundle is a folder of band files: it has no one file to open.
     let disk: Arc<dyn BlockTarget> = if format == ImageFormat::SparseBundle {
         Arc::new(image::sparsebundle::SparseBundleTarget::new(path)?)
+    } else if format == ImageFormat::Qcow2 {
+        // The image opens its own file and its backing files (read only).
+        Arc::new(image::qcow2::open_for_writing(path)?)
     } else {
         let file: Arc<dyn BlockTarget> = Arc::new(FileTarget::open(path)?);
         match format {
@@ -1432,6 +1450,7 @@ mod tests {
             (ImageFormat::Udif, true),
             (ImageFormat::SparseImage, true),
             (ImageFormat::SparseBundle, true),
+            (ImageFormat::Qcow2, true),
             (ImageFormat::Vhdx, false),
         ] {
             assert_eq!(image_format_writable(format), writable, "{format:?}");
@@ -1502,6 +1521,87 @@ mod tests {
             info.as_bytes()
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Y4 E6: an ext volume inside a qcow2 image, written through the same stack the app uses.
+    /// Driven from WSL (`X:/disk-atlas-testing/y4-e/e6/e2e.sh`): the image is made by `qemu-img`,
+    /// this test writes into it, `qemu-img check` and `e2fsck` judge it afterwards.
+    #[test]
+    #[ignore = "needs an ext volume in a qcow2 image: set DISK_ATLAS_QCOW2_EXT to its path"]
+    fn an_ext_volume_in_a_qcow2_image_is_written_through_the_image_stack() {
+        use atlas_fs_core::fs::NewTimes;
+        use std::ops::ControlFlow;
+
+        let path = PathBuf::from(std::env::var("DISK_ATLAS_QCOW2_EXT").unwrap());
+        assert_eq!(image_write_check(&path).unwrap(), ImageFormat::Qcow2);
+        let len = image::open(&path).unwrap().source.len();
+        let target = open_image_writable(&path, 0, len).unwrap();
+        let fs = mount_writable(target, Content::Ext, 0).unwrap();
+        let writer = fs.writer().unwrap();
+        let dir = writer
+            .create_dir(fs.root(), "from-the-app", &NewTimes::default())
+            .unwrap();
+        let data: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        writer
+            .create_file(
+                dir,
+                "big.bin",
+                &mut &data[..],
+                data.len() as u64,
+                &NewTimes::default(),
+                &mut |_| ControlFlow::Continue(()),
+            )
+            .unwrap();
+        writer.close().unwrap();
+    }
+
+    /// Y4 E6, rule 5: how long `DISK_ATLAS_SPEED_MB` MiB take to copy into the ext volume of the
+    /// image in `DISK_ATLAS_QCOW2_EXT` (any image kind), printed. Timing only.
+    #[test]
+    #[ignore = "timing: set DISK_ATLAS_QCOW2_EXT and DISK_ATLAS_SPEED_MB"]
+    #[allow(clippy::print_stderr)]
+    fn timing_of_a_large_copy_into_an_ext_volume_in_an_image() {
+        use atlas_fs_core::fs::NewTimes;
+        use std::ops::ControlFlow;
+
+        let path = PathBuf::from(std::env::var("DISK_ATLAS_QCOW2_EXT").unwrap());
+        let megabytes: u64 = std::env::var("DISK_ATLAS_SPEED_MB")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let len = image::open(&path).unwrap().source.len();
+        let target = open_image_writable(&path, 0, len).unwrap();
+        let fs = mount_writable(target, Content::Ext, 0).unwrap();
+        let writer = fs.writer().unwrap();
+        let total = megabytes << 20;
+        let started = std::time::Instant::now();
+        struct Gen(u64);
+        impl std::io::Read for Gen {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let take = (buf.len() as u64).min(self.0) as usize;
+                for (i, b) in buf[..take].iter_mut().enumerate() {
+                    *b = (i as u8) | 1;
+                }
+                self.0 -= take as u64;
+                Ok(take)
+            }
+        }
+        writer
+            .create_file(
+                fs.root(),
+                "speed.bin",
+                &mut Gen(total),
+                total,
+                &NewTimes::default(),
+                &mut |_| ControlFlow::Continue(()),
+            )
+            .unwrap();
+        writer.close().unwrap();
+        let secs = started.elapsed().as_secs_f64();
+        eprintln!(
+            "SPEED {megabytes} MiB in {secs:.2} s = {:.0} MiB/s",
+            megabytes as f64 / secs
+        );
     }
 
     #[test]

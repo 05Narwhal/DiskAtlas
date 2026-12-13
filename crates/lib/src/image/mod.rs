@@ -30,6 +30,7 @@ use crate::io::file::FileSource;
 pub use atlas_dc42 as dc42;
 pub use atlas_dmg::{plist, udif};
 pub mod raw;
+pub use atlas_qcow2 as qcow2;
 pub use atlas_sparsebundle::{sparsebundle, sparseimage};
 pub use atlas_vdi as vdi;
 pub use atlas_vhd::{vhd, vhdx};
@@ -51,6 +52,8 @@ pub enum ImageFormat {
     DiskCopy42,
     /// A VirtualBox disk image (`.vdi`).
     Vdi,
+    /// A QEMU disk image (`.qcow2`).
+    Qcow2,
     /// A Microsoft virtual hard disk (`.vhd`).
     Vhd,
     /// A Hyper-V virtual disk (`.vhdx`).
@@ -69,6 +72,7 @@ impl ImageFormat {
             Self::SparseImage => "Sparse image",
             Self::DiskCopy42 => "DiskCopy 4.2",
             Self::Vdi => "VirtualBox disk (VDI)",
+            Self::Qcow2 => "QEMU disk (qcow2)",
             Self::Vhd => "Virtual Hard Disk (VHD)",
             Self::Vhdx => "Hyper-V disk (VHDX)",
             Self::Vmdk => "VMware disk (VMDK)",
@@ -122,6 +126,7 @@ pub fn open(path: &Path) -> Result<Image> {
         ImageFormat::SparseBundle => sparsebundle::open(path)?,
         ImageFormat::DiskCopy42 => dc42::open(path)?,
         ImageFormat::Vdi => vdi::open(path)?,
+        ImageFormat::Qcow2 => qcow2::open(path)?,
         ImageFormat::Vhd => vhd::open(path)?,
         ImageFormat::Vhdx => vhdx::open(path)?,
         ImageFormat::Vmdk => vmdk::open(path)?,
@@ -200,6 +205,10 @@ fn sniff(source: &dyn BlockSource) -> Result<ImageFormat> {
     // (little-endian) sits at byte 64.
     if head.starts_with(b"<<< ") && head.get(64..68) == Some(&VDI_SIGNATURE[..]) {
         return Ok(ImageFormat::Vdi);
+    }
+    // qcow2: the magic "QFI\xfb" starts the file.
+    if head.starts_with(b"QFI\xfb") {
+        return Ok(ImageFormat::Qcow2);
     }
     // VHDX: the file type identifier "vhdxfile" starts the file.
     if head.starts_with(b"vhdxfile") {
@@ -520,6 +529,15 @@ RW 8 FLAT \"d-flat.vmdk\" 0
         big.resize(1 << 20, b' ');
         let big = Temp::file(&big);
         assert_eq!(detect(&big.0).unwrap(), ImageFormat::Raw);
+    }
+
+    #[test]
+    fn qcow2_is_sniffed_and_a_damaged_one_is_an_error() {
+        let qcow2 = Temp::file(&zeros_with(1024, &[(0, b"QFI\xfb")]));
+        assert_eq!(detect(&qcow2.0).unwrap(), ImageFormat::Qcow2);
+        // Only the magic: version 0 is not a qcow2 version.
+        assert!(open(&qcow2.0).is_err());
+        assert_eq!(ImageFormat::Qcow2.name(), "QEMU disk (qcow2)");
     }
 
     #[test]

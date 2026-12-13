@@ -435,10 +435,33 @@ NEXT: E6
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
 
-## E6: `atlas-qcow2` (2026-12-13, session 1 of E6, after a session that left nothing)
+## E6: `atlas-qcow2`, qcow2 v2/v3 read and write (2026-12-13, session 1 of E6, after a session that left nothing, E6 done)
 
-**Found at start.** The previous E6 session left no entry, no `atlas-qcow2*` folder, no `X:/disk-atlas-testing/y4-e/e6/`, no stash of E6. Started from zero.
+**Found at start.** The previous E6 session left no entry, no `atlas-qcow2*` folder, no `X:/disk-atlas-testing/y4-e/e6/` and no stash. Started from zero.
 
-**Done so far.** Crate `X:\Documents\Coding\Projects\Libraries\Rust\atlas-qcow2` (new repo, GPL-3.0-or-later, `26.1.0-a`), worktree `atlas-qcow2-y4e` on `y4-e`. Measurements (WSL, `qemu-img` 11.1.2, scripts in `X:/disk-atlas-testing/y4-e/e6/`): a "zlib" compressed cluster is **raw deflate** (no zlib header), a zstd one is a zstd frame followed by sector padding; `compression_type` is the byte at 104 and sets incompatible bit 3; `qemu-img check` without `-r` says nothing about the dirty bit and reports an under-counted refcount as corruption (exit 2, "refcount=0 reference=1" and "OFLAG_COPIED ... refcount=0"); qemu's own images carry the feature-name-table extension `0x6803f857`.
+**Built.** New crate `X:\Documents\Coding\Projects\Libraries\Rust\atlas-qcow2` (GPL-3.0-or-later, `26.1.0-a`, no app dependency; worktree `atlas-qcow2-y4e`, branch `y4-e`, **fast-forwarded into `main`**). `header.rs` (header, v2 and v3 extensions, backing format, geometry, every field checked), `image.rs` (`Qcow2`: `BlockSource`, `BlockTarget`; L1/L2 with extended L2 subclusters, zero, compressed (raw deflate, zstd), backing chain through `open(path)`, reads past EOF are zeros), `refcount.rs` (widths 1 to 64 bits), `write.rs` (allocate on write, copy on write for clusters shared with a snapshot decided by the refcount, shared L2 tables copied, compressed, zero and backing-only clusters, extended L2 written whole cluster at a time, refcount table moved to the file end with the header pointer as the one commit write, ordering: count, data, flush, entry, flush, release), `check.rs` (every reference recounted from header, tables, snapshots; compared with the stored counts; bounded work), `snapshot.rs` (listing), `create.rs` (new empty image). Writing is refused (`Error::ReadOnly`) for persistent bitmaps and the corrupt bit; encrypted images, external data files and unknown incompatible bits fail to open. **Julian (e1213144303c5d): "Keep refusing" for bitmap images.** App: `ImageFormat::Qcow2` (sniff `QFI\xfb`, name "QEMU disk (qcow2)"), `image::qcow2`, the `writable.rs` arms (`image_write_check`, `open_image_writable`, `image_format_writable`, `image_write_note`), workspace and lib `Cargo.toml` lines. The extension rows of `format.rs` are U's: a line in `lane-u.md`.
 
-(In progress; this entry is replaced when the session ends.)
+**Verified.** Crate: 25 tests (valid, malformed and hostile bytes; 18 fixtures made by `qemu-img` with the sha256 of the disk each presents, all equal; random writes against a model in 5 geometries; every fixture written and read back), 10 crash-cut operations (empty image, overwrite, a write that moves the refcount table (checked that it moves), compressed, shared with a snapshot, shared L2 table (snapshot as qemu's last act, checked that the table is copied), backing-only cluster in a qcow2 and a raw backing, a version 2 backing, zero cluster, extended L2) cut after every write (up to 400 points) in three modes: our check 0 corruptions, bytes outside the write intact, and the cut image opens for writing again. **`qemu-img check` on 381 cut images: 162 clean, 219 leaks only (exit 3), 0 corruption; `qemu-img check` and `qemu-img compare` on 24 written images (15 fixtures, 5 `create` geometries, extended L2): all agree.** End to end through the app's own stack (`open_image_writable` + the ext writer): an ext4 volume in four qcow2 images (64 KiB, 4 KiB, compressed, an overlay on a backing qcow2) got a folder and a 3 MB file; `qemu-img check` clean, `e2fsck -fn` clean, the file's cksum equal to the source's and the old file intact (test `an_ext_volume_in_a_qcow2_image...`, `e2e_make.sh` and `e2e_judge.sh`). Fuzz target `fuzz/qcow2` (open, read, check, write, check): 10 min, 17 713 runs at 29 exec/s, then a final 10 min on the final code: FUZZ3. Clippy `--all-targets --all-features` and `--lib` with no features, `cargo fmt --check`: clean (crate); app `disk-atlas-lib` clippy `--all-targets` clean.
+
+**Found by fuzzing.** The first run found an out-of-memory in the writer (all counts full, so the next free cluster lay far beyond the file and the file was grown to it): fixed (the allocator stops with an error when counts reach past the end of the file), regression test. **Found by the advisor review.** Version 2 images carry the backing-format extension too (measured with `xxd`); read now, so a raw backing disk that starts with `QFI\xfb` stays raw.
+
+**Speed** (rule 5, release, ext4 volume of 700 MiB, `DISK_ATLAS_SPEED_MB`, one run each on this PC): 200 MiB copied in raw 597 MiB/s, qcow2 with 64 KiB clusters 448 MiB/s (0.75 of raw), qcow2 with 4 KiB clusters 72 MiB/s (0.12 of raw; 16 MiB: 240, 362, 59). Each allocating `write_at` flushes once.
+
+**Driven in the running app.** Not driven (see Open).
+
+**Advisor.** Moment 1: scaffold early, measure before the reader, shared-cluster and refcount-growth traps, the dirty-bit choice, check recounts every structure. Moment 3: the extended L2 refusal narrowed Julian's scope (built it), the shared-L2 branch had never run (fixture and test), version 2 extensions, the line about "nothing else needed" for the app was false (`is_disk_image` takes the table), timing, fuzz rerun on the final code.
+
+**Open.**
+- unverified: qcow2 in the running app (listing, strip, Enable writing with the new image note in the confirmation, dark and light, "Open in Disk Atlas" needs U's `format.rs` rows) not driven; the engine side is tested through `image::open` and the writable stack -> Z
+- unverified: after Enable writing the app drops its read-only view and reopens with `image::open` when writing is turned off (`open_disk_read`); a read-only `Qcow2` that stays alive during a write would hold stale L2 tables, because qcow2 frees and reuses clusters (UDIF append never did) -> Z
+- unverified: a qcow2 copy with 4 KiB clusters writes at 0.12 of raw speed and 64 KiB at 0.75 (one flush per allocating `write_at`); a write-back of the table entries until `flush()` would cut it, not built -> Z
+- unverified: the writer never compresses a cluster (it always stores plain data); recompression and `qemu-img convert -c` size are not goals here -> Z
+- unverified: backing files of other formats (vmdk, vhd, vdi) are refused; a backing file is only read, never written; the chain is limited to 16 files -> Z
+- unverified: a dirty image from a crashed lazy-refcounts writer is checked at open and refused for writing only when counts are behind the tables; never run on an image from a real crashed qemu -> Z
+- unverified: fuzz 17 713 runs at 29 exec/s in the first 10 minutes is a small number of inputs for a format with this many tables; the corpus kept in WSL `~/y4-e-fuzz6/corpus` -> Z
+- unverified: images with more than 16 777 216 L1 entries (a 512-byte-cluster disk over about 512 GiB) and a refcount table over 64 MiB are refused for memory -> Z
+
+```
+NEXT: E7
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
