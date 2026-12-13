@@ -1066,8 +1066,9 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
     let one = match volume.and_then(|volume| mount_content(volume, plan.content)) {
         Ok(Some(Mount::Volume(fs))) => {
             // The variant the volume reports (FAT16, AFFS) is what Enable writing matches.
-            plan.format = plan.content.mounted_format_name(fs.as_ref());
-            let name = fs.info().name;
+            let info = fs.info();
+            plan.format = plan.content.mounted_format_name(info.format);
+            let name = info.name;
             // A system partition keeps the map's name: an unlabelled one would take the
             // reader's stand-in ("FAT volume").
             if plan.system.is_none() && !name.trim().is_empty() {
@@ -4625,6 +4626,27 @@ mod tests {
         );
     }
 
+    /// Y4 B6: Enable writing was greyed out on FAT16 and AFFS images because the sidebar named
+    /// the volume "FAT": the name a mounted volume reports must reach the offer.
+    #[test]
+    fn a_fat_image_is_offered_writing_under_the_variant_it_reports() {
+        use atlas_fat::boot::FatKind;
+        let image = atlas_fat::test_volume::standard(FatKind::Fat16).image;
+        let file = TempFile::new("fat16.img", &image);
+        let prepared = scan_image(file.0.clone(), &Arc::new(ChunkCache::new(1 << 20)));
+        let volume = &prepared.volumes[0];
+        assert_eq!(volume.plan.format, "FAT16");
+        let offer = writing::write_offer(&writing::OfferFacts {
+            format: Some(volume.plan.format),
+            browsable: true,
+            snapshot: false,
+            group: SourceGroup::DiskImages,
+            writing: false,
+            busy: false,
+            helper: false,
+        });
+        assert_eq!(offer, WriteOffer::Enable);
+    }
     #[test]
     fn a_raw_image_is_laid_out() {
         let mut bytes = vec![0u8; 1 << 20];

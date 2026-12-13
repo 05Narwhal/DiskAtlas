@@ -90,9 +90,9 @@ impl Content {
     /// the old Amiga file system), and Enable writing matches the writer rows by the exact name,
     /// so those take the name the mounted volume reports. Every other content keeps
     /// [`Content::format_name`].
-    pub fn mounted_format_name(self, fs: &dyn FileSystem) -> &'static str {
+    pub fn mounted_format_name(self, reported: Option<&'static str>) -> &'static str {
         match self {
-            Self::Fat | Self::Amiga => fs.info().format.unwrap_or_else(|| self.format_name()),
+            Self::Fat | Self::Amiga => reported.unwrap_or_else(|| self.format_name()),
             _ => self.format_name(),
         }
     }

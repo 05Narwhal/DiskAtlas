@@ -69,6 +69,8 @@ struct Subject {
     size: Option<u64>,
     modified: Option<Timestamp>,
     browsable: bool,
+    /// The volume keeps local time: dates are shown as stored.
+    local_times: bool,
 }
 
 /// What the pane shows.
@@ -215,6 +217,7 @@ impl Details {
                 size: entry.size,
                 modified: entry.modified,
                 browsable: entry.is_browsable(),
+                local_times: listing.local_times(),
             };
             let key = listing
                 .location()
@@ -566,7 +569,7 @@ impl Render for Details {
                 let glyph =
                     Glyph::from_class(classify_entry(&subject.name, subject.browsable, None));
                 let well = self.preview_well(glyph, &colors, cx);
-                let rows = facts(subject.modified, extra.as_ref());
+                let rows = facts(subject.modified, extra.as_ref(), subject.local_times);
                 let compressed = extra.as_ref().is_some_and(|extra| extra.compressed);
                 let codes = extra.as_ref().and_then(|extra| extra.finder_codes);
                 let line = subtitle(

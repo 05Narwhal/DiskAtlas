@@ -255,8 +255,9 @@ pub fn selection_text(count: usize) -> String {
 pub fn facts(
     modified: Option<Timestamp>,
     extra: Option<&Extra>,
+    local_times: bool,
 ) -> Vec<(&'static str, SharedString)> {
-    let date = |time: Timestamp| SharedString::from(format::date_time(time));
+    let date = |time: Timestamp| SharedString::from(format::date_time_on(time, local_times));
     let mut rows = Vec::new();
     if let Some(created) = extra.and_then(|extra| extra.created) {
         rows.push(("Created", date(created)));
@@ -1521,26 +1522,29 @@ mod tests {
     #[test]
     fn facts_with_only_what_the_listing_knows() {
         let modified = Timestamp::from_unix(5_000, 0);
-        let rows = facts(Some(modified), None);
+        let rows = facts(Some(modified), None, false);
         assert_eq!(labels(&rows), ["Modified"]);
         assert_eq!(rows[0].1, format::date_time(modified));
-        assert!(facts(None, None).is_empty());
+        assert!(facts(None, None, false).is_empty());
+        // A volume that keeps local time shows the stored fields, as its list does.
+        let stored = facts(Some(modified), None, true);
+        assert_eq!(stored[0].1, format::date_time_at_offset(modified, 0));
     }
 
     #[test]
     fn facts_are_in_order_and_skip_unknown_values() {
         let modified = Timestamp::from_unix(5_000, 0);
         let all = extra(true, true, Some("../target"));
-        let rows = facts(Some(modified), Some(&all));
+        let rows = facts(Some(modified), Some(&all), false);
         assert_eq!(labels(&rows), ["Created", "Modified", "Opened", "Link to"]);
         assert_eq!(rows[3].1, "../target");
 
         let some = extra(false, true, None);
         assert_eq!(
-            labels(&facts(Some(modified), Some(&some))),
+            labels(&facts(Some(modified), Some(&some), false)),
             ["Modified", "Opened"]
         );
-        assert_eq!(labels(&facts(None, Some(&some))), ["Opened"]);
+        assert_eq!(labels(&facts(None, Some(&some), false)), ["Opened"]);
     }
 
     #[test]
@@ -1560,7 +1564,7 @@ mod tests {
             attributes: Some(1),
             ..extra(true, true, Some("../target"))
         };
-        let rows = facts(Some(modified), Some(&all));
+        let rows = facts(Some(modified), Some(&all), false);
         assert_eq!(
             labels(&rows),
             [
@@ -1587,18 +1591,18 @@ mod tests {
             attributes: Some(0),
             ..extra(false, false, None)
         };
-        assert!(facts(None, Some(&none)).is_empty());
+        assert!(facts(None, Some(&none), false).is_empty());
         let unknown = Extra {
             resource_size: None,
             attributes: None,
             ..none
         };
-        assert!(facts(None, Some(&unknown)).is_empty());
+        assert!(facts(None, Some(&unknown), false).is_empty());
         let several = Extra {
             attributes: Some(3),
             ..unknown
         };
-        let rows = facts(None, Some(&several));
+        let rows = facts(None, Some(&several), false);
         assert_eq!(labels(&rows), ["Attributes"]);
         assert_eq!(rows[0].1, "3 extended attributes");
     }

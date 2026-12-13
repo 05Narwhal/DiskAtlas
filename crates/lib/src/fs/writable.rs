@@ -213,8 +213,15 @@ fn open_littlefs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSys
     Ok(Arc::new(crate::fs::littlefs::mount_writable(target)?))
 }
 
-fn open_amiga(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
-    Ok(Arc::new(crate::fs::affs::mount_writable(target)?))
+fn open_amiga(target: Arc<dyn BlockTarget>, utc_offset_secs: i32) -> Result<Arc<dyn FileSystem>> {
+    // An Amiga volume keeps local time: the writer stamps the host's clock east of UTC.
+    let opts = crate::fs::affs::MountOptions {
+        utc_offset_secs,
+        ..Default::default()
+    };
+    Ok(Arc::new(crate::fs::affs::mount_writable_with(
+        target, opts,
+    )?))
 }
 
 fn open_ext(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {

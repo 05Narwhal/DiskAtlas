@@ -128,8 +128,30 @@ fn the_sidebar_name_of_a_mounted_volume_is_a_writer_row() {
         let Some(probe::Mount::Volume(fs)) = probe::mount(source, content).unwrap() else {
             panic!("{label}: not mounted");
         };
-        let shown = content.mounted_format_name(fs.as_ref());
+        let shown = content.mounted_format_name(fs.info().format);
         assert_eq!(shown, expected, "{label}");
         assert!(writable_formats().contains(&shown), "{label}: {shown}");
     }
+}
+
+/// An Amiga volume keeps local time. Y4 B6 found in the window that the row dropped the host's
+/// offset (a folder made at 16:20 local was stored as 15:20), so the offset must reach the writer.
+#[test]
+fn the_app_row_stamps_the_hosts_local_time() {
+    use crate::fs::writable::mount_writable;
+    use crate::io::block::{BlockTarget, MemTarget};
+    use atlas_fs_core::fs::NewTimes;
+
+    let stamp = |offset: i32| {
+        let target = Arc::new(MemTarget::new(atlas_affs::testkit::blank(1, 2000)));
+        let fs = mount_writable(target as Arc<dyn BlockTarget>, Content::Amiga, offset).unwrap();
+        let dir = fs
+            .writer()
+            .unwrap()
+            .create_dir(fs.root(), "d", &NewTimes::default())
+            .unwrap();
+        fs.metadata(dir).unwrap().modified.unwrap().unix_seconds()
+    };
+    let (utc, east) = (stamp(0), stamp(3600));
+    assert!((east - utc - 3600).abs() <= 2, "{utc} {east}");
 }
