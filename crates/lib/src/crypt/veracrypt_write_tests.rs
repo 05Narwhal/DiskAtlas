@@ -431,6 +431,8 @@ fn veracrypt_write_on_images() {
         ("tc-ripemd160", "tc", "fat"),
         ("tc-sha512", "tc", "fat"),
         ("tc-whirlpool", "tc", "fat"),
+        // The system-encrypted drive: mapped with `--mount-options=system` by `c5-sysenc-check.sh`.
+        ("sys-abs", "img", "fat"),
     ] {
         let tc = ext == "tc";
         let folder = if tc {
@@ -445,7 +447,11 @@ fn veracrypt_write_on_images() {
             pim: if tc { 0 } else { 1 },
             ..creds()
         };
-        let fs = mount_veracrypt_writable(target, &credentials, &Options::default(), 0).unwrap();
+        let options = Options {
+            system: ext == "img",
+            ..Options::default()
+        };
+        let fs = mount_veracrypt_writable(target, &credentials, &options, 0).unwrap();
         let w = fs.writer().expect("a writer");
         let times = NewTimes::default();
         let mut go = |_: u64| ControlFlow::Continue(());
@@ -545,10 +551,6 @@ fn a_system_encrypted_drive_reads_and_writes_and_its_boot_track_stays() {
         after[..1 << 20] == bytes[..1 << 20],
         "the boot track, the header or the space before the partition changed"
     );
-    // For `c5-sysenc-check.sh` (veracrypt --mount-options=system, then fsck.fat on the mapped partition).
-    if let Ok(out) = std::env::var("Y4_C5_OUT") {
-        std::fs::write(std::path::Path::new(&out).join("sys-written.img"), &after).unwrap();
-    }
     let read = mount_veracrypt(Arc::new(MemSource::new(after)), &creds(), &system).unwrap();
     let wrong = ops::verify(read.as_ref(), &op.after(), true, &own);
     assert!(wrong.is_empty(), "{wrong:?}");

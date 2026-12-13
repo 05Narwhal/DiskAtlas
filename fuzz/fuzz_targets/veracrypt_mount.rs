@@ -27,7 +27,7 @@
 use std::sync::Arc;
 
 use disk_atlas_lib::crypt::veracrypt::raw::{Credentials, Family, Options, open, open_writable};
-use disk_atlas_lib::crypt::veracrypt::test_util::{PASSWORD, truecrypt_volume};
+use disk_atlas_lib::crypt::veracrypt::test_util::{PASSWORD, system_volume, truecrypt_volume};
 use disk_atlas_lib::io::block::{BlockSource, BlockTarget, MemSource, MemTarget};
 use libfuzzer_sys::fuzz_target;
 
@@ -69,6 +69,26 @@ fuzz_target!(|data: &[u8]| {
     };
     let (salt, rest) = rest.split_at(rest.len().min(64));
     let (body, payload) = rest.split_at(rest.len().min(448));
+    // 2b. The same bytes as the header of a system-encryption drive (PIM 1: cheap to derive): whatever it names,
+    // writes through the device never reach the header sector or anything before it.
+    {
+        let drive = system_volume(salt, body, (2 << 20) + usize::from(flags >> 1) * 4096, flags & 1 == 1);
+        let target = Arc::new(MemTarget::new(drive.clone()));
+        let sys_creds = Credentials { password: PASSWORD, pim: 1, keyfiles: &[] };
+        if let Ok(volume) = open_writable(Arc::clone(&target) as Arc<dyn BlockTarget>)
+            && let Ok(plain) = volume.unlock_target(&sys_creds, &SYSTEM)
+        {
+            let len = plain.len();
+            let mut buf = vec![0u8; 4096];
+            let _ = plain.read_at(0, &mut buf[..len.min(4096) as usize]);
+            for offset in [0, 1, 511, len / 2, len.saturating_sub(7)] {
+                let _ = plain.write_at(offset, &[0xA5; 700]);
+            }
+            let after = target.snapshot();
+            let guard = disk_atlas_lib::crypt::veracrypt::raw::SYSTEM_HEADER_AT as usize + 512;
+            assert_eq!(after[..guard], drive[..guard], "a system drive's header track changed");
+        }
+    }
     let size = 262_144 + usize::from(flags >> 1) * 4096;
     let image = truecrypt_volume(salt, body, payload, size, flags & 1 == 1);
     let target = Arc::new(MemTarget::new(image.clone()));
