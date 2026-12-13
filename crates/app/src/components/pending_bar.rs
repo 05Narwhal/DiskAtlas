@@ -29,7 +29,7 @@ use std::time::Instant;
 
 use gpui::{
     Animation, AnimationExt as _, Context, Entity, FocusHandle, IntoElement, Render, SharedString,
-    Subscription, Window, div, prelude::*, px, relative,
+    Stateful, Subscription, Window, div, prelude::*, px, relative,
 };
 
 use crate::components::copy_ui::outline_button;
@@ -37,7 +37,7 @@ use crate::components::picker_bar::primary_frame;
 use crate::components::sidebar::tooltip;
 use crate::keymap::{COPY_STRIP, controls, transfers as actions};
 use crate::state::listing::Listing;
-use crate::state::sources::{PendingState, SourceId, Sources};
+use crate::state::sources::{BurnPhase, BurnView, PendingState, SourceId, Sources};
 use crate::theme::{
     Theme, metrics, motion,
     scale::{radius, space, text},
@@ -45,6 +45,9 @@ use crate::theme::{
 
 /// The button that carries the changes out.
 const ACTION: &str = "Apply";
+
+/// The same button on a disc (`y4-writers.md` section 10).
+const BURN: &str = "Burn";
 
 /// What the bar is asking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,6 +181,84 @@ impl PendingBar {
     }
 }
 
+/// The button's label: a disc is burned, an image is applied.
+fn action(state: &PendingState) -> &'static str {
+    if state.disc.is_some() { BURN } else { ACTION }
+}
+
+/// "Burning… 41%", "Verifying… 12%" and the like, for the bar of a running burn.
+fn burn_words(burn: &BurnView) -> String {
+    let verb = match burn.phase {
+        BurnPhase::Preparing => return "Reading the disc\u{2026}".to_owned(),
+        BurnPhase::Burning => "Burning",
+        BurnPhase::Verifying => "Verifying",
+    };
+    let stop = if burn.cancelling {
+        " \u{b7} stopping\u{2026}"
+    } else {
+        ""
+    };
+    if burn.total == 0 {
+        return format!("{verb}\u{2026}{stop}");
+    }
+    let percent = burn.done.saturating_mul(100) / burn.total;
+    format!("{verb}\u{2026} {}%{stop}", percent.min(100))
+}
+
+impl PendingBar {
+    /// The bar while a burn runs: what it is doing, how far it is, and Cancel.
+    fn render_burn(
+        &self,
+        row: Stateful<gpui::Div>,
+        source: SourceId,
+        burn: BurnView,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let colors = Theme::get(cx).colors;
+        let ratio = if burn.total == 0 {
+            0.0
+        } else {
+            (burn.done as f32 / burn.total as f32).clamp(0.0, 1.0)
+        };
+        let cancel = outline_button("burn-cancel", "Cancel", &self.cancel, &colors)
+            .on_action(cx.listener(move |this, _: &controls::Press, _, cx| {
+                this.sources
+                    .update(cx, |sources, cx| sources.cancel_burn(source, cx));
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.sources
+                    .update(cx, |sources, cx| sources.cancel_burn(source, cx));
+            }));
+        row.child(
+            div()
+                .min_w_0()
+                .truncate()
+                .child(SharedString::from(burn_words(&burn))),
+        )
+        .child(
+            div()
+                .relative()
+                .overflow_hidden()
+                .flex_none()
+                .w(px(160.))
+                .h(px(3.))
+                .rounded(radius::mark())
+                .bg(colors.line)
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .h_full()
+                        .w(relative(ratio))
+                        .rounded(radius::mark())
+                        .bg(colors.ink3),
+                ),
+        )
+        .child(cancel)
+    }
+}
+
 fn changes_text(count: usize) -> String {
     format!("{count} change{}", if count == 1 { "" } else { "s" })
 }
@@ -218,6 +299,9 @@ impl Render for PendingBar {
             .text_color(colors.ink)
             .whitespace_nowrap();
 
+        if let Some(Some(burn)) = state.disc.filter(|_| state.applying) {
+            return self.render_burn(row, source, burn, cx).into_any_element();
+        }
         if state.applying {
             // The build runs on the background executor; the bar shows that it is working.
             let band = div()
@@ -272,12 +356,13 @@ impl Render for PendingBar {
                         this.cancel_ask(window, cx);
                     }))
                     .on_click(cx.listener(|this, _, window, cx| this.cancel_ask(window, cx)));
-                let confirm = primary_frame("pending-confirm", ACTION, &self.confirm, &colors)
-                    .cursor_pointer()
-                    .on_action(cx.listener(|this, _: &controls::Press, window, cx| {
-                        this.confirm_ask(window, cx);
-                    }))
-                    .on_click(cx.listener(|this, _, window, cx| this.confirm_ask(window, cx)));
+                let confirm =
+                    primary_frame("pending-confirm", action(&state), &self.confirm, &colors)
+                        .cursor_pointer()
+                        .on_action(cx.listener(|this, _: &controls::Press, window, cx| {
+                            this.confirm_ask(window, cx);
+                        }))
+                        .on_click(cx.listener(|this, _, window, cx| this.confirm_ask(window, cx)));
                 row.key_context(COPY_STRIP)
                     .on_action(cx.listener(|this, _: &actions::CancelAsk, window, cx| {
                         this.cancel_ask(window, cx);
@@ -334,8 +419,13 @@ impl Render for PendingBar {
             None => {
                 let label = sources.write_label(source).unwrap_or_default();
                 let words = SharedString::from(format!(
-                    "{} not applied to {label} yet",
-                    changes_text(state.count)
+                    "{} not {} {label} yet",
+                    changes_text(state.count),
+                    if state.disc.is_some() {
+                        "burned to"
+                    } else {
+                        "applied to"
+                    }
                 ));
                 let full = words.clone();
                 let discard = outline_button("pending-discard", "Discard", &self.discard, &colors)
@@ -345,7 +435,7 @@ impl Render for PendingBar {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.start_ask(Ask::Discard(source), window, cx);
                     }));
-                let apply = primary_frame("pending-apply", ACTION, &self.apply, &colors)
+                let apply = primary_frame("pending-apply", action(&state), &self.apply, &colors)
                     .cursor_pointer()
                     .on_action(cx.listener(move |this, _: &controls::Press, window, cx| {
                         this.start_ask(Ask::Apply(source), window, cx);

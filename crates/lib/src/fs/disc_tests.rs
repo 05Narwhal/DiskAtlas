@@ -94,7 +94,10 @@ fn tree(fs: &dyn FileSystem, dir: NodeId, rel: &str, out: &mut BTreeMap<String, 
     }
 }
 
-fn disc_tree(drive: &Drive) -> (Arc<dyn FileSystem>, BTreeMap<String, Option<Vec<u8>>>) {
+/// A disc's tree: folders as `None`, files with their bytes.
+type Tree = BTreeMap<String, Option<Vec<u8>>>;
+
+fn disc_tree(drive: &Drive) -> (Arc<dyn FileSystem>, Tree) {
     let last = u64::from(drive.capacity().unwrap().last_lba);
     let source: Arc<dyn BlockSource> = Arc::new(drive.source().unwrap());
     let udf = mount_recorded(source, last).unwrap();
@@ -446,5 +449,25 @@ fn a_rewritable_disc_is_changed_in_place_from_the_same_list() {
         let (_, seen) = disc_tree(&drive);
         assert_eq!(seen, second_expected(), "{media:?}");
         dump("rw", media, "2", &drive, &second_expected());
+    }
+}
+
+/// `blank_base` builds the empty volume in memory, so its size must not follow the disc's:
+/// a full BD-R (about 12.2 million sectors) lays out a few hundred sectors, not 25 GB.
+#[test]
+fn the_blank_volume_a_full_disc_gets_is_small_in_memory() {
+    use atlas_udf::{BlankMedia, NewVolume, new_volume};
+    for (media, sectors) in [
+        (BlankMedia::CdR, 360_000),
+        (BlankMedia::DvdR, 2_295_104),
+        (BlankMedia::BdR, 12_219_392),
+        (BlankMedia::BdR, 123_221_200),
+    ] {
+        let volume = new_volume(&NewVolume::new(media, "Full", sectors)).unwrap();
+        assert!(
+            volume.plan.end_sector < 2048,
+            "{media:?} on {sectors} sectors lays out {} sectors in memory",
+            volume.plan.end_sector
+        );
     }
 }

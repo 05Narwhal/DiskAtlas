@@ -81,9 +81,10 @@ impl std::fmt::Display for BurnError {
         match self {
             Self::Cannot(why) | Self::Other(why) => f.write_str(why),
             Self::Incomplete => f.write_str(
-                "This disc holds the start of a burn that was cut off, with no complete volume. \
-                 Disk Atlas cannot add to it. A rewritable disc can be erased and burned again; \
-                 a write-once disc cannot be used again for this.",
+                "This disc holds the start of a burn that was cut off, or a volume that is \
+                 damaged, with no complete volume to add to. Disk Atlas cannot add to it. A \
+                 rewritable disc can be erased and burned again; a write-once disc cannot be \
+                 used again for this.",
             ),
             Self::NoVolume => f.write_str(
                 "This disc has no UDF volume Disk Atlas can add to: its burn may have been cut \
@@ -584,6 +585,39 @@ fn replay<V: Volume>(
         .collect())
 }
 
+/// Opens the burner at `path` (`\\.\CdRom0`, `/dev/sr0`) with write access: **only the Burn
+/// action calls this** (rule 1: the device listing and the explorer read through read-only
+/// handles). Blocking.
+pub fn open_drive(path: &std::path::Path) -> std::result::Result<Drive, BurnError> {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        let text = path.to_str().ok_or_else(|| {
+            BurnError::Cannot("The drive's path is not text Disk Atlas can open.".into())
+        })?;
+        let refused = |error: std::io::Error| {
+            BurnError::Cannot(format!(
+                "The drive could not be opened for writing: {error}"
+            ))
+        };
+        #[cfg(windows)]
+        let transport = atlas_optical::transport::windows::WindowsTransport::open(text, true)
+            .map_err(refused)?;
+        #[cfg(target_os = "linux")]
+        let transport =
+            atlas_optical::transport::linux::LinuxTransport::open(text, true).map_err(refused)?;
+        Ok(Drive::new(Arc::new(transport)))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = path;
+        Err(BurnError::Cannot(
+            "Discs cannot be burned on this system yet: Disk Atlas has no way to drive a \
+             burner here."
+                .into(),
+        ))
+    }
+}
+
 fn blank_media(media: Media) -> Option<BlankMedia> {
     match media {
         Media::CdR => Some(BlankMedia::CdR),
@@ -736,7 +770,7 @@ pub fn prepare(
                 return Err(BurnError::Incomplete);
             }
             // Blocks written and no anchor: a burn cut before its volume, or another format.
-            Err(error) if error.to_string().contains("no UDF anchor") => {
+            Err(error) if atlas_udf::is_no_anchor(&error) => {
                 return Err(BurnError::NoVolume);
             }
             Err(error) => return Err(error.into()),

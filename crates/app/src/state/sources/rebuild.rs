@@ -61,6 +61,17 @@ pub(super) fn refusal(target: &WriteTarget) -> Option<String> {
 /// The question and the detail of the alert before writing to a SquashFS or cramfs image is
 /// enabled: nothing is written until Apply, which rewrites the whole file.
 pub(super) fn confirm_text(label: &str, format: RebuildFormat) -> (String, String) {
+    if format == RebuildFormat::Udf {
+        return (
+            format!("Enable writing to \u{201c}{label}\u{201d}?"),
+            format!(
+                "A disc is not changed as you go. Disk Atlas keeps your changes in a list and \
+                 shows them at once; nothing reaches the drive until you press Burn and \
+                 confirm.\n\n{}",
+                format.confirmation()
+            ),
+        );
+    }
     (
         format!("Enable writing to \u{201c}{label}\u{201d}?"),
         format!(
@@ -77,6 +88,7 @@ fn content_of(format: RebuildFormat) -> Content {
     match format {
         RebuildFormat::Squashfs => Content::Squashfs,
         RebuildFormat::Cramfs => Content::Cramfs,
+        RebuildFormat::Udf => Content::Udf,
     }
 }
 
@@ -115,7 +127,7 @@ impl Sources {
     pub(super) fn rebuilt_image(&self, id: SourceId) -> bool {
         self.writing
             .get(&id)
-            .is_some_and(|writing| matches!(writing.content, Content::Squashfs | Content::Cramfs))
+            .is_some_and(|writing| writing.rebuild.is_some())
     }
 
     /// Why the disk with `volumes` cannot be ejected or closed yet: one of them is an image
@@ -220,10 +232,12 @@ impl Sources {
 /// What the pending-changes bar shows for an image under write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PendingState {
-    /// Changes waiting for Apply.
+    /// Changes waiting for Apply (or Burn).
     pub count: usize,
     /// An Apply is building the new image.
     pub applying: bool,
+    /// The source is a disc: the action is Burn, and a running burn has these numbers.
+    pub disc: Option<Option<super::BurnView>>,
 }
 
 impl Sources {
@@ -232,7 +246,12 @@ impl Sources {
     pub fn pending_state(&self, id: SourceId) -> Option<PendingState> {
         let count = self.pending_changes(id)?;
         let applying = self.write_busy.contains(&id);
-        (count > 0 || applying).then_some(PendingState { count, applying })
+        let disc = self.is_disc(id).then(|| self.burn_view(id));
+        (count > 0 || applying).then_some(PendingState {
+            count,
+            applying,
+            disc,
+        })
     }
 
     /// The number of changes waiting for Apply on `id`, `None` when it is not a rebuilt image
@@ -258,6 +277,9 @@ impl Sources {
 
     /// The text of the question before Apply.
     pub fn apply_question(&self, id: SourceId) -> Option<(String, String)> {
+        if self.is_disc(id) {
+            return self.burn_question(id);
+        }
         let view = self.writing.get(&id)?.rebuild.as_ref()?;
         let label = self.write_label(id)?;
         let n = view.pending();
@@ -291,6 +313,11 @@ impl Sources {
     /// failure the original is whole and the list is kept.
     pub fn apply_changes(&mut self, id: SourceId, cx: &mut Context<Self>) {
         if self.write_busy.contains(&id) {
+            return;
+        }
+        // A disc is not rebuilt: Burn streams the list to the drive.
+        if self.is_disc(id) {
+            self.burn_changes(id, cx);
             return;
         }
         let (Some(view), Some(target)) = (
@@ -379,7 +406,7 @@ impl Sources {
 
     /// Puts the pending view `view` (over the rebuilt image, `len` bytes) in place of the old
     /// one.
-    fn replace_view(
+    pub(super) fn replace_view(
         &mut self,
         id: SourceId,
         view: Arc<PendingFs>,
@@ -438,6 +465,7 @@ mod tests {
                 Arc::new(disk_atlas_lib::fs::squashfs::mount(bytes).unwrap())
             }
             RebuildFormat::Cramfs => Arc::new(disk_atlas_lib::fs::cramfs::mount(bytes).unwrap()),
+            RebuildFormat::Udf => unreachable!("a disc has no image file"),
         }
     }
 

@@ -60,6 +60,8 @@ use gpui::{
 };
 use std::sync::{Mutex, OnceLock};
 
+mod disc;
+pub use disc::{BurnView, Phase as BurnPhase};
 mod rebuild;
 pub use rebuild::PendingState;
 mod writing;
@@ -431,6 +433,8 @@ pub struct Disk {
     pub bus: Bus,
     /// A CD, DVD or Blu-ray drive.
     pub optical: bool,
+    /// The drive can write discs (from its write features, `y4-writers.md` section 10).
+    pub burner: bool,
     /// Media is in the drive; true for fixed disks and images.
     pub media_present: bool,
     /// The kind of partition map. `None`: no map (the whole disk is one volume) or not read.
@@ -1345,6 +1349,7 @@ struct Found {
     removable: bool,
     bus: Bus,
     optical: bool,
+    burner: bool,
     media_present: bool,
 }
 
@@ -1359,6 +1364,7 @@ impl Found {
             removable: false,
             bus: Bus::Other,
             optical: false,
+            burner: false,
             media_present: true,
         }
     }
@@ -1524,6 +1530,7 @@ fn scan_device(
         removable: info.removable,
         bus: info.bus,
         optical: info.optical,
+        burner: info.burner,
         media_present: info.media_present,
     };
     if info.optical && !info.media_present {
@@ -1854,6 +1861,8 @@ pub struct Sources {
     apfs_containers: writing::Containers,
     /// The volumes writing is being turned on or off for.
     write_busy: writing::Busy,
+    /// The discs under write (their change lists are in `writing`, as for a SquashFS image).
+    discs: disc::Discs,
     /// Closes the writers when the app quits.
     _quit: Subscription,
     _tasks: Vec<Task<()>>,
@@ -2140,6 +2149,7 @@ impl Sources {
             writing: writing::Writers::new(),
             apfs_containers: writing::Containers::new(),
             write_busy: writing::Busy::new(),
+            discs: disc::Discs::new(),
             _quit: cx.on_app_quit(|this, cx| this.close_on_quit(cx)),
             _tasks: {
                 #[allow(unused_mut)]
@@ -2475,6 +2485,7 @@ impl Sources {
             removable: false,
             bus: Bus::Other,
             optical: false,
+            burner: false,
             media_present: true,
             scheme: None,
             unallocated: 0,
@@ -3848,6 +3859,7 @@ impl Sources {
             removable: found.removable,
             bus: found.bus,
             optical: found.optical,
+            burner: found.burner,
             media_present: found.media_present,
             scheme,
             volumes: volume_ids,

@@ -63,7 +63,7 @@ fn overlay(image: &Path, format: RebuildFormat) -> PendingFs {
     let base: Arc<dyn FileSystem> = match format {
         RebuildFormat::Squashfs => Arc::new(atlas_squashfs::mount(source).unwrap()),
         RebuildFormat::Cramfs => Arc::new(atlas_cramfs::mount(source).unwrap()),
-        RebuildFormat::Udf => unreachable!("a disc has no image file"),
+        RebuildFormat::Udf => panic!("a disc has no image file"),
     };
     PendingFs::new(base, format)
 }
@@ -73,7 +73,7 @@ fn mount(image: &Path, format: RebuildFormat) -> Box<dyn FileSystem> {
     match format {
         RebuildFormat::Squashfs => Box::new(atlas_squashfs::mount(source).unwrap()),
         RebuildFormat::Cramfs => Box::new(atlas_cramfs::mount(source).unwrap()),
-        RebuildFormat::Udf => unreachable!("a disc has no image file"),
+        RebuildFormat::Udf => panic!("a disc has no image file"),
     }
 }
 

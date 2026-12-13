@@ -275,6 +275,52 @@ pub fn write_offer(facts: &OfferFacts<'_>) -> WriteOffer {
     }
 }
 
+/// What [`disc_offer`] needs to know of a volume on a disc in a drive.
+pub struct DiscFacts<'a> {
+    /// The volume's format name ("UDF").
+    pub format: Option<&'a str>,
+    /// The volume can be browsed.
+    pub browsable: bool,
+    /// The drive writes discs (its write features, not the media it recognises).
+    pub burner: bool,
+    /// Writing (a change list) is on.
+    pub writing: bool,
+    /// Writing is being turned on or off.
+    pub busy: bool,
+    /// The host is macOS, where no transport can drive a burner yet.
+    pub macos: bool,
+}
+
+/// What the volume menu offers on a disc (`y4-writers.md` section 10). Enable writing starts a
+/// change list and reaches nothing: only **Burn** writes to the drive. Never through
+/// [`write_offer`]: a disc has no device path to open for writing.
+pub fn disc_offer(facts: &DiscFacts<'_>) -> WriteOffer {
+    if facts.busy {
+        return WriteOffer::Blocked("Working on it".into());
+    }
+    if facts.writing {
+        return WriteOffer::TurnOff;
+    }
+    if facts.macos {
+        return WriteOffer::Blocked(
+            "Discs cannot be burned on macOS yet: Disk Atlas has no way to drive a burner there"
+                .into(),
+        );
+    }
+    if !facts.burner {
+        return WriteOffer::Blocked("This drive cannot write discs".into());
+    }
+    if !facts.browsable {
+        return WriteOffer::Blocked("This disc cannot be read, so it cannot be written".into());
+    }
+    if facts.format != Some("UDF") {
+        return WriteOffer::Blocked(
+            "Disk Atlas adds to UDF discs only; it does not format or erase discs".into(),
+        );
+    }
+    WriteOffer::Enable
+}
+
 /// The question and the detail of the alert before writing is enabled. `journaled` is `None`
 /// when it could not be read from the volume.
 pub fn confirm_text(label: &str, journaled: Option<bool>) -> (String, String) {
@@ -1302,12 +1348,20 @@ impl Sources {
         if !experimental_on(cx) {
             return None;
         }
-        // A disc in a drive is written only by the Burn action (Julian, 2026-12-02: burning
-        // happens when the person clicks Burn), never through Enable writing.
-        if self.disk(disk)?.optical {
-            return None;
+        // A disc in a drive: Enable writing starts a change list, and only the Burn action
+        // writes to the drive (Julian, 2026-12-02: burning happens when the person clicks Burn).
+        let drive = self.disk(disk)?;
+        if drive.optical {
+            return Some(disc_offer(&DiscFacts {
+                format: self.format_to_write(source),
+                browsable: source.availability.is_browsable(),
+                burner: drive.burner,
+                writing: self.writing.contains_key(&id),
+                busy: self.write_busy.contains(&id),
+                macos: cfg!(target_os = "macos"),
+            }));
         }
-        let group = self.disk(disk)?.group;
+        let group = drive.group;
         Some(write_offer(&OfferFacts {
             format: self.format_to_write(source),
             browsable: source.availability.is_browsable(),
@@ -1334,6 +1388,8 @@ impl Sources {
             return None;
         };
         let disk: &Disk = self.disk(disk)?;
+        // Never for a disc: it has no device path to open for writing. Its change list is
+        // `disc.rs`'s, and the drive is opened for writing at Burn only.
         if disk.optical {
             return None;
         }
@@ -1362,6 +1418,14 @@ impl Sources {
     /// Looks at the volume before the question is asked, on the background executor: reads
     /// only. `None` when `id` is not a volume that can be written.
     pub fn preflight_write(&self, id: SourceId, cx: &App) -> Option<Task<Preflight>> {
+        if self.disc_of(id).is_some() {
+            // A disc is looked at when Burn is pressed (`disc::prepare`, reads only); the
+            // question before Enable writing is the same for every disc.
+            return Some(Task::ready(Preflight {
+                rebuild: Some(RebuildFormat::Udf),
+                ..Preflight::default()
+            }));
+        }
         let target = self.write_target(id)?;
         let helper = DeviceAccess::live_session(cx);
         Some(
@@ -1374,6 +1438,10 @@ impl Sources {
     /// executor; on a refusal the volume stays as it was and the footer says why.
     pub fn enable_writing(&mut self, id: SourceId, cx: &mut Context<Self>) {
         if self.write_offer(id, cx) != Some(WriteOffer::Enable) {
+            return;
+        }
+        if self.disc_of(id).is_some() {
+            self.enable_disc(id, cx);
             return;
         }
         let Some(target) = self.write_target(id) else {
@@ -1626,6 +1694,10 @@ impl Sources {
         if self.write_busy.contains(&id) {
             return;
         }
+        if self.discs.contains_key(&id) {
+            self.disable_disc(id, cx);
+            return;
+        }
         let (Some(writing), Some(target)) = (self.writing.get(&id), self.write_target(id)) else {
             return;
         };
@@ -1676,7 +1748,12 @@ impl Sources {
         .detach();
     }
 
-    fn finish_disable(&mut self, id: SourceId, fs: Arc<dyn FileSystem>, cx: &mut Context<Self>) {
+    pub(super) fn finish_disable(
+        &mut self,
+        id: SourceId,
+        fs: Arc<dyn FileSystem>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(source) = self.items.iter_mut().find(|source| source.id == id) else {
             return;
         };
@@ -2401,6 +2478,84 @@ macOS will unmount the disk.",
             write_offer(&facts(Some("APFS"), SourceGroup::ThisComputer)),
             WriteOffer::Blocked("Only a disk or a disk image can be written".into())
         );
+    }
+
+    fn disc(format: Option<&str>) -> DiscFacts<'_> {
+        DiscFacts {
+            format,
+            browsable: true,
+            burner: true,
+            writing: false,
+            busy: false,
+            macos: false,
+        }
+    }
+
+    /// The optical guard as a rule (`y4-writers.md` section 10): a disc in a burner is offered a
+    /// change list, anything else says why not, and a disc never reaches `write_offer`.
+    #[test]
+    fn a_disc_is_offered_writing_only_in_a_burner_on_a_udf_volume() {
+        assert_eq!(disc_offer(&disc(Some("UDF"))), WriteOffer::Enable);
+        let blocked = |facts: DiscFacts<'_>| match disc_offer(&facts) {
+            WriteOffer::Blocked(why) => why,
+            other => panic!("{other:?}"),
+        };
+        // A drive that only reads (a ROM drive lists CD-R among the media it recognises).
+        let why = blocked(DiscFacts {
+            burner: false,
+            ..disc(Some("UDF"))
+        });
+        assert!(why.contains("cannot write discs"), "{why}");
+        // macOS has no transport: the reason says so, whatever the drive.
+        let why = blocked(DiscFacts {
+            macos: true,
+            ..disc(Some("UDF"))
+        });
+        assert!(why.contains("macOS"), "{why}");
+        // An ISO 9660 disc, or a disc with no volume at all, is never formatted or erased.
+        for format in [Some("ISO 9660"), None] {
+            let why = blocked(disc(format));
+            assert!(why.contains("UDF discs only"), "{why}");
+        }
+        let why = blocked(DiscFacts {
+            browsable: false,
+            ..disc(Some("UDF"))
+        });
+        assert!(why.contains("cannot be read"), "{why}");
+        // On and off, and busy, as every other volume.
+        assert_eq!(
+            disc_offer(&DiscFacts {
+                writing: true,
+                ..disc(Some("UDF"))
+            }),
+            WriteOffer::TurnOff
+        );
+        assert_eq!(
+            disc_offer(&DiscFacts {
+                busy: true,
+                ..disc(Some("UDF"))
+            }),
+            WriteOffer::Blocked("Working on it".into())
+        );
+        // A disc is never a device path to open for writing: the plain offer for the same
+        // volume as a disk (`SourceGroup::Disks`) would be `Enable` on Linux and macOS.
+        assert!(
+            !writable_formats().contains(&"ISO 9660"),
+            "a disc format is not a writer row"
+        );
+    }
+
+    #[test]
+    fn the_disc_confirmation_says_nothing_reaches_the_drive_until_burn() {
+        let found = Preflight {
+            rebuild: Some(RebuildFormat::Udf),
+            ..Preflight::default()
+        };
+        let (question, detail) = confirm_text_for("Backup", &found);
+        assert_eq!(question, "Enable writing to \u{201c}Backup\u{201d}?");
+        assert!(detail.contains("nothing reaches the drive until you press Burn"));
+        assert!(detail.contains("for good"));
+        assert!(!detail.contains("rewrites the whole"));
     }
 
     fn facts(format: Option<&str>, group: SourceGroup) -> OfferFacts<'_> {
