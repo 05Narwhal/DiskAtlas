@@ -544,6 +544,7 @@ name = "atlas-archive"
 version = "26.1.0-a"
 dependencies = [
  "atlas-fs-core",
+ "compcol",
  "miniz_oxide 0.8.9",
 ]
 
@@ -1526,6 +1527,12 @@ dependencies = [
  "nix 0.31.3",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "compcol"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbbf6bd3532a52d89b1247fce23780714c161dbd6adbaca6760517e1d61bafc"
 
 [[package]]
 name = "compression-codecs"

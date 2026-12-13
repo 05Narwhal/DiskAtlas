@@ -468,7 +468,7 @@ NEXT: E7
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
 
-## E7: `atlas-archive`, cpio, ar, CAB (Store, MSZIP, LZX) and LHA (2026-12-13, session 2 of E7, finished what the first left)
+## E7: `atlas-archive`, cpio, ar, CAB (Store, MSZIP, LZX, Quantum), LHA and StuffIt (2026-12-13, session 3 of E7, "Fix now" after Julian e1213184315d0d)
 
 **Found at start.** The previous session committed cpio, ar and CAB (app `5bd0674`, crate `aa438bb`) and LHA in the crate (`cfaf506`); it left the LHA hardening, the app's LHA wiring (`ArchiveFormat::Lha`, `local_times`, `.lzh`/`.lha`, kind rows), a fixture, design notes and a line for lane U uncommitted, and no progress entry. Kept all of it; removed a stray `eprintln!` from a test.
 
@@ -476,17 +476,17 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 **Verified.** Crate 13 tests, clippy `--lib` clean. LZX: two small `makecab` cabinets (2^15 and 2^21; a real DLL slice, random bytes as stored blocks, text; sha256 of every member equal to its source) in the normal tests, and the whole 862 KB `kernel32.dll` plus 100 KB random plus 214 KB text in windows 15, 17 and 21 byte-equal (ignored test `cab_lzx_of_a_whole_dll`, `ATLAS_ARCHIVE_LZX_DIR`); `cabextract -t` accepts the fixtures. App `cargo test -p disk-atlas-lib archive` 34 passed, clippy `--all-targets` clean, `cargo check -p disk-atlas` ok.
 
-**Not built, and why.** Quantum: no tool makes a Quantum cabinet (`makecab` offers MSZIP and LZX only), so a decoder could not be checked; folders say "CAB: compression type" as the design allows. StuffIt: no sample and no maker at hand; same path. **The auto-mode check blocked `git commit` and `git merge` several times, each needing a one-off grant.**
+**Fix now (Julian e1213184315d0d).** Quantum and StuffIt are built. The earlier "no maker" was the wrong frame: real files and independent extractors exist. Dependency added (rule 7): `compcol` 0.8 (MIT, 0.8.3 released 2026-12-08, decoders only, features `quantum`, `lzah`, `sit13`, `arsenic`; comment in `Cargo.toml`). **Quantum:** through `compcol::quantum` (window `(type>>8)&31`, state kept across a folder's CFDATA blocks); fixtures from libmspack's test set: `mixed.cab` (MSZIP, LZX and Quantum folders; sha256 of the three members equal to `cabextract`'s), `qtm-max-size-block.cab` (`cabextract` itself reports a decompression error; ours returns an error too, no panic); every flip and cut of `mixed.cab` returns without panic. **StuffIt:** `sit.rs`: classic `SIT!` (22-byte header, 112-byte entries, folders 0x20/0x21, Mac dates, MacRoman names) and StuffIt 5 (`0xA5A5A5A5` entries read in sequence from the header's first offset; a missing marker is an error, so a wrong layout cannot give wrong bytes). Methods 0, 1 (own RLE90), 5 (LZAH), 13 and 15 (Arsenic); 2, 3, 8, 14 and encrypted forks list and fail at extraction with "unsupported". Resource forks are `name.rsrc` (as `unar`). Every fork but Arsenic is checked against its stored CRC-16. Checked against `unar` (sha256 equal) on `Galax.SIT` (SIT5 + Arsenic) and `convert-archive-fix.sit` (classic + LZAH, three forks); `sit-13.sit` (method 13, seven forks) passes its forks' CRC-16 (`unar` rejects that archive's header checksum). Fixtures named `sit-*` are excluded from the published package (third-party Mac files). App: `ArchiveFormat::Sit`, sniff, `misc.rs` arm, `.sit` in `EXTENSIONS` and `STEM_ENDINGS`, test `stuffit_and_quantum_open_as_folders`, seeds for `archive_misc` (LZX, Quantum, both StuffIt). The `examples/` scratch file is deleted (Julian's OK in e1213184315d0d); the worktree `atlas-archive-y4e` stays, it is the lane's own.
+
+**Verified now.** Crate 20 tests, clippy `--lib` and `--all-targets --all-features` clean; app `cargo test -p disk-atlas-lib archive` 35 passed, clippy `-p disk-atlas-lib --all-targets` clean, `cargo check -p disk-atlas` ok. Crate `main` fast-forwarded (`ef1e743`).
 
 **Advisor.** Moment 1: build in the sibling worktree, fixtures before decoders, LZX first, Quantum and StuffIt only with something to check against, fast-forward before the app tests.
 
 **Open.**
-- unverified: Quantum and StuffIt not built: no maker or sample to check a decoder against -> Z (find samples; else Y5)
-- unverified: `archive_misc` fuzz target not re-run after the LHA hardening and LZX (no LZX seed in the corpus) -> Z
-- unverified: LZX not run on cabinets from a real installer (multi-folder, a cabinet set, a window other than 15, 17, 21 in a real file) -> Z
-- unverified: LZX match overrunning a frame is refused; real encoders never do it in the makecab output, other encoders unchecked -> Z
-- unverified: cpio, ar, CAB, LHA in the running app (listing, extract, Quick Look, search inside) not driven; extension rows are lane U's (`lane-u.md`) -> Z
-- missing: a stray `examples/` folder in `atlas-archive` (scratch, fails clippy `--all-targets`) and the worktree `atlas-archive-y4e`; deleting needs Julian's OK (auto-mode blocks `rm -r`) -> Julian
+- unverified: StuffIt methods 1 (RLE90), 2, 3, 8, 14 and the SIT5 file without a resource fork (the 36-byte record), nested SIT5 folders (parent link at +26) have no sample: method 1 is checked by a unit vector and its CRC at extraction, a wrong SIT5 layout is an error, not wrong bytes; 2, 3, 8, 14 list and say "unsupported" -> Z (find samples; the format says what is missing)
+- unverified: `archive_misc` fuzz target not re-run after LHA hardening, LZX, Quantum and StuffIt (WSL setup `~/y4-e-fuzzapp` is stale; seeds for the new formats added to `fuzz/seeds/archive_misc`) -> Z
+- unverified: LZX and Quantum on cabinets from a real installer (multi-folder, a cabinet set, other windows); an LZX match overrunning a frame is refused -> Z
+- unverified: cpio, ar, CAB, LHA and StuffIt in the running app (listing, extract, Quick Look, search inside) not driven; the kind-label rows of `format.rs` are lane U's (`lane-u.md`) -> Z
 
 ```
 NEXT: Z

@@ -89,6 +89,8 @@ pub enum ArchiveFormat {
     Cab,
     /// LHA or LZH, through `atlas-archive`.
     Lha,
+    /// StuffIt (classic and 5), through `atlas-archive`.
+    Sit,
 }
 
 impl ArchiveFormat {
@@ -111,6 +113,7 @@ impl ArchiveFormat {
             Self::Ar => "ar",
             Self::Cab => "cab",
             Self::Lha => "lha",
+            Self::Sit => "sit",
         }
     }
 
@@ -127,7 +130,8 @@ impl ArchiveFormat {
             | Self::Cpio
             | Self::Ar
             | Self::Cab
-            | Self::Lha => None,
+            | Self::Lha
+            | Self::Sit => None,
         }
     }
 }
@@ -337,6 +341,9 @@ pub fn detect(head: &[u8], name_hint: &str) -> Option<ArchiveFormat> {
     if atlas_archive::lha::sniff(head) {
         return Some(ArchiveFormat::Lha);
     }
+    if atlas_archive::sit::sniff(head) {
+        return Some(ArchiveFormat::Sit);
+    }
     let codec = if head.starts_with(&[0x1f, 0x8b]) {
         Codec::Gzip
     } else if head.starts_with(b"BZh") && head.get(3).is_some_and(|b| (b'1'..=b'9').contains(b)) {
@@ -444,9 +451,11 @@ impl ArchiveFs {
                     "RAR support was not built (feature `rar`)",
                 ));
             }
-            ArchiveFormat::Cpio | ArchiveFormat::Ar | ArchiveFormat::Cab | ArchiveFormat::Lha => {
-                misc::list(&shared, format)?
-            }
+            ArchiveFormat::Cpio
+            | ArchiveFormat::Ar
+            | ArchiveFormat::Cab
+            | ArchiveFormat::Lha
+            | ArchiveFormat::Sit => misc::list(&shared, format)?,
             ArchiveFormat::Tar => tar::list(&shared, None)?,
             ArchiveFormat::TarGz
             | ArchiveFormat::TarBz2

@@ -1060,6 +1060,25 @@ fn cab_and_lha_through_the_extraction_cache() {
     }
 }
 
+/// StuffIt (classic LZAH and StuffIt 5 Arsenic) and a Quantum cabinet, as `unar` and `cabextract`
+/// extract them: resource forks are `name.rsrc`.
+#[test]
+fn stuffit_and_quantum_open_as_folders() {
+    let fs = open_bytes(misc_fixture("sit-lzah.sit"), "x.sit").unwrap();
+    assert_eq!(fs.format(), ArchiveFormat::Sit);
+    assert_eq!(
+        read_path(&fs, "Dlx 2.0 File Fixer Read Me").unwrap().len(),
+        1405
+    );
+    let fs = open_bytes(misc_fixture("sit-galax.sit"), "x.sit").unwrap();
+    assert_eq!(read_path(&fs, "Galax.rsrc").unwrap().len(), 59_067);
+    let fs = open_bytes(misc_fixture("qtm-mixed.cab"), "x.cab").unwrap();
+    assert_eq!(
+        read_path(&fs, "qtm.txt").unwrap(),
+        b"If you can read this, the Quantum decompressor is working!\n"
+    );
+}
+
 #[test]
 fn detect_does_not_take_other_files_for_the_new_formats() {
     let mut random = vec![0u8; 4096];

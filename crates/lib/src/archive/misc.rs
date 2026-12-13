@@ -21,7 +21,7 @@
 use std::io::Write;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use atlas_archive::{Data, Entry, Kind, Limits as ArcLimits, ar, cab, cpio, lha};
+use atlas_archive::{Data, Entry, Kind, Limits as ArcLimits, ar, cab, cpio, lha, sit};
 
 use super::index::{EntryInfo, IndexBuilder, NO_REC};
 use super::{ArchiveFormat, Backend, Opened, ProgressFn, Rec, Shared};
@@ -49,6 +49,7 @@ enum Loc {
 struct MiscBackend {
     cab: Option<cab::Cab>,
     lha: Option<lha::Lha>,
+    sit: Option<sit::Sit>,
     local: bool,
     /// The last CAB folder decoded: its files are opened one after another, and a
     /// folder small enough for memory is not kept by `materialize`.
@@ -67,18 +68,26 @@ pub(crate) fn list(shared: &Shared, format: ArchiveFormat) -> Result<Opened> {
         ),
     };
     let src: &dyn BlockSource = &*shared.source;
-    let (entries, cab, lha) = match format {
-        ArchiveFormat::Cpio => (cpio::list(src, &limits)?, None, None),
-        ArchiveFormat::Ar => (ar::list(src, &limits)?, None, None),
+    let (entries, cab, lha, sit) = match format {
+        ArchiveFormat::Cpio => (cpio::list(src, &limits)?, None, None, None),
+        ArchiveFormat::Ar => (ar::list(src, &limits)?, None, None, None),
         ArchiveFormat::Cab => {
             let c = cab::Cab::parse(src, &limits)?;
-            (c.entries().to_vec(), Some(c), None)
+            (c.entries().to_vec(), Some(c), None, None)
         }
         ArchiveFormat::Lha => {
             let l = lha::Lha::parse(src, &limits)?;
-            (l.entries().to_vec(), None, Some(l))
+            (l.entries().to_vec(), None, Some(l), None)
         }
-        _ => return Err(Error::unsupported("not a cpio, ar or CAB archive")),
+        ArchiveFormat::Sit => {
+            let s = sit::Sit::parse(src, &limits)?;
+            (s.entries().to_vec(), None, None, Some(s))
+        }
+        _ => {
+            return Err(Error::unsupported(
+                "not a cpio, ar, CAB, LHA or StuffIt archive",
+            ));
+        }
     };
     let mut builder = IndexBuilder::new(shared.opts.limits);
     let mut recs: Vec<Rec> = Vec::new();
@@ -128,6 +137,7 @@ pub(crate) fn list(shared: &Shared, format: ArchiveFormat) -> Result<Opened> {
         backend: Box::new(MiscBackend {
             cab,
             lha,
+            sit,
             local: entries.iter().any(|e| e.local_time),
             last: Mutex::new(None),
             locs,
@@ -173,13 +183,15 @@ impl Backend for MiscBackend {
                 size,
             )?)),
             Loc::Member { index, size } => {
-                let lha = self
-                    .lha
-                    .as_ref()
-                    .ok_or_else(|| Error::unsupported("entry has no content"))?;
+                let limits = ArcLimits {
+                    max_entries: shared.opts.limits.max_entries,
+                    max_output: size,
+                };
                 shared.materialize(index as u64, Some(size), &mut |out| {
-                    counted(shared, Some(size), out, |w| {
-                        lha.extract(&*shared.source, index, w)
+                    counted(shared, Some(size), out, |w| match (&self.lha, &self.sit) {
+                        (Some(lha), _) => lha.extract(&*shared.source, index, w),
+                        (_, Some(sit)) => sit.extract(&*shared.source, index, w, &limits),
+                        _ => Err(Error::unsupported("entry has no content")),
                     })
                 })
             }
