@@ -468,24 +468,27 @@ NEXT: E7
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
 
-## E7: `atlas-archive`, cpio, ar, CAB (Store, MSZIP) and LHA (2026-12-13, session 2 of E7, finished what the first left)
+## E7: `atlas-archive`, cpio, ar, CAB (Store, MSZIP, LZX) and LHA (2026-12-13, session 2 of E7, finished what the first left)
 
-**Found at start.** The previous session committed cpio, ar and CAB (app `5bd0674`, crate `aa438bb`) and LHA in the crate (`cfaf506`); it left uncommitted: LHA header-advance hardening and lh0 stored reads (crate), the app's LHA wiring (`ArchiveFormat::Lha`, `local_times`, `.lzh`/`.lha` in `state/archives.rs`, kind rows), a fixture `l1-o6.lzh`, design notes and a line for lane U. No progress entry. Kept all of it; removed a stray `eprintln!` timing line from a test.
+**Found at start.** The previous session committed cpio, ar and CAB (app `5bd0674`, crate `aa438bb`) and LHA in the crate (`cfaf506`); it left the LHA hardening, the app's LHA wiring (`ArchiveFormat::Lha`, `local_times`, `.lzh`/`.lha`, kind rows), a fixture, design notes and a line for lane U uncommitted, and no progress entry. Kept all of it; removed a stray `eprintln!` from a test.
 
-**Built.** Crate `X:\Documents\Coding\Projects\Libraries\Rust\atlas-archive` (GPL-3.0-or-later, `26.1.0-a`, on `main`): cpio (newc, crc, odc, binary), ar (GNU, BSD), CAB (Store, MSZIP), LHA levels 0 to 3, lh0, lh4 to lh7. App: opens as folders through `crates/lib/src/archive/misc.rs`; fuzz target `archive_misc`.
+**Built.** Crate `X:\Documents\Coding\Projects\Libraries\Rust\atlas-archive` (GPL-3.0-or-later, `26.1.0-a`, `main` fast-forwarded to `y4-e`, `4a01279`): cpio (newc, crc, odc, binary), ar (GNU, BSD), CAB (Store, MSZIP, **LZX**: windows 2^15 to 2^21, verbatim, aligned and stored blocks, x86 E8 translation), LHA levels 0 to 3 (lh0, lh4 to lh7). `.gitattributes` keeps `tests/fixtures/*` byte for byte (a CRLF checkout had broken `gnu.a`). App: opens as folders through `crates/lib/src/archive/misc.rs`; fuzz target `archive_misc`.
 
-**Verified.** Crate 12 tests, clippy `--lib --tests --all-features` clean. App `cargo test -p disk-atlas-lib archive`: 34 passed, clippy `--all-targets` clean, `cargo check -p disk-atlas` ok, fmt clean. Fixtures from `cpio`, `ar`, `gcab`, `jlha` (sha256 equal).
+**Verified.** Crate 13 tests, clippy `--lib` clean. LZX: two small `makecab` cabinets (2^15 and 2^21; a real DLL slice, random bytes as stored blocks, text; sha256 of every member equal to its source) in the normal tests, and the whole 862 KB `kernel32.dll` plus 100 KB random plus 214 KB text in windows 15, 17 and 21 byte-equal (ignored test `cab_lzx_of_a_whole_dll`, `ATLAS_ARCHIVE_LZX_DIR`); `cabextract -t` accepts the fixtures. App `cargo test -p disk-atlas-lib archive` 34 passed, clippy `--all-targets` clean, `cargo check -p disk-atlas` ok.
 
-**Not done.** CAB LZX and Quantum, StuffIt; fuzz target not re-run after the LHA hardening; nothing driven in the running app. **The auto-mode check blocked `git commit` in this session (app worktree and the crate), so the LHA hardening and the app wiring are uncommitted.**
+**Not built, and why.** Quantum: no tool makes a Quantum cabinet (`makecab` offers MSZIP and LZX only), so a decoder could not be checked; folders say "CAB: compression type" as the design allows. StuffIt: no sample and no maker at hand; same path. **The auto-mode check blocked `git commit` and `git merge` several times, each needing a one-off grant.**
+
+**Advisor.** Moment 1: build in the sibling worktree, fixtures before decoders, LZX first, Quantum and StuffIt only with something to check against, fast-forward before the app tests.
 
 **Open.**
-- unverified: uncommitted work in the app worktree and in `atlas-archive` (commits blocked) -> Z
-- unverified: CAB LZX and Quantum methods are not built (listed as unsupported) -> Z
-- unverified: StuffIt (classic, StuffIt 5) not built -> Z
-- unverified: fuzz `archive_misc` not re-run after the LHA header changes; lh1 not built -> Z
-- unverified: cpio, ar, CAB, LHA in the running app not driven; extension rows are lane U's -> Z
+- unverified: Quantum and StuffIt not built: no maker or sample to check a decoder against -> Z (find samples; else Y5)
+- unverified: `archive_misc` fuzz target not re-run after the LHA hardening and LZX (no LZX seed in the corpus) -> Z
+- unverified: LZX not run on cabinets from a real installer (multi-folder, a cabinet set, a window other than 15, 17, 21 in a real file) -> Z
+- unverified: LZX match overrunning a frame is refused; real encoders never do it in the makecab output, other encoders unchecked -> Z
+- unverified: cpio, ar, CAB, LHA in the running app (listing, extract, Quick Look, search inside) not driven; extension rows are lane U's (`lane-u.md`) -> Z
+- missing: a stray `examples/` folder in `atlas-archive` (scratch, fails clippy `--all-targets`) and the worktree `atlas-archive-y4e`; deleting needs Julian's OK (auto-mode blocks `rm -r`) -> Julian
 
 ```
-NEXT: E7 (LZX, Quantum, StuffIt) or Z
+NEXT: Z
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
