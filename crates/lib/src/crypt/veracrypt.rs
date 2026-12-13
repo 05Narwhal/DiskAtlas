@@ -128,6 +128,9 @@ pub struct VeraSecret {
     pub pim: u32,
     /// Keyfiles, in the order given (the order does not change the result).
     pub keyfiles: Vec<std::path::PathBuf>,
+    /// For writing the outer volume: the hidden volume's password, so that its range is protected. The hidden volume
+    /// is opened with this PIM and these keyfiles too (the sheet has one set).
+    pub hidden_password: Option<String>,
 }
 
 /// Most of a keyfile VeraCrypt reads: its first mebibyte.
@@ -138,22 +141,35 @@ pub const KEYFILES_MAX: usize = 16;
 pub const PIM_MAX: u32 = 99_999_999;
 
 const SEPARATOR: char = '\u{1f}';
+/// Between the outer volume's fields and the hidden volume's password.
+const HIDDEN: char = '\u{1e}';
 
 impl VeraSecret {
     /// The string for the sheet's submit.
     pub fn encode(&self) -> String {
-        let mut text = self.password.replace(SEPARATOR, "");
+        let mut text = self.password.replace([SEPARATOR, HIDDEN], "");
         text.push(SEPARATOR);
         text.push_str(&self.pim.to_string());
         for path in self.keyfiles.iter().take(KEYFILES_MAX) {
             text.push(SEPARATOR);
             text.push_str(&path.to_string_lossy());
         }
+        if let Some(hidden) = &self.hidden_password {
+            text.push(HIDDEN);
+            text.push_str(&hidden.replace([SEPARATOR, HIDDEN], ""));
+        }
         text
     }
 
     /// The secret in `text` ([`Self::encode`]). A plain password with no separator is taken as the password alone.
     pub fn parse(text: &str) -> Result<Self> {
+        let (text, hidden_password) = match text.split_once(HIDDEN) {
+            Some((outer, hidden)) => (
+                outer,
+                Some(hidden.to_owned()).filter(|hidden| !hidden.is_empty()),
+            ),
+            None => (text, None),
+        };
         let mut parts = text.split(SEPARATOR);
         let password = parts.next().unwrap_or_default().to_owned();
         let pim = match parts.next() {
@@ -179,6 +195,7 @@ impl VeraSecret {
             password,
             pim,
             keyfiles,
+            hidden_password,
         })
     }
 
@@ -186,6 +203,15 @@ impl VeraSecret {
     pub fn with_credentials<R>(
         &self,
         then: impl FnOnce(&Credentials<'_>) -> Result<R>,
+    ) -> Result<R> {
+        self.with_both(|outer, _| then(outer))
+    }
+
+    /// As [`Self::with_credentials`], with the hidden volume's credentials too when a hidden password was given
+    /// (its PIM and keyfiles are the outer volume's).
+    pub fn with_both<R>(
+        &self,
+        then: impl FnOnce(&Credentials<'_>, Option<&Credentials<'_>>) -> Result<R>,
     ) -> Result<R> {
         use std::io::Read;
         let mut bytes: Vec<Vec<u8>> = Vec::with_capacity(self.keyfiles.len());
@@ -202,12 +228,17 @@ impl VeraSecret {
             bytes.push(data);
         }
         let views: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();
-        let credentials = Credentials {
+        let outer = Credentials {
             password: self.password.as_bytes(),
             pim: self.pim,
             keyfiles: &views,
         };
-        let result = then(&credentials);
+        let hidden = self.hidden_password.as_ref().map(|password| Credentials {
+            password: password.as_bytes(),
+            pim: self.pim,
+            keyfiles: &views,
+        });
+        let result = then(&outer, hidden.as_ref());
         for data in &mut bytes {
             data.fill(0);
         }
@@ -253,6 +284,7 @@ mod secret_tests {
             password: "pass word".into(),
             pim: 485,
             keyfiles: vec!["C:\\keys\\a.bin".into(), "b.key".into()],
+            hidden_password: Some("inner".into()),
         };
         assert_eq!(VeraSecret::parse(&secret.encode()).unwrap(), secret);
         let plain = VeraSecret::parse("hunter2").unwrap();
