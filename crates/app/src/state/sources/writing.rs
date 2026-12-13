@@ -2246,7 +2246,8 @@ impl Sources {
                     this.write_busy.remove(one);
                 }
                 // Cancelled while the key was derived: the volume is given back as it was.
-                let wanted = request.is_none_or(|request| this.unlock_request == request);
+                let wanted = request
+                    .is_none_or(|request| this.unlock_request == request && experimental_on(cx));
                 match opened {
                     Ok(opened) if wanted => {
                         this.volume_ask = None;
