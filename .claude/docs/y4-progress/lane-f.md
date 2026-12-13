@@ -220,7 +220,11 @@ impl AppendPlan {
 }
 // Building one (the change list is recorded on this value, nothing is written until `plan`):
 pub fn mount_append(source: Arc<dyn BlockSource>, last_recorded: u64, next_writable: u64, end: u64) -> Result<UdfAppend>; // BUILT (X7 session 2): `next_writable` must be above `last_recorded`; `end` = the disc's last usable sector + 1; both VAT forms (2.00+, and 1.50: plain entries of file type 0; session 6)
-pub fn new_volume(spec: &NewVolume) -> Result<UdfAppend>;   // NEXT, not built: a blank disc: media (cdr, dvdr, bdr), sector size, capacity, label; its plan starts at sector 0 of the track
+// BUILT (X7 session 7): a blank disc. `NewVolume { media: BlankMedia (CdR | DvdR | BdR), label, sectors (the track's usable sectors), write_unit: Option<u32>, min_end, time, set_id }`;
+pub fn new_volume(spec: &NewVolume) -> Result<BlankVolume>;  // `BlankVolume { plan (sector 0 .. the first VAT, the VAT as the last sector of a write unit; commit = that sector), write_unit, partition_start, sectors }`
+impl BlankVolume { pub fn open(&self) -> Result<UdfAppend>; }   // the new volume opened for changes as if the plan was on the disc, the write unit set
+impl AppendPlan { pub fn then(self, next: AppendPlan) -> Result<AppendPlan>; }   // a first burn = `blank.plan.clone().then(blank.open()?.. changes ..plan()?)`: one stream from sector 0, committed where `next` commits
+pub fn is_unfinished_disc(&Error) -> bool;   // a disc whose volume is laid out but has no VAT yet (a first burn cut before it): `mount_recorded` answers Error::Unsupported(UNFINISHED_DISC); a VAT that exists but is not whole stays Corrupt
 impl UdfAppend {
     // BUILT: create_dir(parent: NodeId, name, &NewTimes) -> NodeId; create_file(parent, name, Arc<dyn BlockSource>, len, &NewTimes) -> NodeId; volume() -> &Udf (the disc as it is)
     // BUILT (X7 session 4), all by name or node of the disc as it is, and all on the same change list as the creates:
@@ -230,6 +234,8 @@ impl UdfAppend {
     // A node made by this list can be overwritten, renamed (by name), removed; a node removed by the list is NotFound afterwards.
     // A refusal (NotFound, AlreadyExists, NotEmpty, IsADirectory, a folder into itself) leaves the list as it was.
     // `volume()` is the disc, not the list: look names up there, not for what the list made (use the NodeIds the creates returned).
+    // BUILT (X7 session 7): the write unit. `mount_append(..)?.with_write_unit(sectors)` (default 1, an image; the builder lane F landed on `atlas-udf` `main` at the same time, kept): the plan is padded with zeros so that **`commit_sector` (the flush point) and `end_sector` are both multiples of it** and the VAT is the unit's last sector: a drive pads a partly written unit when it is flushed and then writes only at its next unit, so F7 flushes at `commit_sector` as the contract says and it is on a boundary (a blank volume's plan too: `commit_sector` is the unit holding the file set descriptor, the root and the VAT). A CD-R's first track is at least 300 sectors (`BlankMedia::min_track()`, applied by `new_volume`). F7: CD-R 1, DVD-R / DVD+R 16, BD-R 32 (`BlankMedia::write_unit()`, = atlas-optical's `Media::blocking()`); the next plan starts at the previous `end_sector`.
+    pub fn with_write_unit(self, sectors: u32) -> Self;
     pub fn plan(self) -> Result<AppendPlan>;
 }
 ```
