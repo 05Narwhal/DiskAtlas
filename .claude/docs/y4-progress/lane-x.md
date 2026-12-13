@@ -516,6 +516,8 @@ Done (engine, `atlas-udf` `y4-x`, fast-forwarded into `main` after the last comm
 - **Fuzz**: `udf_append` picks a unit of 1, 16 or 32 from its volume byte and asserts the commit and the end of the plan sit on it: **164 096 runs in 621 s, no finding** (`fuzz-append7b.log`, on the merged code; an earlier run on my own padding, 167 241 runs, found nothing either); negative control: with the commit's lead padding removed the target crashes in under 90 seconds (`fuzz-ctl7.log`). The builder reads no disc byte, so `new_volume` has no fuzz target.
 - Gates: `atlas-udf` `cargo test --release --all-features` 78 pass, 9 ignored, doctest 1 pass (349 s, on the rebased code); clippy `--all-targets --all-features -D warnings` and `--lib` with no features clean; fmt clean (the fuzz crate too). `atlas-udf` `main` is at `1cae174` (fast-forwarded). The app (code unchanged): `cargo check --workspace --all-targets` clean, `cargo test -p disk-atlas-lib --lib udf` 5 pass. The app shows an `Unsupported` mount error as it is (no special case): F8 must call `atlas_udf::is_unfinished_disc` to say "unfinished disc".
 
+- **Fixed on Julian's "Fix now" (e1213153929115):** `atlas-udf`'s CHANGELOG has an "Unreleased (Y4: the writers)" entry for the writers, `new_volume`, the write unit and the unfinished-disc answer (`atlas-udf` `main` at `139f6e0`). The release version number and date are Z's.
+
 **The VAT row passes the release bar** (engine, on images and the emulated drive's rules): every operation kind (create file, create folder, overwrite, rename and move, remove) and a new volume leave an image our `check_append` and the kernel (read-only mount with `lastblock`, `udfinfo`) both pass; a crash cut at every sector of each operation kind (and of a first burn) opens the disc as the old or the new tree, the check clean; the `udf_append` fuzz ran 10 minutes (twice this lane) with no finding; reading back gives exactly the files written. What is **not** the bar and stays open is below (hand-checks on Windows and a real burner; the app's drive is F8's).
 
 **Open.**
@@ -530,7 +532,6 @@ Done (engine, `atlas-udf` `y4-x`, fast-forwarded into `main` after the last comm
 - unverified: `check` (in-place) does not verify FID tag locations, the head-in-one-sector rule or the multiple-of-4 implementation-use length of records other systems made (any new rule run first against every reference volume as a control) -> X7
 - unverified: a metadata partition whose mirror holds its own copy, a second integrity descriptor in the extent and the "metadata partition full" message are refused or written, not exercised -> X7
 - unverified: a file larger than about 114 GB needs more long ADs than one entry holds (the plan fails cleanly); not exercised; a folder of 100 000 names was not timed (each in-place operation opens and closes the volume) -> X7
-- missing: `atlas-udf`'s CHANGELOG has no entry for the writers or `new_volume` (it stops at 26.0.2-a) -> Z (the release text)
 - unverified: how Windows reads data recorded through long ADs into the physical partition (no write-once image mounts there) -> hand-check
 - unverified: no Windows 2.60 volume and no `mkudffs` 2.50 or 2.60 volume with a metadata partition -> hand-check
 - unverified: the sidebar mark keyed by source id is not driven in the app; Delete to the bin on a UDF volume in the running app -> Z
