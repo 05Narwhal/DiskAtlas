@@ -27,9 +27,9 @@ pub const MAX_OPEN_ARCHIVES: usize = 8;
 
 /// File name endings the app tries to open as an archive. The engine's `detect` decides for
 /// real; this only keeps a double-click on a `.txt` from reading the file.
-const EXTENSIONS: [&str; 15] = [
+const EXTENSIONS: [&str; 18] = [
     ".zip", ".7z", ".rar", ".tar", ".tgz", ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tbz2",
-    ".txz", ".gz", ".bz2", ".xz", ".zst",
+    ".txz", ".gz", ".bz2", ".xz", ".zst", ".cpio", ".a", ".cab",
 ];
 
 /// True when `name` ends like an archive the engine reads.
@@ -54,9 +54,9 @@ pub fn eviction_choice(open: &[(SourceId, u64)], in_use: &[SourceId]) -> Option<
 
 /// Endings taken off an archive's name to make the folder an extract creates. The compound ones
 /// come first, so `a.tar.gz` gives `a`, not `a.tar`.
-const STEM_ENDINGS: [&str; 15] = [
+const STEM_ENDINGS: [&str; 18] = [
     ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tgz", ".tbz2", ".txz", ".zip", ".7z", ".rar",
-    ".tar", ".gz", ".bz2", ".xz", ".zst",
+    ".tar", ".gz", ".bz2", ".xz", ".zst", ".cpio", ".a", ".cab",
 ];
 
 /// The name of the folder an extract makes for the archive file `name`: the name without its

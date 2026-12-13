@@ -540,6 +540,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-archive"
+version = "26.1.0-a"
+dependencies = [
+ "atlas-fs-core",
+ "miniz_oxide 0.8.9",
+]
+
+[[package]]
 name = "atlas-bitlocker"
 version = "26.0.3-a"
 dependencies = [
@@ -2272,6 +2280,7 @@ version = "26.0.1-alpha"
 dependencies = [
  "atlas-affs",
  "atlas-apfs",
+ "atlas-archive",
  "atlas-bitlocker",
  "atlas-btrfs",
  "atlas-corestorage",

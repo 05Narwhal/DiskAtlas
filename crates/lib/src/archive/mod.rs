@@ -41,6 +41,7 @@ use crate::io::block::{BlockSource, MemSource};
 
 mod cache;
 mod index;
+mod misc;
 #[cfg(feature = "rar")]
 #[allow(unsafe_code)] // the libarchive FFI; every site has a SAFETY comment
 mod rar;
@@ -80,6 +81,12 @@ pub enum ArchiveFormat {
     Bz2,
     Xz,
     Zst,
+    /// cpio (newc, crc, odc, binary), through `atlas-archive`.
+    Cpio,
+    /// ar (GNU and BSD), through `atlas-archive`.
+    Ar,
+    /// Microsoft Cabinet, through `atlas-archive`.
+    Cab,
 }
 
 impl ArchiveFormat {
@@ -98,6 +105,9 @@ impl ArchiveFormat {
             Self::Bz2 => "bz2",
             Self::Xz => "xz",
             Self::Zst => "zst",
+            Self::Cpio => "cpio",
+            Self::Ar => "ar",
+            Self::Cab => "cab",
         }
     }
 
@@ -107,7 +117,13 @@ impl ArchiveFormat {
             Self::TarBz2 | Self::Bz2 => Some(Codec::Bzip2),
             Self::TarXz | Self::Xz => Some(Codec::Xz),
             Self::TarZst | Self::Zst => Some(Codec::Zstd),
-            Self::Zip | Self::SevenZ | Self::Rar | Self::Tar => None,
+            Self::Zip
+            | Self::SevenZ
+            | Self::Rar
+            | Self::Tar
+            | Self::Cpio
+            | Self::Ar
+            | Self::Cab => None,
         }
     }
 }
@@ -303,6 +319,12 @@ pub fn detect(head: &[u8], name_hint: &str) -> Option<ArchiveFormat> {
     if head.starts_with(RAR4_MAGIC) || head.starts_with(RAR5_MAGIC) {
         return Some(ArchiveFormat::Rar);
     }
+    if head.starts_with(b"MSCF") && atlas_archive::cab::sniff(head) {
+        return Some(ArchiveFormat::Cab);
+    }
+    if atlas_archive::ar::sniff(head) {
+        return Some(ArchiveFormat::Ar);
+    }
     let codec = if head.starts_with(&[0x1f, 0x8b]) {
         Codec::Gzip
     } else if head.starts_with(b"BZh") && head.get(3).is_some_and(|b| (b'1'..=b'9').contains(b)) {
@@ -312,7 +334,10 @@ pub fn detect(head: &[u8], name_hint: &str) -> Option<ArchiveFormat> {
     } else if head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
         Codec::Zstd
     } else {
-        return (tar_like(head, &name)).then_some(ArchiveFormat::Tar);
+        if tar_like(head, &name) {
+            return Some(ArchiveFormat::Tar);
+        }
+        return atlas_archive::cpio::sniff(head).then_some(ArchiveFormat::Cpio);
     };
     let (tar, single) = match codec {
         Codec::Gzip => (ArchiveFormat::TarGz, ArchiveFormat::Gz),
@@ -407,6 +432,9 @@ impl ArchiveFs {
                     "RAR support was not built (feature `rar`)",
                 ));
             }
+            ArchiveFormat::Cpio | ArchiveFormat::Ar | ArchiveFormat::Cab => {
+                misc::list(&shared, format)?
+            }
             ArchiveFormat::Tar => tar::list(&shared, None)?,
             ArchiveFormat::TarGz
             | ArchiveFormat::TarBz2
@@ -495,7 +523,7 @@ impl FileSystem for ArchiveFs {
         info.format = Some(self.format.name());
         // Zip keeps MS-DOS times on the creator's clock (`zip::timestamp` reads them as UTC);
         // tar and 7z keep UTC, and libarchive turns RAR's into UTC.
-        info.local_times = matches!(self.format, ArchiveFormat::Zip);
+        info.local_times = matches!(self.format, ArchiveFormat::Zip | ArchiveFormat::Cab);
         info
     }
 

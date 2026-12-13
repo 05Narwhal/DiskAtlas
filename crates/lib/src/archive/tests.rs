@@ -977,3 +977,63 @@ mod rar {
         );
     }
 }
+
+fn misc_fixture(name: &str) -> Vec<u8> {
+    std::fs::read(format!(
+        "{}/src/archive/fixtures/misc/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
+}
+
+/// `a.txt` is "hello archive\n" in every fixture of the E7 set.
+#[test]
+fn cpio_ar_and_cab_open_as_folders() {
+    for (name, format, root_files) in [
+        ("newc.cpio", ArchiveFormat::Cpio, "a.txt"),
+        ("gnu.a", ArchiveFormat::Ar, "a.txt"),
+        ("mszip.cab", ArchiveFormat::Cab, "a.txt"),
+    ] {
+        let bytes = misc_fixture(name);
+        assert_eq!(
+            detect(&bytes[..bytes.len().min(65536)], name),
+            Some(format),
+            "{name}"
+        );
+        let fs = open_bytes(bytes, name).unwrap();
+        assert_eq!(fs.format(), format);
+        assert_eq!(
+            read_path(&fs, root_files).unwrap(),
+            b"hello archive\n",
+            "{name}"
+        );
+        // big.txt is over 64 KiB: past one MSZIP block, so it needs the history.
+        let big = read_path(&fs, "big.txt").unwrap();
+        assert!(big.len() > 60_000, "{name}");
+        assert_eq!(read_path(&fs, "empty.bin").unwrap(), b"", "{name}");
+    }
+    // The newc fixture has a folder, a link and a hard link.
+    let fs = open_bytes(misc_fixture("newc.cpio"), "x.cpio").unwrap();
+    assert!(paths(&fs).contains(&"sub/".to_owned()));
+    assert_eq!(
+        read_path(&fs, "sub/b.txt").unwrap(),
+        b"second file in a folder\n"
+    );
+    assert_eq!(read_path(&fs, "hard.txt").unwrap(), b"hello archive\n");
+}
+
+#[test]
+fn cut_cpio_ar_and_cab_return_errors_not_panics() {
+    for name in ["newc.cpio", "gnu.a", "mszip.cab"] {
+        let bytes = misc_fixture(name);
+        let mut at = 0;
+        while at < bytes.len() {
+            if let Ok(fs) = open_bytes(bytes[..at].to_vec(), name) {
+                for p in paths(&fs) {
+                    let _ = read_path(&fs, &p);
+                }
+            }
+            at += if at < 400 { 1 } else { 2999 };
+        }
+    }
+}

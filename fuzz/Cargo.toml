@@ -183,6 +183,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "archive_misc"
+path = "fuzz_targets/archive_misc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "archive_7z"
 path = "fuzz_targets/archive_7z.rs"
 test = false
