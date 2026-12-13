@@ -132,7 +132,7 @@ fn sample_cut(inner: Inner, op: &str, mode: CutMode, after: u64, image: &[u8]) {
     let format = match inner {
         Inner::Fat32 => "fat32",
         Inner::ExFat => "exfat",
-        Inner::Ext => "ext",
+        Inner::Ext | Inner::ExtGroups => "ext",
         Inner::Ntfs => "ntfs",
     };
     let name = format!("vc-cut-{format}-{op}-{mode:?}-{after}");
@@ -512,6 +512,88 @@ fn veracrypt_write_on_images() {
         );
         std::fs::write(dst.with_extension("expect.json"), json).unwrap();
     }
+}
+
+/// Y4 C5 outside check of hidden-volume protection: a copy of C0's `hidden.hc` (a FAT outer volume
+/// with a hidden volume behind it) written through `mount_veracrypt_protected_writable` until the
+/// protection refuses a write, for `y4-c\scripts\c5-hidden-check.sh` (real VeraCrypt maps the hidden
+/// volume of the copy and of the original: the same SHA-256; the outer files read back and check clean).
+#[test]
+#[ignore = "writes a copy of C0's hidden.hc: needs Y4_C5_VC and Y4_C5_OUT"]
+fn veracrypt_protected_write_on_a_copy() {
+    use crate::fs::NewTimes;
+    use sha2::{Digest, Sha256};
+    use std::ops::ControlFlow;
+
+    let (Some(images), Ok(out)) = (dir(), std::env::var("Y4_C5_OUT")) else {
+        return;
+    };
+    let folder = std::path::Path::new(&out).join("hidden");
+    std::fs::create_dir_all(&folder).unwrap();
+    let dst = folder.join("hidden.hc");
+    std::fs::copy(images.join("hidden.hc"), &dst).expect("copies the container");
+    let hidden = Credentials {
+        password: b"hidden horse battery staple 43",
+        pim: 1,
+        keyfiles: &[],
+    };
+    let target = Arc::new(crate::io::file::FileTarget::open(&dst).expect("opens the copy"));
+    let fs = mount_veracrypt_protected_writable(target, &creds(), &hidden, &Options::default(), 0)
+        .unwrap();
+    let w = fs.writer().expect("a writer");
+    let times = NewTimes::default();
+    let mut files = Vec::new();
+    let mut refused = None;
+    for i in 0..400 {
+        let data: Vec<u8> = (0..100_000usize)
+            .map(|k| (k as u8).wrapping_mul(31).wrapping_add(i as u8))
+            .collect();
+        let name = format!("f{i}.bin");
+        match w.create_file(
+            fs.root(),
+            &name,
+            &mut &data[..],
+            data.len() as u64,
+            &times,
+            &mut |_| ControlFlow::Continue(()),
+        ) {
+            Ok(_) => {
+                let hex: String = Sha256::digest(&data)
+                    .iter()
+                    .map(|x| format!("{x:02x}"))
+                    .collect();
+                files.push(format!(
+                    "{{ \"path\": \"{name}\", \"size\": {}, \"sha256\": \"{hex}\" }}",
+                    data.len()
+                ));
+            }
+            Err(e) => {
+                refused = Some(e.to_string());
+                break;
+            }
+        }
+    }
+    let _ = w.close();
+    drop(fs);
+    std::fs::write(
+        folder.join("refusal.txt"),
+        format!(
+            "{} files written, then: {}\n",
+            files.len(),
+            refused
+                .as_deref()
+                .unwrap_or("(no write was refused: the outer volume did not fill)")
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        folder.join("hidden.expect.json"),
+        format!(
+            "{{\n  \"name\": \"c5-hidden\",\n  \"format\": \"fat\",\n  \"unit\": \"C5\",\n  \"files\": [\n    {}\n  ]\n}}\n",
+            files.join(",\n    ")
+        ),
+    )
+    .unwrap();
 }
 
 /// Y4 C5, system encryption: the drive `c5-make-sysenc.py` made (an MBR drive, a FAT16 partition at 1 MiB, SHA-512,

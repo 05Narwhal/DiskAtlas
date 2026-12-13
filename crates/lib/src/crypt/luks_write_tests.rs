@@ -41,6 +41,9 @@ pub(super) enum Inner {
     ExFat,
     /// ext4 with 4 KiB blocks and a journal (`atlas-ext`'s packed `j4k`).
     Ext,
+    /// ext4 with three block groups (`atlas-ext`'s `j8`, 24 MiB, 1 KiB blocks, journal v3): a backup
+    /// superblock sits in the second group, so a torn primary one is repaired by `e2fsck`.
+    ExtGroups,
     /// A real `mkntfs` volume of 8 MiB, from `Y4_C5_IMAGES\ntfs-8m.img` (ignored tests only).
     Ntfs,
 }
@@ -51,6 +54,7 @@ impl Inner {
             Self::Fat32 => atlas_fat::test_volume::standard(atlas_fat::boot::FatKind::Fat32).image,
             Self::ExFat => atlas_exfat::test_volume::blank(4096, 2048),
             Self::Ext => atlas_ext::test_image::fixture("j4k"),
+            Self::ExtGroups => atlas_ext::test_image::fixture("j8"),
             Self::Ntfs => std::fs::read(
                 std::path::Path::new(&std::env::var("Y4_C5_IMAGES").expect("Y4_C5_IMAGES"))
                     .join("ntfs-8m.img"),
@@ -63,7 +67,7 @@ impl Inner {
         match self {
             Self::Fat32 => Content::Fat,
             Self::ExFat => Content::ExFat,
-            Self::Ext => Content::Ext,
+            Self::Ext | Self::ExtGroups => Content::Ext,
             Self::Ntfs => Content::Ntfs,
         }
     }
@@ -81,7 +85,7 @@ impl Inner {
             Self::ExFat => of(atlas_exfat::write::check(source)?),
             // The ext writer's own judge: open for writing on a copy (which replays the journal) and
             // run the allocation check (bitmaps, free counts, every inode's blocks).
-            Self::Ext => {
+            Self::Ext | Self::ExtGroups => {
                 let mut bytes = vec![0u8; usize::try_from(source.len()).unwrap_or(0)];
                 source.read_at(0, &mut bytes)?;
                 let copy = Arc::new(MemTarget::new(bytes));
@@ -114,7 +118,7 @@ impl Inner {
         Ok(match self {
             Self::Fat32 => Arc::new(atlas_fat::mount(source)?),
             Self::ExFat => Arc::new(atlas_exfat::mount(source)?),
-            Self::Ext => Arc::new(atlas_ext::mount(source)?),
+            Self::Ext | Self::ExtGroups => Arc::new(atlas_ext::mount(source)?),
             Self::Ntfs => Arc::new(atlas_ntfs::mount(source)?),
         })
     }
@@ -123,23 +127,42 @@ impl Inner {
 /// With `Y4_C5_CUTS` set to a folder: a sample of the cut images (a few cut points of three operations
 /// on one LUKS2 fixture) with an `expect.json` each, for `y4-c\scripts\c5-luks-check.sh` (the outside
 /// checker on what a cut leaves, with the documented replay).
-fn sample_cut(fixture: &str, inner: Inner, op: &str, mode: CutMode, after: u64, image: &[u8]) {
+fn sample_cut(
+    fixture: &str,
+    inner: Inner,
+    op: &str,
+    mode: CutMode,
+    after: u64,
+    image: &[u8],
+    superblock_write: bool,
+) {
     let Ok(dir) = std::env::var("Y4_C5_CUTS") else {
         return;
     };
-    if fixture != "luks2_pbkdf2"
-        || !["create-empty", "rename-in-place", "many-files"].contains(&op)
-        || ![0, 2, 5, 9].contains(&after)
-    {
+    // On the volume with a backup superblock: every torn cut of a superblock write (the case the
+    // sample would otherwise miss), of every operation, on any fixture.
+    let wanted = if matches!(inner, Inner::ExtGroups) {
+        mode == CutMode::TearSector && superblock_write
+    } else {
+        fixture == "luks2_pbkdf2"
+            && ["create-empty", "rename-in-place", "many-files"].contains(&op)
+            && [0, 2, 5, 9].contains(&after)
+    };
+    if !wanted {
         return;
     }
     let format = match inner {
         Inner::Fat32 => "fat32",
         Inner::ExFat => "exfat",
-        Inner::Ext => "ext",
+        Inner::Ext | Inner::ExtGroups => "ext",
         Inner::Ntfs => "ntfs",
     };
-    let name = format!("cut-{format}-{op}-{mode:?}-{after}");
+    // The fixture is part of the name of the ext-with-a-backup cuts (two fixtures keep every torn one).
+    let name = if matches!(inner, Inner::ExtGroups) {
+        format!("cut-extg-{fixture}-{op}-{mode:?}-{after}")
+    } else {
+        format!("cut-{format}-{op}-{mode:?}-{after}")
+    };
     let base = std::path::Path::new(&dir).join(&name);
     std::fs::write(base.with_extension("img"), image).expect("writes the cut image");
     std::fs::write(
@@ -300,7 +323,7 @@ pub(super) fn judge_plain(
     // ext writes a new file in two transactions (the name and inode, then the data in as many as it
     // takes), and an overwrite replaces data in place: every path an operation changes may be
     // missing, empty or partly written. What it does not touch must be exactly as before.
-    if matches!(inner, Inner::Ext) {
+    if matches!(inner, Inner::Ext | Inner::ExtGroups) {
         let (before, after) = (op.before(), op.after());
         let changed: std::collections::BTreeSet<&String> = before
             .0
@@ -343,7 +366,7 @@ fn cut_everywhere(fixtures: &[&str], inners: &[Inner]) -> usize {
             let own = own_names(fixture, inner);
             for op in ops::standard(4096).into_iter().filter(|op| !op.heavy) {
                 let image = prepared(fixture, inner, &op);
-                let sb_writes = if matches!(inner, Inner::Ext) {
+                let sb_writes = if matches!(inner, Inner::Ext | Inner::ExtGroups) {
                     superblock_writes(&image, &op)
                 } else {
                     Vec::new()
@@ -366,7 +389,15 @@ fn cut_everywhere(fixtures: &[&str], inners: &[Inner]) -> usize {
                             result
                         },
                         &mut |after, image| {
-                            sample_cut(fixture, inner, op.name, mode, after, image);
+                            sample_cut(
+                                fixture,
+                                inner,
+                                op.name,
+                                mode,
+                                after,
+                                image,
+                                sb_writes.contains(&after),
+                            );
                             match judge(inner, &op, &own, image) {
                                 // The ext writer's own exposure: a torn in-place superblock write.
                                 Err(e)
@@ -402,6 +433,15 @@ fn the_standard_operations_survive_a_cut_anywhere_under_luks() {
         &[Inner::Fat32, Inner::ExFat, Inner::Ext],
     );
     eprintln!("{cuts} cuts, every one judged clean");
+}
+
+/// ext with a backup superblock (`j8`, three groups) inside LUKS: the torn superblock cuts that a
+/// one-group volume cannot recover from are kept (`Y4_C5_CUTS`) for `e2fsck` in WSL, which takes the backup.
+#[test]
+#[allow(clippy::print_stderr)]
+fn ext_with_a_backup_superblock_survives_a_cut_anywhere_under_luks() {
+    let cuts = cut_everywhere(&["luks2_pbkdf2", "luks2_argon2"], &[Inner::ExtGroups]);
+    eprintln!("{cuts} cuts, ext with three groups inside LUKS, every one judged clean");
 }
 
 /// `luks2_argon2` is the packed fixture with 4096-byte sectors (`make_fixtures.sh`): a write of a
