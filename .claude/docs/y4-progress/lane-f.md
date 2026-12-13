@@ -315,3 +315,27 @@ The unit is larger than one session (the advisor planned it in three slices, eac
 NEXT: F7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F7 -Resume)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## F7: `atlas-optical`, slice 2 part 1 (2026-12-13), PARTLY DONE: the burn session, the cut table, the unit-aligned plan
+
+Done (committed: `atlas-optical` `y4-f` `810cb9a`, fast-forwarded into `main`; `atlas-udf` branch `y4-f` in the new sibling worktree `atlas-udf-y4f`, fast-forwarded into `main`; no trailer in any commit):
+
+- **`burn(drive, BurnOptions, produce)`** (`src/burn.rs`), plan-agnostic: `produce` gets the most blocks per chunk and a sink taking `(first block, whole blocks, commit)`, the shape of `atlas-udf`'s `Chunk`, so `atlas-optical` has no `atlas-udf` dependency. Order: lock the tray (`TrayLock`, unlocked on every exit), SET CD SPEED to the maximum (a refusal is ignored), write parameters (`write_params_for`: burn-free on, multi-session 3, write type per media, fixed packet for CD-RW), chunks in `max_transfer`, **before the first commit chunk SYNCHRONIZE CACHE and a re-read of the next writable address: a different address is `Error::Misaligned` and nothing of the commit is written** (the open question to lane X is now a clear failure, not a misplaced VAT), then sync, CLOSE TRACK, and the session only for "Finish disc". Write-once streams must be contiguous from the next writable address; overwrite media start and end on a write unit.
+- Item 0 of slice 1: **Track Mode derived from the write type** (4 for track at once, 5 for packet and incremental; no longer 1). **WRITE (12) is not added**: WRITE (10) moves up to 65535 blocks, and `max_transfer` bounds every command far below that; a drive that wants (12) for a 32-bit count has no use here.
+- **A cut mid-unit** leaves the unit **half old, half new = unreadable** on the emulated drive (MEDIUM ERROR 3/11/00 on a read that touches it; a whole rewrite mends it; on write-once media it still uses up the space). The slice 1 cut test that read through such units is replaced by the table below.
+- Tests (`tests/burn.rs`, 7; with the 10 unit and 9 emulator tests all pass; clippy `--all-targets --features testkit,fuzzing` and `--lib` clean): a burn on **DVD+R, DVD+RW, DVD-RW, DVD-RAM and BD-RE** reads back and frees the tray; a commit the flush would move is refused with the numbers; a failed write frees the tray on every media; a gap, an off-unit write and a burn past the end are refused; **a cut before every command (18 per burn) with four fates (none, all, 3 blocks, a unit and 5 blocks) on each of the five media: never the commit readable without its earlier chunks, the next address on a unit boundary, the disc still writable**.
+- **The unit-aligned plan, in `atlas-udf` (lane X's crate, done here on Julian's "Fix now" for the open item)**: `UdfAppend::with_write_unit(16 | 32)` (default 1, the old plan unchanged): zeros before the commit so it starts on a unit, the VAT table always in blocks of its own (never embedded), zeros between the table and the VAT entry so the entry is the last sector of a unit, so `commit_sector % unit == 0` and `end_sector % unit == 0`, at most two units of zeros. Test `a_unit_aligned_plan_commits_on_a_unit_and_ends_on_one` (all 8 write-once images, units 16 and 32, both VAT forms): the plan writes, `mount_recorded(end - 1)` opens it and finds every file. Clippy `--all-features` and `--lib` clean. **Not run: the rest of `atlas-udf`'s tests after this change** (the full `--lib` run was running when the session ended; the default `unit == 1` path is the old code except for one `if`).
+
+**Open.**
+- missing: the CD-R, CD-RW, DVD-R and BD-R rules in the emulated drive (link blocks, TAO gaps, reserved tracks, 32-block packets, SRM): `EmulatedDrive::new` still refuses them, so the burn is tested on five media of nine -> F7
+- missing: `DriveTarget: BlockTarget` for overwrite media (read-modify-write of whole units, `set_len` refuses; tests with an unaligned write and a cut between the read and the write) -> F7
+- missing: slice 3 of F7: the Windows, Linux and macOS transports, the burner flag in the device listing (`DeviceInfo` in `windows.rs`, `sysfs.rs`, `mounts.rs`), the crate in the workspace and app `Cargo.toml`, the read-only measurements, the 10-minute `mmc_parse` fuzz run -> F7
+- missing: F8 (the burn in the app) is not started and waits for X7 and B5 -> F8
+- missing: `new_volume` for a blank disc in `atlas-udf`: it needs the `mkudffs --media-type=cdr|dvdr|bdr` layouts measured field by field first (lane X has them dumped under `y4-x\x7\layout-*.txt` and it is the first item of X7's own Open block), too large to be built next to the burner; **it takes `with_write_unit` for its append plans and its first plan must be unit-aligned too** -> X7
+- unverified: after the flush the padded end is the drive's last recorded address, and whether Linux and Windows open a VAT that is the last sector of the padded end (the plan now ends on the unit, so no padding is left to find): MMC-6 as read, not measured on a drive or a kernel; check with `lin-cuts.sh` style images and the WSL kernel once `new_volume` exists -> F7
+- unverified: no real drive was reached (this PC has none); the emulated rules are from MMC-6 as read, including the new "half a unit is unreadable" rule -> F7
+
+```
+NEXT: F7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F7 -Resume)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
