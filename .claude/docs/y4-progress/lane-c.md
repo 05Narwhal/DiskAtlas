@@ -138,9 +138,8 @@ Advisor moment 3 (two calls): reviewed the system-encryption diff, the `atlas-ve
 - unverified: Whirlpool, BLAKE2s and Streebog system-volume iteration counts (from the documentation, no builder here); SHA-512 and SHA-256 are measured -> hand-check
 - unverified: TrueCrypt volumes with Serpent or Twofish cascades have no outside checker (tcplay maps AES only; Julian chose read-back) -> hand-check
 - unverified: VeraCrypt hidden-volume protection against a real VeraCrypt (`--protect-hidden=yes` on our written volume) was not run; our own tests check the refusal and the hidden bytes -> hand-check
-- unverified: the LUKS row's ext column in the release table depends on lane E's call for torn superblocks on one-group volumes (2 of 66 cut images) -> E (note in `lane-e.md`)
+- unverified: a LUKS image with ext4 inside, cut in the middle of the 1 KiB superblock rewrite on a one-group volume (2 of the 66 cut images, `cut-ext-create-empty-TearSector-0` and `cut-ext-rename-in-place-TearSector-0`) cannot be repaired by `e2fsck` or opened by the kernel: lane E decided this in E4 and E5 (no backup on one-group volumes; kept like the kernel, documented in `atlas-ext`'s README), the same bytes on bare ext fail the same way, so the LUKS layer is clean and the LUKS row's ext column follows E's decision; the judge here excuses exactly those cuts -> hand-check (look at the app's refusal on such a cut image, with E's line in `lane-e.md`)
 - unverified: the threaded decrypt and write throughput through the window for LUKS and VeraCrypt (measured in the crates only) -> C6
-- missing: nothing owed from C0, C1 and C4's carried lists besides the items above: the LUKS outside check, ext and NTFS cuts, 4096-byte cuts, the fuzz write path, `Limits` and Argon2 (dfvfs `luks2.raw` admitted), `--integrity` and the VeraCrypt/TrueCrypt engine are done.
 
 NEXT: C6 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane C -Unit C6)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
