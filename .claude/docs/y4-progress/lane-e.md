@@ -485,7 +485,7 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 **Advisor.** Moment 1: build in the sibling worktree, fixtures before decoders, LZX first, Quantum and StuffIt only with something to check against, fast-forward before the app tests.
 
 **Open.**
-- missing: StuffIt methods 6, 8 and 14 (old StuffIt 1.x to 4 and Installer): no spec, sample or maker; they list and say "unsupported" at extraction -> Julian e1213190730e26
+- missing: StuffIt methods 6, 8 and 14 (old StuffIt 1.x to 4 and Installer): no spec, sample or maker; they list and say "unsupported" at extraction; Julian accepted: "Leave unsupported" -> Julian e1213190730e26
 - unverified: StuffIt 5 folder record and parent link come from `unar` accepting a forged archive, not from an archive StuffIt wrote; a real archive with a layout the forgery lacks is an error ("entry without its marker"), not wrong bytes -> Z
 - unverified: `archive_misc` fuzz target not re-run after LHA hardening, LZX, Quantum and StuffIt (WSL setup `~/y4-e-fuzzapp` is stale; seeds for the new formats are in `fuzz/seeds/archive_misc`) -> Z
 - unverified: LZX and Quantum on cabinets from a real installer (multi-folder, a cabinet set, other windows); an LZX match overrunning a frame is refused -> Z
