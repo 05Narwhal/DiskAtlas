@@ -143,3 +143,22 @@ Advisor moment 3 (two calls): reviewed the system-encryption diff, the `atlas-ve
 
 NEXT: C6 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane C -Unit C6)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## C5, session 5 (2026-12-13; the supervisor held the hand-off on "merge, progress")
+
+State found: `y4-c-crypt` was already `dev` (`e3f7a12`) and every `atlas-*-y4c` worktree clean and equal to its `main`; the hold was the missing ordo status and Open items without an owner. Nothing rebuilt. The Open block below is the session 4 block plus the two items it left out: the advisor review gap of the threaded split and the `writable.rs` arms, and the LUKS `--integrity` image (Julian skipped it for Y5 on 2026-12-13; the refusal on edited headers is tested).
+
+**Open.**
+- missing: the unlock sheet's keyfile and PIM fields for VeraCrypt (design §2.3), and the unlock itself as a device in the app (the disk shows locked, sheet, then its file system; VeraCrypt has no signature, so the person says what it is) -> C6
+- missing: Enable writing for LUKS and VeraCrypt in `state/sources/writing.rs` with the confirmation "Writes are encrypted with this volume's key"; for a VeraCrypt volume the hidden-volume-protection choice (outer plus hidden password); for a system drive the confirmation naming a Windows system partition, and the app must pass the **whole drive** (header at drive sector 62, data unit counted from the drive start), not the partition -> C6
+- missing: an advisor review of what moment 3 did not see: the threaded en- and decrypt split in `atlas-luks` and the `Content::Luks` and VeraCrypt arms of `writable.rs` (covered by tests and outside checks, not by a review) -> C6
+- unverified: the threaded decrypt and write throughput through the window for LUKS and VeraCrypt (measured in the crates only) -> C6
+- unverified: a real, fully encrypted Windows system drive (`area_len == volume_size`, the boot loader's header, GPT/UEFI and 4Kn drives; only MBR drives from the documentation were built); the refusal of a partly encrypted drive fails safe -> hand-check
+- unverified: Whirlpool, BLAKE2s and Streebog system-volume iteration counts (documentation only; SHA-512 and SHA-256 measured) -> hand-check
+- unverified: TrueCrypt volumes with Serpent or Twofish cascades have no outside checker (tcplay maps AES only; Julian chose read-back) -> hand-check
+- unverified: VeraCrypt hidden-volume protection against a real VeraCrypt (`--protect-hidden=yes` on our written volume) was not run -> hand-check
+- unverified: LUKS with ext4 inside, cut in the 1 KiB superblock rewrite on a one-group volume (`cut-ext-create-empty-TearSector-0`, `cut-ext-rename-in-place-TearSector-0`) cannot be repaired by `e2fsck`: lane E decided this in E4 and E5, bare ext fails the same way -> hand-check (the app's refusal on such a cut image, with E's line in `lane-e.md`)
+- unverified: no real LUKS `--integrity` image (WSL has no dm-integrity); Julian skipped it for Y5; the refusal is tested on edited headers through both opens -> hand-check
+
+NEXT: C6 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane C -Unit C6)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
