@@ -58,6 +58,8 @@ pub enum Content {
     Ext,
     /// An XFS volume.
     Xfs,
+    /// An F2FS volume.
+    F2fs,
     /// A Btrfs volume.
     Btrfs,
     /// A cramfs image (either byte order, also with the 512-byte pad).
@@ -111,6 +113,7 @@ impl Content {
             Self::Fat => "FAT",
             Self::Ext => "ext",
             Self::Xfs => "XFS",
+            Self::F2fs => "F2FS",
             Self::Btrfs => "Btrfs",
             Self::Cramfs => "cramfs",
             Self::Squashfs => "SquashFS",
@@ -192,6 +195,10 @@ pub static PROBES: &[Probe] = &[
     Probe {
         name: "xfs",
         check: check_xfs,
+    },
+    Probe {
+        name: "f2fs",
+        check: check_f2fs,
     },
     Probe {
         name: "btrfs",
@@ -306,6 +313,9 @@ pub fn mount(source: Arc<dyn BlockSource>, content: Content) -> Result<Option<Mo
             source,
         )?)))),
         Content::Xfs => Ok(Some(Mount::Volume(Arc::new(crate::fs::xfs::mount(
+            source,
+        )?)))),
+        Content::F2fs => Ok(Some(Mount::Volume(Arc::new(crate::fs::f2fs::mount(
             source,
         )?)))),
         Content::Btrfs => Ok(Some(Mount::Volume(Arc::new(crate::fs::btrfs::mount(
@@ -468,6 +478,11 @@ fn check_ext(head: &[u8], _len: u64) -> Option<Content> {
     (le16(head, 1024 + 56)? == 0xEF53).then_some(Content::Ext)
 }
 
+/// F2FS: the superblock at byte 1024 starts with the magic 0xF2F52010 (little-endian).
+fn check_f2fs(head: &[u8], _len: u64) -> Option<Content> {
+    has(head, 1024, &[0x10, 0x20, 0xF5, 0xF2]).then_some(Content::F2fs)
+}
+
 /// XFS: the superblock at byte 0 starts with "XFSB".
 fn check_xfs(head: &[u8], _len: u64) -> Option<Content> {
     has(head, 0, b"XFSB").then_some(Content::Xfs)
@@ -608,6 +623,7 @@ mod tests {
             (Content::Fat, "fat", fat_fixture()),
             (Content::Ext, "ext", fixture(&[(1080, &[0x53, 0xEF])])),
             (Content::Xfs, "xfs", fixture(&[(0, b"XFSB")])),
+            (Content::F2fs, "f2fs", fixture(&[(1024, &[0x10, 0x20, 0xF5, 0xF2])])),
             (Content::Btrfs, "btrfs", fixture(&[(0x10040, b"_BHRfS_M")])),
             (
                 Content::Luks,
@@ -785,6 +801,7 @@ mod tests {
             (Content::Fat, "FAT"),
             (Content::Ext, "ext"),
             (Content::Xfs, "XFS"),
+            (Content::F2fs, "F2FS"),
             (Content::Btrfs, "Btrfs"),
             (Content::Luks, "LUKS"),
             (Content::BitLocker, "BitLocker"),

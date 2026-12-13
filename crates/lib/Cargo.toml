@@ -36,6 +36,7 @@ atlas-ntfs.workspace = true
 atlas-btrfs.workspace = true
 atlas-cramfs.workspace = true
 atlas-squashfs.workspace = true
+atlas-f2fs.workspace = true
 atlas-littlefs.workspace = true
 atlas-affs.workspace = true
 atlas-xfs.workspace = true
@@ -84,6 +85,7 @@ atlas-exfat = { workspace = true, features = ["test-util"] }
 atlas-iso9660 = { workspace = true, features = ["test-util"] }
 atlas-cramfs = { workspace = true, features = ["test-util"] }
 atlas-squashfs = { workspace = true, features = ["test-util"] }
+atlas-f2fs = { workspace = true, features = ["test-util"] }
 atlas-littlefs = { workspace = true, features = ["test-util"] }
 atlas-affs = { workspace = true, features = ["test-util"] }
 atlas-udf = { workspace = true, features = ["test-util"] }

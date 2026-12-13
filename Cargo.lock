@@ -634,6 +634,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-f2fs"
+version = "26.1.0-a"
+dependencies = [
+ "atlas-fs-core",
+ "lz4_flex",
+ "lzokay-native",
+ "zstd",
+]
+
+[[package]]
 name = "atlas-fat"
 version = "26.0.3-a"
 dependencies = [
@@ -2307,6 +2317,7 @@ dependencies = [
  "atlas-dsstore",
  "atlas-exfat",
  "atlas-ext",
+ "atlas-f2fs",
  "atlas-fat",
  "atlas-fs-core",
  "atlas-hfs",

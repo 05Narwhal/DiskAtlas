@@ -61,6 +61,7 @@ pub mod probe;
 pub mod rebuild;
 #[cfg(test)]
 mod rebuild_tests;
+pub use atlas_f2fs as f2fs;
 pub use atlas_squashfs as squashfs;
 pub use atlas_udf as udf;
 pub use atlas_xfs as xfs;
@@ -110,6 +111,8 @@ mod testkit_tests;
 mod udf_fuzz_seeds;
 #[cfg(test)]
 mod udf_tests;
+#[cfg(test)]
+mod f2fs_tests;
 #[cfg(test)]
 mod xfs_fuzz_seeds;
 #[cfg(test)]
