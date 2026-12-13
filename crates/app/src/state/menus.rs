@@ -1615,6 +1615,24 @@ mod tests {
     }
 
     #[test]
+    fn an_encrypted_volume_menu_offers_unlock_or_lock() {
+        let volume = |lock| {
+            menu(&MenuTarget::SidebarVolume(VolumeFacts {
+                image: true,
+                browsable: true,
+                write: None,
+                lock,
+            }))
+        };
+        assert!(volume(Some(LockOffer::Unlock)).contains(&"Unlock\u{2026}".to_owned()));
+        assert!(volume(Some(LockOffer::Lock)).contains(&"Lock".to_owned()));
+        let plain = volume(None);
+        assert!(
+            !plain.contains(&"Lock".to_owned()) && !plain.contains(&"Unlock\u{2026}".to_owned())
+        );
+    }
+
+    #[test]
     fn a_volume_menu_offers_writing_and_says_why_not() {
         let volume = |write| {
             menu(&MenuTarget::SidebarVolume(VolumeFacts {

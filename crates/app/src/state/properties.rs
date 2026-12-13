@@ -1765,6 +1765,7 @@ impl Properties {
             self.load_permissions(Arc::clone(&fs), fs.root(), Vec::new(), cx);
         }
         let format = src.format.clone();
+        let encryption = self.env.sources.read(cx).unlocked_container(source);
         self.spawn(
             cx,
             move || {
@@ -1787,6 +1788,7 @@ impl Properties {
                         lower_bound: lower,
                         partition,
                         format,
+                        encryption,
                     },
                     generation,
                 );
@@ -1809,6 +1811,7 @@ impl Properties {
             lower_bound,
             partition,
             format,
+            encryption,
         } = read;
         let format_name: Option<&str> = info.format;
         self.header.subtitle = volume_subtitle(
@@ -1824,6 +1827,20 @@ impl Properties {
         }
         let totals = inside.as_ref().map(|facts| facts.totals);
         let mut results = volume_sections(&info, identity.as_ref(), totals, classes, partition);
+        if let Some(container) = &encryption {
+            // After the format: what the bytes on the disk are wrapped in.
+            for (section, state) in &mut results {
+                if *section == SectionId::General
+                    && let SectionState::Ready(rows) = state
+                {
+                    let at = rows.len().min(1);
+                    rows.insert(
+                        at,
+                        Fact::new("Encryption", format!("{container}, unlocked")),
+                    );
+                }
+            }
+        }
         let inside_state = match (classes, inside.as_ref()) {
             (Some(classes), Some(facts)) => {
                 let (state, places) = inside_of(source, facts, classes, Some(base));
@@ -2138,6 +2155,8 @@ struct VolumeRead {
     lower_bound: bool,
     partition: Option<PartitionFacts>,
     format: Option<SharedString>,
+    /// The encryption this volume was unlocked through (Y4 C6): "LUKS", "BitLocker", ...
+    encryption: Option<SharedString>,
 }
 
 #[cfg(test)]

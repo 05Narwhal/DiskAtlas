@@ -55,9 +55,7 @@ use crate::state::dnd::{DragPaths, DragPin, accept_drops};
 use crate::state::extras::{self, Extra};
 use crate::state::goto;
 use crate::state::history;
-use crate::state::menus::{
-    BUILT, DiskFacts, LockOffer, MenuState, MenuTarget, VolumeFacts, build,
-};
+use crate::state::menus::{BUILT, DiskFacts, LockOffer, MenuState, MenuTarget, VolumeFacts, build};
 use crate::state::navigation::{Location, Navigation};
 use crate::state::order::SortSpec;
 use crate::state::pins::{self, CloudPlace, SyncRequests};

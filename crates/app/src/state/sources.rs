@@ -3367,6 +3367,17 @@ impl Sources {
                 .is_some_and(|source| source.availability == Availability::Browsable)
     }
 
+    /// The encryption (the container's format: "LUKS", "BitLocker", "Core Storage", "APFS") the
+    /// volume `id` was unlocked through here, for Properties. `None` for a volume that is not
+    /// encrypted or was unlocked by someone else.
+    pub fn unlocked_container(&self, id: SourceId) -> Option<SharedString> {
+        self.unlocked_keep
+            .iter()
+            .any(|(have, _)| *have == id)
+            .then(|| self.source(id).and_then(|source| source.format.clone()))
+            .flatten()
+    }
+
     /// Locks the volume `id` again (the sidebar's "Lock"): its windows leave it, its file system
     /// is let go (and with it the key it held) and the row asks for the password again.
     pub fn lock_volume(&mut self, id: SourceId, cx: &mut Context<Self>) {
