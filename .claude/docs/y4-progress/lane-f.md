@@ -382,3 +382,28 @@ Done (no trailer in any commit; `atlas-optical` `main` and `y4-f` at the head of
 NEXT: F7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F7 -Resume)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+## F7: `atlas-optical`, slice 3 (2026-12-13), DONE as far as this PC goes: the Linux transport, the macOS stub, the burner flag checked, the checks run
+
+Resumed after a crash: the burner flag (`964e4cb`, app repo) and `10e398f` (`atlas-optical`: a failed or cut DVD-R burn leaves no reservation, tests of every operation kind through a burn and on rewritable discs) were committed without an entry; both are accounted for here. No trailer in any commit. `atlas-optical` `main` and `y4-f` at `c158e37`; `atlas-udf` unchanged (`04bfa7d` is on its `main`). New dependency (rule 7): `libc` 0.2 for `atlas-optical`'s Linux transport only (MIT OR Apache-2.0, in the app's tree already).
+
+- **`transport::linux::LinuxTransport`** (`SG_IO`, sg v3 header; each `unsafe` has a SAFETY comment; the `ioctl` request is cast `as _` so musl builds). **Measured in WSL** with `examples/probe` (now also Linux) on the two Hyper-V SCSI disks, read-only commands only: as root INQUIRY, TUR and READ CAPACITY answer (722.9 MB = `lsblk`), GET CONFIGURATION is refused with 5/20/00 and arrives as a parsed `Error::Check`; as a plain user the open is refused by the node's own permission. Clippy (`--all-targets --features testkit,fuzzing` and `--lib`) clean on Linux and Windows.
+- **macOS: a stub** (`MacTransport::open` is `Unsupported`; `cargo check --target x86_64-apple-darwin` passes). The listing's `burner` is `false` on macOS.
+- **Burner flag** (`964e4cb`) checked: read-only open of the drive, GET CONFIGURATION through `IOCTL_CDROM_GET_CONFIGURATION` answers on a read handle (virtual DVD-ROM: `Some(false)`, 6.7 ms first listing, 0.4 ms cached), the Linux table parser's hostile-text tests pass in WSL, the workspace has `atlas-optical` (reached through `disk-atlas-lib`; `Cargo.lock` now has the Linux `libc` line).
+- **Checks that were open and now ran**: `mmc_parse` fuzz 10 minutes, 35.5 M runs, no finding; UDF over `DriveTarget` on CD-RW, DVD-RW, DVD+RW and BD-RE (every operation kind, then all in one session; the 4 dumps through `udfinfo` and the kernel mount: CLEAN 4 of 4); the burn images of CD-R, DVD-R, DVD+R and BD-R (first, appended session, and the overwrite, rename and remove session) CLEAN 12 of 12 through `check-linux.sh udf`; the crate's own tests pass (10 + 11 + 15 + 4 on Windows, the two rewritable ones with the fixtures). A failed or cut DVD-R burn no longer leaves its track reserved (`10e398f`).
+- **Windows opening our VAT discs, control** (`Mount-DiskImage`): the 8 images and an `mkudffs --media-type=cdr --vat --closed` image all come up with no file system; an `mkudffs` non-VAT image with a file mounts as UDF. So the test does not tell good VAT images from bad ones; not a finding about our images, and not an answer either.
+- Advisor: three calls (the order of work, the review at the commit, and the list of checks above). Julian was asked one question (below).
+
+**Open.**
+- asked: the mid-track flush rule (`e12131902136d5`): MMC as read offline says nothing about link or run-out blocks added by a mid-track flush on CD-R and DVD-R; the emulator adds none; if a real drive does, the burn stops before the VAT (`Misaligned`) and the disc is left unfinished or an append's space used; recommended and current: keep the flush and refuse; the alternative is to skip the flush on write-once media -> F7 (applies the answer)
+- unverified: no real burner was reached (this PC has none): every media rule of the emulator (CD-R gaps, the DVD-R reservation and its sense codes, 32-block CD-RW packets and BD-R clusters, the pad-on-flush rule, "half a unit is unreadable", the padded end as the last recorded address) is from recall and MMC-6 as read, not from a drive; border zones of DVD±R and BD-R sessions, CD-RW FORMAT UNIT, defect management and sparing are not modelled -> F7
+- unverified: whether Windows (or Linux) opens a **burned** VAT disc; the image-file test does not discriminate (above) -> F7
+- unverified: whether a physical burner is refused to a plain user (Windows: a write-access handle was enough on the virtual DVD-ROM; Linux: the `cdrom` group decides, unmeasured) -> F7
+- missing: an aligned-buffer path on Windows (the transport copies a transfer whose buffer is not 4096-aligned; a burn is drive-bound, no speed claim is made; measure before claiming one, rule 5) -> F7
+- missing: the macOS transport (IOKit's SCSI task interface; needs a Mac): F8's burn sheet must say discs cannot be burned on macOS -> F8
+- missing: F8 (the burn in the app, the "incomplete burn" message for a disc with some blocks and no anchor) is not started; it waits for X7 and B5 -> F8
+- note: `disk-atlas-lib` cannot be built in WSL (the workspace names its path dependencies with `X:/` paths), so Linux-only lib code is checked by extracting it -> Z
+
+```
+NEXT: F8 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F8)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
