@@ -247,6 +247,8 @@ pub enum Encryption {
     CoreStorage,
     /// APFS (Encrypted).
     Apfs,
+    /// VeraCrypt and TrueCrypt (the person said the volume is one: it has no signature).
+    VeraCrypt,
 }
 
 impl Encryption {
@@ -257,6 +259,7 @@ impl Encryption {
             "LUKS" => Some(Self::Luks),
             "Core Storage" => Some(Self::CoreStorage),
             "APFS" => Some(Self::Apfs),
+            "VeraCrypt" => Some(Self::VeraCrypt),
             _ => None,
         }
     }
@@ -267,7 +270,7 @@ impl Encryption {
         let known = writable_formats().contains(&inside);
         match self {
             Self::BitLocker => bitlocker_writes(inside).then_some(inside),
-            Self::Luks => known.then_some(inside),
+            Self::Luks | Self::VeraCrypt => known.then_some(inside),
             Self::CoreStorage => (known && matches!(inside, "HFS+" | "HFSX")).then_some(inside),
             Self::Apfs => (inside == "APFS").then_some(inside),
         }
@@ -277,6 +280,7 @@ impl Encryption {
     fn note(self) -> &'static str {
         match self {
             Self::BitLocker => BITLOCKER_NOTE,
+            Self::VeraCrypt => VERACRYPT_NOTE,
             _ => ENCRYPTED_NOTE,
         }
     }
@@ -285,6 +289,12 @@ impl Encryption {
 /// What the question adds for an encrypted volume that is not BitLocker (`y4-crypto-images.md` 6).
 const ENCRYPTED_NOTE: &str = "Writes are encrypted with this volume\u{2019}s key. The disk stays \
      encrypted, and the password is asked once more before writing starts.";
+
+/// The VeraCrypt question: the encryption note, and what a hidden volume risks (design 4: "Protect hidden volume").
+const VERACRYPT_NOTE: &str = "Writes are encrypted with this volume\u{2019}s key. The disk stays \
+     encrypted, and the password is asked once more before writing starts. If this volume holds a \
+     hidden volume, writing can destroy it unless you give the hidden volume\u{2019}s password in \
+     the next step, which protects it.";
 
 /// What the volume menu offers for writing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -843,7 +853,7 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
                 let index = writable::corestorage_pick_volume(&volumes, &target.label)?;
                 Ok(volumes[index].refusal.clone())
             }),
-            Encryption::BitLocker | Encryption::Apfs => None,
+            Encryption::BitLocker | Encryption::Apfs | Encryption::VeraCrypt => None,
         };
         return found;
     }
@@ -1244,6 +1254,7 @@ fn open_encrypted_for_writing(
         Some(Encryption::Luks) => open_luks_for_writing(target, helper, secret),
         Some(Encryption::CoreStorage) => open_corestorage_for_writing(target, helper, secret),
         Some(Encryption::BitLocker) => open_bitlocker_for_writing(target, helper, secret),
+        Some(Encryption::VeraCrypt) => open_veracrypt_for_writing(target, helper, secret),
         // APFS opens through its container (`Sources::enable_apfs`), never through this.
         Some(Encryption::Apfs) | None => Err(Error::ReadOnly {
             reason: "this volume is not opened this way".into(),
@@ -1268,6 +1279,49 @@ fn open_luks_for_writing(
     });
     match opened {
         Ok((fs, content)) => Ok(EncryptedOpened {
+            fs,
+            reader,
+            unmounted,
+            content,
+        }),
+        Err(error) => {
+            remount(&unmounted);
+            Err(error)
+        }
+    }
+}
+
+/// [`open_bitlocker_for_writing`] for a VeraCrypt or TrueCrypt volume: `secret` is a
+/// [`disk_atlas_lib::crypt::veracrypt::VeraSecret`] string (password, PIM, keyfile paths and, to protect a hidden
+/// volume, its password). Any format with a writer inside.
+fn open_veracrypt_for_writing(
+    target: &WriteTarget,
+    helper: Option<Arc<HelperSession>>,
+    secret: &str,
+) -> EngineResult<EncryptedOpened> {
+    use disk_atlas_lib::crypt::veracrypt::{
+        self, Options, VeraSecret, mount_veracrypt_protected_writable, mount_veracrypt_writable,
+    };
+    let secret = VeraSecret::parse(secret)?;
+    let options = Options::default();
+    let base = open_disk_read(&target.path, target.group, helper.clone())?;
+    let volume: Arc<dyn BlockSource> = Arc::new(Slice::new(base, target.start, target.len)?);
+    // The outer password opens a read view first: a wrong one opens nothing for writing.
+    let reader: Arc<dyn BlockSource> = secret.with_credentials(|credentials| {
+        Ok(
+            veracrypt::raw::open(volume)?.unlock_source(credentials, &options)?
+                as Arc<dyn BlockSource>,
+        )
+    })?;
+    let content = probe_content(&*reader)?;
+    let (bytes, unmounted) = open_target_bytes(target, helper)?;
+    let offset = local_utc_offset_secs();
+    let opened = secret.with_both(|outer, hidden| match hidden {
+        Some(hidden) => mount_veracrypt_protected_writable(bytes, outer, hidden, &options, offset),
+        None => mount_veracrypt_writable(bytes, outer, &options, offset),
+    });
+    match opened {
+        Ok(fs) => Ok(EncryptedOpened {
             fs,
             reader,
             unmounted,
@@ -1460,7 +1514,8 @@ fn mount_again(
 /// The container of a volume that was locked again, as the disk holds it now.
 pub(super) struct FreshMount {
     target: WriteTarget,
-    container: Content,
+    /// The container's content; `None` for VeraCrypt, which has none (the person said what it is).
+    container: Option<Content>,
 }
 
 /// What unlocks the encrypted volume of `fresh` as the disk is now: the container is mounted
@@ -1475,12 +1530,19 @@ pub(super) fn fresh_unlocker(
     let target = &fresh.target;
     let base = open_disk_read(&target.path, target.group, helper).ok()?;
     let base = cached(base, cache, "disk").ok()?;
+    let Some(container) = fresh.container else {
+        let volume: Arc<dyn BlockSource> =
+            Arc::new(Slice::new(base, target.start, target.len).ok()?);
+        return Some(Arc::new(
+            disk_atlas_lib::crypt::veracrypt::VeraCryptLocked::new(volume, Default::default()),
+        ));
+    };
     let plan = VolumePlan {
         label: target.label.to_string(),
         start: target.start,
         len: target.len,
-        format: fresh.container.format_name(),
-        content: fresh.container,
+        format: container.format_name(),
+        content: container,
         system: target.system,
     };
     let mut locked: Vec<_> = mount_volume(&base, plan)
@@ -1679,10 +1741,11 @@ impl Sources {
         };
         let disk = self.disk(disk)?;
         let container = match source.format.as_ref()?.as_str() {
-            "LUKS" => Content::Luks,
-            "Core Storage" => Content::CoreStorage,
-            "APFS" => Content::Apfs,
-            "BitLocker" => Content::BitLocker,
+            "LUKS" => Some(Content::Luks),
+            "Core Storage" => Some(Content::CoreStorage),
+            "APFS" => Some(Content::Apfs),
+            "BitLocker" => Some(Content::BitLocker),
+            "VeraCrypt" => None,
             _ => return None,
         };
         Some(FreshMount {
@@ -1698,6 +1761,70 @@ impl Sources {
             },
             container,
         })
+    }
+
+    /// True for a volume of a disk or image that holds data no format recognises and is not
+    /// being written: it may be VeraCrypt, which has no signature ("Open as VeraCrypt volume…").
+    pub fn can_open_as_veracrypt(&self, id: SourceId) -> bool {
+        let Some(source) = self.source(id) else {
+            return false;
+        };
+        let SourceKind::Volume { disk, .. } = source.kind else {
+            return false;
+        };
+        matches!(&source.availability, Availability::Unsupported { format } if format.as_str() == "Unknown")
+            && source.snapshot.is_none()
+            && self.disk(disk).is_some_and(|disk| {
+                matches!(disk.group, SourceGroup::Disks | SourceGroup::DiskImages) && !disk.optical
+            })
+    }
+
+    /// "Open as VeraCrypt volume…": the person says what the unrecognised volume `id` is. Its
+    /// row becomes a locked VeraCrypt volume (reads only, on the background executor) and the
+    /// unlock sheet asks for the password, the PIM and the keyfiles.
+    pub fn open_as_veracrypt(&mut self, id: SourceId, cx: &mut Context<Self>) {
+        if !self.can_open_as_veracrypt(id) {
+            return;
+        }
+        let Some(source) = self.source(id) else {
+            return;
+        };
+        let SourceKind::Volume { disk, start, len } = source.kind else {
+            return;
+        };
+        let Some(disk) = self.disk(disk) else {
+            return;
+        };
+        let fresh = FreshMount {
+            target: WriteTarget {
+                path: disk.path.clone(),
+                group: disk.group,
+                start,
+                len,
+                label: source.label.clone(),
+                format: "",
+                system: source.system,
+                encryption: None,
+            },
+            container: None,
+        };
+        let helper = DeviceAccess::live_session(cx);
+        let cache = Arc::clone(&self.cache);
+        cx.spawn(async move |this, cx| {
+            let locked = cx
+                .background_executor()
+                .spawn(async move { fresh_unlocker(&fresh, helper, &cache) })
+                .await;
+            this.update(cx, |this, cx| match locked {
+                Some(locked) => this.become_locked(id, "VeraCrypt", locked, cx),
+                None => cx.emit(SourcesEvent::Notice {
+                    text: "The volume could not be read.".to_owned(),
+                    failed: true,
+                }),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The label of the volume, for the question.

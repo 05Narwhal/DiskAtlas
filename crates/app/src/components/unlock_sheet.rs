@@ -20,12 +20,15 @@
 //! It floats over the top of the file list like the Compress sheet, rises in and fades, takes the
 //! keyboard and gives it back. Enter unlocks, Esc cancels, Tab walks the controls.
 
+use std::path::PathBuf;
 use std::time::Instant;
+
+use disk_atlas_lib::crypt::veracrypt::{KEYFILES_MAX, VeraSecret};
 
 use gpui::{
     Animation, AnimationExt, AnyElement, ClickEvent, Context, Entity, FocusHandle, IntoElement,
-    KeyDownEvent, Render, SharedString, Stateful, Subscription, Window, div, prelude::*, px,
-    transparent_black,
+    KeyDownEvent, PathPromptOptions, Render, SharedString, Stateful, Subscription, Window, div,
+    prelude::*, px, transparent_black,
 };
 
 use crate::components::copy_ui::outline_button;
@@ -50,6 +53,19 @@ enum Phase {
     Closing(Instant),
 }
 
+/// Which text field takes the typing: the password (or recovery key), or one of VeraCrypt's extras.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Main,
+    /// The PIM (digits).
+    Pim,
+    /// The hidden volume's password, to protect it while writing the outer volume.
+    Hidden,
+}
+
+/// Most digits of a PIM.
+const PIM_DIGITS: usize = 8;
+
 /// The sheet. It shows while [`Sources::password_ask`] holds a volume.
 pub struct UnlockSheet {
     sources: Entity<Sources>,
@@ -60,6 +76,13 @@ pub struct UnlockSheet {
     /// The recovery key as typed, without hyphens.
     recovery: String,
     use_recovery: bool,
+    /// VeraCrypt: the PIM as typed, the keyfiles chosen, the hidden volume's password and the field typing goes to.
+    pim: String,
+    keyfiles: Vec<PathBuf>,
+    hidden: String,
+    slot: Slot,
+    add_key: FocusHandle,
+    clear_keys: FocusHandle,
     /// Counts flips of the switch, so each one animates once.
     flips: usize,
     input: FocusHandle,
@@ -88,6 +111,12 @@ impl UnlockSheet {
             password: String::new(),
             recovery: String::new(),
             use_recovery: false,
+            pim: String::new(),
+            keyfiles: Vec::new(),
+            hidden: String::new(),
+            slot: Slot::Main,
+            add_key: cx.focus_handle().tab_stop(true),
+            clear_keys: cx.focus_handle().tab_stop(true),
             flips: 0,
             input: cx.focus_handle().tab_stop(true),
             switch: cx.focus_handle().tab_stop(true),
@@ -131,12 +160,16 @@ impl UnlockSheet {
             }
             self.forget();
             self.use_recovery = false;
+            self.pim.clear();
+            self.keyfiles.clear();
+            self.slot = Slot::Main;
             window.focus(&self.input);
         } else if ask.trying {
             // The secret went to the key derivation; nothing is typed until it answers.
             self.forget();
         } else if answered {
             self.forget();
+            self.slot = Slot::Main;
             window.focus(&self.input);
         } else if self.question.as_ref() == Some(&ask) {
             return;
@@ -148,12 +181,87 @@ impl UnlockSheet {
     fn forget(&mut self) {
         self.password.clear();
         self.recovery.clear();
+        self.hidden.clear();
+    }
+
+    /// The volume asked about is VeraCrypt: PIM and keyfiles, no recovery key.
+    fn vera(&self) -> bool {
+        self.question
+            .as_ref()
+            .is_some_and(|question| question.format == "VeraCrypt")
+    }
+
+    /// The text fields shown, top to bottom.
+    fn slots(&self) -> Vec<Slot> {
+        let mut slots = vec![Slot::Main];
+        if self.vera() {
+            slots.push(Slot::Pim);
+            if self
+                .question
+                .as_ref()
+                .is_some_and(|question| question.write)
+            {
+                slots.push(Slot::Hidden);
+            }
+        }
+        slots
+    }
+
+    /// Moves the typing to the next field (`by` of 1) or the one before (`by` of -1).
+    fn move_slot(&mut self, by: isize, cx: &mut Context<Self>) {
+        let slots = self.slots();
+        let at = slots
+            .iter()
+            .position(|slot| *slot == self.slot)
+            .unwrap_or(0);
+        let next = (at as isize + by).rem_euclid(slots.len() as isize) as usize;
+        self.slot = slots[next];
+        cx.notify();
+    }
+
+    /// "Add keyfile…": the system's file prompt; the files chosen join the list.
+    fn add_keyfile(&mut self, cx: &mut Context<Self>) {
+        if self.trying() {
+            return;
+        }
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = chosen.await {
+                this.update(cx, |this, cx| {
+                    for path in paths {
+                        if this.keyfiles.len() < KEYFILES_MAX && !this.keyfiles.contains(&path) {
+                            this.keyfiles.push(path);
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn clear_keyfiles(&mut self, cx: &mut Context<Self>) {
+        self.keyfiles.clear();
+        cx.notify();
     }
 
     fn holds_focus(&self, window: &Window) -> bool {
-        [&self.input, &self.switch, &self.cancel, &self.ok]
-            .iter()
-            .any(|handle| handle.is_focused(window))
+        [
+            &self.input,
+            &self.switch,
+            &self.cancel,
+            &self.ok,
+            &self.add_key,
+            &self.clear_keys,
+        ]
+        .iter()
+        .any(|handle| handle.is_focused(window))
     }
 
     /// The recovery key layout of the volume asked about.
@@ -165,6 +273,18 @@ impl UnlockSheet {
 
     /// The secret to try, when enough of it is typed.
     fn secret(&self) -> Option<String> {
+        if self.vera() {
+            // The keyfiles may carry the whole secret.
+            return (!self.password.is_empty() || !self.keyfiles.is_empty()).then(|| {
+                VeraSecret {
+                    password: self.password.clone(),
+                    pim: self.pim.parse().unwrap_or(0),
+                    keyfiles: self.keyfiles.clone(),
+                    hidden_password: Some(self.hidden.clone()).filter(|hidden| !hidden.is_empty()),
+                }
+                .encode()
+            });
+        }
         match self.layout().filter(|_| self.use_recovery) {
             Some(layout) => {
                 (self.recovery.len() == layout.length()).then(|| layout.grouped(&self.recovery))
@@ -215,6 +335,20 @@ impl UnlockSheet {
             return;
         }
         match self.layout().filter(|_| self.use_recovery) {
+            _ if self.slot == Slot::Pim => {
+                for c in text.chars().filter(char::is_ascii_digit) {
+                    if self.pim.len() < PIM_DIGITS {
+                        self.pim.push(c);
+                    }
+                }
+            }
+            _ if self.slot == Slot::Hidden => {
+                for c in text.chars().filter(|c| !c.is_control()) {
+                    if self.hidden.chars().count() < MAX_PASSWORD_CHARS {
+                        self.hidden.push(c);
+                    }
+                }
+            }
             Some(layout) => layout.push(&mut self.recovery, text),
             None => {
                 for c in text.chars().filter(|c| !c.is_control()) {
@@ -232,7 +366,11 @@ impl UnlockSheet {
         if self.trying() {
             return;
         }
-        if self.layout().is_some() && self.use_recovery {
+        if self.slot == Slot::Pim {
+            self.pim.pop();
+        } else if self.slot == Slot::Hidden {
+            self.hidden.pop();
+        } else if self.layout().is_some() && self.use_recovery {
             self.recovery.pop();
         } else {
             self.password.pop();
@@ -299,7 +437,7 @@ impl UnlockSheet {
                 SharedString::from("Password"),
             ),
         };
-        let focused = self.input.is_focused(window) && !trying;
+        let focused = self.input.is_focused(window) && !trying && self.slot == Slot::Main;
         let content = if shown.is_empty() {
             div()
                 .min_w_0()
@@ -322,8 +460,15 @@ impl UnlockSheet {
                     this.insert(&text, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &unlock::NextField, _, cx| this.move_slot(1, cx)))
+            .on_action(cx.listener(|this, _: &unlock::PreviousField, _, cx| this.move_slot(-1, cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 this.key_down(event, cx);
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.slot = Slot::Main;
+                window.focus(&this.input);
+                cx.notify();
             }))
             .w_full()
             .h(metrics::PDF_BUTTON)
@@ -334,8 +479,7 @@ impl UnlockSheet {
             .rounded(radius::field())
             .bg(colors.field)
             .border_1()
-            .border_color(colors.line)
-            .focus(move |style| style.border_color(ink))
+            .border_color(if focused { ink } else { colors.line })
             .text_size(if layout.is_some() {
                 text::SMALL.size
             } else {
@@ -380,6 +524,8 @@ impl UnlockSheet {
         let wrong = question.wrong.then(|| {
             div().text_color(colors.ink).child(if self.use_recovery {
                 "Wrong recovery key. Try again."
+            } else if self.vera() {
+                "Wrong password, PIM or keyfiles. Try again."
             } else {
                 "Wrong password. Try again."
             })
@@ -402,6 +548,112 @@ impl UnlockSheet {
                 .children(hint)
                 .into_any_element()
         })
+    }
+
+    /// One of VeraCrypt's extra text fields: the PIM, or the hidden volume's password.
+    fn extra_field(
+        &self,
+        slot: Slot,
+        window: &Window,
+        colors: &Colors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (id, empty, shown) = match slot {
+            Slot::Hidden => (
+                "unlock-hidden",
+                "Hidden volume password (optional: protects it)",
+                "\u{2022}".repeat(self.hidden.chars().count()),
+            ),
+            _ => ("unlock-pim", "PIM (optional)", self.pim.clone()),
+        };
+        let active = self.slot == slot && self.input.is_focused(window) && !self.trying();
+        let content = if shown.is_empty() {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(colors.ink3)
+                .child(empty)
+        } else {
+            div().whitespace_nowrap().child(SharedString::from(shown))
+        };
+        let ink = colors.ink;
+        div()
+            .id(id)
+            .w_full()
+            .h(metrics::PDF_BUTTON)
+            .px(space::S8)
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .rounded(radius::field())
+            .bg(colors.field)
+            .border_1()
+            .border_color(if active { ink } else { colors.line })
+            .text_size(text::SMALL.size)
+            .cursor_text()
+            .when(self.trying(), |field| field.opacity(0.5))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.slot = slot;
+                window.focus(&this.input);
+                cx.notify();
+            }))
+            .child(content)
+            .when(active, |field| {
+                field.child(div().flex_none().w(px(1.)).h(px(14.)).ml(px(1.)).bg(ink))
+            })
+            .into_any_element()
+    }
+
+    /// VeraCrypt's keyfile row: what was chosen, "Add keyfile…" and "Clear".
+    fn keyfile_row(&self, colors: &Colors, cx: &mut Context<Self>) -> AnyElement {
+        let names = self
+            .keyfiles
+            .iter()
+            .map(|path| {
+                path.file_name()
+                    .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy())
+                    .into_owned()
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let summary = if names.is_empty() {
+            "No keyfiles".to_owned()
+        } else {
+            names
+        };
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(space::S8)
+            .child(Self::button(
+                "unlock-addkey",
+                "Add keyfile\u{2026}",
+                &self.add_key,
+                colors,
+                Self::add_keyfile,
+                cx,
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(text::SMALL.size)
+                    .text_color(colors.ink2)
+                    .child(SharedString::from(summary)),
+            )
+            .when(!self.keyfiles.is_empty(), |row| {
+                row.child(Self::button(
+                    "unlock-clearkeys",
+                    "Clear",
+                    &self.clear_keys,
+                    colors,
+                    Self::clear_keyfiles,
+                    cx,
+                ))
+            })
+            .into_any_element()
     }
 
     /// The "Use recovery key" switch, for a format that has one.
@@ -527,6 +779,13 @@ impl Render for UnlockSheet {
             format!("This {} volume is encrypted.", question.format)
         };
         let field = self.field(window, &colors, cx);
+        let mut extras: Vec<AnyElement> = Vec::new();
+        if self.vera() {
+            for slot in self.slots().into_iter().filter(|slot| *slot != Slot::Main) {
+                extras.push(self.extra_field(slot, window, &colors, cx));
+            }
+            extras.push(self.keyfile_row(&colors, cx));
+        }
         let status = self.status(&colors, reduced);
         let switch = self.recovery_switch(&colors, cx);
         let cancel = Self::button(
@@ -589,6 +848,7 @@ impl Render for UnlockSheet {
                     ),
             )
             .child(field)
+            .children(extras)
             .children(status.map(|status| div().text_size(text::SMALL.size).child(status)))
             .child(
                 div()

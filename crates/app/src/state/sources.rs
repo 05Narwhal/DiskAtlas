@@ -3424,6 +3424,27 @@ impl Sources {
         cx.notify();
     }
 
+    /// The unrecognised volume `id` is now a locked volume of `format` (the person said so): its row
+    /// shows locked and the sheet asks for the secret.
+    pub(super) fn become_locked(
+        &mut self,
+        id: SourceId,
+        format: &'static str,
+        unlocker: Arc<dyn LockedVolume>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.items.iter_mut().find(|source| source.id == id) else {
+            return;
+        };
+        source.format = Some(SharedString::from(format));
+        source.availability = Availability::Locked;
+        self.locked.retain(|(have, _)| *have != id);
+        self.locked.push((id, unlocker));
+        cx.emit(SourcesEvent::Changed);
+        cx.notify();
+        self.ask_unlock(id, cx);
+    }
+
     /// Asks the password of the locked volume `id` (the sidebar's "Unlock…"). Nothing happens for
     /// a volume that is not locked.
     pub fn ask_unlock(&mut self, id: SourceId, cx: &mut Context<Self>) {

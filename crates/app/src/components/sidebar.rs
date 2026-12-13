@@ -518,6 +518,8 @@ impl Sidebar {
                                 Some(LockOffer::Unlock)
                             } else if sources.can_lock(id) {
                                 Some(LockOffer::Lock)
+                            } else if sources.can_open_as_veracrypt(id) {
+                                Some(LockOffer::OpenAsVeraCrypt)
                             } else {
                                 None
                             },
@@ -1272,6 +1274,19 @@ impl Sidebar {
         if let Some(Hit::Source(id)) = self.hit {
             self.sources
                 .update(cx, |sources, cx| sources.ask_unlock(id, cx));
+        }
+    }
+
+    /// "Open as VeraCrypt volume…": the row becomes a locked VeraCrypt volume and asks its password.
+    fn context_open_as_veracrypt(
+        &mut self,
+        _: &context::OpenAsVeraCrypt,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Hit::Source(id)) = self.hit {
+            self.sources
+                .update(cx, |sources, cx| sources.open_as_veracrypt(id, cx));
         }
     }
 
@@ -3281,6 +3296,7 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::context_pin_down))
             .on_action(cx.listener(Self::context_search))
             .on_action(cx.listener(Self::context_unlock_volume))
+            .on_action(cx.listener(Self::context_open_as_veracrypt))
             .on_action(cx.listener(Self::context_lock_volume))
             .on_action(cx.listener(Self::context_enable_writing))
             .on_action(cx.listener(Self::context_turn_writing_off))

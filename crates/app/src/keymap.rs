@@ -185,6 +185,8 @@ pub mod context {
             UnlockVolume,
             /// Lock the unlocked volume the menu was opened on again.
             LockVolume,
+            /// Say that the volume the menu was opened on is VeraCrypt (it has no signature), and ask its password.
+            OpenAsVeraCrypt,
             /// Ask, then turn writing on for the volume the menu was opened on.
             EnableWriting,
             /// Close the writer of the volume the menu was opened on and mount it read-only.
@@ -515,6 +517,10 @@ pub mod unlock {
             Backspace,
             /// Paste the clipboard's text (the list's Paste would take it).
             Paste,
+            /// Move the typing to the next text field (VeraCrypt's PIM and hidden password).
+            NextField,
+            /// Move the typing to the field before.
+            PreviousField,
         ]
     );
 }
@@ -937,6 +943,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("space", unlock::Space, unlock_input),
         KeyBinding::new("backspace", unlock::Backspace, unlock_input),
         KeyBinding::new("secondary-v", unlock::Paste, unlock_input),
+        KeyBinding::new("down", unlock::NextField, unlock_input),
+        KeyBinding::new("up", unlock::PreviousField, unlock_input),
     ]);
     let pdf_input = Some(PDF_INPUT);
     cx.bind_keys([
