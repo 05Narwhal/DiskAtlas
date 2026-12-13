@@ -333,6 +333,10 @@ impl Sources {
                     let base = Arc::clone(&fs);
                     let new = Arc::new(PendingFs::new(fs, RebuildFormat::Udf));
                     this.replace_view(id, new, len, cx);
+                    // `replace_view` makes a new writer: it has no bin either.
+                    if let Some(writing) = this.writing.get(&id) {
+                        writing.writer.set_binless();
+                    }
                     if let Some(state) = this.discs.get_mut(&id) {
                         state.base = base;
                     }
