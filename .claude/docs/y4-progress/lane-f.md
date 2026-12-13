@@ -349,3 +349,30 @@ Done (no trailer in any commit; `atlas-optical` `main` and `y4-f` at `e2a529d`; 
 NEXT: F7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F7 -Resume)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## F7: `atlas-optical`, slice 2 part 2 and the Windows transport (2026-12-13), PARTLY DONE: the emulated media, DriveTarget, the end-to-end burn, the Windows transport
+
+Done (no trailer in any commit; `atlas-optical` `main` and `y4-f` at `c4e3fb4`; this repo's notes in `design/y4-writers.md` "Changes during build", the F7 blocks of 2026-12-13):
+
+- **The emulated drive models all nine media** (`EmulatedDrive::new` refuses none): CD-R (150-block pre-gap after a closed track, 11 400 / 6 900 blocks after the first / later session; the gap reads as a medium error), CD-RW (32-block packets, formatted), DVD-R (RESERVE TRACK before the first write, 5/63/00 past it, a short track padded), BD-R (DVD+R with 32-block clusters). Write features per media in GET CONFIGURATION, so `can_write()` holds. `set_flush_gap` makes every flush add blocks.
+- **`burn`**: reserves a DVD-R track from `BurnOptions::expected_blocks` (refused without it). Tests (`tests/burn.rs` 10, `tests/emulated.rs` 15): a burn and a cut before every command with four fates on **all nine media**, a second CD-R burn that ignores the pre-gap is refused with the drive's number, a flush that adds blocks is found on every sequential media, a read-only drive of each media refuses, DVD-R reservation rules, CD-R session gaps.
+- **`Drive::target()` -> `DriveTarget: BlockTarget`** for overwrite media: whole units, a part-written unit read first, whole units straight from the caller's buffer; a write-once disc and a read-only drive are refused; `set_len` refuses. Tests: unaligned writes on five media against a byte model; a cut between the read and the write leaves the unit as it was.
+- **End to end with lane X's `new_volume`** (`tests/udf_burn.rs`, `atlas-udf` as a path dev-dependency): a new volume with files, then an appended session (`with_write_unit(media.blocking())`, `mount_append(source, last_recorded, next_writable, ...)` with the drive's own next address), burned on **CD-R, DVD-R, DVD+R, BD-R**, read back through the drive, `check_append` clean, files equal. The recorded blocks dumped to `X:\disk-atlas-testing\y4-f\f7\` with an `expect.json` and run through `tools/y4/check-linux.sh udf` in WSL: kernel mount (`lastblock`) and every file read back, **CLEAN on 7 of 7**.
+- **The Windows transport** (`transport::windows::WindowsTransport`, SPTD, `unsafe` with SAFETY comments, windows-sys 0.61) and `examples/probe.rs` (read-only commands). **Measured on a mounted ISO's virtual DVD-ROM as a non-admin user**: pass-through works with a write-access handle and is refused (access denied) with a read-only one; INQUIRY, TUR, GET CONFIGURATION and READ CAPACITY answer correctly. No real burner here: whether a physical drive needs administrator rights is not measured.
+- Clippy `--all-targets --features testkit,fuzzing` and `--lib` clean, fmt clean; the full crate test run (10 + 10 + 15 + 1) passes (the cut table takes about a minute in debug).
+- Advisor: one call at the start (the order: DVD-R and BD-R first, then the end-to-end burn, then CD-R and CD-RW; ask if a flush adds a gap; the burner must read the address from the drive; `atlas-udf-y4f` was clean). **Not asked to Julian**: nothing in the emulator or the end-to-end run showed a flush that adds a gap on any modelled media, so the "decide" question the advisor prepared was not needed; the real-drive answer is the open `unverified` item below.
+
+**Open.**
+- missing: slice 3 of F7, what is left: the **Linux `SG_IO` transport** (`transport/linux.rs`; measure over `SG_IO` on the `wsl --mount --bare` VHD's `/dev/sdX` with INQUIRY and READ CAPACITY), the **macOS transport** (IOKit SCSI task interface; if it stays a stub the Open block of F8 must say so), the **burner flag** on `DeviceInfo` (`windows.rs`, `sysfs.rs`, `mounts.rs`: a path that needs no admin and is cached per device and media change: `WindowsTransport::open(path, true)` plus GET CONFIGURATION is what decides it), `atlas-optical` in the workspace and app `Cargo.toml`, and the 10-minute `mmc_parse` fuzz run in WSL -> F7
+- missing: an aligned-buffer path on Windows (the transport copies every transfer whose buffer is not 4096-aligned; `DriveSource` and `burn` could hand in aligned buffers; measure on the emulator-free path before claiming a speed, rule 5) -> F7
+- missing: a failed DVD-R burn leaves its track reserved; the next burn would be refused (5/2C/00) until the track is closed; `burn` does not yet close a reservation it made when it fails -> F7
+- missing: F8 (the burn in the app) is not started; it waits for X7 and B5 -> F8
+- unverified: no real burner was reached: every media rule (CD-R gaps 150 / 11 400 / 6 900, the DVD-R reservation and the sense codes 5/2C/00 and 5/63/00, 32-block CD-RW packets, BD-R's 32-block cluster, the pad-on-flush rule, "half a unit is unreadable", and that a mid-track flush adds no link blocks) is from MMC-6 and the CD timings as read, not from a drive; the kernel mount and `udfinfo`-style check ran on **images the emulator produced** -> F7
+- unverified: whether a **physical** burner is refused to a plain user (a write-access handle was enough on the virtual DVD-ROM of a mounted ISO) -> F7
+- unverified: border zones of DVD±R and BD-R sessions (a closed session moves the next address on a real disc by the border; the emulator adds none), CD-RW FORMAT UNIT, defect management and sparing -> F7
+- unverified: the `mmc_parse` fuzz target was not run -> F7
+
+```
+NEXT: F7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F7 -Resume)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
