@@ -542,3 +542,44 @@ Done (engine, `atlas-udf` `y4-x`, fast-forwarded into `main` after the last comm
 NEXT: X7 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X7 -Resume) -- a short correctness session on the Open items owned by X7 (the folder that outgrows its entry's extents, a remapped packet on a sparable write, the FID tag-location rule in `check`, other revisions for new volumes); the VAT row itself passes. If the manager judges those not worth a session, X5 is next in the lane order.
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## X7: UDF write-once and sparable, session 8 (2026-12-13): a folder that outgrows its entry, the entry's own descriptor room, a remapped packet written
+
+Resumed after a session that ended without a hand-off. Found: the app worktree clean (session 7's hand-off is on `dev`); `atlas-udf-y4x` with **uncommitted work** (the folder move in `ops.rs`, new tests in `tests_ops.rs`) and **`tests_ops.rs` damaged** (a stray paste had put 13 lines of another hunk in front of the SPDX header and the file was cut off mid-test at the end). Kept the engine change, removed the 418 stray bytes, rebuilt the missing test tail, committed. No trailer in any commit. Advisor: moment 1 after the first commit (it asked for more images, the name-cache and L_EA checks, the kernel on moved images, the full gate; I had committed first, as in earlier sessions) and moment 3 after the commits again (it found the overwrite site still on the old limit and told me to use the admin runner and give the Open items real owners). Details: the design's "Changes during build" (X7 session 8).
+
+Done (engine, `atlas-udf` `y4-x`, fast-forwarded into `main` at `f2e8c52`):
+- **A folder whose entry has no room for another extent moves to one new run** (X7's carried "a folder that grows beside files with data" item): all its bytes, deleted records too, plus the new record, sealed for the new place; the new run is flushed in the bitmap, the entry rewritten (the commit), the old blocks go back. 1200 names with data passed before, 1600 failed; 2400 now (`creating_many_files_with_data_is_not_quadratic` is 300 against 2400 and passes).
+- **The descriptor room is the entry's own**: `max_ads_at(loc, long)` reads the entry's tag (176 or 216 bytes of header) and its L_EA; used by the folder's growth and by an overwrite's new extents (the old `max_ads` counted 176 for every entry). `hd201` writes extended entries, `hd102` and `win201` plain ones: both seen in `an_entrys_descriptor_room_follows_its_own_header`.
+- **A remapped packet is written**: `a_write_into_a_remapped_packet_lands_in_its_spare` (a sparing-table entry for the packet that holds a file's entry; a rename writes the same sectors the unmoved control writes, in the spare; the original stays zeros; read back through the table).
+- **Tests added**: the move on `hd201-512`, `hd102-512`, `hd201-2048`, `win201`, then on the same mount a rename of a name made before the move and two removes, check, remount, every name read back; the create that moves the folder cut at every write in `Fail`, `DropSilently` and `TearSector` on two images (`cut_one` is the old cut loop's body, so every in-place cut test runs through it); `win250`'s small metadata partition fills first (`a_full_metadata_partition_is_refused_and_leaves_the_volume_clean`: NoSpace, check clean, every earlier name reads back; this is the "metadata partition full" message exercised).
+- **Outside checkers**: **kernel CLEAN on 4 of 4** moved images (`y4-x\x7\out11`, `lin-out11.log`, 372 to 1380 names read back; `outside_images_after_a_folder_move` writes them); two 512-byte ones as `x7-fullfolder-hd{102,201}-512.vhd` in `y4-queue`, **chkdsk requested through the admin runner (`e1213161228264`): done pending check-win**, the report arrives as a message.
+- **Docs**: the design note, `atlas-udf`'s CHANGELOG (the folder move; the "not yet" line about 1,300 names is gone).
+
+Gates: `atlas-udf` `cargo test --release --all-features` 82 of 83 on the first full run (307 s; the one failure was my new remapped-packet test comparing bytes that carry a time stamp: made to compare the changed sectors, 3 runs pass), then `write::tests_ops`, `write::tests_sparable`, `write::tests` 34 pass after the overwrite change, doctest 1 pass; clippy `--all-targets --all-features -D warnings` and `--lib` with no features clean, fmt clean. App (code unchanged): `cargo check --workspace --all-targets` clean at `f2e8c52`, `cargo test -p disk-atlas-lib --lib udf` 5 pass.
+
+**The release bar for the UDF in-place writer and the VAT row stays as session 7 left it (passing).** What is left is hardening of cases no test or image shows failing; one `decide` went to Julian (`e1213161239b09`: move them to the Y5 candidates or keep them on X7), recommended: move them.
+
+**Open.**
+- unverified: chkdsk on `x7-fullfolder-hd102-512.vhd` and `x7-fullfolder-hd201-512.vhd` (a folder moved to one run, then a rename and two removes) -> chkdsk
+- unverified: a VAT whose tag checksum or identifier bytes are damaged cannot be told from a sector that was never written: the disc reads as unfinished, not damaged -> F8
+- unverified: a **torn VAT sector** in a first burn (a prefix of the sector written) reads as damage, not unfinished (its tag verifies); the cut judge is whole sectors -> F8
+- unverified: the optical guard (`write_offer` and `write_target` return `None` for an optical disk) has no test -> F8
+- unverified: the write unit as a real drive wants it is the emulated drive's `blocking()`; no real burner was asked -> hand-check
+- unverified: "previous VAT ICB" in the new VAT's header (and the 1.50 tail) is the old entry's physical block; no other implementation's reading of it was seen -> hand-check
+- unverified: the write into a remapped packet is engine-only (a rename on the cdrw fixture); the kernel was not run on a written spare -> hand-check
+- unverified: how Windows reads data recorded through long ADs into the physical partition (no write-once image mounts there) -> hand-check
+- unverified: no Windows 2.60 volume and no `mkudffs` 2.50 or 2.60 volume with a metadata partition -> hand-check
+- unverified: the sidebar mark keyed by source id is not driven in the app; Delete to the bin on a UDF volume in the running app -> Z
+- missing: deleted name records on the in-place volumes and freed virtual blocks of the VAT path are never compacted or reused -> Julian e1213161239b09
+- unverified: `check` (in-place) does not verify FID tag locations, the head-in-one-sector rule or the multiple-of-4 implementation-use length of records other systems made (any new rule run first against every reference volume as a control) -> Julian e1213161239b09
+- unverified: a metadata partition whose mirror holds its own copy and a second integrity descriptor in the extent are refused or written, not exercised; the folder move on a 2.50+ volume with a metadata partition is not (`win250` fills before its entry's extents run out; the single new run could also be refused on a fragmented metadata partition with free space) -> Julian e1213161239b09
+- unverified: the L_EA term of `max_ads_at` (an entry another system gave extended attributes) is not exercised: no image has them -> Julian e1213161239b09
+- unverified: a file larger than about 114 GB needs more long ADs than one entry holds (the plan fails cleanly); not exercised; a folder of 100 000 names was not timed (each in-place operation opens and closes the volume) -> Julian e1213161239b09
+- unverified: new volumes for other UDF revisions than the `mkudffs` default per medium (CD-R and DVD-R 2.01, BD-R 2.50) are not built; the UDF 1.50 form for a blank disc is not built -> Julian e1213161239b09
+- unverified: a write on a sparable volume with a remapped packet **of the sparing table's own tables or of a second remap** (only one remap, index 0, is tested) -> Julian e1213161239b09
+- missing: renaming a file that has several names is refused, as Julian chose (removing one name works) -> Julian e1211150435dc1
+
+```
+NEXT: X5 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X5)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
