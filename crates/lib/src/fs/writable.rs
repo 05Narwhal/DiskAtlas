@@ -147,6 +147,26 @@ pub const WRITERS: &[WriterRow] = &[
             "littlefs-python has read the images of the test volumes, not those of real devices",
         ),
     },
+    // Y4 B6: xdftool's `fsck`, `unpack` and fstool read what the writer leaves, also after a write
+    // cut off at any point (a leaked block at worst, put right by the next writable mount). The
+    // volume reports `AFFS` for fast file system volumes and `OFS` for the old ones. Hard links,
+    // directory caches (DOS\4, DOS\5) and blocks over 512 bytes are refused (Julian, 2026-12-13).
+    WriterRow {
+        format: "AFFS",
+        content: Content::Amiga,
+        open_writable: open_amiga,
+        experimental_note: Some(
+            "xdftool has read the images of the test volumes, not those of a real Amiga",
+        ),
+    },
+    WriterRow {
+        format: "OFS",
+        content: Content::Amiga,
+        open_writable: open_amiga,
+        experimental_note: Some(
+            "xdftool has read the images of the test volumes, not those of a real Amiga",
+        ),
+    },
     // Y4 F3: fsck.exfat and Windows' chkdsk (after chkdsk /f for a cut) accept what the writer
     // leaves, on mkfs.exfat images and on Windows-made volumes.
     WriterRow {
@@ -191,6 +211,10 @@ fn open_btrfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem
 
 fn open_littlefs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
     Ok(Arc::new(crate::fs::littlefs::mount_writable(target)?))
+}
+
+fn open_amiga(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
+    Ok(Arc::new(crate::fs::affs::mount_writable(target)?))
 }
 
 fn open_ext(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
@@ -324,6 +348,12 @@ impl BlockTarget for NoWrites {
 /// rest), by reading only. `Ok` when writing can be turned on.
 pub fn btrfs_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result<()> {
     crate::fs::btrfs::mount_writable(Arc::new(NoWrites(source))).map(|_| ())
+}
+
+/// Why the Amiga volume in `source` cannot be written (a directory cache, blocks of more than 512
+/// bytes, hard links, a damaged volume), by reading only. `Ok` when writing can be turned on.
+pub fn affs_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result<()> {
+    crate::fs::affs::write_check(source)
 }
 
 /// One logical volume of a Core Storage physical volume, as the question before writing is
@@ -1014,7 +1044,7 @@ mod tests {
             writable_formats(),
             [
                 "HFS", "HFS+", "HFSX", "NTFS", "APFS", "Btrfs", "XFS", "ext", "UDF", "FAT12",
-                "FAT16", "FAT32", "littlefs", "exFAT"
+                "FAT16", "FAT32", "littlefs", "AFFS", "OFS", "exFAT"
             ]
         );
         for row in WRITERS {

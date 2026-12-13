@@ -343,13 +343,29 @@ PY
         ;;
     affs|hfs|hfsplus)
         case $FMT in
+            affs)
+                # amitools' xdftool is the second outside reader; it picks the image type by the file name's
+                # ending, so a copy is named .adf (a floppy) or .hdf. `fsck` says "Filesystem is clean".
+                XDF=${VENV%/python}/xdftool; need "$XDF"
+                AFFEXT=hdf; [ "$(stat -c %s "$IMG")" -eq 901120 ] && AFFEXT=adf
+                cp "$IMG" "$TMP/aff.$AFFEXT" || die "cannot copy the image"
+                run "$XDF" "$TMP/aff.$AFFEXT" fsck
+                grep -q 'Filesystem is clean' "$TMP/out" || fail "xdftool fsck: the file system is not clean"
+                run "$XDF" "$TMP/aff.$AFFEXT" list
+                # DOS\6 and DOS\7 (long names): fstool cannot read them, so xdftool is the only reader.
+                AFFLONG=0; [ "$(head -c 4 "$IMG" | tail -c 1 | od -An -tu1 | tr -d ' ')" -ge 6 ] && AFFLONG=1
+                if [ -n "$EXPECT" ]; then
+                    run "$XDF" "$TMP/aff.$AFFEXT" unpack "$TMP/xtree" || fail "xdftool could not unpack the files"
+                    verify_tree "$TMP/xtree"
+                fi
+                ;;
             hfs) need fsck.hfs; run fsck.hfs -n -f "$DEV" ;;
             hfsplus) need fsck.hfsplus; run fsck.hfsplus -n -f "$DEV" ;;
         esac
         if [ "$FMT" != affs ] && grep -q -E 'could not be (verified|repaired)|needs to be repaired|was found corrupt|Invalid ' "$TMP/out"; then
             fail "fsck reported damage"
         fi
-        if [ "$FMT" = affs ] || [ -n "$EXPECT" ]; then
+        if { [ "$FMT" = affs ] || [ -n "$EXPECT" ]; } && [ "${AFFLONG:-0}" != 1 ]; then
             need "$FSTOOL"
             run "$FSTOOL" ls "$DEV" /
             if [ -n "$EXPECT" ]; then

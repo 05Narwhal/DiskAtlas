@@ -367,6 +367,28 @@ pub fn confirm_text_btrfs(label: &str, unmount: Option<&str>) -> (String, String
     )
 }
 
+/// The question and the detail of the alert before writing to an Amiga (OFS or FFS) volume is
+/// enabled (`y4-writers.md` 8.4): the bitmap is written first and a file is linked in last, so a
+/// cut leaves at worst blocks marked used that nothing reaches, which the next write frees.
+pub fn confirm_text_amiga(label: &str, unmount: Option<&str>) -> (String, String) {
+    let mut detail = String::from(
+        "Disk Atlas will change this disk image. Back it up first.\n\n\
+         If the write is cut off, the volume keeps the state from before the change or after it. \
+         It may keep blocks marked used that nothing uses, and a rename or move that was cut off \
+         can hide the item until the next time anything writes to the volume, which puts it back. \
+         Volumes with hard links, directory caches (DOS\\4, DOS\\5) or blocks larger than 512 \
+         bytes are not written.",
+    );
+    if let Some(note) = unmount {
+        detail.push_str("\n\n");
+        detail.push_str(note);
+    }
+    (
+        format!("Enable writing to \u{201c}{label}\u{201d}?"),
+        detail,
+    )
+}
+
 /// The question and the detail of the alert before writing to a littlefs volume is enabled
 /// (`y4-writers.md` 8.4): every change replaces a whole metadata block or links new blocks in
 /// last, so a disk removed mid-write keeps the folder as it was and nothing needs repairing.
@@ -508,6 +530,8 @@ pub enum VolumeKind {
     Udf,
     /// littlefs: a cut leaves the earlier state.
     Littlefs,
+    /// Amiga OFS and FFS: a cut may leave leaked blocks.
+    Amiga,
 }
 
 impl VolumeKind {
@@ -523,6 +547,7 @@ impl VolumeKind {
             "exFAT" => Self::ExFat,
             "UDF" => Self::Udf,
             name if name.starts_with("littlefs") => Self::Littlefs,
+            "AFFS" | "OFS" => Self::Amiga,
             _ => Self::Hfs,
         }
     }
@@ -543,6 +568,7 @@ pub fn confirm_text_for(label: &str, found: &Preflight) -> (String, String) {
         VolumeKind::ExFat => confirm_text_fat(label, "exFAT", found.unmount),
         VolumeKind::Udf => confirm_text_udf(label, found.udf_repair, found.unmount),
         VolumeKind::Littlefs => confirm_text_littlefs(label, found.unmount),
+        VolumeKind::Amiga => confirm_text_amiga(label, found.unmount),
         VolumeKind::Hfs => confirm_text(label, found.journaled),
     };
     if found.bitlocker {
@@ -706,6 +732,9 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
                 let (refused, repair) = udf_refusal(target, helper);
                 found.refused = refused;
                 found.udf_repair = repair;
+            }
+            VolumeKind::Amiga => {
+                found.refused = read_check(target, helper, writable::affs_write_check);
             }
             VolumeKind::Littlefs | VolumeKind::Hfs => {}
         }
@@ -2109,6 +2138,16 @@ pub(super) fn forget(writers: &mut Writers, ids: &[SourceId]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn amiga_volumes_get_their_own_confirmation() {
+        for format in ["AFFS", "OFS"] {
+            assert_eq!(VolumeKind::of(format), VolumeKind::Amiga);
+        }
+        let (question, detail) = confirm_text_amiga("Work", None);
+        assert!(question.contains("Work"));
+        assert!(detail.contains("hard links") && detail.contains("512"));
+    }
 
     fn apfs_handle() -> Arc<ContainerHandle> {
         let write = mount_apfs_writable(atlas_apfs::testing::fixture_target()).unwrap();
