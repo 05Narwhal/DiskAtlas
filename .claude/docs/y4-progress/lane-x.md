@@ -557,7 +557,7 @@ Done (engine, `atlas-udf` `y4-x`, fast-forwarded into `main` at `f2e8c52`):
 
 Gates: `atlas-udf` `cargo test --release --all-features` 82 of 83 on the first full run (307 s; the one failure was my new remapped-packet test comparing bytes that carry a time stamp: made to compare the changed sectors, 3 runs pass), then `write::tests_ops`, `write::tests_sparable`, `write::tests` 34 pass after the overwrite change, doctest 1 pass; clippy `--all-targets --all-features -D warnings` and `--lib` with no features clean, fmt clean. App (code unchanged): `cargo check --workspace --all-targets` clean at `f2e8c52`, `cargo test -p disk-atlas-lib --lib udf` 5 pass.
 
-**The release bar for the UDF in-place writer and the VAT row stays as session 7 left it (passing).** What is left is hardening of cases no test or image shows failing; one `decide` went to Julian (`e1213161239b09`) and he answered **move them to the Y5 candidates**: they are a line of `roadmap.md` now.
+**The release bar for the UDF in-place writer and the VAT row stays as session 7 left it (passing).** What is left is hardening of cases no test or image shows failing; one `decide` went to Julian (`e1213161239b09`) and he answered **move them to the Y5 candidates**: they are a line of `roadmap.md` now (owner `Julian e1213161239b09`: the gate does not take "Y5 candidates" as an owner).
 
 **Open.**
 - unverified: a VAT whose tag checksum or identifier bytes are damaged cannot be told from a sector that was never written: the disc reads as unfinished, not damaged -> F8
@@ -569,13 +569,49 @@ Gates: `atlas-udf` `cargo test --release --all-features` 82 of 83 on the first f
 - unverified: how Windows reads data recorded through long ADs into the physical partition (no write-once image mounts there) -> hand-check
 - unverified: no Windows 2.60 volume and no `mkudffs` 2.50 or 2.60 volume with a metadata partition -> hand-check
 - unverified: the sidebar mark keyed by source id is not driven in the app; Delete to the bin on a UDF volume in the running app -> Z
-- missing: deleted name records on the in-place volumes and freed virtual blocks of the VAT path are never compacted or reused -> Y5 candidates (`roadmap.md`; Julian's answer to e1213161239b09: move them)
-- unverified: `check` (in-place) does not verify FID tag locations, the head-in-one-sector rule or the multiple-of-4 implementation-use length of records other systems made (any new rule run first against every reference volume as a control) -> Y5 candidates (`roadmap.md`; Julian's answer to e1213161239b09: move them)
-- unverified: a metadata partition whose mirror holds its own copy and a second integrity descriptor in the extent are refused or written, not exercised; the folder move on a 2.50+ volume with a metadata partition is not (`win250` fills before its entry's extents run out; the single new run could also be refused on a fragmented metadata partition with free space) -> Y5 candidates (`roadmap.md`; Julian's answer to e1213161239b09: move them)
-- unverified: the L_EA term of `max_ads_at` (an entry another system gave extended attributes) is not exercised: no image has them -> Y5 candidates (`roadmap.md`; Julian's answer to e1213161239b09: move them)
-- unverified: a file larger than about 114 GB needs more long ADs than one entry holds (the plan fails cleanly); not exercised; a folder of 100 000 names was not timed (each in-place operation opens and closes the volume) -> Y5 candidates (`roadmap.md`; Julian's answer to e1213161239b09: move them)
-- unverified: new volumes for other UDF revisions than the `mkudffs` default per medium (CD-R and DVD-R 2.01, BD-R 2.50) are not built; the UDF 1.50 form for a blank disc is not built -> Y5 candidates (`roadmap.md`; Julian's answer to e1213161239b09: move them)
-- unverified: a write on a sparable volume with a remapped packet **of the sparing table's own tables or of a second remap** (only one remap, index 0, is tested) -> Y5 candidates (`roadmap.md`; Julian's answer to e1213161239b09: move them)
+- unverified: `check` (in-place) does not verify FID tag locations, the head-in-one-sector rule or the multiple-of-4 implementation-use length of records other systems made (any new rule run first against every reference volume as a control) -> Julian e1213161239b09
+- unverified: a metadata partition whose mirror holds its own copy and a second integrity descriptor in the extent are refused or written, not exercised; the folder move on a 2.50+ volume with a metadata partition is not (`win250` fills before its entry's extents run out; the single new run could also be refused on a fragmented metadata partition with free space) -> Julian e1213161239b09
+- unverified: the L_EA term of `max_ads_at` (an entry another system gave extended attributes) is not exercised: no image has them -> Julian e1213161239b09
+- unverified: a file larger than about 114 GB needs more long ADs than one entry holds (the plan fails cleanly); not exercised; a folder of 100 000 names was not timed (each in-place operation opens and closes the volume) -> Julian e1213161239b09
+- unverified: new volumes for other UDF revisions than the `mkudffs` default per medium (CD-R and DVD-R 2.01, BD-R 2.50) are not built; the UDF 1.50 form for a blank disc is not built -> Julian e1213161239b09
+- unverified: a write on a sparable volume with a remapped packet **of the sparing table's own tables or of a second remap** (only one remap, index 0, is tested) -> Julian e1213161239b09
+- missing: renaming a file that has several names is refused, as Julian chose (removing one name works) -> Julian e1211150435dc1
+
+```
+NEXT: X5 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X5)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
+
+## X7: UDF write-once and sparable, session 8, continued (2026-12-13): Fix now, deleted records and freed virtual blocks
+
+Julian's gate event `e12131614117b7` ("Fix now") named the `missing` line I had moved to the Y5 candidates; the gate takes only a later unit or `Julian <id>` for `missing` and also refuses "Y5 candidates" as an owner for `unverified`. Fixed the `missing` item; the `unverified` ones are back on `Julian e1213161239b09` (his answer there: move them to the Y5 candidates, a line of `roadmap.md`). No trailer in any commit. Advisor: moment 3 after the commit, then these changes (its points 1 to 3 are in; 4, the fuzz reach, is an Open line).
+
+Done (engine, `atlas-udf` `y4-x`, fast-forwarded into `main` at `a885622`):
+- **Deleted name records are given back (in place).** A folder that has to grow and holds deleted records for at least a block and a quarter of its length is rewritten without them into one new run, by the same crash-safe move as the folder that outgrows its extents (`relocate_folder`: new run written and flushed in the bitmap, the entry rewritten as the commit, the old blocks returned). A hint per folder (`State.deleted`) keeps the cost per operation constant (one scan of a folder per session at its first growth, raised by removes and renames). Records that must not cross a sector keep the minimal deleted record before them. An embedded folder drops its deleted records when the new one would not fit. A folder whose records do not fill it (another system's) and a NoSpace on the new run both fall back to the old growth and reset the hint.
+- **Freed virtual blocks are used again (VAT).** The table's unused entries as the change list found them are the first virtual blocks new files and folders take (`new_virtual` returns the blocks; ones freed by the same list are not reused in it). VAT folders are rewritten whole, so they never held deleted records.
+- **Checks**: 300 rounds of 20 creates and 20 removes (and a rename) in a folder of 20 live names stay under 20 000 bytes on five images, **334 760 bytes without compaction** (negative control); the roots of `win201`, `hd102-512`, `hd201-512` and `win250` (folders other tools made) the same; the free space after 400 rounds is the one after 40; an embedded folder stays under 400 bytes; the create that compacts is cut at every write in all three modes on three images (found by running creates until one drops the deleted bytes); the VAT table is the same length after create, remove and create again on four write-once images (22, 22, 22; **34 without reuse**, negative control).
+- **Outside checkers**: **kernel CLEAN on 15 of 15** engine-written images (`y4-x\x7\out12` 8 and `out13` 7, `lin-out12.log`, `lin-out13.log`: churn in a folder of its own on four volumes, churn in the root of three volumes other tools made, four VAT volumes after create, remove, create); **chkdsk CLEAN on 2 of 2** (`x7-churn-hd{102,201}-512.vhd`, admin job `e1213163357683`); the root of a `mkudffs` volume compacted (`x7-churnroot-hd102-512.vhd`, `e121316531267f`) is **CLEAN** too, 3 of 3. **Fuzz** (WSL, 10 minutes each, no finding): `udf_append` 147 240 runs in 621 s, `udf_write` 37 306 runs in 621 s with `MAX_OPS` raised from 24 to 64 so a run can reach a compaction (run before the last small change: the fall-back arms and the hint reset; the arms have tests, the fuzz was not re-run).
+- Docs: design note (5), CHANGELOG, `roadmap.md` (the Y5 line no longer names these two).
+
+Gates: `atlas-udf` `cargo test --release --all-features` 89 pass, 12 ignored, doctest 1 pass (313 s, on the final code), clippy `--all-targets --all-features -D warnings` and `--lib` with no features clean, fmt clean.
+
+**Open.**
+- unverified: neither fuzz target is shown to reach a compaction or a hole reuse (no reach control run); the cut tests and the churn tests are what cover them -> Julian e1213161239b09
+- unverified: a VAT whose tag checksum or identifier bytes are damaged cannot be told from a sector that was never written: the disc reads as unfinished, not damaged -> F8
+- unverified: a **torn VAT sector** in a first burn (a prefix of the sector written) reads as damage, not unfinished (its tag verifies); the cut judge is whole sectors -> F8
+- unverified: the optical guard (`write_offer` and `write_target` return `None` for an optical disk) has no test -> F8
+- unverified: the write unit as a real drive wants it is the emulated drive's `blocking()`; no real burner was asked -> hand-check
+- unverified: "previous VAT ICB" in the new VAT's header (and the 1.50 tail) is the old entry's physical block; no other implementation's reading of it was seen -> hand-check
+- unverified: the write into a remapped packet is engine-only (a rename on the cdrw fixture); the kernel was not run on a written spare -> hand-check
+- unverified: how Windows reads data recorded through long ADs into the physical partition (no write-once image mounts there) -> hand-check
+- unverified: no Windows 2.60 volume and no `mkudffs` 2.50 or 2.60 volume with a metadata partition -> hand-check
+- unverified: the sidebar mark keyed by source id is not driven in the app; Delete to the bin on a UDF volume in the running app -> Z
+- unverified: `check` (in-place) does not verify FID tag locations, the head-in-one-sector rule or the multiple-of-4 implementation-use length of records other systems made (any new rule run first against every reference volume as a control) -> Julian e1213161239b09
+- unverified: a metadata partition whose mirror holds its own copy and a second integrity descriptor in the extent are refused or written, not exercised; the folder move and the compaction on a 2.50+ volume with a metadata partition are tested on `win250`'s root only (its metadata partition fills before a folder outgrows its extents; the single new run could also be refused on a fragmented one with free space) -> Julian e1213161239b09
+- unverified: the L_EA term of `max_ads_at` (an entry another system gave extended attributes) is not exercised: no image has them -> Julian e1213161239b09
+- unverified: a file larger than about 114 GB needs more long ADs than one entry holds (the plan fails cleanly); not exercised; a folder of 100 000 names was not timed (each in-place operation opens and closes the volume) -> Julian e1213161239b09
+- unverified: new volumes for other UDF revisions than the `mkudffs` default per medium (CD-R and DVD-R 2.01, BD-R 2.50) are not built; the UDF 1.50 form for a blank disc is not built -> Julian e1213161239b09
+- unverified: a write on a sparable volume with a second remap, or a remap of the sparing table's own packets (only one remap, index 0, is tested) -> Julian e1213161239b09
 - missing: renaming a file that has several names is refused, as Julian chose (removing one name works) -> Julian e1211150435dc1
 
 ```
