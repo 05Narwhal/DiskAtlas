@@ -151,7 +151,7 @@ fn target_of(sources: &Sources, id: SourceId) -> Option<WriteTarget> {
         label: source.label.clone(),
         format: "UDF",
         system: None,
-        bitlocker: false,
+        encryption: None,
     })
 }
 
@@ -217,7 +217,7 @@ impl Sources {
         let Some(state) = self.discs.remove(&id) else {
             return;
         };
-        self.finish_disable(id, state.base, cx);
+        self.finish_disable(id, Some(state.base), cx);
     }
 
     /// What the bar shows of a running burn on `id`.

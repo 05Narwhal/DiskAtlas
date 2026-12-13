@@ -1839,12 +1839,15 @@ pub struct Sources {
     password_asks: VecDeque<PasswordAsk>,
     /// What unlocks each encrypted volume that is listed locked.
     locked: Vec<(SourceId, Arc<dyn LockedVolume>)>,
+    /// What unlocked each volume this app unlocked, kept (it holds no secret) so that "Lock" and
+    /// a volume that cannot keep reading after writing is turned off can ask for the password again.
+    unlocked_keep: Vec<(SourceId, Arc<dyn LockedVolume>)>,
     /// The sources read through a Windows volume, which are one volume with the host source of
     /// the same drive (Y1 V1).
     through: Vec<(SourceId, Through)>,
     /// BitLocker volumes this app unlocked that hold a format writing exists for (NTFS, FAT, exFAT),
     /// with the format name inside: the ones writing can be on for.
-    unlocked_bitlocker: std::collections::HashMap<SourceId, &'static str>,
+    unlocked_encrypted: std::collections::HashMap<SourceId, (writing::Encryption, &'static str)>,
     /// The encrypted volume the strip asks the password of. It comes before the archives.
     volume_ask: Option<VolumeAsk>,
     /// Counts unlock attempts; only the latest applies its result.
@@ -2140,7 +2143,8 @@ impl Sources {
             archive_cache,
             password_asks: VecDeque::new(),
             locked: Vec::new(),
-            unlocked_bitlocker: Default::default(),
+            unlocked_keep: Vec::new(),
+            unlocked_encrypted: Default::default(),
             through: Vec::new(),
             volume_ask: None,
             unlock_request: 0,
@@ -3231,6 +3235,9 @@ impl Sources {
             .retain(|_, source| !ids.contains(source));
         self.items.retain(|source| !ids.contains(&source.id));
         self.trash.retain(|(id, _)| !ids.contains(id));
+        self.unlocked_keep.retain(|(id, _)| !ids.contains(id));
+        self.unlocked_encrypted.retain(|id, _| !ids.contains(id));
+        self.locked.retain(|(id, _)| !ids.contains(id));
         self.through.retain(|(id, _)| !ids.contains(id));
         self.snapshots.retain(|id, _| !ids.contains(id));
         writing::forget(&mut self.writing, &ids);
@@ -3351,6 +3358,55 @@ impl Sources {
                 .is_some_and(|source| source.availability == Availability::Locked)
     }
 
+    /// True when the volume `id` was unlocked here and can be locked again: "Lock" is offered
+    /// (not while writing is on, which must be turned off first).
+    pub fn can_lock(&self, id: SourceId) -> bool {
+        self.unlocked_keep.iter().any(|(have, _)| *have == id)
+            && self
+                .source(id)
+                .is_some_and(|source| source.availability == Availability::Browsable)
+    }
+
+    /// Locks the volume `id` again (the sidebar's "Lock"): its windows leave it, its file system
+    /// is let go (and with it the key it held) and the row asks for the password again.
+    pub fn lock_volume(&mut self, id: SourceId, cx: &mut Context<Self>) {
+        if !self.can_lock(id) {
+            return;
+        }
+        if self.is_writing(id) || self.write_busy.contains(&id) {
+            cx.emit(SourcesEvent::Notice {
+                text: "Turn writing off before locking this volume.".to_owned(),
+                failed: true,
+            });
+            return;
+        }
+        self.relock(id, cx);
+    }
+
+    /// Puts the unlocked volume `id` back to its locked row. Windows showing it go to the
+    /// locked row's root, as they do when it unlocks.
+    pub(super) fn relock(&mut self, id: SourceId, cx: &mut Context<Self>) {
+        let Some(at) = self.unlocked_keep.iter().position(|(have, _)| *have == id) else {
+            return;
+        };
+        let (_, unlocker) = self.unlocked_keep.remove(at);
+        let Some(source) = self.items.iter_mut().find(|source| source.id == id) else {
+            return;
+        };
+        source.fs = Unavailable::arc(&source.label);
+        source.availability = Availability::Locked;
+        self.locked.retain(|(have, _)| *have != id);
+        self.locked.push((id, unlocker));
+        self.unlocked_encrypted.remove(&id);
+        self.trash.retain(|(have, _)| *have != id);
+        cx.emit(SourcesEvent::Changed);
+        cx.emit(SourcesEvent::Replaced {
+            old: vec![id],
+            new: Some(id),
+        });
+        cx.notify();
+    }
+
     /// Asks the password of the locked volume `id` (the sidebar's "Unlock…"). Nothing happens for
     /// a volume that is not locked.
     pub fn ask_unlock(&mut self, id: SourceId, cx: &mut Context<Self>) {
@@ -3461,7 +3517,11 @@ impl Sources {
         match opened {
             Ok(fs) => {
                 self.volume_ask = None;
-                self.locked.retain(|(have, _)| *have != id);
+                if let Some(at) = self.locked.iter().position(|(have, _)| *have == id) {
+                    let (_, unlocker) = self.locked.remove(at);
+                    self.unlocked_keep.retain(|(have, _)| *have != id);
+                    self.unlocked_keep.push((id, unlocker));
+                }
                 let merge_sidecars = cx
                     .try_global::<crate::state::settings::Settings>()
                     .is_none_or(|settings| settings.bool_of("merge_sidecars"));
@@ -3469,15 +3529,16 @@ impl Sources {
                 let info = fs.info();
                 let (name, inside) = (info.name, info.format);
                 if let Some(source) = self.items.iter_mut().find(|source| source.id == id) {
-                    // Writing through BitLocker is offered for NTFS, FAT and exFAT inside it (BitLocker
-                    // To Go holds FAT32 or exFAT).
-                    if source
+                    // Writing goes through the volume's own encryption: BitLocker for NTFS, FAT
+                    // and exFAT inside it (BitLocker To Go holds FAT32 or exFAT), LUKS for every
+                    // format with a writer, Core Storage for HFS+, APFS for itself.
+                    if let Some(encryption) = source
                         .format
                         .as_ref()
-                        .is_some_and(|format| format.as_str() == Content::BitLocker.format_name())
-                        && let Some(inside) = inside.filter(|name| writing::bitlocker_writes(name))
+                        .and_then(|format| writing::Encryption::of_container(format.as_str()))
+                        && let Some(inside) = inside.and_then(|name| encryption.writes(name))
                     {
-                        self.unlocked_bitlocker.insert(id, inside);
+                        self.unlocked_encrypted.insert(id, (encryption, inside));
                     }
                     source.fs = if merge_sidecars {
                         SidecarFs::wrap(fs)

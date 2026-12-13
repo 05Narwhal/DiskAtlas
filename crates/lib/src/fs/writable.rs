@@ -377,6 +377,62 @@ pub struct CoreStorageWriteVolume {
     pub refusal: Option<String>,
 }
 
+/// The index of the logical volume called `label` in `volumes` (from [`corestorage_write_check`]),
+/// the way [`apfs_pick_volume`] picks an APFS volume: by name, or the one unnamed volume.
+pub fn corestorage_pick_volume(volumes: &[CoreStorageWriteVolume], label: &str) -> Result<usize> {
+    let label = label.trim();
+    let named: Vec<usize> = volumes
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| v.name.trim() == label)
+        .map(|(i, _)| i)
+        .collect();
+    let candidates: Vec<usize> = if !named.is_empty() {
+        named
+    } else if volumes.len() == 1 {
+        // The row took the file system's own name when it unlocked, which may differ from the
+        // logical volume's: a physical volume with one volume has nothing to pick between.
+        vec![0]
+    } else {
+        volumes
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.name.trim().is_empty())
+            .map(|(i, _)| i)
+            .collect()
+    };
+    match candidates.as_slice() {
+        [one] => Ok(*one),
+        [] => Err(Error::ReadOnly {
+            reason: "this volume is not in the physical volume any more".into(),
+        }),
+        _ => Err(Error::ReadOnly {
+            reason: "two volumes of this disk have the same name".into(),
+        }),
+    }
+}
+
+/// The decrypted bytes of logical volume `index` of the Core Storage physical volume in `source`,
+/// for reading, when `secret` opens it (the read view a volume under write returns to when writing is
+/// turned off, and the proof of the secret before anything is opened for writing).
+pub fn corestorage_unlock_source(
+    source: Arc<dyn crate::io::block::BlockSource>,
+    index: usize,
+    secret: Option<&str>,
+) -> Result<Arc<dyn crate::io::block::BlockSource>> {
+    let cs = atlas_corestorage::open(source)?;
+    let volume = cs.volumes().get(index).ok_or_else(|| Error::ReadOnly {
+        reason: "this volume is not in the physical volume any more".into(),
+    })?;
+    let lv = match volume.kind() {
+        atlas_corestorage::VolumeKind::Encrypted => {
+            volume.unlock(secret.ok_or(Error::WrongPassword)?)?
+        }
+        _ => volume.open_plain()?,
+    };
+    Ok(Arc::new(lv))
+}
+
 /// What can be written in the Core Storage physical volume in `source` ("Mac OS Extended
 /// (Journaled, Encrypted)" and FileVault 2 volumes), one entry per logical volume in the order
 /// the volume lists them, by reading only.

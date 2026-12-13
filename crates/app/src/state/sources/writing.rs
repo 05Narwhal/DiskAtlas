@@ -32,8 +32,10 @@ use disk_atlas_lib::crypt::bitlocker;
 use disk_atlas_lib::fs::pending::PendingFs;
 use disk_atlas_lib::fs::rebuild::RebuildFormat;
 use disk_atlas_lib::fs::writable::{
-    ApfsWrite, apfs_pick_volume, apfs_write_check, local_utc_offset_secs, mount_apfs_writable,
-    mount_bitlocker_writable_as, mount_writable, open_image_writable, unlock_bitlocker_writable,
+    ApfsWrite, apfs_pick_volume, apfs_write_check, corestorage_pick_volume,
+    corestorage_unlock_source, corestorage_write_check, local_utc_offset_secs, mount_apfs_writable,
+    mount_bitlocker_writable_as, mount_corestorage_writable, mount_writable, open_image_writable,
+    unlock_bitlocker_writable, unlock_luks_writable,
 };
 use disk_atlas_lib::io::block::{BlockTarget, Slice};
 use gpui::App;
@@ -160,7 +162,7 @@ fn volume_target(
     source: &Source,
     disk: &Disk,
     format: Option<&str>,
-    bitlocker: bool,
+    encryption: Option<Encryption>,
 ) -> Option<WriteTarget> {
     let SourceKind::Volume { start, len, .. } = source.kind else {
         return None;
@@ -181,7 +183,7 @@ fn volume_target(
         label: source.label.clone(),
         format,
         system: source.system,
-        bitlocker,
+        encryption,
     })
 }
 
@@ -232,6 +234,57 @@ fn bitlocker_content(format: &str) -> Option<Content> {
         _ => None,
     }
 }
+
+/// The encryption an unlocked volume sits in. Writing goes through the volume's own key, so the
+/// password is asked once more (nothing keeps it) and what is written is encrypted (Y4 C6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Encryption {
+    /// BitLocker, on NTFS, and BitLocker To Go on FAT and exFAT.
+    BitLocker,
+    /// LUKS1 and LUKS2.
+    Luks,
+    /// Core Storage ("Mac OS Extended (Journaled, Encrypted)", FileVault 2).
+    CoreStorage,
+    /// APFS (Encrypted).
+    Apfs,
+}
+
+impl Encryption {
+    /// The encryption of a locked row whose format reads `format`.
+    pub(super) fn of_container(format: &str) -> Option<Self> {
+        match format {
+            "BitLocker" => Some(Self::BitLocker),
+            "LUKS" => Some(Self::Luks),
+            "Core Storage" => Some(Self::CoreStorage),
+            "APFS" => Some(Self::Apfs),
+            _ => None,
+        }
+    }
+
+    /// The format a writer can be reached through this encryption for, when the volume inside
+    /// reads `inside`: the name writing is offered for (APFS volumes are written as themselves).
+    pub(super) fn writes(self, inside: &'static str) -> Option<&'static str> {
+        let known = writable_formats().contains(&inside);
+        match self {
+            Self::BitLocker => bitlocker_writes(inside).then_some(inside),
+            Self::Luks => known.then_some(inside),
+            Self::CoreStorage => (known && matches!(inside, "HFS+" | "HFSX")).then_some(inside),
+            Self::Apfs => None, // step 2 of C6
+        }
+    }
+
+    /// What the confirmation adds: the disk stays encrypted.
+    fn note(self) -> &'static str {
+        match self {
+            Self::BitLocker => BITLOCKER_NOTE,
+            _ => ENCRYPTED_NOTE,
+        }
+    }
+}
+
+/// What the question adds for an encrypted volume that is not BitLocker (`y4-crypto-images.md` 6).
+const ENCRYPTED_NOTE: &str = "Writes are encrypted with this volume\u{2019}s key. The disk stays \
+     encrypted, and the password is asked once more before writing starts.";
 
 /// What the volume menu offers for writing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -652,9 +705,9 @@ pub fn confirm_text_for(label: &str, found: &Preflight) -> (String, String) {
         VolumeKind::Amiga => confirm_text_amiga(label, found.unmount),
         VolumeKind::Hfs => confirm_text(label, found.journaled),
     };
-    if found.bitlocker {
+    if let Some(encryption) = found.encryption {
         detail.push_str("\n\n");
-        detail.push_str(BITLOCKER_NOTE);
+        detail.push_str(encryption.note());
     }
     if let Some(note) = &found.image_note {
         detail.push_str("\n\n");
@@ -700,9 +753,9 @@ pub(super) struct WriteTarget {
     pub(super) label: SharedString,
     pub(super) format: &'static str,
     pub(super) system: Option<super::SystemKind>,
-    /// The volume is BitLocker that Disk Atlas unlocked: `format` is what is inside, and
-    /// the bytes on the disk are encrypted.
-    pub(super) bitlocker: bool,
+    /// The volume is one Disk Atlas unlocked: `format` is what is inside (for APFS, APFS
+    /// itself), and the bytes on the disk are encrypted.
+    pub(super) encryption: Option<Encryption>,
 }
 
 /// What a quick look at the volume found before the question is asked.
@@ -714,8 +767,8 @@ pub struct Preflight {
     pub refused: Option<String>,
     /// What kind of volume it is: which confirmation it gets.
     pub kind: VolumeKind,
-    /// The volume is inside BitLocker: it stays encrypted and the password is asked.
-    pub bitlocker: bool,
+    /// The volume is encrypted: it stays so and the password is asked.
+    pub encryption: Option<Encryption>,
     /// The UDF volume was left open by Disk Atlas: it is repaired before the first change.
     pub udf_repair: bool,
     /// The APFS volume has snapshots (they are kept unchanged).
@@ -771,16 +824,25 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
         found.image_note = disk_atlas_lib::fs::writable::image_write_note(&target.path);
     }
     found.kind = VolumeKind::of(target.format);
-    if target.bitlocker {
+    if let Some(encryption) = target.encryption {
         // Nothing inside can be looked at without the key: the writable mount runs its own
-        // refusals once the password is given.
-        if found.kind == VolumeKind::Hfs {
+        // refusals once the password is given. What the container itself says can be read.
+        if found.kind == VolumeKind::Hfs && encryption == Encryption::BitLocker {
             found.kind = VolumeKind::Ntfs;
         }
-        found.bitlocker = true;
+        found.encryption = Some(encryption);
         if target.group == SourceGroup::Disks {
             found.unmount = unmount_note();
         }
+        found.refused = match encryption {
+            Encryption::Luks => read_refusal(target, helper, writable::luks_write_check),
+            Encryption::CoreStorage => read_refusal(target, helper, |source| {
+                let volumes = writable::corestorage_write_check(source)?;
+                let index = writable::corestorage_pick_volume(&volumes, &target.label)?;
+                Ok(volumes[index].refusal.clone())
+            }),
+            Encryption::BitLocker | Encryption::Apfs => None,
+        };
         return found;
     }
     if found.kind != VolumeKind::Hfs {
@@ -890,6 +952,23 @@ fn read_check(
             Some(text)
         }
     }
+}
+
+/// Why an encrypted volume cannot be written, from what its container says without a key
+/// (`check` returns the reason, `None` when it may be written). Reads only. `None` as well when
+/// the container could not be looked at: the open itself then says why. Blocking.
+fn read_refusal(
+    target: &WriteTarget,
+    helper: Option<Arc<HelperSession>>,
+    check: impl FnOnce(Arc<dyn BlockSource>) -> EngineResult<Option<String>>,
+) -> Option<String> {
+    let source = open_disk_read(&target.path, target.group, helper).ok()?;
+    let volume = Slice::new(source, target.start, target.len).ok()?;
+    let mut text = check(Arc::new(volume)).ok().flatten()?;
+    if let Some(first) = text.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    Some(text)
 }
 
 /// Why a UDF volume cannot be written (the writer's own refusals, run over a view that
@@ -1086,8 +1165,8 @@ fn open_target_bytes(
     Ok((bytes, unmounted))
 }
 
-/// A BitLocker volume opened for writing.
-struct BitLockerOpened {
+/// An encrypted volume opened for writing.
+struct EncryptedOpened {
     fs: Arc<dyn FileSystem>,
     /// The decrypted volume read-only, for turning writing off.
     reader: Arc<dyn BlockSource>,
@@ -1104,7 +1183,7 @@ fn open_bitlocker_for_writing(
     target: &WriteTarget,
     helper: Option<Arc<HelperSession>>,
     password: &str,
-) -> EngineResult<BitLockerOpened> {
+) -> EngineResult<EncryptedOpened> {
     let base = open_disk_read(&target.path, target.group, helper.clone())?;
     let volume: Arc<dyn BlockSource> = Arc::new(Slice::new(base, target.start, target.len)?);
     let reader = bitlocker::open(volume)?.unlock_source(password)?;
@@ -1114,7 +1193,84 @@ fn open_bitlocker_for_writing(
     match unlock_bitlocker_writable(bytes, password)
         .and_then(|unlocked| mount_bitlocker_writable_as(unlocked, content, offset))
     {
-        Ok(fs) => Ok(BitLockerOpened {
+        Ok(fs) => Ok(EncryptedOpened {
+            fs,
+            reader,
+            unmounted,
+            content,
+        }),
+        Err(error) => {
+            remount(&unmounted);
+            Err(error)
+        }
+    }
+}
+
+/// Opens the encrypted volume of `target` for writing with `secret`, through its own encryption:
+/// the secret is first proven on a read-only view (a wrong one opens nothing and unmounts
+/// nothing), then the disk is opened and the volume's key encrypts every write. Nothing is
+/// written. Blocking, and slow by design (two key derivations).
+fn open_encrypted_for_writing(
+    target: &WriteTarget,
+    helper: Option<Arc<HelperSession>>,
+    secret: &str,
+) -> EngineResult<EncryptedOpened> {
+    match target.encryption {
+        Some(Encryption::Luks) => open_luks_for_writing(target, helper, secret),
+        Some(Encryption::CoreStorage) => open_corestorage_for_writing(target, helper, secret),
+        _ => open_bitlocker_for_writing(target, helper, secret),
+    }
+}
+
+/// [`open_bitlocker_for_writing`] for a LUKS1 or LUKS2 volume: any format with a writer inside.
+fn open_luks_for_writing(
+    target: &WriteTarget,
+    helper: Option<Arc<HelperSession>>,
+    password: &str,
+) -> EngineResult<EncryptedOpened> {
+    let base = open_disk_read(&target.path, target.group, helper.clone())?;
+    let volume: Arc<dyn BlockSource> = Arc::new(Slice::new(base, target.start, target.len)?);
+    let reader = disk_atlas_lib::crypt::luks::open(volume)?.unlock_source(password)?;
+    let (bytes, unmounted) = open_target_bytes(target, helper)?;
+    let offset = local_utc_offset_secs();
+    let opened = unlock_luks_writable(bytes, password).and_then(|inner| {
+        let content = probe_content(&*inner)?;
+        Ok((mount_writable(inner, content, offset)?, content))
+    });
+    match opened {
+        Ok((fs, content)) => Ok(EncryptedOpened {
+            fs,
+            reader,
+            unmounted,
+            content,
+        }),
+        Err(error) => {
+            remount(&unmounted);
+            Err(error)
+        }
+    }
+}
+
+/// [`open_bitlocker_for_writing`] for a Core Storage volume (HFS+ inside), `secret` being the
+/// passphrase or the recovery key.
+fn open_corestorage_for_writing(
+    target: &WriteTarget,
+    helper: Option<Arc<HelperSession>>,
+    secret: &str,
+) -> EngineResult<EncryptedOpened> {
+    let base = open_disk_read(&target.path, target.group, helper.clone())?;
+    let volume: Arc<dyn BlockSource> = Arc::new(Slice::new(base, target.start, target.len)?);
+    let volumes = corestorage_write_check(Arc::clone(&volume))?;
+    let index = corestorage_pick_volume(&volumes, &target.label)?;
+    let reader = corestorage_unlock_source(volume, index, Some(secret))?;
+    let content = if target.format == "HFSX" {
+        Content::Hfsx
+    } else {
+        Content::HfsPlus
+    };
+    let (bytes, unmounted) = open_target_bytes(target, helper)?;
+    match mount_corestorage_writable(bytes, index, Some(secret), local_utc_offset_secs()) {
+        Ok(fs) => Ok(EncryptedOpened {
             fs,
             reader,
             unmounted,
@@ -1214,14 +1370,15 @@ pub(super) fn reopen_read_only(
     mount_again(base, plan, cache, merge_sidecars)
 }
 
-/// [`reopen_read_only`] for a BitLocker volume: the NTFS inside the decrypted `reader`.
+/// [`reopen_read_only`] for an encrypted volume: what is inside (`content`) is mounted from the
+/// decrypted `reader`, the one kept when writing was turned on.
 fn reopen_unlocked_read_only(
     target: &WriteTarget,
+    content: Content,
     reader: Arc<dyn BlockSource>,
     cache: &Arc<disk_atlas_lib::io::cache::ChunkCache>,
     merge_sidecars: bool,
 ) -> Result<Arc<dyn FileSystem>, String> {
-    let content = bitlocker_content(target.format).unwrap_or(Content::Ntfs);
     let plan = VolumePlan {
         label: target.label.to_string(),
         start: 0,
@@ -1231,6 +1388,21 @@ fn reopen_unlocked_read_only(
         system: target.system,
     };
     mount_again(reader, plan, cache, merge_sidecars)
+}
+
+/// Whether the decrypted view kept from before the writes still reads what was written: true
+/// for a disk and for images whose blocks do not move (raw, VHD), false for the images that map
+/// clusters as they are written (qcow2, sparse images and bundles, DMG), whose reader opened
+/// before the writes does not know the new clusters (found in C6 on a Core Storage volume in
+/// a qcow2: the big file read back wrong through the kept view, right through a fresh one).
+fn reader_stays_fresh(target: &WriteTarget) -> bool {
+    match target.group {
+        SourceGroup::DiskImages => matches!(
+            writable::image_write_check(&target.path),
+            Ok(disk_atlas_lib::image::ImageFormat::Raw | disk_atlas_lib::image::ImageFormat::Vhd)
+        ),
+        _ => true,
+    }
 }
 
 /// Mounts the volume `plan` names in `base` through a new cache key, so nothing read before
@@ -1409,7 +1581,7 @@ impl Sources {
     /// The format writing would be on for `source`: what is inside, for a BitLocker volume
     /// Disk Atlas unlocked.
     fn format_to_write<'a>(&self, source: &'a Source) -> Option<&'a str> {
-        if let Some(inside) = self.unlocked_bitlocker.get(&source.id) {
+        if let Some((_, inside)) = self.unlocked_encrypted.get(&source.id) {
             return Some(inside);
         }
         source.format.as_ref().map(SharedString::as_str)
@@ -1424,7 +1596,9 @@ impl Sources {
             source,
             self.disk(disk)?,
             self.format_to_write(source),
-            self.unlocked_bitlocker.contains_key(&id),
+            self.unlocked_encrypted
+                .get(&id)
+                .map(|(encryption, _)| *encryption),
         )
     }
 
@@ -1465,7 +1639,7 @@ impl Sources {
         let Some(target) = self.write_target(id) else {
             return;
         };
-        if target.bitlocker {
+        if target.encryption.is_some() {
             // The password is not kept after unlocking: it is asked again, and
             // `submit_write_password` goes on from there.
             self.ask_write_password(id, cx);
@@ -1547,7 +1721,7 @@ impl Sources {
             let label = target.label.clone();
             let opened = cx
                 .background_executor()
-                .spawn(async move { open_bitlocker_for_writing(&target, helper, &password) })
+                .spawn(async move { open_encrypted_for_writing(&target, helper, &password) })
                 .await;
             this.update(cx, |this, cx| {
                 this.write_busy.remove(&id);
@@ -1724,7 +1898,14 @@ impl Sources {
             return;
         }
         let (writer, content) = (writing.closer(), writing.content);
-        let reader = writing.reader.clone();
+        // The decrypted view kept when writing was turned on reads through a source opened before
+        // the writes: an image that maps clusters as they are written (qcow2, sparse) would
+        // serve stale blocks through it, so such a volume locks again instead.
+        let reader = writing
+            .reader
+            .clone()
+            .filter(|_| reader_stays_fresh(&target));
+        let relock = writing.reader.is_some() && reader.is_none();
         let helper = DeviceAccess::live_session(cx);
         let cache = Arc::clone(&self.cache);
         let merge_sidecars = cx
@@ -1738,12 +1919,20 @@ impl Sources {
                 .background_executor()
                 .spawn(async move {
                     writer.close().map_err(|e| write_error_text(&e))?;
+                    if relock {
+                        return Ok(None);
+                    }
                     match reader {
-                        Some(reader) => {
-                            reopen_unlocked_read_only(&target, reader, &cache, merge_sidecars)
-                        }
+                        Some(reader) => reopen_unlocked_read_only(
+                            &target,
+                            content,
+                            reader,
+                            &cache,
+                            merge_sidecars,
+                        ),
                         None => reopen_read_only(&target, content, helper, &cache, merge_sidecars),
                     }
+                    .map(Some)
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -1766,23 +1955,32 @@ impl Sources {
         .detach();
     }
 
+    /// The writer is closed: `fs` is the volume mounted read-only again, or `None` when the volume
+    /// locks again (see [`Self::disable_writing_with`]).
     pub(super) fn finish_disable(
         &mut self,
         id: SourceId,
-        fs: Arc<dyn FileSystem>,
+        fs: Option<Arc<dyn FileSystem>>,
         cx: &mut Context<Self>,
     ) {
         let Some(source) = self.items.iter_mut().find(|source| source.id == id) else {
             return;
         };
         let label = source.label.clone();
-        source.fs = Arc::clone(&fs);
-        // Before the writing goes: a SquashFS or cramfs view's windows are found again by name.
-        self.swap_fs_in_windows(id, &fs, cx);
+        if let Some(fs) = &fs {
+            source.fs = Arc::clone(fs);
+            // Before the writing goes: a SquashFS or cramfs view's windows are found again by name.
+            self.swap_fs_in_windows(id, fs, cx);
+        }
         // The writer is closed: letting go of it here does no writing.
         // The writer is closed and its handle goes with it; only then can the host mount the
         // volumes it lost to the write (Linux, macOS). Mounting may wait on the host: not here.
-        if let Some(Writing { remount, .. }) = self.writing.remove(&id)
+        let writing = self.writing.remove(&id);
+        if fs.is_none() {
+            // The volume asks for its password again: the writer's file system goes with its row.
+            self.relock(id, cx);
+        }
+        if let Some(Writing { remount, .. }) = writing
             && !remount.is_empty()
         {
             cx.background_executor()
@@ -1793,7 +1991,11 @@ impl Sources {
         // The volume changed under its search index: it is built again.
         cx.emit(SourcesEvent::VolumeWritten(id));
         cx.emit(SourcesEvent::Notice {
-            text: format!("Writing is off for \u{201c}{label}\u{201d}."),
+            text: if fs.is_none() {
+                format!("Writing is off for \u{201c}{label}\u{201d}. It is locked again.")
+            } else {
+                format!("Writing is off for \u{201c}{label}\u{201d}.")
+            },
             failed: false,
         });
         cx.notify();
@@ -2366,7 +2568,7 @@ mod tests {
         for kind in [VolumeKind::Ntfs, VolumeKind::Fat, VolumeKind::ExFat] {
             let found = Preflight {
                 kind,
-                bitlocker: true,
+                encryption: Some(Encryption::BitLocker),
                 ..Preflight::default()
             };
             assert!(
@@ -2374,6 +2576,34 @@ mod tests {
                     .1
                     .ends_with(BITLOCKER_NOTE)
             );
+        }
+    }
+
+    #[test]
+    fn each_encryption_names_what_it_writes_and_gets_its_own_note() {
+        assert_eq!(Encryption::of_container("LUKS"), Some(Encryption::Luks));
+        assert_eq!(
+            Encryption::of_container("Core Storage"),
+            Some(Encryption::CoreStorage)
+        );
+        assert_eq!(Encryption::of_container("ext"), None);
+        assert_eq!(Encryption::Luks.writes("ext"), Some("ext"));
+        assert_eq!(Encryption::Luks.writes("ISO 9660"), None);
+        assert_eq!(Encryption::CoreStorage.writes("HFS+"), Some("HFS+"));
+        assert_eq!(Encryption::CoreStorage.writes("NTFS"), None);
+        assert_eq!(Encryption::BitLocker.writes("ext"), None);
+        for encryption in [Encryption::Luks, Encryption::CoreStorage] {
+            let found = Preflight {
+                kind: VolumeKind::Ext,
+                encryption: Some(encryption),
+                ..Preflight::default()
+            };
+            let (_, detail) = confirm_text_for("Data", &found);
+            assert!(
+                detail.contains("Writes are encrypted with this volume\u{2019}s key"),
+                "{detail}"
+            );
+            assert!(!detail.contains("BitLocker"), "{detail}");
         }
     }
 
@@ -2605,13 +2835,13 @@ macOS will unmount the disk.",
             portable: None,
         };
         // Every format a writer has, on a plain disk: a target (the control).
-        let plain = volume_target(&source, &disk(false, false), Some("exFAT"), false);
-        assert!(plain.is_some_and(|t| t.format == "exFAT" && !t.bitlocker));
+        let plain = volume_target(&source, &disk(false, false), Some("exFAT"), None);
+        assert!(plain.is_some_and(|t| t.format == "exFAT" && t.encryption.is_none()));
         // The same, on a disc, burner or not, UDF or any other writable format name: none.
         for burner in [false, true] {
             for format in ["UDF", "exFAT", "FAT32", "HFS+", "SquashFS", "ISO 9660"] {
                 assert!(
-                    volume_target(&source, &disk(true, burner), Some(format), false).is_none(),
+                    volume_target(&source, &disk(true, burner), Some(format), None).is_none(),
                     "{format} burner={burner}"
                 );
             }
@@ -2774,7 +3004,7 @@ macOS will unmount the disk.",
         let raw = dir.join("raw.img");
         std::fs::write(&raw, &volume).unwrap();
         let target = |path: PathBuf, len: u64| WriteTarget {
-            bitlocker: false,
+            encryption: None,
             path,
             group: SourceGroup::DiskImages,
             start: 0,
@@ -2813,7 +3043,7 @@ macOS will unmount the disk.",
                 .1
                 .contains("stays encrypted")
         );
-        found.bitlocker = true;
+        found.encryption = Some(Encryption::BitLocker);
         let (_, detail) = confirm_text_for("Data", &found);
         assert!(detail.contains("The disk stays encrypted"), "{detail}");
         assert!(detail.contains("NTFS\u{2019}s log"), "{detail}");
@@ -2862,11 +3092,13 @@ macOS will unmount the disk.",
                 label: "bitlocker".into(),
                 format: "NTFS",
                 system: None,
-                bitlocker: true,
+                encryption: Some(Encryption::BitLocker),
             };
             let found = preflight(&target, None);
             assert!(
-                found.kind == VolumeKind::Ntfs && found.bitlocker && found.refused.is_none(),
+                found.kind == VolumeKind::Ntfs
+                    && found.encryption == Some(Encryption::BitLocker)
+                    && found.refused.is_none(),
                 "{found:?}"
             );
 
@@ -2923,8 +3155,14 @@ macOS will unmount the disk.",
 
             // Turning writing off: the same decrypted view, mounted again.
             let cache = Arc::new(disk_atlas_lib::io::cache::ChunkCache::new(1 << 24));
-            let fs = reopen_unlocked_read_only(&target, Arc::clone(&opened.reader), &cache, false)
-                .unwrap();
+            let fs = reopen_unlocked_read_only(
+                &target,
+                opened.content,
+                Arc::clone(&opened.reader),
+                &cache,
+                false,
+            )
+            .unwrap();
             let dir = fs
                 .lookup(fs.root(), "Written by Disk Atlas")
                 .unwrap()
@@ -2978,6 +3216,182 @@ macOS will unmount the disk.",
             .unwrap();
         }
     }
+
+    /// Y4 C6: the app's own write path through LUKS and Core Storage, on copies of C0's images:
+    /// `DISK_ATLAS_ENC_IMAGES` (a folder with `l1-xts256.img` (FAT32), `l2-xts512-argon2id.img` (ext4),
+    /// `l2-xts512-4k-exfat.img` and, when it holds one, `fvdetest.qcow2`), `DISK_ATLAS_ENC_OUT` (where
+    /// the written copies go). Checks that a wrong secret changes nothing, that the writes are
+    /// ciphertext on the disk, that the reader kept for "writing off" reads them back, and prints the
+    /// MiB/s of a 24 MiB file copied in and of the same file read out through the window's read path.
+    #[test]
+    #[ignore = "needs C0's encrypted images: set DISK_ATLAS_ENC_IMAGES and DISK_ATLAS_ENC_OUT"]
+    #[allow(clippy::print_stdout)]
+    fn luks_and_core_storage_volumes_are_written_through_the_app_and_read_again() {
+        use crate::state::hfs_writer::HfsWriter;
+        use std::time::{Duration, Instant};
+
+        let (Ok(images), Ok(out)) = (
+            std::env::var("DISK_ATLAS_ENC_IMAGES"),
+            std::env::var("DISK_ATLAS_ENC_OUT"),
+        ) else {
+            return;
+        };
+        let luks_password = "correct horse battery staple 42";
+        let mut cases: Vec<(&str, Encryption, &'static str, &str, &str)> = vec![
+            (
+                "l1-xts256.img",
+                Encryption::Luks,
+                "FAT32",
+                luks_password,
+                "",
+            ),
+            (
+                "l2-xts512-argon2id.img",
+                Encryption::Luks,
+                "ext",
+                luks_password,
+                "",
+            ),
+            (
+                "l2-xts512-4k-exfat.img",
+                Encryption::Luks,
+                "exFAT",
+                luks_password,
+                "",
+            ),
+        ];
+        if PathBuf::from(&images).join("fvdetest.qcow2").exists() {
+            cases.push((
+                "fvdetest.qcow2",
+                Encryption::CoreStorage,
+                "HFS+",
+                "fvde-TEST",
+                "",
+            ));
+        }
+        for (file, encryption, format, secret, _) in cases {
+            let path = PathBuf::from(&out).join(format!("c6-app-{file}"));
+            std::fs::copy(PathBuf::from(&images).join(file), &path).unwrap();
+            let before = std::fs::read(&path).unwrap();
+            // The partition the encrypted volume lies in, found as the app finds it.
+            let whole = image::open(&path).unwrap().source;
+            let plan = super::super::lay_out(&whole, "disk").volumes;
+            let (start, len, label) = plan
+                .iter()
+                .find(|volume| {
+                    volume.content
+                        == if encryption == Encryption::Luks {
+                            Content::Luks
+                        } else {
+                            Content::CoreStorage
+                        }
+                })
+                .map(|volume| (volume.start, volume.len, volume.label.clone()))
+                .expect("the encrypted partition");
+            let label = if encryption == Encryption::CoreStorage {
+                let slice: Arc<dyn BlockSource> =
+                    Arc::new(Slice::new(Arc::clone(&whole), start, len).unwrap());
+                corestorage_write_check(slice).unwrap()[0].name.clone()
+            } else {
+                label
+            };
+            let target = WriteTarget {
+                path: path.clone(),
+                group: SourceGroup::DiskImages,
+                start,
+                len,
+                label: label.clone().into(),
+                format,
+                system: None,
+                encryption: Some(encryption),
+            };
+            let found = preflight(&target, None);
+            assert!(
+                found.encryption == Some(encryption) && found.refused.is_none(),
+                "{file}: {found:?}"
+            );
+            let (question, detail) = confirm_text_for("Data", &found);
+            assert!(question.contains("Enable writing"), "{file}: {question}");
+            assert!(detail.contains("encrypted"), "{file}: {detail}");
+            assert!(matches!(
+                open_encrypted_for_writing(&target, None, "not the password 1234"),
+                Err(Error::WrongPassword)
+            ));
+            assert!(
+                std::fs::read(&path).unwrap() == before,
+                "{file}: a wrong secret wrote"
+            );
+
+            let opened = open_encrypted_for_writing(&target, None, secret).unwrap();
+            // The inner writer may mark its volume in use at open (FAT, ext); the LUKS header stays.
+            assert!(
+                encryption != Encryption::Luks
+                    || std::fs::read(&path).unwrap()[..1 << 20] == before[..1 << 20],
+                "{file}: the open wrote the header"
+            );
+            let writer = HfsWriter::new(Arc::clone(&opened.fs)).expect("mounted for writing");
+            let host = std::env::temp_dir().join(format!("c6-{file}-{}", std::process::id()));
+            let folder = host.join("Written by Disk Atlas");
+            std::fs::create_dir_all(&folder).unwrap();
+            let big: Vec<u8> = (0..24u32 << 20)
+                .map(|i| (i.wrapping_mul(31) >> 3) as u8)
+                .collect();
+            std::fs::write(folder.join("note.txt"), b"hello through the app").unwrap();
+            std::fs::write(folder.join("big.bin"), &big).unwrap();
+            let started = Instant::now();
+            writer
+                .copy_in(opened.fs.root(), std::slice::from_ref(&folder), &|_| true)
+                .unwrap();
+            let wrote = started.elapsed();
+            std::fs::remove_dir_all(&host).unwrap();
+            let _ = writer.close_if_idle(Duration::ZERO).unwrap();
+            writer.close().unwrap();
+            drop(writer);
+
+            let written = std::fs::read(&path).unwrap();
+            assert!(written != before, "{file}: nothing was written");
+            assert!(
+                !written
+                    .chunks(512)
+                    .any(|sector| sector.starts_with(&big[..64])),
+                "{file}: plain data on the disk"
+            );
+            let cache = Arc::new(disk_atlas_lib::io::cache::ChunkCache::new(1 << 24));
+            let reader = if !reader_stays_fresh(&target) && encryption == Encryption::CoreStorage {
+                let whole = image::open(&path).unwrap().source;
+                let slice: Arc<dyn BlockSource> = Arc::new(Slice::new(whole, start, len).unwrap());
+                corestorage_unlock_source(slice, 0, Some(secret)).unwrap()
+            } else {
+                Arc::clone(&opened.reader)
+            };
+            let fs =
+                reopen_unlocked_read_only(&target, opened.content, reader, &cache, false).unwrap();
+            let dir = fs
+                .lookup(fs.root(), "Written by Disk Atlas")
+                .unwrap()
+                .expect("the folder");
+            let node = fs.lookup(dir, "big.bin").unwrap().expect("the file");
+            let source = fs.open(node, disk_atlas_lib::fs::Stream::Data).unwrap();
+            let mut read = vec![0; big.len()];
+            let started = Instant::now();
+            source.read_at(0, &mut read).unwrap();
+            let read_in = started.elapsed();
+            assert!(read == big, "{file}: the big file differs");
+            let node = fs.lookup(dir, "note.txt").unwrap().expect("the note");
+            let source = fs.open(node, disk_atlas_lib::fs::Stream::Data).unwrap();
+            let mut note = vec![0; source.len() as usize];
+            source.read_at(0, &mut note).unwrap();
+            assert_eq!(note, b"hello through the app");
+            println!(
+                "{file}: wrote 24 MiB in {:.0} ms ({:.0} MiB/s), read it in {:.0} ms ({:.0} MiB/s)",
+                wrote.as_secs_f64() * 1e3,
+                24.0 / wrote.as_secs_f64(),
+                read_in.as_secs_f64() * 1e3,
+                24.0 / read_in.as_secs_f64()
+            );
+        }
+    }
+
     /// Y4 F4: the app's own BitLocker write path on copies of Windows-made BitLocker To Go volumes (FAT32
     /// and exFAT, `tools/y4/make-bitlocker-togo.ps1`): `DISK_ATLAS_BITLOCKER_BASES` (the y4-bases folder),
     /// `DISK_ATLAS_BITLOCKER_PASSWORD`, `DISK_ATLAS_BITLOCKER_OUT` (the check-win queue, which gets each
@@ -3019,12 +3433,12 @@ macOS will unmount the disk.",
                 label: "togo".into(),
                 format,
                 system: None,
-                bitlocker: true,
+                encryption: Some(Encryption::BitLocker),
             };
             let found = preflight(&target, None);
             assert!(
                 matches!(found.kind, VolumeKind::Fat | VolumeKind::ExFat)
-                    && found.bitlocker
+                    && found.encryption == Some(Encryption::BitLocker)
                     && found.refused.is_none(),
                 "{base}: {found:?}"
             );
@@ -3087,8 +3501,14 @@ macOS will unmount the disk.",
 
             // Turning writing off: the same decrypted view, mounted again.
             let cache = Arc::new(disk_atlas_lib::io::cache::ChunkCache::new(1 << 24));
-            let fs = reopen_unlocked_read_only(&target, Arc::clone(&opened.reader), &cache, false)
-                .unwrap();
+            let fs = reopen_unlocked_read_only(
+                &target,
+                opened.content,
+                Arc::clone(&opened.reader),
+                &cache,
+                false,
+            )
+            .unwrap();
             let dir = fs
                 .lookup(fs.root(), "Written by Disk Atlas")
                 .unwrap()

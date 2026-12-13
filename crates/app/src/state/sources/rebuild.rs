@@ -693,7 +693,7 @@ mod tests {
             label: "a".into(),
             format: "SquashFS",
             system: None,
-            bitlocker: false,
+            encryption: None,
         };
         assert_eq!(refusal(&target), None);
         let (_, rebuilt) = drive(&image, RebuildFormat::Squashfs, &host);
