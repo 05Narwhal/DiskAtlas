@@ -434,3 +434,11 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: E6
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## E6: `atlas-qcow2` (2026-12-13, session 1 of E6, after a session that left nothing)
+
+**Found at start.** The previous E6 session left no entry, no `atlas-qcow2*` folder, no `X:/disk-atlas-testing/y4-e/e6/`, no stash of E6. Started from zero.
+
+**Done so far.** Crate `X:\Documents\Coding\Projects\Libraries\Rust\atlas-qcow2` (new repo, GPL-3.0-or-later, `26.1.0-a`), worktree `atlas-qcow2-y4e` on `y4-e`. Measurements (WSL, `qemu-img` 11.1.2, scripts in `X:/disk-atlas-testing/y4-e/e6/`): a "zlib" compressed cluster is **raw deflate** (no zlib header), a zstd one is a zstd frame followed by sector padding; `compression_type` is the byte at 104 and sets incompatible bit 3; `qemu-img check` without `-r` says nothing about the dirty bit and reports an under-counted refcount as corruption (exit 2, "refcount=0 reference=1" and "OFLAG_COPIED ... refcount=0"); qemu's own images carry the feature-name-table extension `0x6803f857`.
+
+(In progress; this entry is replaced when the session ends.)
