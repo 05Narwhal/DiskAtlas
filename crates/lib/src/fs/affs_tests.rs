@@ -87,3 +87,49 @@ fn an_amiga_volume_is_written_through_the_app_rows() {
         assert_eq!(buf, data);
     }
 }
+
+/// Enable writing matches the writer rows by the name the sidebar shows. Y4 B6 found in the
+/// window that an Amiga volume showed "Amiga FFS/OFS" and FAT showed "FAT", neither a row, so
+/// the item was greyed out. Every writable content, mounted from an image through the probe,
+/// must show a name that is a writer row.
+#[test]
+fn the_sidebar_name_of_a_mounted_volume_is_a_writer_row() {
+    use crate::fs::writable::writable_formats;
+    use atlas_fat::boot::FatKind;
+
+    let images: Vec<(&str, Vec<u8>, &str)> = vec![
+        ("AFFS sample", SAMPLE.to_vec(), "AFFS"),
+        ("blank FFS", atlas_affs::testkit::blank(1, 2000), "AFFS"),
+        ("blank OFS", atlas_affs::testkit::blank(0, 2000), "OFS"),
+        (
+            "littlefs",
+            atlas_littlefs::testkit::SAMPLE.to_vec(),
+            "littlefs",
+        ),
+        (
+            "FAT12",
+            atlas_fat::test_volume::standard(FatKind::Fat12).image,
+            "FAT12",
+        ),
+        (
+            "FAT16",
+            atlas_fat::test_volume::standard(FatKind::Fat16).image,
+            "FAT16",
+        ),
+        (
+            "FAT32",
+            atlas_fat::test_volume::standard(FatKind::Fat32).image,
+            "FAT32",
+        ),
+    ];
+    for (label, image, expected) in images {
+        let source: Arc<dyn BlockSource> = Arc::new(MemSource::new(image));
+        let content = probe::probe(&*source).unwrap();
+        let Some(probe::Mount::Volume(fs)) = probe::mount(source, content).unwrap() else {
+            panic!("{label}: not mounted");
+        };
+        let shown = content.mounted_format_name(fs.as_ref());
+        assert_eq!(shown, expected, "{label}");
+        assert!(writable_formats().contains(&shown), "{label}: {shown}");
+    }
+}

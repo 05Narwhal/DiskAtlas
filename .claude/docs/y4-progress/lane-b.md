@@ -441,3 +441,23 @@ Resumed after a session that ended with everything committed (nothing uncommitte
 
 NEXT: Z (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane Z) (B6 is done; lane B has no further unit)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## B6: littlefs and AFFS/OFS in the running window; the greyed-out Enable writing found and fixed (2026-12-13, session 5; B6 done)
+
+Resumed after a session that ended without a hand-off. Everything of sessions 1 to 4 was committed (worktree and the four atlas worktrees clean; `atlas-littlefs` and `atlas-affs` `main` = `y4-b`), so this session did the one thing left: drive both formats in the window. Commits on `y4-b-btrfs`, no Claude lines.
+- **A real bug the unit tests could not see**: in the window **Enable writing was greyed out on every AFFS/OFS image** ("Disk Atlas writes ... volumes only"): the sidebar named the volume "Amiga FFS/OFS" (`Content::format_name`), the rows are `AFFS` and `OFS`; the tests had passed the row names in by hand. **FAT12/16 images were greyed out the same way** (sidebar "FAT", rows `FAT12`/`FAT16`/`FAT32`), which is lane F's row, found on the way (a one-line item is in `lane-f.md`). Fix in one place: `Content::mounted_format_name` (`probe.rs`) returns the mounted volume's own name for FAT and Amiga, `mount_volume` (`sources.rs`) sets `plan.format` from it (the sidebar now reads "AFFS", "OFS", "FAT16"); regression test `the_sidebar_name_of_a_mounted_volume_is_a_writer_row` (image to probe to mount to name to writer row: AFFS sample, blank FFS, blank OFS, littlefs, FAT12/16/32).
+- **Driven in the window** (debug build, scratch profile `y4-b`, copies of the B0 images in `X:\disk-atlas-testing\y4-b\ui6\`, screenshots in `shots6\`): littlefs (light), AFFS (light), OFS (dark), and the littlefs confirmation in dark: open the image (the toolbar open button), the volume's menu, Enable writing and its confirmation text, new folder, rename, a host file pasted in, Shift+Delete and its question ("This cannot be undone."; plain Delete says the volume has no bin). **Checked from outside after the app wrote them**: `check-linux.sh littlefs` CLEAN (littlefs-python mount and walk, the pasted file equal, `small.txt` absent); `check-linux.sh affs` CLEAN on the FFS and the OFS image (`xdftool fsck` "Filesystem is clean", `unpack`, `fstool ls`, the pasted file equal by SHA-256, `small.txt` absent, the folder present).
+- Gates: `cargo fmt --all`, workspace `cargo clippy --all-targets --all-features -D warnings` clean, `disk-atlas-lib` `affs littlefs probe writer_rows format_names` (44 pass), `disk-atlas` `sources writing` (72 pass, 3 ignored).
+- Found, not mine, written as lines: `lane-u.md` (the extension table has no `adf`, `hdf`, `lfs`, `sqfs`, `cramfs`: the file is a plain document, double-click asks Windows for an app; the list's Modified column shows UTC on an image volume while the details pane shows local time) and `lane-f.md` (FAT row not driven past the greyed item).
+
+**Open.**
+- unverified: the FAT row of Enable writing, now offered, was never driven in the window (offer, confirmation, a write) -> F
+- unverified: the extension table has no Amiga, littlefs, SquashFS or cramfs rows (the open button needs a `.img` name), and the list's Modified column of an image volume shows UTC while the pane shows local time (line in `lane-u.md`) -> U
+- unverified: AFFS written onto a real Amiga disk dump or a real HDF from an Amiga (only `xdftool`-made and our own test images; an FFS file whose blocks a cut reuses is the one case the orphan repair cannot tell from a stale header) -> hand-check
+- unverified: littlefs written onto a real flash dump or a device's image -> hand-check
+- unverified: a cut during an AFFS rename or move leaves the item hidden or leaked blocks until the next writable mount (the confirmation says so); on a real Amiga the Disk Validator would also free the leaks -> hand-check
+- unverified: the pending-changes bar's busy band, tab snapshots after an Apply, a SquashFS or cramfs image's Properties, the app's recursive walkers on a folder that lists itself, xz with BCJ or a changed lzma dictionary rebuilt, the Btrfs row in the running app -> Z
+- unverified: Apply's replace on an image kept on a FAT, exFAT or network folder; the delete question's "This cannot be undone." on SquashFS and cramfs images (U's wording) -> hand-check
+
+NEXT: Z (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane Z) (B6 is done; lane B has no further unit)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high

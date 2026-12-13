@@ -85,6 +85,18 @@ pub enum Content {
 }
 
 impl Content {
+    /// The name the sidebar shows for a volume of this content once it is mounted. A few
+    /// contents hold variants the probe cannot tell apart (FAT12, FAT16 and FAT32; the fast and
+    /// the old Amiga file system), and Enable writing matches the writer rows by the exact name,
+    /// so those take the name the mounted volume reports. Every other content keeps
+    /// [`Content::format_name`].
+    pub fn mounted_format_name(self, fs: &dyn FileSystem) -> &'static str {
+        match self {
+            Self::Fat | Self::Amiga => fs.info().format.unwrap_or_else(|| self.format_name()),
+            _ => self.format_name(),
+        }
+    }
+
     /// The name the sidebar shows. A wrapped HFS+ volume shows as "HFS+".
     pub fn format_name(self) -> &'static str {
         match self {

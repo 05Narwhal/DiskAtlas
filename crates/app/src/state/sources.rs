@@ -1065,6 +1065,8 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
     };
     let one = match volume.and_then(|volume| mount_content(volume, plan.content)) {
         Ok(Some(Mount::Volume(fs))) => {
+            // The variant the volume reports (FAT16, AFFS) is what Enable writing matches.
+            plan.format = plan.content.mounted_format_name(fs.as_ref());
             let name = fs.info().name;
             // A system partition keeps the map's name: an unlabelled one would take the
             // reader's stand-in ("FAT volume").
