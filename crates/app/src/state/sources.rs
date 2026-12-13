@@ -1842,6 +1842,9 @@ pub struct Sources {
     /// What unlocked each volume this app unlocked, kept (it holds no secret) so that "Lock" and
     /// a volume that cannot keep reading after writing is turned off can ask for the password again.
     unlocked_keep: Vec<(SourceId, Arc<dyn LockedVolume>)>,
+    /// Volumes locked again after this app wrote the disk: their unlocker reads through a cache
+    /// that predates the writes, so the next unlock mounts the container afresh (Y4 C6).
+    stale_unlockers: std::collections::HashSet<SourceId>,
     /// The sources read through a Windows volume, which are one volume with the host source of
     /// the same drive (Y1 V1).
     through: Vec<(SourceId, Through)>,
@@ -2144,6 +2147,7 @@ impl Sources {
             password_asks: VecDeque::new(),
             locked: Vec::new(),
             unlocked_keep: Vec::new(),
+            stale_unlockers: Default::default(),
             unlocked_encrypted: Default::default(),
             through: Vec::new(),
             volume_ask: None,
@@ -3408,6 +3412,8 @@ impl Sources {
         source.availability = Availability::Locked;
         self.locked.retain(|(have, _)| *have != id);
         self.locked.push((id, unlocker));
+        // Its unlocker predates anything written meanwhile: the next unlock mounts afresh.
+        self.stale_unlockers.insert(id);
         self.unlocked_encrypted.remove(&id);
         self.trash.retain(|(have, _)| *have != id);
         cx.emit(SourcesEvent::Changed);
@@ -3512,15 +3518,24 @@ impl Sources {
         ask.failure = None;
         self.unlock_request = self.unlock_request.wrapping_add(1);
         let request = self.unlock_request;
+        let fresh = self.fresh_mount(id);
+        let helper = DeviceAccess::live_session(cx);
+        let cache = Arc::clone(&self.cache);
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let opened = cx
+            let (opened, used) = cx
                 .background_executor()
-                .spawn(async move { locked.unlock(&password) })
+                .spawn(async move {
+                    // A volume locked again after writes is mounted afresh first.
+                    let used = fresh
+                        .and_then(|fresh| writing::fresh_unlocker(&fresh, helper, &cache))
+                        .unwrap_or(locked);
+                    (used.unlock(&password), used)
+                })
                 .await;
             this.update(cx, |this, cx| {
                 if this.unlock_request == request {
-                    this.finish_unlock(id, opened, cx);
+                    this.finish_unlock(id, opened, used, cx);
                 }
             })
             .ok();
@@ -3532,15 +3547,17 @@ impl Sources {
         &mut self,
         id: SourceId,
         opened: EngineResult<Arc<dyn FileSystem>>,
+        used: Arc<dyn LockedVolume>,
         cx: &mut Context<Self>,
     ) {
         match opened {
             Ok(fs) => {
                 self.volume_ask = None;
-                if let Some(at) = self.locked.iter().position(|(have, _)| *have == id) {
-                    let (_, unlocker) = self.locked.remove(at);
+                if self.locked.iter().any(|(have, _)| *have == id) {
+                    self.locked.retain(|(have, _)| *have != id);
+                    self.stale_unlockers.remove(&id);
                     self.unlocked_keep.retain(|(have, _)| *have != id);
-                    self.unlocked_keep.push((id, unlocker));
+                    self.unlocked_keep.push((id, used));
                 }
                 let merge_sidecars = cx
                     .try_global::<crate::state::settings::Settings>()

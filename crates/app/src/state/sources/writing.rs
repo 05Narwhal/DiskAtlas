@@ -1457,6 +1457,42 @@ fn mount_again(
     })
 }
 
+/// The container of a volume that was locked again, as the disk holds it now.
+pub(super) struct FreshMount {
+    target: WriteTarget,
+    container: Content,
+}
+
+/// What unlocks the encrypted volume of `fresh` as the disk is now: the container is mounted
+/// again through a new cache key, so that nothing read before this app's writes is served (the
+/// unlocker kept from the first mount reads through the old key). Reads only, no key derivation.
+/// Blocking.
+pub(super) fn fresh_unlocker(
+    fresh: &FreshMount,
+    helper: Option<Arc<HelperSession>>,
+    cache: &Arc<disk_atlas_lib::io::cache::ChunkCache>,
+) -> Option<Arc<dyn disk_atlas_lib::fs::LockedVolume>> {
+    let target = &fresh.target;
+    let base = open_disk_read(&target.path, target.group, helper).ok()?;
+    let base = cached(base, cache, "disk").ok()?;
+    let plan = VolumePlan {
+        label: target.label.to_string(),
+        start: target.start,
+        len: target.len,
+        format: fresh.container.format_name(),
+        content: fresh.container,
+        system: target.system,
+    };
+    let mut locked: Vec<_> = mount_volume(&base, plan)
+        .into_iter()
+        .filter_map(|volume| Some((volume.plan.label, volume.locked?)))
+        .collect();
+    let at = locked
+        .iter()
+        .position(|(label, _)| label.trim() == target.label.trim())
+        .or((locked.len() == 1).then_some(0))?;
+    Some(locked.swap_remove(at).1)
+}
 /// Volumes of a container mounted read-only, by the label the sidebar gives each.
 type LabelledVolumes = Vec<(String, Arc<dyn FileSystem>)>;
 
@@ -1629,6 +1665,39 @@ impl Sources {
                 .get(&id)
                 .map(|(encryption, _)| *encryption),
         )
+    }
+
+    /// What to mount afresh when the locked volume `id` is unlocked again after this app wrote
+    /// its disk (see [`fresh_unlocker`]); `None` when nothing was written since it was listed.
+    pub(super) fn fresh_mount(&self, id: SourceId) -> Option<FreshMount> {
+        if !self.stale_unlockers.contains(&id) {
+            return None;
+        }
+        let source = self.source(id)?;
+        let SourceKind::Volume { disk, start, len } = source.kind else {
+            return None;
+        };
+        let disk = self.disk(disk)?;
+        let container = match source.format.as_ref()?.as_str() {
+            "LUKS" => Content::Luks,
+            "Core Storage" => Content::CoreStorage,
+            "APFS" => Content::Apfs,
+            "BitLocker" => Content::BitLocker,
+            _ => return None,
+        };
+        Some(FreshMount {
+            target: WriteTarget {
+                path: disk.path.clone(),
+                group: disk.group,
+                start,
+                len,
+                label: source.label.clone(),
+                format: "",
+                system: source.system,
+                encryption: None,
+            },
+            container,
+        })
     }
 
     /// The label of the volume, for the question.
@@ -2740,6 +2809,9 @@ mod tests {
             Some(Encryption::CoreStorage)
         );
         assert_eq!(Encryption::of_container("ext"), None);
+        assert_eq!(Encryption::Apfs.writes("APFS"), Some("APFS"));
+        assert_eq!(Encryption::Apfs.writes("HFS+"), None);
+        assert_eq!(Encryption::of_container("APFS"), Some(Encryption::Apfs));
         assert_eq!(Encryption::Luks.writes("ext"), Some("ext"));
         assert_eq!(Encryption::Luks.writes("ISO 9660"), None);
         assert_eq!(Encryption::CoreStorage.writes("HFS+"), Some("HFS+"));
