@@ -408,3 +408,23 @@ Resumed after a crash: the burner flag (`964e4cb`, app repo) and `10e398f` (`atl
 NEXT: F7 (Julian's answer on the CD-R and DVD-R flush, e12131910424bf, is applied there; the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F7 -Resume)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## F7: `atlas-optical`, the flush decided, the lib in WSL (2026-12-13), DONE as far as this PC goes (Julian's "Fix now" on the Open items)
+
+No trailer in any commit. `atlas-optical` `main` and `y4-f` at `cc3f9f9`.
+
+- **The mid-plan flush, decided by Julian (e12131910424bf, "Skip the flush on CD-R and DVD-R only") and built.** MMC-3 r10g 5.38 (the open mirror; the MMC-6 draft is behind a guest form with a name and an email, not filled in) says a SYNCHRONIZE CACHE during a write on CD-R and DVD-R forces an under-run. `burn` now writes CD-R and DVD-R as one stream, flushes once at the end and checks the next writable address then (a padded last unit is fine, anything else is `Misaligned` after the commit was written); DVD+R and BD-R keep the flush and the check before the commit. The emulator models the under-run (5/21/00 on the next write until the track is closed or the drive is power-cycled). Tests: the burn tests and the cut-before-every-command test on the nine media, the new under-run test, the UDF end-to-end tests (4), the 12 burn images through `udfinfo` and the kernel mount: all pass, CLEAN 12 of 12; clippy clean both ways.
+- **`tools/y4/wsl-cargo.sh`**: the app's workspace builds in WSL now (the `X:/` path dependencies resolve through a copy of the tree and an `X:` symlink; the Windows git lists the files because a worktree's `.git` names an `X:/` path): `bash tools/y4/wsl-cargo.sh test -p disk-atlas-lib --lib cdrom` builds `disk-atlas-lib` and runs the Linux table parser's two tests in place (both pass). The first run ended on an unresolved `lzokay_native` in `atlas-btrfs` (not looked into; the second run built it).
+- Earlier this session, unchanged: the Linux and macOS transports, the aligned-buffer fix, the checks (fuzz, rewritable UDF, burn images).
+
+**Open.**
+- unverified: no real burner was reached (this PC has none): the emulator's rules are from recall and an open MMC-3 draft, not from a drive: the CD-R gaps (150 / 11 400 / 6 900, Orange Book timings), the DVD-R reservation and its sense codes, 32-block CD-RW packets and BD-R clusters, the pad-on-flush rule, "half a unit is unreadable", the padded end as the last recorded address, **the under-run on a flush (MMC-3 5.38) and that one flush at the end of a CD-R or DVD-R write is harmless before CLOSE TRACK**; the draft says a CD pre-gap read is 5/63/00, the emulator answers a medium error (3/11/00): not changed, the effect on `atlas-udf`'s hop-over reader is untested; border zones of DVD±R and BD-R sessions, CD-RW FORMAT UNIT, defect management and sparing are not modelled -> F7
+- unverified: whether Windows (or Linux) opens a **burned** VAT disc; `Mount-DiskImage` of an image does not discriminate (the `mkudffs` VAT control fails the same way) -> F7
+- unverified: whether a physical burner is refused to a plain user (Windows: a write-access handle was enough on the virtual DVD-ROM; Linux: the `cdrom` group decides, unmeasured) -> F7
+- missing: the macOS transport (IOKit's SCSI task interface; needs a Mac): F8's burn sheet must say discs cannot be burned on macOS -> F8
+- missing: F8 (the burn in the app, the "incomplete burn" message for a disc with some blocks and no anchor) is not started; it waits for X7 and B5 -> F8
+
+```
+NEXT: F8 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit F8)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
