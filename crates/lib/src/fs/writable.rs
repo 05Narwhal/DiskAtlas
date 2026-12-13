@@ -94,6 +94,16 @@ pub const WRITERS: &[WriterRow] = &[
         open_writable: open_xfs,
         experimental_note: None,
     },
+    // Y4 X6: the Linux kernel mounts what the writer leaves read-write and fsck.f2fs accepts it,
+    // also after a write cut off at any point (the checkpoint pack is the commit). Volumes the
+    // kernel did not unmount, casefold folders, compressed and encrypted files, and volumes of
+    // more than 2 TiB, several segments per section, zoned or several devices stay read-only.
+    WriterRow {
+        format: "F2FS",
+        content: Content::F2fs,
+        open_writable: open_f2fs,
+        experimental_note: None,
+    },
     // Y4 E5: e2fsck and the Linux kernel accept what the writer leaves on the test images (also
     // after a write cut off at any point); the volumes of real disks are still to be tried.
     WriterRow {
@@ -231,6 +241,10 @@ fn open_ext(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>>
 
 fn open_udf(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
     Ok(Arc::new(atlas_udf::mount_writable(target)?))
+}
+
+fn open_f2fs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
+    Ok(Arc::new(atlas_f2fs::mount_writable(target)?))
 }
 
 fn open_xfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
@@ -924,6 +938,13 @@ fn windows_offset() -> i32 {
     offset_from_zone(id, info.Bias, info.StandardBias, info.DaylightBias)
 }
 
+/// Why the F2FS volume in `source` cannot be written (not unmounted cleanly, a checkpoint flag or
+/// layout the writer does not write, more than 2 TiB), by reading only. `Ok` when writing can be
+/// turned on.
+pub fn f2fs_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result<()> {
+    atlas_f2fs::mount_writable(Arc::new(NoWrites(source))).map(|_| ())
+}
+
 /// Why the XFS volume in `source` cannot be written (version 4, unknown features, quotas, a
 /// realtime section, an external log), by reading only. `Ok` when writing can be turned on. A
 /// log that still holds changes is replayed by the real mount, which writes; over this view
@@ -1001,6 +1022,16 @@ mod tests {
         // A volume without a space bitmap (the reader's test builder makes none) is refused.
         let bare = atlas_udf::test_image::build(&[], &atlas_udf::test_image::Opts::default());
         assert!(super::udf_write_check(Arc::new(crate::io::block::MemSource::new(bare))).is_err());
+    }
+
+    #[test]
+    fn the_f2fs_preflight_passes_a_clean_volume_and_names_a_dirty_one() {
+        super::f2fs_write_check(atlas_f2fs::test_image::load("x5-plain"))
+            .expect("a volume the kernel unmounted can be written");
+        let error = super::f2fs_write_check(atlas_f2fs::test_image::load("x5-dirty"))
+            .expect_err("a volume copied while mounted is refused");
+        assert!(error.to_string().contains("unmounted"), "{error}");
+        assert!(writable_formats().contains(&"F2FS"));
     }
 
     #[test]

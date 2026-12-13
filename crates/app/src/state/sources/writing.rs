@@ -600,6 +600,26 @@ pub fn confirm_text_xfs(label: &str, unmount: Option<&str>) -> (String, String) 
     )
 }
 
+/// The question and the detail of the alert before writing to an F2FS volume is enabled
+/// (`y4-writers.md` 8.1): every change ends with a new checkpoint, so a disk removed mid-write
+/// leaves the last whole checkpoint, which Linux and Disk Atlas read at the next mount.
+pub fn confirm_text_f2fs(label: &str, unmount: Option<&str>) -> (String, String) {
+    let mut detail = String::from(
+        "Disk Atlas will change this disk. Back it up first.\n\n\
+         F2FS writes new blocks and then a checkpoint that makes them the volume: if the disk is \
+         removed while writing, the volume is the one before the change, here or on Linux. \
+         Changes still being written are lost.",
+    );
+    if let Some(note) = unmount {
+        detail.push_str("\n\n");
+        detail.push_str(note);
+    }
+    (
+        format!("Enable writing to \u{201c}{label}\u{201d}?"),
+        detail,
+    )
+}
+
 /// The question and the detail of the alert before writing to a UDF volume is enabled
 /// (`y4-writers.md` 7): UDF has no journal; Disk Atlas marks the volume open while it writes
 /// and closed when each change is done, and puts it right at the next write if the disk was
@@ -670,6 +690,8 @@ pub enum VolumeKind {
     Btrfs,
     /// XFS: the log is replayed after a crash.
     Xfs,
+    /// F2FS: a cut leaves the earlier checkpoint.
+    F2fs,
     /// ext2, ext3 and ext4: the text names the journal.
     Ext,
     /// FAT12, FAT16 and FAT32: no journal, Windows' disk check repairs.
@@ -692,6 +714,7 @@ impl VolumeKind {
             "APFS" => Self::Apfs,
             "Btrfs" => Self::Btrfs,
             "XFS" => Self::Xfs,
+            "F2FS" => Self::F2fs,
             "ext" => Self::Ext,
             "FAT12" | "FAT16" | "FAT32" => Self::Fat,
             "exFAT" => Self::ExFat,
@@ -711,6 +734,7 @@ pub fn confirm_text_for(label: &str, found: &Preflight) -> (String, String) {
     let (question, mut detail) = match found.kind {
         VolumeKind::Ext => confirm_text_ext(label, found.unmount),
         VolumeKind::Xfs => confirm_text_xfs(label, found.unmount),
+        VolumeKind::F2fs => confirm_text_f2fs(label, found.unmount),
         VolumeKind::Btrfs => confirm_text_btrfs(label, found.unmount),
         VolumeKind::Apfs => confirm_text_apfs(label, found.snapshots, found.unmount),
         VolumeKind::Ntfs => confirm_text_ntfs(label, found.unmount),
@@ -882,6 +906,9 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
             }
             VolumeKind::Xfs => {
                 found.refused = read_check(target, helper, writable::xfs_write_check)
+            }
+            VolumeKind::F2fs => {
+                found.refused = read_check(target, helper, writable::f2fs_write_check)
             }
             VolumeKind::Fat => {
                 found.refused = read_check(target, helper, writable::fat_write_check)
@@ -2985,6 +3012,23 @@ mod tests {
             if kind == VolumeKind::Hfs {
                 assert!(format.starts_with("HFS"), "{format} has no VolumeKind");
             }
+        }
+    }
+
+    #[test]
+    fn the_f2fs_confirmation_names_the_checkpoint_and_nothing_about_a_mac() {
+        let (question, detail) = confirm_text_f2fs("Data", Some("The disk will be unmounted."));
+        assert!(question.contains("Data"));
+        assert!(detail.contains("checkpoint"));
+        assert!(detail.ends_with("The disk will be unmounted."));
+        assert_eq!(VolumeKind::of("F2FS"), VolumeKind::F2fs);
+        let found = Preflight {
+            kind: VolumeKind::F2fs,
+            ..Preflight::default()
+        };
+        let (_, from_found) = confirm_text_for("Data", &found);
+        for wrong in ["First Aid", "macOS", "journaled", "NTFS", "HFS", "log is replayed"] {
+            assert!(!from_found.contains(wrong), "{wrong}: {from_found}");
         }
     }
 
