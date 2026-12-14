@@ -74,3 +74,23 @@ No process skills, **no advisor call** (no engine change; the changes are versio
 NEXT: Z3 (after E8, E9 and C8; the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit Z3)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## Z3, session 1 (2026-12-14, pane y4-f): the Apple type check, and why Z3 waits for E8, E9 and C8
+
+Z3's real work needs units E8, E9 and C8 on `dev` (their rows of `release.md`, then the final gates, then the release), and none of them has started: the supervisor had not yet relaunched lane E or C when this session began (its log says "hand-off of Z waits: the session still shows 'running'"), so this session did only what does not depend on them. Nothing pushed or published; no advisor call; no trailer.
+
+- **The Apple targets** (an open item from F6): `cargo check --target x86_64-apple-darwin` passes for `atlas-sparsebundle`, `atlas-dmg`, `atlas-fat`, `atlas-exfat`, `atlas-ext`, `atlas-optical`, `atlas-udf` and `atlas-fs-core` (from Windows, own target dir `y4-z\target-apple`; the F6 `sync_dir` Unix code is in the first two). **Not possible here:** `atlas-qcow2` and `disk-atlas-lib` (so `fs/bin` and the macOS device code of F5, F7 and F8) stop in the build script of `zstd-sys`, which needs a C compiler for the target; lane F's F5 check passed before the lib took the zstd dependencies, with a "stand-in C compiler" that this session did not have. So the Apple type check of the lib is a hand-check line ("on a Mac or with a darwin cross toolchain, `cargo check -p disk-atlas-lib --target aarch64-apple-darwin`"), added to `hand-check.md` below.
+- Everything else of Z3 stands as listed in the Z2 entry.
+
+**Open.**
+- missing: `release.md`'s sparse bundle row (crash cuts for band files, a write fuzz target) fails -> E8
+- missing: `release.md`'s classic HFS row (no crash cuts) and NTFS row (cut images through `chkdsk`) fail -> E9
+- missing: `release.md`'s VeraCrypt system row has no crash-cut run -> C8
+- missing: step 4's running-app drives and dark and light screenshots, step 5's remaining parts (the website's generated docs data and shots, per-crate feature tables, `THIRD-PARTY.md`, `docs/`, the installer and release text, the `Publish` question), step 6's roadmap entry -> Z3
+- unverified: `cargo publish --dry-run` for 30 of the 34 crates (it needs their dependencies online) -> Z3
+- unverified: the Apple type check of `atlas-qcow2` and `disk-atlas-lib` (zstd-sys needs a darwin C compiler) and every other `hand-check` row -> hand-check
+
+```
+NEXT: Z3 (after E8, E9 and C8; the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit Z3)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
