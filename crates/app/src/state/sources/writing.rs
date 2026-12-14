@@ -385,6 +385,9 @@ pub struct DiscFacts<'a> {
     pub busy: bool,
     /// The host is macOS, where no transport can drive a burner yet.
     pub macos: bool,
+    /// The row is the whole drive, not a volume on a disc: there is nothing to read, and the
+    /// blank disc is looked at when the person says yes (`disc::open_blank` refuses any other).
+    pub whole_disk: bool,
 }
 
 /// What the volume menu offers on a disc (`y4-writers.md` section 10). Enable writing starts a
@@ -405,6 +408,9 @@ pub fn disc_offer(facts: &DiscFacts<'_>) -> WriteOffer {
     }
     if !facts.burner {
         return WriteOffer::Blocked("This drive cannot write discs".into());
+    }
+    if facts.whole_disk {
+        return WriteOffer::Enable;
     }
     if !facts.browsable {
         return WriteOffer::Blocked("This disc cannot be read, so it cannot be written".into());
@@ -799,8 +805,8 @@ fn open_disk_read(
 ) -> EngineResult<Arc<dyn BlockSource>> {
     match group {
         SourceGroup::DiskImages => Ok(image::open(path)?.source),
-        _ => match device::open(path) {
-            Ok(opened) => Ok(Arc::new(opened)),
+        _ => match disk_atlas_lib::fs::disc::open_device_source(path) {
+            Ok(opened) => Ok(opened),
             Err(denied @ Error::AccessDenied { .. }) => match helper {
                 Some(session) => open_through_helper(&session, path),
                 None => Err(denied),
@@ -1639,9 +1645,14 @@ impl Sources {
     /// True while writing is on for a volume of the disk `disk`.
     pub fn disk_is_writing(&self, disk: DiskId) -> bool {
         self.writing.keys().any(|id| {
-            self.source(*id).is_some_and(
-                |source| matches!(source.kind, SourceKind::Volume { disk: on, .. } if on == disk),
-            )
+            self.source(*id).is_some_and(|source| {
+                // A blank disc under write is a whole-disk row.
+                matches!(
+                    source.kind,
+                    SourceKind::Volume { disk: on, .. } | SourceKind::WholeDisk { disk: on }
+                        if on == disk
+                )
+            })
         })
     }
 
@@ -1673,9 +1684,10 @@ impl Sources {
     /// What the volume menu offers for `id`.
     pub fn write_offer(&self, id: SourceId, cx: &App) -> Option<WriteOffer> {
         let source = self.source(id)?;
-        let SourceKind::Volume { disk, .. } = source.kind else {
+        let (SourceKind::Volume { disk, .. } | SourceKind::WholeDisk { disk }) = source.kind else {
             return None;
         };
+        let whole_disk = matches!(source.kind, SourceKind::WholeDisk { .. });
         // Item 15: with Experimental off, writing is not offered at all.
         if !experimental_on(cx) {
             return None;
@@ -1685,6 +1697,7 @@ impl Sources {
         let drive = self.disk(disk)?;
         if drive.optical {
             return Some(disc_offer(&DiscFacts {
+                whole_disk,
                 format: self.format_to_write(source),
                 browsable: source.availability.is_browsable(),
                 burner: drive.burner,
@@ -1692,6 +1705,10 @@ impl Sources {
                 busy: self.write_busy.contains(&id),
                 macos: cfg!(target_os = "macos"),
             }));
+        }
+        if whole_disk {
+            // A whole-disk row of an ordinary disk has no volume to write.
+            return None;
         }
         let group = drive.group;
         Some(write_offer(&OfferFacts {
@@ -3089,6 +3106,7 @@ macOS will unmount the disk.",
             writing: false,
             busy: false,
             macos: false,
+            whole_disk: false,
         }
     }
 
@@ -3113,12 +3131,40 @@ macOS will unmount the disk.",
             ..disc(Some("UDF"))
         });
         assert!(why.contains("macOS"), "{why}");
-        // An ISO 9660 disc is never formatted or erased. A disc with no volume (blank) is the
-        // one formatting exception (`y4-writers.md` section 10), reached through the whole-disk
-        // row, which is not built yet: until then it is refused here.
+        // An ISO 9660 disc is never formatted or erased, and a volume row with no format is not
+        // a blank disc.
         for format in [Some("ISO 9660"), None] {
             let why = blocked(disc(format));
             assert!(why.contains("UDF discs only"), "{why}");
+        }
+        // A blank disc is the one formatting exception (`y4-writers.md` section 10), reached
+        // through the whole-disk row: it has no format and nothing to read, and is offered
+        // writing in a burner (the disc itself is looked at when the person says yes).
+        let whole = || DiscFacts {
+            whole_disk: true,
+            browsable: false,
+            ..disc(None)
+        };
+        assert_eq!(disc_offer(&whole()), WriteOffer::Enable);
+        // The drive and the host still decide first: no burner, no transport on macOS.
+        for (facts, said) in [
+            (
+                DiscFacts {
+                    burner: false,
+                    ..whole()
+                },
+                "cannot write discs",
+            ),
+            (
+                DiscFacts {
+                    macos: true,
+                    ..whole()
+                },
+                "macOS",
+            ),
+        ] {
+            let why = blocked(facts);
+            assert!(why.contains(said), "{why}");
         }
         let why = blocked(DiscFacts {
             browsable: false,

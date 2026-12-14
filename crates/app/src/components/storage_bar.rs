@@ -1118,7 +1118,12 @@ impl StorageBar {
                     parts: vec![PartInfo {
                         source: Some(current),
                         name: current_source.label.clone(),
-                        caption: "Cannot be read".into(),
+                        // A blank disc under write has no volume yet: it is not unreadable.
+                        caption: if sources.is_writing(current) {
+                            "Blank disc".into()
+                        } else {
+                            "Cannot be read".into()
+                        },
                         current: true,
                         bytes: disk.size,
                         used: None,

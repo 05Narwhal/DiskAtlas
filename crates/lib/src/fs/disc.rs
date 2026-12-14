@@ -589,6 +589,10 @@ fn replay<V: Volume>(
 /// action calls this** (rule 1: the device listing and the explorer read through read-only
 /// handles). Blocking.
 pub fn open_drive(path: &std::path::Path) -> std::result::Result<Drive, BurnError> {
+    #[cfg(feature = "emulated-burner")]
+    if let Some(drive) = super::emulated_burner::drive(path) {
+        return Ok(drive);
+    }
     #[cfg(any(windows, target_os = "linux"))]
     {
         let text = path.to_str().ok_or_else(|| {
@@ -678,6 +682,20 @@ pub fn open_blank(drive: &Drive, label: &str) -> std::result::Result<BlankDisc, 
         .disc
         .as_ref()
         .is_some_and(|d| d.status == atlas_optical::mmc::DiscStatus::Empty);
+    if !blank && blank_media(media).is_some() {
+        // A disc with blocks on a whole-disk row: either its volume cannot be read (a burn cut
+        // off before its anchor, a VAT damaged, another format) or it is a good volume that a
+        // volume row would have offered. Tell the person which, instead of "not blank".
+        let source: Arc<dyn BlockSource> = Arc::new(drive.source()?);
+        let last = u64::from(drive.capacity()?.last_lba);
+        match mount_recorded(source, last) {
+            Err(error) if atlas_udf::is_unfinished_disc(&error) => {
+                return Err(BurnError::Incomplete);
+            }
+            Err(_) => return Err(BurnError::NoVolume),
+            Ok(_) => {}
+        }
+    }
     if !blank || blank_media(media).is_none() {
         return Err(BurnError::Cannot(format!(
             "This {} is not blank, and Disk Atlas never erases or formats a disc. Open it from \
@@ -939,18 +957,43 @@ impl BurnJob {
                 }
             }
             Body::InPlace(changes) => {
+                // The in-place writer commits as it goes (each step is crash-safe), so Cancel
+                // is honoured before the first write only: a list half applied is not a state
+                // the person asked for.
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(BurnError::Cancelled);
+                }
                 let target: Arc<dyn atlas_fs_core::io::block::BlockTarget> =
                     Arc::new(drive.target()?);
                 drive.prevent_removal(true)?;
-                let result = (|| -> Result<()> {
-                    let volume = atlas_udf::mount_writable(target)?;
-                    let mut vol = InPlace(volume);
-                    let written = replay(&mut vol, changes, &self.counter, None)?;
-                    if let Ok(mut slot) = self.written.lock() {
-                        *slot = written;
+                // The replay runs on its own thread so the bar moves while it works: the source
+                // bytes it has read are the progress (`counter`).
+                let finished = AtomicBool::new(false);
+                let result = std::thread::scope(|scope| {
+                    let worker = scope.spawn(|| {
+                        let result = (|| -> Result<()> {
+                            let volume = atlas_udf::mount_writable(target)?;
+                            let mut vol = InPlace(volume);
+                            let written = replay(&mut vol, changes, &self.counter, None)?;
+                            if let Ok(mut slot) = self.written.lock() {
+                                *slot = written;
+                            }
+                            Ok(())
+                        })();
+                        finished.store(true, Ordering::Release);
+                        result
+                    });
+                    while !finished.load(Ordering::Acquire) {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        progress(Progress {
+                            done: self.counter.load(Ordering::Relaxed).min(self.total),
+                            total: self.total,
+                        });
                     }
-                    Ok(())
-                })();
+                    worker
+                        .join()
+                        .unwrap_or_else(|_| Err(Error::unsupported("the write stopped")))
+                });
                 let _ = drive.prevent_removal(false);
                 progress(Progress {
                     done: self.total,
@@ -1025,5 +1068,33 @@ impl BurnJob {
             }
         }
         Ok(bad)
+    }
+}
+
+/// Opens the device at `path` for reading, as the explorer does: an emulated burner's path
+/// (cargo feature `emulated-burner`) answers from the emulated drive, every other path is the
+/// host's device.
+pub fn open_device_source(
+    path: &std::path::Path,
+) -> std::result::Result<Arc<dyn BlockSource>, Error> {
+    if let Some(emulated) = emulated_source(path) {
+        return emulated;
+    }
+    Ok(Arc::new(crate::io::device::open(path)?))
+}
+
+/// The disc in an emulated burner as bytes to read (cargo feature `emulated-burner`); `None`
+/// for every real path, and always `None` without the feature.
+pub fn emulated_source(
+    path: &std::path::Path,
+) -> Option<std::result::Result<Arc<dyn BlockSource>, Error>> {
+    #[cfg(feature = "emulated-burner")]
+    {
+        super::emulated_burner::source(path)
+    }
+    #[cfg(not(feature = "emulated-burner"))]
+    {
+        let _ = path;
+        None
     }
 }

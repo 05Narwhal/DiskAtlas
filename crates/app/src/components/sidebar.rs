@@ -490,6 +490,11 @@ impl Sidebar {
                     .is_some_and(|source| source.availability == Availability::NeedsElevation),
             can_eject: disk.can_eject(),
             can_close_tray: disk.can_close_tray(),
+            // A blank disc has no volume row: its whole-disk row offers Enable writing.
+            write: disk
+                .whole
+                .filter(|_| disk.optical)
+                .and_then(|id| sources.write_offer(id, cx)),
         };
         match hit {
             Hit::Pin(index) => {

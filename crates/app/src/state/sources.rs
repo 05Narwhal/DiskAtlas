@@ -1542,8 +1542,9 @@ fn scan_device(
             whole: Some(Availability::NoDisc),
         };
     }
-    let opened = match device::open(&info.path) {
-        Ok(device) => cached(Arc::new(device), cache, "disk"),
+    // An emulated burner (cargo feature `emulated-burner`) answers its own path.
+    let opened = match disk_atlas_lib::fs::disc::open_device_source(&info.path) {
+        Ok(device) => cached(device, cache, "disk"),
         Err(Error::AccessDenied { .. }) => match helper {
             Some(session) => match open_through_helper(&session, &info.path) {
                 Ok(remote) => cached(remote, cache, "disk"),
@@ -3135,7 +3136,7 @@ impl Sources {
                         failed: true,
                     });
                     if close_first {
-                        this.rescan_disk(path, cx);
+                        this.rescan_disk(path, false, cx);
                     }
                 }
             })
@@ -3170,7 +3171,9 @@ impl Sources {
     }
 
     /// Reads the device at `path` again and lists it, as when it was plugged in.
-    fn rescan_disk(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    /// `select`: the disk's first source is shown when it is listed (after a burn made a blank
+    /// disc's volume, so the tab does not keep showing the row that went).
+    fn rescan_disk(&mut self, path: PathBuf, select: bool, cx: &mut Context<Self>) {
         let cache = Arc::clone(&self.cache);
         cx.spawn(async move |this, cx| {
             let Ok(helper) = this.update(cx, |_, cx| DeviceAccess::live_session(cx)) else {
@@ -3189,7 +3192,11 @@ impl Sources {
             if let Some(prepared) = prepared {
                 // A disk the poll has already put back is not added twice.
                 this.update(cx, |this, cx| {
-                    this.add_disk(prepared, cx);
+                    if let Some(first) = this.add_disk(prepared, cx)
+                        && select
+                    {
+                        cx.emit(SourcesEvent::Selected(first));
+                    }
                 })
                 .ok();
             }

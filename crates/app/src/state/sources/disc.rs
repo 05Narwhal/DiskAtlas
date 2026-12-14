@@ -29,8 +29,8 @@ use disk_atlas_lib::fs::rebuild::RebuildFormat;
 
 use super::writing::{WriteTarget, reopen_read_only};
 use super::{
-    Arc, Content, Context, Disk, FileSystem, SourceGroup, SourceId, SourceKind, Sources,
-    SourcesEvent,
+    Arc, Availability, Content, Context, Disk, FileSystem, SharedString, SourceGroup, SourceId,
+    SourceKind, Sources, SourcesEvent,
 };
 
 /// Where a burn is, for the bar.
@@ -111,6 +111,16 @@ pub(super) struct DiscState {
     /// A burn failed after it started: the disc may differ from the tree the list was made
     /// against, so another Burn waits until writing is turned off and on again.
     stale: bool,
+    /// For a blank disc, which has no volume: the whole-disk row as it was before Enable writing
+    /// made it a UDF volume (Turn writing off puts it back; `base` is only the empty volume).
+    whole: Option<WholeRow>,
+}
+
+/// A whole-disk row before it stood for a blank disc's new volume.
+pub(super) struct WholeRow {
+    fs: Arc<dyn FileSystem>,
+    availability: Availability,
+    format: Option<SharedString>,
 }
 
 /// The discs under write.
@@ -136,11 +146,14 @@ pub(super) fn burn_question(label: &str, count: usize, finish_disc: bool) -> (St
     )
 }
 
-/// The disc the burn of `id` goes to, as a mount target: the whole volume of the optical disk.
+/// The disc the burn of `id` goes to, as a mount target: the whole volume of the optical disk
+/// (a blank disc's row has no volume: it is the whole disk from the start).
 fn target_of(sources: &Sources, id: SourceId) -> Option<WriteTarget> {
     let source = sources.source(id)?;
-    let SourceKind::Volume { disk, start, len } = source.kind else {
-        return None;
+    let (disk, start, len) = match source.kind {
+        SourceKind::Volume { disk, start, len } => (disk, start, len),
+        SourceKind::WholeDisk { disk } => (disk, 0, sources.disk(disk).map_or(0, |d| d.size)),
+        _ => return None,
     };
     let disk: &Disk = sources.disk(disk)?;
     Some(WriteTarget {
@@ -158,7 +171,9 @@ fn target_of(sources: &Sources, id: SourceId) -> Option<WriteTarget> {
 impl Sources {
     /// The optical drive `id` is a volume of.
     pub(super) fn disc_of(&self, id: SourceId) -> Option<&Disk> {
-        let SourceKind::Volume { disk, .. } = self.source(id)?.kind else {
+        let (SourceKind::Volume { disk, .. } | SourceKind::WholeDisk { disk }) =
+            self.source(id)?.kind
+        else {
             return None;
         };
         self.disk(disk).filter(|disk| disk.optical)
@@ -170,6 +185,10 @@ impl Sources {
         let Some(source) = self.source(id) else {
             return;
         };
+        if matches!(source.kind, SourceKind::WholeDisk { .. }) {
+            self.enable_blank_disc(id, cx);
+            return;
+        }
         let base = Arc::clone(&source.fs);
         let view = Arc::new(PendingFs::new(Arc::clone(&base), RebuildFormat::Udf));
         let fs: Arc<dyn FileSystem> = view.clone();
@@ -187,8 +206,90 @@ impl Sources {
                 finish_disc: false,
                 verify: true,
                 stale: false,
+                whole: None,
             },
         );
+    }
+
+    /// Enable writing on the whole-disk row of a burner: the drive is opened (the one write
+    /// handle before Burn, to read the disc's state) and a blank write-once disc gets the empty
+    /// volume it would be given. A disc that is not blank is refused with the reason: the row
+    /// shows nothing to add to, and Disk Atlas never erases or formats.
+    fn enable_blank_disc(&mut self, id: SourceId, cx: &mut Context<Self>) {
+        let Some(target) = target_of(self, id) else {
+            return;
+        };
+        self.write_busy.insert(id);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let label = target.label.clone();
+            let path = target.path.clone();
+            let opened = cx
+                .background_executor()
+                .spawn(async move {
+                    let drive = disc::open_drive(&path)?;
+                    disc::open_blank(&drive, "Disk Atlas disc")
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.write_busy.remove(&id);
+                match opened {
+                    Ok(blank) => this.finish_enable_blank(id, blank.base, cx),
+                    Err(error) => {
+                        cx.emit(SourcesEvent::Notice {
+                            text: format!(
+                                "Could not enable writing to \u{201c}{label}\u{201d}: {error}"
+                            ),
+                            failed: true,
+                        });
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The blank disc's row becomes the empty UDF volume while writing is on.
+    fn finish_enable_blank(
+        &mut self,
+        id: SourceId,
+        base: Arc<dyn FileSystem>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.source(id) else {
+            return;
+        };
+        let was = WholeRow {
+            fs: Arc::clone(&source.fs),
+            availability: source.availability.clone(),
+            format: source.format.clone(),
+        };
+        let view = Arc::new(PendingFs::new(Arc::clone(&base), RebuildFormat::Udf));
+        let fs: Arc<dyn FileSystem> = view.clone();
+        self.finish_enable(id, fs, Content::Udf, Vec::new(), cx);
+        let Some(writing) = self.writing.get_mut(&id) else {
+            return;
+        };
+        writing.writer.set_binless();
+        writing.rebuild = Some(view);
+        if let Some(source) = self.items.iter_mut().find(|source| source.id == id) {
+            source.availability = Availability::Browsable;
+            source.format = Some(SharedString::from("UDF"));
+        }
+        self.discs.insert(
+            id,
+            DiscState {
+                base,
+                shared: Arc::default(),
+                finish_disc: false,
+                verify: true,
+                stale: false,
+                whole: Some(was),
+            },
+        );
+        cx.notify();
     }
 
     /// Turn writing off on a disc: the read mount comes back. Refused while changes wait.
@@ -217,6 +318,15 @@ impl Sources {
         let Some(state) = self.discs.remove(&id) else {
             return;
         };
+        if let Some(was) = state.whole {
+            // A blank disc's row goes back to what it was: nothing to read.
+            if let Some(source) = self.items.iter_mut().find(|source| source.id == id) {
+                source.availability = was.availability;
+                source.format = was.format;
+            }
+            self.finish_disable(id, Some(was.fs), cx);
+            return;
+        }
         self.finish_disable(id, Some(state.base), cx);
     }
 
@@ -279,6 +389,7 @@ impl Sources {
         }
         let (base, shared) = (Arc::clone(&state.base), Arc::clone(&state.shared));
         let (finish_disc, verify) = (state.finish_disc, state.verify);
+        let blank_row_of = state.whole.is_some().then(|| target.path.clone());
         let cache = Arc::clone(&self.cache);
         let changes = view.changes();
         let count = changes.len();
@@ -328,6 +439,26 @@ impl Sources {
                 this.write_busy.remove(&id);
                 view.set_applying(false);
                 let (text, failed) = outcome_text(&done, &label, count);
+                // A blank disc had no volume row: it has one now (or may have, after a burn that
+                // stopped). The row that stood for the empty volume goes and the drive is read
+                // again, so the disc is listed as any other disc with a UDF volume on it, and
+                // adding more is Enable writing on that row.
+                if let Some(path) = blank_row_of
+                    && (done.wrote || done.stale)
+                {
+                    this.discs.remove(&id);
+                    this.remove_disk(&path);
+                    this.rescan_disk(path, true, cx);
+                    cx.emit(SourcesEvent::WritingChanged);
+                    cx.emit(SourcesEvent::Notice {
+                        text: format!(
+                            "{text} To add more, turn on writing for the disc\u{2019}s volume."
+                        ),
+                        failed,
+                    });
+                    cx.notify();
+                    return;
+                }
                 // The disc is what it is now whenever something was written: show it as it is.
                 if let Some(Ok((fs, len))) = done.reopened {
                     let base = Arc::clone(&fs);

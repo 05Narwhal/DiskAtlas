@@ -55,6 +55,8 @@ pub use atlas_littlefs as littlefs;
 pub mod disc;
 #[cfg(test)]
 mod disc_tests;
+#[cfg(feature = "emulated-burner")]
+pub mod emulated_burner;
 pub mod native;
 pub mod pending;
 #[cfg(test)]

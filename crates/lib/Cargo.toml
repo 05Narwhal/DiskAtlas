@@ -20,6 +20,10 @@ default = ["rar"]
 rar = ["dep:disk-atlas-libarchive-sys"]
 # The VeraCrypt volume builder, for the veracrypt_mount fuzz target (Y4 C5).
 fuzz-util = ["atlas-veracrypt/test-util"]
+# Emulated burners in the device listing (Y4 F8): `emulated:` paths that `disc::open_drive` and the
+# explorer's open answer from atlas-optical's emulated drive, so the burn can be driven in the app
+# with no burner. Off by default and never in a release.
+emulated-burner = ["atlas-optical/testkit"]
 
 [dependencies]
 atlas-fs-core.workspace = true

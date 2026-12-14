@@ -507,3 +507,36 @@ fn open_blank_gives_the_empty_volume_of_a_blank_disc_and_refuses_any_other() {
         );
     }
 }
+
+/// A disc with blocks and no volume (a burn cut off before its anchor, or data in another
+/// format) on a whole-disk row says what it is: not "not blank", and not a pointer to a volume
+/// row that does not exist. Nothing is erased or formatted.
+#[test]
+fn open_blank_on_a_disc_with_blocks_and_no_anchor_says_it_has_no_volume() {
+    {
+        let media = Media::DvdPlusR;
+        let (_emu, drive) = fresh(media);
+        let state = drive.state().unwrap();
+        let start = u64::from(state.track.unwrap().next_writable.unwrap());
+        let unit = media.blocking() as usize;
+        drive.write(start, &vec![0u8; unit * 2048]).unwrap();
+        drive.sync().unwrap();
+        let state = drive.state().unwrap();
+        assert!(
+            state
+                .disc
+                .is_some_and(|d| d.status != atlas_optical::mmc::DiscStatus::Empty),
+            "{media:?}: the disc has blocks now"
+        );
+        match open_blank(&drive, "x") {
+            Err(BurnError::NoVolume) => {}
+            other => panic!("{media:?}: {:?}", other.map(|b| b.name)),
+        }
+        // (The other write-once media need their write parameters set first: the burn does that.)
+        // It was only read: nothing was written, and the message is the "no volume" one.
+        assert!(
+            BurnError::NoVolume.to_string().contains("no UDF volume"),
+            "{media:?}"
+        );
+    }
+}

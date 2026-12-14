@@ -114,6 +114,14 @@ pub enum Bus {
 /// the whole physical disks. Plugs and unplugs are seen by listing again: the
 /// app does that every few seconds, and a listing reads only small text files.
 pub fn list() -> Result<Vec<DeviceInfo>> {
+    #[allow(unused_mut)]
+    let mut listed = list_host()?;
+    #[cfg(feature = "emulated-burner")]
+    listed.extend(crate::fs::emulated_burner::list());
+    Ok(listed)
+}
+
+fn list_host() -> Result<Vec<DeviceInfo>> {
     #[cfg(target_os = "windows")]
     {
         windows::list()

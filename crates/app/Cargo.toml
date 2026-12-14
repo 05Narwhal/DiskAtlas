@@ -18,6 +18,10 @@ path = "src/main.rs"
 name = "atlas"
 path = "src/bin_atlas.rs"
 
+[features]
+# Emulated burners in the device list, to drive Burn in the app (Y4 F8). Off by default.
+emulated-burner = ["disk-atlas-lib/emulated-burner"]
+
 [dependencies]
 gpui.workspace = true
 disk-atlas-lib.workspace = true

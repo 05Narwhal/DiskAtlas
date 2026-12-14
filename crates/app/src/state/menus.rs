@@ -120,7 +120,7 @@ pub struct RowFacts {
 }
 
 /// What a disk heading or a failed whole-disk row offers.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct DiskFacts {
     /// A disk image: its path is a file, and Explorer can show it.
     pub image: bool,
@@ -132,6 +132,9 @@ pub struct DiskFacts {
     pub can_eject: bool,
     /// An optical drive with no disc: its tray can be closed.
     pub can_close_tray: bool,
+    /// What writing offers on this row: only a blank disc in a burner has one (it has no volume
+    /// row, so its disk row carries Enable writing).
+    pub write: Option<WriteOffer>,
 }
 
 /// What a volume row offers.
@@ -831,8 +834,23 @@ fn disk_menu(facts: &DiskFacts, state: &MenuState) -> Vec<Vec<MenuItem>> {
         )
         .icon(Icon::CopyPath),
     );
+    let mut write = Vec::new();
+    match &facts.write {
+        Some(WriteOffer::Enable) => write.push(
+            MenuItem::action("Enable writing\u{2026}", context::EnableWriting).icon(Icon::Warning),
+        ),
+        Some(WriteOffer::Blocked(why)) => write.push(
+            MenuItem::action("Enable writing\u{2026}", context::EnableWriting)
+                .icon(Icon::Warning)
+                .disabled(why.clone()),
+        ),
+        Some(WriteOffer::TurnOff) => write
+            .push(MenuItem::action("Turn writing off", context::TurnWritingOff).icon(Icon::Check)),
+        None => {}
+    }
     vec![
         group,
+        write,
         customize_sidebar_group(),
         properties_group(state, context::Properties),
     ]
@@ -1426,6 +1444,7 @@ mod tests {
             can_ask_permission: true,
             can_eject: false,
             can_close_tray: false,
+            write: None,
         }));
         assert_eq!(
             disk,
@@ -1445,6 +1464,7 @@ mod tests {
             can_ask_permission: false,
             can_eject: false,
             can_close_tray: false,
+            write: None,
         }));
         assert_eq!(
             image,
@@ -1511,6 +1531,7 @@ mod tests {
                 can_ask_permission,
                 can_eject: false,
                 can_close_tray: false,
+                write: None,
             })
         };
         let volume = |image, browsable| {
@@ -1610,6 +1631,7 @@ mod tests {
                 can_ask_permission: false,
                 can_eject: false,
                 can_close_tray: false,
+                write: None,
             }),
             rows(source(false, false), Vec::new(), false),
         ];
