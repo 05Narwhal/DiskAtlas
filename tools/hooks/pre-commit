@@ -1,0 +1,19 @@
+#!/bin/sh
+# Refuses a commit that stages test data by mistake (Y4 F2 committed 210 MB of disk images: a WSL /mnt/x path run in
+# Git Bash became "C:/Program Files/Git/mnt/..." inside the repo, and GitHub refused the push).
+# Installed by: git config core.hooksPath tools/hooks   (every worktree of this repo shares it)
+limit=20971520   # 20 MiB
+stray=$(printf '\357\200\272')   # U+F03A, the character Git Bash writes for ':' in a file name
+git -c core.quotepath=off diff --cached --name-only --diff-filter=AM | {
+  bad=0
+  while IFS= read -r f; do
+    case "$f" in
+      "C/Program Files"*|*"$stray"*) echo "pre-commit: refusing '$f': a stray host path (see tools/hooks/pre-commit)" >&2; bad=1; continue ;;
+    esac
+    size=$(git cat-file -s ":$f" 2>/dev/null || echo 0)
+    if [ "$size" -gt "$limit" ]; then
+      echo "pre-commit: refusing '$f' ($size bytes, over 20 MiB): test data belongs under X:\\disk-atlas-testing" >&2; bad=1
+    fi
+  done
+  exit $bad
+}
