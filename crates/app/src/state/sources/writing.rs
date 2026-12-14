@@ -1643,7 +1643,13 @@ fn reopen_apfs_read_only(
         content: Content::Apfs,
         system: target.system,
     };
-    let volumes: LabelledVolumes = mount_volume(&base, plan)
+    let mounted = mount_volume(&base, plan);
+    // A container that lists no volume at all could not be read. One whose volumes are all encrypted
+    // is read: they mount locked (no file system), and the caller puts their rows back to "Unlock…".
+    if mounted.is_empty() {
+        return Err("The volume could not be mounted read-only again.".to_owned());
+    }
+    Ok(mounted
         .into_iter()
         .filter_map(|volume| {
             let fs = volume.fs?;
@@ -1656,11 +1662,7 @@ fn reopen_apfs_read_only(
                 },
             ))
         })
-        .collect();
-    if volumes.is_empty() {
-        return Err("The volume could not be mounted read-only again.".to_owned());
-    }
-    Ok(volumes)
+        .collect())
 }
 
 /// A set of ids in flight, so a second click does nothing.
@@ -4351,6 +4353,15 @@ macOS will unmount the disk.",
         let mut again = vec![0u8; note.len()];
         source.read_at(0, &mut again).unwrap();
         assert_eq!(again, note);
+
+        // "Turn writing off" on a container whose only volume is encrypted: it reads again with that volume
+        // locked (found driving the window: this used to fail with "could not be mounted read-only again").
+        let reopened = reopen_apfs_read_only(&target, None, &cache, false)
+            .expect("the container reads again with its volume locked");
+        assert!(
+            reopened.is_empty(),
+            "an encrypted volume has no file system until it is unlocked"
+        );
     }
 
     /// Y4 C6: only a VeraCrypt volume (no signature the device guard could find) asks the helper and the
