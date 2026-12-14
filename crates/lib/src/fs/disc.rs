@@ -968,22 +968,18 @@ impl BurnJob {
                 drive.prevent_removal(true)?;
                 // The replay runs on its own thread so the bar moves while it works: the source
                 // bytes it has read are the progress (`counter`).
-                let finished = AtomicBool::new(false);
                 let result = std::thread::scope(|scope| {
                     let worker = scope.spawn(|| {
-                        let result = (|| -> Result<()> {
-                            let volume = atlas_udf::mount_writable(target)?;
-                            let mut vol = InPlace(volume);
-                            let written = replay(&mut vol, changes, &self.counter, None)?;
-                            if let Ok(mut slot) = self.written.lock() {
-                                *slot = written;
-                            }
-                            Ok(())
-                        })();
-                        finished.store(true, Ordering::Release);
-                        result
+                        let volume = atlas_udf::mount_writable(target)?;
+                        let mut vol = InPlace(volume);
+                        let written = replay(&mut vol, changes, &self.counter, None)?;
+                        if let Ok(mut slot) = self.written.lock() {
+                            *slot = written;
+                        }
+                        Ok::<(), Error>(())
                     });
-                    while !finished.load(Ordering::Acquire) {
+                    // `is_finished` is true after a panic too, so the join below reports it.
+                    while !worker.is_finished() {
                         std::thread::sleep(std::time::Duration::from_millis(50));
                         progress(Progress {
                             done: self.counter.load(Ordering::Relaxed).min(self.total),
