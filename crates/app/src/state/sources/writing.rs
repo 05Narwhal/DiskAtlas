@@ -686,9 +686,9 @@ pub fn confirm_text_fat(label: &str, name: &str, unmount: Option<&str>) -> (Stri
     let mut detail = format!(
         "Disk Atlas will change this disk. Back it up first.\n\n\
          {name} has no journal: if the disk is pulled out during a write, files being written \
-         can be lost, and Windows\u{2019} disk check repairs the rest.\n\n\
+         can be lost, and a Windows disk check repairs the rest.\n\n\
          Eject the disk, or turn writing off, before unplugging it. A disk that was not removed \
-         cleanly stays read-only in Disk Atlas until Windows\u{2019} disk check has run on it."
+         cleanly stays read-only in Disk Atlas until a Windows disk check has run on it."
     );
     if let Some(note) = unmount {
         detail.push_str("\n\n");

@@ -991,7 +991,7 @@ pub fn permissions_item(md: &Metadata, host_flags: Option<HostFlags>) -> Section
         }
         rows.push(Fact::new(
             "Names",
-            "Names belong to the Mac that wrote the disk.",
+            "Names belong to the system that wrote the disk.",
         ));
     }
     if let Some(flags) = host_flags {
@@ -2074,7 +2074,7 @@ mod tests {
             [
                 ("Owner and group", "user 501, group 20"),
                 ("Mode", "rw-r--r-- (644)"),
-                ("Names", "Names belong to the Mac that wrote the disk."),
+                ("Names", "Names belong to the system that wrote the disk."),
             ]
         );
         md.owner = None;
