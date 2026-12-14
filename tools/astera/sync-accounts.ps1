@@ -57,6 +57,15 @@ foreach ($a in $accounts) {
     $acc = if (Test-Path $sp) { Get-Content $sp -Raw | ConvertFrom-Json -AsHashtable } else { @{} }
     $main = Get-Content (Join-Path $Source 'settings.json') -Raw | ConvertFrom-Json -AsHashtable
     foreach ($k in $main.Keys) { $acc[$k] = $main[$k] }
+    # Astera sessions are lane sessions (Julian, 2026-12-14): auto mode, so the soft-deny rules guard them (the profiles
+    # use --permission ask, so Astera does not start them in bypass), and ecc's hooks on the minimal profile without
+    # GateGuard (it cost a restatement before every destructive call). Julian's own ~/.claude keeps "standard".
+    $acc['permissions'] = if ($acc['permissions']) { $acc['permissions'] } else { @{} }
+    $acc['permissions']['defaultMode'] = 'auto'
+    $acc['env'] = if ($acc['env']) { $acc['env'] } else { @{} }
+    $acc['env']['ECC_HOOK_PROFILE'] = 'minimal'
+    $acc['env']['ECC_GATEGUARD'] = 'off'
+    if ($acc['pluginConfigs'] -and $acc['pluginConfigs']['ecc@ecc']) { $acc['pluginConfigs']['ecc@ecc']['options']['hook_profile'] = 'minimal' }
     $json = $acc | ConvertTo-Json -Depth 32
     if (-not (Test-Path $sp) -or (Get-Content $sp -Raw).Trim() -ne $json.Trim()) {
         if ($PSCmdlet.ShouldProcess($sp, 'merge settings from ~/.claude')) {

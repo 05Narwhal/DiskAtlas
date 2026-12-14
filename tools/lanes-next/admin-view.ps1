@@ -1,4 +1,5 @@
-# The admin lane's ordo pane (<plan>-admin): shows the hidden elevated runner (admin.ps1) so it tiles with the rest.
+# The admin lane's view: shows the hidden elevated runner (admin.ps1). Under ordo it runs in the pane <plan>-admin, under Astera
+# start-all.ps1 opens it in an ordinary pwsh window (the title is <plan>-admin either way). It needs neither ordo nor Astera.
 # Never elevated, runs nothing itself. Redraws every second: the runner's state, the queue, the running job's live
 # output (or the last job's), and the runner's log.
 #   pwsh -NoLogo -ExecutionPolicy Bypass -File tools\lanes\admin-view.ps1 -Plan tools\y3\plan.psd1

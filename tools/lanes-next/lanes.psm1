@@ -103,7 +103,7 @@ function Get-PaneName($plan, [string]$lane) {
 # their hand-off first (the ledger's `pass` lines, the supervisor's own record); Wave is informational. A lane that has a unit in
 # the state is started; one that is LANE-DONE (ps.done) frees its slot. Plans without either key behave as before. ----
 function Get-PassedUnits($plan) { @(Read-JsonLines $plan.Ledger | Where-Object { $_.pass } | ForEach-Object { "$($_.pass)" }) }
-function Test-WavePlan($plan) { [bool]($plan.MaxLanes -or @($plan.LaneOrder | Where-Object { @($plan.Lanes[$_].StartAfter).Count }).Count) }
+function Test-WavePlan($plan) { [bool]($plan.MaxLanes -or @($plan.LaneOrder | Where-Object { @(@($plan.Lanes[$_].StartAfter) | Where-Object { $_ }).Count }).Count) }
 function Test-LaneStarted($plan, $state, [string]$lane, $fg = $null) {
     $pane = Get-PaneName $plan $lane
     $ps = if ($state.panes -and $state.panes.ContainsKey($pane)) { $state.panes[$pane] } else { $null }
@@ -349,6 +349,20 @@ function Get-LaneContext($plan, [string]$Cwd = '') {
             $wt = [IO.Path]::GetFullPath((Join-Path $plan.Repo ".worktrees\$($plan.Name)-$($l.ToLower())")).TrimEnd('\') + '\'
             if ($cwdN.StartsWith($wt, [StringComparison]::OrdinalIgnoreCase)) { $lane = $l; $pane = Get-PaneName $plan $l; break }
         }
+        if (-not $pane) {
+            # A crate worktree: ...\atlas-<crate>-<plan><lane> (atlas-ntfs-y5n = lane N of plan y5), the folder or one above the cwd.
+            $dir = [IO.Path]::GetFullPath($Cwd).TrimEnd('\')
+            while ($dir -and -not $pane) {
+                $leaf = Split-Path $dir -Leaf
+                if ($leaf -match "^atlas-.+-$([regex]::Escape($plan.Name))(?<l>[a-z0-9]+)$") {
+                    $cand = $Matches['l'].ToUpper()
+                    if (@($plan.LaneOrder) -contains $cand) { $lane = $cand; $pane = Get-PaneName $plan $cand }
+                }
+                $parent = Split-Path $dir -Parent
+                if (-not $parent -or $parent -eq $dir) { break }
+                $dir = $parent
+            }
+        }
         if (-not $pane -and $plan.Final) {
             $repoN = [IO.Path]::GetFullPath($plan.Repo).TrimEnd('\') + '\'
             if ($cwdN.StartsWith($repoN, [StringComparison]::OrdinalIgnoreCase)) { $lane = 'Z'; $pane = Get-PaneName $plan $plan.Final.Pane }
@@ -452,7 +466,25 @@ function Get-AsteraProfile($plan) {
     if ($LASTEXITCODE -ne 0 -or $name -notmatch '^[\w.-]+$') { throw "pick-profile.ps1 gave no profile ($($out -join ' | '))" }
     $name
 }
-function Start-LaneSession($plan, [string]$pane, [string]$cwd, [string]$prompt = '') {
+function Wait-PaneIdle([string]$pane, [int]$Seconds = 80) {
+    # $true once the session shows its empty input box (not running, no dialog): text can be typed into it.
+    $pat = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'patterns.psd1')
+    $end = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $end) {
+        Start-Sleep -Seconds 2
+        $t = Read-Pane $pane 30
+        if ($t -and (Get-PaneKind $t $pat) -eq 'idle' -and $t -match '(?m)^\s*[>❯]') { return $true }
+    }
+    $false
+}
+function Set-SessionModel([string]$pane, [string]$model, [string]$effort) {
+    # Claude Code's own slash commands, typed into the new session (sessions create has no model or effort flag). NOTE: both save
+    # the choice as the account's default for new sessions, so a caller holds the 'Local\disk-atlas-lanes-model' lock and the
+    # next session started by this tooling sets its own.
+    if ($model) { [void](Send-Pane $pane "/model $model"); Start-Sleep -Seconds 3 }
+    if ($effort) { [void](Send-Pane $pane "/effort $effort"); Start-Sleep -Seconds 3 }
+}
+function Start-LaneSession($plan, [string]$pane, [string]$cwd, [string]$prompt = '', [string]$model = '', [string]$effort = '') {
     # A new Astera session titled $pane, in $cwd, on the profile pick-profile.ps1 names; the id goes into sessions.json.
     # Returns the session (id, title, ...). Throws with Astera's message when it fails.
     $profile = Get-AsteraProfile $plan
@@ -464,14 +496,27 @@ function Start-LaneSession($plan, [string]$pane, [string]$cwd, [string]$prompt =
         $file = Join-Path $dir ('{0}-{1}.md' -f $pane, (Get-Date -Format 'yyyyMMdd-HHmmss'))
         Set-Content -Path $file -Value $prompt -Encoding utf8
         if ($file -match '["&|<>^%]') { throw "the prompt file path has a character Astera refuses on a command line: $file" }
-        $a += @('--prompt', "Your task is in the file $file . Read it now and do exactly what it says; it is your first prompt.")
+        $line = "Your task is in the file $file . Read it now and do exactly what it says; it is your first prompt."
     }
+    # With a model or effort to set (plan key Astera.SetModel = $false turns it off): create without a prompt, set them through
+    # /model and /effort once the input box shows, then send the prompt line. A lock keeps two starts from overwriting each
+    # other's account default in between.
+    $setModel = ($model -or $effort) -and -not ($plan.Astera -and $plan.Astera.SetModel -eq $false)
+    if ($line -and -not $setModel) { $a += @('--prompt', $line) }
+    $lock = $null
+    if ($setModel) { $lock = [System.Threading.Mutex]::new($false, 'Local\disk-atlas-lanes-model'); try { [void]$lock.WaitOne(180000) } catch [System.Threading.AbandonedMutexException] { } }
+    try {
     $r = Invoke-Astera $a
     if (-not $r.Ok -or $null -eq $r.Data) { throw "astera sessions create failed for $pane : $(($r.Text -replace '\s+', ' ').Trim())" }
     $s = if ($r.Data.id) { $r.Data } elseif ($r.Data.session) { $r.Data.session } else { $null }
     if (-not $s -or -not $s.id) { throw "astera sessions create for $pane returned no session id: $(($r.Text -replace '\s+', ' ').Trim())" }
     Set-AsteraSessionId $pane "$($s.id)"
+    if ($setModel) {
+        if (Wait-PaneIdle $pane 80) { Set-SessionModel $pane $model $effort }
+        if ($line) { [void](Send-Pane $pane $line) }
+    }
     $s
+    } finally { if ($lock) { try { $lock.ReleaseMutex() } catch { }; $lock.Dispose() } }
 }
 function Stop-LaneSession([string]$pane) { Send-Pane $pane '/exit' }     # Astera has no close command: the session ends itself
 

@@ -30,10 +30,10 @@ if ($Lane -eq 'M' -and (Test-Astera)) {
     # is typed into an idle session; the prompt follows it. -Resume (the supervisor recreating a dead or stuck manager) adds
     # the resume text. Astera sends text once the session is quiet, so each step waits for the session to show its input box.
     $mgr = Get-PaneName $p 'M'
-    $first = "Read tools/lanes/manager.md and do exactly what it says. Plan file: $($p.PlanFile)"
+    $first = "Read $(Join-Path $PSScriptRoot 'manager.md') and do exactly what it says (it names scripts as tools/lanes/...: they are the ones in $PSScriptRoot). Plan file: $($p.PlanFile)"
     $first += " Transport: Astera, not ordo. Lane sessions are Astera sessions titled <plan>-<lane>; the ordo MCP tools (read_pane, send_message, broadcast, interrupt, list_agents) do not exist here: use `pwsh -NoProfile -File $PSScriptRoot\pane.ps1 -Plan $($p.PlanFile) -Pane <lane or pane name> -Read [-Lines n] | -Send `"text`" | -Interrupt | -List` instead (-Send to every lane: -Pane all). A lane's status is read from <Data>\status by ctl.ps1 -Status / answer.ps1 -Left. The supervisor runs as a hidden process (super.ps1 starts it), not in a pane. The admin runner's view is a normal window, not a pane."
     if ($Resume) { $first += " You are a RECREATED manager (the previous manager session died or got stuck): your context is empty. Read $($p.Events), $($p.Answers) and `pwsh -File $PSScriptRoot\answer.ps1 -Plan $($p.PlanFile) -Open`, then carry on exactly where it left off: arm the watch with -All, handle every open event, do not repeat an answer that has a line in answers.jsonl." }
-    $s = Start-LaneSession $p $mgr $p.Repo
+    $s = Start-LaneSession $p $mgr $p.Repo '' $p.Manager.Model $p.Manager.Effort      # sets the model and effort through /model and /effort
     $ready = $false
     for ($i = 0; $i -lt 40 -and -not $ready; $i++) {                       # up to ~80 s for the session to boot
         Start-Sleep -Seconds 2
@@ -95,11 +95,10 @@ if (Test-Astera) {
     # An Astera session has no lane environment and keeps no shell variables between commands: the preamble says where the tools are,
     # and the scripts find the plan (the active-plan pointer), the lane and the unit from the folder the session works in.
     $envs = @($p.Env.Keys | ForEach-Object { "$_=$($p.Env[$_])" }) -join ' '
-    $pre = "[Lane session on Astera: lane $Lane, unit $Unit, pane name $pane.] Your shell has no DISK_ATLAS_* variables. Wherever the Rules say `$env:DISK_ATLAS_LANES\<script>.ps1 use $PSScriptRoot\<script>.ps1 (run as pwsh -NoProfile -File <path> ...), and wherever they say ordo status `"X`" run: pwsh -NoProfile -File $PSScriptRoot\status.ps1 `"X`". Run them from your own folder: the scripts take the plan, lane and unit from it, so pass no -Plan."
+    $pre = "[Lane session on Astera: lane $Lane, unit $Unit, pane name $pane.] Your shell has no DISK_ATLAS_* variables. Wherever the Rules say `$env:DISK_ATLAS_LANES\<script>.ps1 use $PSScriptRoot\<script>.ps1 (run as pwsh -NoProfile -File <path> ...), and wherever they say ordo status `"X`" run: pwsh -NoProfile -File $PSScriptRoot\status.ps1 `"X`". Run them from your own folder: the scripts take the plan, lane and unit from it, so pass no -Plan. If a script says it cannot tell your lane (a crate worktree outside the lane folder), name it: status.ps1 -Lane $Lane `"<status>`" and ask.ps1 -Lane $Lane -Kind ... (the same for every call)."
     if ($envs) { $pre += " When you build or test, set these first: $envs." }
     $model = if (@($p.OpusUnits) -contains $Unit) { 'opus' } else { $p.Model }
-    $pre += " This unit's planned model and effort are $model / $($p.Effort[$Unit]) (the Astera profile decides what the session really runs)."
-    $s = Start-LaneSession $p $pane (Get-Location).Path "$pre $prompt"
+    $s = Start-LaneSession $p $pane (Get-Location).Path "$pre $prompt" $model $p.Effort[$Unit]      # model and effort are set through /model and /effort before the prompt"
     Write-Host "started $pane ($Unit) as Astera session $($s.id)"
     exit 0
 }

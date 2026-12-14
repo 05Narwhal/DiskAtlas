@@ -22,12 +22,14 @@ param(
     [switch]$Blocking,
     [string]$Plan = $env:DISK_ATLAS_PLAN,
     # The manager files a lane's question for it (a lane that messaged the manager directly): -Pane y3-d -Unit D4.
-    [string]$Pane = '', [string]$Unit = ''
+    [string]$Pane = '', [string]$Unit = '',
+    # Explicit lane (Astera sessions, or a worktree the folder rule does not know): -Lane N. Wins over the folder.
+    [string]$Lane = ''
 )
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lanes.psm1') -Force
 $p = Import-Plan $Plan
-$lane = $env:DISK_ATLAS_LANE; $unit = if ($Unit) { $Unit } else { $env:DISK_ATLAS_UNIT }
+$lane = if ($Lane) { $Lane.ToUpper() } else { $env:DISK_ATLAS_LANE }; $unit = if ($Unit) { $Unit } else { $env:DISK_ATLAS_UNIT }
 if (Test-Astera) {                                          # an Astera session has no lane environment: its folder says which lane it is
     $ctx = Get-LaneContext $p
     if (-not $lane) { $lane = $ctx.Lane }

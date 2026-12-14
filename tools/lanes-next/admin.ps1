@@ -1,5 +1,5 @@
-# The admin lane: an elevated runner for the jobs the manager queues (admin-run.ps1). ordo panes cannot be elevated,
-# so this runs hidden (start-all.ps1 starts it with one UAC prompt, Start-AdminRunner) and the ordo pane <plan>-admin
+# The admin lane: an elevated runner for the jobs the manager queues (admin-run.ps1). a pane or session cannot be elevated,
+# so this runs hidden (start-all.ps1 starts it with one UAC prompt, Start-AdminRunner; it needs neither ordo nor Astera) and admin-view.ps1
 # shows it through admin-view.ps1 (status, queue, the running job's live output; S starts it, X stops it). By hand,
 # from an elevated pwsh:
 #   pwsh -NoLogo -ExecutionPolicy Bypass -File tools\lanes\admin.ps1 -Plan tools\y3\plan.psd1
