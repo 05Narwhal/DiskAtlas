@@ -15,9 +15,9 @@ Two tiers:
 
 The app (`disk-atlas`, `disk-atlas-lib` and the other crates in this repository) stays `GPL-3.0-or-later`.
 
-Rule for a new crate: **depends on nothing but MIT/Apache crates and is a plumbing, container, encryption or small
-read-mostly format: `MIT OR Apache-2.0`. A filesystem engine with a writer, or a crate built on one of those: `MPL-2.0`.**
-A permissive crate may depend on an MPL crate; nothing in the tree may depend on a GPL crate.
+Rule for a new crate: **plumbing, disk images, encryption and the small or embedded filesystems (even when they write):
+`MIT OR Apache-2.0`. A large general-purpose filesystem engine, the optical stack, or a crate built on one of those:
+`MPL-2.0`.** A permissive crate may depend on an MPL crate; nothing in the tree may depend on a GPL crate.
 
 | Licence | Crates |
 |---|---|
