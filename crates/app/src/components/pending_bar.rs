@@ -37,7 +37,9 @@ use crate::components::picker_bar::primary_frame;
 use crate::components::sidebar::tooltip;
 use crate::keymap::{COPY_STRIP, controls, transfers as actions};
 use crate::state::listing::Listing;
-use crate::state::sources::{BurnPhase, BurnView, PendingState, SourceId, Sources};
+use crate::state::sources::{
+    BurnPhase, BurnView, DiscOption, DiscOptions, PendingState, SourceId, Sources,
+};
 use crate::theme::{
     Theme, metrics, motion,
     scale::{radius, space, text},
@@ -64,6 +66,9 @@ pub struct PendingBar {
     apply: FocusHandle,
     cancel: FocusHandle,
     confirm: FocusHandle,
+    finish: FocusHandle,
+    verify: FocusHandle,
+    eject: FocusHandle,
     asking: Option<Ask>,
     /// Whether the bar was showing at the last change, to slide it in once.
     shown: bool,
@@ -92,6 +97,9 @@ impl PendingBar {
             apply: cx.focus_handle().tab_stop(true),
             cancel: cx.focus_handle().tab_stop(true),
             confirm: cx.focus_handle().tab_stop(true),
+            finish: cx.focus_handle().tab_stop(true),
+            verify: cx.focus_handle().tab_stop(true),
+            eject: cx.focus_handle().tab_stop(true),
             asking: None,
             shown: false,
             previous: None,
@@ -107,9 +115,17 @@ impl PendingBar {
     }
 
     fn holds_focus(&self, window: &Window) -> bool {
-        [&self.discard, &self.apply, &self.cancel, &self.confirm]
-            .iter()
-            .any(|handle| handle.is_focused(window))
+        [
+            &self.discard,
+            &self.apply,
+            &self.cancel,
+            &self.confirm,
+            &self.finish,
+            &self.verify,
+            &self.eject,
+        ]
+        .iter()
+        .any(|handle| handle.is_focused(window))
     }
 
     /// Sources or the listing changed: slide in or out, and drop a question about an image that
@@ -202,7 +218,54 @@ fn burn_words(burn: &BurnView) -> String {
         return format!("{verb}\u{2026}{stop}");
     }
     let percent = burn.done.saturating_mul(100) / burn.total;
-    format!("{verb}\u{2026} {}%{stop}", percent.min(100))
+    format!(
+        "{verb}\u{2026} {}%{}{stop}",
+        percent.min(100),
+        rate_words(burn.done, burn.total, burn.elapsed_ms)
+    )
+}
+
+/// " \u{b7} 6.2 MB/s \u{b7} 2 min left": the speed since the phase began and the time the rest
+/// takes at that speed. Nothing for the first two seconds, when the numbers jump about.
+fn rate_words(done: u64, total: u64, elapsed_ms: u64) -> String {
+    if elapsed_ms < 2000 || done == 0 {
+        return String::new();
+    }
+    let per_second = done.saturating_mul(1000) / elapsed_ms.max(1);
+    if per_second == 0 {
+        return String::new();
+    }
+    let speed = per_second as f64 / 1_000_000.0;
+    let left = total.saturating_sub(done) / per_second;
+    let left = match left {
+        0..=59 => format!("{left} s left"),
+        60..=3599 => format!("{} min left", left.div_ceil(60)),
+        _ => format!("{} h {} min left", left / 3600, (left % 3600).div_ceil(60)),
+    };
+    format!(" \u{b7} {speed:.1} MB/s \u{b7} {left}")
+}
+
+/// The text of one choice's button: its state is in the words, so it reads without colour.
+fn option_label(option: DiscOption, on: bool) -> &'static str {
+    match (option, on) {
+        (DiscOption::FinishDisc, true) => "Finish disc: on",
+        (DiscOption::FinishDisc, false) => "Finish disc: off",
+        (DiscOption::Verify, true) => "Verify: on",
+        (DiscOption::Verify, false) => "Verify: off",
+        (DiscOption::Eject, true) => "Eject when done: on",
+        (DiscOption::Eject, false) => "Eject when done: off",
+    }
+}
+
+/// What a choice does, for its tooltip.
+fn option_tip(option: DiscOption) -> &'static str {
+    match option {
+        DiscOption::FinishDisc => {
+            "Close the disc for good after this burn: nothing can be added to it afterwards."
+        }
+        DiscOption::Verify => "Read every file back from the disc and compare it with its source.",
+        DiscOption::Eject => "Open the tray when the burn is done.",
+    }
 }
 
 impl PendingBar {
@@ -256,6 +319,56 @@ impl PendingBar {
                 ),
         )
         .child(cancel)
+    }
+}
+
+impl PendingBar {
+    /// The three choices before Burn as buttons whose words say their state.
+    fn option_buttons(
+        &self,
+        source: SourceId,
+        options: DiscOptions,
+        colors: &crate::theme::Colors,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let mut group = div().flex_none().flex().flex_row().gap(space::S8);
+        for (id, option, on, focus) in [
+            (
+                "burn-option-finish",
+                DiscOption::FinishDisc,
+                options.finish_disc,
+                &self.finish,
+            ),
+            (
+                "burn-option-verify",
+                DiscOption::Verify,
+                options.verify,
+                &self.verify,
+            ),
+            (
+                "burn-option-eject",
+                DiscOption::Eject,
+                options.eject,
+                &self.eject,
+            ),
+        ] {
+            let tip = SharedString::new_static(option_tip(option));
+            let flip = move |this: &mut Self, cx: &mut Context<Self>| {
+                this.sources.update(cx, |sources, cx| {
+                    sources.set_disc_option(source, option, !on, cx)
+                });
+            };
+            let button = outline_button(id, option_label(option, on), focus, colors)
+                .tooltip(move |_, cx| tooltip(tip.clone(), cx))
+                .on_action(cx.listener(move |this, _: &controls::Press, _, cx| flip(this, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| flip(this, cx)));
+            group = group.child(if on {
+                button.text_color(colors.ink)
+            } else {
+                button.text_color(colors.ink2)
+            });
+        }
+        group
     }
 }
 
@@ -435,6 +548,9 @@ impl Render for PendingBar {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.start_ask(Ask::Discard(source), window, cx);
                     }));
+                let options = state
+                    .options
+                    .map(|options| self.option_buttons(source, options, &colors, cx));
                 let apply = primary_frame("pending-apply", action(&state), &self.apply, &colors)
                     .cursor_pointer()
                     .on_action(cx.listener(move |this, _: &controls::Press, window, cx| {
@@ -452,10 +568,42 @@ impl Render for PendingBar {
                         .tooltip(move |_, cx| tooltip(full.clone(), cx))
                         .child(words),
                 )
+                .children(options)
                 .child(discard)
                 .child(apply)
                 .into_any_element()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_speed_and_time_left_wait_two_seconds_and_say_what_they_are() {
+        assert_eq!(rate_words(5_000_000, 100_000_000, 1999), "");
+        assert_eq!(rate_words(0, 100_000_000, 9000), "");
+        // 10 MB in 2 s is 5 MB/s: 90 MB left is 18 s.
+        assert_eq!(
+            rate_words(10_000_000, 100_000_000, 2000),
+            " \u{b7} 5.0 MB/s \u{b7} 18 s left"
+        );
+        // 0.5 MB/s with 3 999 MB left is 7 998 s: 2 h 14 min.
+        assert_eq!(
+            rate_words(1_000_000, 4_000_000_000, 2000),
+            " \u{b7} 0.5 MB/s \u{b7} 2 h 14 min left"
+        );
+    }
+
+    #[test]
+    fn a_choice_says_its_state_in_words() {
+        assert_eq!(option_label(DiscOption::Verify, false), "Verify: off");
+        assert_eq!(
+            option_label(DiscOption::FinishDisc, true),
+            "Finish disc: on"
+        );
+        assert!(option_tip(DiscOption::FinishDisc).contains("for good"));
     }
 }

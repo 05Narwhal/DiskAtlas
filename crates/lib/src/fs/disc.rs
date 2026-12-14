@@ -566,6 +566,7 @@ fn replay<V: Volume>(
     changes: &ChangeList,
     counter: &Arc<AtomicU64>,
     base: Option<Arc<dyn FileSystem>>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<Vec<Written>> {
     let mut r = Replay {
         vol,
@@ -577,6 +578,11 @@ fn replay<V: Volume>(
         base_paths: base,
     };
     for change in changes.changes() {
+        // Between changes only: each change the in-place writer makes is committed whole, so a
+        // stop here leaves the disc at the last whole change (never half of one).
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err(Error::unsupported("the burn was cancelled"));
+        }
         r.apply(change)?;
     }
     Ok(r.written
@@ -819,7 +825,7 @@ pub fn prepare(
         nv.write_unit = Some(unit);
         let volume = new_volume(&nv)?;
         let mut appended = volume.open()?;
-        let written = replay(&mut appended, changes, &counter, base)?;
+        let written = replay(&mut appended, changes, &counter, base, None)?;
         (
             DiscKind::Blank,
             volume.plan.clone().then(appended.plan()?)?,
@@ -839,7 +845,7 @@ pub fn prepare(
             }
             Err(error) => return Err(error.into()),
         };
-        let written = replay(&mut appended, changes, &counter, base)?;
+        let written = replay(&mut appended, changes, &counter, base, None)?;
         (DiscKind::Appendable, appended.plan()?, written)
     };
     let total = plan_bytes(&plan);
@@ -957,9 +963,9 @@ impl BurnJob {
                 }
             }
             Body::InPlace(changes) => {
-                // The in-place writer commits as it goes (each step is crash-safe), so Cancel
-                // is honoured before the first write only: a list half applied is not a state
-                // the person asked for.
+                // The in-place writer commits as it goes (each change is crash-safe), so Cancel
+                // is honoured between changes: the disc keeps the changes made before it, and
+                // the app shows the disc as it is.
                 if cancel.load(Ordering::Relaxed) {
                     return Err(BurnError::Cancelled);
                 }
@@ -972,7 +978,7 @@ impl BurnJob {
                     let worker = scope.spawn(|| {
                         let volume = atlas_udf::mount_writable(target)?;
                         let mut vol = InPlace(volume);
-                        let written = replay(&mut vol, changes, &self.counter, None)?;
+                        let written = replay(&mut vol, changes, &self.counter, None, Some(cancel))?;
                         if let Ok(mut slot) = self.written.lock() {
                             *slot = written;
                         }
@@ -991,6 +997,10 @@ impl BurnJob {
                         .unwrap_or_else(|_| Err(Error::unsupported("the write stopped")))
                 });
                 let _ = drive.prevent_removal(false);
+                if result.is_err() && cancel.load(Ordering::Relaxed) {
+                    // Stopped between two changes: what was made before stays on the disc.
+                    return Err(BurnError::Cancelled);
+                }
                 progress(Progress {
                     done: self.total,
                     total: self.total,

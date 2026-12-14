@@ -61,7 +61,7 @@ use gpui::{
 use std::sync::{Mutex, OnceLock};
 
 mod disc;
-pub use disc::{BurnView, Phase as BurnPhase};
+pub use disc::{BurnView, DiscOption, DiscOptions, Phase as BurnPhase};
 mod rebuild;
 pub use rebuild::PendingState;
 mod writing;

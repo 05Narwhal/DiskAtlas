@@ -237,6 +237,8 @@ pub struct PendingState {
     pub applying: bool,
     /// The source is a disc: the action is Burn, and a running burn has these numbers.
     pub disc: Option<Option<super::BurnView>>,
+    /// A disc's choices before Burn (Finish disc, Verify, Eject).
+    pub options: Option<super::DiscOptions>,
 }
 
 impl Sources {
@@ -250,6 +252,7 @@ impl Sources {
             count,
             applying,
             disc,
+            options: self.disc_options(id),
         })
     }
 

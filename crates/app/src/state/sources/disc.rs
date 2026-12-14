@@ -52,6 +52,27 @@ pub struct BurnView {
     pub total: u64,
     /// The person pressed Cancel and the burn is stopping.
     pub cancelling: bool,
+    /// Milliseconds since this phase began (for the speed and the time left).
+    pub elapsed_ms: u64,
+}
+
+/// The choices the bar offers before Burn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiscOptions {
+    /// Close the disc for good afterwards.
+    pub finish_disc: bool,
+    /// Read every file back and compare it.
+    pub verify: bool,
+    /// Eject the disc when the burn is done.
+    pub eject: bool,
+}
+
+/// One of the choices before Burn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiscOption {
+    FinishDisc,
+    Verify,
+    Eject,
 }
 
 /// The numbers a running burn shares with the UI (written on the background thread).
@@ -61,6 +82,8 @@ pub(super) struct Shared {
     done: AtomicU64,
     total: AtomicU64,
     cancel: AtomicBool,
+    /// When the current phase began.
+    phase_began: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
 impl Shared {
@@ -69,17 +92,23 @@ impl Shared {
         self.done.store(0, Ordering::Relaxed);
         self.total.store(0, Ordering::Relaxed);
         self.cancel.store(false, Ordering::Relaxed);
+        if let Ok(mut began) = self.phase_began.lock() {
+            *began = Some(std::time::Instant::now());
+        }
     }
 
     fn step(&self, phase: Phase, progress: Progress) {
-        self.phase.store(
-            match phase {
-                Phase::Preparing => 0,
-                Phase::Burning => 1,
-                Phase::Verifying => 2,
-            },
-            Ordering::Relaxed,
-        );
+        let code = match phase {
+            Phase::Preparing => 0,
+            Phase::Burning => 1,
+            Phase::Verifying => 2,
+        };
+        if self.phase.load(Ordering::Relaxed) != code
+            && let Ok(mut began) = self.phase_began.lock()
+        {
+            *began = Some(std::time::Instant::now());
+        }
+        self.phase.store(code, Ordering::Relaxed);
         self.done.store(progress.done, Ordering::Relaxed);
         self.total.store(progress.total, Ordering::Relaxed);
     }
@@ -94,6 +123,12 @@ impl Shared {
             done: self.done.load(Ordering::Relaxed),
             total: self.total.load(Ordering::Relaxed),
             cancelling: self.cancel.load(Ordering::Relaxed),
+            elapsed_ms: self
+                .phase_began
+                .lock()
+                .ok()
+                .and_then(|began| began.map(|at| at.elapsed().as_millis() as u64))
+                .unwrap_or(0),
         }
     }
 }
@@ -108,6 +143,8 @@ pub(super) struct DiscState {
     pub(super) finish_disc: bool,
     /// Read every file back after the burn. On unless the person turned it off.
     pub(super) verify: bool,
+    /// Eject the disc when the burn is done (off unless the person turned it on).
+    pub(super) eject: bool,
     /// A burn failed after it started: the disc may differ from the tree the list was made
     /// against, so another Burn waits until writing is turned off and on again.
     stale: bool,
@@ -127,11 +164,21 @@ pub(super) struct WholeRow {
 pub(super) type Discs = HashMap<SourceId, DiscState>;
 
 /// The question before Burn: what is written, and what a write-once disc does with it.
-pub(super) fn burn_question(label: &str, count: usize, finish_disc: bool) -> (String, String) {
+pub(super) fn burn_question(
+    label: &str,
+    count: usize,
+    finish_disc: bool,
+    verify: bool,
+) -> (String, String) {
     let finish = if finish_disc {
         "The disc is closed for good afterwards: nothing can be added to it."
     } else {
         "The disc is left open where its media allows, so more can be added later."
+    };
+    let check = if verify {
+        "Every file is read back and compared afterwards."
+    } else {
+        "The files are not read back afterwards (Verify is off)."
     };
     (
         format!(
@@ -140,8 +187,7 @@ pub(super) fn burn_question(label: &str, count: usize, finish_disc: bool) -> (St
         ),
         format!(
             "This writes to the disc. Space used on a write-once disc is used for good, and a \
-             burn that is cancelled keeps what was written. {finish} Every file is read back \
-             and compared afterwards."
+             burn that is cancelled keeps what was written. {finish} {check}"
         ),
     )
 }
@@ -205,6 +251,7 @@ impl Sources {
                 shared: Arc::default(),
                 finish_disc: false,
                 verify: true,
+                eject: false,
                 stale: false,
                 whole: None,
             },
@@ -285,6 +332,7 @@ impl Sources {
                 shared: Arc::default(),
                 finish_disc: false,
                 verify: true,
+                eject: false,
                 stale: false,
                 whole: Some(was),
             },
@@ -341,6 +389,37 @@ impl Sources {
         self.discs.contains_key(&id)
     }
 
+    /// The choices before Burn for `id`, when it is a disc under write.
+    pub fn disc_options(&self, id: SourceId) -> Option<DiscOptions> {
+        self.discs.get(&id).map(|state| DiscOptions {
+            finish_disc: state.finish_disc,
+            verify: state.verify,
+            eject: state.eject,
+        })
+    }
+
+    /// Turns one of the Burn choices on or off. Refused while a burn runs.
+    pub fn set_disc_option(
+        &mut self,
+        id: SourceId,
+        option: DiscOption,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.write_busy.contains(&id) {
+            return;
+        }
+        if let Some(state) = self.discs.get_mut(&id) {
+            match option {
+                DiscOption::FinishDisc => state.finish_disc = on,
+                DiscOption::Verify => state.verify = on,
+                DiscOption::Eject => state.eject = on,
+            }
+            cx.emit(SourcesEvent::WritingChanged);
+            cx.notify();
+        }
+    }
+
     /// The question before Burn for `id`.
     pub fn burn_question(&self, id: SourceId) -> Option<(String, String)> {
         let count = self.writing.get(&id)?.rebuild.as_ref()?.pending();
@@ -349,6 +428,7 @@ impl Sources {
             &self.write_label(id)?,
             count,
             state.finish_disc,
+            state.verify,
         ))
     }
 
@@ -388,8 +468,9 @@ impl Sources {
             return;
         }
         let (base, shared) = (Arc::clone(&state.base), Arc::clone(&state.shared));
-        let (finish_disc, verify) = (state.finish_disc, state.verify);
-        let blank_row_of = state.whole.is_some().then(|| target.path.clone());
+        let (finish_disc, verify, eject) = (state.finish_disc, state.verify, state.eject);
+        let disc_path = target.path.clone();
+        let blank_row = state.whole.is_some();
         let cache = Arc::clone(&self.cache);
         let changes = view.changes();
         let count = changes.len();
@@ -429,6 +510,7 @@ impl Sources {
                 shared,
                 finish_disc,
                 verify,
+                eject,
                 cache,
             };
             let done = cx
@@ -443,17 +525,18 @@ impl Sources {
                 // stopped). The row that stood for the empty volume goes and the drive is read
                 // again, so the disc is listed as any other disc with a UDF volume on it, and
                 // adding more is Enable writing on that row.
-                if let Some(path) = blank_row_of
-                    && (done.wrote || done.stale)
-                {
+                if (blank_row && (done.wrote || done.stale)) || done.ejected {
                     this.discs.remove(&id);
-                    this.remove_disk(&path);
-                    this.rescan_disk(path, true, cx);
+                    this.remove_disk(&disc_path);
+                    this.rescan_disk(disc_path, true, cx);
                     cx.emit(SourcesEvent::WritingChanged);
+                    let more = if done.ejected {
+                        "The disc was ejected: put it back to add more."
+                    } else {
+                        "To add more, turn on writing for the disc\u{2019}s volume."
+                    };
                     cx.emit(SourcesEvent::Notice {
-                        text: format!(
-                            "{text} To add more, turn on writing for the disc\u{2019}s volume."
-                        ),
+                        text: format!("{text} {more}"),
                         failed,
                     });
                     cx.notify();
@@ -503,6 +586,7 @@ struct BurnWork {
     shared: Arc<Shared>,
     finish_disc: bool,
     verify: bool,
+    eject: bool,
     cache: Arc<disk_atlas_lib::io::cache::ChunkCache>,
 }
 
@@ -535,6 +619,8 @@ struct Done {
     verified: Verified,
     /// The disc read again, with the length of its new extent.
     reopened: Option<Reopened>,
+    /// The drive ejected the disc when it was done.
+    ejected: bool,
 }
 
 /// Opens the drive, plans, writes, verifies and mounts the disc again. Blocking. **Once the
@@ -548,6 +634,7 @@ fn burn_blocking(work: BurnWork, view: &PendingFs) -> Done {
         stale: false,
         verified: Verified::Skipped,
         reopened: None,
+        ejected: false,
     };
     let started = std::time::Instant::now();
     let BurnWork {
@@ -557,6 +644,7 @@ fn burn_blocking(work: BurnWork, view: &PendingFs) -> Done {
         shared,
         finish_disc,
         verify,
+        eject,
         cache,
     } = work;
     let drive = match disc::open_drive(&target.path) {
@@ -615,6 +703,10 @@ fn burn_blocking(work: BurnWork, view: &PendingFs) -> Done {
         };
         done.reopened =
             Some(reopen_read_only(&at, Content::Udf, None, &cache, false).map(|fs| (fs, len)));
+    }
+    // Eject last: the disc was read again above, and a disc that is out cannot be.
+    if eject && done.wrote && done.failed.is_none() {
+        done.ejected = drive.eject().is_ok();
     }
     tracing::info!(
         ms = started.elapsed().as_millis() as u64,
@@ -689,15 +781,16 @@ mod tests {
 
     #[test]
     fn the_burn_question_says_write_once_space_is_gone_and_the_disc_stays_open_by_default() {
-        let (title, detail) = burn_question("Photos", 3, false);
+        let (title, detail) = burn_question("Photos", 3, false, true);
         assert_eq!(title, "Burn 3 changes to \u{201c}Photos\u{201d}?");
         assert!(detail.contains("used for good"));
         assert!(detail.contains("cancelled keeps what was written"));
         assert!(detail.contains("left open"));
         assert!(detail.contains("read back"));
-        let (title, detail) = burn_question("Photos", 1, true);
+        let (title, detail) = burn_question("Photos", 1, true, false);
         assert!(title.starts_with("Burn 1 change to"));
         assert!(detail.contains("closed for good"));
+        assert!(detail.contains("Verify is off") && !detail.contains("compared"));
     }
 
     fn done(wrote: bool) -> Done {
@@ -708,6 +801,7 @@ mod tests {
             stale: false,
             verified: Verified::Same,
             reopened: None,
+            ejected: false,
         }
     }
 
