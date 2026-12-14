@@ -25,7 +25,8 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use disk_atlas_lib::fs::disc::{self, BurnSettings, Progress};
 use disk_atlas_lib::fs::pending::PendingFs;
-use disk_atlas_lib::fs::rebuild::RebuildFormat;
+use disk_atlas_lib::fs::rebuild::{ChangedSource, RebuildFormat};
+use disk_atlas_lib::io::device;
 
 use super::writing::{WriteTarget, reopen_read_only};
 use super::{
@@ -65,6 +66,11 @@ pub struct DiscOptions {
     pub verify: bool,
     /// Eject the disc when the burn is done.
     pub eject: bool,
+    /// How many recorded files changed on the host since they were recorded (a burn that found
+    /// them stopped before it wrote anything and told the person which).
+    pub changed: usize,
+    /// Leave those files out of the burn.
+    pub skip_changed: bool,
 }
 
 /// One of the choices before Burn.
@@ -73,6 +79,8 @@ pub enum DiscOption {
     FinishDisc,
     Verify,
     Eject,
+    /// Leave out the files that changed since they were recorded.
+    SkipChanged,
 }
 
 /// The numbers a running burn shares with the UI (written on the background thread).
@@ -145,6 +153,10 @@ pub(super) struct DiscState {
     pub(super) verify: bool,
     /// Eject the disc when the burn is done (off unless the person turned it on).
     pub(super) eject: bool,
+    /// Files a burn found changed on the host, which the person has been told about: Burn again
+    /// takes them as they are now, or they are left out (`skip_changed`).
+    changed: Vec<ChangedSource>,
+    skip_changed: bool,
     /// A burn failed after it started: the disc may differ from the tree the list was made
     /// against, so another Burn waits until writing is turned off and on again.
     stale: bool,
@@ -252,6 +264,8 @@ impl Sources {
                 finish_disc: false,
                 verify: true,
                 eject: false,
+                changed: Vec::new(),
+                skip_changed: false,
                 stale: false,
                 whole: None,
             },
@@ -333,6 +347,8 @@ impl Sources {
                 finish_disc: false,
                 verify: true,
                 eject: false,
+                changed: Vec::new(),
+                skip_changed: false,
                 stale: false,
                 whole: Some(was),
             },
@@ -395,7 +411,17 @@ impl Sources {
             finish_disc: state.finish_disc,
             verify: state.verify,
             eject: state.eject,
+            changed: state.changed.len(),
+            skip_changed: state.skip_changed,
         })
+    }
+
+    /// The list of changed files is over (the list was discarded or burned): forget it.
+    pub(super) fn forget_changed_sources(&mut self, id: SourceId) {
+        if let Some(state) = self.discs.get_mut(&id) {
+            state.changed.clear();
+            state.skip_changed = false;
+        }
     }
 
     /// Turns one of the Burn choices on or off. Refused while a burn runs.
@@ -414,6 +440,7 @@ impl Sources {
                 DiscOption::FinishDisc => state.finish_disc = on,
                 DiscOption::Verify => state.verify = on,
                 DiscOption::Eject => state.eject = on,
+                DiscOption::SkipChanged => state.skip_changed = on,
             }
             cx.emit(SourcesEvent::WritingChanged);
             cx.notify();
@@ -469,6 +496,8 @@ impl Sources {
         }
         let (base, shared) = (Arc::clone(&state.base), Arc::clone(&state.shared));
         let (finish_disc, verify, eject) = (state.finish_disc, state.verify, state.eject);
+        let told: Vec<usize> = state.changed.iter().map(|c| c.index).collect();
+        let skip_changed = state.skip_changed;
         let disc_path = target.path.clone();
         let blank_row = state.whole.is_some();
         let cache = Arc::clone(&self.cache);
@@ -511,6 +540,8 @@ impl Sources {
                 finish_disc,
                 verify,
                 eject,
+                told,
+                skip_changed,
                 cache,
             };
             let done = cx
@@ -520,7 +551,22 @@ impl Sources {
             this.update(cx, |this, cx| {
                 this.write_busy.remove(&id);
                 view.set_applying(false);
-                let (text, failed) = outcome_text(&done, &label, count);
+                if let Some(changed) = &done.changed {
+                    // Nothing was written: the person is told which files changed, and the
+                    // bar offers to leave them out; Burn again takes them as they are now.
+                    let notice = changed_text(&label, changed);
+                    if let Some(state) = this.discs.get_mut(&id) {
+                        state.changed.clone_from(changed);
+                    }
+                    cx.emit(SourcesEvent::Notice {
+                        text: notice,
+                        failed: true,
+                    });
+                    cx.emit(SourcesEvent::WritingChanged);
+                    cx.notify();
+                    return;
+                }
+                let (text, failed) = outcome_text(&done, &label, done.burned.unwrap_or(count));
                 // A blank disc had no volume row: it has one now (or may have, after a burn that
                 // stopped). The row that stood for the empty volume goes and the drive is read
                 // again, so the disc is listed as any other disc with a UDF volume on it, and
@@ -556,6 +602,9 @@ impl Sources {
                     }
                     cx.emit(SourcesEvent::VolumeWritten(id));
                 }
+                if done.wrote {
+                    this.forget_changed_sources(id);
+                }
                 // A burn that failed after it started may have changed the disc under a list
                 // made against the old tree: another Burn is refused until writing is turned
                 // off and on again.
@@ -587,6 +636,9 @@ struct BurnWork {
     finish_disc: bool,
     verify: bool,
     eject: bool,
+    /// Indices of changed files the person was told about already.
+    told: Vec<usize>,
+    skip_changed: bool,
     cache: Arc<disk_atlas_lib::io::cache::ChunkCache>,
 }
 
@@ -621,6 +673,13 @@ struct Done {
     reopened: Option<Reopened>,
     /// The drive ejected the disc when it was done.
     ejected: bool,
+    /// The burn did not start: these recorded files changed on the host since they were
+    /// recorded and the person has not been told yet.
+    changed: Option<Vec<ChangedSource>>,
+    /// How many changes the burn carried (fewer than the list when files were left out).
+    burned: Option<usize>,
+    /// The disc is rewritable: changed in place, a stop leaves the changes made before it.
+    rewritable: bool,
 }
 
 /// Opens the drive, plans, writes, verifies and mounts the disc again. Blocking. **Once the
@@ -635,6 +694,9 @@ fn burn_blocking(work: BurnWork, view: &PendingFs) -> Done {
         verified: Verified::Skipped,
         reopened: None,
         ejected: false,
+        changed: None,
+        burned: None,
+        rewritable: false,
     };
     let started = std::time::Instant::now();
     let BurnWork {
@@ -645,8 +707,43 @@ fn burn_blocking(work: BurnWork, view: &PendingFs) -> Done {
         finish_disc,
         verify,
         eject,
+        told,
+        skip_changed,
         cache,
     } = work;
+    // Files that changed on the host since they were recorded are listed before anything is
+    // read from the drive: the person leaves them out, burns them as they are now, or cancels.
+    let changes = {
+        let now = changes.changed_sources();
+        if skip_changed && !now.is_empty() {
+            let skip: Vec<usize> = now.iter().map(|c| c.index).collect();
+            changes.without(&skip)
+        } else if now.iter().any(|c| !told.contains(&c.index)) {
+            done.changed = Some(now);
+            return done;
+        } else {
+            changes
+        }
+    };
+    done.burned = Some(changes.len());
+    // The host's own mount of the disc is moved aside for the burn (an emulated drive has none).
+    // A program that is using the disc stops the burn before anything is written, and the notice
+    // names it; any other failure is logged and the burn goes on.
+    let _hold = if disc::emulated_source(&target.path).is_some() {
+        None
+    } else {
+        match device::hold_disc(&target.path) {
+            Ok(hold) => Some(hold),
+            Err(error @ disk_atlas_lib::error::Error::InUse { .. }) => {
+                done.refused = Some(error.to_string());
+                return done;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the host's mount of the disc stayed");
+                None
+            }
+        }
+    };
     let drive = match disc::open_drive(&target.path) {
         Ok(drive) => drive,
         Err(error) => {
@@ -665,6 +762,7 @@ fn burn_blocking(work: BurnWork, view: &PendingFs) -> Done {
             return done;
         }
     };
+    done.rewritable = job.kind() == disc::DiscKind::Rewritable;
     let burning = Arc::clone(&shared);
     match job.run(&drive, finish_disc, &shared.cancel, &move |p| {
         burning.step(Phase::Burning, p);
@@ -716,6 +814,35 @@ fn burn_blocking(work: BurnWork, view: &PendingFs) -> Done {
     done
 }
 
+/// The notice when a burn stopped before it began because recorded files changed.
+fn changed_text(label: &str, changed: &[ChangedSource]) -> String {
+    let names: Vec<&str> = changed.iter().take(3).map(|c| c.path.as_str()).collect();
+    let more = changed.len().saturating_sub(names.len());
+    let list = if more > 0 {
+        format!("{} and {more} more", names.join(", "))
+    } else {
+        names.join(", ")
+    };
+    format!(
+        "{} changed on this computer since you added {}: {list}. Nothing was written to \
+         \u{201c}{label}\u{201d}. Burn again to use {} as {} now, or turn on \u{201c}Leave changed \
+         out\u{201d} to burn without {}.",
+        if changed.len() == 1 {
+            "A file has"
+        } else {
+            "Files have"
+        },
+        if changed.len() == 1 { "it" } else { "them" },
+        if changed.len() == 1 { "it" } else { "them" },
+        if changed.len() == 1 {
+            "it is"
+        } else {
+            "they are"
+        },
+        if changed.len() == 1 { "it" } else { "them" },
+    )
+}
+
 /// The notice after a burn, and whether it is a failure.
 fn outcome_text(done: &Done, label: &str, count: usize) -> (String, bool) {
     let changes = format!("{count} change{}", if count == 1 { "" } else { "s" });
@@ -735,11 +862,15 @@ fn outcome_text(done: &Done, label: &str, count: usize) -> (String, bool) {
         );
     }
     if let Some(why) = &done.failed {
+        let kept = if done.rewritable {
+            "The changes made before it stopped are on the disc"
+        } else {
+            "A write-once disc keeps what was written before it stopped"
+        };
         return (
             format!(
-                "The burn to \u{201c}{label}\u{201d} stopped: {why}. A write-once disc keeps \
-                 what was written before it stopped, so turn writing off and on again to see \
-                 the disc as it is.{reopened}"
+                "The burn to \u{201c}{label}\u{201d} stopped: {why}. {kept}, so turn writing \
+                 off and on again to see the disc as it is.{reopened}"
             ),
             true,
         );
@@ -802,6 +933,9 @@ mod tests {
             verified: Verified::Same,
             reopened: None,
             ejected: false,
+            changed: None,
+            burned: None,
+            rewritable: false,
         }
     }
 
@@ -839,6 +973,15 @@ mod tests {
         let (text, _) = outcome_text(&stopped, "Backup", 1);
         assert!(
             text.contains("keeps what was written") && !text.contains("are kept"),
+            "{text}"
+        );
+        let in_place = Done {
+            rewritable: true,
+            ..stopped
+        };
+        let (text, _) = outcome_text(&in_place, "Backup", 1);
+        assert!(
+            text.contains("made before it stopped are on the disc"),
             "{text}"
         );
         let unreadable = Done {

@@ -69,6 +69,7 @@ pub struct PendingBar {
     finish: FocusHandle,
     verify: FocusHandle,
     eject: FocusHandle,
+    skip: FocusHandle,
     asking: Option<Ask>,
     /// Whether the bar was showing at the last change, to slide it in once.
     shown: bool,
@@ -100,6 +101,7 @@ impl PendingBar {
             finish: cx.focus_handle().tab_stop(true),
             verify: cx.focus_handle().tab_stop(true),
             eject: cx.focus_handle().tab_stop(true),
+            skip: cx.focus_handle().tab_stop(true),
             asking: None,
             shown: false,
             previous: None,
@@ -123,6 +125,7 @@ impl PendingBar {
             &self.finish,
             &self.verify,
             &self.eject,
+            &self.skip,
         ]
         .iter()
         .any(|handle| handle.is_focused(window))
@@ -254,6 +257,8 @@ fn option_label(option: DiscOption, on: bool) -> &'static str {
         (DiscOption::Verify, false) => "Verify: off",
         (DiscOption::Eject, true) => "Eject when done: on",
         (DiscOption::Eject, false) => "Eject when done: off",
+        (DiscOption::SkipChanged, true) => "Leave changed out: on",
+        (DiscOption::SkipChanged, false) => "Leave changed out: off",
     }
 }
 
@@ -265,6 +270,10 @@ fn option_tip(option: DiscOption) -> &'static str {
         }
         DiscOption::Verify => "Read every file back from the disc and compare it with its source.",
         DiscOption::Eject => "Open the tray when the burn is done.",
+        DiscOption::SkipChanged => {
+            "Some files changed on this computer after you added them. Turn this on to burn \
+             without them; off, Burn takes them as they are now."
+        }
     }
 }
 
@@ -332,7 +341,13 @@ impl PendingBar {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let mut group = div().flex_none().flex().flex_row().gap(space::S8);
-        for (id, option, on, focus) in [
+        let skip = (options.changed > 0).then_some((
+            "burn-option-skip",
+            DiscOption::SkipChanged,
+            options.skip_changed,
+            &self.skip,
+        ));
+        for (id, option, on, focus) in skip.into_iter().chain([
             (
                 "burn-option-finish",
                 DiscOption::FinishDisc,
@@ -351,7 +366,7 @@ impl PendingBar {
                 options.eject,
                 &self.eject,
             ),
-        ] {
+        ]) {
             let tip = SharedString::new_static(option_tip(option));
             let flip = move |this: &mut Self, cx: &mut Context<Self>| {
                 this.sources.update(cx, |sources, cx| {

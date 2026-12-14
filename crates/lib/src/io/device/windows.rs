@@ -929,6 +929,46 @@ pub(super) fn eject(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Locks and dismounts every host volume on the optical drive at `path` (a burn's exclusive
+/// access, `y4-writers.md` section 10). The returned handles keep the locks: closing them gives
+/// the disc back to Windows. A disc with no volume (a blank one) holds nothing; another program
+/// holding the volume is [`Error::InUse`]. Nothing is written through these handles.
+pub(super) fn hold_optical(path: &Path) -> Result<Vec<File>> {
+    let Some(target @ Target::Optical(_)) = parse_target(path) else {
+        return Ok(Vec::new());
+    };
+    let letters = letters_on(target);
+    let roots: Vec<String> = letters.iter().map(|l| format!("{l}:\\")).collect();
+    let ctx = || IoContext::Path {
+        op: "locking the disc in",
+        path: path.to_path_buf(),
+    };
+    let mut volumes: Vec<File> = Vec::new();
+    for &letter in &letters {
+        let file = open_volume(letter).map_err(|e| {
+            let holders = rm_holders(&roots);
+            if holders.is_empty() {
+                Error::io(ctx(), e)
+            } else {
+                Error::InUse { holders }
+            }
+        })?;
+        lock_volume(&file).map_err(|e| {
+            let holders = rm_holders(&roots);
+            if holders.is_empty() {
+                Error::io(ctx(), e)
+            } else {
+                Error::InUse { holders }
+            }
+        })?;
+        volumes.push(file);
+    }
+    for file in &volumes {
+        ioctl(file, FSCTL_DISMOUNT_VOLUME, &[], &mut []).map_err(|e| Error::io(ctx(), e))?;
+    }
+    Ok(volumes)
+}
+
 /// Closes the tray of the optical drive at `path` (loads its media).
 pub(super) fn load_media(path: &Path) -> Result<()> {
     let ctx = || IoContext::Path {

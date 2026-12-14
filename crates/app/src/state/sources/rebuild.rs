@@ -303,6 +303,7 @@ impl Sources {
             return;
         };
         view.discard();
+        self.forget_changed_sources(id);
         let fs: Arc<dyn FileSystem> = view;
         self.swap_fs_in_windows(id, &fs, cx);
         cx.emit(SourcesEvent::WritingChanged);

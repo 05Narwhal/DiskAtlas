@@ -1104,3 +1104,110 @@ pub fn emulated_source(
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fs::rebuild::RebuildFormat;
+
+    /// A volume that raises the cancel flag once its first file is written.
+    struct StopsAfterFirstFile<'a> {
+        inner: UdfAppend,
+        flag: &'a AtomicBool,
+        files: usize,
+    }
+
+    impl Volume for StopsAfterFirstFile<'_> {
+        fn fs(&self) -> &dyn FileSystem {
+            self.inner.fs()
+        }
+        fn mkdir(&mut self, parent: NodeId, name: &str) -> Result<NodeId> {
+            self.inner.mkdir(parent, name)
+        }
+        fn mkfile(
+            &mut self,
+            parent: NodeId,
+            name: &str,
+            source: Arc<dyn BlockSource>,
+            len: u64,
+        ) -> Result<NodeId> {
+            self.files += 1;
+            let node = self.inner.mkfile(parent, name, source, len);
+            self.flag.store(true, Ordering::Relaxed);
+            node
+        }
+        fn remove(&mut self, parent: NodeId, name: &str, node: NodeId) -> Result<()> {
+            Volume::remove(&mut self.inner, parent, name, node)
+        }
+        fn overwrite(
+            &mut self,
+            node: NodeId,
+            source: Arc<dyn BlockSource>,
+            len: u64,
+        ) -> Result<()> {
+            Volume::overwrite(&mut self.inner, node, source, len)
+        }
+        fn rename(
+            &mut self,
+            old_parent: NodeId,
+            old_name: &str,
+            node: NodeId,
+            new_parent: NodeId,
+            new_name: &str,
+        ) -> Result<()> {
+            Volume::rename(
+                &mut self.inner,
+                old_parent,
+                old_name,
+                node,
+                new_parent,
+                new_name,
+            )
+        }
+    }
+
+    fn file(name: &str) -> Change {
+        Change::AddFile {
+            parent: String::new(),
+            name: name.into(),
+            mode: 0o644,
+            source: Source::Bytes(Arc::from(vec![7u8; 100])),
+        }
+    }
+
+    /// Cancel is looked at between changes: the one in progress finishes whole, none after it
+    /// starts, and the error says it was a cancel.
+    #[test]
+    fn replay_stops_between_changes_when_cancelled() {
+        let flag = AtomicBool::new(false);
+        let blank = new_volume(&NewVolume::new(BlankMedia::DvdR, "t", 100_000)).unwrap();
+        let mut volume = StopsAfterFirstFile {
+            inner: blank.open().unwrap(),
+            flag: &flag,
+            files: 0,
+        };
+        let mut list = ChangeList::new();
+        for name in ["a", "b", "c"] {
+            list.record(RebuildFormat::Udf, file(name)).unwrap();
+        }
+        let counter = Arc::new(AtomicU64::new(0));
+        let Err(error) = replay(&mut volume, &list, &counter, None, Some(&flag)) else {
+            panic!("the replay should have stopped");
+        };
+        assert!(error.to_string().contains("cancelled"), "{error}");
+        assert_eq!(
+            volume.files, 1,
+            "exactly the change in progress was applied"
+        );
+        // Without a flag, or with it down, every change applies.
+        let mut volume = StopsAfterFirstFile {
+            inner: blank.open().unwrap(),
+            flag: &AtomicBool::new(false),
+            files: 0,
+        };
+        let never = AtomicBool::new(false);
+        let written = replay(&mut volume, &list, &counter, None, Some(&never));
+        // (the stub raises its own flag, which is not `never`)
+        assert_eq!(written.unwrap().len(), 3);
+    }
+}

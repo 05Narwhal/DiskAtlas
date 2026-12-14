@@ -158,6 +158,39 @@ pub fn eject(path: &Path) -> Result<()> {
     }
 }
 
+/// The host kept away from a disc while it is burned: Windows volumes locked and dismounted,
+/// held until this is dropped. Linux volumes are unmounted when it is made (the host mounts the
+/// disc again when it sees it change); nothing is held.
+#[derive(Debug, Default)]
+pub struct DiscHold {
+    #[cfg(target_os = "windows")]
+    _volumes: Vec<std::fs::File>,
+}
+
+/// Gets the host's own mount of the disc in the optical drive at `path` out of the way before
+/// the first write (`y4-writers.md` section 10, "exclusive access"): Windows locks and
+/// dismounts the disc's volume, Linux unmounts what is mounted from the drive through udisks2,
+/// macOS does nothing here (burning is refused there). A blank disc has nothing to hold. A
+/// volume another program is using is an error naming it ([`Error::InUse`](crate::error::Error::InUse)).
+pub fn hold_disc(path: &Path) -> Result<DiscHold> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::hold_optical(path).map(|_volumes| DiscHold { _volumes })
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        for volume in posix::mounted_volumes(path)? {
+            posix::unmount(&volume.device)?;
+        }
+        Ok(DiscHold::default())
+    }
+    #[cfg(not(any(target_os = "windows", all(unix, not(target_os = "macos")))))]
+    {
+        let _ = path;
+        Ok(DiscHold::default())
+    }
+}
+
 /// Closes the tray of an optical drive at `path` (or loads its media).
 pub fn load_media(path: &Path) -> Result<()> {
     #[cfg(target_os = "windows")]
