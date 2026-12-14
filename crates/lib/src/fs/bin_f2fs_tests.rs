@@ -23,7 +23,7 @@ use std::sync::Arc;
 use super::bin::{BinContext, BinHost, BinKind, move_to_trash_in};
 use super::bin_items::{BinEntry, Clash, empty_bin, list_bin, restore_from_bin};
 use crate::fs::{FileSystem, NewTimes, NodeId, Stream};
-use crate::io::block::{BlockSource, MemSource, MemTarget};
+use crate::io::block::{MemSource, MemTarget};
 
 fn at(fs: &dyn FileSystem, path: &str) -> Option<NodeId> {
     path.split('/')

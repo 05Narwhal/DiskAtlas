@@ -3027,7 +3027,14 @@ mod tests {
             ..Preflight::default()
         };
         let (_, from_found) = confirm_text_for("Data", &found);
-        for wrong in ["First Aid", "macOS", "journaled", "NTFS", "HFS", "log is replayed"] {
+        for wrong in [
+            "First Aid",
+            "macOS",
+            "journaled",
+            "NTFS",
+            "HFS",
+            "log is replayed",
+        ] {
             assert!(!from_found.contains(wrong), "{wrong}: {from_found}");
         }
     }

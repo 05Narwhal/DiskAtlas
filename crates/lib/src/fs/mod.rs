@@ -30,6 +30,8 @@ pub mod bin;
 #[cfg(test)]
 mod bin_exfat_tests;
 #[cfg(test)]
+mod bin_f2fs_tests;
+#[cfg(test)]
 mod bin_fat_tests;
 pub mod bin_items;
 mod bin_linux;
@@ -38,8 +40,6 @@ mod bin_udf_tests;
 mod bin_windows;
 #[cfg(test)]
 mod bin_windows_tests;
-#[cfg(test)]
-mod bin_f2fs_tests;
 #[cfg(test)]
 mod bin_xfs_tests;
 #[cfg(test)]
