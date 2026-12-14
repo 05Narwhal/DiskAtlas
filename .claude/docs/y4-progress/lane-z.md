@@ -94,3 +94,34 @@ Z3's real work needs units E8, E9 and C8 on `dev` (their rows of `release.md`, t
 NEXT: Z3 (after E8, E9 and C8; the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit Z3)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## Z3, session 2 (2026-12-14, pane y4-f): E8, E9 and C8 done in place ("Fix now", Julian e1214143156c74), the release rows closed, the Publish question asked
+
+Julian's "Fix now" said the three failing rows could not go to a lane unit that does not run, so Z3 did them itself and took E8, E9 and C8 out of `tools/y4/plan.psd1` and the Units table. Advisor: two calls (before the work; before the hand-off: its list is what the rest of this entry closes). No subagent in this session. No trailer in any commit; nothing pushed or published.
+
+**The three rows (all now PASS in `release.md`, with the numbers there)**
+- **Classic HFS (`atlas-hfs` `write_tests.rs`, commit `f95d12e` and after):** 168 cuts (5 operation kinds x Fail, DropSilently, TearSector, on a `mkfs.hfs -h` base; the synthetic builder's volume is rejected by `fsck.hfs` itself, so the cuts are made on the real one): every cut mounts for reading, none has a block two forks share, a block in use that the bitmap calls free or an id used twice, an unflagged volume is whole and old or new. `fsck.hfs -fy` on a copy repairs 153, **15 not** (cuts inside the writes that touch two catalog leaves). Julian: "Accept the limit and document it" (e1214144610ea3). Documented: the Enable writing confirmation for classic HFS now says it (`state/sources/writing.rs`, `Preflight::classic_hfs`, tested; not seen in a window), the CHANGELOG's Known problems, `hand-check.md`. The five finished images are `fsck.hfs -fn` clean. 10-minute `hfs_write` fuzz: 120,199 runs.
+- **NTFS (`atlas-ntfs` `write/windows_cuts_tests.rs`, `d6802c5`):** five operation kinds on a copy of a Windows-formatted base, 25 cut images; read-only `chkdsk` is clean on 9, the other 16 say only "errors in the MFT mirror" (the writer writes `$MFTMirr` after `$MFT`; `ntfsfix -n` says the same of 3 of its 25 and is clean after `ntfsfix`); Windows' own replay `chkdsk /f /x` on copies, then `check-win`: **16 of 16 CLEAN** (`y4-z\win-ntfs-replay.ps1`). 10-minute `ntfs_write` fuzz: 53,634,855 runs. **The queue also holds 77 `z3-ntfs-cut-*` entries that all read FAILED: they are cuts of the synthetic test fixture, which Windows ("mounted no file system") and `ntfsfix` reject before any cut; they are not evidence, they were queued before that was known and the queue contract forbids deleting them.** The evidence is `z3-ntfsw-cut-*` and its `-fixed` copies.
+- **VeraCrypt system (`disk-atlas-lib` `veracrypt_write_tests.rs`):** the standard operations on `sys-abs.img`, three modes: **345 cuts**, each unlocks, passes the inner checker, old or new files, the first MiB (boot track, header) never changes; 18 sampled cut drives mapped by `veracrypt --mount-options=system` with `fsck.fat -n` clean on 6 and clean after `fsck.fat -a` on 12.
+- **Sparse bundle (`atlas-sparsebundle`, `7a6fd6a` and after):** the writer logs its band-file operations (test builds only), a six-write session is cut at every prefix (Fail, a torn last write, three random subsets of the not-yet-synced operations): 84 states, every byte old or written, a negative control proves the judge can fail; new fuzz target `sparsebundle_write`: 601 s, 768,175 runs, no finding.
+
+**Gates, rerun after all changes:** `cargo fmt --all --check` clean; workspace clippy `-D warnings` clean; `cargo test --workspace` **2339 passed, 0 failed, 92 ignored**; `atlas-hfs`, `-ntfs`, `-sparsebundle`, `-veracrypt` and `-hfsplus` tests pass and their `package --list` is clean with a clean tree (the 14 crates that lacked an `## Install` section in their README have one, and every install snippet says `26.1.0-a`); the website builds (`yarn build`), `tsc -b` and 217 tests pass; the Apple type check of the pure-Rust crates passes (the lib and `atlas-qcow2` stop in `zstd-sys`).
+
+**Roadmap:** the Y4 entry is written (step 6).
+
+**Not done, each with its owner (the one question Julian was asked, `e1214153321e36`, carries them)**
+- The running-app screens in dark and light (step 4), including the classic-HFS sentence in a window.
+- The website's API docs for the 14 new crates: `yarn docs:gen` stops on each README that has no `## Quick start` code example (the generator now skips the lane worktrees and lists `atlas-dsstore`); the site builds without the docs data of those crates.
+- `cargo publish --dry-run` for 30 of 34 crates (their dependencies are not on crates.io yet).
+- An outside reader of classic-HFS and plain-APFS file bytes: `hfsutils` has no Kali package, 7-Zip cannot open a classic HFS volume, the WSL kernel has no `hfs` module; `pyfsapfs` could read plain APFS but no test dumps a plain image with a file manifest.
+- After "Publish": `create-github-repos.sh` (13 new crates), push the app and the website, `publish-all.sh` (rate limited), the tag and the GitHub release (the release workflow builds the installers), the website deploy.
+
+**Open.**
+- missing: the running-app screens of the changed screens in dark and light, and the new classic-HFS confirmation sentence seen in a window -> Julian e1214153321e36
+- missing: the website's API docs for the 14 new crates (each needs a `## Quick start` example in its README) -> Julian e1214153321e36
+- missing: an outside reader of classic-HFS and plain-APFS file bytes -> Julian e1214153321e36
+- unverified: `cargo publish --dry-run` for 30 of the 34 crates (publish-all.sh is their first real check) -> Julian e1214153321e36
+- missing: the publishing steps after "Publish" (repos, push, `publish-all.sh`, tag and release, website deploy) -> Julian e1214153321e36
+- unverified: every `hand-check` row of the ledger and the Z rows that need hardware, a Mac, Linux or Julian's eyes in motion (all of `hand-check.md`, now including the classic HFS limit and the Apple build of the lib) -> hand-check
+
+LANE-DONE (waits for Julian's answer to e1214153321e36; the answer comes to this session)
