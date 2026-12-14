@@ -159,7 +159,10 @@ impl WriteTarget {
     /// caller already proved the secret on a read-only view (Y4 C6): VeraCrypt volumes only. The helper
     /// and the direct open are then told to skip the content test, and nothing else.
     fn proven_container(&self) -> bool {
-        self.encryption == Some(Encryption::VeraCrypt)
+        matches!(
+            self.encryption,
+            Some(Encryption::VeraCrypt | Encryption::VeraCryptSystem)
+        )
     }
 }
 
@@ -173,11 +176,18 @@ fn volume_target(
     format: Option<&str>,
     encryption: Option<Encryption>,
 ) -> Option<WriteTarget> {
-    let SourceKind::Volume { start, len, .. } = source.kind else {
+    let SourceKind::Volume {
+        mut start, mut len, ..
+    } = source.kind
+    else {
         return None;
     };
     if disk.optical {
         return None;
+    }
+    if encryption == Some(Encryption::VeraCryptSystem) {
+        // The header of a system-encrypted drive is in the boot track: the drive is opened whole.
+        (start, len) = (0, disk.size);
     }
     let format = writable_formats()
         .iter()
@@ -258,6 +268,9 @@ pub enum Encryption {
     Apfs,
     /// VeraCrypt and TrueCrypt (the person said the volume is one: it has no signature).
     VeraCrypt,
+    /// A system-encrypted drive (VeraCrypt's pre-boot authentication, Windows on it): the header sits in the boot
+    /// track, so the volume is opened through the **whole drive**.
+    VeraCryptSystem,
 }
 
 impl Encryption {
@@ -269,6 +282,7 @@ impl Encryption {
             "Core Storage" => Some(Self::CoreStorage),
             "APFS" => Some(Self::Apfs),
             "VeraCrypt" => Some(Self::VeraCrypt),
+            VERACRYPT_SYSTEM => Some(Self::VeraCryptSystem),
             _ => None,
         }
     }
@@ -279,7 +293,7 @@ impl Encryption {
         let known = writable_formats().contains(&inside);
         match self {
             Self::BitLocker => bitlocker_writes(inside).then_some(inside),
-            Self::Luks | Self::VeraCrypt => known.then_some(inside),
+            Self::Luks | Self::VeraCrypt | Self::VeraCryptSystem => known.then_some(inside),
             Self::CoreStorage => (known && matches!(inside, "HFS+" | "HFSX")).then_some(inside),
             Self::Apfs => (inside == "APFS").then_some(inside),
         }
@@ -290,6 +304,7 @@ impl Encryption {
         match self {
             Self::BitLocker => BITLOCKER_NOTE,
             Self::VeraCrypt => VERACRYPT_NOTE,
+            Self::VeraCryptSystem => VERACRYPT_SYSTEM_NOTE,
             _ => ENCRYPTED_NOTE,
         }
     }
@@ -304,6 +319,15 @@ const VERACRYPT_NOTE: &str = "Writes are encrypted with this volume\u{2019}s key
      encrypted, and the password is asked once more before writing starts. If this volume holds a \
      hidden volume, writing can destroy it unless you give the hidden volume\u{2019}s password in \
      the next step, which protects it.";
+
+/// The row format of a volume the person opened as a VeraCrypt system drive.
+pub(super) const VERACRYPT_SYSTEM: &str = "VeraCrypt system";
+
+/// The system-drive question: it names a Windows system partition and says what keeps the Windows session safe.
+const VERACRYPT_SYSTEM_NOTE: &str = "This is a system drive encrypted by VeraCrypt (a Windows system partition). \
+     Writes are encrypted with its key, and the boot loader, the header and everything outside the encrypted \
+     partition stay untouched. The password is asked once more before writing starts. Windows must be shut \
+     down, not hibernated or fast-started: a volume left that way is refused.";
 
 /// What the volume menu offers for writing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -892,7 +916,10 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
                 let index = writable::corestorage_pick_volume(&volumes, &target.label)?;
                 Ok(volumes[index].refusal.clone())
             }),
-            Encryption::BitLocker | Encryption::Apfs | Encryption::VeraCrypt => None,
+            Encryption::BitLocker
+            | Encryption::Apfs
+            | Encryption::VeraCrypt
+            | Encryption::VeraCryptSystem => None,
         };
         return found;
     }
@@ -1302,7 +1329,9 @@ fn open_encrypted_for_writing(
         Some(Encryption::Luks) => open_luks_for_writing(target, helper, secret),
         Some(Encryption::CoreStorage) => open_corestorage_for_writing(target, helper, secret),
         Some(Encryption::BitLocker) => open_bitlocker_for_writing(target, helper, secret),
-        Some(Encryption::VeraCrypt) => open_veracrypt_for_writing(target, helper, secret),
+        Some(Encryption::VeraCrypt | Encryption::VeraCryptSystem) => {
+            open_veracrypt_for_writing(target, helper, secret)
+        }
         // APFS opens through its container (`Sources::enable_apfs`), never through this.
         Some(Encryption::Apfs) | None => Err(Error::ReadOnly {
             reason: "this volume is not opened this way".into(),
@@ -1351,7 +1380,17 @@ fn open_veracrypt_for_writing(
         self, Options, VeraSecret, mount_veracrypt_protected_writable, mount_veracrypt_writable,
     };
     let secret = VeraSecret::parse(secret)?;
-    let options = Options::default();
+    let system = target.encryption == Some(Encryption::VeraCryptSystem);
+    if system && secret.hidden_password.is_some() {
+        return Err(Error::unsupported(
+            "a system-encrypted drive has no hidden volume to protect",
+        ));
+    }
+    // A system drive is opened whole: its header is in the boot track, outside the partition.
+    let options = Options {
+        system,
+        ..Options::default()
+    };
     let base = open_disk_read(&target.path, target.group, helper.clone())?;
     let volume: Arc<dyn BlockSource> = Arc::new(Slice::new(base, target.start, target.len)?);
     // The outer password opens a read view first: a wrong one opens nothing for writing.
@@ -1587,8 +1626,12 @@ pub(super) fn fresh_unlocker(
     let Some(container) = fresh.container else {
         let volume: Arc<dyn BlockSource> =
             Arc::new(Slice::new(base, target.start, target.len).ok()?);
+        let options = disk_atlas_lib::crypt::veracrypt::Options {
+            system: target.encryption == Some(Encryption::VeraCryptSystem),
+            ..Default::default()
+        };
         return Some(Arc::new(
-            disk_atlas_lib::crypt::veracrypt::VeraCryptLocked::new(volume, Default::default()),
+            disk_atlas_lib::crypt::veracrypt::VeraCryptLocked::new(volume, options),
         ));
     };
     let plan = VolumePlan {
@@ -1644,9 +1687,13 @@ fn reopen_apfs_read_only(
         system: target.system,
     };
     let mounted = mount_volume(&base, plan);
-    // A container that lists no volume at all could not be read. One whose volumes are all encrypted
-    // is read: they mount locked (no file system), and the caller puts their rows back to "Unlock…".
-    if mounted.is_empty() {
+    // A container none of whose volumes mounted or came back locked could not be read. One whose volumes
+    // are all encrypted is read: they mount locked (no file system), and the caller puts their rows back
+    // to "Unlock…".
+    if !mounted
+        .iter()
+        .any(|volume| volume.fs.is_some() || volume.locked.is_some())
+    {
         return Err("The volume could not be mounted read-only again.".to_owned());
     }
     Ok(mounted
@@ -1803,19 +1850,38 @@ impl Sources {
             return None;
         }
         let source = self.source(id)?;
-        let SourceKind::Volume { disk, start, len } = source.kind else {
+        let SourceKind::Volume { disk, .. } = source.kind else {
             return None;
         };
         let disk = self.disk(disk)?;
-        let container = match source.format.as_ref()?.as_str() {
+        let format = source.format.as_ref()?.as_str();
+        let container = match format {
             "LUKS" => Some(Content::Luks),
             "Core Storage" => Some(Content::CoreStorage),
             "APFS" => Some(Content::Apfs),
             "BitLocker" => Some(Content::BitLocker),
-            "VeraCrypt" => None,
+            "VeraCrypt" | VERACRYPT_SYSTEM => None,
             _ => return None,
         };
-        Some(FreshMount {
+        Some(self.fresh_mount_of(source, disk, container, format == VERACRYPT_SYSTEM))
+    }
+
+    /// The container of `source` on `disk` as [`fresh_unlocker`] mounts it; a system drive is the whole disk.
+    fn fresh_mount_of(
+        &self,
+        source: &Source,
+        disk: &Disk,
+        container: Option<Content>,
+        system_drive: bool,
+    ) -> FreshMount {
+        let (mut start, mut len) = match source.kind {
+            SourceKind::Volume { start, len, .. } => (start, len),
+            _ => (0, disk.size),
+        };
+        if system_drive {
+            (start, len) = (0, disk.size);
+        }
+        FreshMount {
             target: WriteTarget {
                 path: disk.path.clone(),
                 group: disk.group,
@@ -1824,10 +1890,10 @@ impl Sources {
                 label: source.label.clone(),
                 format: "",
                 system: source.system,
-                encryption: None,
+                encryption: system_drive.then_some(Encryption::VeraCryptSystem),
             },
             container,
-        })
+        }
     }
 
     /// True for a volume of a disk or image that holds data no format recognises and is not
@@ -1846,44 +1912,57 @@ impl Sources {
             })
     }
 
+    /// True for the unrecognised volume `id` when it can be a VeraCrypt **system** volume too: a partition of a
+    /// disk with a partition map (the header sits in the boot track before it).
+    pub fn can_open_as_veracrypt_system(&self, id: SourceId) -> bool {
+        self.can_open_as_veracrypt(id)
+            && self.source(id).is_some_and(
+                |source| matches!(source.kind, SourceKind::Volume { start, .. } if start > 0),
+            )
+    }
+
     /// "Open as VeraCrypt volume…": the person says what the unrecognised volume `id` is. Its
     /// row becomes a locked VeraCrypt volume (reads only, on the background executor) and the
     /// unlock sheet asks for the password, the PIM and the keyfiles.
     pub fn open_as_veracrypt(&mut self, id: SourceId, cx: &mut Context<Self>) {
-        if !self.can_open_as_veracrypt(id) {
-            return;
+        if self.can_open_as_veracrypt(id) {
+            self.open_as_veracrypt_with(id, false, cx);
         }
+    }
+
+    /// "Open as VeraCrypt system volume…": the drive is system-encrypted (Windows booting through VeraCrypt's
+    /// boot loader). Its header is in the boot track, so the **whole drive** is what unlocks.
+    pub fn open_as_veracrypt_system(&mut self, id: SourceId, cx: &mut Context<Self>) {
+        if self.can_open_as_veracrypt_system(id) {
+            self.open_as_veracrypt_with(id, true, cx);
+        }
+    }
+
+    fn open_as_veracrypt_with(&mut self, id: SourceId, system: bool, cx: &mut Context<Self>) {
         let Some(source) = self.source(id) else {
             return;
         };
-        let SourceKind::Volume { disk, start, len } = source.kind else {
+        let SourceKind::Volume { disk, .. } = source.kind else {
             return;
         };
         let Some(disk) = self.disk(disk) else {
             return;
         };
-        let fresh = FreshMount {
-            target: WriteTarget {
-                path: disk.path.clone(),
-                group: disk.group,
-                start,
-                len,
-                label: source.label.clone(),
-                format: "",
-                system: source.system,
-                encryption: None,
-            },
-            container: None,
-        };
+        let fresh = self.fresh_mount_of(source, disk, None, system);
         let helper = DeviceAccess::live_session(cx);
         let cache = Arc::clone(&self.cache);
+        let format = if system {
+            VERACRYPT_SYSTEM
+        } else {
+            "VeraCrypt"
+        };
         cx.spawn(async move |this, cx| {
             let locked = cx
                 .background_executor()
                 .spawn(async move { fresh_unlocker(&fresh, helper, &cache) })
                 .await;
             this.update(cx, |this, cx| match locked {
-                Some(locked) => this.become_locked(id, "VeraCrypt", locked, cx),
+                Some(locked) => this.become_locked(id, format, locked, cx),
                 None => cx.emit(SourcesEvent::Notice {
                     text: "The volume could not be read.".to_owned(),
                     failed: true,
@@ -3863,7 +3942,16 @@ macOS will unmount the disk.",
                 container: None,
             };
             let unlocker = fresh_unlocker(&fresh, None, &cache).expect("a fresh unlocker");
+            assert_eq!(
+                unlocker.cipher(),
+                None,
+                "VeraCrypt names its cipher only once opened"
+            );
             let fs = unlocker.unlock(&secret.encode()).expect("unlocks again");
+            assert!(
+                unlocker.cipher().is_some_and(|cipher| !cipher.is_empty()),
+                "the cipher is known after the unlock"
+            );
             read_back(&fs);
             if let (Some(hidden), Some(hidden_password)) =
                 (hidden_before, secret.hidden_password.as_ref())
@@ -4063,6 +4151,12 @@ macOS will unmount the disk.",
             };
             let unlocker = fresh_unlocker(&fresh, None, &cache).expect("a fresh unlocker");
             let fs = unlocker.unlock(secret).expect("unlocks again");
+            assert!(
+                unlocker
+                    .cipher()
+                    .is_some_and(|cipher| cipher.contains("xts") || cipher.contains("aes")),
+                "{file}: the header's cipher is reported"
+            );
             let dir = fs
                 .lookup(fs.root(), "Written by Disk Atlas")
                 .unwrap()
@@ -4364,6 +4458,153 @@ macOS will unmount the disk.",
         );
     }
 
+    /// Y4 C6, a VeraCrypt **system** drive through the app (`DISK_ATLAS_SYSENC`: a scratch copy of C5's
+    /// `sys-abs.img`, an MBR drive with a FAT16 system partition at 1 MiB, SHA-512, PIM 1): the confirmation names
+    /// a Windows system partition, a wrong password writes nothing, the drive is opened whole, the boot track
+    /// stays, the written files read back through the kept reader and through a fresh-mount unlocker.
+    #[test]
+    #[ignore = "needs C5's sys-abs.img: set DISK_ATLAS_SYSENC to a scratch copy"]
+    fn a_veracrypt_system_drive_is_written_through_the_app_and_read_again() {
+        use crate::state::hfs_writer::HfsWriter;
+        use disk_atlas_lib::crypt::veracrypt::VeraSecret;
+        use std::time::Duration;
+
+        let Ok(path) = std::env::var("DISK_ATLAS_SYSENC") else {
+            return;
+        };
+        let path = PathBuf::from(path);
+        let before = std::fs::read(&path).unwrap();
+        let secret = VeraSecret {
+            password: "correct horse battery staple 42".into(),
+            pim: 1,
+            ..Default::default()
+        };
+        let target = WriteTarget {
+            path: path.clone(),
+            group: SourceGroup::DiskImages,
+            start: 0,
+            len: before.len() as u64,
+            label: "System".into(),
+            format: "FAT16",
+            system: None,
+            encryption: Some(Encryption::VeraCryptSystem),
+        };
+        let found = preflight(&target, None);
+        assert!(
+            found.encryption == Some(Encryption::VeraCryptSystem) && found.refused.is_none(),
+            "{found:?}"
+        );
+        let (_, detail) = confirm_text_for("Data", &found);
+        assert!(
+            detail.contains("Windows system partition"),
+            "the question names a Windows system partition: {detail}"
+        );
+        let wrong = VeraSecret {
+            password: "not the password 1234".into(),
+            ..secret.clone()
+        };
+        assert!(matches!(
+            open_encrypted_for_writing(&target, None, &wrong.encode()),
+            Err(Error::WrongPassword)
+        ));
+        assert!(
+            std::fs::read(&path).unwrap() == before,
+            "a wrong secret wrote"
+        );
+        // The same drive opened as an ordinary container is not a volume.
+        let ordinary = WriteTarget {
+            encryption: Some(Encryption::VeraCrypt),
+            ..target.clone()
+        };
+        assert!(open_encrypted_for_writing(&ordinary, None, &secret.encode()).is_err());
+
+        let opened = open_encrypted_for_writing(&target, None, &secret.encode()).unwrap();
+        let writer = HfsWriter::new(Arc::clone(&opened.fs)).expect("mounted for writing");
+        let host = std::env::temp_dir().join(format!("c6-sys-{}", std::process::id()));
+        let folder = host.join("Written by Disk Atlas");
+        std::fs::create_dir_all(&folder).unwrap();
+        let big: Vec<u8> = (0..2u32 << 20)
+            .map(|i| (i.wrapping_mul(31) >> 3) as u8)
+            .collect();
+        std::fs::write(folder.join("note.txt"), b"hello through the app").unwrap();
+        std::fs::write(folder.join("big.bin"), &big).unwrap();
+        writer
+            .copy_in(opened.fs.root(), std::slice::from_ref(&folder), &|_| true)
+            .unwrap();
+        std::fs::remove_dir_all(&host).unwrap();
+        let _ = writer.close_if_idle(Duration::ZERO).unwrap();
+        writer.close().unwrap();
+        drop(writer);
+
+        let written = std::fs::read(&path).unwrap();
+        assert!(written != before, "nothing was written");
+        assert!(
+            written[..1 << 20] == before[..1 << 20],
+            "the boot track, the header or the space before the partition changed"
+        );
+        assert!(
+            !written
+                .chunks(512)
+                .any(|sector| sector.starts_with(&big[..64])),
+            "plain data on the disk"
+        );
+        let read_back = |fs: &Arc<dyn FileSystem>| {
+            let dir = fs
+                .lookup(fs.root(), "Written by Disk Atlas")
+                .unwrap()
+                .expect("the folder");
+            let node = fs.lookup(dir, "big.bin").unwrap().expect("the file");
+            let source = fs.open(node, disk_atlas_lib::fs::Stream::Data).unwrap();
+            let mut read = vec![0; big.len()];
+            source.read_at(0, &mut read).unwrap();
+            assert!(read == big, "the big file differs");
+        };
+        let cache = Arc::new(disk_atlas_lib::io::cache::ChunkCache::new(1 << 24));
+        let fs = reopen_unlocked_read_only(
+            &target,
+            opened.content,
+            Arc::clone(&opened.reader),
+            &cache,
+            false,
+        )
+        .unwrap();
+        read_back(&fs);
+        let fresh = FreshMount {
+            target: target.clone(),
+            container: None,
+        };
+        let unlocker = fresh_unlocker(&fresh, None, &cache).expect("a fresh unlocker");
+        let fs = unlocker.unlock(&secret.encode()).expect("unlocks again");
+        assert!(unlocker.cipher().is_some_and(|cipher| !cipher.is_empty()));
+        read_back(&fs);
+    }
+
+    /// A VeraCrypt system drive is written through the whole disk (the header is in the boot track), and its
+    /// row's format says so.
+    #[test]
+    fn a_system_drive_target_is_the_whole_disk() {
+        assert_eq!(
+            Encryption::of_container(VERACRYPT_SYSTEM),
+            Some(Encryption::VeraCryptSystem)
+        );
+        assert!(
+            Encryption::VeraCryptSystem
+                .note()
+                .contains("Windows system partition")
+        );
+        let target = WriteTarget {
+            path: PathBuf::from("x.img"),
+            group: SourceGroup::DiskImages,
+            start: 4096,
+            len: 8192,
+            label: "System".into(),
+            format: "",
+            system: None,
+            encryption: Some(Encryption::VeraCryptSystem),
+        };
+        assert!(target.proven_container());
+    }
+
     /// Y4 C6: only a VeraCrypt volume (no signature the device guard could find) asks the helper and the
     /// direct open for the proven-container variant; the row's format "VeraCrypt" is what makes its
     /// write target carry that encryption.
@@ -4388,6 +4629,31 @@ macOS will unmount the disk.",
             assert!(!target(Encryption::of_container(other)).proven_container());
         }
         assert!(!target(None).proven_container());
+    }
+
+    /// "Turn writing off" on an APFS container that reads as nothing (no volume mounts and none is locked) is
+    /// an error, not an empty success that would leave the rows on the closed writer.
+    #[test]
+    fn an_apfs_container_that_does_not_read_is_an_error_not_an_empty_list() {
+        let path = std::env::temp_dir().join(format!("atlas-c6-zero-{}.img", std::process::id()));
+        std::fs::write(&path, vec![0u8; 1 << 20]).unwrap();
+        let cache = Arc::new(disk_atlas_lib::io::cache::ChunkCache::new(1 << 20));
+        let target = WriteTarget {
+            path: path.clone(),
+            group: SourceGroup::DiskImages,
+            start: 0,
+            len: 1 << 20,
+            label: "Zero".into(),
+            format: "",
+            system: None,
+            encryption: None,
+        };
+        let result = reopen_apfs_read_only(&target, None, &cache, false);
+        std::fs::remove_file(&path).ok();
+        assert!(
+            result.is_err(),
+            "a container that reads as nothing is not a success"
+        );
     }
 
     /// A volume locked again whose disk cannot be mounted afresh has no unlocker: "Unlock…" then says

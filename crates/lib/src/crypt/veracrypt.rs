@@ -251,13 +251,19 @@ impl VeraSecret {
 pub struct VeraCryptLocked {
     source: Arc<dyn BlockSource>,
     options: Options,
+    /// The cipher the last successful unlock found (the header says it only once opened).
+    cipher: std::sync::Mutex<Option<String>>,
 }
 
 impl VeraCryptLocked {
     /// The volume in `source` (a partition, a disk or a container file). `options.system` is for a system-encrypted
     /// drive passed whole.
     pub fn new(source: Arc<dyn BlockSource>, options: Options) -> Self {
-        Self { source, options }
+        Self {
+            source,
+            options,
+            cipher: std::sync::Mutex::new(None),
+        }
     }
 }
 
@@ -269,8 +275,17 @@ impl crate::fs::LockedVolume for VeraCryptLocked {
     fn unlock(&self, password: &str) -> Result<Arc<dyn FileSystem>> {
         let secret = VeraSecret::parse(password)?;
         secret.with_credentials(|credentials| {
-            mount_veracrypt(Arc::clone(&self.source), credentials, &self.options)
+            let plain = atlas_veracrypt::open(Arc::clone(&self.source))?
+                .unlock_source(credentials, &self.options)?;
+            if let Ok(mut cipher) = self.cipher.lock() {
+                *cipher = Some(plain.info().cipher.clone());
+            }
+            mount_inside(plain)
         })
+    }
+
+    fn cipher(&self) -> Option<String> {
+        self.cipher.lock().ok().and_then(|cipher| cipher.clone())
     }
 }
 

@@ -83,6 +83,17 @@ fn every_fixture_unlocks_and_reads() {
 }
 
 #[test]
+fn the_locked_volume_reports_the_cipher_of_its_header() {
+    for name in NAMES {
+        let volume = locked(image(name));
+        let cipher = volume
+            .cipher()
+            .unwrap_or_else(|| panic!("{name}: no cipher"));
+        assert!(cipher.starts_with("aes-"), "{name}: {cipher}");
+    }
+}
+
+#[test]
 fn a_wrong_password_is_wrong_password() {
     for name in NAMES {
         let volume = locked(image(name));

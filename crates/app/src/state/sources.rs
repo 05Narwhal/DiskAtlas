@@ -3392,6 +3392,15 @@ impl Sources {
             .flatten()
     }
 
+    /// The cipher the encryption of the volume `id` reports (LUKS's header, VeraCrypt's after the unlock,
+    /// BitLocker's method), as the format writes it. `None` when not unlocked here or not reported.
+    pub fn unlocked_cipher(&self, id: SourceId) -> Option<String> {
+        self.unlocked_keep
+            .iter()
+            .find(|(have, _)| *have == id)
+            .and_then(|(_, unlocker)| unlocker.cipher())
+    }
+
     /// Locks the volume `id` again (the sidebar's "Lock"): its windows leave it, its file system
     /// is let go (and with it the key it held) and the row asks for the password again.
     pub fn lock_volume(&mut self, id: SourceId, cx: &mut Context<Self>) {

@@ -188,7 +188,7 @@ impl UnlockSheet {
     fn vera(&self) -> bool {
         self.question
             .as_ref()
-            .is_some_and(|question| question.format == "VeraCrypt")
+            .is_some_and(|question| question.format.starts_with("VeraCrypt"))
     }
 
     /// The text fields shown, top to bottom.
@@ -199,8 +199,9 @@ impl UnlockSheet {
             if self
                 .question
                 .as_ref()
-                .is_some_and(|question| question.write)
+                .is_some_and(|question| question.write && question.format == "VeraCrypt")
             {
+                // A system-encrypted drive has no hidden volume to protect.
                 slots.push(Slot::Hidden);
             }
         }

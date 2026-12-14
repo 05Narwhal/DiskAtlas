@@ -187,6 +187,8 @@ pub mod context {
             LockVolume,
             /// Say that the volume the menu was opened on is VeraCrypt (it has no signature), and ask its password.
             OpenAsVeraCrypt,
+            /// Say that the drive the menu was opened on is VeraCrypt system-encrypted, and ask its password.
+            OpenAsVeraCryptSystem,
             /// Ask, then turn writing on for the volume the menu was opened on.
             EnableWriting,
             /// Close the writer of the volume the menu was opened on and mount it read-only.

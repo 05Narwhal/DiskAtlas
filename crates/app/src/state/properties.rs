@@ -139,14 +139,47 @@ pub fn sections_for(target: &PropertiesTarget, host: bool, folder: bool) -> Vec<
 }
 
 /// The Image details of a file: nothing unless its first bytes are a picture this reads.
-/// What Properties › General says of an unlocked volume's encryption: the container, its cipher where the
-/// format fixes it (APFS and Core Storage always use AES-XTS; LUKS, VeraCrypt and BitLocker choose per
-/// volume, and the unlocker does not report it yet) and "unlocked".
-fn encryption_text(container: &str) -> String {
-    match container {
-        "APFS" | "Core Storage" => format!("{container}, AES-XTS, unlocked"),
-        _ => format!("{container}, unlocked"),
+/// What Properties › General says of an unlocked volume's encryption: the container, its cipher and
+/// "unlocked". APFS and Core Storage always use AES-XTS; LUKS, VeraCrypt and BitLocker choose per volume
+/// and their unlocker reports it (`cipher`, as the format writes it); without it the row names no cipher.
+pub(crate) fn encryption_text(container: &str, cipher: Option<&str>) -> String {
+    let cipher = match container {
+        "APFS" | "Core Storage" => Some("AES-XTS".to_owned()),
+        _ => cipher.map(cipher_label),
+    };
+    match cipher {
+        Some(cipher) => format!("{container}, {cipher}, unlocked"),
+        None => format!("{container}, unlocked"),
     }
+}
+
+/// A cipher as a person reads it: LUKS's `aes-xts-plain64` becomes "AES-XTS", `serpent-cbc-essiv:sha256`
+/// "Serpent-CBC-ESSIV"; VeraCrypt's and BitLocker's own names ("AES-Twofish", "AES-256-XTS") stay as they are.
+fn cipher_label(raw: &str) -> String {
+    let mut parts = raw.split('-');
+    if let (Some(name), Some(mode)) = (parts.next(), parts.next())
+        && name.chars().all(|c| c.is_ascii_lowercase())
+        && matches!(mode, "xts" | "cbc")
+    {
+        let name = match name {
+            "aes" => "AES".to_owned(),
+            other => {
+                let mut chars = other.chars();
+                chars
+                    .next()
+                    .map(|first| first.to_ascii_uppercase().to_string() + chars.as_str())
+                    .unwrap_or_default()
+            }
+        };
+        let mut label = format!("{name}-{}", mode.to_ascii_uppercase());
+        if let Some(iv) = parts.next()
+            && iv.starts_with("essiv")
+        {
+            label.push_str("-ESSIV");
+        }
+        return label;
+    }
+    raw.to_owned()
 }
 
 fn image_section(fs: &dyn FileSystem, node: NodeId) -> SectionState {
@@ -1775,7 +1808,15 @@ impl Properties {
             self.load_permissions(Arc::clone(&fs), fs.root(), Vec::new(), cx);
         }
         let format = src.format.clone();
-        let encryption = self.env.sources.read(cx).unlocked_container(source);
+        let encryption = {
+            let sources = self.env.sources.read(cx);
+            sources.unlocked_container(source).map(|container| {
+                SharedString::from(encryption_text(
+                    &container,
+                    sources.unlocked_cipher(source).as_deref(),
+                ))
+            })
+        };
         self.spawn(
             cx,
             move || {
@@ -1837,14 +1878,14 @@ impl Properties {
         }
         let totals = inside.as_ref().map(|facts| facts.totals);
         let mut results = volume_sections(&info, identity.as_ref(), totals, classes, partition);
-        if let Some(container) = &encryption {
+        if let Some(text) = &encryption {
             // After the format: what the bytes on the disk are wrapped in.
             for (section, state) in &mut results {
                 if *section == SectionId::General
                     && let SectionState::Ready(rows) = state
                 {
                     let at = rows.len().min(1);
-                    rows.insert(at, Fact::new("Encryption", encryption_text(container)));
+                    rows.insert(at, Fact::new("Encryption", text.clone()));
                 }
             }
         }
@@ -2173,12 +2214,32 @@ mod tests {
 
     #[test]
     fn the_encryption_row_names_the_cipher_a_format_fixes() {
-        assert_eq!(encryption_text("APFS"), "APFS, AES-XTS, unlocked");
+        assert_eq!(encryption_text("APFS", None), "APFS, AES-XTS, unlocked");
         assert_eq!(
-            encryption_text("Core Storage"),
+            encryption_text("Core Storage", None),
             "Core Storage, AES-XTS, unlocked"
         );
-        assert_eq!(encryption_text("LUKS"), "LUKS, unlocked");
+        assert_eq!(encryption_text("LUKS", None), "LUKS, unlocked");
+        assert_eq!(
+            encryption_text("LUKS", Some("aes-xts-plain64")),
+            "LUKS, AES-XTS, unlocked"
+        );
+        assert_eq!(
+            encryption_text("LUKS", Some("serpent-cbc-essiv:sha256")),
+            "LUKS, Serpent-CBC-ESSIV, unlocked"
+        );
+        assert_eq!(
+            encryption_text("VeraCrypt", Some("AES-Twofish")),
+            "VeraCrypt, AES-Twofish, unlocked"
+        );
+        assert_eq!(
+            encryption_text("BitLocker", Some("AES-128-XTS")),
+            "BitLocker, AES-128-XTS, unlocked"
+        );
+        assert_eq!(
+            encryption_text("LUKS", Some("garbage\u{1b}[31m")),
+            "LUKS, garbage\u{1b}[31m, unlocked"
+        );
     }
 
     fn item(n: u64) -> PropertiesTarget {

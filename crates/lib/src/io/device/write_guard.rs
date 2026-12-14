@@ -199,6 +199,22 @@ fn overlaps(a: (u64, u64), b: (u64, u64)) -> bool {
     }
 }
 
+/// True when `entries` can be a VeraCrypt system drive: at least one data partition, every other entry a data,
+/// system or reserved partition (never an HFS or APFS one: a Mac disk is not system-encrypted by VeraCrypt), none
+/// cut off by the end of the disk, no two overlapping.
+fn is_system_drive_map(entries: &[MapEntry]) -> bool {
+    entries.iter().any(|e| e.kind == WriteKind::Data)
+        && entries
+            .iter()
+            .all(|e| matches!(e.kind, WriteKind::Data | WriteKind::Other) && !e.truncated)
+        && entries.iter().enumerate().all(|(i, a)| {
+            entries
+                .iter()
+                .skip(i.saturating_add(1))
+                .all(|b| !overlaps((a.start, a.len), (b.start, b.len)))
+        })
+}
+
 /// Decides whether `len` bytes at `start` of a disk may be opened for
 /// writing. `Err` carries the reason, in words for the user.
 ///
@@ -264,6 +280,12 @@ pub fn check_write_range_with(
         Layout::Map(entries) => {
             let mut exact = entries.iter().filter(|e| e.start == start && e.len == len);
             let Some(entry) = exact.next() else {
+                // A VeraCrypt system drive is opened whole (its header sits in the boot track, outside the
+                // partition): only for a container the caller proved, and only for a disk that holds data
+                // partitions alone. What is written still goes through the container's data area.
+                if container && start == 0 && len == disk_size && is_system_drive_map(entries) {
+                    return Ok(());
+                }
                 return Err("the range is not exactly one partition of the disk");
             };
             if exact.next().is_some() {
@@ -534,6 +556,76 @@ mod tests {
         assert!(check(&overlapping, false, 512 * 64, 512 * 1000).is_err());
         let twice = [hfs(512 * 64, 512 * 1000), hfs(512 * 64, 512 * 1000)];
         assert!(check(&twice, false, 512 * 64, 512 * 1000).is_err());
+    }
+
+    #[test]
+    fn a_system_encrypted_drive_opens_whole_only_as_a_proven_container() {
+        let entry = |start: u64, len: u64, kind| MapEntry {
+            start,
+            len,
+            kind,
+            truncated: false,
+        };
+        let data = [
+            entry(512 * 64, 512 * 1000, WriteKind::Data),
+            entry(512 * 2000, 512 * 500, WriteKind::Data),
+        ];
+        let whole = |entries: &[MapEntry], container| {
+            check_write_range_with(
+                Layout::Map(entries),
+                false,
+                SS,
+                DISK,
+                0,
+                DISK,
+                &[],
+                container,
+            )
+        };
+        assert_eq!(whole(&data, true), Ok(()));
+        // Not without the proof, not with a Windows volume on it, not as a part of the disk.
+        assert!(whole(&data, false).is_err());
+        assert!(
+            check_write_range_with(Layout::Map(&data), true, SS, DISK, 0, DISK, &[], true).is_err()
+        );
+        assert!(
+            check_write_range_with(
+                Layout::Map(&data),
+                false,
+                SS,
+                DISK,
+                0,
+                DISK - 512,
+                &[],
+                true
+            )
+            .is_err()
+        );
+        // A system partition beside the data is fine; a Mac partition, a truncated or overlapping one, or no
+        // data partition at all is not.
+        let with_system = [
+            entry(512 * 8, 512 * 50, WriteKind::Other),
+            entry(512 * 64, 512 * 1000, WriteKind::Data),
+        ];
+        assert_eq!(whole(&with_system, true), Ok(()));
+        let mac = [
+            entry(512 * 64, 512 * 1000, WriteKind::Data),
+            entry(512 * 2000, 512 * 500, WriteKind::Hfs),
+        ];
+        assert!(whole(&mac, true).is_err());
+        let only_system = [entry(512 * 8, 512 * 50, WriteKind::Other)];
+        assert!(whole(&only_system, true).is_err());
+        let overlapping = [
+            entry(512 * 64, 512 * 1000, WriteKind::Data),
+            entry(512 * 500, 512 * 100, WriteKind::Data),
+        ];
+        assert!(whole(&overlapping, true).is_err());
+        let cut = [MapEntry {
+            truncated: true,
+            ..entry(512 * 64, 512 * 1000, WriteKind::Data)
+        }];
+        assert!(whole(&cut, true).is_err());
+        assert!(whole(&[], true).is_err());
     }
 
     #[test]

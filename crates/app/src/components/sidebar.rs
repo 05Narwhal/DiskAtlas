@@ -523,6 +523,8 @@ impl Sidebar {
                                 Some(LockOffer::Unlock)
                             } else if sources.can_lock(id) {
                                 Some(LockOffer::Lock)
+                            } else if sources.can_open_as_veracrypt_system(id) {
+                                Some(LockOffer::OpenAsVeraCryptOrSystem)
                             } else if sources.can_open_as_veracrypt(id) {
                                 Some(LockOffer::OpenAsVeraCrypt)
                             } else {
@@ -1292,6 +1294,19 @@ impl Sidebar {
         if let Some(Hit::Source(id)) = self.hit {
             self.sources
                 .update(cx, |sources, cx| sources.open_as_veracrypt(id, cx));
+        }
+    }
+
+    /// "Open as VeraCrypt system volume…": the whole drive is what unlocks (its header is in the boot track).
+    fn context_open_as_veracrypt_system(
+        &mut self,
+        _: &context::OpenAsVeraCryptSystem,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Hit::Source(id)) = self.hit {
+            self.sources
+                .update(cx, |sources, cx| sources.open_as_veracrypt_system(id, cx));
         }
     }
 
@@ -3313,6 +3328,7 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::context_search))
             .on_action(cx.listener(Self::context_unlock_volume))
             .on_action(cx.listener(Self::context_open_as_veracrypt))
+            .on_action(cx.listener(Self::context_open_as_veracrypt_system))
             .on_action(cx.listener(Self::context_lock_volume))
             .on_action(cx.listener(Self::context_enable_writing))
             .on_action(cx.listener(Self::context_turn_writing_off))

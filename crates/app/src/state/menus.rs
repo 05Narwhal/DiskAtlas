@@ -164,6 +164,8 @@ pub enum LockOffer {
     Lock,
     /// The volume holds data no format recognises: it may be a VeraCrypt volume, which has no signature.
     OpenAsVeraCrypt,
+    /// As [`Self::OpenAsVeraCrypt`] on a partition of a disk with a map: a system-encrypted drive is possible too.
+    OpenAsVeraCryptOrSystem,
 }
 
 /// What was right-clicked. [`build`] is a pure function of this and a [`MenuState`].
@@ -872,6 +874,16 @@ fn volume_menu(facts: &VolumeFacts, state: &MenuState) -> Vec<Vec<MenuItem>> {
             "Open as VeraCrypt volume\u{2026}",
             context::OpenAsVeraCrypt,
         )),
+        Some(LockOffer::OpenAsVeraCryptOrSystem) => {
+            group.push(MenuItem::action(
+                "Open as VeraCrypt volume\u{2026}",
+                context::OpenAsVeraCrypt,
+            ));
+            group.push(MenuItem::action(
+                "Open as VeraCrypt system volume\u{2026}",
+                context::OpenAsVeraCryptSystem,
+            ));
+        }
         None => {}
     }
     let mut write = Vec::new();
