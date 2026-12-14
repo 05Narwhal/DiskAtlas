@@ -3255,7 +3255,7 @@ macOS will unmount the disk.",
         };
         let (question, detail) = confirm_text_for("Backup", &found);
         assert_eq!(question, "Enable writing to \u{201c}Backup\u{201d}?");
-        assert!(detail.contains("nothing reaches the drive until you press Burn"));
+        assert!(detail.contains("Nothing reaches the drive until you press Burn"));
         assert!(detail.contains("for good"));
         assert!(!detail.contains("rewrites the whole"));
     }

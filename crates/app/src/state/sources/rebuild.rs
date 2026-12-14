@@ -66,8 +66,7 @@ pub(super) fn confirm_text(label: &str, format: RebuildFormat) -> (String, Strin
             format!("Enable writing to \u{201c}{label}\u{201d}?"),
             format!(
                 "A disc is not changed as you go. Disk Atlas keeps your changes in a list and \
-                 shows them at once; nothing reaches the drive until you press Burn and \
-                 confirm.\n\n{}",
+                 shows them at once.\n\n{}",
                 format.confirmation()
             ),
         );
