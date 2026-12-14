@@ -4048,7 +4048,10 @@ macOS will unmount the disk.",
             let source = fs.open(node, disk_atlas_lib::fs::Stream::Data).unwrap();
             let mut again = vec![0; big.len()];
             source.read_at(0, &mut again).unwrap();
-            assert!(again == big, "{file}: the big file differs after a fresh unlock");
+            assert!(
+                again == big,
+                "{file}: the big file differs after a fresh unlock"
+            );
             println!(
                 "{file}: wrote 24 MiB in {:.0} ms ({:.0} MiB/s), read it in {:.0} ms ({:.0} MiB/s)",
                 wrote.as_secs_f64() * 1e3,

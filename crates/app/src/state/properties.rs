@@ -139,6 +139,16 @@ pub fn sections_for(target: &PropertiesTarget, host: bool, folder: bool) -> Vec<
 }
 
 /// The Image details of a file: nothing unless its first bytes are a picture this reads.
+/// What Properties › General says of an unlocked volume's encryption: the container, its cipher where the
+/// format fixes it (APFS and Core Storage always use AES-XTS; LUKS, VeraCrypt and BitLocker choose per
+/// volume, and the unlocker does not report it yet) and "unlocked".
+fn encryption_text(container: &str) -> String {
+    match container {
+        "APFS" | "Core Storage" => format!("{container}, AES-XTS, unlocked"),
+        _ => format!("{container}, unlocked"),
+    }
+}
+
 fn image_section(fs: &dyn FileSystem, node: NodeId) -> SectionState {
     use crate::preview::exif;
     let read = || -> anyhow::Result<Option<exif::Metadata>> {
@@ -1834,10 +1844,7 @@ impl Properties {
                     && let SectionState::Ready(rows) = state
                 {
                     let at = rows.len().min(1);
-                    rows.insert(
-                        at,
-                        Fact::new("Encryption", format!("{container}, unlocked")),
-                    );
+                    rows.insert(at, Fact::new("Encryption", encryption_text(container)));
                 }
             }
         }
@@ -2163,6 +2170,16 @@ struct VolumeRead {
 mod tests {
     use super::*;
     use crate::state::facts::Fact;
+
+    #[test]
+    fn the_encryption_row_names_the_cipher_a_format_fixes() {
+        assert_eq!(encryption_text("APFS"), "APFS, AES-XTS, unlocked");
+        assert_eq!(
+            encryption_text("Core Storage"),
+            "Core Storage, AES-XTS, unlocked"
+        );
+        assert_eq!(encryption_text("LUKS"), "LUKS, unlocked");
+    }
 
     fn item(n: u64) -> PropertiesTarget {
         PropertiesTarget::Item {
