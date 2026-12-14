@@ -1137,8 +1137,8 @@ mod tests {
         assert_eq!(
             writable_formats(),
             [
-                "HFS", "HFS+", "HFSX", "NTFS", "APFS", "Btrfs", "XFS", "ext", "UDF", "FAT12",
-                "FAT16", "FAT32", "littlefs", "AFFS", "OFS", "exFAT"
+                "HFS", "HFS+", "HFSX", "NTFS", "APFS", "Btrfs", "XFS", "F2FS", "ext", "UDF",
+                "FAT12", "FAT16", "FAT32", "littlefs", "AFFS", "OFS", "exFAT"
             ]
         );
         for row in WRITERS {

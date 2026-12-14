@@ -724,6 +724,7 @@ Done:
 - **POSIX ACLs (measured).** A kernel-made file with `setfacl`: the reader lists `system.posix_acl_access` (36 bytes, F2FS's own header and entries, returned as stored), `overwrite` and `rename` keep the ACL (`getfacl` identical afterwards, `fsck.f2fs` rc 0), and **`set_mode` on such a file is refused** (the kernel's `chmod` rewrites the ACL; ours would leave it out of step).
 - **Light mode**: the F2FS confirmation in the running app with `theme = light` (shot `app6\shots\light3.png`) reads as in dark; settings of the scratch profile restored.
 - Gates: `atlas-f2fs` `cargo test --all-features` 38 pass + 1 ignored + doctest (153 s), clippy `--all-targets --all-features -D warnings` and `--lib` with no features clean, fmt clean; app clippy `--workspace --all-targets --all-features -D warnings` clean, the F2FS tests in `disk-atlas-lib` pass. Fuzz `f2fs_write` after the engine changes: 621 s, 3259 runs, no finding, run on the final crate commit `aa07162`.
+- C6's note (the `writable.rs` test's expected list had no F2FS) is fixed: the list now has `"F2FS"` after XFS; `cargo test -p disk-atlas-lib --lib writable` 29 pass.
 - The earlier entry's evidence stands (140 cut images through `fsck.f2fs`, the kernel read-back of every operation, the app driven).
 
 **Open.**
