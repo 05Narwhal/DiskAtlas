@@ -297,14 +297,18 @@ fn y4_c6_an_encrypted_volume_through_a_device() {
             match kind.as_str() {
                 "luks" => mount_luks_writable(target, secret, 0),
                 "corestorage" => mount_corestorage_writable(target, 0, Some(secret), 0),
-                "veracrypt" => mount_veracrypt_writable(
+                "veracrypt" | "veracrypt-system" => mount_veracrypt_writable(
                     target,
                     &Credentials {
                         password: secret.as_bytes(),
                         pim,
                         keyfiles: &[],
                     },
-                    &Options::default(),
+                    &Options {
+                        // A system drive is opened whole: its header is in the boot track.
+                        system: kind == "veracrypt-system",
+                        ..Options::default()
+                    },
                     0,
                 ),
                 other => panic!("unknown Y4_C6_KIND {other}"),
@@ -327,20 +331,22 @@ fn y4_c6_an_encrypted_volume_through_a_device() {
         tail
     };
     let tail_before = tail_of(&dev);
-    let head_len = if kind == "veracrypt" {
-        128 << 10
-    } else {
-        64 << 10
+    let system = kind == "veracrypt-system";
+    let head_len = match kind.as_str() {
+        "veracrypt" => 128 << 10,
+        // The boot track, the header at sector 62 and everything before the partition.
+        "veracrypt-system" => 1 << 20,
+        _ => 64 << 10,
     };
     // A VeraCrypt volume has no signature: the caller proved the secret on a read view, so it says so.
     let open_dev = || -> Arc<dyn BlockTarget> {
-        if kind == "veracrypt" {
+        if kind == "veracrypt" || system {
             Arc::new(open_writable_container(&dev, start, len).unwrap())
         } else {
             Arc::new(open_writable(&dev, start, len).unwrap())
         }
     };
-    if kind == "veracrypt" {
+    if kind == "veracrypt" || system {
         assert!(
             matches!(open_writable(&dev, start, len), Err(Error::ReadOnly { .. })),
             "without the container flag the guard must refuse a volume with no signature"

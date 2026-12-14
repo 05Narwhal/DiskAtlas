@@ -29,6 +29,7 @@ CASES=(
   "luks-exfat   luks        exfat  luks/l2-xts512-4k-exfat.img      @PW@  0"
   "corestorage  corestorage hfsplus luks/fvdetest.qcow2             fvde-TEST 0"
   "veracrypt    veracrypt   fat    vc/fs-fat32.hc                   @PW@  1"
+  "vc-sysdrive  veracrypt-system fat vc/sys-abs.img                 @PW@  1"
 )
 
 # The files the test leaves (drive_tests.rs `expected`), as an expect.json for check-linux.sh.
@@ -84,6 +85,14 @@ for p in json.load(sys.stdin)["partitiontable"]["partitions"]:
             cp /dev/mapper/c6drv "$plain"; cryptsetup close c6drv ;;
         corestorage)
             python3 -I "$SCRIPTS/fvde-export.py" "$img" "$start" "$plain" "$secret" >>"$log" 2>&1 ;;
+        veracrypt-system)
+            # The partition of the drive (the loop device scans it), mapped as VeraCrypt's own system volume.
+            local dl; dl=$(losetup --find --show -P "$img") || { echo "FAIL $name: losetup -P"; fail=1; return; }
+            sleep 1
+            veracrypt --text --non-interactive --mount "${dl}p1" --filesystem=none -m system,nokernelcrypto,readonly --password="$secret" --pim="$pim" --keyfiles= --protect-hidden=no --slot=1 >>"$log" 2>&1 \
+                || { losetup -d "$dl"; echo "FAIL $name: veracrypt system mount"; fail=1; return; }
+            cp /tmp/.veracrypt_aux_mnt1/volume "$plain"
+            veracrypt --text --unmount --slot=1 >/dev/null 2>&1; losetup -d "$dl" ;;
         veracrypt)
             veracrypt --text --non-interactive --mount "$img" --filesystem=none -m nokernelcrypto,readonly --password="$secret" --pim="$pim" --keyfiles= --protect-hidden=no --slot=1 >>"$log" 2>&1 \
                 || { echo "FAIL $name: veracrypt mount"; fail=1; return; }

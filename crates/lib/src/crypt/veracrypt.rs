@@ -253,6 +253,8 @@ pub struct VeraCryptLocked {
     options: Options,
     /// The cipher the last successful unlock found (the header says it only once opened).
     cipher: std::sync::Mutex<Option<String>>,
+    /// Where the data area must lie in `source` (offset, longest length) for the unlock to succeed.
+    area: Option<(u64, u64)>,
 }
 
 impl VeraCryptLocked {
@@ -263,7 +265,16 @@ impl VeraCryptLocked {
             source,
             options,
             cipher: std::sync::Mutex::new(None),
+            area: None,
         }
+    }
+
+    /// Only a volume whose data area starts at `start` and is at most `len` bytes long unlocks: a system-encrypted
+    /// drive passed whole must open the partition the person chose and nothing else.
+    #[must_use]
+    pub fn expect_area(mut self, start: u64, len: u64) -> Self {
+        self.area = Some((start, len));
+        self
     }
 }
 
@@ -277,6 +288,13 @@ impl crate::fs::LockedVolume for VeraCryptLocked {
         secret.with_credentials(|credentials| {
             let plain = atlas_veracrypt::open(Arc::clone(&self.source))?
                 .unlock_source(credentials, &self.options)?;
+            if let Some((start, len)) = self.area
+                && (plain.data_offset() != start || plain.len() > len)
+            {
+                return Err(crate::error::Error::unsupported(
+                    "the system-encrypted area is not this partition",
+                ));
+            }
             if let Ok(mut cipher) = self.cipher.lock() {
                 *cipher = Some(plain.info().cipher.clone());
             }

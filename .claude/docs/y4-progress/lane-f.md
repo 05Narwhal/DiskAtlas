@@ -505,3 +505,10 @@ Resumed from the slice-3 hand-off. **Advisor: four calls** (after the reading: d
 NEXT: none (F8 is the last unit of lane F: LANE-DONE; Z starts when every lane is done)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## Note from C6 (2026-12-14): three small changes in files F owns
+
+Made by C6 with the advisor's moment 3, fast-forwarded into each crate's `main` (branches `y4-c`; F's `atlas-bitlocker-y4f` and `atlas-fs-core-y4f` rebase on `main`):
+- `atlas-fs-core`: `LockedVolume::cipher(&self) -> Option<String>`, a **default method** returning `None` (no implementor breaks): the cipher a locked volume is encrypted with, for Properties.
+- `atlas-bitlocker`: `LockedBitLocker` implements it with `BitLocker::method_name()` ("AES-128-XTS", ...). Nothing else changed.
+- `crates/lib/src/io/device/write_guard.rs`: the proven-container request (`container`, session 3 of C6) also accepts the **whole disk** when the disk has an undamaged map of data and system or reserved partitions only (a VeraCrypt system drive: its header is in the boot track). Tests in the same file; the Linux drive test is `y4_c6_an_encrypted_volume_through_a_device` with `Y4_C6_KIND=veracrypt-system`. On **Windows** the guard still refuses a disk that holds a Windows volume, so a real system drive with a recovery partition probably never passes there: a hand-check.
