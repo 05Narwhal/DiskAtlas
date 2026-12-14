@@ -248,6 +248,35 @@ impl RebuildFormat {
 #[derive(Clone, Default)]
 pub struct ChangeList {
     changes: Vec<Change>,
+    /// For each change, how its host file looked when it was recorded (`None` for any other
+    /// change or source): size and time, to tell a file that changed before it is read.
+    stamps: Vec<Option<Stamp>>,
+}
+
+/// A host file's size and modification time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl Stamp {
+    fn of(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        })
+    }
+}
+
+/// A recorded file whose source is not what it was when it was recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedSource {
+    /// The change's place in the list (stable: the list only grows until it is cleared).
+    pub index: usize,
+    /// Where the file goes in the image, for the person to read.
+    pub path: String,
 }
 
 impl ChangeList {
@@ -278,6 +307,74 @@ impl ChangeList {
     /// Drops every change (the bar's Discard).
     pub fn clear(&mut self) {
         self.changes.clear();
+        self.stamps.clear();
+    }
+
+    /// The recorded files whose host source has a different size or time now than when it was
+    /// recorded. A source that is gone is not listed here: `Source::len` names it. Reads the
+    /// host's metadata, so call it on a background thread.
+    #[must_use]
+    pub fn changed_sources(&self) -> Vec<ChangedSource> {
+        let mut out = Vec::new();
+        for (index, (change, stamp)) in self.changes.iter().zip(&self.stamps).enumerate() {
+            let (Some(stamp), Some((path, Source::Host(host)))) = (stamp, source_of(change)) else {
+                continue;
+            };
+            if Stamp::of(host).is_some_and(|now| now != *stamp) {
+                out.push(ChangedSource { index, path });
+            }
+        }
+        out
+    }
+
+    /// The list without the files at `skip` (indices from [`Self::changed_sources`]), and
+    /// without every later change that depends on one of them (renaming, moving, overwriting or
+    /// removing the file it would have added), so the rest still applies. Skipping an
+    /// `Overwrite` leaves the old bytes in place and drops nothing else: the file exists.
+    #[must_use]
+    pub fn without(&self, skip: &[usize]) -> Self {
+        let mut dead: Vec<String> = Vec::new();
+        // The new place of a dead path after a rename or move, when `path` is (under) one.
+        fn under(dead: &[String], path: &str) -> Option<usize> {
+            dead.iter().position(|d| {
+                path == d
+                    || path
+                        .strip_prefix(d.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+        }
+        let mut out = Self::default();
+        for (index, (change, stamp)) in self.changes.iter().zip(&self.stamps).enumerate() {
+            if skip.contains(&index) {
+                if let Change::AddFile { parent, name, .. } = change {
+                    dead.push(join_path(parent, name));
+                }
+                continue;
+            }
+            let depends = match change {
+                Change::Overwrite { path, .. } | Change::Remove { path } => {
+                    under(&dead, path).is_some()
+                }
+                Change::Rename { path, new_name } => under(&dead, path).is_some_and(|at| {
+                    let rest = path.get(dead[at].len()..).unwrap_or("");
+                    let moved = join_path(split_parent(&dead[at]), new_name);
+                    dead.push(format!("{moved}{rest}"));
+                    true
+                }),
+                Change::Move { path, to_parent } => under(&dead, path).is_some_and(|at| {
+                    let rest = path.get(dead[at].len()..).unwrap_or("");
+                    let moved = join_path(to_parent, split_name(&dead[at]));
+                    dead.push(format!("{moved}{rest}"));
+                    true
+                }),
+                _ => false,
+            };
+            if !depends {
+                out.changes.push(change.clone());
+                out.stamps.push(*stamp);
+            }
+        }
+        out
     }
 
     /// Records `change` for an image of `format`, or refuses it with the reason. The limits of
@@ -313,9 +410,45 @@ impl ChangeList {
                 return Ok(());
             }
         }
+        let stamp = match &change {
+            Change::AddFile {
+                source: Source::Host(path),
+                ..
+            }
+            | Change::Overwrite {
+                source: Source::Host(path),
+                ..
+            } => Stamp::of(path),
+            _ => None,
+        };
         self.changes.push(change);
+        self.stamps.push(stamp);
         Ok(())
     }
+}
+
+/// The path a file change puts its bytes at, and where the bytes come from.
+fn source_of(change: &Change) -> Option<(String, &Source)> {
+    match change {
+        Change::AddFile {
+            parent,
+            name,
+            source,
+            ..
+        } => Some((join_path(parent, name), source)),
+        Change::Overwrite { path, source } => Some((path.clone(), source)),
+        _ => None,
+    }
+}
+
+/// The folder part of `a/b/c` (`a/b`; empty for a name in the root).
+fn split_parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+/// The last name of `a/b/c`.
+fn split_name(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |(_, name)| name)
 }
 
 /// `dir/name`, or `name` for the root (an empty `dir`).

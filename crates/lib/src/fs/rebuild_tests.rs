@@ -834,3 +834,145 @@ fn naming_what_was_just_made_is_one_change() {
     assert!(bad.record(f, rename("a", &"n".repeat(300))).is_err());
     assert!(matches!(&bad.changes()[0], Change::NewFolder { name, .. } if name == "a"));
 }
+
+/// A file that changed after it was recorded is listed, and leaving it out takes with it every
+/// later change that depends on it, but nothing else.
+#[test]
+fn a_changed_source_is_listed_and_can_be_left_out_with_what_depends_on_it() {
+    let dir = scratch("changed");
+    let kept = dir.join("kept.txt");
+    let moved = dir.join("moved.txt");
+    std::fs::write(&kept, b"kept").unwrap();
+    std::fs::write(&moved, b"moved").unwrap();
+    let mut list = ChangeList::new();
+    let add = |name: &str, path: &PathBuf| Change::AddFile {
+        parent: String::new(),
+        name: name.into(),
+        mode: 0o644,
+        source: Source::Host(path.clone()),
+    };
+    list.record(RebuildFormat::Udf, add("kept.txt", &kept))
+        .unwrap();
+    list.record(RebuildFormat::Udf, add("moved.txt", &moved))
+        .unwrap();
+    list.record(
+        RebuildFormat::Udf,
+        Change::Rename {
+            path: "moved.txt".into(),
+            new_name: "renamed.txt".into(),
+        },
+    )
+    .unwrap();
+    list.record(
+        RebuildFormat::Udf,
+        Change::Remove {
+            path: "renamed.txt".into(),
+        },
+    )
+    .unwrap();
+    list.record(
+        RebuildFormat::Udf,
+        Change::NewFolder {
+            parent: String::new(),
+            name: "dir".into(),
+        },
+    )
+    .unwrap();
+    assert!(list.changed_sources().is_empty());
+    // (The rename of a file just added merges into the add.) A longer file is a changed file.
+    std::fs::write(&moved, b"moved, and longer now").unwrap();
+    let changed = list.changed_sources();
+    assert_eq!(changed.len(), 1);
+    assert_eq!(
+        (changed[0].index, changed[0].path.as_str()),
+        (1, "renamed.txt")
+    );
+    let indices: Vec<usize> = changed.iter().map(|c| c.index).collect();
+    let rest = list.without(&indices);
+    assert_eq!(
+        rest.len(),
+        2,
+        "the kept file and the folder are all that is left"
+    );
+    assert!(matches!(&rest.changes()[0], Change::AddFile { name, .. } if name == "kept.txt"));
+    assert!(matches!(&rest.changes()[1], Change::NewFolder { .. }));
+    assert!(rest.changed_sources().is_empty());
+    // A source that is gone is not "changed": opening it names it.
+    std::fs::remove_file(&kept).unwrap();
+    assert!(list.changed_sources().iter().all(|c| c.index != 0));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Leaving out a new file follows it through renames and moves and drops what removes or
+/// overwrites it; leaving out an overwrite drops nothing else, because the file is still there.
+#[test]
+fn leaving_a_file_out_follows_its_renames_and_never_drops_what_acts_on_an_existing_file() {
+    let dir = scratch("without");
+    let host = dir.join("f.txt");
+    std::fs::write(&host, b"f").unwrap();
+    let record = |list: &mut ChangeList, change: Change| {
+        list.record(RebuildFormat::Udf, change).unwrap();
+    };
+    let mut list = ChangeList::new();
+    record(
+        &mut list,
+        Change::AddFile {
+            parent: String::new(),
+            name: "f".into(),
+            mode: 0o644,
+            source: Source::Host(host.clone()),
+        },
+    );
+    record(
+        &mut list,
+        Change::NewFolder {
+            parent: String::new(),
+            name: "d".into(),
+        },
+    );
+    record(
+        &mut list,
+        Change::Rename {
+            path: "f".into(),
+            new_name: "g".into(),
+        },
+    );
+    record(
+        &mut list,
+        Change::Move {
+            path: "g".into(),
+            to_parent: "d".into(),
+        },
+    );
+    record(
+        &mut list,
+        Change::Overwrite {
+            path: "d/g".into(),
+            source: Source::Bytes(Arc::from(vec![1u8])),
+        },
+    );
+    record(&mut list, Change::Remove { path: "d/g".into() });
+    let rest = list.without(&[0]);
+    assert_eq!(rest.len(), 1);
+    assert!(matches!(&rest.changes()[0], Change::NewFolder { .. }));
+
+    // An overwrite of a file that exists is left out alone: the Remove after it stays.
+    let mut list = ChangeList::new();
+    record(
+        &mut list,
+        Change::Overwrite {
+            path: "old.txt".into(),
+            source: Source::Host(host),
+        },
+    );
+    record(
+        &mut list,
+        Change::Remove {
+            path: "old.txt".into(),
+        },
+    );
+    let rest = list.without(&[0]);
+    assert_eq!(rest.len(), 1);
+    assert!(matches!(&rest.changes()[0], Change::Remove { .. }));
+    let _ = std::fs::remove_dir_all(dir);
+}
