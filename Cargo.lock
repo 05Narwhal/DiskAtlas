@@ -571,6 +571,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-casefold"
+version = "26.1.0-a"
+
+[[package]]
 name = "atlas-corestorage"
 version = "26.1.0-a"
 dependencies = [
@@ -629,6 +633,7 @@ dependencies = [
 name = "atlas-ext"
 version = "26.1.0-a"
 dependencies = [
+ "atlas-casefold",
  "atlas-fs-core",
  "zstd",
 ]
@@ -637,6 +642,7 @@ dependencies = [
 name = "atlas-f2fs"
 version = "26.1.0-a"
 dependencies = [
+ "atlas-casefold",
  "atlas-fs-core",
  "lz4_flex",
  "lzokay-native",

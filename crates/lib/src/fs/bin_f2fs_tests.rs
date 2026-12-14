@@ -149,3 +149,41 @@ fn a_file_put_in_a_compressing_folder_is_written_compressed() {
     let again = atlas_f2fs::mount(target).unwrap();
     assert_eq!(read(&again, "c/copied.txt"), text);
 }
+
+/// A name put in a casefold folder through the app's writer is found by its other spellings and an equal
+/// name is refused (Y4 X9). The bin has no step of its own here: it moves files with the same writer calls.
+#[test]
+fn names_put_in_a_casefold_folder_fold_like_the_kernels() {
+    let target = Arc::new(MemTarget::new(
+        atlas_f2fs::test_image::casefold().head(usize::MAX),
+    ));
+    let fs = atlas_f2fs::mount_writable(target.clone()).unwrap();
+    let folder = at(&fs, "cf").unwrap();
+    put(&fs, folder, "Résumé.txt", b"cv");
+    assert_eq!(read(&fs, "cf/RÉSUMÉ.TXT"), b"cv");
+    assert_eq!(read(&fs, "cf/re\u{301}sume\u{301}.txt"), b"cv");
+    let again = fs.writer().unwrap().create_file(
+        folder,
+        "RESUME\u{301}.TXT",
+        &mut Cursor::new(&b"x"[..]),
+        1,
+        &NewTimes::default(),
+        &mut |_| ControlFlow::Continue(()),
+    );
+    // "RESUME\u{301}" lacks the first accent: a different name, so it is created.
+    assert!(again.is_ok());
+    let twice = fs.writer().unwrap().create_file(
+        folder,
+        "résumé.TXT",
+        &mut Cursor::new(&b"x"[..]),
+        1,
+        &NewTimes::default(),
+        &mut |_| ControlFlow::Continue(()),
+    );
+    assert!(twice.is_err(), "an equal name was created");
+    let report = fs.writer().unwrap().check().unwrap();
+    assert!(report.is_clean(), "{report:?}");
+    fs.writer().unwrap().close().unwrap();
+    let reread = atlas_f2fs::mount(target).unwrap();
+    assert_eq!(read(&reread, "cf/résumé.txt"), b"cv");
+}

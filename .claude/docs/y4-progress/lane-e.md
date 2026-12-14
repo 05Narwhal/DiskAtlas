@@ -495,3 +495,7 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: Z
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## Note from X9 (2026-12-14)
+- `atlas-ext` no longer holds the casefold fold: `casefold.rs`, `casefold_table.rs` and `tools/gen_casefold.py` moved to the new crate `atlas-casefold` (`26.1.0-a`, `Libraries\Rust\atlas-casefold`), which `atlas-ext` and `atlas-f2fs` both depend on. One commit in `atlas-ext` (`7d93dd6`, no change in behaviour: `folding_matches_equivalent_spellings`, `name_hashes_match_debugfs`, the casefold directory and rename tests pass; clippy clean). Publish order for Z: `atlas-casefold` before `atlas-ext` and `atlas-f2fs`.
+- One thing the F2FS measurements found that may matter for ext4 casefold, not checked here (the WSL kernel cannot mount casefold; Kali's kernel in QEMU, `X:\disk-atlas-testing\y4-x\qemu-run.sh`, can): on F2FS the kernel hashes and compares a name as written when its folded form is 255 bytes or more (e.g. 255 capital `B`, or 100 capital E-acute). Whether ext4 does the same at its own limit is untested.
