@@ -3044,7 +3044,10 @@ impl Sources {
                 for info in now {
                     if diff.added.contains(&info.path) {
                         to_scan.push((info, false));
-                    } else if diff.changed.contains(&info.path) {
+                    } else if diff.changed.contains(&info.path) && !self.disc_is_burning(&info.path)
+                    {
+                        // A disc that is being burned changes size under the burn: the burn
+                        // reads the drive again itself when it is done.
                         to_scan.push((info, true));
                     }
                 }

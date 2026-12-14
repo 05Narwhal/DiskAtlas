@@ -400,6 +400,13 @@ impl Sources {
         self.write_busy.contains(&id).then(|| state.shared.view())
     }
 
+    /// Whether a burn is running on the optical drive at `path`.
+    pub(super) fn disc_is_burning(&self, path: &std::path::Path) -> bool {
+        self.write_busy.iter().any(|id| {
+            self.discs.contains_key(id) && self.disc_of(*id).is_some_and(|disk| disk.path == path)
+        })
+    }
+
     /// Whether `id` is a disc under write (its bar says Burn, not Apply).
     pub fn is_disc(&self, id: SourceId) -> bool {
         self.discs.contains_key(&id)
@@ -566,7 +573,10 @@ impl Sources {
                     cx.notify();
                     return;
                 }
-                let (text, failed) = outcome_text(&done, &label, done.burned.unwrap_or(count));
+                let (mut text, failed) = outcome_text(&done, &label, done.burned.unwrap_or(count));
+                if !done.left_out.is_empty() {
+                    text.push_str(&format!(" Left out: {}.", left_out_words(&done.left_out)));
+                }
                 // A blank disc had no volume row: it has one now (or may have, after a burn that
                 // stopped). The row that stood for the empty volume goes and the drive is read
                 // again, so the disc is listed as any other disc with a UDF volume on it, and
@@ -678,6 +688,8 @@ struct Done {
     changed: Option<Vec<ChangedSource>>,
     /// How many changes the burn carried (fewer than the list when files were left out).
     burned: Option<usize>,
+    /// Files left out of the burn (Skip changed), by their place on the disc.
+    left_out: Vec<String>,
     /// The disc is rewritable: changed in place, a stop leaves the changes made before it.
     rewritable: bool,
 }
@@ -696,6 +708,7 @@ fn burn_blocking(work: BurnWork, view: &PendingFs) -> Done {
         ejected: false,
         changed: None,
         burned: None,
+        left_out: Vec::new(),
         rewritable: false,
     };
     let started = std::time::Instant::now();
@@ -717,6 +730,7 @@ fn burn_blocking(work: BurnWork, view: &PendingFs) -> Done {
         let now = changes.changed_sources();
         if skip_changed && !now.is_empty() {
             let skip: Vec<usize> = now.iter().map(|c| c.index).collect();
+            done.left_out = now.iter().map(|c| c.path.clone()).collect();
             changes.without(&skip)
         } else if now.iter().any(|c| !told.contains(&c.index)) {
             done.changed = Some(now);
@@ -819,6 +833,15 @@ fn burn_blocking(work: BurnWork, view: &PendingFs) -> Done {
     done
 }
 
+/// "notes.txt" or "a.txt, b.txt and 2 more", for the notice of a burn that left files out.
+fn left_out_words(paths: &[String]) -> String {
+    let shown: Vec<&str> = paths.iter().take(3).map(String::as_str).collect();
+    match paths.len().saturating_sub(shown.len()) {
+        0 => shown.join(", "),
+        more => format!("{} and {more} more", shown.join(", ")),
+    }
+}
+
 /// The notice when a burn stopped before it began because recorded files changed.
 fn changed_text(label: &str, changed: &[ChangedSource]) -> String {
     let names: Vec<&str> = changed.iter().take(3).map(|c| c.path.as_str()).collect();
@@ -858,6 +881,7 @@ fn outcome_text(done: &Done, label: &str, count: usize) -> (String, bool) {
         );
     }
     if let Some(why) = &done.failed {
+        let why = why.trim_end_matches('.');
         let kept = if done.rewritable {
             "The changes made before it stopped are on the disc"
         } else {
@@ -931,6 +955,7 @@ mod tests {
             ejected: false,
             changed: None,
             burned: None,
+            left_out: Vec::new(),
             rewritable: false,
         }
     }
@@ -976,6 +1001,7 @@ mod tests {
             ..stopped
         };
         let (text, _) = outcome_text(&in_place, "Backup", 1);
+        assert!(!text.contains(".."), "{text}");
         assert!(
             text.contains("made before it stopped are on the disc"),
             "{text}"
@@ -989,6 +1015,13 @@ mod tests {
                 .0
                 .contains("open it again")
         );
+    }
+
+    #[test]
+    fn the_files_left_out_are_named_three_at_a_time() {
+        assert_eq!(left_out_words(&["a.txt".into()]), "a.txt");
+        let five: Vec<String> = ["a", "b", "c", "d", "e"].map(String::from).to_vec();
+        assert_eq!(left_out_words(&five), "a, b, c and 2 more");
     }
 
     #[test]

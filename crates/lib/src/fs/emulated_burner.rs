@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use atlas_fs_core::io::block::BlockSource;
 use atlas_optical::emu::EmulatedDrive;
-use atlas_optical::{Drive, Media};
+use atlas_optical::{Completion, Data, Drive, Media, Transport};
 
 use super::disc::{BurnSettings, prepare};
 use super::rebuild::{Change, ChangeList, RebuildFormat, Source};
@@ -122,6 +122,30 @@ fn first_session(drive: &Drive) {
     }
 }
 
+/// An emulated drive that takes its time over WRITE (10) and WRITE (12), as a real one does.
+struct SlowWrites {
+    inner: Arc<EmulatedDrive>,
+    pause: Duration,
+}
+
+impl Transport for SlowWrites {
+    fn execute(
+        &self,
+        cdb: &[u8],
+        data: Data<'_>,
+        timeout: Duration,
+    ) -> std::io::Result<Completion> {
+        if matches!(cdb.first(), Some(0x2a | 0xaa)) {
+            std::thread::sleep(self.pause);
+        }
+        self.inner.execute(cdb, data, timeout)
+    }
+
+    fn max_transfer(&self) -> usize {
+        self.inner.max_transfer()
+    }
+}
+
 /// A rewritable disc has to hold a UDF volume already (Disk Atlas never formats a disc): when
 /// `DISK_ATLAS_EMULATED_RW_IMAGE` names a `mkudffs` image, it is written to the emulated DVD+RW
 /// before anything else, as a disc formatted by another program.
@@ -149,7 +173,19 @@ pub fn drive(path: &Path) -> Option<Drive> {
         return Some(drive.clone());
     }
     let emulated = Arc::new(EmulatedDrive::new(*media, BLOCKS).ok()?);
-    let drive = Drive::new(emulated);
+    // `DISK_ATLAS_EMULATED_WRITE_MS`: every write command waits that long, so a burn takes seconds
+    // and the progress, speed, time left and Cancel can be looked at in the running app.
+    let pause = std::env::var("DISK_ATLAS_EMULATED_WRITE_MS")
+        .ok()
+        .and_then(|text| text.parse::<u64>().ok())
+        .filter(|ms| *ms > 0);
+    let drive = match pause {
+        Some(ms) => Drive::new(Arc::new(SlowWrites {
+            inner: emulated,
+            pause: Duration::from_millis(ms),
+        })),
+        None => Drive::new(emulated),
+    };
     drive.wait_ready(Duration::from_secs(1)).ok()?;
     if *media == Media::DvdPlusRw {
         format_rewritable(&drive);
@@ -193,7 +229,8 @@ pub fn list() -> Vec<DeviceInfo> {
                 bus: Bus::Sata,
                 optical: true,
                 burner: true,
-                media_present: true,
+                // An ejected tray lists as a drive with no disc, as a real one does.
+                media_present: drive.state().is_ok_and(|state| state.media.is_some()),
                 stable_path: None,
             })
         })
