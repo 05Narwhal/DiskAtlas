@@ -37,7 +37,8 @@ $deps.ffmpeg = $ffmpegDependency
 $hasService = Test-Path (Join-Path $root 'crates\index-service\Cargo.toml')
 
 if (-not $SkipBuild) {
-    $flags = if ($Debug) { @() } else { @('--release') }
+    # @(...) keeps an array: a one-element `if` result unwraps to a string, and splatting a string passes each character.
+    $flags = @(if (-not $Debug) { '--release' })
     $packages = @('-p', 'disk-atlas', '-p', 'disk-atlas-helper', '-p', 'disk-atlas-installer')
     if ($hasService) { $packages += @('-p', 'disk-atlas-index-service') }
     cargo build @flags @packages

@@ -1,6 +1,8 @@
-# Y5 plan: Hop, the explorer's rough edges, reliability, and four quick wins
+# Y5 plan: Hop, the explorer's rough edges, reliability, the audit, and completing what exists
 
-**Written by the Opus lead on 2026-12-14 from Julian's issue list and three rounds of questions** (his answers are in §0 of each lane below). Y5 starts on `dev` after Y4 (released as 26.1.0-beta; the crates as 26.1.1-a). **Four Sonnet lanes in parallel, about 3 to 4 days**, run on **Astera** (not ordo) with `tools/lanes-next` in its Astera transport and `tools/y5/plan.psd1`. No designs from Fable: each lane's §0 and unit rows below are the design; a lane that finds one wrong stops and asks (`-Kind decide`).
+**Written by the Opus lead on 2026-12-14 from Julian's issue list, his development-priorities list (P0 to P6) and seven rounds of questions** (his answers are in §0 of each lane below). Y5 starts on `dev` after Y4 (released as 26.1.0-beta; the crates as 26.1.1-a). **Eleven Sonnet lanes in two waves, at most six at once, about 2.5 to 3 weeks** (Julian: "All of the changes I added now I want to be in Y5"), run on **Astera** (not ordo) with `tools/lanes-next` in its Astera transport and `tools/y5/plan.psd1`. No designs from Fable: each lane's §0 and unit rows below are the design; a lane that finds one wrong stops and asks (`-Kind decide`).
+
+**Out of Y5** (Julian, 2026-12-14): disk management (partitioning, formatting, cloning, secure erase, SMART: P4, planned later); testing on real devices (planned later: every "real devices" cell stays a hand-check); the macOS CI oracle; building any P3 filesystem (Y5 only studies them).
 
 | Lane | Worktree / branch | Owns | Units |
 |---|---|---|---|
@@ -8,12 +10,19 @@
 | **U** Explorer UI | `.worktrees/y5-u` / `y5-u-ui` | column view, sidebar (layout, customising, truncation), the storage bar, the disk strip | U1 U2 U3 U4 |
 | **S** System and reliability | `.worktrees/y5-s` / `y5-s-sys` | threads and executors, Quick Look 3D, thumbnails, default file manager, AutoPlay, the OS-driver fallback | S1 S2 S3 S4 S5 |
 | **Q** Quick wins | `.worktrees/y5-q` / `y5-q-quick` | sorting, column headers, operation progress UI, live filter and selection, terminal here, command palette, emoji in names | Q1 Q2 Q3 Q4 |
+| **A** Audit, P0 and P5 | `.worktrees/y5-a` / `y5-a-audit` | capability discovery in `atlas-fs-core`, `docs/capabilities.md` and the per-crate tables, fuzz and differential-test coverage, verify-after-write, the P5 review and its accepted additions, the P3 scope study | A1 A2 A3 A4 A5 |
+| **R** Archives and formats (P6) | `.worktrees/y5-r` / `y5-r-formats` | creating ZIP, 7z and TAR; reading WIM, EROFS and Android sparse images | R1 R2 R3 |
+| **N** NTFS, APFS, HFS (P1) | `.worktrees/y5-n` / `y5-n-ntfs` | `atlas-ntfs`, `atlas-apfs` (not Fusion), `atlas-hfs`, `atlas-hfsplus` | N1 N2 N3 N4 N5 |
+| **L** Linux filesystems (P1) | `.worktrees/y5-l` / `y5-l-linux` | `atlas-ext`, `atlas-btrfs`, `atlas-xfs`, `atlas-f2fs` | L1 L2 L3 L4 L5 |
+| **M** FAT, exFAT, UDF (P1) | `.worktrees/y5-m` / `y5-m-small` | `atlas-fat`, `atlas-exfat`, `atlas-udf`, and the repair-inside-a-confirmed-write contract | M1 M2 M3 |
+| **V** Linux storage layers (P2) | `.worktrees/y5-v` / `y5-v-layers` | new `atlas-lvm`, `atlas-raid` (MD), `atlas-zfs` (pool and vdev discovery only); the layer stack in the open path | V1 V2 V3 V4 |
+| **W** Windows and Apple storage layers (P2) | `.worktrees/y5-w` / `y5-w-layers` | Fusion Drive (APFS multi-device and Core Storage Fusion), new `atlas-spaces` (Storage Spaces), `atlas-ldm` (Dynamic Disks) | W1 W2 W3 W4 |
 
-All four start together. Final unit **Z** after all four are `LANE-DONE`.
+**Waves** (Julian: two waves, six at a time). Wave 1 starts together: **H, U, S, Q, A, R**. Wave 2 starts lane by lane as a slot frees, in the order **N, L, M, V, W**, each only after **A1** is on `dev` (audit before implementing: its lane's capability rows are the list it works from). The supervisor does it (`MaxLanes = 6`, `StartAfter = @('A1')`). Final unit **Z** after all eleven are `LANE-DONE`. **"Fix everything found"** (Julian): every gap or bug A1 and A2 find in a format becomes a unit of the lane that owns it (wave 2) or is fixed by A itself (formats no lane owns: the images, the encryption layers, the small filesystems).
 
 ## Model and advisor (lean)
 
-**Sonnet 5.5 with `/advisor opus`, at most two moments per unit**: (1) after the reading, before choosing the approach, only for units marked **A** in the tables; (2) after the same failure twice. The commit-time call is only for `atlas-hop`'s crypto and resume code (H1, H2) and for `unsafe` or a new process boundary (S2). No other advisor calls: Julian asked for no over-testing with the advisor. Subagents: none by default; one at a time, never Opus, "Do not consult the advisor" in every brief. No process skills (brainstorming, writing-plans, TDD): the plan is approved.
+**Sonnet 5.5 with `/advisor opus`, at most two moments per unit**: (1) after the reading, before choosing the approach, only for units marked **A** in the tables; (2) after the same failure twice. The commit-time call is only for `atlas-hop`'s crypto and resume code (H1, H2), for `unsafe` or a new process boundary (S2), and for any change to a writer, a journal replay or a layer's write path (N, L, M, V, W, A2's verify-after-write): data safety first. No other advisor calls: Julian asked for no over-testing with the advisor. Subagents: none by default; one at a time, never Opus, "Do not consult the advisor" in every brief. No process skills (brainstorming, writing-plans, TDD): the plan is approved.
 
 ## Rules for every session
 
@@ -25,6 +34,7 @@ All four start together. Final unit **Z** after all four are `LANE-DONE`.
 - **Speed is measured** (rule 5, rule 11): any "fast" claim in a progress entry names its benchmark or trace.
 - **Never write a real disk**, never change Julian's real settings or registry without recording the old value and an undo (S4). Registry experiments run under a test key or are undone in the same session.
 - **atlas crates (rule 10):** `atlas-hop` is new: `MIT OR Apache-2.0` (Julian, 2026-12-14), README, `LICENSE-MIT` and `LICENSE-APACHE`, version `26.2.0-a`, SPDX header `MIT OR Apache-2.0`, no app dependency; it lives in `Libraries\Rust\atlas-hop` with a sibling worktree `atlas-hop-y5h` on branch `y5-h`, fast-forwarded into its `main` before each hand-off. The app's `Cargo.toml` points at it by path, as for the others. Nothing is published or pushed (Z asks).
+- **Filesystem and layer work (A, N, L, M, V, W, R).** Julian's guidelines hold for every unit: audit before implementing (code, tests, docs, `release.md`); a feature is never "done" because a module or API exists; every cell of the capability matrix says how it is known (*implemented, partial, generated images, real images, real devices, not supported*); data safety over speed and breadth; native tools as differential oracles (WSL: `e2fsck`, `xfs_repair -n`, `btrfs check`, `fsck.f2fs`, `fsck.fat`, `fsck.exfat`, `lvm`, `mdadm`, `zdb`/`zpool import -d`; Windows: `chkdsk`, Storage Spaces and `diskpart` through the admin runner on VHDs); a regression test for every bug found; crates modular, no dependency between unrelated crates; the capability matrix and the crate's README change in the same commit as the code; existing functionality is never sacrificed. **Y4's release bar** (`y4-lanes.md`) applies to every changed write path: our check and the outside checker pass, crash cuts per operation kind, 10 minutes of the writer's fuzz target, read back. **Clean room** exactly as Y4 (specifications, documentation and tool output; never the source of the kernel, the native tools, OpenZFS, mdadm, lvm2 or libyal). **Recovery is replay and detect** (Julian): journals and logs are replayed when reading as the native drivers do; damage is detected and reported clearly, and a damaged volume is refused for writing. **Repair happens only inside a write the user already confirmed** (Julian, 2026-12-14): with writing enabled on a volume, the engine fixes small common faults (lost clusters, a bitmap or free-count mismatch, a stale checkpoint) before or during that write, after saving the sectors it changes to a backup file under the app's data folder and writing one line to the log; no UI, no repair on a read-only volume, nothing beyond the faults the native checker itself fixes without asking. **Verify-after-write** (Julian): on by default for every writer not proven on real devices (today all of them except NTFS on Windows), with a setting to force it everywhere; a failed verify stops the job and names the file.
 - **Elevated work** (firewall rule for Hop, AutoPlay and handler tests that need HKLM) goes to the admin runner: `ask.ps1 -Kind admin -Script tools/y5/<script>.ps1` (allowlisted), never to Julian.
 - **Questions:** `ask.ps1` as in Y4 (complete short options, `-Recommend`, `-Because`; the manager passes Julian's answer word for word). Never ask in your own terminal and never use `astera ask`: Astera's coordinator answers those itself.
 - **Status:** `pwsh -File $env:DISK_ATLAS_LANES\status.ps1 "WORKING <unit>"` (replaces `ordo status`); `HANDOFF <next>`, `LANE-DONE`, `PAUSED <unit>`, `ASK <id>` as before. End each unit with the progress entry and its **Open** block, then the hand-off block:
@@ -49,6 +59,15 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: <medium | high>
 | Command registry and keybindings (`actions`, keymap) | Q (Q3 builds the palette over it) | others register their commands normally |
 | `atlas-hop`, `views/hop*`, `state/hop*` | H | nobody |
 | `tools/y5/` | S | others add scripts under `X:\disk-atlas-testing\y5-<lane>\` |
+| `atlas-fs-core` (capability discovery, the verify-after-write and repair-in-write contracts, any P5 addition) | A (A1 first to `dev`, then A3) | every filesystem lane implements the new trait items for its own crates after A1 is on `dev`; a change to the core is a line in `lane-a.md` |
+| `docs/capabilities.md`, the website's capability page | A (A1 builds it, generated from capability discovery where it can) | each lane updates its own rows in the same commit as its code |
+| `disk-atlas-lib` `fs/probe.rs`, `fs/writable.rs` | A (rows for verify-after-write) | each lane adds its own rows in one rebased commit |
+| The layer stack in the open path (`io/`, `image/`, how a block source is probed for LVM, MD, ZFS labels, Storage Spaces, LDM, Fusion) | V (V1 first) | W adds its probes after V1 is on `dev` |
+| `atlas-ntfs`, `atlas-apfs`, `atlas-hfs`, `atlas-hfsplus` | N | W touches `atlas-apfs` only for multi-device containers, after N's unit on APFS is on `dev` |
+| `atlas-ext`, `atlas-btrfs`, `atlas-xfs`, `atlas-f2fs` | L | nobody |
+| `atlas-fat`, `atlas-exfat`, `atlas-udf` | M | nobody |
+| `atlas-archive`, `crates/lib/src/archive/`, new `atlas-wim`, `atlas-erofs`, `atlas-simg` if built | R | nobody |
+| `atlas-luks`, `atlas-bitlocker`, `atlas-veracrypt`, `atlas-corestorage` (not Fusion), the image crates, the small filesystems (`atlas-squashfs`, `atlas-cramfs`, `atlas-littlefs`, `atlas-affs`, `atlas-iso9660`) | A (A2 fixes what the audit finds in them) | W takes `atlas-corestorage` for Fusion only |
 
 ## Lane H: Hop (`atlas-hop`)
 
@@ -98,14 +117,98 @@ Design points (the lane may refine them in its H0 note, not reverse them): disco
 | Q3 | Open terminal here (context menu and a shortcut; Windows Terminal, else PowerShell; macOS Terminal; Linux `$TERMINAL`, then the desktop's default) and a command palette (Ctrl+Shift+P: every command with its shortcut, fuzzy search, recent commands first, runs in place) | A | medium |
 | Q4 | Emoji in names: an emoji picker in Rename and New folder (Win+. keeps working), names compared and sorted by grapheme, shown at the right width; every writer checks the name against its format (classic HFS's MacRoman, FAT volumes without long names, ISO 9660) and refuses with a message that says why, before anything is written; copying such a name to a format that cannot hold it asks (rename or skip); tests per format | A | medium |
 
-## Unit Z: when all four lanes are done
+## Julian's development priorities (2026-12-14), as Y5 takes them
+
+His list: P0 reliability and completeness, P1 complete the existing filesystems, P2 storage layers, P3 new filesystems (evaluate before building), P4 general disk tools, P5 core API, P6 archives and more formats; "prioritize completing and validating existing functionality before expanding the supported-format list". His answers: **everything except P4 goes in Y5**; inside Y5, **audit first, then P1 before P2** (wave 2 order N, L, M before V, W); P1 focus **all four**: NTFS (`$LogFile`, ACLs, EFS), ext4 and Btrfs depth, APFS (snapshots, clones; Fusion in lane W), the small formats; P2 order **LVM2 + MD RAID, ZFS pool discovery, Fusion Drive, Storage Spaces + Dynamic Disks**; **P3 is a scope study only**; **P5: build capability discovery now**, the rest after his yes on A3's note; **P6: read WIM, EROFS, Android sparse images and create ZIP, 7z and TAR**, with mature crates where they fit; the capability matrix is **public** (website docs and READMEs, Z asks before publishing); **fix everything found**; fuzzing stays at **Y4's bar** (10 minutes per target when its code changes, a target for every parser that has none); no real-device testing and no macOS CI for now.
+
+What exists already (the lead's audit, 2026-12-14; A1 checks it): every writer has a release-bar row in `.claude/docs/y4-progress/release.md` (our check, the outside checker, crash cuts, 10-minute fuzz, read back) with its caveats; ZIP, TAR, 7z and RAR are read (`crates/lib/src/archive`, RAR through libarchive); APFS encryption, Core Storage, LUKS, BitLocker and VeraCrypt exist. Missing: LVM2, MD RAID, Storage Spaces, Dynamic Disks (LDM), Fusion Drive, ZFS, ReFS, UFS, bcachefs, NILFS2, JFS, BeFS, HAMMER2, WIM, EROFS, Android sparse images, archive creation, every P4 tool.
+
+## Lane A: audit, P0 and P5 (wave 1; A1 opens wave 2)
+
+| Unit | Work | A | Effort |
+|---|---|---|---|
+| A1 | **Capability discovery and the matrix** (first to `dev`: wave 2 waits for it). `atlas-fs-core` gets a capability description each filesystem, layer and image crate reports (read, write and each feature that matters for it: journals, snapshots, clones, compression, encryption, ACLs, xattrs, hard links, sparse files, multi-device), read-only and write sides kept separate, no lowest-common-denominator API. `docs/capabilities.md` and each `atlas-*` README's table are generated from it plus an evidence column per cell (*implemented, partial, generated images, real images, real devices, not supported*, with the test name or `release.md` row), checked against code and tests, not module names. Includes **unsupported features and compatibility limits** (P0 "document"). Ends with **the gap list**: per format, what is missing or wrong, ranked by data risk, each item assigned to its owning lane (`lane-<x>.md` gets its list) | A | high |
+| A2 | **P0 gaps**: every raw-byte parser has a fuzz target and seeds (add the missing ones, 10 minutes each); one differential harness, `tools/y5/diff-check.sh` in WSL, reading a corpus of native-made images with ours and with the native tools and comparing trees, metadata and hashes (every format with a native tool in WSL); **verify-after-write** in the write contract (rules above) and its Settings row; **replay and detect**: every format's journal or log replay and its damage report listed with its tests, gaps fixed; a damaged volume refused for writing everywhere; the bugs the harness finds in the formats A owns fixed with regression tests | A | high |
+| A3 | **P5 review**: `atlas-fs-core/docs/api-review.md` on a common ACL form, hard links, volume identity, health and state, structured diagnostics, a write transaction, async I/O and consistent errors: what to add, what to leave per format, in what order; one question to Julian (which to build in Y5) | A | medium |
+| A4 | **The P5 additions Julian accepts** from A3, with each filesystem crate updated by its owning lane (a unit added to that lane) or by A for the crates A owns | A | high |
+| A5 | **P3 scope study**: ZFS, ReFS, UFS/UFS2, bcachefs, NILFS2, JFS, BeFS, HAMMER2: public specifications and clean-room sources, size of the work, test oracles in WSL, practical value, a recommended order and what a first read-only step would be; `.claude/docs/y6-scope.md`; one question to Julian (the order). Nothing is built | | medium |
+
+## Lane R: archives and formats, P6 (wave 1)
+
+| Unit | Work | A | Effort |
+|---|---|---|---|
+| R1 | **Create archives**: ZIP, 7z and TAR (plain, gz, xz, zst) from a selection, in the app (context menu "Compress…", the existing compress sheet extended: format, level, a password for ZIP AES and 7z, split size), streamed from source to archive with progress in the bottom bar, no temp copies; mature crates (licence-checked, maintained, rule 7), our code only for the glue; read back with ours and with `7z t` and `tar -t` | A | high |
+| R2 | **Read WIM** (images, file tree, LZX/XPRESS/LZMS) and **Android sparse images** (`simg`: as a block source, so the filesystem inside opens like any image) | | medium |
+| R3 | **Read EROFS** (uncompressed and LZ4/LZMA clusters, xattrs) as a filesystem; differential check against the kernel's `erofs` in WSL and `dump.erofs` | | medium |
+
+New crates follow rule 10 and the licence rule in `docs/atlas-crates-licences.md` (images and small read-only formats: `MIT OR Apache-2.0`).
+
+## Lane N: NTFS, APFS, HFS and HFS+, P1 (wave 2, after A1)
+
+Starts from A1's gap list for its formats; each listed gap that is not below becomes a unit (`ctl.ps1 -Do add-unit`).
+
+| Unit | Work | A | Effort |
+|---|---|---|---|
+| N1 | **NTFS `$LogFile`**: replay of a volume left dirty by Windows (redo and undo of the records the writer and Windows use), detection of what cannot be replayed (refuse writing, report), tests on Windows-made dirty VHDs (admin runner) and cut images; the writer's own logging checked against Windows' replay | A | high |
+| N2 | **NTFS ACLs**: security descriptors read and shown (Properties, a readable owner and rules), preserved on copy between NTFS volumes, set on new files from the parent's inheritable rules; **EFS**: encrypted files listed and marked, read with the user's EFS certificate (the Windows certificate store, or a `.pfx` the user picks), never written; `chkdsk` and Windows' own reads as oracles | A | high |
+| N3 | **APFS snapshots and clones**: browse a snapshot as a read-only tree, restore files from it, clone-aware copies inside a container (a copy is a clone, not a byte copy, where APFS allows), snapshot creation and deletion if A1 finds the writer can do it safely | A | high |
+| N4 | **HFS and HFS+**: journal replay hardened (every case A1 and A2 find), the writers validated against native-made volumes in WSL (`fsck.hfsplus`, `fsck.hfs`, the kernel reading our output), compatibility gaps closed | | high |
+| N5 | The rest of A1's gap list for N's formats, most dangerous first | | high |
+
+## Lane L: Linux filesystems, P1 (wave 2, after A1)
+
+| Unit | Work | A | Effort |
+|---|---|---|---|
+| L1 | **ext4**: writer completeness per A1 (the features the writer refuses today), JBD2 replay hardened (revoke blocks, checksummed journals, fast-commit detected and refused or replayed), ACL and xattr preservation on copy and write, modern features (`metadata_csum_seed`, `orphan_file`, large folders) | A | high |
+| L2 | **Btrfs**: multi-device filesystems (assembling the devices, RAID0/1/10/1C3/1C4 read, RAID5/6 read with a missing device), snapshots (browse, restore, create and delete if the writer can do it safely), checksums verified on read with a clear report, writing on multi-device where A1 shows it is safe | A | high |
+| L3 | **XFS**: writer completeness per A1, log recovery hardened, realtime subvolume read (and write if small), metadata validation on read | A | high |
+| L4 | **F2FS**: roll-forward recovery, checkpoint validation (both packs, CRCs, the newer one chosen correctly), writer gaps per A1; repair-in-write for a stale checkpoint (rules above) | A | high |
+| L5 | The rest of A1's gap list for L's formats | | high |
+
+## Lane M: FAT, exFAT, UDF, P1 (wave 2, after A1)
+
+| Unit | Work | A | Effort |
+|---|---|---|---|
+| M1 | **The repair-inside-a-confirmed-write contract** in `atlas-fs-core` (with A: the sector backup, the log line, the "only what the native checker fixes without asking" list per format) and **FAT**: full consistency check (cross-linked chains, lost clusters, size mismatches, both FATs) with a clear report; lost clusters freed and FSInfo corrected only inside a confirmed write | A | high |
+| M2 | **exFAT**: allocation bitmap validation against the chains, the up-case table and checksums, free-count repair inside a confirmed write; the writer's coverage clarified in the matrix (what it does, what it refuses) | | high |
+| M3 | **UDF**: writer coverage clarified (in-place, VAT, sparable, which revisions), compatibility with media written by Windows, macOS and Nero-style tools from images (real discs are a later hand-check), A1's gaps | | high |
+
+## Lane V: Linux storage layers, P2 (wave 2, after A1)
+
+Each layer is a composable block source (the existing BlockSource architecture): it takes the devices or images it needs and presents the volumes inside; a filesystem on top opens as on any disk. **Read first; write-through** only where the mapping is a plain function of the address (linear, striped, mirrored), behind the usual Enable writing; parity RAID writing and metadata changes (creating or resizing volumes) are not in Y5.
+
+| Unit | Work | A | Effort |
+|---|---|---|---|
+| V1 | The layer stack: how the open path probes a device or image for layers, groups the members of a multi-device set (by UUID, from every disk and image the app sees), and shows an assembled volume in the sidebar and the disk view; a missing member shown as degraded | A | high |
+| V2 | **`atlas-lvm`**: LVM2 metadata (text format, the PV labels, multiple copies, the newest valid one), linear, striped and mirrored LVs, thin pools read, snapshots read; write-through for linear and striped; oracles `lvm` and `dmsetup` in WSL on loop devices | A | high |
+| V3 | **`atlas-raid`**: Linux MD superblocks 0.90 and 1.x, RAID 0, 1, 4, 5, 6, 10 read (degraded too, every layout), write-through for RAID 0, 1 and 10; oracle `mdadm` in WSL | A | high |
+| V4 | **`atlas-zfs`, discovery only**: vdev labels, the uberblock ring, the vdev tree and pool configuration (name, GUID, state, vdev layout, devices missing), shown as a pool in the disk view with "ZFS datasets are not read yet"; oracle `zdb -l` and `zpool import -d` in WSL | | medium |
+
+## Lane W: Windows and Apple storage layers, P2 (wave 2, after A1; its probes after V1)
+
+| Unit | Work | A | Effort |
+|---|---|---|---|
+| W1 | **Fusion Drive**: APFS containers on two devices (the SSD and HDD tiers mapped as one container) and Core Storage Fusion logical volume groups; read, then write-through where A1 and N show the APFS writer is safe; test containers built from Apple's documentation and the reference's layout (no Mac: generated images only, real Fusion disks a later hand-check) | A | high |
+| W2 | **`atlas-ldm`**: Windows Dynamic Disks (the LDM database, its copies and transaction log), simple, spanned, striped, mirrored and RAID-5 volumes read; write-through for simple, spanned, striped and mirrored; oracle Windows itself (`diskpart` on VHDs through the admin runner) | A | high |
+| W3 | **`atlas-spaces`**: Storage Spaces pool metadata (the SPACEDB and SDBB records, the slab map), simple, mirror and parity spaces read; oracle Windows (`New-StoragePool` on VHDs through the admin runner) | A | high |
+| W4 | The rest of A1's gap list for W's layers, and the matrix rows | | medium |
+
+## After Y5
+
+P4 disk management (partitioning, formatting, cloning, secure erase, SMART), testing on real devices, the macOS CI oracle, the P3 filesystems in the order Julian picks from A5, ZFS datasets after V4's discovery, and dual pane (Y6 list) are planned when Y5 ends.
+
+## Unit Z: when all eleven lanes are done
 
 1. Every lane branch on `dev`; resolve the Open items (fix, or move to `hand-check.md` / Julian).
-2. Gates once: `cargo fmt --all --check`, workspace clippy `-D warnings`, `cargo test --workspace`, `atlas-hop`'s own tests and `cargo package --list`.
+2. Gates once: `cargo fmt --all --check`, workspace clippy `-D warnings`, `cargo test --workspace`, every new or changed `atlas-*` crate's own tests and `cargo package --list`, and `release.md` rows for every changed write path (Y4's bar).
 3. `hand-check.md` for Y5: what Julian checks by hand (Hop between two real machines, AutoPlay with his phone, the default-handler round trip, column view feel, macOS lines he cannot test go in a separate "no Mac" list).
-4. CHANGELOG `26.2.0-beta` section, README features, the roadmap's Y5 entry.
-5. One question to Julian: release `26.2.0-beta` and publish `atlas-hop` now, or wait. Nothing is pushed or published before his answer.
+4. CHANGELOG `26.2.0-beta` section, README features and the capability matrix, the website's capability page (public, Julian 2026-12-14), the roadmap's Y5 entry.
+5. One question to Julian: release `26.2.0-beta`, publish the new and changed crates (`atlas-hop`, `atlas-lvm`, `atlas-raid`, `atlas-zfs`, `atlas-ldm`, `atlas-spaces` and any new format crate) and the website's capability page now, or wait. Nothing is pushed or published before his answer.
 
 ## Running Y5 on Astera
 
-See `tools/lanes-next/README.md` "Running on Astera (from Y5)". In short: lanes and the manager are Astera terminal sessions (titles `y5-h`, `y5-u`, `y5-s`, `y5-q`, `y5-manager`) started on the agent profile `tools/astera/pick-profile.ps1` picks (the account whose weekly limit resets soonest while it has room; the profile fails over to the other account at a limit by itself); Astera rides out usage limits and resumes sessions (`resumeStrategy: smart`); the supervisor (a hidden pwsh process) does the hand-offs, the gate, the nudges and watches the manager; the manager is reachable from Julian's phone (`/remote-control`) and relays `ask.ps1` events; the admin runner is unchanged. Every account shares `~/.claude` (skills, plugins such as ecc, agents, memory, CLAUDE.md) through `tools/astera/sync-accounts.ps1`; re-run it after installing a plugin.
+**Before the first start (once):** open Astera, start one session on each account and dismiss the first-run "Autocompact" notice (otherwise it can swallow a lane's first prompt); `pwsh -File tools\astera\sync-accounts.ps1` (already run 2026-12-14; again after installing a plugin); `mkdir .claude\docs\y5-progress`.
+
+**Start** (at the PC, one UAC prompt for the admin runner): `pwsh -NoLogo -ExecutionPolicy Bypass -File tools\lanes-next\start-all.ps1 -Plan tools\y5\plan.psd1 -Fresh`. It starts the admin runner (elevated, hidden) and its view window, the wave-1 lane sessions `y5-a`, `y5-h`, `y5-u`, `y5-s`, `y5-q`, `y5-r`, the manager `y5-manager` (it sends `/remote-control`, so Julian reaches it from his phone) and the hidden supervisor. The supervisor starts `y5-n`, `y5-l`, `y5-m`, `y5-v`, `y5-w` one by one when A1 has passed and a slot is free. **Resume** after a crash: the same with `-Resume`. **See** what it thinks: `pwsh -File tools\lanes-next\ctl.ps1 -Plan tools\y5\plan.psd1 -Status` (or `-Phases`). **One lane now**: `ctl.ps1 -Do start-lane -Pane N`.
+
+Every session starts on the agent profile `tools\astera\pick-profile.ps1` picks (the account whose weekly limit resets soonest while it has room); the profile fails over to the other account at a limit by itself; Astera rides out limits and resumes sessions (`resumeStrategy: smart`). The supervisor does the hand-offs, the gate, the nudges and the waves, and watches the manager (recreates it if it dies, nudges it when an event waits over 10 minutes, restarts it when it stays stuck). Details: `tools/lanes-next/README.md` "Running on Astera (from Y5)".

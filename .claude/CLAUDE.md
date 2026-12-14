@@ -59,7 +59,7 @@ If you are the main session: follow `.claude/docs/orchestration.md` before deleg
 
 If you are a subagent: your agent file is your job description. Do the brief you were given, nothing wider.
 
-**Advisor policy (Julian, 2026-11-27, from Y1):** lane sessions run Sonnet with `/advisor opus` at three named moments, about 80k tokens per session, no process skills once a plan is approved. Details: `orchestration.md` "Advisor policy"; the current plan is `.claude/docs/y4-lanes.md` (Y4, 2026-12-02, on `tools/lanes` with `tools/y4/plan.psd1`; Y3 done).
+**Advisor policy (Julian, 2026-11-27, from Y1):** lane sessions run Sonnet with `/advisor opus` at three named moments, about 80k tokens per session, no process skills once a plan is approved. Details: `orchestration.md` "Advisor policy"; the current plan is `.claude/docs/y5-lanes.md` (Y5, 2026-12-14, eleven lanes in two waves on **Astera**, `tools/lanes-next` with `tools/y5/plan.psd1`; Y4 done and released as 26.1.0-beta).
 
 **Cost policy (Julian, 2026-11-15):** no subagent runs on Opus, no Opus review passes, one subagent at a time, every brief has a scope and attempt budget. Details: `.claude/docs/orchestration.md` "Cost policy". **Lean build policy (same day):** a lane session builds inline and uses a subagent only for a large self-contained task; tests and gates as in `orchestration.md` "Lean build policy". Where a document says Opus does a task, read it as: the lead session does it, or `opus-engineer` (Sonnet) builds it from the design and the lead reviews.
 
