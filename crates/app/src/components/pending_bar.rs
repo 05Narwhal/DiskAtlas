@@ -251,14 +251,14 @@ fn rate_words(done: u64, total: u64, elapsed_ms: u64) -> String {
 /// The text of one choice's button: its state is in the words, so it reads without colour.
 fn option_label(option: DiscOption, on: bool) -> &'static str {
     match (option, on) {
-        (DiscOption::FinishDisc, true) => "Finish disc: on",
-        (DiscOption::FinishDisc, false) => "Finish disc: off",
+        (DiscOption::FinishDisc, true) => "Finish: on",
+        (DiscOption::FinishDisc, false) => "Finish: off",
         (DiscOption::Verify, true) => "Verify: on",
         (DiscOption::Verify, false) => "Verify: off",
-        (DiscOption::Eject, true) => "Eject when done: on",
-        (DiscOption::Eject, false) => "Eject when done: off",
-        (DiscOption::SkipChanged, true) => "Leave changed out: on",
-        (DiscOption::SkipChanged, false) => "Leave changed out: off",
+        (DiscOption::Eject, true) => "Eject: on",
+        (DiscOption::Eject, false) => "Eject: off",
+        (DiscOption::SkipChanged, true) => "Skip changed: on",
+        (DiscOption::SkipChanged, false) => "Skip changed: off",
     }
 }
 
@@ -615,10 +615,7 @@ mod tests {
     #[test]
     fn a_choice_says_its_state_in_words() {
         assert_eq!(option_label(DiscOption::Verify, false), "Verify: off");
-        assert_eq!(
-            option_label(DiscOption::FinishDisc, true),
-            "Finish disc: on"
-        );
+        assert_eq!(option_label(DiscOption::FinishDisc, true), "Finish: on");
         assert!(option_tip(DiscOption::FinishDisc).contains("for good"));
     }
 }

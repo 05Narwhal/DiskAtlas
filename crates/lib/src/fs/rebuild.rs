@@ -334,14 +334,16 @@ impl ChangeList {
     #[must_use]
     pub fn without(&self, skip: &[usize]) -> Self {
         let mut dead: Vec<String> = Vec::new();
-        // The new place of a dead path after a rename or move, when `path` is (under) one.
-        fn under(dead: &[String], path: &str) -> Option<usize> {
-            dead.iter().position(|d| {
-                path == d
-                    || path
-                        .strip_prefix(d.as_str())
-                        .is_some_and(|rest| rest.starts_with('/'))
-            })
+        // The dead path that `path` is (or lies under), if any.
+        fn under(dead: &[String], path: &str) -> Option<String> {
+            dead.iter()
+                .find(|d| {
+                    path == d.as_str()
+                        || path
+                            .strip_prefix(d.as_str())
+                            .is_some_and(|rest| rest.starts_with('/'))
+                })
+                .cloned()
         }
         let mut out = Self::default();
         for (index, (change, stamp)) in self.changes.iter().zip(&self.stamps).enumerate() {
@@ -356,14 +358,14 @@ impl ChangeList {
                     under(&dead, path).is_some()
                 }
                 Change::Rename { path, new_name } => under(&dead, path).is_some_and(|at| {
-                    let rest = path.get(dead[at].len()..).unwrap_or("");
-                    let moved = join_path(split_parent(&dead[at]), new_name);
+                    let rest = path.get(at.len()..).unwrap_or("");
+                    let moved = join_path(split_parent(&at), new_name);
                     dead.push(format!("{moved}{rest}"));
                     true
                 }),
                 Change::Move { path, to_parent } => under(&dead, path).is_some_and(|at| {
-                    let rest = path.get(dead[at].len()..).unwrap_or("");
-                    let moved = join_path(to_parent, split_name(&dead[at]));
+                    let rest = path.get(at.len()..).unwrap_or("");
+                    let moved = join_path(to_parent, split_name(&at));
                     dead.push(format!("{moved}{rest}"));
                     true
                 }),

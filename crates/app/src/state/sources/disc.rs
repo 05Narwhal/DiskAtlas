@@ -726,6 +726,11 @@ fn burn_blocking(work: BurnWork, view: &PendingFs) -> Done {
         }
     };
     done.burned = Some(changes.len());
+    if changes.is_empty() {
+        // Everything was left out: a burn of nothing would use up a write-once disc for good.
+        done.refused = Some("Every change was left out, so there is nothing to burn.".into());
+        return done;
+    }
     // The host's own mount of the disc is moved aside for the burn (an emulated drive has none).
     // A program that is using the disc stops the burn before anything is written, and the notice
     // names it; any other failure is logged and the burn goes on.
@@ -823,23 +828,14 @@ fn changed_text(label: &str, changed: &[ChangedSource]) -> String {
     } else {
         names.join(", ")
     };
+    let (have, it, is) = if changed.len() == 1 {
+        ("A file has", "it", "it is")
+    } else {
+        ("Files have", "them", "they are")
+    };
     format!(
-        "{} changed on this computer since you added {}: {list}. Nothing was written to \
-         \u{201c}{label}\u{201d}. Burn again to use {} as {} now, or turn on \u{201c}Leave changed \
-         out\u{201d} to burn without {}.",
-        if changed.len() == 1 {
-            "A file has"
-        } else {
-            "Files have"
-        },
-        if changed.len() == 1 { "it" } else { "them" },
-        if changed.len() == 1 { "it" } else { "them" },
-        if changed.len() == 1 {
-            "it is"
-        } else {
-            "they are"
-        },
-        if changed.len() == 1 { "it" } else { "them" },
+        "{have} changed since you added {it}: {list}. Nothing was written to \u{201c}{label}\u{201d}. \
+         Burn again to use {it} as {is} now, or turn on Skip changed."
     )
 }
 

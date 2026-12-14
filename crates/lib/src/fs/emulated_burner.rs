@@ -122,6 +122,24 @@ fn first_session(drive: &Drive) {
     }
 }
 
+/// A rewritable disc has to hold a UDF volume already (Disk Atlas never formats a disc): when
+/// `DISK_ATLAS_EMULATED_RW_IMAGE` names a `mkudffs` image, it is written to the emulated DVD+RW
+/// before anything else, as a disc formatted by another program.
+fn format_rewritable(drive: &Drive) {
+    use atlas_fs_core::io::block::BlockTarget;
+    let Some(image) = std::env::var_os("DISK_ATLAS_EMULATED_RW_IMAGE") else {
+        return;
+    };
+    let (Ok(bytes), Ok(target)) = (std::fs::read(image), drive.target()) else {
+        return;
+    };
+    for (i, chunk) in bytes.chunks(1 << 20).enumerate() {
+        if chunk.iter().any(|&b| b != 0) {
+            let _ = target.write_at((i as u64) << 20, chunk);
+        }
+    }
+}
+
 /// The emulated drive at `path`, made on first use.
 pub fn drive(path: &Path) -> Option<Drive> {
     let text = path.to_str()?;
@@ -133,6 +151,9 @@ pub fn drive(path: &Path) -> Option<Drive> {
     let emulated = Arc::new(EmulatedDrive::new(*media, BLOCKS).ok()?);
     let drive = Drive::new(emulated);
     drive.wait_ready(Duration::from_secs(1)).ok()?;
+    if *media == Media::DvdPlusRw {
+        format_rewritable(&drive);
+    }
     if matches!(disc, Disc::Burned) {
         first_session(&drive);
     }
