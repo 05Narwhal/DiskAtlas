@@ -4006,7 +4006,14 @@ impl Explorer {
             return;
         }
         let names: Vec<String> = rows.iter().map(|(_, name)| name.clone()).collect();
-        let (question, detail) = portable::delete_prompt(&names, &target.label);
+        // A disc's Delete only records a removal in its change list (Discard takes it back).
+        let on_disc = self
+            .listing
+            .read(cx)
+            .sources()
+            .read(cx)
+            .is_disc(target.source);
+        let (question, detail) = portable::delete_prompt(&names, &target.label, on_disc);
         let answer = window.prompt(
             gpui::PromptLevel::Critical,
             &question,

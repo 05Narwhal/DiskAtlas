@@ -360,16 +360,21 @@ pub fn free_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
 }
 
 /// The question and the detail of the alert before a delete on a device. It always asks: there
-/// is no Recycle Bin and no undo there.
-pub fn delete_prompt(names: &[String], storage: &str) -> (String, &'static str) {
+/// is no Recycle Bin and no undo there. On a disc (`on_disc`) the delete is only recorded: the
+/// disc is changed at Burn, Discard takes it back before that, and what was burned earlier stays
+/// on the disc.
+pub fn delete_prompt(names: &[String], storage: &str, on_disc: bool) -> (String, &'static str) {
     let what = match names {
         [one] => format!("\u{201c}{one}\u{201d}"),
         many => format!("{} items", many.len()),
     };
-    (
-        format!("Delete {what} from {storage}?"),
-        "This cannot be undone.",
-    )
+    let detail = if on_disc {
+        "It leaves the disc\u{2019}s listing when you burn. Discard brings it back until then; \
+         what was burned before stays on the disc."
+    } else {
+        "This cannot be undone."
+    };
+    (format!("Delete {what} from {storage}?"), detail)
 }
 
 /// The footer line of a finished delete or a refusal that names the storage.
@@ -390,10 +395,15 @@ mod tests {
 
     #[test]
     fn the_delete_question_names_the_item_or_counts_and_the_storage() {
-        let one = delete_prompt(&["DCIM".into()], "Internal storage");
+        let one = delete_prompt(&["DCIM".into()], "Internal storage", false);
         assert_eq!(one.0, "Delete \u{201c}DCIM\u{201d} from Internal storage?");
         assert_eq!(one.1, "This cannot be undone.");
-        let many = delete_prompt(&["a".into(), "b".into(), "c".into()], "SD card");
+        let many = delete_prompt(&["a".into(), "b".into(), "c".into()], "SD card", false);
         assert_eq!(many.0, "Delete 3 items from SD card?");
+        // On a disc the removal is recorded and Discard takes it back: it must not say it
+        // cannot be undone.
+        let disc = delete_prompt(&["readme.txt".into()], "Backup", true);
+        assert!(!disc.1.contains("cannot be undone"));
+        assert!(disc.1.contains("Discard"));
     }
 }
