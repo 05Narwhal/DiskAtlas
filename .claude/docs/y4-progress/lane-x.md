@@ -708,3 +708,6 @@ Done, evidence (rule: both checkers after every operation kind, crash cuts, fuzz
 NEXT: X8 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X8)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## Note from C6 (2026-12-14)
+- `fs::writable::tests::the_writer_rows_are_the_listed_formats_and_each_one_is_dispatched` fails on `dev`: the writer rows now list "F2FS" (after Btrfs/XFS) and the test's expected list has none. Lane X owns the F2FS row and the test.
