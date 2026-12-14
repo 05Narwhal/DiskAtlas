@@ -102,6 +102,10 @@ pub const KIND_OPEN_DEVICE_WRITABLE: u16 = 0x0204;
 pub const KIND_WRITE_DEVICE: u16 = 0x0205;
 /// Message kind: `FlushDevice`.
 pub const KIND_FLUSH_DEVICE: u16 = 0x0206;
+/// Message kind: `OpenDeviceWritableContainer` (Y4 C6): `OpenDeviceWritable` for a range whose encrypted
+/// volume the host opened with its secret, so the helper's guard skips its content test (VeraCrypt has no
+/// signature) and decides everything else as before. A helper built before it answers `UnknownKind`.
+pub const KIND_OPEN_DEVICE_WRITABLE_CONTAINER: u16 = 0x0207;
 
 /// Error codes of a `REPLY | ERROR` frame. Codes are stable; unknown ones
 /// read as [`ErrorCode::Io`].

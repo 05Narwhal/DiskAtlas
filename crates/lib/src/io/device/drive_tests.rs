@@ -32,7 +32,7 @@ use std::sync::Arc;
 
 use atlas_partition::Guid;
 
-use super::{list, open, open_writable};
+use super::{list, open, open_writable, open_writable_container};
 use crate::error::Error;
 use crate::fs::probe::{self, Content};
 use crate::fs::writable;
@@ -141,7 +141,11 @@ fn has_volume_check(content: &Content) -> bool {
     )
 }
 
-fn write_all(fs: &dyn FileSystem, has_check: bool) {
+/// `leftover_ok`: the volume was made on an encrypted device whose decrypted bytes were noise before the
+/// maker ran (a LUKS volume over a zeroed file), and the maker leaves stale FAT entries in the clusters it
+/// does not use; the checker's `Leftover` findings are then tolerated (the outside checker is the judge),
+/// every other kind of problem is not.
+fn write_all(fs: &dyn FileSystem, has_check: bool, leftover_ok: bool) {
     let w = fs.writer().expect("mounted without a writer");
     let times = NewTimes::default();
     let mut go = |_| ControlFlow::Continue(());
@@ -183,7 +187,10 @@ fn write_all(fs: &dyn FileSystem, has_check: bool) {
     // A format without a writer-side check says Unsupported (see `has_volume_check`); any other answer must be clean.
     match w.check() {
         Ok(report) => assert!(
-            report.problems.is_empty(),
+            report
+                .problems
+                .iter()
+                .all(|problem| leftover_ok && problem.kind == crate::fs::ProblemKind::Leftover),
             "our check: {:?}",
             report.problems
         ),
@@ -220,7 +227,7 @@ fn y4_f5_every_writer_through_a_device() {
     if content == Content::Apfs {
         let container = writable::mount_apfs_writable(Arc::clone(&target)).unwrap();
         let volume = container.volume(0).unwrap();
-        write_all(&*volume, false);
+        write_all(&*volume, false, false);
         drop(volume);
         container.close().unwrap();
         let again = writable::mount_apfs_writable(target).unwrap();
@@ -230,7 +237,7 @@ fn y4_f5_every_writer_through_a_device() {
         return;
     }
     let fs = writable::mount_writable(Arc::clone(&target), content, 0).unwrap();
-    write_all(&*fs, has_volume_check(&content));
+    write_all(&*fs, has_volume_check(&content), false);
     drop(fs);
     drop(target);
     // Read back through a read-only open of the same device.
@@ -253,4 +260,112 @@ fn y4_f5_a_mounted_volume_is_refused() {
         "{err:?}"
     );
     assert!(!super::mounted_volumes(&dev).unwrap().is_empty());
+}
+
+/// Y4 C6: an encrypted volume (LUKS, Core Storage or VeraCrypt) driven through a Linux block device as the app
+/// drives it: the device is opened through the guard and `O_EXCL`, the container is unlocked for writing with
+/// `Y4_C6_SECRET`, the writers' operations run on the file system inside, the device is closed and opened again
+/// (a fresh unlock) to read everything back. A wrong secret must fail before anything is written, and the header
+/// bytes of the container must be as they were. `Y4_C6_KIND` is `luks`, `corestorage` or `veracrypt`;
+/// `Y4_C6_PIM` is the VeraCrypt PIM (default 0). `tools/y4/c6-drive.sh` makes the devices and runs the
+/// outside checkers on the images afterwards.
+#[test]
+#[allow(clippy::print_stderr)]
+#[ignore = "needs a device: tools/y4/c6-drive.sh in WSL as root"]
+fn y4_c6_an_encrypted_volume_through_a_device() {
+    use crate::crypt::veracrypt::{Credentials, Options, mount_veracrypt_writable};
+    use crate::fs::writable::{mount_corestorage_writable, mount_luks_writable};
+
+    let dev = checked_device();
+    let (start, len) = range();
+    let kind = env("Y4_C6_KIND");
+    let secret = env("Y4_C6_SECRET");
+    let pim: u32 = std::env::var("Y4_C6_PIM").map_or(0, |pim| pim.parse().unwrap());
+    let mount =
+        |target: Arc<dyn BlockTarget>, secret: &str| -> crate::error::Result<Arc<dyn FileSystem>> {
+            match kind.as_str() {
+                "luks" => mount_luks_writable(target, secret, 0),
+                "corestorage" => mount_corestorage_writable(target, 0, Some(secret), 0),
+                "veracrypt" => mount_veracrypt_writable(
+                    target,
+                    &Credentials {
+                        password: secret.as_bytes(),
+                        pim,
+                        keyfiles: &[],
+                    },
+                    &Options::default(),
+                    0,
+                ),
+                other => panic!("unknown Y4_C6_KIND {other}"),
+            }
+        };
+    let header_of = |dev: &Path| {
+        let source = open(dev).unwrap();
+        let mut head = vec![0u8; 1 << 20];
+        source.read_at(start, &mut head).unwrap();
+        head
+    };
+    let before = header_of(&dev);
+    // A VeraCrypt volume has no signature: the caller proved the secret on a read view, so it says so.
+    let open_dev = || -> Arc<dyn BlockTarget> {
+        if kind == "veracrypt" {
+            Arc::new(open_writable_container(&dev, start, len).unwrap())
+        } else {
+            Arc::new(open_writable(&dev, start, len).unwrap())
+        }
+    };
+    if kind == "veracrypt" {
+        assert!(
+            matches!(open_writable(&dev, start, len), Err(Error::ReadOnly { .. })),
+            "without the container flag the guard must refuse a volume with no signature"
+        );
+    }
+
+    // A wrong secret: refused, nothing written, the device free again.
+    let target = open_dev();
+    assert!(
+        matches!(
+            mount(Arc::clone(&target), "not the secret 1234"),
+            Err(Error::WrongPassword)
+        ),
+        "a wrong secret was not refused"
+    );
+    drop(target);
+    assert!(
+        header_of(&dev) == before,
+        "a wrong secret changed the header"
+    );
+
+    let target = open_dev();
+    let fs = mount(target, &secret).unwrap();
+    eprintln!(
+        "C6: {dev:?} {start}+{len}: {kind} unlocked, inside {}",
+        fs.info().format.unwrap_or("?")
+    );
+    // The volume as the container's maker left it, before any write of ours (what our check says of it).
+    if let Some(writer) = fs.writer() {
+        match writer.check() {
+            Ok(report) => eprintln!(
+                "C6: our check before writing: {} problems {:?}",
+                report.problems.len(),
+                report.problems.first()
+            ),
+            Err(e) => eprintln!("C6: our check before writing: {e}"),
+        }
+    }
+    write_all(&*fs, false, kind == "luks");
+    drop(fs);
+    assert!(
+        header_of(&dev)[..64 << 10] == before[..64 << 10],
+        "writing changed the container's header"
+    );
+
+    // Opened again, unlocked again: everything is there.
+    let target = open_dev();
+    let fs = mount(target, &secret).unwrap();
+    assert_read_back(&*fs);
+    // The read-back mounted for writing too (FAT and ext mark the volume in use): close it as it was.
+    fs.writer().expect("a writer").close().unwrap();
+    drop(fs);
+    eprintln!("C6: {kind} written through {dev:?}, unlocked again, read back");
 }

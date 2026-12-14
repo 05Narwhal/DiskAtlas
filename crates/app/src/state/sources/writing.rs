@@ -1202,7 +1202,13 @@ fn open_target_bytes(
                 .path
                 .to_str()
                 .ok_or_else(|| Error::unsupported("a disk path that is not text"))?;
-            Arc::new(session.open_device_writable(path, target.start, target.len)?)
+            // A VeraCrypt volume has no signature the helper's guard could find: its secret opened it
+            // (the caller proved that on a read-only view first), which the helper is told.
+            if target.encryption == Some(Encryption::VeraCrypt) {
+                Arc::new(session.open_device_writable_container(path, target.start, target.len)?)
+            } else {
+                Arc::new(session.open_device_writable(path, target.start, target.len)?)
+            }
         }
         // Linux and macOS (Y3 F3): the host's mounts of the disk are in the way, so they are
         // unmounted here (the confirmation said so) and mounted again when writing is turned
@@ -1428,7 +1434,13 @@ fn open_for_writing(
 #[cfg_attr(windows, allow(dead_code))]
 fn open_disk_direct(target: &WriteTarget) -> EngineResult<(Arc<dyn BlockTarget>, Vec<PathBuf>)> {
     let unmounted = unmount_for_writing(&target.path)?;
-    match device::open_writable(&target.path, target.start, target.len) {
+    let opened = if target.encryption == Some(Encryption::VeraCrypt) {
+        // No signature to find: the secret opened it (proved on a read-only view by the caller).
+        device::open_writable_container(&target.path, target.start, target.len)
+    } else {
+        device::open_writable(&target.path, target.start, target.len)
+    };
+    match opened {
         Ok(device) => Ok((Arc::new(device), unmounted)),
         Err(error) => {
             remount(&unmounted);

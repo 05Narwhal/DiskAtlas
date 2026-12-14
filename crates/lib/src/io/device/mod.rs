@@ -297,21 +297,37 @@ impl BlockSource for DeviceSource {
 /// macOS through `authopen`, which asks for the password. macOS refuses an
 /// APFS partition (macOS writes those itself).
 pub fn open_writable(path: &Path, start: u64, len: u64) -> Result<WritableDevice> {
+    open_writable_with(path, start, len, false)
+}
+
+/// [`open_writable`] for a range whose encrypted volume the caller already opened with its secret (a
+/// read-only unlock proved it; Y4 C6): the guard does not look for a volume signature, which VeraCrypt
+/// does not have, and decides everything else as before (see [`write_guard::check_write_range_with`]).
+pub fn open_writable_container(path: &Path, start: u64, len: u64) -> Result<WritableDevice> {
+    open_writable_with(path, start, len, true)
+}
+
+fn open_writable_with(
+    path: &Path,
+    start: u64,
+    len: u64,
+    container: bool,
+) -> Result<WritableDevice> {
     #[cfg(target_os = "windows")]
     {
         let source = open(path)?;
         let volumes = volumes()?;
-        write_guard::check_writable(&source, path, &volumes, start, len)?;
+        write_guard::check_writable_full(&source, path, &volumes, start, len, true, container)?;
         windows::open_writable(path, start, len, source.sector_size())
             .map(|inner| WritableDevice { inner })
     }
     #[cfg(unix)]
     {
-        posix::open_writable(path, start, len).map(|inner| WritableDevice { inner })
+        posix::open_writable(path, start, len, container).map(|inner| WritableDevice { inner })
     }
     #[cfg(not(any(target_os = "windows", unix)))]
     {
-        let _ = (path, start, len);
+        let _ = (path, start, len, container);
         Err(crate::error::Error::unsupported(
             "writing to physical disks on this platform",
         ))

@@ -228,13 +228,26 @@ impl Writable {
 /// whole partition of the right kind, an NTFS, BitLocker, APFS or HFS
 /// signature); only then is a write handle opened, and its geometry must
 /// agree with what the guard saw. A refusal never gets a write handle.
-pub(super) fn open_writable(path: &Path, start: u64, len: u64) -> Result<Writable> {
+pub(super) fn open_writable(
+    path: &Path,
+    start: u64,
+    len: u64,
+    container: bool,
+) -> Result<Writable> {
     sys::ensure_unmounted(path)?;
     // Enable writing is the person's own action: the guard's read may ask.
     let source = super::DeviceSource {
         inner: open_with(path, Access::ReadAsked)?,
     };
-    write_guard::check_writable_with(&source, path, &[], start, len, !cfg!(target_os = "macos"))?;
+    write_guard::check_writable_full(
+        &source,
+        path,
+        &[],
+        start,
+        len,
+        !cfg!(target_os = "macos"),
+        container,
+    )?;
     let geometry = source.inner.geometry;
     let file = sys::open_file(path, Access::Write)?;
     // The guard checked the range against the geometry it read; nothing can

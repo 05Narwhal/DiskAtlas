@@ -36,10 +36,10 @@ use disk_atlas_lib::io::device;
 use disk_atlas_lib::ipc::{
     self, CloseDeviceRequest, Device, ErrorCode, ErrorPayload, FLAG_ERROR, FLAG_REPLY,
     FlushDeviceRequest, Frame, Hello, KIND_CLOSE_DEVICE, KIND_FLUSH_DEVICE, KIND_HELLO,
-    KIND_LIST_DEVICES, KIND_LOG, KIND_OPEN_DEVICE, KIND_OPEN_DEVICE_WRITABLE, KIND_READ_DEVICE,
-    KIND_WRITE_DEVICE, MAX_DEVICES, MAX_HANDLES, OpenDeviceReply, OpenDeviceRequest,
-    OpenDeviceWritableRequest, ProtocolError, ROLE_HELPER, ROLE_HOST, ReadDeviceRequest,
-    WriteDeviceRequest,
+    KIND_LIST_DEVICES, KIND_LOG, KIND_OPEN_DEVICE, KIND_OPEN_DEVICE_WRITABLE,
+    KIND_OPEN_DEVICE_WRITABLE_CONTAINER, KIND_READ_DEVICE, KIND_WRITE_DEVICE, MAX_DEVICES,
+    MAX_HANDLES, OpenDeviceReply, OpenDeviceRequest, OpenDeviceWritableRequest, ProtocolError,
+    ROLE_HELPER, ROLE_HOST, ReadDeviceRequest, WriteDeviceRequest,
 };
 
 /// Where the session gets its disks. The real one is [`SystemDevices`];
@@ -54,6 +54,18 @@ pub trait Devices {
     /// when it does not). Offsets of the result start at 0 at `start`, and its
     /// length is `len`.
     fn open_writable(
+        &self,
+        path: &str,
+        start: u64,
+        len: u64,
+    ) -> Result<Box<dyn BlockTarget + Send>, Error> {
+        let _ = (path, start, len);
+        Err(Error::unsupported("this source cannot be written"))
+    }
+
+    /// [`Devices::open_writable`] for a range whose encrypted volume the host opened with its secret
+    /// (Y4 C6): the guard skips the content test only. A source that does not know the flag refuses.
+    fn open_writable_container(
         &self,
         path: &str,
         start: u64,
@@ -99,6 +111,19 @@ impl Devices for SystemDevices {
         len: u64,
     ) -> Result<Box<dyn BlockTarget + Send>, Error> {
         Ok(Box::new(device::open_writable(
+            Path::new(path),
+            start,
+            len,
+        )?))
+    }
+
+    fn open_writable_container(
+        &self,
+        path: &str,
+        start: u64,
+        len: u64,
+    ) -> Result<Box<dyn BlockTarget + Send>, Error> {
+        Ok(Box::new(device::open_writable_container(
             Path::new(path),
             start,
             len,
@@ -201,7 +226,7 @@ impl State<'_> {
         Ok(reply.encode())
     }
 
-    fn open_writable(&mut self, payload: &[u8]) -> Reply {
+    fn open_writable(&mut self, payload: &[u8], container: bool) -> Reply {
         let Ok(req) = OpenDeviceWritableRequest::decode(payload) else {
             return fail(ErrorCode::Malformed, "bad OpenDeviceWritable request");
         };
@@ -221,10 +246,13 @@ impl State<'_> {
         let Some(handle) = self.next else {
             return fail(ErrorCode::TooManyHandles, "handle numbers exhausted");
         };
-        let target = self
-            .devices
-            .open_writable(&req.path, req.start, req.len)
-            .map_err(|e| from_engine(&e))?;
+        let opened = if container {
+            self.devices
+                .open_writable_container(&req.path, req.start, req.len)
+        } else {
+            self.devices.open_writable(&req.path, req.start, req.len)
+        };
+        let target = opened.map_err(|e| from_engine(&e))?;
         // The reply says what the host gets: exactly the range it asked for.
         if target.len() != req.len {
             return fail(ErrorCode::Io, "the opened range has the wrong length");
@@ -362,7 +390,8 @@ pub fn serve<S: Read + Write>(
             KIND_OPEN_DEVICE => state.open(&frame.payload),
             KIND_READ_DEVICE => state.read(&frame.payload),
             KIND_CLOSE_DEVICE => state.close(&frame.payload),
-            KIND_OPEN_DEVICE_WRITABLE => state.open_writable(&frame.payload),
+            KIND_OPEN_DEVICE_WRITABLE => state.open_writable(&frame.payload, false),
+            KIND_OPEN_DEVICE_WRITABLE_CONTAINER => state.open_writable(&frame.payload, true),
             KIND_WRITE_DEVICE => state.write(&frame.payload),
             KIND_FLUSH_DEVICE => state.flush(&frame.payload),
             KIND_HELLO => return Err(ProtocolError::Unexpected("second Hello")),
@@ -426,6 +455,22 @@ mod tests {
                     reason: "not an Apple partition".into(),
                 });
             }
+            Ok(Box::new(MemW(std::sync::Mutex::new(vec![
+                0u8;
+                usize::try_from(
+                    len
+                )
+                .unwrap()
+            ]))))
+        }
+        fn open_writable_container(
+            &self,
+            path: &str,
+            _start: u64,
+            len: u64,
+        ) -> Result<Box<dyn BlockTarget + Send>, Error> {
+            assert_eq!(path, "disk0", "the guard let an unlisted path through");
+            // The guard's content test is skipped for a volume the host proved: a range at 0 opens.
             Ok(Box::new(MemW(std::sync::Mutex::new(vec![
                 0u8;
                 usize::try_from(
@@ -616,6 +661,35 @@ mod tests {
         );
         let ok = OpenDeviceReply::decode(&r[4].payload).unwrap();
         assert_eq!((ok.device, ok.size, ok.sector_size), (1, 2048, 512));
+    }
+
+    #[test]
+    fn the_container_kind_reaches_the_guard_with_the_flag_and_only_after_a_listing() {
+        let open_c = |path: &str, start, len| {
+            (
+                KIND_OPEN_DEVICE_WRITABLE_CONTAINER,
+                OpenDeviceWritableRequest {
+                    path: path.into(),
+                    start,
+                    len,
+                }
+                .encode()
+                .unwrap(),
+            )
+        };
+        let (res, r) = run(script(&[
+            open_c("disk0", 0, 2048), // before any list
+            (KIND_LIST_DEVICES, vec![]),
+            open_c("disk1", 0, 2048), // not listed
+            open_w("disk0", 0, 2048), // the plain kind: the guard refuses (no recognised content)
+            open_c("disk0", 0, 2048), // the container kind: a volume the host proved, accepted
+        ]));
+        assert!(res.is_ok());
+        assert_eq!(code(&r[0]), ErrorCode::Malformed);
+        assert_eq!(code(&r[2]), ErrorCode::Malformed);
+        assert_eq!(code(&r[3]), ErrorCode::Unsupported);
+        let ok = OpenDeviceReply::decode(&r[4].payload).unwrap();
+        assert_eq!((ok.size, ok.sector_size), (2048, 512));
     }
 
     #[test]

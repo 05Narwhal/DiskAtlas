@@ -38,10 +38,10 @@ use crate::io::block::{BlockSource, BlockTarget, check_range};
 use super::{
     CloseDeviceRequest, Device, ErrorCode, ErrorPayload, FlushDeviceRequest, HELLO_TIMEOUT, Hello,
     KIND_CLOSE_DEVICE, KIND_FLUSH_DEVICE, KIND_HELLO, KIND_LIST_DEVICES, KIND_LOG,
-    KIND_OPEN_DEVICE, KIND_OPEN_DEVICE_WRITABLE, KIND_READ_DEVICE, KIND_WRITE_DEVICE,
-    MAX_IN_FLIGHT, MAX_READ, MAX_WRITE, OpenDeviceReply, OpenDeviceRequest,
-    OpenDeviceWritableRequest, ProtocolError, REQUEST_TIMEOUT, ROLE_HELPER, ROLE_HOST,
-    ReadDeviceRequest, WriteDeviceRequest, decode_device_list, decode_empty, read_frame,
+    KIND_OPEN_DEVICE, KIND_OPEN_DEVICE_WRITABLE, KIND_OPEN_DEVICE_WRITABLE_CONTAINER,
+    KIND_READ_DEVICE, KIND_WRITE_DEVICE, MAX_IN_FLIGHT, MAX_READ, MAX_WRITE, OpenDeviceReply,
+    OpenDeviceRequest, OpenDeviceWritableRequest, ProtocolError, REQUEST_TIMEOUT, ROLE_HELPER,
+    ROLE_HOST, ReadDeviceRequest, WriteDeviceRequest, decode_device_list, decode_empty, read_frame,
     write_frame,
 };
 
@@ -436,6 +436,28 @@ impl HelperSession {
         start: u64,
         len: u64,
     ) -> Result<RemoteTarget> {
+        self.open_device_writable_with(path, start, len, false)
+    }
+
+    /// [`open_device_writable`](Self::open_device_writable) for a range whose encrypted volume the app opened
+    /// with its secret (Y4 C6; VeraCrypt has no signature the helper could find): the helper skips its content
+    /// test and decides everything else itself. A helper from before this answers `UnknownKind`, which is `Error::Unsupported`.
+    pub fn open_device_writable_container(
+        self: &Arc<Self>,
+        path: &str,
+        start: u64,
+        len: u64,
+    ) -> Result<RemoteTarget> {
+        self.open_device_writable_with(path, start, len, true)
+    }
+
+    fn open_device_writable_with(
+        self: &Arc<Self>,
+        path: &str,
+        start: u64,
+        len: u64,
+        container: bool,
+    ) -> Result<RemoteTarget> {
         let payload = OpenDeviceWritableRequest {
             path: path.to_owned(),
             start,
@@ -445,7 +467,14 @@ impl HelperSession {
         .map_err(|e| io_error(e.to_string()))?;
         let reply = self
             .shared
-            .request(KIND_OPEN_DEVICE_WRITABLE, &payload)
+            .request(
+                if container {
+                    KIND_OPEN_DEVICE_WRITABLE_CONTAINER
+                } else {
+                    KIND_OPEN_DEVICE_WRITABLE
+                },
+                &payload,
+            )
             .map_err(failure_error)?;
         if reply.error
             && let Ok(p) = ErrorPayload::decode(&reply.payload)

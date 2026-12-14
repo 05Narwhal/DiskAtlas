@@ -29,7 +29,9 @@
 //!   says it holds a volume with a writer**: NTFS or BitLocker by the OEM id
 //!   at byte 3 (`NTFS    `, `-FVE-FS-`), or anything the content probe names
 //!   that has a row in `fs::writable` (FAT, exFAT, ext, XFS, Btrfs, UDF, ...)
-//!   or is BitLocker To Go. APFS never counts here: it has its own type;
+//!   or is BitLocker To Go, LUKS or Core Storage (Y4 C6: a container whose own
+//!   signature says what it is; the app writes inside it only after the secret
+//!   opened it). APFS never counts here: it has its own type;
 //! - APFS: the GPT APFS type **whose first bytes carry the container
 //!   signature** `NXSB` (at byte 32).
 //!
@@ -62,11 +64,15 @@ pub const HEAD_LEN: usize = PROBE_BYTES;
 
 /// True when the content probe's answer names a volume Disk Atlas can write
 /// inside a data partition or on a bare disk: a format with a writer row, or
-/// BitLocker (whose writer carries NTFS, FAT or exFAT). APFS is not one: it
+/// BitLocker (whose writer carries NTFS, FAT or exFAT), LUKS or Core Storage (Y4 C6: the writer is inside the
+/// container, reached after the secret opened it). APFS is not one: it
 /// is written only in its own partition type.
 pub fn is_writable_content(content: Content) -> bool {
     content != Content::Apfs
-        && (content == Content::BitLocker || crate::fs::writable::has_writer(content))
+        && (matches!(
+            content,
+            Content::BitLocker | Content::Luks | Content::CoreStorage
+        ) || crate::fs::writable::has_writer(content))
 }
 
 /// True when `head` (the start of a volume whose full length is `len`) holds
@@ -144,7 +150,9 @@ pub fn write_kind(kind: &PartitionType) -> WriteKind {
     }
     match kind {
         PartitionType::Gpt(guid)
-            if *guid == Guid::MICROSOFT_BASIC_DATA || *guid == Guid::LINUX_DATA =>
+            if *guid == Guid::MICROSOFT_BASIC_DATA
+                || *guid == Guid::LINUX_DATA
+                || *guid == Guid::CORE_STORAGE =>
         {
             WriteKind::Data
         }
@@ -209,6 +217,34 @@ pub fn check_write_range(
     len: u64,
     head: &[u8],
 ) -> std::result::Result<(), &'static str> {
+    check_write_range_with(
+        layout,
+        windows_volume_on_disk,
+        sector_size,
+        disk_size,
+        start,
+        len,
+        head,
+        false,
+    )
+}
+
+/// [`check_write_range`] for a range whose encrypted volume the host already opened with its secret
+/// (`container`, Y4 C6): the content test is skipped for a data partition or a disk without a map, because
+/// VeraCrypt has no signature to find. Everything else (exactly one partition of a data kind, the whole map-less
+/// disk, the sector rules, no Windows volume, an undamaged map) is checked as before; an ESP, a system or
+/// reserved partition and an APFS or HFS partition are decided by their kind, never by this flag.
+#[allow(clippy::too_many_arguments)]
+pub fn check_write_range_with(
+    layout: Layout<'_>,
+    windows_volume_on_disk: bool,
+    sector_size: u32,
+    disk_size: u64,
+    start: u64,
+    len: u64,
+    head: &[u8],
+    container: bool,
+) -> std::result::Result<(), &'static str> {
     let sector = u64::from(sector_size);
     if sector == 0 || len == 0 {
         return Err("the range to write is empty");
@@ -235,7 +271,7 @@ pub fn check_write_range(
             }
             match entry.kind {
                 WriteKind::Hfs => {}
-                WriteKind::Data if head_is_writable(head, len) => {}
+                WriteKind::Data if container || head_is_writable(head, len) => {}
                 WriteKind::Data => {
                     return Err("this partition does not hold a volume Disk Atlas can write");
                 }
@@ -264,7 +300,7 @@ pub fn check_write_range(
             if start != 0 || len != disk_size {
                 return Err("a disk without a partition map can only be written as a whole");
             }
-            if !is_hfs_signature(signature) && !head_is_writable(head, len) {
+            if !container && !is_hfs_signature(signature) && !head_is_writable(head, len) {
                 return Err(
                     "the disk has no partition map and holds no volume Disk Atlas can write",
                 );
@@ -315,6 +351,20 @@ pub fn check_writable_with(
     len: u64,
     allow_apfs: bool,
 ) -> Result<()> {
+    check_writable_full(source, disk, volumes, start, len, allow_apfs, false)
+}
+
+/// [`check_writable_with`] for a range whose encrypted volume the host opened with its secret (`container`:
+/// see [`check_write_range_with`]).
+pub fn check_writable_full(
+    source: &dyn BlockSource,
+    disk: &Path,
+    volumes: &[VolumeEntry],
+    start: u64,
+    len: u64,
+    allow_apfs: bool,
+    container: bool,
+) -> Result<()> {
     let refuse = |reason: &'static str| Error::ReadOnly {
         reason: reason.into(),
     };
@@ -351,7 +401,7 @@ pub fn check_writable_with(
                     "macOS writes APFS disks itself: use Finder or diskutil, not Disk Atlas",
                 ));
             }
-            check_write_range(
+            check_write_range_with(
                 layout,
                 on_disk,
                 source.sector_size(),
@@ -359,6 +409,7 @@ pub fn check_writable_with(
                 start,
                 len,
                 &head,
+                container,
             )
         }
         None => {
@@ -372,7 +423,7 @@ pub fn check_writable_with(
             } else {
                 Vec::new()
             };
-            check_write_range(
+            check_write_range_with(
                 Layout::Bare { signature },
                 on_disk,
                 source.sector_size(),
@@ -380,6 +431,7 @@ pub fn check_writable_with(
                 start,
                 len,
                 &head,
+                container,
             )
         }
     };
@@ -482,6 +534,128 @@ mod tests {
         assert!(check(&overlapping, false, 512 * 64, 512 * 1000).is_err());
         let twice = [hfs(512 * 64, 512 * 1000), hfs(512 * 64, 512 * 1000)];
         assert!(check(&twice, false, 512 * 64, 512 * 1000).is_err());
+    }
+
+    #[test]
+    fn an_encrypted_container_is_writable_only_by_its_own_signature() {
+        // Y4 C6: a LUKS or Core Storage volume on a disk, whole or in a data partition, is a volume
+        // with a writer inside; bytes that look like neither are not.
+        let mut luks = vec![0u8; HEAD_LEN];
+        luks[..6].copy_from_slice(b"LUKS\xba\xbe");
+        luks[6..8].copy_from_slice(&[0, 2]);
+        let mut core_storage = vec![0u8; HEAD_LEN];
+        core_storage[8..10].copy_from_slice(&1u16.to_le_bytes());
+        core_storage[10..12].copy_from_slice(&0x0010u16.to_le_bytes());
+        core_storage[88..90].copy_from_slice(b"CS");
+        let noise = vec![0x5Au8; HEAD_LEN];
+        for head in [&luks, &core_storage] {
+            assert!(head_is_writable(head, DISK));
+            assert_eq!(
+                check_write_range(
+                    Layout::Bare { signature: [0, 0] },
+                    false,
+                    SS,
+                    DISK,
+                    0,
+                    DISK,
+                    head
+                ),
+                Ok(())
+            );
+            let one = [MapEntry {
+                start: 512 * 64,
+                len: 512 * 1000,
+                kind: WriteKind::Data,
+                truncated: false,
+            }];
+            assert_eq!(
+                check_write_range(
+                    Layout::Map(&one),
+                    false,
+                    SS,
+                    DISK,
+                    512 * 64,
+                    512 * 1000,
+                    head
+                ),
+                Ok(())
+            );
+        }
+        assert!(!head_is_writable(&noise, DISK));
+        assert!(
+            check_write_range(
+                Layout::Bare { signature: [0, 0] },
+                false,
+                SS,
+                DISK,
+                0,
+                DISK,
+                &noise
+            )
+            .is_err()
+        );
+        // A volume the host opened with its secret (VeraCrypt has no signature): the content test is
+        // skipped and nothing else is.
+        let one = |kind| {
+            [MapEntry {
+                start: 512 * 64,
+                len: 512 * 1000,
+                kind,
+                truncated: false,
+            }]
+        };
+        let proven = |layout: Layout<'_>, windows, s, l| {
+            check_write_range_with(layout, windows, SS, DISK, s, l, &noise, true)
+        };
+        assert_eq!(
+            proven(
+                Layout::Map(&one(WriteKind::Data)),
+                false,
+                512 * 64,
+                512 * 1000
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            proven(Layout::Bare { signature: [0, 0] }, false, 0, DISK),
+            Ok(())
+        );
+        // Still refused: a system, reserved or unknown partition type, a range that is not exactly the
+        // partition or the whole map-less disk, a Windows volume on the disk, a damaged map.
+        assert!(
+            proven(
+                Layout::Map(&one(WriteKind::Other)),
+                false,
+                512 * 64,
+                512 * 1000
+            )
+            .is_err()
+        );
+        assert!(
+            proven(
+                Layout::Map(&one(WriteKind::Data)),
+                false,
+                512 * 64,
+                512 * 500
+            )
+            .is_err()
+        );
+        assert!(
+            proven(
+                Layout::Map(&one(WriteKind::Data)),
+                true,
+                512 * 64,
+                512 * 1000
+            )
+            .is_err()
+        );
+        assert!(proven(Layout::Bare { signature: [0, 0] }, false, 512, DISK - 512).is_err());
+        assert!(proven(Layout::Damaged, false, 0, DISK).is_err());
+        // The Core Storage partition type is a data partition: the content decides.
+        assert_eq!(
+            write_kind(&PartitionType::Gpt(Guid::CORE_STORAGE)),
+            WriteKind::Data
+        );
     }
 
     #[test]
