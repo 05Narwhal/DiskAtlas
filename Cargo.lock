@@ -520,14 +520,14 @@ dependencies = [
 
 [[package]]
 name = "atlas-affs"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
 ]
 
 [[package]]
 name = "atlas-apfs"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "aes 0.9.4",
  "atlas-fs-core",
@@ -541,7 +541,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-archive"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
  "compcol",
@@ -550,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-bitlocker"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
  "atlas-luks",
@@ -560,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-btrfs"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
  "blake2",
@@ -572,11 +572,11 @@ dependencies = [
 
 [[package]]
 name = "atlas-casefold"
-version = "26.1.0-a"
+version = "26.1.1-a"
 
 [[package]]
 name = "atlas-corestorage"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
  "atlas-luks",
@@ -586,7 +586,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-cramfs"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
  "miniz_oxide 0.8.9",
@@ -594,14 +594,14 @@ dependencies = [
 
 [[package]]
 name = "atlas-dc42"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
 ]
 
 [[package]]
 name = "atlas-dmg"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
  "atlas-hfsplus",
@@ -616,14 +616,14 @@ dependencies = [
 
 [[package]]
 name = "atlas-dsstore"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "atlas-exfat"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fat",
  "atlas-fs-core",
@@ -631,7 +631,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-ext"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-casefold",
  "atlas-fs-core",
@@ -640,7 +640,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-f2fs"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-casefold",
  "atlas-fs-core",
@@ -651,14 +651,14 @@ dependencies = [
 
 [[package]]
 name = "atlas-fat"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
 ]
 
 [[package]]
 name = "atlas-fs-core"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "sha2 0.11.1",
  "thiserror 2.0.21",
@@ -666,7 +666,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-hfs"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
  "atlas-hfsplus",
@@ -674,7 +674,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-hfsplus"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
  "lzfse_rust",
@@ -683,7 +683,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-iso9660"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fat",
  "atlas-fs-core",
@@ -691,14 +691,14 @@ dependencies = [
 
 [[package]]
 name = "atlas-littlefs"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
 ]
 
 [[package]]
 name = "atlas-luks"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "aes 0.9.4",
  "argon2",
@@ -715,14 +715,14 @@ dependencies = [
 
 [[package]]
 name = "atlas-ntfs"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
 ]
 
 [[package]]
 name = "atlas-optical"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
  "libc",
@@ -731,14 +731,14 @@ dependencies = [
 
 [[package]]
 name = "atlas-partition"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
 ]
 
 [[package]]
 name = "atlas-qcow2"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
  "miniz_oxide 0.8.9",
@@ -747,7 +747,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-sparsebundle"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-dmg",
  "atlas-fs-core",
@@ -755,7 +755,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-squashfs"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
  "lz4_flex",
@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-udf"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
  "atlas-iso9660",
@@ -775,14 +775,14 @@ dependencies = [
 
 [[package]]
 name = "atlas-vdi"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
 ]
 
 [[package]]
 name = "atlas-veracrypt"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "aes 0.9.4",
  "argon2",
@@ -803,14 +803,14 @@ dependencies = [
 
 [[package]]
 name = "atlas-vhd"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
 ]
 
 [[package]]
 name = "atlas-vmdk"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
  "flate2",
@@ -818,7 +818,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-xfs"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
  "zstd",

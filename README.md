@@ -108,12 +108,12 @@ It writes `dist\disk-atlas-setup.exe`.
 
 ## The libraries
 
-The format engines are published separately on crates.io, so other projects can use them without the app.
-The ones with large read and write engines (NTFS, APFS, HFS and HFS+, FAT, exFAT, XFS, Btrfs, UDF and DMG) and
-every crate new in 26.1.0-a are `GPL-3.0-or-later`; the shared traits and the small readers
-(`atlas-fs-core`, `atlas-partition`, `atlas-iso9660`, the virtual disk crates, `atlas-luks`,
-`atlas-bitlocker`, `atlas-sparsebundle`) stay `MIT OR Apache-2.0`. Releases published before 26.1.0-a
-keep the licence they were published under.
+The format engines are published separately on crates.io, so other projects can use them without the app. They carry one of two licences, chosen per crate (the full table is in [docs/atlas-crates-licences.md](docs/atlas-crates-licences.md)):
+
+- **`MIT OR Apache-2.0`**: the shared traits (`atlas-fs-core`), partition maps, virtual disk and image formats, the encrypted-volume readers and the small filesystem readers. Use them anywhere.
+- **`MPL-2.0`**: the large filesystem engines with writers (NTFS, APFS, HFS and HFS+, FAT, exFAT, ext, XFS, Btrfs, F2FS, ISO 9660, UDF, optical drives) and the Apple image formats (DMG, sparse bundles). Use them in any project, closed source included; changes to the MPL files themselves have to be shared.
+
+Releases published before 26.1.1-a keep the licence they were published under.
 
 | Crate | Reads |
 |---|---|
@@ -161,5 +161,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Security problems: [SECURITY.md](SECURIT
 Copyright (C) 2026 Julian A. Loy.
 
 Disk Atlas is free software under the **GNU General Public License v3.0 or later**; see
-[LICENSE](LICENSE). The `atlas-*` libraries are `GPL-3.0-or-later` or `MIT OR Apache-2.0`, as the section above lists. Bundled programs and their
+[LICENSE](LICENSE). The `atlas-*` libraries are `MIT OR Apache-2.0` or `MPL-2.0`, as the section above lists. Bundled programs and their
 licences are listed in [THIRD-PARTY.md](THIRD-PARTY.md).

@@ -207,7 +207,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-corestorage"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
  "atlas-luks",
@@ -217,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-cramfs"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
  "miniz_oxide 0.8.9",
@@ -261,7 +261,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-ext"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
 ]
@@ -345,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-squashfs"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
  "lz4_flex",
@@ -372,7 +372,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-veracrypt"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "aes",
  "argon2",

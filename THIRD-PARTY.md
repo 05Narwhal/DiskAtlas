@@ -35,4 +35,4 @@ one from the address below and check it against a SHA-256 pinned in `tools/depen
 The Rust crates compiled into the binaries are listed, with exact versions, in `Cargo.lock`, and
 each one's licence is in its `Cargo.toml` on crates.io. All are compatible with GPL-3.0-or-later
 (MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0, Unicode and similar). The format readers Disk Atlas
-publishes itself, the `atlas-*` crates, are `MIT OR Apache-2.0`.
+publishes itself, the `atlas-*` crates, are `MIT OR Apache-2.0` or `MPL-2.0`, per crate (`docs/atlas-crates-licences.md`).

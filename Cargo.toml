@@ -28,77 +28,77 @@ disk-atlas-lib = { path = "crates/lib" }
 disk-atlas-libarchive-sys = { path = "crates/libarchive-sys" }
 
 # Core traits and types of the filesystem readers (K1: extracted from the engine; crate lives outside this repo).
-atlas-fs-core = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-fs-core" }
+atlas-fs-core = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-fs-core" }
 # HFS+ and HFSX reader (K1: extracted from the engine; crate lives outside this repo).
-atlas-hfsplus = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-hfsplus" }
+atlas-hfsplus = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-hfsplus" }
 # FAT12, FAT16 and FAT32 reader (K2: extracted from the engine; crate lives outside this repo).
-atlas-fat = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-fat" }
+atlas-fat = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-fat" }
 # exFAT reader (K2: extracted from the engine; crate lives outside this repo).
-atlas-exfat = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-exfat" }
+atlas-exfat = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-exfat" }
 # ISO 9660 with Joliet and Rock Ridge reader (K2: extracted from the engine; crate lives outside this repo).
-atlas-iso9660 = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-iso9660" }
+atlas-iso9660 = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-iso9660" }
 # UDF reader (K2: extracted from the engine; crate lives outside this repo).
-atlas-udf = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-udf" }
+atlas-udf = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-udf" }
 # Optical drives: the MMC commands, burning, the emulated drive (Y4 F7; lives outside this repo). The engine reads a drive's write features for the burner flag; F8 burns with it.
-atlas-optical = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-optical" }
+atlas-optical = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-optical" }
 # NTFS reader (K2: extracted from the engine; crate lives outside this repo).
-atlas-ntfs = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-ntfs" }
+atlas-ntfs = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-ntfs" }
 # Btrfs reader (K2: extracted from the engine; crate lives outside this repo).
-atlas-btrfs = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-btrfs" }
+atlas-btrfs = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-btrfs" }
 # XFS reader (K2: extracted from the engine; crate lives outside this repo).
-atlas-xfs = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-xfs" }
+atlas-xfs = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-xfs" }
 # Classic HFS reader (K2: extracted from the engine; crate lives outside this repo).
-atlas-hfs = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-hfs" }
+atlas-hfs = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-hfs" }
 # APFS reader (K2: extracted from the engine; crate lives outside this repo).
-atlas-apfs = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-apfs" }
+atlas-apfs = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-apfs" }
 # Partition map reader (GPT, MBR, APM) (K3: extracted from the engine; crate lives outside this repo).
-atlas-partition = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-partition" }
+atlas-partition = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-partition" }
 # UDIF .dmg reader and property lists (K3: extracted from the engine; crate lives outside this repo).
-atlas-dmg = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-dmg" }
+atlas-dmg = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-dmg" }
 # Sparse bundle and sparse image readers (K3: extracted from the engine; crate lives outside this repo).
-atlas-sparsebundle = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-sparsebundle" }
+atlas-sparsebundle = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-sparsebundle" }
 # DiskCopy 4.2 reader (K3: extracted from the engine; crate lives outside this repo).
-atlas-dc42 = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-dc42" }
+atlas-dc42 = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-dc42" }
 # VHD and VHDX readers (K3: extracted from the engine; crate lives outside this repo).
-atlas-vhd = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-vhd" }
+atlas-vhd = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-vhd" }
 # VMDK reader (K3: extracted from the engine; crate lives outside this repo).
-atlas-vmdk = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-vmdk" }
+atlas-vmdk = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-vmdk" }
 # VDI reader (K3: extracted from the engine; crate lives outside this repo).
-atlas-vdi = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-vdi" }
+atlas-vdi = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-vdi" }
 # qcow2 reader and writer (Y4 E6: rule 10; crate lives outside this repo).
-atlas-qcow2 = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-qcow2" }
+atlas-qcow2 = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-qcow2" }
 # cpio, ar, CAB, LHA and StuffIt archive readers (Y4 E7: rule 10; crate lives outside this repo).
-atlas-archive = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-archive" }
+atlas-archive = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-archive" }
 # LUKS1 and LUKS2 reader (K3: extracted from the engine; crate lives outside this repo).
-atlas-luks = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-luks" }
+atlas-luks = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-luks" }
 # BitLocker reader (K3: extracted from the engine; crate lives outside this repo).
-atlas-bitlocker = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-bitlocker" }
+atlas-bitlocker = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-bitlocker" }
 # .DS_Store reader and writer, with the Trash put-back records (Y3 S4: rule 10; crate lives outside this repo).
-atlas-dsstore = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-dsstore" }
+atlas-dsstore = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-dsstore" }
 
 # ext2/3/4 reader (Y4 E0: our own, replacing the patched ext4-view; GPL-3.0-or-later, Julian
 # 2026-12-02; crate lives outside this repo).
-atlas-ext = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-ext" }
+atlas-ext = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-ext" }
 
 # Core Storage reader: FileVault 2 and Mac OS Extended (Encrypted) volumes (Y4 C3: rule 10, GPL-3.0-or-later;
 # crate lives outside this repo).
-atlas-corestorage = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-corestorage" }
+atlas-corestorage = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-corestorage" }
 # VeraCrypt and TrueCrypt volumes: header unlock, every cipher and cascade, hidden volumes, the decrypting device (Y4 C5). GPL-3.0-or-later.
-atlas-veracrypt = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-veracrypt" }
+atlas-veracrypt = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-veracrypt" }
 
 # cramfs reader and encoder (Y4 B5: rule 10, GPL-3.0-or-later; crate lives outside this repo).
-atlas-cramfs = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-cramfs" }
+atlas-cramfs = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-cramfs" }
 
 # littlefs reader and writer (Y4 B6: rule 10, GPL-3.0-or-later; crate lives outside this repo).
-atlas-littlefs = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-littlefs" }
+atlas-littlefs = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-littlefs" }
 # Amiga OFS and FFS reader (Y4 B6: rule 10, GPL-3.0-or-later; crate lives outside this repo).
-atlas-affs = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-affs" }
+atlas-affs = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-affs" }
 
 # SquashFS reader (Y4 B5: rule 10, GPL-3.0-or-later; crate lives outside this repo).
-atlas-squashfs = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-squashfs" }
+atlas-squashfs = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-squashfs" }
 
 # F2FS reader (Y4 X5: rule 10, GPL-3.0-or-later; crate lives outside this repo).
-atlas-f2fs = { version = "26.1.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-f2fs" }
+atlas-f2fs = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-f2fs" }
 
 # UI framework. Pinned exactly: the GPUI API changes between releases.
 gpui = "=0.2.2"
