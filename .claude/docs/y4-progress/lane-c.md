@@ -291,3 +291,13 @@ State found: HEAD `40eca98` (= `dev`), the four `atlas-*-y4c` worktrees clean; C
 - **The decide** (e1214121156f96, recommended "Keep refusing unmapped writes, hand-check line"): build it from the papers on synthetic volumes with libfvde as the only outside reader (it does not use the free tree, so it cannot judge it; only a Mac's First Aid could), or keep refusing. **The baseline holds either way and was checked:** `Volume::write_refusal` refuses a volume whose map has a hole or stops short ("part of this volume is not mapped to disk yet, and Disk Atlas does not map new space"; test `a_write_across_a_hole_in_the_map_writes_nothing`, plus `unmapped_and_split_segments` in the crate's `tests.rs`); the crate's 27 tests pass with the throwaway test removed again.
 - If Julian says **build**, the advisor's order stands: re-serialise the samples' current generation byte for byte first (checksums included), then the new objects; the new generation durable before the `write_at` that needed it returns; clear copies updated one at a time so the old map stays valid at every cut; large extents (the log is finite); keep every other C4 refusal; crash cuts that include "HFS+ journal committed, Core Storage generation not".
 
+**Julian's answer (e1214121156f96): "Keep refusing unmapped writes, hand-check line".** So C7 is closed as a refusal: a Core Storage volume whose map has a hole or stops short of `lv.size` stays read-only for writing, with the existing message ("part of this volume is not mapped to disk yet, and Disk Atlas does not map new space"), tested at the crate. No code changed in this unit (design and progress notes only). The design's §3.4 builder, the "Done when" list and the metadata-parser fuzz extension are not built; if a public sample with unmapped space or a Mac to verify against ever appears, the C7 lines in "Changes during build" are the starting point.
+
+Gates: no code changed; `cargo test --lib` in `atlas-corestorage-y4c` 27 passed, 4 ignored, tree clean.
+
+**Open.**
+- missing: writes into a logical range the map does not map (thin or partly converted volumes) stay refused, the mapping of new space is not built; Julian chose to keep refusing -> Julian e1214121156f96
+- unverified: a Mac's own view of Core Storage volumes written by C4 (Disk Utility First Aid, mount on macOS; Julian has no Mac, so this is for whoever can) and of any volume with unmapped space (never written here) -> hand-check
+
+NEXT: Z (lane C has no unit after C7; LANE-DONE follows once Z's checks are on `dev`)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
