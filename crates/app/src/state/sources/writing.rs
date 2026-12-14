@@ -4028,6 +4028,27 @@ macOS will unmount the disk.",
             let mut note = vec![0; source.len() as usize];
             source.read_at(0, &mut note).unwrap();
             assert_eq!(note, b"hello through the app");
+            // Locked again, then unlocked through a fresh mount (the stale-unlocker case): what the app
+            // wrote is there.
+            let fresh = FreshMount {
+                target: target.clone(),
+                container: Some(if encryption == Encryption::Luks {
+                    Content::Luks
+                } else {
+                    Content::CoreStorage
+                }),
+            };
+            let unlocker = fresh_unlocker(&fresh, None, &cache).expect("a fresh unlocker");
+            let fs = unlocker.unlock(secret).expect("unlocks again");
+            let dir = fs
+                .lookup(fs.root(), "Written by Disk Atlas")
+                .unwrap()
+                .expect("the folder after a fresh unlock");
+            let node = fs.lookup(dir, "big.bin").unwrap().expect("the file");
+            let source = fs.open(node, disk_atlas_lib::fs::Stream::Data).unwrap();
+            let mut again = vec![0; big.len()];
+            source.read_at(0, &mut again).unwrap();
+            assert!(again == big, "{file}: the big file differs after a fresh unlock");
             println!(
                 "{file}: wrote 24 MiB in {:.0} ms ({:.0} MiB/s), read it in {:.0} ms ({:.0} MiB/s)",
                 wrote.as_secs_f64() * 1e3,
@@ -4288,5 +4309,46 @@ macOS will unmount the disk.",
         let mut got = vec![0u8; note.len()];
         source.read_at(0, &mut got).unwrap();
         assert_eq!(got, note);
+
+        // The row's own path after "Turn writing off": a fresh mount (new cache key), then the unlock.
+        let cache = Arc::new(disk_atlas_lib::io::cache::ChunkCache::new(1 << 24));
+        let fresh = FreshMount {
+            target: target.clone(),
+            container: Some(Content::Apfs),
+        };
+        let unlocker = fresh_unlocker(&fresh, None, &cache).expect("a fresh unlocker");
+        let fs = unlocker.unlock("apfs-TEST").expect("unlocks again");
+        let dir = fs
+            .lookup(fs.root(), "Written by Disk Atlas")
+            .unwrap()
+            .expect("the folder after a fresh unlock");
+        let file = fs.lookup(dir, "note.txt").unwrap().expect("the file");
+        let source = fs.open(file, disk_atlas_lib::fs::Stream::Data).unwrap();
+        let mut again = vec![0u8; note.len()];
+        source.read_at(0, &mut again).unwrap();
+        assert_eq!(again, note);
+    }
+
+    /// A volume locked again whose disk cannot be mounted afresh has no unlocker: "Unlock…" then says
+    /// "The disk could not be read again" and never serves the stale unlocker's blocks.
+    #[test]
+    fn a_fresh_mount_of_a_disk_that_cannot_be_read_gives_no_unlocker() {
+        let cache = Arc::new(disk_atlas_lib::io::cache::ChunkCache::new(1 << 20));
+        for container in [Some(Content::Luks), Some(Content::CoreStorage), None] {
+            let fresh = FreshMount {
+                target: WriteTarget {
+                    path: PathBuf::from("Z:\\no\\such\\disk\\image.img"),
+                    group: SourceGroup::DiskImages,
+                    start: 0,
+                    len: 1 << 20,
+                    label: "Gone".into(),
+                    format: "",
+                    system: None,
+                    encryption: None,
+                },
+                container,
+            };
+            assert!(fresh_unlocker(&fresh, None, &cache).is_none());
+        }
     }
 }
