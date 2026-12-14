@@ -36,6 +36,8 @@ mod bin_fat_tests;
 pub mod bin_items;
 mod bin_linux;
 #[cfg(test)]
+mod bin_linux_writers_tests;
+#[cfg(test)]
 mod bin_udf_tests;
 mod bin_windows;
 #[cfg(test)]
