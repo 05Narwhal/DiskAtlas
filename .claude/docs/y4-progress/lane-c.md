@@ -299,5 +299,5 @@ Gates: no code changed; `cargo test --lib` in `atlas-corestorage-y4c` 27 passed,
 - missing: writes into a logical range the map does not map (thin or partly converted volumes) stay refused, the mapping of new space is not built; Julian chose to keep refusing -> Julian e1214121156f96
 - unverified: a Mac's own view of Core Storage volumes written by C4 (Disk Utility First Aid, mount on macOS; Julian has no Mac, so this is for whoever can) and of any volume with unmapped space (never written here) -> hand-check
 
-NEXT: Z (lane C has no unit after C7; LANE-DONE follows once Z's checks are on `dev`)
+LANE-DONE (lane C has no unit after C7; Z follows when every lane is done)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
