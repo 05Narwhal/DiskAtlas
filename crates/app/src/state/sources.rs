@@ -3460,6 +3460,12 @@ impl Sources {
         self.locked.retain(|(have, _)| *have != id);
         self.locked.push((id, unlocker));
         cx.emit(SourcesEvent::Changed);
+        // The windows that show the volume read "cannot read Unknown yet" until they are told it changed (as
+        // `relock` does): they now show "is encrypted" with its Unlock… button.
+        cx.emit(SourcesEvent::Replaced {
+            old: vec![id],
+            new: Some(id),
+        });
         cx.notify();
         self.ask_unlock(id, cx);
     }
