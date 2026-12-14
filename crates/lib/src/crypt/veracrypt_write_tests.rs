@@ -214,6 +214,82 @@ fn the_standard_operations_survive_a_cut_anywhere_under_veracrypt() {
     }
 }
 
+/// Y4 Z (the release bar, "VeraCrypt system"): the same cuts on the system-encrypted drive
+/// `c5-make-sysenc.py` made (`sys-abs.img`: an MBR drive, a FAT16 partition at 1 MiB, SHA-512, PIM 1,
+/// opened with `Options::system`). Every standard operation, cut anywhere in the three modes, leaves a
+/// drive that unlocks again, whose partition passes the inner checker and holds the old or the new
+/// files, and whose boot track, header and everything before the partition never changed.
+#[test]
+#[allow(clippy::print_stderr)]
+fn the_standard_operations_survive_a_cut_anywhere_on_a_system_encrypted_drive() {
+    if dir().is_none() {
+        return;
+    }
+    let system = Options {
+        system: true,
+        ..Options::default()
+    };
+    let bytes = image("sys-abs.img");
+    let plain_of = |image: &[u8]| -> std::result::Result<Vec<u8>, String> {
+        let plain = atlas_veracrypt::open(Arc::new(MemSource::new(image.to_vec())))
+            .map_err(|e| format!("open: {e}"))?
+            .unlock_source(&creds(), &system)
+            .map_err(|e| format!("unlock: {e}"))?;
+        let mut out = vec![0u8; plain.len() as usize];
+        plain
+            .read_at(0, &mut out)
+            .map_err(|e| format!("read: {e}"))?;
+        Ok(out)
+    };
+    let inner = Inner::Fat32;
+    let own = {
+        let fs = inner
+            .mount(Arc::new(MemSource::new(plain_of(&bytes).unwrap())))
+            .unwrap();
+        ops::top_names(fs.as_ref()).unwrap()
+    };
+    let mut cuts = 0;
+    for op in ops::standard(4096).into_iter().filter(|op| !op.heavy) {
+        let image = {
+            let t = Arc::new(MemTarget::new(bytes.clone()));
+            let fs = mount_veracrypt_writable(t.clone(), &creds(), &system, 0).unwrap();
+            op.prepare(fs.as_ref()).unwrap();
+            fs.writer().unwrap().close().unwrap();
+            drop(fs);
+            t.snapshot()
+        };
+        for &mode in &MODES {
+            let report = run_crash_cuts(
+                mode,
+                &mut || image.clone(),
+                &mut |device: Arc<dyn BlockTarget>| {
+                    let fs = mount_veracrypt_writable(device, &creds(), &system, 0)?;
+                    let result = op.run(fs.as_ref());
+                    let _ = fs.writer().map(|w| w.close());
+                    result
+                },
+                &mut |_, cut| {
+                    if cut[..1 << 20] != bytes[..1 << 20] {
+                        return Err(
+                            "the boot track, the header or the space before the partition changed"
+                                .into(),
+                        );
+                    }
+                    plain_of(cut).and_then(|p| judge_plain(inner, &op, &own, p))
+                },
+            )
+            .unwrap();
+            assert!(
+                report.is_clean(),
+                "system drive {} {mode:?}: {report}",
+                op.name
+            );
+            cuts += report.points.len();
+        }
+    }
+    eprintln!("{cuts} cuts on a system-encrypted drive, every one judged clean");
+}
+
 /// `problem` (a `Debug`-printed check problem) is `baseline`'s complaint again: the same kind and, where the message
 /// starts with a count ("3485 FAT entries of ..."), the same text after the count and a count no larger.
 fn not_worse(baseline: &str, problem: &str) -> bool {

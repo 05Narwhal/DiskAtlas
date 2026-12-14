@@ -771,6 +771,13 @@ pub fn confirm_text_for(label: &str, found: &Preflight) -> (String, String) {
         VolumeKind::Amiga => confirm_text_amiga(label, found.unmount),
         VolumeKind::Hfs => confirm_text(label, found.journaled),
     };
+    if found.classic_hfs {
+        detail.push_str(
+            "\n\nClassic HFS has no journal. If the power fails or the disk is removed while \
+             writing, the volume can be left damaged in a way that First Aid or fsck on a Mac \
+             cannot always repair.",
+        );
+    }
     if let Some(encryption) = found.encryption {
         detail.push_str("\n\n");
         detail.push_str(encryption.note());
@@ -845,6 +852,9 @@ pub struct Preflight {
     pub rebuild: Option<RebuildFormat>,
     /// What the image adds to the question: how a compressed or signed DMG is saved (Y4 F6).
     pub image_note: Option<String>,
+    /// The volume is classic HFS, which has no journal and can be left unrepairable by a cut
+    /// (Julian accepted that limit, e1214144610ea3): the question says so.
+    pub classic_hfs: bool,
 }
 
 /// Opens the disk or image at `path` for reading, as the app first did. Blocking.
@@ -960,6 +970,7 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
     if target.format == "HFS" {
         // Classic HFS has no journal.
         found.journaled = Some(false);
+        found.classic_hfs = true;
         return found;
     }
     let Ok(source) = open_disk_read(&target.path, target.group, helper) else {
@@ -3535,6 +3546,17 @@ macOS will unmount the disk.",
             },
         );
         assert!(hfs.contains("recovered by the journal"));
+        assert!(!hfs.contains("cannot always repair"));
+        // Classic HFS says what a cut can leave.
+        let (_, classic) = confirm_text_for(
+            "Old Mac",
+            &Preflight {
+                journaled: Some(false),
+                classic_hfs: true,
+                ..Preflight::default()
+            },
+        );
+        assert!(classic.contains("no journal") && classic.contains("cannot always repair"));
     }
 
     #[test]

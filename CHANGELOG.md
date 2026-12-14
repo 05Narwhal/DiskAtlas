@@ -43,6 +43,7 @@ platform and the repository opened.
 
 ### Known problems
 
+- Classic HFS has no journal: a power cut while Disk Atlas writes one can leave a volume that Apple's `fsck.hfs` cannot always repair (it repaired 153 of 168 test cuts). The app says so before writing.
 - The writers have not been tried on a Mac, and burning is refused on macOS; no real burner was available for testing (the burn code ran against an emulated drive).
 - Windowed video can still show a rare repeated picture; it comes from the way GPUI presents frames.
 - Windows on Arm and Linux arm64 are not built. macOS packages are built only by the release
