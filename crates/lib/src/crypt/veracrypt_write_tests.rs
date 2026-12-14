@@ -268,7 +268,17 @@ fn the_standard_operations_survive_a_cut_anywhere_on_a_system_encrypted_drive() 
                     let _ = fs.writer().map(|w| w.close());
                     result
                 },
-                &mut |_, cut| {
+                &mut |after, cut| {
+                    // With `Y4_Z_SYS_CUTS=<folder>`: a sample of the cut drives, for the outside
+                    // mapping (`veracrypt --mount-options=system`, then `fsck.fat`).
+                    if let Ok(dir) = std::env::var("Y4_Z_SYS_CUTS")
+                        && ["create-empty", "rename-in-place", "many-files"].contains(&op.name)
+                        && [0, 2, 5, 9].contains(&after)
+                    {
+                        std::fs::create_dir_all(&dir).expect("dump folder");
+                        std::fs::write(format!("{dir}/sys-{}-{mode:?}-{after}.img", op.name), cut)
+                            .expect("dump");
+                    }
                     if cut[..1 << 20] != bytes[..1 << 20] {
                         return Err(
                             "the boot track, the header or the space before the partition changed"
