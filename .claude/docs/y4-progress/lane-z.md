@@ -148,3 +148,10 @@ Julian's answer to e1214153321e36 was "Drive the screens and write the docs firs
 - unverified: every other `hand-check` row of the ledger (all of `hand-check.md`) -> hand-check
 
 LANE-DONE (waits for Julian's answer to e12141602264eb; the answer comes to this session)
+
+## Z3, session 4 (2026-12-14, pane y4-f): Julian chose "Publish" (`e12141602264eb`); publishing in progress, handed to the next account
+
+- **Done:** `create-github-repos.sh` created 10 of the 14 new crate repos and pushed the 20 existing ones, then GitHub said "too many repositories, too quickly" (still refused on a retry). Left: `atlas-picker`, `-qcow2`, `-squashfs`, `-veracrypt`. The website `main` is pushed (`c4d78ad`); nothing deployed yet. The app is not pushed or tagged.
+- **crates.io:** 9 of 34 were online when the first run died with the session (it was in a 429 wait on `atlas-ext`, "try again after 15:21 GMT"). A detached run was started 16:2x local (pid 20332, hidden Git bash, log `X:\disk-atlas-testing\y4-z\publish-all.log` and `.err`). It skips what is online and waits 11 minutes on each rate limit. If it is dead (no `bash.exe` running `publish-all.sh`), re-run `bash publish-all.sh` in `Libraries\Rust`.
+- **Still to do, in order:** (1) wait until all 34 crates read 200 at `https://crates.io/api/v1/crates/<crate>/26.1.0-a`; (2) re-run `create-github-repos.sh` for the last 4 repos; (3) the app's `Cargo.toml` has 32 `path = "X:/..."` dependencies, which GitHub CI cannot resolve: drop the `path` parts once the crates are online, keep local development working with a gitignored `.cargo/config.toml` `[patch.crates-io]`, check `cargo check --workspace`, commit; (4) push `dev`, tag `v26.1.0-beta` (the tag must equal `Cargo.toml`'s version; the workflow makes a DRAFT release, read it and publish by hand); (5) website production deploy (`vercel --prod` from `Websites\Vite\disk-atlas-website`).
+- Nothing was yanked or deleted besides the script's own yank of old `0.1.0` versions.
