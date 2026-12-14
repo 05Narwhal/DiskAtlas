@@ -778,10 +778,11 @@ Done, evidence:
 - **Gates**: crate `cargo test --all-features` 51 unit tests + doctest (the 7 crash tests take 156 s of that), `cargo test --doc`, clippy `--all-targets --all-features -D warnings` and `--lib` with no features clean, fmt clean; `atlas-casefold` and `atlas-ext` as above. App: `cargo test -p disk-atlas-lib --lib -- f2fs writable` 33 pass (a new test through the app's writer: a name put in a casefold folder is read by its other spellings, an equal name is refused, `check` is clean, reopened it reads back), workspace clippy `--all-targets --all-features -D warnings` clean, fmt clean, `graphify update .` run. `confirm_text_f2fs` says nothing about casefold, so no text changed; `writable.rs` comment updated.
 - Test images: `y4-x\x9` keeps scripts and logs (`guest-*.sh`, `run-*.sh`, `fsck-dir.sh`, `fuzz-x9.sh`); the images were deleted. Fixtures in the crate: `x9-casefold.pack.zst` (75 KB, 1514 kernel-hashed names) and `x9-long.pack.zst`.
 
+**Fix now (Julian, e12141310173c9): ext4 at the fold limit, measured.** Kali 7.2.15 in QEMU, an indexed ext4 casefold folder (400 fillers, `debugfs htree_dump` shows the index): names with a fold of 248 to 256 bytes and 254 and 255 capital `B` were created and found by their lower-case spelling, so ext4 hashes the whole fold with no 255-byte fallback, which is what `atlas-ext` does; `e2fsck -fn` clean. The F2FS rule is F2FS-only. Script and result in `y4-x\x9\ext`, note in `lane-e.md` and the design note.
+
 **Open.**
 - unverified: a name put into a casefold folder in the running window (New, Rename, paste); the engine and the app's writer are tested, no new UI -> hand-check
 - unverified: `lsattr` shows the index flag (`I`, i_flags 0x1000) on every folder the kernel makes and not on the ones we make (also before X9); the kernel and `fsck.f2fs` accept our folders and write in them, no effect found -> hand-check
-- unverified: ext4 may hash a name whose fold reaches its own limit as written, as F2FS does at 255 bytes; untested in `atlas-ext` (the note is in `lane-e.md`) -> Z
 
 ```
 NEXT: Z (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit Z)
