@@ -5351,7 +5351,12 @@ impl Explorer {
             // Browsable sources are never in this state.
             Availability::Browsable => state,
             Availability::Unsupported { format } => state.child(state_message(
-                format!("Disk Atlas cannot read {format} yet").into(),
+                if format.as_ref() == "Unknown" {
+                    "Disk Atlas does not recognise this volume".to_string()
+                } else {
+                    format!("Disk Atlas cannot read {format} yet")
+                }
+                .into(),
                 Some(label),
                 &colors,
             )),
