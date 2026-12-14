@@ -114,3 +114,38 @@ fn the_freedesktop_bin_works_on_the_f2fs_writer() {
     assert_eq!(read(&again, "My Docs/a long name to bin.txt"), b"first");
     assert!(at(&again, "My Docs/gone.txt").is_none());
 }
+
+/// A file copied into a folder that compresses is written in the kernel's cluster format through the
+/// app's writer and reads back equal; the volume is clean afterwards (Y4 X8).
+#[test]
+fn a_file_put_in_a_compressing_folder_is_written_compressed() {
+    let target = Arc::new(MemTarget::new(
+        atlas_f2fs::test_image::load("x5-lz4").head(usize::MAX),
+    ));
+    let fs = atlas_f2fs::mount_writable(target.clone()).unwrap();
+    let folder = at(&fs, "c").unwrap();
+    let text: Vec<u8> = b"a line that compresses well, again and again\n"
+        .iter()
+        .copied()
+        .cycle()
+        .take(200_000)
+        .collect();
+    put(&fs, folder, "copied.txt", &text);
+    // The volume's own free count keeps the blocks a cluster saves reserved (as the kernel does), so the
+    // proof is in the bytes: 4 400 copies of the line would be on the disk if it were written plain.
+    let line: &[u8] = b"a line that compresses well, again and again\na line that";
+    let on_disk = target
+        .snapshot()
+        .windows(line.len())
+        .filter(|w| *w == line)
+        .count();
+    assert!(
+        on_disk < 200,
+        "{on_disk} copies of the line on the disk: it was not compressed"
+    );
+    assert_eq!(read(&fs, "c/copied.txt"), text);
+    assert!(fs.writer().unwrap().check().unwrap().is_clean());
+    fs.writer().unwrap().close().unwrap();
+    let again = atlas_f2fs::mount(target).unwrap();
+    assert_eq!(read(&again, "c/copied.txt"), text);
+}

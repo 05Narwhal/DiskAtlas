@@ -95,9 +95,10 @@ pub const WRITERS: &[WriterRow] = &[
         experimental_note: None,
     },
     // Y4 X6: the Linux kernel mounts what the writer leaves read-write and fsck.f2fs accepts it,
-    // also after a write cut off at any point (the checkpoint pack is the commit). Volumes the
-    // kernel did not unmount, casefold folders, compressed and encrypted files, and volumes of
-    // more than 2 TiB, several segments per section, zoned or several devices stay read-only.
+    // also after a write cut off at any point (the checkpoint pack is the commit). Y4 X8: files in
+    // a folder that compresses are written as the kernel does (LZO, LZ4, zstd, LZO-RLE clusters).
+    // Volumes the kernel did not unmount, casefold folders, encrypted and released-compressed
+    // files, and several segments per section, zoned or several devices stay read-only.
     WriterRow {
         format: "F2FS",
         content: Content::F2fs,

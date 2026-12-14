@@ -6,7 +6,7 @@
 |---|---|---|---|
 | **F** FAT, exFAT, platforms, Apple images, burning | `.worktrees/y4-f` / `y4-f-fat` | writers §1–§4 (shared pieces, FAT, exFAT), §9 (Linux and macOS devices), §10 (burning, `atlas-optical`); crypto §5 (BitLocker To Go), §7 (DMG and sparse writing); `tools/y4/` | F0 F1 F2 F3 F4 F5 F6 F7 F8 |
 | **E** ext, qcow2, archives | `.worktrees/y4-e` / `y4-e-ext` | writers §5 (ext2/3/4, `atlas-ext`); crypto §8 (qcow2), §9 (archive readers) | E0 E1 E2 E3 E4 E5 E6 E7 |
-| **X** XFS, UDF, F2FS | `.worktrees/y4-x` / `y4-x-xfs` | writers §6 (XFS), §7 (UDF, with VAT and sparable), §8.1 (F2FS) | X0 X1 X2 X3 X4 X7 X5 X6 X8 |
+| **X** XFS, UDF, F2FS | `.worktrees/y4-x` / `y4-x-xfs` | writers §6 (XFS), §7 (UDF, with VAT and sparable), §8.1 (F2FS) | X0 X1 X2 X3 X4 X7 X5 X6 X8 X9 |
 | **B** Btrfs and the small formats | `.worktrees/y4-b` / `y4-b-btrfs` | writers §8.2 (Btrfs), §8.3 (SquashFS, cramfs), §8.4 (littlefs, AFFS) | B0 B1 B2 B3 B4 B5 B6 B7 |
 | **C** encryption | `.worktrees/y4-c` / `y4-c-crypt` | crypto §1–§4, §6 (APFS Encrypted, Mac OS Extended Encrypted, LUKS write, VeraCrypt, the unlock sheet) | C0 C1 C2 C3 C4 C5 C6 C7 |
 | **U** the app | `.worktrees/y4-u` / `y4-u-app` | app §1–§14 (Julian's fixes, Storage, Columns, `atlas-picker`, the website) | U1 U2 U3 U4 U5 U6 U7 U8 U9 |
@@ -60,7 +60,7 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: <medium | high>
 | `Websites\Vite\disk-atlas-website` | U (U9), then Z (the release text) | nobody else |
 | `tools/y4/` | F | others add images to the queue and scripts under their own `X:\disk-atlas-testing\y4-<lane>\` |
 
-Order inside lanes: **F**: F0, then F1 (first to `dev`: every writer lane's first engine commit rebases on it), then F2…F7, then F8 (after X7 and B5 are on `dev`). **E**: E0 needs nothing; E1 after F1 is on `dev`. **X**: X0 needs nothing; X1 after F1; X7 right after X4 (F8 needs it), then X5, X6, X8. **B**: B0 needs nothing; B1 after F1; B7 after B4 (last in the lane). **C**: C0, C1 need nothing; C2 after C1; C4 after C3; C7 after C4 (last in the lane). F7, F8, X7, X8, B7 and C7 come from Julian's limits review (`design/y4-limits.md`). **U**: none waits on another lane. F0's WSL tools are needed by E0, X0, B0 and C0's checks: they install what they need themselves if F0 is not done (as root, noted).
+Order inside lanes: **F**: F0, then F1 (first to `dev`: every writer lane's first engine commit rebases on it), then F2…F7, then F8 (after X7 and B5 are on `dev`). **E**: E0 needs nothing; E1 after F1 is on `dev`. **X**: X0 needs nothing; X1 after F1; X7 right after X4 (F8 needs it), then X5, X6, X8, X9 (X9, casefold writing for F2FS, was added after Julian's "Build it after X8", 2026-12-14). **B**: B0 needs nothing; B1 after F1; B7 after B4 (last in the lane). **C**: C0, C1 need nothing; C2 after C1; C4 after C3; C7 after C4 (last in the lane). F7, F8, X7, X8, B7 and C7 come from Julian's limits review (`design/y4-limits.md`). **U**: none waits on another lane. F0's WSL tools are needed by E0, X0, B0 and C0's checks: they install what they need themselves if F0 is not done (as root, noted).
 
 ## Start prompts
 
@@ -96,6 +96,7 @@ The lanes run on `tools/lanes` with `tools/y4/plan.psd1`. **Y4 setup (before the
 | X5 | F2FS reader (new `atlas-f2fs`) | writers §8.1 | high |
 | X6 | F2FS writer (checkpoints, NAT, SIT, node and data segments; compressed files refused until X8) | writers §8.1 | high |
 | X8 | F2FS compressed files written in the cluster format (LZO, LZ4, zstd, LZO-RLE) | writers §8.1 "X8" | high |
+| X9 | Casefold folders written in F2FS: the Unicode fold moves into a shared `atlas-casefold` crate (lane E's `atlas-ext` has it for ext4), the F2FS name hash measured in QEMU, then names written inside casefold folders (Julian, e1213233218896: "Build it after X8") | writers §8.1 (X6 refused them) | high |
 | **B0** | Measurements: Btrfs defaults (free-space tree, `no-holes`, csum types), SquashFS and cramfs variants, littlefs and ADF images | writers §8 | medium |
 | B1 | Btrfs copy-on-write tree writer: node edits, splits, merges, checksums (after F1) | writers §8.2 | high |
 | B2 | Btrfs extent tree, back-references, free-space tree, chunk allocation | writers §8.2 | high |

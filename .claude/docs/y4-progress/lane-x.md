@@ -738,3 +738,28 @@ Done:
 NEXT: X8 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X8)
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## X8: F2FS compressed files written, `atlas-f2fs` (2026-12-14), done
+The previous X8 session ended without a hand-off. Its work was committed (`9b0da38`: clusters of LZO, LZ4, zstd and LZO-RLE, inheritance from the folder, node slots aligned to whole clusters) plus uncommitted work (threaded LZO, crash-cut scenarios for compressed files, a wider fuzz entry, a one-line `writable.rs` comment); I kept all of it, regenerated every image from the current code and ran the outside checks again. Crate `main` = `y4-x` = **`1923a76`** (fast-forwarded); no trailer in any commit of either repo. Advisor: moment 1 was the previous session's, **moment 3 was the call before this commit**; its three blockers (the app test could not tell compressed from plain, the kernel had not read an overwritten or multi-batch file, the README's LZO-RLE line) are done below.
+
+Done, evidence:
+- **Writer**: a file created in a folder with the compression flag inherits flag, algorithm, level and cluster size; every whole cluster is compressed and kept plain when it does not shrink by a block (LZO-RLE clusters are verified by decoding with the reader's decoder); overwrite, link, remove, rename, attributes and xattrs work on compressed files; a released compressed file is refused. LZO and LZO-RLE clusters are compressed on several threads (batches of about 1 MiB a thread, at most 16).
+- **Found by measuring (a real bug I nearly shipped)**: the kernel keeps the blocks a cluster saves *reserved*; the checkpoint's valid count of a compressed file is about its length. A "relax the up-front check, a file that compresses fits" change produced a volume with 9539 valid blocks on 7168 user blocks: **`fsck.f2fs --dry-run` rc 0, our `check()` clean, and the kernel refused the mount** ("Wrong valid_user_blocks"). Reverted: the up-front length check stays as for plain files; a test pins a refused over-long file and a clean volume after it. (Lesson: only the kernel read-back caught it; `fsck.f2fs` dry-run did not.)
+- **Kernel read-back** (Kali 7.2.15 in QEMU, `qemu-x8-3.sh`, read-write mount, sha256 of every file, then its own writes, then `fsck.f2fs`): the four algorithms each read **41 engine-written files equal** (sizes 0 to 9 MiB, text, noise, mixed, every cluster-size neighbour) and **7 overwritten files equal** (bigger, smaller, noise, empty, and a 17 MiB file that crosses the threaded batches); `fsck.f2fs` rc 0 after the kernel's writes in all eight runs. Volumes with cluster sizes 2^2 to 2^8 are in the crate's tests (read back by our reader).
+- **Crash cuts**: `run_crash_cuts` scenarios for compressed files on all four algorithms (create 20 000 to 300 000 bytes, overwrite grow and shrink, remove, mode; three cut modes): every cut opens, `check()`s clean and holds the tree from before or after. **`fsck.f2fs --dry-run` rc 0 on all 203 kept images** (every distinct checkpoint-header pair of every operation, compressed and plain) and on the 24 engine-written volumes.
+- **Fuzz**: `f2fs_write` (now also the lz4, zstd and lzo-rle volumes and files to 150 000 bytes), WSL, **621 s, 3908 runs, no finding**, on the engine as committed in `6211bb6`; the later engine commits changed only the preflight back to `9b0da38`'s and tests.
+- **Speed (rule 11, rule 5)**, release build, one file in memory: LZ4 text 2022 MB/s, mixed 794; zstd text 1376, mixed 426; LZO text 465, mixed 134 (threaded); LZO-RLE text 568, mixed 135. `how_fast_a_compressed_file_is_written` (`--ignored`) prints them.
+- **Gates**: crate `cargo test --all-features` 45 + doctest (193 s), clippy `--all-targets --all-features -D warnings` and `--lib` with no features clean, fmt clean. App: clippy `--workspace --all-targets --all-features -D warnings` clean (the one warning is `proc-macro-error2`'s future-incompat note), fmt clean, `cargo test -p disk-atlas-lib --lib f2fs` 4 pass, among them `a_file_put_in_a_compressing_folder_is_written_compressed` (the app's writer, the bytes on disk hold under 200 of the 4400 copies a plain file would; the volume's free count cannot tell, see above).
+- Crate README and CHANGELOG updated (LZO-RLE zero runs are read, which the README had wrong); `y4-writers.md` has the X8 block; `writable.rs` comment on the F2FS row.
+- **X9 added** (Julian, e1213233218896 "Build it after X8"): casefold folders written in F2FS, with the fold moved into a shared `atlas-casefold` crate; in `y4-lanes.md` (Units table, lane table, order) and `tools/y4/plan.psd1` (units list and `X9 = 'high'`). It needs `qemu-run.sh`, `/root/y4-x/kernel` and `f2fs\casefold*.img`, which are kept.
+- Test images: `x8\` (`cuts*`, `out*`, meas images) and `x6\` images deleted (scripts and logs stay); `y4-x\` is still 229 GB before that, mostly x3 (77 GB), x7 (32 GB), outside (16 GB), x2, xfs: they are other units' and F8's references, not touched.
+
+**Open.**
+- missing: casefold folders are refused for writing; built by X9 (the fold into `atlas-casefold`, the F2FS name hash measured in QEMU, writing inside casefold folders) -> X9
+- unverified: the normal (not compact) checkpoint summary layout, zoned and several-device volumes (refused for writing; no kernel image of them exists, as the X6 entry says) -> hand-check
+- unverified: a file pasted into a compressing folder in the running window (the app's writer is tested through `bin_f2fs_tests.rs`; no new UI) and Restore from the Bin on an F2FS volume -> hand-check
+
+```
+NEXT: X9 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane X -Unit X9)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
