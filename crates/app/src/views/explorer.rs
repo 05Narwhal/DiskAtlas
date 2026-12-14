@@ -5937,7 +5937,6 @@ impl Render for Explorer {
             .children(self.spread_overlay(window, cx))
             .children(toast_view)
             .child(self.compress_sheet.clone())
-            .child(self.unlock_sheet.clone())
             .when(icons, |area| {
                 // Measures the width the tiles flow in; a change draws the next frame again.
                 let width = self.grid_width.clone();
@@ -5976,7 +5975,10 @@ impl Render for Explorer {
             )
             .children(unavailable.as_ref().map(|availability| {
                 self.render_unavailable(availability, volume_label.clone(), colors, cx)
-            }));
+            }))
+            // Last, so it draws above the empty-state text of a locked or unreadable volume (the text sat on
+            // top of the sheet's buttons when the card grew, found driving a VeraCrypt system drive).
+            .child(self.unlock_sheet.clone());
 
         let list_area: AnyElement = if columns_on {
             self.render_strip(list_area, window, cx)
