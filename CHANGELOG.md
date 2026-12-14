@@ -11,13 +11,18 @@ platform and the repository opened.
 
 ### Added
 
-- **Disks Windows cannot read:** HFS, HFS+ and HFSX, APFS, ext2/3/4, Btrfs and XFS, alongside NTFS,
-  FAT12/16/32, exFAT, ISO 9660 (Joliet, Rock Ridge) and UDF. Partition maps: GPT, MBR and Apple
-  Partition Map. Journals are replayed in memory; nothing is written.
-- **Disk images opened without mounting:** DMG (UDIF), sparse images and sparse bundles, Disk Copy
-  4.2, VHD and VHDX, VMDK, VDI and raw images.
-- **Encrypted volumes:** BitLocker and LUKS1/LUKS2, unlocked with a password or recovery key.
-- **Archives as folders:** ZIP, TAR, 7z and RAR.
+- **Disks Windows cannot read, and their writers:** HFS, HFS+ and HFSX, APFS, ext2/3/4, Btrfs, XFS and F2FS,
+  alongside NTFS, FAT12/16/32, exFAT, UDF, littlefs, Amiga FFS/OFS, SquashFS and cramfs; ISO 9660 (Joliet,
+  Rock Ridge) is read only. Partition maps: GPT, MBR and Apple Partition Map. Disk Atlas reads and writes
+  these itself, with no drivers: writing needs an explicit Enable writing and a confirmation, every writer
+  was checked against the format's own tools on images it wrote, and a journal or intent log is kept right
+  at every point of a crash.
+- **Disk images opened without mounting:** DMG (UDIF, written compressed too), sparse images and sparse
+  bundles, qcow2, Disk Copy 4.2, VHD and VHDX, VMDK, VDI and raw images.
+- **Encrypted volumes:** BitLocker and BitLocker To Go, LUKS1/LUKS2, VeraCrypt and TrueCrypt, APFS Encrypted
+  and Mac OS Extended (Journaled, Encrypted), unlocked with a password or recovery key and written through.
+- **Burning:** a UDF disc on a CD, DVD or Blu-ray burner (Windows and Linux), only when you press Burn.
+- **Archives as folders:** ZIP, TAR, 7z, RAR, cpio, ar, CAB, LHA and StuffIt.
 - **Quick Look** (Space): images, video and audio with subtitles, PDFs, text and code, Markdown, CSV,
   Office documents and 3D models, with a full-screen mode.
 - **Instant search** over whole drives from a name index built in the background and saved between
@@ -38,7 +43,7 @@ platform and the repository opened.
 
 ### Known problems
 
-- Foreign filesystems and images are read-only; the writers are not built yet.
+- The writers have not been tried on a Mac, and burning is refused on macOS; no real burner was available for testing (the burn code ran against an emulated drive).
 - Windowed video can still show a rare repeated picture; it comes from the way GPUI presents frames.
 - Windows on Arm and Linux arm64 are not built. macOS packages are built only by the release
   workflow and have not been run by the author.

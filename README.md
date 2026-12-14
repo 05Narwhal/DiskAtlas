@@ -32,11 +32,14 @@ with [GPUI](https://www.gpui.rs/), and it reads the formats itself instead of re
 
 | Kind | Formats | Read | Write |
 |---|---|---|---|
-| Filesystems | HFS, HFS+, HFSX, APFS, NTFS, FAT12/16/32, exFAT, ext2/3/4, Btrfs, XFS, ISO 9660, UDF | yes | not yet |
+| Filesystems | HFS, HFS+, HFSX, APFS, NTFS, FAT12/16/32, exFAT, ext2/3/4, XFS, Btrfs, UDF, F2FS, littlefs, Amiga FFS/OFS, SquashFS, cramfs | yes | yes, by Disk Atlas's own writers (SquashFS and cramfs are rebuilt when you apply the changes) |
+| Filesystems, read only | ISO 9660 (Joliet, Rock Ridge) | yes | no (burn a UDF disc instead) |
+| Optical discs | CD-R/RW, DVD-R/RW/+R/+RW, BD-R/RE | yes | burn on Windows and Linux with a button press; refused on macOS |
 | Partition maps | GPT, MBR, Apple Partition Map | yes | not yet |
-| Disk images | DMG (UDIF), sparse image, sparse bundle, Disk Copy 4.2, VHD, VHDX, VMDK, VDI, raw | yes | not yet |
-| Encryption | BitLocker, LUKS1, LUKS2 | yes, with your key | no |
-| Archives | ZIP, TAR, 7z, RAR | yes | no |
+| Disk images | DMG (UDIF, compressed too), sparse image, sparse bundle, qcow2 | yes | yes |
+| Disk images, read only | Disk Copy 4.2, VHD, VHDX, VMDK, VDI, raw | yes | not yet |
+| Encryption | BitLocker and BitLocker To Go, LUKS1/2, VeraCrypt and TrueCrypt (system volumes too), APFS Encrypted, Mac OS Extended (Journaled, Encrypted) | yes, with your key | yes, through the unlocked volume |
+| Archives | ZIP, TAR, 7z, RAR, cpio, ar, CAB, LHA, StuffIt | yes | no |
 | Your own computer's files | whatever your system uses | yes | yes: copy, move, rename, new folder, Recycle Bin, undo |
 
 **The write-safety rule.** Disk Atlas reads everything it can and writes wherever a format has a
@@ -105,20 +108,26 @@ It writes `dist\disk-atlas-setup.exe`.
 
 ## The libraries
 
-The format readers are published separately on crates.io under `MIT OR Apache-2.0`, so other
-projects can use them without the app:
+The format engines are published separately on crates.io, so other projects can use them without the app.
+The ones with large read and write engines (NTFS, APFS, HFS and HFS+, FAT, exFAT, XFS, Btrfs, UDF and DMG) and
+every crate new in 26.1.0-a are `GPL-3.0-or-later`; the shared traits and the small readers
+(`atlas-fs-core`, `atlas-partition`, `atlas-iso9660`, the virtual disk crates, `atlas-luks`,
+`atlas-bitlocker`, `atlas-sparsebundle`) stay `MIT OR Apache-2.0`. Releases published before 26.1.0-a
+keep the licence they were published under.
 
 | Crate | Reads |
 |---|---|
 | [`atlas-fs-core`](https://crates.io/crates/atlas-fs-core) | the shared `BlockSource` and `FileSystem` traits, the error type |
 | [`atlas-hfs`](https://crates.io/crates/atlas-hfs), [`atlas-hfsplus`](https://crates.io/crates/atlas-hfsplus), [`atlas-apfs`](https://crates.io/crates/atlas-apfs) | Apple filesystems (HFS+ includes HFSX) |
 | [`atlas-ntfs`](https://crates.io/crates/atlas-ntfs), [`atlas-fat`](https://crates.io/crates/atlas-fat), [`atlas-exfat`](https://crates.io/crates/atlas-exfat) | Windows filesystems |
-| [`atlas-btrfs`](https://crates.io/crates/atlas-btrfs), [`atlas-xfs`](https://crates.io/crates/atlas-xfs) | Linux filesystems |
-| [`atlas-iso9660`](https://crates.io/crates/atlas-iso9660), [`atlas-udf`](https://crates.io/crates/atlas-udf) | optical discs |
+| [`atlas-ext`](https://crates.io/crates/atlas-ext), [`atlas-btrfs`](https://crates.io/crates/atlas-btrfs), [`atlas-xfs`](https://crates.io/crates/atlas-xfs), [`atlas-f2fs`](https://crates.io/crates/atlas-f2fs), [`atlas-casefold`](https://crates.io/crates/atlas-casefold) | Linux filesystems and the case folding they share |
+| [`atlas-squashfs`](https://crates.io/crates/atlas-squashfs), [`atlas-cramfs`](https://crates.io/crates/atlas-cramfs), [`atlas-littlefs`](https://crates.io/crates/atlas-littlefs), [`atlas-affs`](https://crates.io/crates/atlas-affs) | small and embedded filesystems |
+| [`atlas-iso9660`](https://crates.io/crates/atlas-iso9660), [`atlas-udf`](https://crates.io/crates/atlas-udf), [`atlas-optical`](https://crates.io/crates/atlas-optical) | optical discs and burners |
 | [`atlas-partition`](https://crates.io/crates/atlas-partition) | GPT, MBR, APM |
 | [`atlas-dmg`](https://crates.io/crates/atlas-dmg), [`atlas-sparsebundle`](https://crates.io/crates/atlas-sparsebundle), [`atlas-dc42`](https://crates.io/crates/atlas-dc42) | Apple disk images |
 | [`atlas-vhd`](https://crates.io/crates/atlas-vhd), [`atlas-vmdk`](https://crates.io/crates/atlas-vmdk), [`atlas-vdi`](https://crates.io/crates/atlas-vdi) | virtual machine disks |
-| [`atlas-bitlocker`](https://crates.io/crates/atlas-bitlocker), [`atlas-luks`](https://crates.io/crates/atlas-luks) | encrypted volumes |
+| [`atlas-bitlocker`](https://crates.io/crates/atlas-bitlocker), [`atlas-luks`](https://crates.io/crates/atlas-luks), [`atlas-veracrypt`](https://crates.io/crates/atlas-veracrypt), [`atlas-corestorage`](https://crates.io/crates/atlas-corestorage) | encrypted volumes |
+| [`atlas-qcow2`](https://crates.io/crates/atlas-qcow2), [`atlas-archive`](https://crates.io/crates/atlas-archive), [`atlas-picker`](https://crates.io/crates/atlas-picker) | qcow2 images, old archive formats, native file pickers |
 
 Every reader treats the bytes on disk as hostile: lengths, offsets and counts are checked before
 use, parsers return errors instead of panicking, and each has fuzz targets.
@@ -152,5 +161,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Security problems: [SECURITY.md](SECURIT
 Copyright (C) 2026 Julian A. Loy.
 
 Disk Atlas is free software under the **GNU General Public License v3.0 or later**; see
-[LICENSE](LICENSE). The `atlas-*` libraries are `MIT OR Apache-2.0`. Bundled programs and their
+[LICENSE](LICENSE). The `atlas-*` libraries are `GPL-3.0-or-later` or `MIT OR Apache-2.0`, as the section above lists. Bundled programs and their
 licences are listed in [THIRD-PARTY.md](THIRD-PARTY.md).

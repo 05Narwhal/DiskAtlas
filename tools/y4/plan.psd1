@@ -27,19 +27,19 @@
     LaneOrder = @('F', 'E', 'X', 'B', 'C', 'U')
     Lanes     = @{
         F = @{ Branch = 'y4-f-fat';    Units = @('F0', 'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8') }
-        E = @{ Branch = 'y4-e-ext';    Units = @('E0', 'E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7') }
+        E = @{ Branch = 'y4-e-ext';    Units = @('E0', 'E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7', 'E8', 'E9') }
         X = @{ Branch = 'y4-x-xfs';    Units = @('X0', 'X1', 'X2', 'X3', 'X4', 'X7', 'X5', 'X6', 'X8', 'X9') }  # X7 right after X4: F8 needs it
         B = @{ Branch = 'y4-b-btrfs';  Units = @('B0', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7') }
-        C = @{ Branch = 'y4-c-crypt';  Units = @('C0', 'C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7') }
+        C = @{ Branch = 'y4-c-crypt';  Units = @('C0', 'C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8') }
         U = @{ Branch = 'y4-u-app';    Units = @('U1', 'U2', 'U3', 'U4', 'U5', 'U6', 'U7', 'U8', 'U9') }
     }
     Final     = @{ Units = @('Z', 'Z2', 'Z3'); Pane = 'F' }
     Effort    = @{
         F0 = 'medium'; F1 = 'high'; F2 = 'high'; F3 = 'high'; F4 = 'high'; F5 = 'high'; F6 = 'high'; F7 = 'high'; F8 = 'high'
-        E0 = 'high'; E1 = 'high'; E2 = 'high'; E3 = 'high'; E4 = 'high'; E5 = 'high'; E6 = 'high'; E7 = 'medium'
+        E0 = 'high'; E1 = 'high'; E2 = 'high'; E3 = 'high'; E4 = 'high'; E5 = 'high'; E6 = 'high'; E7 = 'medium'; E8 = 'high'; E9 = 'high'
         X0 = 'medium'; X1 = 'high'; X2 = 'high'; X3 = 'high'; X4 = 'high'; X5 = 'high'; X6 = 'high'; X7 = 'high'; X8 = 'high'; X9 = 'high'
         B0 = 'medium'; B1 = 'high'; B2 = 'high'; B3 = 'high'; B4 = 'high'; B5 = 'high'; B6 = 'high'; B7 = 'high'
-        C0 = 'medium'; C1 = 'high'; C2 = 'high'; C3 = 'high'; C4 = 'high'; C5 = 'high'; C6 = 'high'; C7 = 'high'
+        C0 = 'medium'; C1 = 'high'; C2 = 'high'; C3 = 'high'; C4 = 'high'; C5 = 'high'; C6 = 'high'; C7 = 'high'; C8 = 'high'
         U1 = 'high'; U2 = 'high'; U3 = 'medium'; U4 = 'high'; U5 = 'high'; U6 = 'high'; U7 = 'high'; U8 = 'high'; U9 = 'medium'
         Z = 'high'; Z2 = 'high'; Z3 = 'high'
     }

@@ -87,6 +87,8 @@ The lanes run on `tools/lanes` with `tools/y4/plan.psd1`. **Y4 setup (before the
 | E5 | The operations, links, xattrs and ACLs, `check`, the app row, `ext_write` fuzz target | writers §5.6 | high |
 | E6 | `atlas-qcow2`: read and write qcow2 v2/v3 | crypto §8 | high |
 | E7 | `atlas-archive`: cpio, ar, cab, lha, StuffIt readers in the archive layer | crypto §9 | medium |
+| E8 | **Added by Z (2026-12-14), a release-bar failure of F's sparse bundle, run in lane E's pane (F's pane is Z's).** `atlas-sparsebundle` (sibling worktree `atlas-sparsebundle-y4e`): a crash-cut model for a folder of band files (every write, rename and delete in order, the three `CutMode`s), cut tests for every operation kind through the bundle writer with our check clean after each, a `sparsebundle_write` fuzz target and 10 minutes of it in WSL; `release.md`'s sparse bundle row must read PASS | crypto §7, `release.md` | high |
+| E9 | **Added by Z (2026-12-14), release-bar failures of the Y3 writers, run in lane E's pane.** Classic HFS (`atlas-hfs`): crash cuts for every operation kind in the three modes, our check and `fsck.hfs` clean after each (none is recorded); NTFS (`atlas-ntfs`): the existing cut images (create, root push-down, remove, rename, overwrite, compressed, sparse, journal) through `chkdsk` on the admin queue (`tools/y4/check-win.ps1`), and `ntfsfix -n`. Z runs the 10-minute `hfs_write`, `hfsplus_write` and `ntfs_write` fuzz itself. `release.md`'s HFS and NTFS rows must read PASS | `release.md`, x9 and Y3 progress | high |
 | **X0** | Measurements: XFS v5 defaults (reflink, rmapbt, finobt, bigtime), UDF 1.02–2.60 from mkudffs and Windows, F2FS layouts | writers §6.1, §7, §8.1 | medium |
 | X1 | XFS space: AG headers, free-space B+trees, AGFL, rmapbt and refcountbt upkeep (after F1) | writers §6.2 | high |
 | X2 | XFS inodes, inode B+trees, block maps, directories in every form, xattrs | writers §6.3 | high |
@@ -113,6 +115,7 @@ The lanes run on `tools/lanes` with `tools/y4/plan.psd1`. **Y4 setup (before the
 | C5 | LUKS1/2 write; VeraCrypt and TrueCrypt read and write, system-encryption volumes included (new `atlas-veracrypt`) | crypto §4 | high |
 | C6 | Every encrypted format in the app (unlock, Properties, Enable writing, lock on eject), driven | crypto §6 | high |
 | C7 | CoreStorage writes that need new mapped space (segment map and metadata generations), checked with `fvdemount` (after C4) | crypto §3.4 | high |
+| C8 | **Added by Z (2026-12-14), a release-bar failure.** VeraCrypt system volumes: crash cuts through `Options::system` for every operation kind in the three modes (only containers were cut: 1,483 cuts), our check and `veracrypt --text` clean after each; `release.md`'s VeraCrypt system row must read PASS | crypto §4, `release.md` | high |
 | **U1** | The SD card shown twice, the collapsed disk size | app §1, §2 | high |
 | U2 | Tabs: tear-off becomes a window seamlessly; a tab dragged onto another window's tab bar becomes a tab there | app §3, §4 | high |
 | U3 | The selected tab, the Settings sidebar hover, the Appearance icon, the list's horizontal scrollbar | app §5–§8 | medium |
