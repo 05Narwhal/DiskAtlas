@@ -115,6 +115,15 @@ fn big() -> Vec<u8> {
         .collect()
 }
 
+/// The number a problem message starts with ("11769 FAT entries ..."), 0 when it starts with none.
+fn leading_count(message: &str) -> u64 {
+    message
+        .split_whitespace()
+        .next()
+        .and_then(|word| word.parse().ok())
+        .unwrap_or(0)
+}
+
 const HELLO_1: &[u8] = b"first version, written through the device\n";
 const HELLO_2: &[u8] = b"second version: overwritten through /dev on Linux by Disk Atlas\n";
 
@@ -141,11 +150,11 @@ fn has_volume_check(content: &Content) -> bool {
     )
 }
 
-/// `leftover_ok`: the volume was made on an encrypted device whose decrypted bytes were noise before the
-/// maker ran (a LUKS volume over a zeroed file), and the maker leaves stale FAT entries in the clusters it
-/// does not use; the checker's `Leftover` findings are then tolerated (the outside checker is the judge),
-/// every other kind of problem is not.
-fn write_all(fs: &dyn FileSystem, has_check: bool, leftover_ok: bool) {
+/// `leftover_baseline`: the stale entries the volume already had before any write of ours. A volume made
+/// on an encrypted device whose decrypted bytes were noise before the maker ran (a LUKS volume over a
+/// zeroed file) keeps stale FAT entries in the clusters the maker does not use (the outside checker does not
+/// mind them); the check may then report that many `Leftover` entries or fewer, and no other kind of problem.
+fn write_all(fs: &dyn FileSystem, has_check: bool, leftover_baseline: Option<u64>) {
     let w = fs.writer().expect("mounted without a writer");
     let times = NewTimes::default();
     let mut go = |_| ControlFlow::Continue(());
@@ -187,10 +196,12 @@ fn write_all(fs: &dyn FileSystem, has_check: bool, leftover_ok: bool) {
     // A format without a writer-side check says Unsupported (see `has_volume_check`); any other answer must be clean.
     match w.check() {
         Ok(report) => assert!(
-            report
-                .problems
-                .iter()
-                .all(|problem| leftover_ok && problem.kind == crate::fs::ProblemKind::Leftover),
+            leftover_baseline.is_some_and(|baseline| {
+                report.problems.iter().all(|problem| {
+                    problem.kind == crate::fs::ProblemKind::Leftover
+                        && leading_count(&problem.message) <= baseline
+                })
+            }) || report.problems.is_empty(),
             "our check: {:?}",
             report.problems
         ),
@@ -227,7 +238,7 @@ fn y4_f5_every_writer_through_a_device() {
     if content == Content::Apfs {
         let container = writable::mount_apfs_writable(Arc::clone(&target)).unwrap();
         let volume = container.volume(0).unwrap();
-        write_all(&*volume, false, false);
+        write_all(&*volume, false, None);
         drop(volume);
         container.close().unwrap();
         let again = writable::mount_apfs_writable(target).unwrap();
@@ -237,7 +248,7 @@ fn y4_f5_every_writer_through_a_device() {
         return;
     }
     let fs = writable::mount_writable(Arc::clone(&target), content, 0).unwrap();
-    write_all(&*fs, has_volume_check(&content), false);
+    write_all(&*fs, has_volume_check(&content), None);
     drop(fs);
     drop(target);
     // Read back through a read-only open of the same device.
@@ -306,6 +317,21 @@ fn y4_c6_an_encrypted_volume_through_a_device() {
         head
     };
     let before = header_of(&dev);
+    // VeraCrypt keeps its headers in the first and the last 128 KiB of the volume (outer, hidden and backup).
+    let tail_of = |dev: &Path| {
+        let source = open(dev).unwrap();
+        let mut tail = vec![0u8; 128 << 10];
+        source
+            .read_at(start + len - (128 << 10), &mut tail)
+            .unwrap();
+        tail
+    };
+    let tail_before = tail_of(&dev);
+    let head_len = if kind == "veracrypt" {
+        128 << 10
+    } else {
+        64 << 10
+    };
     // A VeraCrypt volume has no signature: the caller proved the secret on a read view, so it says so.
     let open_dev = || -> Arc<dyn BlockTarget> {
         if kind == "veracrypt" {
@@ -343,21 +369,32 @@ fn y4_c6_an_encrypted_volume_through_a_device() {
         fs.info().format.unwrap_or("?")
     );
     // The volume as the container's maker left it, before any write of ours (what our check says of it).
-    if let Some(writer) = fs.writer() {
-        match writer.check() {
-            Ok(report) => eprintln!(
-                "C6: our check before writing: {} problems {:?}",
-                report.problems.len(),
-                report.problems.first()
-            ),
-            Err(e) => eprintln!("C6: our check before writing: {e}"),
-        }
+    let mut baseline = None;
+    if let Some(writer) = fs.writer()
+        && let Ok(report) = writer.check()
+        && !report.problems.is_empty()
+        && report
+            .problems
+            .iter()
+            .all(|problem| problem.kind == crate::fs::ProblemKind::Leftover)
+    {
+        let stale = report
+            .problems
+            .iter()
+            .map(|problem| leading_count(&problem.message))
+            .sum();
+        eprintln!("C6: the maker left {stale} stale entries before any write of ours");
+        baseline = Some(stale);
     }
-    write_all(&*fs, false, kind == "luks");
+    write_all(&*fs, false, baseline);
     drop(fs);
     assert!(
-        header_of(&dev)[..64 << 10] == before[..64 << 10],
+        header_of(&dev)[..head_len] == before[..head_len],
         "writing changed the container's header"
+    );
+    assert!(
+        kind != "veracrypt" || tail_of(&dev) == tail_before,
+        "writing changed the VeraCrypt backup headers"
     );
 
     // Opened again, unlocked again: everything is there.

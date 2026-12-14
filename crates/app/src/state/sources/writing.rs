@@ -154,6 +154,15 @@ pub fn experimental_on(cx: &App) -> bool {
         .is_some_and(|settings| settings.bool_of("experimental.enabled"))
 }
 
+impl WriteTarget {
+    /// True when the device's write guard cannot recognise this volume by a signature of its own and the
+    /// caller already proved the secret on a read-only view (Y4 C6): VeraCrypt volumes only. The helper
+    /// and the direct open are then told to skip the content test, and nothing else.
+    fn proven_container(&self) -> bool {
+        self.encryption == Some(Encryption::VeraCrypt)
+    }
+}
+
 /// Where the bytes of the volume `source` (on `disk`) are, for opening them for writing. `None`
 /// for anything that is not a writable volume of a device or image, and **always `None` for a
 /// disc**: it has no device path to open for writing; its change list is `disc.rs`'s, and the
@@ -1204,7 +1213,7 @@ fn open_target_bytes(
                 .ok_or_else(|| Error::unsupported("a disk path that is not text"))?;
             // A VeraCrypt volume has no signature the helper's guard could find: its secret opened it
             // (the caller proved that on a read-only view first), which the helper is told.
-            if target.encryption == Some(Encryption::VeraCrypt) {
+            if target.proven_container() {
                 Arc::new(session.open_device_writable_container(path, target.start, target.len)?)
             } else {
                 Arc::new(session.open_device_writable(path, target.start, target.len)?)
@@ -1434,7 +1443,7 @@ fn open_for_writing(
 #[cfg_attr(windows, allow(dead_code))]
 fn open_disk_direct(target: &WriteTarget) -> EngineResult<(Arc<dyn BlockTarget>, Vec<PathBuf>)> {
     let unmounted = unmount_for_writing(&target.path)?;
-    let opened = if target.encryption == Some(Encryption::VeraCrypt) {
+    let opened = if target.proven_container() {
         // No signature to find: the secret opened it (proved on a read-only view by the caller).
         device::open_writable_container(&target.path, target.start, target.len)
     } else {
@@ -4342,6 +4351,32 @@ macOS will unmount the disk.",
         let mut again = vec![0u8; note.len()];
         source.read_at(0, &mut again).unwrap();
         assert_eq!(again, note);
+    }
+
+    /// Y4 C6: only a VeraCrypt volume (no signature the device guard could find) asks the helper and the
+    /// direct open for the proven-container variant; the row's format "VeraCrypt" is what makes its
+    /// write target carry that encryption.
+    #[test]
+    fn only_a_veracrypt_target_asks_for_the_proven_container_open() {
+        let target = |encryption| WriteTarget {
+            path: PathBuf::from("/dev/sdb"),
+            group: SourceGroup::Disks,
+            start: 0,
+            len: 1 << 20,
+            label: "Vol".into(),
+            format: "FAT32",
+            system: None,
+            encryption,
+        };
+        assert_eq!(
+            Encryption::of_container("VeraCrypt"),
+            Some(Encryption::VeraCrypt)
+        );
+        assert!(target(Encryption::of_container("VeraCrypt")).proven_container());
+        for other in ["LUKS", "Core Storage", "APFS", "BitLocker"] {
+            assert!(!target(Encryption::of_container(other)).proven_container());
+        }
+        assert!(!target(None).proven_container());
     }
 
     /// A volume locked again whose disk cannot be mounted afresh has no unlocker: "Unlock…" then says
