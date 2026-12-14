@@ -235,4 +235,17 @@ State found: HEAD `5f52004` with one uncommitted file, `state/sources/writing.rs
 - **Properties › General names the cipher where the format fixes it** (`encryption_text`, test): "APFS, AES-XTS, unlocked" and "Core Storage, AES-XTS, unlocked". LUKS, VeraCrypt and BitLocker choose the cipher per volume and `LockedVolume` (in `atlas-fs-core`, F's) has no way to report it, so they still read "<format>, unlocked" (Open).
 - Not done this session (Open): the VeraCrypt system-drive entry, the window drives and light shots, large-file throughput, Linux device paths. The system drive needs a new kind of row (the decrypted partition of a whole drive passed with `Options { system: true }`), not a menu line.
 - Outside checkers not re-run: no write code changed; the images the two runs regenerated were not re-checked by WSL (session 1's and 2's checks stand for the same code).
-- Gates: `cargo fmt --all`, `cargo clippy -p disk-atlas --all-targets -- -D warnings` clean, `cargo test -p disk-atlas` see below.
+- Gates: `cargo fmt --all`, `cargo clippy -p disk-atlas --all-targets -- -D warnings` clean, `cargo test -p disk-atlas` **1486 passed**, 19 ignored (need images).
+
+**Open.**
+- missing: VeraCrypt **system drive** in the app: a row for the decrypted partition of a whole drive (`Options { system: true }`, header at drive sector 62; `fresh_unlocker` and `open_veracrypt_for_writing` pass `Options::default()` today), an entry on the disk row's menu, the confirmation naming a Windows system partition; test on C5's `sysenc/` images -> C6
+- missing: the window driven for LUKS, Core Storage (incl. "Use recovery key"), APFS Encrypted and BitLocker (unlock, Lock, Enable writing, Turn writing off, Unlock again, wrong-password state); only VeraCrypt was driven -> C6
+- missing: light-theme screenshots of the unlock and Enable writing sheets per variant; the hidden-volume field and keyfile picker in the window -> C6
+- missing: the cipher of LUKS, VeraCrypt and BitLocker volumes in Properties (design §6): needs a defaulted `LockedVolume::cipher()` in `atlas-fs-core` (F's shared piece) with `atlas-luks`, `atlas-bitlocker` and `VeraCryptLocked` filling it, or an app-side map filled where each unlocker is built; a shared-trait change is a request to F -> C6 (decide the route; advisor first)
+- unverified: throughput through the window with a large file or a real disk for every encrypted format (24 MiB image copies only) -> C6
+- missing: the encrypted formats on Linux device paths through WSL loop devices (as F5 drove its disks) -> C6; macOS: no Mac -> hand-check
+- unverified: the Linux and macOS builds of the new sidebar menu and sheet fields (Windows only built) -> hand-check
+- unverified: that the pre-write kept unlocker really serves stale blocks (only the fresh path is tested; one assert in the three ignored tests would show it) -> C6
+
+NEXT: C6 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane C -Unit C6)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
