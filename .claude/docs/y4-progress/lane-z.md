@@ -37,7 +37,7 @@ All six lane branches are already on `dev` (`git rev-list dev..<branch>` is 0 fo
 - unverified: the new extension rows (`format.rs`, `search/kind.rs`) were tested as tables, not seen in the running window (a `.cab`, a `.qcow2`, a `.sqfs` in a list with the open button) -> Z2
 - unverified: the F6 crates and `fs/bin` on the Apple targets are not type-checked in this session -> Z2
 - unverified: every `hand-check` row of the ledger, and the Z rows that need hardware, a Mac, Linux or Julian's eyes in motion (the whole of `hand-check.md`, including its known-limits section) -> hand-check
-- unverified: the three relicensed-crate commits and nine others were committed in the crates' `main` only; none is pushed or published (Publish waits for Julian's answer) -> Z2
+- unverified: the ten relicensing commits were made in the crates' `main` only; none is pushed or published (Publish waits for Julian's answer) -> Z2
 
 ```
 NEXT: Z2 (the manager relaunches; by hand: tools\y4\launch-lane.ps1 -Lane F -Unit Z2)
