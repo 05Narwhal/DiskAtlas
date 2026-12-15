@@ -769,7 +769,11 @@ pub fn sort_items(
     resource_fork: bool,
     folder_column: bool,
 ) -> Vec<MenuItem> {
-    let SortSpec { column, descending } = state.sort;
+    let SortSpec {
+        column,
+        descending,
+        folders_first,
+    } = state.sort;
     fn by(label: &'static str, on: bool, action: impl gpui::Action) -> MenuItem {
         MenuItem::action(label, action).checked(on)
     }
@@ -806,6 +810,8 @@ pub fn sort_items(
     out.push(MenuItem::Separator);
     out.push(MenuItem::action("Ascending", context::SortAscending).checked(!descending));
     out.push(MenuItem::action("Descending", context::SortDescending).checked(descending));
+    out.push(MenuItem::Separator);
+    out.push(MenuItem::action("Folders first", context::SortFoldersFirst).checked(folders_first));
     out
 }
 
@@ -944,6 +950,7 @@ mod tests {
         sort: SortSpec {
             column: SortColumn::Name,
             descending: false,
+            folders_first: false,
         },
         can_paste_files: false,
         show_hidden: false,
@@ -1363,6 +1370,8 @@ mod tests {
                 "  -",
                 "  Ascending*",
                 "  Descending",
+                "  -",
+                "  Folders first",
                 "-",
                 "New folder",
                 "-",
@@ -1425,6 +1434,7 @@ mod tests {
         state.sort = SortSpec {
             column: SortColumn::Size,
             descending: true,
+            ..SortSpec::default()
         };
         let got = lines(&build(
             &MenuTarget::ColumnHeader {
@@ -1443,7 +1453,9 @@ mod tests {
                 "Kind",
                 "-",
                 "Ascending",
-                "Descending*"
+                "Descending*",
+                "-",
+                "Folders first"
             ]
         );
     }

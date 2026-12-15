@@ -72,9 +72,11 @@ fn saved_sort(text: Option<&str>) -> SortSpec {
         Some("name") => SortColumn::Name,
         _ => return SortSpec::default(),
     };
+    let descending = words.next() == Some("desc");
     SortSpec {
         column,
-        descending: words.next() == Some("desc"),
+        descending,
+        folders_first: words.next() == Some("folders"),
     }
 }
 
@@ -254,7 +256,11 @@ impl WindowLayout {
         let text = if sort == SortSpec::default() {
             String::new()
         } else {
-            format!("{name} {}", if sort.descending { "desc" } else { "asc" })
+            format!(
+                "{name} {}{}",
+                if sort.descending { "desc" } else { "asc" },
+                if sort.folders_first { " folders" } else { "" }
+            )
         };
         Some(Write::Text(SORT_KEY, text))
     }
@@ -426,6 +432,7 @@ mod tests {
         let by_size = SortSpec {
             column: SortColumn::Size,
             descending: true,
+            ..SortSpec::default()
         };
         let writes = vec![
             a.set_mode(ViewMode::Icons).unwrap(),
@@ -436,6 +443,16 @@ mod tests {
         let c = WindowLayout::from_settings(&saved(&writes));
         assert_eq!(c.start_mode(), ViewMode::Icons);
         assert_eq!(c.start_sort(), by_size);
+        // "Folders first" is saved with the sort and off in a plain default.
+        let with_folders = SortSpec {
+            folders_first: true,
+            ..SortSpec::default()
+        };
+        let write = a.clone().set_sort(with_folders).unwrap();
+        assert_eq!(
+            WindowLayout::from_settings(&saved(&[write])).start_sort(),
+            with_folders
+        );
         // The map and the search-only columns are never a default.
         assert_eq!(a.set_mode(ViewMode::SpaceMap), None);
         assert_eq!(a.start_mode(), ViewMode::Icons);
@@ -447,7 +464,8 @@ mod tests {
             assert_eq!(
                 a.set_sort(SortSpec {
                     column,
-                    descending: false
+                    descending: false,
+                    ..SortSpec::default()
                 }),
                 None
             );

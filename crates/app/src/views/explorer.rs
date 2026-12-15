@@ -237,6 +237,7 @@ fn next_sort(current: SortSpec, clicked: SortColumn, in_results: bool) -> SortSp
     let ascending = |column| SortSpec {
         column,
         descending: false,
+        ..current
     };
     if current.column != clicked || clicked == SortColumn::Relevance {
         return ascending(clicked);
@@ -246,6 +247,7 @@ fn next_sort(current: SortSpec, clicked: SortColumn, in_results: bool) -> SortSp
         (_, descending) => SortSpec {
             column: clicked,
             descending: !descending,
+            ..current
         },
     }
 }
@@ -817,7 +819,7 @@ impl Explorer {
                 |this, _, event: &TransfersEvent, window, cx| match event {
                     TransfersEvent::Finished(done) => this.job_finished(done, window, cx),
                     // The Transfers window follows these.
-                    TransfersEvent::Show | TransfersEvent::Joined => {}
+                    TransfersEvent::Show | TransfersEvent::Joined | TransfersEvent::Busy => {}
                 },
             ),
             cx.subscribe_in(
@@ -1679,7 +1681,7 @@ impl Explorer {
         self.listing.update(cx, |listing, cx| {
             let spec = SortSpec {
                 column,
-                descending: listing.sort().descending,
+                ..listing.sort()
             };
             listing.set_sort(spec, cx);
         });
@@ -1690,6 +1692,17 @@ impl Explorer {
         self.listing.update(cx, |listing, cx| {
             let spec = SortSpec {
                 descending,
+                ..listing.sort()
+            };
+            listing.set_sort(spec, cx);
+        });
+        self.remember_sort(cx);
+    }
+
+    fn sort_folders_first(&mut self, cx: &mut Context<Self>) {
+        self.listing.update(cx, |listing, cx| {
+            let spec = SortSpec {
+                folders_first: !listing.sort().folders_first,
                 ..listing.sort()
             };
             listing.set_sort(spec, cx);
@@ -6194,6 +6207,9 @@ impl Render for Explorer {
             .on_action(cx.listener(|this, _: &context::SortDescending, _, cx| {
                 this.sort_direction(true, cx);
             }))
+            .on_action(cx.listener(|this, _: &context::SortFoldersFirst, _, cx| {
+                this.sort_folders_first(cx);
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 this.key_down(event, cx);
             }))
@@ -6413,7 +6429,11 @@ mod tests {
     }
 
     fn spec(column: SortColumn, descending: bool) -> SortSpec {
-        SortSpec { column, descending }
+        SortSpec {
+            column,
+            descending,
+            folders_first: false,
+        }
     }
 
     #[test]

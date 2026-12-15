@@ -1507,6 +1507,9 @@ pub enum TransfersEvent {
     Show,
     /// A job was queued.
     Joined,
+    /// A job has run for half a second: the Transfers window opens by itself only when the
+    /// "Show copies and moves" setting says window; with the bottom bar it stays shut.
+    Busy,
 }
 
 impl EventEmitter<TransfersEvent> for Transfers {}
@@ -2323,7 +2326,7 @@ impl Transfers {
             PermissionsChanged::announce(cx);
         }
         for _ in 0..ticked.show {
-            cx.emit(TransfersEvent::Show);
+            cx.emit(TransfersEvent::Busy);
         }
         if ticked.drained.finished {
             self.start_next(cx);

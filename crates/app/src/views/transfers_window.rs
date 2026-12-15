@@ -123,6 +123,12 @@ pub fn watch(transfers: &Entity<Transfers>, cx: &mut App) {
     cx.subscribe(transfers, |transfers, event: &TransfersEvent, cx| {
         match event {
             TransfersEvent::Show => show(transfers, cx),
+            TransfersEvent::Busy => {
+                if crate::state::settings::Settings::get(cx).choice_of("transfers_view") == "window"
+                {
+                    show(transfers, cx);
+                }
+            }
             // To the front when it is open; a new job never opens it.
             TransfersEvent::Joined => {
                 if let Some(handle) = open_window(cx) {

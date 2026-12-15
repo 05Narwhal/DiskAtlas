@@ -17,7 +17,7 @@
 //!
 //! The rules follow the app's folder listings (`state/order.rs`):
 //! browsable entries (folders and links to folders) first in both
-//! directions, then the column, with `descending` reversing only the column,
+//! directions when `folders_first` is set, then the column, with `descending` reversing only the column,
 //! then the name ascending. Names compare case-insensitively with digit runs
 //! as numbers, here over the index's folded bytes. A final tie-break on the
 //! entry number makes the order total, so the parallel unstable sort is
@@ -58,6 +58,7 @@ pub fn order_hits(
     hits: &Hits,
     by: HitOrder,
     descending: bool,
+    folders_first: bool,
     cancel: &AtomicBool,
 ) -> Option<Arc<[u32]>> {
     if cancel.load(atomic::Ordering::Relaxed) {
@@ -65,7 +66,7 @@ pub fn order_hits(
     }
     let columns = Columns::new(index);
     let mut entries = hits.by_entry().to_vec();
-    entries.par_sort_unstable_by(|&a, &b| columns.compare(by, descending, a, b));
+    entries.par_sort_unstable_by(|&a, &b| columns.compare(by, descending, folders_first, a, b));
     if cancel.load(atomic::Ordering::Relaxed) {
         return None;
     }
@@ -184,10 +185,19 @@ impl<'a> Columns<'a> {
             .then_with(|| self.name(self.names, a).cmp(self.name(self.names, b)))
     }
 
-    fn compare(&self, by: HitOrder, descending: bool, a: u32, b: u32) -> Ordering {
-        let first = self.browsable(b).cmp(&self.browsable(a));
-        if first != Ordering::Equal {
-            return first;
+    fn compare(
+        &self,
+        by: HitOrder,
+        descending: bool,
+        folders_first: bool,
+        a: u32,
+        b: u32,
+    ) -> Ordering {
+        if folders_first {
+            let first = self.browsable(b).cmp(&self.browsable(a));
+            if first != Ordering::Equal {
+                return first;
+            }
         }
         let column = match by {
             HitOrder::Name => self.by_name(a, b),
@@ -283,7 +293,7 @@ mod tests {
 
     fn ordered(index: &Index, by: HitOrder, descending: bool) -> Vec<String> {
         let never = AtomicBool::new(false);
-        order_hits(index, &all_hits(index), by, descending, &never)
+        order_hits(index, &all_hits(index), by, descending, true, &never)
             .unwrap()
             .iter()
             .map(|&e| index.name(e).to_owned())
@@ -539,11 +549,11 @@ mod tests {
                 &never,
             )
             .unwrap();
-        let up = order_hits(&index, &hits, HitOrder::Name, false, &never).unwrap();
-        let down = order_hits(&index, &hits, HitOrder::Name, true, &never).unwrap();
+        let up = order_hits(&index, &hits, HitOrder::Name, false, true, &never).unwrap();
+        let down = order_hits(&index, &hits, HitOrder::Name, true, true, &never).unwrap();
         assert_eq!(&up[..], [2, 4]);
         assert_eq!(&down[..], [2, 4]);
-        let by_size = order_hits(&index, &hits, HitOrder::Size, true, &never).unwrap();
+        let by_size = order_hits(&index, &hits, HitOrder::Size, true, true, &never).unwrap();
         assert_eq!(&by_size[..], [2, 4]);
     }
 
@@ -561,7 +571,7 @@ mod tests {
             HitOrder::Folder,
         ] {
             for descending in [false, true] {
-                let got = order_hits(&index, &hits, by, descending, &never).unwrap();
+                let got = order_hits(&index, &hits, by, descending, true, &never).unwrap();
                 assert_eq!(got.len(), hits.len());
                 for w in got.windows(2) {
                     let (a, b) = (index.entry(w[0]).unwrap(), index.entry(w[1]).unwrap());
@@ -592,7 +602,10 @@ mod tests {
                 // A strict order: every neighbour pair compares Less.
                 let columns = Columns::new(&index);
                 for w in got.windows(2) {
-                    assert_eq!(columns.compare(by, descending, w[0], w[1]), Ordering::Less);
+                    assert_eq!(
+                        columns.compare(by, descending, true, w[0], w[1]),
+                        Ordering::Less
+                    );
                 }
             }
         }
@@ -603,11 +616,11 @@ mod tests {
         let index = sample();
         let hits = all_hits(&index);
         let cancel = AtomicBool::new(true);
-        assert!(order_hits(&index, &hits, HitOrder::Name, false, &cancel).is_none());
+        assert!(order_hits(&index, &hits, HitOrder::Name, false, true, &cancel).is_none());
         let empty = Hits::default();
         let never = AtomicBool::new(false);
         assert!(
-            order_hits(&index, &empty, HitOrder::Size, false, &never)
+            order_hits(&index, &empty, HitOrder::Size, false, true, &never)
                 .unwrap()
                 .is_empty()
         );

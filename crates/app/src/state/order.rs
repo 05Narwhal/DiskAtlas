@@ -51,8 +51,11 @@ pub enum SortColumn {
 pub struct SortSpec {
     /// The column compared.
     pub column: SortColumn,
-    /// True to reverse the column comparison. Folders stay first either way.
+    /// True to reverse the column comparison. With `folders_first`, folders stay first either way.
     pub descending: bool,
+    /// True to list folders (and links to folders) before files. Off by default, so names and
+    /// dates sort truly mixed (Y5 Q1).
+    pub folders_first: bool,
 }
 
 impl Default for SortSpec {
@@ -61,6 +64,7 @@ impl Default for SortSpec {
         Self {
             column: SortColumn::Name,
             descending: false,
+            folders_first: false,
         }
     }
 }
@@ -170,8 +174,8 @@ pub fn starts_with_folded(name: &str, prefix: &str) -> bool {
 
 /// The row order for `spec`.
 ///
-/// Browsable entries (folders and links to folders) come first in both directions. Then the
-/// column: names naturally, dates and sizes (resource fork included) with "unknown" lowest, kinds
+/// With `folders_first`, browsable entries (folders and links to folders) come first in both
+/// directions. Then the column: names naturally, dates and sizes (resource fork included) with "unknown" lowest, kinds
 /// by their text.
 /// `descending` reverses only the column. Ties fall back to the name, ascending.
 #[cfg(test)]
@@ -206,9 +210,11 @@ pub fn compare_entries_sized(
     (a, kind_a, size_a): (&DirEntry<'_>, &str, Option<u64>),
     (b, kind_b, size_b): (&DirEntry<'_>, &str, Option<u64>),
 ) -> Ordering {
-    let folders_first = b.is_browsable().cmp(&a.is_browsable());
-    if folders_first != Ordering::Equal {
-        return folders_first;
+    if spec.folders_first {
+        let folders_first = b.is_browsable().cmp(&a.is_browsable());
+        if folders_first != Ordering::Equal {
+            return folders_first;
+        }
     }
     let column = match spec.column {
         // `Relevance` and `Folder` order search results, which the engine sorts; a folder
@@ -484,6 +490,21 @@ mod tests {
     }
 
     #[test]
+    fn folders_mix_with_files_by_default() {
+        let folder = entry("zzz", NodeKind::Directory, None, None);
+        let file = entry("aaa", NodeKind::File, Some(5), Some(1));
+        let spec = SortSpec::default();
+        assert!(!spec.folders_first);
+        // By name the file comes first, the folder after it: truly mixed.
+        assert_eq!(compare_entries(spec, &file, &folder), Ordering::Less);
+        let desc = SortSpec {
+            descending: true,
+            ..spec
+        };
+        assert_eq!(compare_entries(desc, &folder, &file), Ordering::Less);
+    }
+
+    #[test]
     fn folders_first_in_both_directions() {
         let folder = entry("zzz", NodeKind::Directory, None, None);
         let link = DirEntry {
@@ -500,7 +521,11 @@ mod tests {
             SortColumn::Kind,
         ] {
             for descending in [false, true] {
-                let spec = SortSpec { column, descending };
+                let spec = SortSpec {
+                    column,
+                    descending,
+                    folders_first: true,
+                };
                 assert_eq!(compare_entries(spec, &folder, &file), Ordering::Less);
                 assert_eq!(compare_entries(spec, &file, &folder), Ordering::Greater);
                 assert_eq!(compare_entries(spec, &link, &file), Ordering::Less);
@@ -514,10 +539,12 @@ mod tests {
         let asc = |column| SortSpec {
             column,
             descending: false,
+            folders_first: true,
         };
         let desc = |column| SortSpec {
             column,
             descending: true,
+            folders_first: true,
         };
         let unknown = entry("b", NodeKind::File, None, None);
         let small = entry("c", NodeKind::File, Some(0), Some(-5));
@@ -560,6 +587,7 @@ mod tests {
         let asc = SortSpec {
             column: SortColumn::ResourceFork,
             descending: false,
+            folders_first: true,
         };
         let desc = SortSpec {
             descending: true,
@@ -599,10 +627,15 @@ mod tests {
         ];
         for column in [SortColumn::Relevance, SortColumn::Folder] {
             for descending in [false, true] {
-                let spec = SortSpec { column, descending };
+                let spec = SortSpec {
+                    column,
+                    descending,
+                    folders_first: true,
+                };
                 let by_name = SortSpec {
                     column: SortColumn::Name,
                     descending,
+                    folders_first: true,
                 };
                 for a in &entries {
                     for b in &entries {
@@ -624,6 +657,7 @@ mod tests {
         let spec = SortSpec {
             column: SortColumn::Kind,
             descending: false,
+            folders_first: true,
         };
         let png = entry("z.png", NodeKind::File, None, None); // "PNG image"
         let doc = entry("a.unknown", NodeKind::File, None, None); // "Document"

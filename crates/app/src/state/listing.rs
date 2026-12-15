@@ -81,6 +81,7 @@ const FOLDER_SEPARATOR: &str = "/";
 const RELEVANCE: SortSpec = SortSpec {
     column: SortColumn::Relevance,
     descending: false,
+    folders_first: false,
 };
 
 /// Where a load stands.
@@ -551,10 +552,11 @@ fn results_order(
     hits: &Hits,
     by: Option<HitOrder>,
     descending: bool,
+    folders_first: bool,
     cancel: &AtomicBool,
 ) -> Option<(Arc<[u32]>, Option<Positions>)> {
     let order = match by {
-        Some(by) => order_hits(index, hits, by, descending, cancel)?,
+        Some(by) => order_hits(index, hits, by, descending, folders_first, cancel)?,
         None => hits.entries_in_order(),
     };
     if cancel.load(atomic::Ordering::Relaxed) {
@@ -1475,11 +1477,13 @@ impl Listing {
             SortSpec {
                 column,
                 descending: !self.shown.sort.descending,
+                ..self.shown.sort
             }
         } else {
             SortSpec {
                 column,
                 descending: false,
+                ..self.shown.sort
             }
         };
         self.set_sort(spec, cx);
@@ -2618,7 +2622,16 @@ impl Listing {
         self.sort_task = Some(cx.spawn(async move |this, cx| {
             let sorted = cx
                 .background_executor()
-                .spawn(async move { results_order(&index, &hits, by, spec.descending, &cancel) })
+                .spawn(async move {
+                    results_order(
+                        &index,
+                        &hits,
+                        by,
+                        spec.descending,
+                        spec.folders_first,
+                        &cancel,
+                    )
+                })
                 .await;
             if let Some((order, positions)) = sorted {
                 this.update(cx, |this, cx| {
@@ -2945,7 +2958,7 @@ fn find_prefix(
     }
     let by_name_ascending = sort.column == SortColumn::Name && !sort.descending;
     if by_name_ascending && !prefix.bytes().any(|b| b.is_ascii_digit()) {
-        let found = find_prefix_by_name(rows, order, prefix);
+        let found = find_prefix_by_name(rows, order, sort.folders_first, prefix);
         if found.is_some() || rows.folder().is_some() {
             return found;
         }
@@ -2963,10 +2976,20 @@ fn find_prefix(
     }
 }
 
-/// The binary search of [`find_prefix`] over rows sorted by name ascending, folders first.
-fn find_prefix_by_name(rows: &RowSource, order: &[u32], prefix: &str) -> Option<usize> {
-    let folders_end =
-        order.partition_point(|&id| rows.get(id).is_some_and(|entry| entry.is_browsable()));
+/// The binary search of [`find_prefix`] over rows sorted by name ascending, folders first when
+/// `folders_first` is set.
+fn find_prefix_by_name(
+    rows: &RowSource,
+    order: &[u32],
+    folders_first: bool,
+    prefix: &str,
+) -> Option<usize> {
+    // Folders listed first are one name-ordered run and the files another; mixed, all rows are one.
+    let folders_end = if folders_first {
+        order.partition_point(|&id| rows.get(id).is_some_and(|entry| entry.is_browsable()))
+    } else {
+        0
+    };
     let groups = [(0, folders_end), (folders_end, order.len())];
     for (start, end) in groups {
         let group = order.get(start..end)?;
@@ -3150,10 +3173,19 @@ mod tests {
             ("zeta", dir),
         ]);
         let source = RowSource::Folder(rows.clone());
-        let by_name = SortSpec::default();
+        let by_name = SortSpec {
+            folders_first: true,
+            ..SortSpec::default()
+        };
         let order = sort_rows(&rows, by_name);
         let name =
             |position: Option<usize>| position.map(|p| rows.get(order[p]).unwrap().name.to_owned());
+        // Mixed (the default): "Alpha" sorts before "alps".
+        let mixed = SortSpec::default();
+        let mixed_order = sort_rows(&rows, mixed);
+        let first = find_prefix(&source, &mixed_order, None, mixed, "al")
+            .map(|p| rows.get(mixed_order[p]).unwrap().name.to_owned());
+        assert_eq!(first.as_deref(), Some("Alpha"));
         // Folders first: "alps" matches before the file "Alpha".
         assert_eq!(
             name(find_prefix(&source, &order, None, by_name, "al")),
@@ -3192,6 +3224,7 @@ mod tests {
         let by_size = SortSpec {
             column: SortColumn::Size,
             descending: true,
+            ..SortSpec::default()
         };
         let order = sort_rows(&rows, by_size);
         let found = find_prefix(&source, &order, None, by_size, "a").unwrap();
@@ -3229,10 +3262,12 @@ mod tests {
             SortSpec {
                 column: SortColumn::Size,
                 descending: true,
+                ..SortSpec::default()
             },
             SortSpec {
                 column: SortColumn::Kind,
                 descending: false,
+                ..SortSpec::default()
             },
         ] {
             let order = sort_rows(&rows, spec);
@@ -3303,7 +3338,7 @@ mod tests {
         let hits = index.search(&query, None, &never).expect("not cancelled");
         assert!(hits.len() > 1);
         // Relevance: the hits' own order, with its inverse.
-        let (order, positions) = results_order(&index, &hits, None, false, &never).unwrap();
+        let (order, positions) = results_order(&index, &hits, None, false, true, &never).unwrap();
         assert_eq!(order, hits.entries_in_order());
         let positions = positions.unwrap();
         assert!(Arc::ptr_eq(positions.order(), &order));
@@ -3312,10 +3347,10 @@ mod tests {
         }
         // A column: the engine's order, with its inverse.
         let (order, positions) =
-            results_order(&index, &hits, Some(HitOrder::Name), true, &never).unwrap();
+            results_order(&index, &hits, Some(HitOrder::Name), true, true, &never).unwrap();
         assert_eq!(
             order,
-            order_hits(&index, &hits, HitOrder::Name, true, &never).unwrap()
+            order_hits(&index, &hits, HitOrder::Name, true, true, &never).unwrap()
         );
         let positions = positions.unwrap();
         for (position, &entry) in order.iter().enumerate() {
@@ -3323,8 +3358,10 @@ mod tests {
         }
         // Cancelled (newer results or a newer sort): nothing to apply.
         let cancelled = AtomicBool::new(true);
-        assert!(results_order(&index, &hits, None, false, &cancelled).is_none());
-        assert!(results_order(&index, &hits, Some(HitOrder::Size), false, &cancelled).is_none());
+        assert!(results_order(&index, &hits, None, false, true, &cancelled).is_none());
+        assert!(
+            results_order(&index, &hits, Some(HitOrder::Size), false, true, &cancelled).is_none()
+        );
     }
 
     #[test]
@@ -3524,6 +3561,7 @@ mod tests {
         let sort = SortSpec {
             column: SortColumn::Size,
             descending: true,
+            ..SortSpec::default()
         };
         let order = sort_rows(&rows, sort);
         let mut shown = Shown::new(sort);
@@ -3734,6 +3772,7 @@ mod tests {
         let by_size = |descending| SortSpec {
             column: SortColumn::Size,
             descending,
+            folders_first: true,
         };
         // Folders first, the smaller total first; then the file.
         assert_eq!(&*sort_rows(&rows, by_size(false)), &[2, 1, 0]);
@@ -4072,7 +4111,7 @@ mod tests {
         });
         let mut made = None;
         let background_ms = best_ms(5, || {
-            made = results_order(&index, &hits, None, false, &never);
+            made = results_order(&index, &hits, None, false, true, &never);
         });
         let (order, positions) = made.unwrap();
         let positions = positions.unwrap();
@@ -4124,6 +4163,7 @@ mod tests {
             SortSpec {
                 column: SortColumn::Size,
                 descending: false,
+                ..SortSpec::default()
             },
         ] {
             let order = sort_rows(&rows, spec);

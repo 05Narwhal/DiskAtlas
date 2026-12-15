@@ -529,6 +529,10 @@ impl Render for StatusBar {
                 .whitespace_nowrap()
                 .overflow_hidden()
         };
+        // With "Transfers window" chosen, the bar stays out of a running copy's way.
+        let running = running.filter(|_| {
+            crate::state::settings::Settings::get(cx).choice_of("transfers_view") != "window"
+        });
         if let Some((words, fraction)) = running {
             // The words are a button: they bring the Transfers window up.
             let words = text_button("status-transfers", &self.words_focus, &colors)

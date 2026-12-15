@@ -846,6 +846,7 @@ impl StorageBar {
                     SortSpec {
                         column: SortColumn::Size,
                         descending: true,
+                        ..SortSpec::default()
                     },
                     cx,
                 );

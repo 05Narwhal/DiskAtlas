@@ -279,14 +279,16 @@ pub fn resizable(
         .child(
             div()
                 .absolute()
-                .top(px(4.))
-                .bottom(px(4.))
+                .top(px(5.))
+                .bottom(px(5.))
                 .left(px(3.5))
                 .w(px(1.))
-                .opacity(0.)
-                .hover(move |style| style.opacity(1.).bg(line)),
+                // A hairline at rest, so a person can see where a column ends; the handle's own
+                // band lights up under the pointer.
+                .bg(line.opacity(0.7))
+                .hover(move |style| style.bg(line)),
         )
-        .hover(move |style| style.bg(line.opacity(0.35)))
+        .hover(move |style| style.bg(line.opacity(0.45)))
         .on_drag(ResizeColumn, move |_, _, window, cx| {
             let x = f32::from(window.mouse_position().x);
             layout.update(cx, |layout, _| layout.begin_column(kind, column, x));

@@ -685,6 +685,14 @@ pub static SETTINGS: &[SettingDef] = &[
         false,
     ),
     // Copying
+    choice(
+        "transfers_view",
+        Section::Browsing,
+        "Show copies and moves",
+        "Where a running copy, move or delete reports its progress",
+        &[("bar", "Bottom bar"), ("window", "Transfers window")],
+        "bar",
+    ),
     // Advanced
     // Hidden
     hidden("last_copy_destination", Section::Browsing),

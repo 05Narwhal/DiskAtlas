@@ -217,6 +217,8 @@ pub mod context {
             SortAscending,
             /// Sort descending.
             SortDescending,
+            /// Switch listing folders before files on or off.
+            SortFoldersFirst,
             /// Share the selected files through the system's share sheet.
             Share,
             /// Choose an app for the selected file.

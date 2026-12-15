@@ -816,7 +816,13 @@ mod tests {
             SortColumn::Kind,
         ] {
             for descending in [false, true] {
-                specs.push(SortSpec { column, descending });
+                for folders_first in [false, true] {
+                    specs.push(SortSpec {
+                        column,
+                        descending,
+                        folders_first,
+                    });
+                }
             }
         }
         specs
@@ -1175,6 +1181,7 @@ mod tests {
             SortSpec {
                 column: SortColumn::Kind,
                 descending: false,
+                ..SortSpec::default()
             },
         ] {
             let started = Instant::now();
@@ -1197,6 +1204,7 @@ mod tests {
                 SortSpec {
                     column: SortColumn::Modified,
                     descending: true,
+                    ..SortSpec::default()
                 },
             );
             let resort = resort_started.elapsed();
