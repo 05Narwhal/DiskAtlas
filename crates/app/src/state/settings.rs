@@ -713,7 +713,6 @@ pub static SETTINGS: &[SettingDef] = &[
     hidden("hop.name", Section::Hop),
     // The folder received files go into; empty means Downloads/Hop.
     hidden("hop.dest", Section::Hop),
-
     // Y5 A2: verify after write. Off, a writer not proven on real devices is read back anyway;
     // this forces it for every writer too (`disk_atlas_lib::fs::verify`).
     boolean(
