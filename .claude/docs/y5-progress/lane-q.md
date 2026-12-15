@@ -30,5 +30,7 @@
 **Fixed after the first hand-off**: (1) Invert selection was bound to Ctrl+Shift+A, which Windows takes as a global hotkey for some shortcuts (a "Missing Shortcut" dialog opened); it is now Ctrl+Alt+I. (2) `watchdog` keeps its "what is the UI thread doing" label per thread under `cfg(test)` only, so scope tests no longer see other tests' render scopes (the failure was a cross-test race on a global, test-only). (3) The player tests' 10 s wait is 60 s: the junk-file test failed in the full run under load from other lanes and passes alone in 0.2 s. The clipboard virtual-files test failed once in one full run (system clipboard shared with other programs) and passed on every other run.
 **Screenshots** (scratch profile, by pid, `X:\disk-atlas-testing\y5-q\`): light: filter with "char" narrowing 8 rows to 3 and "3 of 8" (`q2-b1`), select by pattern "txt" then Enter selecting Bravo.txt and Delta.txt (`q2-b3`); dark: filter (`q2-d1`), select by pattern then invert selecting the other six (`q2-d4`). The shot tool's `type` command does not reach the bar (it sends Unicode packets without a key_char), so text was sent with `key`; this is the tool's limit, not the bar's.
 
+**Wildcards verified** (dark, `X:\disk-atlas-testing\y5-q\q2-w0`/`w1`, `x0`/`x1`): `*txt` selects the two .txt files; `?elta*` selects only Delta.txt. `tools/screenshot/shot.ps1` gained `Slash` and `Period` keys to send `?` and `.`.
+
 **Open.**
-- unverified: wildcard characters `*` and `?` in the pattern by screenshot (the tool cannot send them as keys; covered by the matcher's unit tests) -> none
+- none
