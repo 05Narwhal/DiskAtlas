@@ -11,7 +11,7 @@
 - `fuzz/fuzz_targets/frames.rs` (frame streams into the parsers and builder), seeds from `tests/seeds.rs`.
 - Library lints deny `indexing_slicing`, `arithmetic_side_effects`, `unwrap_used`, `expect_used`, `panic`; `unsafe` forbidden.
 
-**Gates run:** `cargo fmt --check`, clippy `-D warnings` with `--all-targets --all-features` and with `--lib` and no features, `cargo test` (18 tests: one per hostile class, round trips, 50,000 files in pages, a 20 GB sparse file's chunk maths), `cargo check` of the fuzz crate. The fuzz target **was not run** (Windows has no libFuzzer): see Open.
+**Gates run:** `cargo fmt --check`, clippy `-D warnings` with `--all-targets --all-features` and with `--lib` and no features, `cargo test` (18 tests: one per hostile class, round trips, 50,000 files in pages, a 20 GB sparse file's chunk maths), `cargo check` of the fuzz crate. The fuzz target was run in WSL afterwards (see Open).
 
 **Refinements to the plan (all in DESIGN.md, none reverse a decision):**
 1. Chunk hashes travel with each chunk, not in the manifest (hashing every file before sending would read everything twice and delay the start; rule 11). The file hash is BLAKE3 over the ordered chunk hashes.
@@ -21,11 +21,9 @@
 
 **Dependencies (recorded, not added):** `quinn` 0.11.12 and `rustls` 0.23 are already in the app's lock; crypto provider **`ring`** (Apache-2.0 AND ISC, already in the lock, GPL-compatible; `aws-lc-rs` is also compatible but a second C build); **`rcgen` replaces `ed25519-dalek`** (the identity key is the certificate key); `blake3` 1.8.7, `mdns-sd` 0.23.0 (Apache-2.0 OR MIT). The 18-month release check is for the session that adds each (H1, H2). `atlas-casefold` is the one dependency in use.
 
-**Open.**
-- (owner: checkpoint, WSL) Run the fuzz target in WSL at the next checkpoint: `ATLAS_HOP_FUZZ_SEEDS=$PWD/fuzz/seeds/frames cargo test --test seeds -- --ignored` then `cargo +nightly fuzz run --fuzz-dir fuzz frames fuzz/seeds/frames -- -max_len=1048576` (seeds already written to `X:\disk-atlas-testing\y5-h\seeds`).
-- (owner: H1) H1 adds the journal parser and gives it its own fuzz target, adds the `Resume` frame (reserved type range 8 to 15) and verifies the release date of each crate it adds.
-- (owner: H2) H2 adds `PairCommit` and `PairReveal` (type range 16 to 31).
-- Nothing pushed or published (owner: Z).
+**Open.** Nothing missing or unverified in H0.
+- Fuzz target `frames` run in WSL (Kali, nightly, cargo-fuzz 0.13.2) on 2026-12-15: 1,101,112 runs in 121 s from the generated seeds, no crash, no artifacts. Longer runs belong to the crate's later units, which add targets of their own.
+- Carried forward, not H0 gaps (design work scheduled for later units): `missing: journal parser and its fuzz target, Resume frame (type 8 to 15), release-date check of each crate added -> H1`; `missing: PairCommit and PairReveal frames (type 16 to 31) -> H2`; `unverified: nothing pushed or published, by rule -> Z`.
 
 ```
 NEXT: H1
