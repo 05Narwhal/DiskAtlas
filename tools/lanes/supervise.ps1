@@ -26,7 +26,7 @@ if ($Render) {
     [Console]::Out.Write(((Get-TuiFrame $w $h) -replace "^$([char]27)\[H", '') + "`n")
     exit 0
 }
-$poll = 15; $idleMin = 8; $stallMin = 45; $maxResumes = 2; $holdMin = 15
+$poll = 15; $idleMin = 6; $stallMin = 45; $maxResumes = 2; $holdMin = 15
 # One supervisor per plan: a second one (a relaunch typed into a pane whose supervisor was only busy) exits.
 $mutex = [System.Threading.Mutex]::new($false, "Local\disk-atlas-super-$($p.Name)")
 if (-not $DryRun) {
@@ -39,11 +39,13 @@ if (-not $DryRun) {
     Set-Content -Path $p.Pid -Value $PID
 }
 $state = Read-State $p
-$ordoFails = 0; $lowMemAt = [datetime]::MinValue
+$ordoFails = 0; $lowMemAt = [datetime]::MinValue; $laneErrs = @{}; $script:lastErr = ''
 $now = Get-Date
 
 function New-PaneDefaults {
-    @{ seen = -1; holds = @{}; doneAt = ''; reopened = $false; lastPass = ''; qlog = '' }
+    @{ seen = -1; holds = @{}; doneAt = ''; reopened = $false; lastPass = ''; qlog = ''
+       note = ''; noteSince = ''; limitTries = 0; nudgeCount = 0; clearedAt = ''; preClear = ''; clearChecked = $true
+       restartFailAt = ''; restartFails = 0; forcePass = $false; forcedDone = $false }
 }
 function Get-Ps([string]$pane) {
     if (-not $state.panes.ContainsKey($pane)) {
@@ -70,11 +72,21 @@ function Raise-Once($ps, [string]$key, [string]$kind, [string]$pane, [string]$te
     if ($DryRun) { Write-Log $p "[dry] event $kind $pane : $text"; return }
     [void](Add-Event $p $kind $pane $text $extra)
 }
+function Set-Note($pane, $ps, [string]$text) {
+    # What the supervisor is waiting on for this pane, in words: logged when it changes, shown by ctl.ps1 -Status.
+    if ("$($ps.note)" -ne $text) { $ps.note = $text; $ps.noteSince = (Get-Date).ToString('o'); if ($text) { Write-Log $p "$pane  $text" } }
+}
+function Get-PaneHash([string]$tail) {
+    $norm = ((($tail -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 15) -join "`n") -replace '\d', ''
+    (Get-FileHash -InputStream ([IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($norm))) -Algorithm MD5).Hash.Substring(0, 10)
+}
 function Bottom([string]$tail, [int]$n = 15) {
     (($tail -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last $n) -join "`n"
 }
 function Restart-Unit([string]$pane, [string]$lane, [string]$unit, [bool]$resume, $fg) {
     $ps = Get-Ps $pane
+    # A failed /exit is not retried every poll (each try blocks the supervisor for up to 90 s).
+    if ($ps.restartFailAt -and (Since $ps.restartFailAt).TotalMinutes -lt 3) { return $false }
     if ((Get-FreeMemGB) -lt $p.MinFreeGB) {
         if (-not $ps.deferSince) { $ps.deferSince = (Get-Date).ToString('o'); Write-Log $p "$pane  $unit deferred: low memory" }
         elseif ((Since $ps.deferSince).TotalMinutes -gt 15) { Raise-Once $ps "lowmem-$unit" 'info' $pane "Launch of $unit waits for free memory ($(Get-FreeMemGB) GB free, $($p.MinFreeGB) needed)" @{ push = $true } }
@@ -97,15 +109,21 @@ function Restart-Unit([string]$pane, [string]$lane, [string]$unit, [bool]$resume
             $f = Get-Foregrounds
             if ($f -and $f[$pane] -eq 'shell') { $back = $true; break }
             if ($i -eq 4) { [void](Send $pane '/exit') }
+            if ($i -eq 6 -and -not $DryRun) { [void](Stop-PaneTurn $pane); Start-Sleep -Seconds 2; [void](Send $pane '/exit') }   # a running turn or shell task swallows /exit: interrupt it first
         }
-        if (-not $back -and -not $DryRun) { Raise-Once $ps "noexit-$unit" 'failure' $pane "Could not leave the claude session to start $unit (/exit sent twice)"; return $false }
+        if (-not $back -and -not $DryRun) {
+            $ps.restartFailAt = (Get-Date).ToString('o'); $ps.restartFails = [int]$ps.restartFails + 1
+            Raise-Once $ps "noexit-$unit-$($ps.restartFails)" 'failure' $pane "Could not leave the claude session to start $unit (/exit, then an interrupt and /exit again; try $($ps.restartFails)). Fix: ctl.ps1 -Do restart -Pane $pane -Unit $unit" @{ tail = (Bottom "$(Read-Pane $pane 25)" 12) }
+            return $false
+        }
     }
+    $ps.restartFailAt = ''; $ps.restartFails = 0
     $cmd = "pwsh -NoLogo -ExecutionPolicy Bypass -File `"$launch`" -Plan `"$($p.PlanFile)`" -Lane $lane -Unit $unit" + $(if ($resume) { ' -Resume' } else { '' })
     [void](Send $pane $cmd)
     if ($resume) { $ps.resumes = @(@($ps.resumes) + (Get-Date).ToString('o')) }
     $ps.unit = $unit; $ps.launchId = [int]$ps.launchId + 1; $ps.launchedAt = (Get-Date).ToString('o'); $ps.done = $false
-    $ps.nudged = -1; $ps.compacted = -1; $ps.apiTries = 0; $ps.waitUntil = ''; $ps.lastChange = (Get-Date).ToString('o'); $ps.raised = @{}
-    $ps.holds = @{}; $ps.reopened = $false
+    $ps.nudged = -1; $ps.compacted = -1; $ps.apiTries = 0; $ps.waitUntil = ''; $ps.lastChange = (Get-Date).ToString('o'); $ps.raised = @{}; $ps.forcedDone = $false
+    $ps.holds = @{}; $ps.reopened = $false; $ps.nudgeCount = 0; $ps.limitTries = 0; $ps.note = ''; $ps.forcePass = $false; $ps.clearChecked = $true
     Write-Log $p "$pane  $unit launched$(if ($resume) { ' (resume)' })"
     $true
 }
@@ -144,10 +162,22 @@ function Test-HandOff([string]$pane, [string]$lane, $ps, [string]$next, [bool]$i
     # the session's turn has ended; LANE-DONE has no open question of Julian's (its /clear would lose the answer's
     # context; a HANDOFF carries them into the next prompt instead, launch.ps1); the branch is on dev; the progress
     # entry has an Open block whose items all have a valid owner, and does not hide unfinished work (Test-UnitGate).
-    $tail = Read-Pane $pane 40
-    if ($null -eq $tail) { return $false }
-    if (@('running', 'permission', 'background') -contains (Get-PaneKind $tail $pat)) { return $false }
     $unit = $ps.unit
+    if ($ps.forcePass) {                                       # ctl.ps1 -Do force-pass: the manager or Julian overrode every check
+        $ps.forcePass = $false
+        Add-JsonLine $p.Ledger ([ordered]@{ time = (Get-Date -Format 's'); pass = $unit; pane = $pane; how = 'forced by ctl' })
+        Write-Log $p "$pane  $unit hand-off check skipped (force-pass)"
+        return $true
+    }
+    $tail = Read-Pane $pane 40
+    if ($null -eq $tail) { Set-Note $pane $ps "hand-off of $unit waits: the pane cannot be read"; return $false }
+    $pk = Get-PaneKind $tail $pat
+    if (@('running', 'permission', 'background') -contains $pk) {
+        Set-Note $pane $ps "hand-off of $unit waits: the session still shows '$pk'"
+        $mins = [int](Since $ps.noteSince).TotalMinutes
+        if ($mins -ge 10) { Raise-Once $ps "hostuck-$pk" 'stalled' $pane "The status of $unit says $(if ($isDone) { 'LANE-DONE' } else { "HANDOFF $next" }), but the pane has shown '$pk' for $mins min, so the hand-off is not running. If the work is finished and the pane is only busy with a leftover step: ctl.ps1 -Do force-pass -Pane $pane" @{ tail = (Bottom $tail 12) } }
+        return $false
+    }
     $finals = @(if ($p.Final) { $p.Final.Units })
     $isFinalUnit = $finals -contains $unit
     $isLast = $isFinalUnit -and $isDone -and $unit -eq $finals[-1]
@@ -209,6 +239,7 @@ function Test-HandOff([string]$pane, [string]$lane, $ps, [string]$next, [bool]$i
     }
     Add-JsonLine $p.Ledger ([ordered]@{ time = (Get-Date -Format 's'); pass = $unit; pane = $pane; hash = $(if ($entry) { $entry.Hash }); how = $(if ($how) { $how } else { 'clean' }) })
     if ($entry) { $ps.lastPass = $entry.Hash }
+    Set-Note $pane $ps ''
     Write-Log $p "$pane  $unit passed its hand-off check$(if ($how) { " ($how)" })"
     if ($isLast -and -not $DryRun) { Write-FinalCheck }
     $true
@@ -242,8 +273,76 @@ function Get-ResetTime([string]$text) {
     $d = $null
     foreach ($f in 'h:mmtt', 'htt', 'H:mm', 'HH:mm') { try { $d = [datetime]::ParseExact($t, $f, [Globalization.CultureInfo]::InvariantCulture); break } catch { } }
     if (-not $d) { return $null }
-    $r = (Get-Date).Date.Add($d.TimeOfDay); if ($r -lt (Get-Date)) { $r = $r.AddDays(1) }
+    # A reset time up to 3 h in the past has already happened (the banner is old): the caller tries at once. Further back: tomorrow.
+    $r = (Get-Date).Date.Add($d.TimeOfDay); if ($r -lt (Get-Date).AddHours(-3)) { $r = $r.AddDays(1) }
     $r
+}
+
+function Invoke-SupervisorCommands($st, $fg) {
+    # Applies what ctl.ps1 queued (commands.jsonl), once each, and logs the result (commands.done.jsonl). The manager
+    # uses this instead of editing state.json, which this loop rewrites every poll.
+    $file = Join-Path $p.Data 'commands.jsonl'
+    if (-not (Test-Path $file)) { return }
+    if (-not $state.ContainsKey('cmdSeen')) { $state.cmdSeen = @() }
+    foreach ($c in @(Read-JsonLines $file)) {
+        if (@($state.cmdSeen) -contains $c.id) { continue }
+        $state.cmdSeen = @(@($state.cmdSeen) + $c.id | Select-Object -Last 300)
+        $res = ''
+        try {
+            $a = @{}; if ($c.args) { foreach ($pr in $c.args.PSObject.Properties) { $a[$pr.Name] = $pr.Value } }
+            $pane = "$($c.pane)"
+            if ($c.cmd -eq 'set-final') { $state.finalStarted = [bool]$a.value; $res = "finalStarted = $($state.finalStarted)" }
+            elseif ($c.cmd -eq 'forget-command') { $res = 'ok' }
+            elseif (-not $state.panes.ContainsKey($pane)) { $res = "unknown pane '$pane' (known: $(@($state.panes.Keys) -join ', '))" }
+            else {
+                $ps = Get-Ps $pane; $now = (Get-Date).ToString('o')
+                switch ($c.cmd) {
+                    { $_ -in 'clear-wait', 'continue' } {
+                        $was = "$($ps.waitWhy) until $($ps.waitUntil)"
+                        $ps.waitUntil = ''; $ps.waitWhy = ''; $ps.apiTries = 0; $ps.limitTries = 0; $ps.lastChange = $now
+                        if ($c.cmd -eq 'continue' -or $a.send) { [void](Send $pane 'continue'); $res = "wait cleared ($was), 'continue' sent" } else { $res = "wait cleared ($was)" }
+                    }
+                    'set-wait' {
+                        $ps.waitUntil = (Get-Date).AddMinutes([double]$a.minutes).ToString('o'); $ps.waitWhy = $(if ($a.why) { "$($a.why)" } else { 'usage limit' })
+                        $res = "waits $($a.minutes) min ($($ps.waitWhy))"
+                    }
+                    'mark-done' {
+                        $ps.done = $true; $ps.forcedDone = $true; $ps.doneAt = $now; $ps.reopened = $false; $ps.holds = @{}; $ps.waitUntil = ''; $ps.waitWhy = ''; Set-Note $pane $ps ''
+                        if (-not $a.noclear) { [void](Send $pane '/clear'); $ps.clearedAt = $now; $ps.clearChecked = $false; $res = "marked done, /clear sent" } else { $res = 'marked done (no /clear)' }
+                    }
+                    'reopen' { $ps.done = $false; $ps.forcedDone = $false; $ps.reopened = $true; $ps.holds = @{}; $res = 'reopened: judged again at its next hand-off' }
+                    'force-pass' { $ps.forcePass = $true; $res = 'the next hand-off check of this pane passes unchecked' }
+                    'lift-hold' { $n = 0; foreach ($k in @($ps.holds.Keys)) { $ps.holds[$k].lifted = 'Accept as is (ctl)'; $n++ }; $res = "$n hold(s) lifted" }
+                    { $_ -in 'restart', 'force-handoff' } {
+                        $unit = if ($a.unit) { "$($a.unit)" } else { "$($ps.unit)" }
+                        $ln = Get-LaneOfUnit $p $unit
+                        if (-not $ln) { $res = "'$unit' is not a unit of the plan" }
+                        else {
+                            $ps.restartFailAt = ''
+                            $resume = if ($c.cmd -eq 'restart') { -not [bool]$a.fresh } else { [bool]$a.resume }
+                            $cur = "$($st[$pane])".Trim()
+                            if (Restart-Unit $pane $ln $unit $resume $fg) {
+                                $ps.handled = "$cur|$([int]$ps.launchId - 1)"
+                                $res = "launched $unit$(if ($resume) { ' (resume)' })"
+                            } else { $res = "launch of $unit did not start (memory, /exit or pane): see the log" }
+                        }
+                    }
+                    'nudge' { $t = if ($a.text) { "$($a.text)" } else { "[supervisor] Your turn ended without the hand-off, LANE-DONE or an ask. Continue unit $($ps.unit), or do its end-of-session steps." }; [void](Send $pane $t); $ps.lastChange = $now; $res = 'nudge sent' }
+                    'send' { [void](Send $pane "$($a.text)"); $ps.lastChange = $now; $res = 'sent' }
+                    'set-unit' { $ps.unit = "$($a.unit)"; $res = "unit = $($ps.unit)" }
+                    'forget-raised' { $ps.raised = @{}; $res = 'events may be raised again' }
+                    'reset-pane' {
+                        $ps.waitUntil = ''; $ps.waitWhy = ''; $ps.apiTries = 0; $ps.limitTries = 0; $ps.nudgeCount = 0; $ps.nudged = -1; $ps.compacted = -1
+                        $ps.raised = @{}; $ps.holds = @{}; $ps.deferSince = ''; $ps.restartFailAt = ''; $ps.restartFails = 0; $ps.forcePass = $false
+                        $ps.lastChange = $now; Set-Note $pane $ps ''; $res = 'transient state reset (unit, done and launch id kept)'
+                    }
+                    default { $res = "unknown command '$($c.cmd)'" }
+                }
+            }
+        } catch { $res = "ERROR: $($_.Exception.Message)" }
+        Write-Log $p "CMD $($c.id) $($c.cmd) $($c.pane): $res"
+        if (-not $DryRun) { Add-JsonLine (Join-Path $p.Data 'commands.done.jsonl') ([ordered]@{ id = $c.id; time = (Get-Date -Format 's'); result = $res }) }
+    }
 }
 
 if (-not ($DryRun -or $Once -or $Plain -or [Console]::IsOutputRedirected)) { Start-Tui }
@@ -266,6 +365,7 @@ while ($true) {
     }
 
     # The manager pane: relaunch it when its claude has exited (at most 3 times an hour).
+    try { Invoke-SupervisorCommands $st $fg } catch { Write-Log $p "ERROR applying commands: $($_.Exception.Message)" }
     $mp = Get-PaneName $p 'M'; $mps = Get-Ps $mp
     if ($fg[$mp] -eq 'shell' -and @($mps.resumes | Where-Object { (Since $_).TotalHours -lt 1 }).Count -lt 3) {
         [void](Send $mp "pwsh -NoLogo -ExecutionPolicy Bypass -File `"$launch`" -Plan `"$($p.PlanFile)`" -Lane M")
@@ -274,13 +374,14 @@ while ($true) {
 
     foreach ($lane in $p.LaneOrder) {
         $pane = Get-PaneName $p $lane
+        try {
         if (-not $fg.ContainsKey($pane)) { continue }            # lane not opened in this run
         $ps = Get-Ps $pane
         $s = "$($st[$pane])".Trim(); $f = $fg[$pane]
         if (-not $ps.unit -and $s -match '^(WORKING|ASK)\s+([A-Z]\d+\w*)') { $ps.unit = $Matches[2] }
         if ($s -match '^(WORKING|ASK)') {
             $ps.seen = $ps.launchId                               # this session has started (launch.ps1 sets WORKING)
-            if ($ps.done) {                                       # more work after LANE-DONE: judged again when it ends
+            if ($ps.done -and -not $ps.forcedDone) {              # more work after LANE-DONE: judged again when it ends
                 $ps.done = $false; $ps.reopened = $true; $ps.holds = @{}
                 Write-Log $p "$pane  working again after LANE-DONE: reopened"
                 if ($state.finalStarted) { Raise-Once $ps "reopen-$($ps.doneAt)" 'info' $pane "Lane $lane is working again after LANE-DONE, and the final unit has already started" @{ push = $true } }
@@ -312,6 +413,14 @@ while ($true) {
             if ($ps.done) {
                 # The status can stay LANE-DONE while the lane works on (the manager or Julian asked for more): a
                 # running turn reopens it, and it is checked again when it ends.
+                if (-not $ps.clearChecked -and $ps.clearedAt -and (Since $ps.clearedAt).TotalSeconds -gt 25) {
+                    # /clear typed into a busy or dialog-covered pane does nothing: look once, send it again if the pane did not change.
+                    $ps.clearChecked = $true
+                    $t2 = Read-Pane $pane 40
+                    if ($t2 -and $ps.preClear -and (Get-PaneHash $t2) -eq $ps.preClear -and (Get-PaneKind $t2 $pat) -eq 'idle') {
+                        [void](Send $pane '/clear'); Write-Log $p "$pane  /clear did not change the pane: sent again"
+                    }
+                }
                 if ((Since $ps.doneAt).TotalSeconds -gt 90) {
                     $t = Read-Pane $pane 40
                     if ($t -and (Get-PaneKind $t $pat) -eq 'running') {
@@ -324,10 +433,17 @@ while ($true) {
             }
             if (-not (Test-HandOff $pane $lane $ps '' $true)) { continue }
             $ps.done = $true; $ps.doneAt = (Get-Date).ToString('o'); $ps.reopened = $false
-            [void](Send $pane '/clear'); Write-Log $p "$pane  LANE-DONE, cleared"
+            $t0 = Read-Pane $pane 40; $ps.preClear = $(if ($t0) { Get-PaneHash $t0 } else { '' })
+            [void](Send $pane '/clear'); $ps.clearedAt = (Get-Date).ToString('o'); $ps.clearChecked = $false
+            Set-Note $pane $ps ''; Write-Log $p "$pane  LANE-DONE, cleared"
             continue
         }
         if ($s -match '^PAUSED') { continue }                     # Julian paused it: left alone until resumed
+        if ($ps.done -and $ps.forcedDone -and (Since $ps.doneAt).TotalSeconds -gt 90) {
+            # Marked done by ctl while its status still says something else: only a running turn reopens it.
+            $t = Read-Pane $pane 40
+            if ($t -and (Get-PaneKind $t $pat) -eq 'running') { $ps.done = $false; $ps.forcedDone = $false; $ps.reopened = $true; $ps.holds = @{}; Write-Log $p "$pane  running again after a forced done: reopened" }
+        }
         if ($ps.done -or (Since $ps.launchedAt).TotalSeconds -lt 120) { continue }
         if (-not $s -or $s -eq '-') { if ($ps.launchId -eq 0) { continue } }
 
@@ -349,18 +465,33 @@ while ($true) {
         $tail = Read-Pane $pane 40
         if ($null -eq $tail) { continue }
         $b = Bottom $tail 15
+        $kind = Get-PaneKind $tail $pat
         if ($ps.waitUntil) {
-            if ((Get-Date) -lt [datetime]$ps.waitUntil) { continue }
+            # A wait is re-checked against the pane every poll: a wait that outlives its cause was how lanes stuck on
+            # "usage limit" (the session was running again, the limit text had gone, or the reset time had been misread).
+            $due = (Get-Date) -ge [datetime]$ps.waitUntil
+            $selfClear = @('usage limit', 'API error') | Where-Object { "$($ps.waitWhy)" -like "$_*" }
+            if ($selfClear -and $kind -eq 'running') {
+                Write-Log $p "$pane  wait ($($ps.waitWhy)) cleared: the session is running again"
+                $ps.waitUntil = ''; $ps.waitWhy = ''; $ps.lastChange = (Get-Date).ToString('o'); Set-Note $pane $ps ''; continue
+            }
+            if ("$($ps.waitWhy)" -eq 'usage limit' -and $kind -ne 'limit') {
+                Write-Log $p "$pane  wait (usage limit) cleared: the limit text is gone from the pane ($kind)"
+                $ps.waitUntil = ''; $ps.waitWhy = ''; $ps.lastChange = (Get-Date).ToString('o'); Set-Note $pane $ps ''
+                if ($kind -eq 'idle') { [void](Send $pane 'continue') }   # nothing was sent after the reset: do it now
+                continue
+            }
+            if (-not $due) { Set-Note $pane $ps "waiting ($($ps.waitWhy)) until $(([datetime]$ps.waitUntil).ToString('HH:mm'))"; continue }
             Write-Log $p "$pane  wait over ($($ps.waitWhy)): continue"
-            $ps.waitUntil = ''; [void](Send $pane 'continue'); $ps.lastChange = (Get-Date).ToString('o'); continue
+            $ps.waitUntil = ''; [void](Send $pane 'continue'); $ps.lastChange = (Get-Date).ToString('o'); Set-Note $pane $ps ''; continue
         }
         $norm = ($b -replace '\d', '')
         if ($norm -ne $ps.lastNorm) { $ps.lastNorm = $norm; $ps.lastChange = (Get-Date).ToString('o') }
         $quiet = (Since $ps.lastChange).TotalMinutes
-        $kind = Get-PaneKind $tail $pat
 
         if ($kind -eq 'running') {
-            $ps.apiTries = 0
+            if ($quiet -gt 1) { $ps.limitTries = 0 }
+            $ps.apiTries = 0; $ps.nudgeCount = 0; Set-Note $pane $ps ''
             if ($quiet -gt $stallMin) { Raise-Once $ps "stall-$($ps.lastChange)" 'stalled' $pane "Unit $($ps.unit): a running step has shown no change for $([int]$quiet) min" @{ tail = (Bottom $b 12) } }
             continue
         }
@@ -371,9 +502,15 @@ while ($true) {
             continue
         }
         if ($kind -eq 'limit') {
-            $r = Get-ResetTime $b; if (-not $r) { $r = (Get-Date).AddMinutes(30) }
-            $ps.waitUntil = $r.AddMinutes(3).ToString('o'); $ps.waitWhy = 'usage limit'
-            Raise-Once $ps "limit-$($r.ToString('MMddHH'))" 'info' $pane "Usage limit: unit $($ps.unit) continues by itself at $($r.AddMinutes(3).ToString('HH:mm'))" @{ push = $true }
+            $r = Get-ResetTime $b
+            $target = if ($r) { $r.AddMinutes(3) } else { (Get-Date).AddMinutes(30) }
+            if ($target -lt (Get-Date)) {
+                # The reset time has passed but the banner is still there: try now, then back off 5, 10, ... 30 min.
+                $target = if ([int]$ps.limitTries -eq 0) { Get-Date } else { (Get-Date).AddMinutes([Math]::Min(5 * [int]$ps.limitTries, 30)) }
+            }
+            $ps.limitTries = [int]$ps.limitTries + 1
+            $ps.waitUntil = $target.ToString('o'); $ps.waitWhy = 'usage limit'
+            Raise-Once $ps "limit-$($target.ToString('MMddHH'))" 'info' $pane "Usage limit: unit $($ps.unit) continues by itself at $($target.ToString('HH:mm'))" @{ push = ([int]$ps.limitTries -le 1) }
             continue
         }
         if ($kind -eq 'context') {
@@ -399,24 +536,38 @@ while ($true) {
         }
         if ($s -like 'ASK*') {
             $text = $s.Substring(3).Trim()
-            $known = @(Get-OpenEvents $p | Where-Object { $_.pane -eq $pane -and $text -like "$($_.id)*" }).Count -gt 0
-            if (-not $known) { Raise-Once $ps "ask-$text" 'question' $pane $(if ($text) { $text } else { '(the lane asked without text: read its pane)' }) @{ tail = (Bottom $b 10) } }
-            continue
+            $known = @(Read-JsonLines $p.Events | Where-Object { $_.pane -eq $pane -and $text -like "$($_.id)*" }).Count -gt 0
+            if (-not $known) { Raise-Once $ps "ask-$text" 'question' $pane $(if ($text) { $text } else { '(the lane asked without text: read its pane)' }) @{ tail = (Bottom $b 10) }; continue }
+            # Julian's question is still open: wait for him. Answered (the status can stay ASK): judged like any idle session below.
+            if (@(Get-JulianOpen $p $pane).Count) { Set-Note $pane $ps "waiting for Julian's answer"; continue }
         }
         # Idle while its own background task runs (a long build or test): legitimate, judged like a running step.
         if ($kind -eq 'background') {
             if ($quiet -gt $stallMin) { Raise-Once $ps "bgstall-$($ps.lastChange)" 'stalled' $pane "Unit $($ps.unit): waiting on a background task with no change for $([int]$quiet) min" @{ tail = (Bottom $b 12) } }
             continue
         }
-        # Idle with no question, no error and no hand-off: the session ended its turn too early.
+        # Idle (no turn running, no background shell, no question, no error, no hand-off, not cleared): the session ended
+        # its turn too early. A ladder, each rung after $idleMin quiet minutes: nudge, a sharper nudge, a 'stopped' event for
+        # the manager (with the ctl commands that fix it), then the event again every 4th nudge. Any change in the pane
+        # (the lane answering) resets it, so a lane that works after a nudge is never escalated.
         if ($quiet -gt $idleMin) {
-            if ($ps.nudged -ne $ps.launchId) {
-                $ps.nudged = $ps.launchId; $ps.lastChange = (Get-Date).ToString('o')
-                [void](Send $pane "[supervisor] Your turn ended without the hand-off, LANE-DONE or an ask. If unit $($ps.unit) is done, do the end-of-session steps of the Rules; if you need Julian, use `$env:DISK_ATLAS_LANES\ask.ps1; otherwise continue the unit.")
-                Write-Log $p "$pane  idle $([int]$quiet) min: nudged"
+            $n = [int]$ps.nudgeCount
+            $ps.nudgeCount = $n + 1; $ps.lastChange = (Get-Date).ToString('o'); $ps.nudged = $ps.launchId
+            $msg = if ($n -eq 0) {
+                "[supervisor] Your turn ended without the hand-off, LANE-DONE or an ask. If unit $($ps.unit) is done, do the end-of-session steps of the Rules; if you need Julian, use `$env:DISK_ATLAS_LANES\ask.ps1; otherwise continue the unit."
             } else {
-                Raise-Once $ps 'stopped' 'stopped' $pane "Unit $($ps.unit) is idle again after a nudge" @{ tail = (Bottom $b 12) }
+                "[supervisor] You are still idle (nudge $($n + 1)). Do one of these now: continue unit $($ps.unit) with your next step; or finish it (progress entry with its Open block, then ordo status HANDOFF <next> or LANE-DONE as your last action); or ask Julian with ask.ps1. Do not answer with text only."
             }
+            if ($n -ge 2) { Raise-Once $ps "stopped-$([int]($n / 4))" 'stopped' $pane "Unit $($ps.unit) is idle ($([int]$quiet) min each, $($n + 1) nudges, no shell running, not cleared). Manager: read the pane; ctl.ps1 -Do nudge -Pane $pane -Text '...' or -Do restart -Pane $pane" @{ tail = (Bottom $b 12) } }
+            [void](Send $pane $msg)
+            Set-Note $pane $ps "idle: nudge $($n + 1) sent"
+        } elseif ($quiet -gt 2) { Set-Note $pane $ps "idle (no shell, not cleared): nudge after $idleMin min quiet" }
+        } catch {
+            # One lane's error must not stop the others or end the supervisor (a silent death left lanes stuck).
+            $m = "ERROR in lane $lane ($pane): $($_.Exception.Message) @ line $($_.InvocationInfo.ScriptLineNumber)"
+            if ($script:lastErr -ne $m) { $script:lastErr = $m; Write-Log $p $m }
+            $laneErrs[$pane] = [int]$laneErrs[$pane] + 1
+            if ($laneErrs[$pane] -eq 20) { [void](Add-Event $p 'failure' $pane "The supervisor fails on this lane every poll: $m. Other lanes are unaffected. Try: ctl.ps1 -Do reset-pane -Pane $pane" @{ unit = $(if ($state.panes.ContainsKey($pane)) { $state.panes[$pane].unit }) }) }
         }
     }
 
@@ -433,4 +584,10 @@ while ($true) {
     if ($Once) { break }
     Wait-Tui $poll
 }
-} finally { Stop-Tui }
+} catch {
+    $m = "FATAL: the supervisor stopped: $($_.Exception.Message) @ line $($_.InvocationInfo.ScriptLineNumber)`n$($_.ScriptStackTrace)"
+    Add-Content -Path $p.Log -Value ('{0}  {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m)
+    try { Stop-Tui } catch { }
+    Write-Host $m
+    throw
+} finally { Stop-Tui; if (-not $DryRun) { Add-Content -Path $p.Log -Value ('{0}  supervisor exiting' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')) } }

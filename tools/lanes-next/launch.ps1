@@ -7,7 +7,8 @@ param(
     [Parameter(Mandatory)][string]$Plan,
     [Parameter(Mandatory)][string]$Lane,
     [string]$Unit = '',
-    [switch]$Resume
+    [switch]$Resume,
+    [switch]$PromptOnly       # -Lane M only: the manager session is alive but never took its prompt; send just the prompt again
 )
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lanes.psm1') -Force
@@ -33,16 +34,44 @@ if ($Lane -eq 'M' -and (Test-Astera)) {
     $first = "Read $(Join-Path $PSScriptRoot 'manager.md') and do exactly what it says (it names scripts as tools/lanes/...: they are the ones in $PSScriptRoot). Plan file: $($p.PlanFile)"
     $first += " Transport: Astera, not ordo. Lane sessions are Astera sessions titled <plan>-<lane>; the ordo MCP tools (read_pane, send_message, broadcast, interrupt, list_agents) do not exist here: use `pwsh -NoProfile -File $PSScriptRoot\pane.ps1 -Plan $($p.PlanFile) -Pane <lane or pane name> -Read [-Lines n] | -Send `"text`" | -Interrupt | -List` instead (-Send to every lane: -Pane all). A lane's status is read from <Data>\status by ctl.ps1 -Status / answer.ps1 -Left. The supervisor runs as a hidden process (super.ps1 starts it), not in a pane. The admin runner's view is a normal window, not a pane."
     if ($Resume) { $first += " You are a RECREATED manager (the previous manager session died or got stuck): your context is empty. Read $($p.Events), $($p.Answers) and `pwsh -File $PSScriptRoot\answer.ps1 -Plan $($p.PlanFile) -Open`, then carry on exactly where it left off: arm the watch with -All, handle every open event, do not repeat an answer that has a line in answers.jsonl." }
-    $s = Start-LaneSession $p $mgr $p.Repo '' $p.Manager.Model $p.Manager.Effort      # sets the model and effort through /model and /effort
+    # manager-prompt.ok says the manager took its prompt: the supervisor sends the prompt again (-PromptOnly) when a live manager lacks it.
+    $okFile = Join-Path $p.Data 'manager-prompt.ok'
+    # The prompt goes in a file and the session gets one short line (Astera's guide: a long send is read as pasted text).
+    $pdir = Join-Path $p.Data 'prompts'; New-Item -ItemType Directory -Force $pdir | Out-Null
+    $pfile = Join-Path $pdir ('{0}-{1}.md' -f $mgr, (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    Set-Content -Path $pfile -Value $first -Encoding utf8
+    $line = "Your task is in the file $pfile . Read it now and do exactly what it says; it is your first prompt."
     $ready = $false
-    for ($i = 0; $i -lt 40 -and -not $ready; $i++) {                       # up to ~80 s for the session to boot
-        Start-Sleep -Seconds 2
-        $t = Read-Pane $mgr 30
-        if ($t -and (Get-PaneKind $t (Import-PowerShellDataFile (Join-Path $PSScriptRoot 'patterns.psd1'))) -eq 'idle' -and $t -match '(?m)^\s*[>❯]|\? for shortcuts|bypass|accept edits') { $ready = $true }
+    if ($PromptOnly) {
+        $s = Find-AsteraSession $mgr
+        if (-not $s -or -not $s.alive) { throw "manager: no live session to send the prompt to" }
+    } else {
+        Remove-Item $okFile -ErrorAction SilentlyContinue
+        Set-Content -Path (Join-Path $p.Data 'manager-launched.txt') -Value (Get-Date).ToString('o')    # the supervisor judges the prompt only from this moment
+        $s = Start-LaneSession $p $mgr $p.Repo '' $p.Manager.Model $p.Manager.Effort      # sets the model and effort through /model and /effort
+        $ready = Wait-PaneIdle $mgr 80
+        if ($ready) {
+            [void](Send-Pane $mgr '/remote-control')
+            # The bridge takes about 10 s to come up and a send into it is lost (2026-12-15): wait for its "is active" line, then for the input box.
+            # A question about enabling Remote Control is answered yes (Resolve-RemoteControlPrompt) before the screen is judged: a screen that
+            # says "not enabled ... would you like to enable it?" must not end the wait.
+            for ($i = 0; $i -lt 25; $i++) {
+                Start-Sleep -Seconds 2
+                if (Resolve-RemoteControlPrompt $mgr) { continue }
+                if ("$(Read-Pane $mgr 30)" -match 'remote-control is active|Remote Control.{0,20}(fail|unavailable)') { break }
+            }
+            [void](Wait-PaneIdle $mgr 40)
+            # The phone lists a Remote Control session under the session's own name (a random one otherwise): give it the Astera tab's title,
+            # "[Y5-M] Disk-Atlas". Typed alone, after /remote-control: with the name as an argument to /remote-control the model took it
+            # for a prompt (2026-12-15). /rename may run a short turn of its own, so wait for the input box again before the prompt.
+            [void](Send-Pane $mgr "/rename $(Get-SessionTitle $p $mgr)")
+            Start-Sleep -Seconds 3
+            [void](Wait-PaneIdle $mgr 40)
+        } else { Write-Host "manager: the session did not show an input box in 80 s; /remote-control skipped, prompt sent anyway" }
     }
-    if ($ready) { [void](Send-Pane $mgr '/remote-control'); Start-Sleep -Seconds 8 } else { Write-Host "manager: the session did not show an input box in 80 s; /remote-control skipped, prompt sent anyway" }
-    if (-not (Send-Pane $mgr $first)) { throw "manager session $($s.id) did not take its prompt" }
-    Write-Host "manager session $($s.id) started$(if ($ready) { ', /remote-control sent' })"
+    if (-not (Send-PaneVerified $mgr $line)) { throw "manager session $($s.id) did not take its prompt (5 tries): Run launch.ps1 -Plan $($p.PlanFile) -Lane M -PromptOnly" }
+    Set-Content -Path $okFile -Value (Get-Date).ToString('o')
+    Write-Host "manager session $($s.id) $(if ($PromptOnly) { 'took its prompt' } else { 'started' })$(if ($ready) { ', /remote-control sent' }), prompt confirmed"
     exit 0
 }
 if ($Lane -eq 'M') {

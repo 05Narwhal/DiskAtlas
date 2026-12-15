@@ -69,6 +69,7 @@ function Update-TuiModel($state, $st, $fg, $free) {
         $ev = @(Get-OpenEvents $p | Where-Object { $_.kind -ne 'info' })
         $m.Events = $ev.Count
         $m.Asks = @($ev | Where-Object { @('question', 'decide', 'review', 'run', 'permission') -contains $_.kind }).Count
+        $m.EventList = @($ev | Select-Object -First 8)
     } catch { }
     foreach ($l in @($p.LaneOrder) + @(if ($p.Final) { 'Z' })) {
         $isZ = $l -eq 'Z'
@@ -144,9 +145,96 @@ function Get-LogSegs([string]$line) {
     elseif ($rest -match '(?i)usage limit|deferred|nudged|held|waits') { $color = $c.Dim }
     if ($rest -match "^($([regex]::Escape($p.Name))-(\w+))\s+(.*)$") {
         $lane = $Matches[2].ToUpper(); $lc = if ($lane -eq 'MANAGER' -or $lane -eq 'SUPER') { $c.Dim } else { Get-LaneColor $lane }
-        $segs += , @(('{0,-11}' -f $Matches[1]), (Get-Sgr $lc -Bold)); $rest = $Matches[3]
+        $segs += , @(('{0,-11} ' -f $Matches[1]), (Get-Sgr $lc -Bold)); $rest = $Matches[3]
     }
     $segs += , @($rest, (Get-Sgr $color)); , $segs
+}
+
+function Get-Cut([object[]]$segs, [int]$w) {
+    # the segments cut to $w visible characters (like Out-Row), and how many it used
+    $out = @(); $left = $w
+    foreach ($s in $segs) {
+        if ($left -le 0) { break }
+        $t = "$($s[0])"; if ($t.Length -gt $left) { $t = $t.Substring(0, [math]::Max(0, $left - 1)) + '…' }
+        $out += , @($t, $s[1]); $left -= $t.Length
+    }
+    @{ Segs = $out; Len = ($w - $left) }
+}
+function Join-Cols([object[]]$l, [int]$lw, [object[]]$r, [int]$rw, [int]$w) {
+    $a = Get-Cut $l $lw; $b = Get-Cut $r $rw
+    $segs = @($a.Segs) + @(, @((' ' * ($lw - $a.Len)), '')) + @(, @(' │ ', (Get-Sgr $script:C.Faint))) + @($b.Segs)
+    Out-Row $segs $w
+}
+function Get-TuiWideBody([int]$w, [int]$h) {
+    # The rows under the header, h-1 of them: the left column is the plan bar, a bar per lane, the admin runner and what waits for
+    # Julian; the right column is the log (scrollable like the tall layout).
+    $c = $script:C; $m = $script:Tui.Model
+    $L = [math]::Min(104, [math]::Max(84, [int]($w * 0.42))); $logW = $w - $L - 3      # not $R: PowerShell variables are case-insensitive and $r holds a row
+    $lanes = if ($m) { @($m.Lanes) } else { @() }
+    $left = [System.Collections.Generic.List[object]]::new()
+    $left.Add(@(@(' progress ', (Get-Sgr $c.Dim)), @(('─' * [math]::Max(0, $L - 10)), (Get-Sgr $c.Faint))))
+    $total = 0; $sum = 0.0
+    foreach ($ln in $lanes) { $total += @($ln.Units).Count; $sum += $ln.N + 0.5 * $ln.Part }
+    $frac = if ($total) { $sum / $total } else { 0 }
+    $barW = [math]::Max(8, [math]::Min(36, $L - 9 - 7 - 34))
+    $pr = @(@(' ', ''), @((("$($p.Name)".ToUpper().PadRight(9)).Substring(0, 9)), (Get-Sgr $c.Text -Bold)))
+    $pr += Get-Bar $frac 0 $barW $c.Ok
+    $pr += , @((' {0,3}%' -f [int][math]::Floor($frac * 100)), (Get-Sgr $c.Text -Bold))
+    $pr += , @("  $([math]::Floor($sum))/$total units", (Get-Sgr $c.Dim))
+    $active = @($lanes | Where-Object { $_.Active }).Count
+    if ($active) { $pr += , @(" · $active working", (Get-Sgr $c.Dim)) }
+    $left.Add($pr)
+    foreach ($ln in $lanes) {
+        $col = Get-LaneColor $ln.Lane; $n = @($ln.Units).Count
+        $label = if ($ln.Lane -eq 'Z') { 'Z final' } else { "$($ln.Lane) $(($ln.Branch -split '-')[-1])" }
+        $r = @(@(' ', ''), @(('{0,-9}' -f $label), (Get-Sgr $col -Bold)))
+        $r += Get-Bar ($ln.N / [math]::Max(1, $n)) ($ln.Part / [math]::Max(1, $n)) $barW $col
+        $r += , @((' {0,2}/{1,-2} ' -f $ln.N, $n), (Get-Sgr $c.Dim))
+        $r += , (Get-LaneLabel $ln)
+        $left.Add($r)
+    }
+    if ($p.Admin) {
+        $a = if ($m) { $m.Admin } else { $null }
+        $r = @(@(' ', ''), @(('{0,-9}' -f 'admin'), (Get-Sgr $c.Admin -Bold)))
+        if (-not $a) { $r += , @('?', (Get-Sgr $c.Faint)) }
+        else {
+            $upA = $a.Age -lt 60
+            $r += , @($(if ($upA) { '● runner up' } else { '○ runner down' }), (Get-Sgr $(if ($upA) { $c.Ok } elseif ($a.Queued) { $c.Bad } else { $c.Faint })))
+            $r += , @(" · $($a.Queued) queued", (Get-Sgr $(if ($a.Queued) { $c.Warn } else { $c.Dim })))
+            if ($a.Last) { $lt = if ($a.Last.refused) { 'refused' } else { "exit $($a.Last.exit)" }; $r += , @(" · last $lt", (Get-Sgr $(if ($a.Last.refused -or $a.Last.exit) { $c.Bad } else { $c.Dim }))) }
+        }
+        $left.Add($r)
+    }
+    $left.Add(@(@(' waiting ', (Get-Sgr $c.Dim)), @(('─' * [math]::Max(0, $L - 9)), (Get-Sgr $c.Faint))))
+    $evs = if ($m -and $m.EventList) { @($m.EventList) } else { @() }
+    if (-not $evs.Count) { $left.Add(@(, @(' nothing is waiting for Julian or the manager', (Get-Sgr $c.Faint)))) }
+    foreach ($ev in $evs) {
+        $ask = @('question', 'decide', 'review', 'run', 'permission') -contains $ev.kind
+        $left.Add(@(@(' ● ', (Get-Sgr $(if ($ask) { $c.Ask } else { $c.Warn }) -Bold)), @("$($ev.kind) ", (Get-Sgr $(if ($ask) { $c.Ask } else { $c.Warn }))), @("$($ev.pane) ", (Get-Sgr $c.Dim)), @("$($ev.text)", (Get-Sgr $c.Text))))
+    }
+    # the log, right
+    $logH = [math]::Max(1, $h - 2)
+    $script:Tui.LogH = $logH
+    $lines = $script:Tui.Lines
+    $maxScroll = [math]::Max(0, $lines.Count - $logH)
+    if ($script:Tui.Scroll -gt $maxScroll) { $script:Tui.Scroll = $maxScroll }
+    # Rows are built by assignment, never by an if-expression: that unrolls a one-segment row into its characters.
+    $tl = [System.Collections.Generic.List[object]]::new()
+    $tl.Add(@(' log ', (Get-Sgr $c.Dim)))
+    $used = 5
+    if ($script:Tui.Scroll -gt 0) { $hint = "↑ $($script:Tui.Scroll) back · End follows "; $tl.Add(@($hint, (Get-Sgr $c.Warn))); $used += $hint.Length }
+    $tl.Add(@(('─' * [math]::Max(0, $logW - $used)), (Get-Sgr $c.Faint)))
+    $title = $tl.ToArray()
+    $from = [math]::Max(0, $lines.Count - $logH - $script:Tui.Scroll)
+    $out = [System.Collections.Generic.List[string]]::new()
+    for ($i = 0; $i -lt ($h - 1); $i++) {
+        $lseg = @(); if ($i -lt $left.Count) { $lseg = $left[$i] }
+        $rseg = @()
+        if ($i -eq 0) { $rseg = $title }
+        else { $k = $from + $i - 1; if ($k -lt $lines.Count) { $rseg = @(, @(' ', '')) + (Get-LogSegs $lines[$k]) } }
+        $out.Add((Join-Cols $lseg $L $rseg $logW $w))
+    }
+    $out
 }
 
 function Get-TuiFrame([int]$w, [int]$h) {
@@ -165,6 +253,13 @@ function Get-TuiFrame([int]$w, [int]$h) {
     }
     $rows.Add((Out-Row $hdr $w $c.Head))
 
+    # A wide terminal (Astera's bottom panel on an ultra-wide screen is ~230 columns by ~17 rows): lanes on the left, the log on the right.
+    if ($w -ge 140) {
+        foreach ($r in (Get-TuiWideBody $w $h)) { $rows.Add($r) }
+        $e = $script:Tui.Esc
+        return "$e[H" + (($rows | Select-Object -First $h) -join "`r`n") + "$e[0m"
+    }
+
     # Bottom panel height: its title, the plan bar, one row per lane (+ final), the admin lane.
     $lanes = if ($m) { @($m.Lanes) } else { @() }
     $panel = 2 + $lanes.Count + $(if ($p.Admin) { 1 } else { 0 })
@@ -173,7 +268,8 @@ function Get-TuiFrame([int]$w, [int]$h) {
     $script:Tui.LogH = $logH
     $maxScroll = [math]::Max(0, $lines.Count - $logH)
     if ($script:Tui.Scroll -gt $maxScroll) { $script:Tui.Scroll = $maxScroll }
-    $title = if ($script:Tui.Scroll -gt 0) { @(@(' log ', (Get-Sgr $c.Dim)), @("↑ $($script:Tui.Scroll) lines back · End follows again ", (Get-Sgr $c.Warn))) } else { @(, @(' log ', (Get-Sgr $c.Dim))) }
+    $title = @(, @(' log ', (Get-Sgr $c.Dim)))          # by assignment: an if-expression would unroll the one-segment row into its characters
+    if ($script:Tui.Scroll -gt 0) { $title = @(@(' log ', (Get-Sgr $c.Dim)), @("↑ $($script:Tui.Scroll) lines back · End follows again ", (Get-Sgr $c.Warn))) }
     $rows.Add((Out-Row ($title + @(, @(('─' * $w), (Get-Sgr $c.Faint)))) $w))
     $from = [math]::Max(0, $lines.Count - $logH - $script:Tui.Scroll)
     for ($i = 0; $i -lt $logH; $i++) {

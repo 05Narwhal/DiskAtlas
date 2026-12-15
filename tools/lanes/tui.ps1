@@ -111,7 +111,8 @@ function Get-LaneLabel($ln) {
     $c = $script:C
     if ($ln.Open -eq $false -and -not $ln.LaneDone) { return , @('not open', (Get-Sgr $c.Faint)) }
     if ($ln.Lane -eq 'Z' -and -not $ln.Started) { return , @('starts when every lane is done', (Get-Sgr $c.Faint)) }
-    if ($ln.Holds.Count) { return , @("held: $($ln.Holds -join ', ') (Julian)", (Get-Sgr $c.Bad)) }
+    if ($ln.LaneDone -and -not $ln.Holds.Count -or ($ln.LaneDone -and $ln.Status -notmatch '^(HANDOFF|WORKING)')) { return , @('lane done', (Get-Sgr $c.Ok)) }
+    if ($ln.Holds.Count) { return , @("$($ln.Cur) held: $($ln.Holds -join ', ') (Julian)", (Get-Sgr $c.Bad)) }
     if ($ln.WaitUntil) {
         $wu = [datetime]$ln.WaitUntil
         if ($wu -gt (Get-Date)) { return , @("$($ln.WaitWhy) · resumes $($wu.ToString('HH:mm')) (in $(Format-Span ($wu - (Get-Date))))", (Get-Sgr $c.Warn)) }

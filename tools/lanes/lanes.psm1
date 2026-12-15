@@ -197,6 +197,22 @@ function Read-Pane([string]$pane, [int]$lines = 40) {
     $r.Text.TrimEnd()
 }
 function Send-Pane([string]$pane, [string]$text) { (Invoke-Ordo @('send', $pane, $text)).Ok }
+function Stop-PaneTurn([string]$pane) { (Invoke-Ordo @('interrupt', $pane)).Ok }   # Esc/Ctrl-C to the pane: ends a running turn or a stuck command
+
+# A pid file can outlive its process and the number can be reused (Windows does): alive means a PowerShell process.
+function Test-PidAlive([int]$ProcessId) {
+    if ($ProcessId -le 0) { return $false }
+    $pr = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+    [bool]($pr -and $pr.ProcessName -match '^(pwsh|powershell)$')
+}
+
+# ---- the supervisor's command queue (ctl.ps1 appends, the supervisor applies on its next poll). ----
+# A direct edit of state.json is overwritten by the running supervisor; a command is applied by it, logged, and never lost.
+function Add-SupervisorCommand($plan, [string]$cmd, [string]$pane, [hashtable]$args2 = @{}) {
+    $c = [ordered]@{ id = ('c' + (Get-Date -Format 'MMddHHmmss') + ('{0:x2}' -f (Get-Random -Maximum 256))); time = (Get-Date -Format 's'); cmd = $cmd; pane = $pane; args = $args2 }
+    Add-JsonLine (Join-Path $plan.Data 'commands.jsonl') $c
+    $c.id
+}
 
 # ---- events: one JSON object per line. Writers: the supervisor and ask.ps1 (lanes). ----
 function New-EventId { 'e' + (Get-Date -Format 'MMddHHmmss') + ('{0:x3}' -f (Get-Random -Maximum 4096)) }
@@ -229,12 +245,19 @@ function Get-OpenEvents($plan) {
 
 # ---- persisted supervisor state (survives restarts, so nothing is handled twice or skipped). ----
 function Read-State($plan) {
-    if (Test-Path $plan.State) { try { return (Get-Content $plan.State -Raw | ConvertFrom-Json -AsHashtable) } catch { } }
+    # A torn or corrupt state.json must not reset every lane to "never seen": fall back to the last good copy.
+    foreach ($f in @($plan.State, "$($plan.State).good")) {
+        if (Test-Path $f) {
+            try { $s = Get-Content $f -Raw | ConvertFrom-Json -AsHashtable; if ($s -and $s.panes) { if ($f -ne $plan.State) { Write-Log $plan "state.json unreadable: restored from $f" }; return $s } } catch { }
+        }
+    }
     @{ panes = @{}; finalStarted = $false }
 }
 function Save-State($plan, $state) {
     $tmp = "$($plan.State).tmp"
     $state | ConvertTo-Json -Depth 6 | Set-Content -Path $tmp -Encoding utf8
+    if ((Get-Item $tmp).Length -lt 20) { return }                       # an empty write: keep the old file
+    if (Test-Path $plan.State) { Copy-Item -Force $plan.State "$($plan.State).good" }
     Move-Item -Force $tmp $plan.State
 }
 

@@ -11,7 +11,9 @@
 #                               -Units to resume only those. Use after a usage limit, a crash or an ordo reset.
 #   ... -NoAdmin                do not open the elevated admin runner (it opens when the plan has an Admin block; one
 #                               UAC prompt, in its own window: ordo panes cannot be elevated)
-param([Parameter(Mandatory)][string]$Plan, [string[]]$Units = @(), [switch]$Fresh, [switch]$Resume, [switch]$NoAdmin)
+#   ... -AdminView             Astera only: also open the admin runner's view in its own window (off by default: Astera cannot
+#                               put a shell in its grid, and a loose window is what Julian did not want; ctl.ps1 -Status shows the runner)
+param([Parameter(Mandatory)][string]$Plan, [string[]]$Units = @(), [switch]$Fresh, [switch]$Resume, [switch]$NoAdmin, [switch]$AdminView)
 if ($Fresh -and $Resume) { throw '-Fresh archives the run; -Resume continues it. Pick one.' }
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lanes.psm1') -Force
@@ -95,7 +97,7 @@ if (Test-Astera) {
             Write-Host 'admin runner: starting it elevated and hidden (answer the UAC prompt)'
             try { Start-AdminRunner $p } catch { Write-Host "admin runner: not started ($($_.Exception.Message)). Run admin-view.ps1 and press S to try again." }
         }
-        Start-Process pwsh -WorkingDirectory $p.Repo -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'admin-view.ps1'), '-Plan', $p.PlanFile)   # a normal window
+        if ($AdminView) { Start-Process pwsh -WorkingDirectory $p.Repo -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'admin-view.ps1'), '-Plan', $p.PlanFile) }   # a normal window
     }
     foreach ($l in $map.Keys) {
         $la = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $launch, '-Plan', $p.PlanFile, '-Lane', $l, '-Unit', $map[$l]); if ($resumeOf[$l]) { $la += '-Resume' }
@@ -105,6 +107,7 @@ if (Test-Astera) {
     }
     # The manager before the supervisor (the supervisor watches it), then the supervisor as a hidden process.
     Write-Host (@(& pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File $launch -Plan $p.PlanFile -Lane M 2>&1) -join "`n")
+    if ($LASTEXITCODE -ne 0) { Write-Host 'manager: NOT confirmed (see above); the supervisor sends its prompt again within 3 minutes' }   # was ignored before 2026-12-15
     $sup = Start-SupervisorProcess $p
     Write-Host "supervisor: hidden pwsh pid $($sup.Id) (log $($p.Log))"
     return

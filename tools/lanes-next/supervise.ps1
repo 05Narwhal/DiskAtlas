@@ -10,7 +10,8 @@
 # All state is persisted in state.json, so a restart never skips or repeats a hand-off or an event.
 #   pwsh -NoLogo -ExecutionPolicy Bypass -File tools\lanes\supervise.ps1 -Plan tools\y3\plan.psd1 [-DryRun] [-Once] [-Plain]
 #   ... -Render [-Width 120 -Height 34]   draw one frame of the TUI (tui.ps1) from the files and exit (no ordo needed)
-param([Parameter(Mandatory)][string]$Plan, [switch]$DryRun, [switch]$Once, [switch]$Plain, [switch]$Render, [int]$Width = 0, [int]$Height = 0)
+#   ... -Watch                            a live, read-only dashboard (the TUI of a running supervisor, redrawn every 2 s; q or Ctrl+C leaves it)
+param([Parameter(Mandatory)][string]$Plan, [switch]$DryRun, [switch]$Once, [switch]$Plain, [switch]$Render, [switch]$Watch, [int]$Width = 0, [int]$Height = 0)
 $ErrorActionPreference = 'Continue'
 Import-Module (Join-Path $PSScriptRoot 'lanes.psm1') -Force
 $p = Import-Plan $Plan
@@ -18,17 +19,40 @@ $ast = [bool](Test-Astera)     # Transport = 'astera': sessions are Astera sessi
 $pat = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'patterns.psd1')
 $launch = Join-Path $PSScriptRoot 'launch.ps1'
 . (Join-Path $PSScriptRoot 'tui.ps1')
-if ($Render) {
-    $script:Tui.Lines.AddRange([string[]]@(if (Test-Path $p.Log) { Get-Content $p.Log -Tail 300 -Encoding utf8 }))
-    Update-TuiModel (Read-State $p) $null $null (Get-FreeMemGB)
-    $w = if ($Width) { $Width } else { try { [Console]::WindowWidth - 1 } catch { 120 } }
-    $h = if ($Height) { $Height } else { try { [Console]::WindowHeight } catch { 34 } }
+if ($Render -or $Watch) {
     [Console]::OutputEncoding = [Text.Encoding]::UTF8
-    [Console]::Out.Write(((Get-TuiFrame $w $h) -replace "^$([char]27)\[H", '') + "`n")
+    $esc = [char]27
+    if ($Watch) { [Console]::Out.Write("$esc[?1049h$esc[?25l$esc[2J") }
+    try {
+        do {
+            $script:Tui.Lines.Clear()
+            $script:Tui.Lines.AddRange([string[]]@(if (Test-Path $p.Log) { Get-Content $p.Log -Tail 300 -Encoding utf8 }))
+            if ($Watch) {
+                # statuses and which sessions are alive come from the files and Astera, like the running supervisor's own poll
+                Update-TuiModel (Read-State $p) (Get-Statuses) (Get-Foregrounds) (Get-FreeMemGB)
+                $spid = 0; if (Test-Path $p.Pid) { [void][int]::TryParse((Get-Content $p.Pid -Raw).Trim(), [ref]$spid) }
+                $sproc = if ($spid) { Get-Process -Id $spid -ErrorAction SilentlyContinue } else { $null }
+                if ($sproc) { $script:Tui.Started = $sproc.StartTime }
+                $script:Tui.NextPoll = if (Test-Path $p.Heartbeat) { ([datetime](Get-Content $p.Heartbeat -Raw).Trim()).AddSeconds(5) } else { Get-Date }
+            } else { Update-TuiModel (Read-State $p) $null $null (Get-FreeMemGB) }
+            $w = if ($Width) { $Width } else { try { [Console]::WindowWidth - 1 } catch { 120 } }
+            $h = if ($Height) { $Height } else { try { [Console]::WindowHeight } catch { 34 } }
+            $frame = Get-TuiFrame $w $h
+            if (-not $Watch) { [Console]::Out.Write(($frame -replace "^$esc\[H", '') + "`n"); break }
+            [Console]::Out.Write($frame)
+            $quit = $false
+            for ($i = 0; $i -lt 40 -and -not $quit; $i++) {
+                try { while ([Console]::KeyAvailable) { $k = [Console]::ReadKey($true); if ($k.KeyChar -in 'q', 'Q') { $quit = $true } } } catch { }
+                Start-Sleep -Milliseconds 50
+            }
+            if ($quit) { break }
+        } while ($true)
+    } finally { if ($Watch) { [Console]::Out.Write("$esc[0m$esc[?25h$esc[?1049l") } }
     exit 0
 }
 # Timings (min unless named). The plan may override any of them with Supervisor = @{ PollSec = 5; ... } (and ctl.ps1 -Do reload).
 $maxResumes = 2
+$astMaxResumes = 6       # Astera: a session closed by an account roll is relaunched on its own; more than this in an hour is a loop, not a roll
 function Set-Tuning {
     $t = if ($p.Supervisor) { $p.Supervisor } else { @{} }
     $script:poll = if ($t.PollSec) { [int]$t.PollSec } else { 5 }               # was 15: hand-offs and commands are picked up 3x sooner
@@ -59,8 +83,8 @@ function New-PaneDefaults {
     @{ seen = -1; holds = @{}; doneAt = ''; reopened = $false; lastPass = ''; qlog = ''
        note = ''; noteSince = ''; limitTries = 0; nudgeCount = 0; clearedAt = ''; preClear = ''; clearChecked = $true
        restartFailAt = ''; restartFails = 0; forcePass = $false; forcedDone = $false
-       mgrKey = ''; mgrNudges = 0; mgrNudgedAt = ''; mgrHash = ''; mgrHashAt = ''
-       pending = $null; noteKey = ''; hoKey = ''; hoSeenAt = ''; hoInterrupted = $false; hoFalseAt = ''; ignoreBusy = $false }
+       mgrKey = ''; mgrNudges = 0; mgrNudgedAt = ''; mgrHash = ''; mgrHashAt = ''; promptRetryAt = ''
+       pending = $null; deadSince = ''; noteKey = ''; hoKey = ''; hoSeenAt = ''; hoInterrupted = $false; hoFalseAt = ''; ignoreBusy = $false }
 }
 function Get-Ps([string]$pane) {
     if (-not $state.panes.ContainsKey($pane)) {
@@ -163,7 +187,7 @@ function Start-Launch([string]$pane, [string]$lane, [string]$unit, [bool]$resume
     $ps.unit = $unit; $ps.launchId = [int]$ps.launchId + 1; $ps.launchedAt = (Get-Date).ToString('o'); $ps.done = $false
     $ps.nudged = -1; $ps.compacted = -1; $ps.apiTries = 0; $ps.waitUntil = ''; $ps.lastChange = (Get-Date).ToString('o'); $ps.raised = @{}; $ps.forcedDone = $false
     $ps.holds = @{}; $ps.reopened = $false; $ps.nudgeCount = 0; $ps.limitTries = 0; $ps.note = ''; $ps.forcePass = $false; $ps.clearChecked = $true
-    $ps.hoKey = ''; $ps.hoSeenAt = ''; $ps.hoInterrupted = $false; $ps.hoFalseAt = ''; $ps.ignoreBusy = $false
+    $ps.hoKey = ''; $ps.hoSeenAt = ''; $ps.hoInterrupted = $false; $ps.hoFalseAt = ''; $ps.ignoreBusy = $false; $ps.deadSince = ''
     Write-Log $p "$pane  $unit launched$(if ($resume) { ' (resume)' })"
     $true
 }
@@ -188,6 +212,16 @@ function Step-Pending([string]$pane, $ps, $fg) {
     }
     Set-Note $pane $ps "leaving the session to start $($pd.unit) ($([int]$age) s)"
 }
+$script:heldLogged = ''
+function Test-AccountsHeld([string]$what) {
+    # $true while every Astera account is at its limit (pick-profile.ps1 -FullUntil): nothing is launched until the first one frees up, because a session
+    # started now dies at once and Astera has no account to roll it to. Logged once per hold, not on every poll. Fails open (see Get-AccountsFullUntil).
+    $until = Get-AccountsFullUntil $p
+    if (-not $until) { $script:heldLogged = ''; return $false }
+    $key = $until.ToString('MMddHHmm')
+    if ($script:heldLogged -ne $key) { $script:heldLogged = $key; Write-Log $p "$what  launch held: every account is at its limit until $($until.ToString('HH:mm')) (local); nothing is started before then" }
+    $true
+}
 function Restart-Unit([string]$pane, [string]$lane, [string]$unit, [bool]$resume, $fg) {
     # $true when the launch of $unit has started: sent at once when the pane is at the shell, else after the old session
     # exits (Step-Pending, next polls). $false when it must be tried again later (memory, a failed exit, no pane).
@@ -195,6 +229,7 @@ function Restart-Unit([string]$pane, [string]$lane, [string]$unit, [bool]$resume
     if ($ps.pending) { return $true }                      # already on its way
     # A failed /exit is not retried every poll.
     if ($ps.restartFailAt -and (Since $ps.restartFailAt).TotalMinutes -lt 3) { return $false }
+    if (Test-AccountsHeld "$pane  $unit") { return $false }
     if ((Get-FreeMemGB -Fresh) -lt $p.MinFreeGB) {
         if (-not $ps.deferSince) { $ps.deferSince = (Get-Date).ToString('o'); Write-Log $p "$pane  $unit deferred: low memory" }
         elseif ((Since $ps.deferSince).TotalMinutes -gt 15) { Raise-Once $ps "lowmem-$unit" 'info' $pane "Launch of $unit waits for free memory ($(Get-FreeMemGB) GB free, $($p.MinFreeGB) needed)" @{ push = $true } }
@@ -229,12 +264,27 @@ function Step-Manager($fg) {
     if (-not $alive) {
         $recent = @($mps.resumes | Where-Object { (Since $_).TotalHours -lt 1 }).Count
         if ((Since $mps.launchedAt).TotalMinutes -lt 3) { return }                       # a launch is on its way (it takes a while to boot)
-        if ($recent -ge 3) { Raise-Once $mps 'mgrdead' 'failure' $mp 'The manager session is not alive and was recreated 3 times within an hour; not again. Start it: pwsh -File tools\lanes\launch.ps1 -Plan <plan> -Lane M -Resume' @{ push = $true }; return }
+        if ($recent -ge 5) { Raise-Once $mps 'mgrdead' 'failure' $mp 'The manager session is not alive and was recreated 5 times within an hour; not again. Start it: pwsh -File tools\lanes\launch.ps1 -Plan <plan> -Lane M -Resume' @{ push = $true }; return }
         if ($DryRun) { Write-Log $p "[dry] manager recreated"; return }
+        if (Test-AccountsHeld "$mp  manager") { return }
         [void](Start-ManagerProcess $p -Resume)
         $mps.resumes = @(@($mps.resumes) + (Get-Date).ToString('o')); $mps.launchedAt = (Get-Date).ToString('o'); $mps.launchId = [int]$mps.launchId + 1
         $mps.mgrKey = ''; $mps.mgrNudges = 0; $mps.mgrNudgedAt = ''
         Write-Log $p "$mp  manager not alive: recreated with the resume prompt"
+        return
+    }
+    # Alive but it never took its prompt (launch.ps1 writes manager-prompt.ok once the prompt is confirmed; the 2026-12-15 rehearsal's
+    # manager sat idle with nothing to do): send just the prompt again, at most every 6 minutes (the launch's own retries take ~4).
+    $okFile = Join-Path $p.Data 'manager-prompt.ok'
+    # Judged only from launch.ps1's own stamp (manager-launched.txt): the state's launchedAt can be days old (a restored state.json.good
+    # made the supervisor resend the prompt one second after it started, 2026-12-15, racing the real launch).
+    $stampFile = Join-Path $p.Data 'manager-launched.txt'
+    $launchedAt = if (Test-Path $stampFile) { (Get-Content $stampFile -Raw).Trim() } else { '' }
+    if ($launchedAt -and -not (Test-Path $okFile) -and (Since $launchedAt).TotalMinutes -ge 6 -and (Since $mps.promptRetryAt).TotalMinutes -ge 6) {
+        if ($DryRun) { Write-Log $p "[dry] manager prompt sent again"; return }
+        [void](Start-ManagerProcess $p -PromptOnly)
+        $mps.promptRetryAt = (Get-Date).ToString('o')
+        Write-Log $p "$mp  manager is alive but never took its prompt: sending it again"
         return
     }
     $tail = Get-Tail $mp 40 20
@@ -266,6 +316,30 @@ function Step-Manager($fg) {
     Write-Log $p "$mp  manager idle with open event(s) ${shown}: nudge $($mps.mgrNudges)"
 }
 
+$script:rescueTry = ''
+function Ensure-Rescuer {
+    # roll-rescue.ps1 answers the account dialog of a rolled session within seconds (this loop polls every 5 s and reads panes every 12 s: too slow).
+    # Kept alive from here like the guardian; not once the plan is complete.
+    if ($DryRun -or (Test-Path (Join-Path $p.Data 'plan-complete.txt'))) { return }
+    $rp = Join-Path $p.Data 'rescue.pid'; $n = 0
+    if ((Test-Path $rp) -and [int]::TryParse((Get-Content $rp -Raw).Trim(), [ref]$n) -and (Test-PidAlive $n)) { return }
+    if ((Since $script:rescueTry).TotalSeconds -lt 60) { return }
+    $script:rescueTry = (Get-Date).ToString('o')
+    $g = Start-RescueProcess $p
+    Write-Log $p "supervisor  the roll rescuer was not running: started it (pid $($g.Id))"
+}
+$script:guardTry = ''
+function Ensure-Guardian {
+    # The guardian (guardian.ps1) restarts this supervisor if it dies; this keeps the guardian alive, so each watches the other.
+    # Not once the plan is complete (the guardian ended itself and wrote plan-complete.txt).
+    if ($DryRun -or (Test-Path (Join-Path $p.Data 'plan-complete.txt'))) { return }
+    $gp = Join-Path $p.Data 'guardian.pid'; $n = 0
+    if ((Test-Path $gp) -and [int]::TryParse((Get-Content $gp -Raw).Trim(), [ref]$n) -and (Test-PidAlive $n)) { return }
+    if ((Since $script:guardTry).TotalSeconds -lt 60) { return }
+    $script:guardTry = (Get-Date).ToString('o')
+    $g = Start-GuardianProcess $p
+    Write-Log $p "supervisor  the guardian was not running: started it (pid $($g.Id))"
+}
 function Get-FirstUndone([string]$lane) {
     $done = @(Get-DoneUnits $p $lane)
     @($p.Lanes[$lane].Units) | Where-Object { $done -notcontains $_ } | Select-Object -First 1
@@ -603,6 +677,8 @@ while ($true) {
     try { [void](Sync-Plan) } catch { Write-Log $p "ERROR reloading the plan: $($_.Exception.Message)" }
     try { Invoke-SupervisorCommands $st $fg } catch { Write-Log $p "ERROR applying commands: $($_.Exception.Message)" }
     $mp = Get-PaneName $p 'M'; $mps = Get-Ps $mp
+    if ($ast) { try { Ensure-Guardian } catch { Write-Log $p "ERROR in the guardian check: $($_.Exception.Message)" } }
+    if ($ast) { try { Ensure-Rescuer } catch { Write-Log $p "ERROR in the rescuer check: $($_.Exception.Message)" } }
     if ($ast) { try { Step-Manager $fg } catch { Write-Log $p "ERROR in the manager check: $($_.Exception.Message) @ line $($_.InvocationInfo.ScriptLineNumber)" } }
     elseif ($fg[$mp] -eq 'shell' -and @($mps.resumes | Where-Object { (Since $_).TotalHours -lt 1 }).Count -lt 3) {
         [void](Send $mp "pwsh -NoLogo -ExecutionPolicy Bypass -File `"$launch`" -Plan `"$($p.PlanFile)`" -Lane M")
@@ -696,8 +772,20 @@ while ($true) {
 
         if ($f -eq 'shell') {
             if ($ast) {
-                # Astera resumes a session that died; one that is still down after 5 min is raised once.
-                if ((Since $ps.launchedAt).TotalMinutes -gt 5) { Raise-Once $ps 'asteradead' 'failure' $pane "The session of unit $($ps.unit) is not alive and Astera has not brought it back. Fix: ctl.ps1 -Do restart -Pane $pane" }
+                # A session that ended. Astera does NOT bring it back: an account roll ends the old session, and the new one closes itself at Claude Code's
+                # "Started as another account" dialog (Exit pre-selected, confirmed by Astera's auto-prompt) unless roll-rescue.ps1 answered it first.
+                # The pane must not wait for a person: relaunch the unit with the resume prompt once it has been down 40 s (the rescuer and Astera
+                # get that long; a rolled session that lives again under the pane's title is seen as alive and never gets here). The account comes
+                # from pick-profile.ps1 at launch, and nothing is launched while every account is full (Restart-Unit holds). Not more than
+                # $astMaxResumes an hour, and a gap that grows with each one, so a session that dies at once cannot spin.
+                if (-not $ps.deadSince) { $ps.deadSince = (Get-Date).ToString('o'); Write-Log $p "$pane  session of $($ps.unit) ended: relaunch in 40 s unless it comes back"; continue }
+                if ((Since $ps.deadSince).TotalSeconds -lt 40) { continue }
+                $unitLane = Get-LaneOfUnit $p $ps.unit
+                if (-not $ps.unit -or -not $unitLane) { Raise-Once $ps 'shellerr' 'failure' $pane "The session is gone and the unit '$($ps.unit)' is not a unit of the plan; Fix: ctl.ps1 -Do restart -Pane $pane -Unit <unit>"; continue }
+                $rs = @($ps.resumes | Where-Object { (Since $_).TotalHours -lt 1 })
+                if ($rs.Count -ge $astMaxResumes) { Raise-Once $ps 'deadloop' 'failure' $pane "Unit $($ps.unit) ended $astMaxResumes times within an hour and was relaunched each time; not again. Fix: ctl.ps1 -Do restart -Pane $pane" @{ push = $true }; continue }
+                if ($rs.Count -and (Since ($rs | Select-Object -Last 1)).TotalSeconds -lt (45 * $rs.Count)) { continue }
+                if (Restart-Unit $pane $unitLane $ps.unit $true $fg) { Write-Log $p "$pane  session of $($ps.unit) was gone: relaunched with the resume prompt" }
                 continue
             }
             $tail = Read-Pane $pane 25
@@ -713,6 +801,7 @@ while ($true) {
             continue
         }
         if ($f -ne 'node') { continue }
+        if ($ps.deadSince) { $ps.deadSince = ''; Write-Log $p "$pane  the session is alive again" }
 
         $tail = Get-Tail $pane 40
         if ($null -eq $tail) { continue }

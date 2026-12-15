@@ -46,7 +46,7 @@ while ($true) {
     # (a launch waits up to 90 s for /exit) is neither.
     $age = if (Test-Path $p.Heartbeat) { ((Get-Date) - [datetime](Get-Content $p.Heartbeat -Raw).Trim()).TotalSeconds } else { 9999 }
     $alive = $false
-    if (Test-Path $p.Pid) { $sp = 0; if ([int]::TryParse((Get-Content $p.Pid -Raw).Trim(), [ref]$sp)) { $alive = [bool](Get-Process -Id $sp -ErrorAction SilentlyContinue) } }
+    if (Test-Path $p.Pid) { $sp = 0; if ([int]::TryParse((Get-Content $p.Pid -Raw).Trim(), [ref]$sp)) { $alive = Test-PidAlive $sp } }
     $why = if (-not $alive -and $age -gt 120) { "process gone, no heartbeat for $([int]$age) s" } elseif ($age -gt 600) { "hung, no heartbeat for $([int]$age) s" } else { '' }
     if ($why -and ((Get-Date) - $downAt).TotalMinutes -gt 10) {
         $downAt = Get-Date

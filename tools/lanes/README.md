@@ -14,6 +14,15 @@ Plan-agnostic tooling for parallel lane sessions in ordo panes, from Y3 on (writ
 
 The supervisor and the manager watch each other: a dead manager pane is relaunched by the supervisor, a gone or hung supervisor (`SUPERVISOR-DOWN`: no process and no heartbeat for 2 min, or no heartbeat for 10 min) makes the manager run `super.ps1`. One supervisor per plan: a second one exits at start (a mutex and `supervisor.pid`).
 
+## Stuck states and the manager's control (from 2026-12-13)
+
+Y4 found lanes stuck on "usage limit" long after the reset, a LANE-DONE nobody acted on, and a supervisor that had died without a line in its log. What changed in `supervise.ps1`:
+- **It cannot die silently**: each lane's turn is in a `try/catch` (`ERROR in lane ...` in the log; an event after 20 failing polls), a fatal error is logged with its line and stack (`FATAL`), and a normal exit logs `supervisor exiting`. `state.json` has a `.good` copy it falls back to. `watch.ps1` and `super.ps1` check that the pid is a PowerShell process (Windows reuses pids: a dead supervisor looked alive).
+- **Waits are re-checked against the pane every poll**: a "usage limit" wait ends when the session runs again or the limit text is gone (then it types `continue` if idle); a reset time that already passed is tried at once and then backed off 5, 10 … 30 min instead of waiting a day.
+- **Idle** (no running turn, no background shell, no open question, not cleared): nudge after 6 min quiet, a sharper nudge, then a `stopped` event with the fix commands, again every 4th nudge. An `ASK` status whose question was answered no longer hides an idle lane. A pane that stays `running`/`background` while its status says HANDOFF or LANE-DONE raises `stalled` after 10 min instead of waiting silently.
+- **`/clear` is verified** (resent once if the pane did not change) and a failed `/exit` before a launch is retried with an interrupt, throttled to one try per 3 min.
+- **`ctl.ps1`**: `-Status` shows what the supervisor thinks of every lane and why it waits; `-Do <command>` queues a command in `commands.jsonl` that the supervisor applies and logs (`commands.done.jsonl` has the result). See the header of `ctl.ps1` and manager.md "Controlling the supervisor".
+
 ## The admin lane (from 2026-12-01)
 
 Elevated work (chkdsk on the queue, attaching VHDs, BitLocker test volumes) no longer waits for Julian to type it. A lane asks `ask.ps1 -Kind admin -Text "<why>" -Script tools/y3/check-ntfs.ps1 [-ScriptArgs ...]` (or `-Command "<command>"`); the manager runs `admin-run.ps1 -Event <id>`, which drops a job file into `<Data>\admin\jobs`; the runner `admin.ps1` takes it, shows its output live in its window, and writes `<Data>\admin\results\<job>.json` and `.log`; `watch.ps1` turns the result into an `ADMIN <job> ...` line, and the manager passes it to the lane.

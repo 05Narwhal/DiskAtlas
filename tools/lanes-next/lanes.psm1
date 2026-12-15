@@ -99,10 +99,44 @@ function Get-PaneName($plan, [string]$lane) {
     if ($lane -eq 'S!') { return "$($plan.Name)-super" }
     "$($plan.Name)-$($lane.ToLower())"
 }
+# The Astera tab title of a pane: "[Y5-M] Disk-Atlas", "[Y5-A] Disk-Atlas" ... (the scheme the ordo tabs had). The pane name (y5-manager)
+# stays the internal key: sessions.json maps it to the session id, and a title is only the fallback when that id is gone.
+function Get-SessionTitle($plan, [string]$pane) {
+    $pre = "$($plan.Name)-"; $lane = if ($pane.StartsWith($pre)) { $pane.Substring($pre.Length) } else { $pane }
+    $lane = if ($lane -eq 'manager') { 'M' } else { $lane.ToUpper() }
+    "[$($plan.Name.ToUpper())-$lane] Disk-Atlas"
+}
+function Get-PaneOfTitle($plan, [string]$title) {
+    # the pane a session title belongs to: the new "[Y5-M] Disk-Atlas" form, or an older plain pane title; $null for anything else
+    if ($title -match "^\[$([regex]::Escape($plan.Name.ToUpper()))-(?<l>[A-Z0-9!]+)\] Disk-Atlas$") { return (Get-PaneName $plan $Matches['l']) }
+    # an older plain pane title (y5-a): only the plan's own panes. Any title that merely starts with "y5-" (a test session) is not a lane:
+    # it showed up as a dead "pane" and kept y5.ps1 from ever reporting "all up" (2026-12-15).
+    $known = @(foreach ($l in @($plan.LaneOrder) + @('M', 'S!')) { Get-PaneName $plan $l }) + @(if ($plan.Final) { Get-PaneName $plan $plan.Final.Pane })
+    if ($known -contains $title) { return $title }
+    $null
+}
 # ---- lane waves (Y5): plan.MaxLanes caps the lanes running at once; Lanes.<X>.StartAfter = units (any lane) that must have passed
 # their hand-off first (the ledger's `pass` lines, the supervisor's own record); Wave is informational. A lane that has a unit in
 # the state is started; one that is LANE-DONE (ps.done) frees its slot. Plans without either key behave as before. ----
 function Get-PassedUnits($plan) { @(Read-JsonLines $plan.Ledger | Where-Object { $_.pass } | ForEach-Object { "$($_.pass)" }) }
+function Test-PlanComplete($plan) {
+    # Complete = the final unit's hand-off passed (the ledger's `pass` line); a plan without a final unit: every lane that is not
+    # skipped is LANE-DONE in the supervisor's state. The guardian stops watching when this is true, and only then.
+    if ($plan.Final) { $last = @($plan.Final.Units)[-1]; return (@(Get-PassedUnits $plan) -contains "$last") }
+    $sv = Read-State $plan
+    if (-not $sv -or -not $sv.panes) { return $false }
+    foreach ($l in @($plan.LaneOrder)) {
+        if (@($plan.Skip) -contains $l) { continue }
+        $pn = Get-PaneName $plan $l
+        if (-not $sv.panes.ContainsKey($pn) -or -not $sv.panes[$pn].done) { return $false }
+    }
+    $true
+}
+function Start-GuardianProcess($plan) {
+    # The guardian is a hidden pwsh process like the supervisor (no model, no window).
+    $g = Join-Path $PSScriptRoot 'guardian.ps1'
+    Start-Process pwsh -WindowStyle Hidden -WorkingDirectory $plan.Repo -PassThru -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $g, '-Plan', $plan.PlanFile)
+}
 function Test-WavePlan($plan) { [bool]($plan.MaxLanes -or @($plan.LaneOrder | Where-Object { @(@($plan.Lanes[$_].StartAfter) | Where-Object { $_ }).Count }).Count) }
 function Test-LaneStarted($plan, $state, [string]$lane, $fg = $null) {
     $pane = Get-PaneName $plan $lane
@@ -421,11 +455,16 @@ function Find-AsteraSession([string]$pane, $list = $null) {
     if ($null -eq $list) { $list = Get-AsteraSessions }
     if ($null -eq $list) { return $null }
     $m = Read-AsteraMap
-    if ($m.ContainsKey($pane)) { $s = @($list | Where-Object { $_.id -eq $m[$pane] }) | Select-Object -First 1; if ($s) { return $s } }
-    $c = @($list | Where-Object { $_.title -eq $pane })
-    if (-not $c.Count) { return $null }
+    $mapped = $null
+    if ($m.ContainsKey($pane)) { $mapped = @($list | Where-Object { $_.id -eq $m[$pane] }) | Select-Object -First 1; if ($mapped -and $mapped.alive) { return $mapped } }
+    # The mapped session is gone or ended. A roll to the other account (Astera "rolled A -> B") ends A and starts B under the same title, so a
+    # live session with the pane's title wins over the dead mapped one: without this the supervisor saw the pane as dead while B ran, and
+    # started a second session beside it (2026-12-15).
+    $disp = Get-SessionTitle $script:TPlan $pane
+    $c = @($list | Where-Object { $_.title -eq $pane -or $_.title -eq $disp })
     $s = @($c | Where-Object { $_.alive }) | Select-Object -Last 1
-    if (-not $s) { $s = $c | Select-Object -Last 1 }
+    if (-not $s) { if ($mapped) { return $mapped }; $s = $c | Select-Object -Last 1 }
+    if (-not $s) { return $null }
     Set-AsteraSessionId $pane $s.id
     $s
 }
@@ -434,8 +473,7 @@ function Get-AsteraForegrounds {
     $list = Get-AsteraSessions
     if ($null -eq $list) { return $null }
     $names = @{}; foreach ($k in (Read-AsteraMap).Keys) { $names[$k] = $true }
-    $pre = "$($script:TPlan.Name)-"
-    foreach ($s in $list) { if ("$($s.title)".StartsWith($pre)) { $names["$($s.title)"] = $true } }
+    foreach ($s in $list) { $pn = Get-PaneOfTitle $script:TPlan "$($s.title)"; if ($pn) { $names[$pn] = $true } }
     $res = @{}
     foreach ($n in $names.Keys) { $s = Find-AsteraSession $n $list; if ($s) { $res[$n] = $(if ($s.alive) { 'node' } else { 'shell' }) } }
     $res
@@ -455,7 +493,67 @@ function Send-AsteraPane([string]$pane, [string]$text, [switch]$NoEnter) {
     $a = @('sessions', 'send', '--id', "$($s.id)", '--text', '-'); if ($NoEnter) { $a += '--no-enter' }
     $ok = (Invoke-Astera $a $text).Ok
     $script:AsteraList.At = [datetime]::MinValue                    # what a send changes (an /exit) shows in the next list
+    if ($ok -and $text -match '^\s*/(exit|clear|quit)\s*$') { Resolve-ExitDialog $pane }
     $ok
+}
+function Resolve-ExitDialog([string]$pane) {
+    # /exit and /clear in a session that has a background task (the manager's Monitor, a lane's shell task) open Claude Code's
+    # "Background work is running ... 1. Exit and stop tasks / 2. Move to background / 3. Stay" menu, and nobody is there to answer it:
+    # the session sat stuck (2026-12-15). Look for it for a few seconds and take option 1 (stop the tasks): that is what an /exit or a
+    # /clear of a lane means. Three looks without the menu and it did not come; a session that ended needs nothing.
+    for ($i = 0; $i -lt 6; $i++) {
+        Start-Sleep -Milliseconds 1500
+        $s = Find-AsteraSession $pane (Get-AsteraSessions -Fresh)
+        if (-not $s -or -not $s.alive) { return }
+        $t = "$(Read-AsteraPane $pane 30)"
+        if ($t -match 'Background work is running|will stop when you exit|Exit and stop tasks') {
+            [void](Invoke-Astera @('sessions', 'send', '--id', "$($s.id)", '--text', '-') '1')
+            return
+        }
+        if ($i -ge 2) { return }
+    }
+}
+function Read-AsteraId([string]$id, [int]$lines = 30) {
+    $r = Invoke-Astera @('sessions', 'read', '--id', $id, '--lines', "$lines")
+    if (-not $r.Ok -or $null -eq $r.Data) { return $null }
+    $rows = @(@($r.Data.scrollback) + @($r.Data.screen) | Where-Object { $null -ne $_ } | ForEach-Object { "$_" })
+    ((@($rows | Select-Object -Last $lines) -join "`n") -replace $script:Ansi, '').TrimEnd()
+}
+function Get-AccountDialog([string]$text) {
+    # Claude Code's dialog on a session that was rolled to the other account: "This session belongs to another account / Started as X /
+    # Logged in as Y" and three choices, "Exit Claude Code" (pre-selected), "Change login", "Copy to <mail> and continue". $null when it is not
+    # on screen, else @{ Selected = the highlighted choice }. Only the text from "Started as" on is read (the input box's own '>' is above it).
+    $m = [regex]::Match("$text", '(?is)(belongs to another account|Started as\s+another account)')
+    if (-not $m.Success) { return $null }
+    $sel = ''
+    foreach ($l in ("$text".Substring($m.Index) -split "`r?`n")) { if ($l -match '^\s*[>❯›]\s+(\S.*?)\s*$') { $sel = $Matches[1] } }
+    @{ Selected = $sel }
+}
+function Invoke-AccountDialogRescue([string]$id) {
+    # Answers the dialog above with "Copy to <mail> and continue", which keeps the session and its conversation on the new account.
+    # Astera's own auto-prompt presses Enter on the pre-selected "Exit Claude Code" 10-30 s after a roll, which closes the session (2026-12-15:
+    # every rolled lane died, the supervisor saw a dead pane, and the lanes sat until a person restarted them). Enter is sent ONLY when the
+    # highlighted line is the Copy choice, so "Change login" (a browser login) can never be taken. Down moves through the three choices.
+    # Keys (tested 2026-12-15 on a live session): ESC[B as the --text argument moves the highlight; a CR through stdin with --no-enter is Enter.
+    # Returns 'none' (no dialog on screen), 'copied' (the dialog is gone after Enter) or 'failed' (not answered; the supervisor's relaunch is the net).
+    $esc = [string][char]27
+    for ($k = 0; $k -lt 7; $k++) {
+        $d = Get-AccountDialog (Read-AsteraId $id 30)
+        if (-not $d) { return $(if ($k) { 'copied' } else { 'none' }) }
+        if ($d.Selected -match '(?i)^Copy to\b.*\band continue\b') {
+            [void](Invoke-Astera @('sessions', 'send', '--id', $id, '--text', '-', '--no-enter') "`r")
+            Start-Sleep -Milliseconds 1500
+            return $(if (Get-AccountDialog (Read-AsteraId $id 30)) { 'failed' } else { 'copied' })
+        }
+        [void](Invoke-Astera @('sessions', 'send', '--id', $id, '--text', "$esc[B", '--no-enter'))
+        Start-Sleep -Milliseconds 500
+    }
+    'failed'
+}
+function Start-RescueProcess($plan) {
+    # roll-rescue.ps1: a hidden pwsh that answers the account dialog within a second or two of a roll (the supervisor polls too slowly for that).
+    $g = Join-Path $PSScriptRoot 'roll-rescue.ps1'
+    Start-Process pwsh -WindowStyle Hidden -WorkingDirectory $plan.Repo -PassThru -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $g, '-Plan', $plan.PlanFile)
 }
 function Get-AsteraProfile($plan) {
     # tools\astera\pick-profile.ps1 prints main-first or secondary-first: run at every session start (a session's account chain is fixed then).
@@ -465,6 +563,23 @@ function Get-AsteraProfile($plan) {
     $name = if ($out.Count) { $out[-1] } else { '' }
     if ($LASTEXITCODE -ne 0 -or $name -notmatch '^[\w.-]+$') { throw "pick-profile.ps1 gave no profile ($($out -join ' | '))" }
     $name
+}
+$script:fullUntilCache = @{ at = [datetime]::MinValue; until = $null }
+function Get-AccountsFullUntil($plan) {
+    # $null when some account can still run a session; else the [datetime] (local) the first account frees up. The supervisor holds every launch
+    # until then: a session started while all accounts are at their limit dies at once and Astera has nowhere to roll it (2026-12-15).
+    # Asked at most once a minute (it starts a pwsh). Any failure answers $null: never hold launches because the check itself broke.
+    if (((Get-Date) - $script:fullUntilCache.at).TotalSeconds -lt 60) { return $script:fullUntilCache.until }
+    $until = $null
+    try {
+        if (-not $env:ASTERA_PROFILE) {
+            $script = if ($plan.Astera -and $plan.Astera.ProfileScript) { $plan.Astera.ProfileScript } else { Join-Path $plan.Repo 'tools\astera\pick-profile.ps1' }
+            $out = @(& pwsh -NoLogo -NoProfile -File $script -FullUntil 2>$null | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+            if ($LASTEXITCODE -eq 0 -and $out.Count) { $t = [DateTimeOffset]::MinValue; if ([DateTimeOffset]::TryParse($out[-1], [ref]$t) -and $t -gt [DateTimeOffset]::Now) { $until = $t.LocalDateTime } }
+        }
+    } catch { $until = $null }
+    $script:fullUntilCache = @{ at = (Get-Date); until = $until }
+    $until
 }
 function Wait-PaneIdle([string]$pane, [int]$Seconds = 80) {
     # $true once the session shows its empty input box (not running, no dialog): text can be typed into it.
@@ -477,6 +592,40 @@ function Wait-PaneIdle([string]$pane, [int]$Seconds = 80) {
     }
     $false
 }
+function Send-PaneVerified([string]$pane, [string]$text, [int]$Tries = 5) {
+    # Sends $text and checks the session took it: its screen shows the start of the text, or it is working. A send that was
+    # refused or lost (the session was still connecting /remote-control, or showed a dialog) is tried again once its input
+    # box shows. Found 2026-12-15: a fixed 8 s wait after /remote-control let the manager's one send fall into the bridge's
+    # 10 s start-up, nothing noticed it, and the manager sat idle with no instructions.
+    # "Landed" = the session left its empty input box (it runs a turn). Reading the text back from the screen does not work: the prompt
+    # scrolls away once tools run, which made an earlier version retype it into a live AskUserQuestion dialog (2026-12-15).
+    # Never type into a session that is not idle: a busy session after an earlier try means that try was taken.
+    for ($i = 0; $i -lt $Tries; $i++) {
+        if (-not (Wait-PaneIdle $pane 40)) { return ($i -gt 0) }
+        if (Send-Pane $pane $text) {
+            for ($k = 0; $k -lt 10; $k++) { Start-Sleep -Seconds 2; if (-not (Test-PaneIdle $pane)) { return $true } }
+        }
+        Start-Sleep -Seconds 3
+    }
+    $false
+}
+function Resolve-RemoteControlPrompt([string]$pane) {
+    # Claude Code can ask "Would you like to enable / activate Remote Control?" around /remote-control; nobody is there to answer it
+    # (2026-12-15: the manager waited at it until Julian did). Answer yes. $true when a prompt was answered. Never touches a screen
+    # that says Remote Control is already active, and only a question that names Remote Control.
+    $t = "$(Read-Pane $pane 30)"
+    if ($t -match '(?i)remote-control is active') { return $false }
+    if ($t -notmatch '(?i)remote[- ]control') { return $false }
+    if ($t -notmatch '(?i)(would you like|do you want|want to|enable|activate|turn on)[^\r\n]*\?') { return $false }
+    $key = if ($t -match '\(y/n\)') { 'y' } else { '1' }          # "1. Yes" is the first choice of Claude Code's menus
+    [void](Send-Pane $pane $key)
+    $true
+}
+function Test-PaneIdle([string]$pane) {
+    $pat = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'patterns.psd1')
+    $t = Read-Pane $pane 30
+    [bool]($t -and (Get-PaneKind $t $pat) -eq 'idle' -and $t -match '(?m)^\s*[>❯]')
+}
 function Set-SessionModel([string]$pane, [string]$model, [string]$effort) {
     # Claude Code's own slash commands, typed into the new session (sessions create has no model or effort flag). NOTE: both save
     # the choice as the account's default for new sessions, so a caller holds the 'Local\disk-atlas-lanes-model' lock and the
@@ -488,7 +637,8 @@ function Start-LaneSession($plan, [string]$pane, [string]$cwd, [string]$prompt =
     # A new Astera session titled $pane, in $cwd, on the profile pick-profile.ps1 names; the id goes into sessions.json.
     # Returns the session (id, title, ...). Throws with Astera's message when it fails.
     $profile = Get-AsteraProfile $plan
-    $a = @('sessions', 'create', '--agent-profile', $profile, '--cwd', $cwd, '--title', $pane)
+    $line = ''; $file = ''          # set only when there is a prompt. Without this, a caller's own $line was typed into the session (2026-12-15: the manager got its prompt before /remote-control)
+    $a = @('sessions', 'create', '--agent-profile', $profile, '--cwd', $cwd, '--title', (Get-SessionTitle $plan $pane))
     if ($prompt) {
         # Astera refuses a terminal session's --prompt that has a quote, & | < > ^ % or a line break (it goes on a command line):
         # the real prompt is written to <Data>\prompts\<pane>-<time>.md and the session is told to read it.
@@ -525,10 +675,11 @@ function Start-SupervisorProcess($plan) {
     $launch = Join-Path $PSScriptRoot 'launch.ps1'
     Start-Process pwsh -WindowStyle Hidden -WorkingDirectory $plan.Repo -PassThru -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $launch, '-Plan', $plan.PlanFile, '-Lane', 'S!')
 }
-function Start-ManagerProcess($plan, [switch]$Resume) {
+function Start-ManagerProcess($plan, [switch]$Resume, [switch]$PromptOnly) {
     # The manager session is created by launch.ps1 -Lane M; started detached so a caller that must not block (the supervisor) does not.
+    # -PromptOnly: the session is alive but never took its prompt (manager-prompt.ok is missing): only the prompt is sent again.
     $launch = Join-Path $PSScriptRoot 'launch.ps1'
-    $a = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $launch, '-Plan', $plan.PlanFile, '-Lane', 'M'); if ($Resume) { $a += '-Resume' }
+    $a = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $launch, '-Plan', $plan.PlanFile, '-Lane', 'M'); if ($Resume) { $a += '-Resume' }; if ($PromptOnly) { $a += '-PromptOnly' }
     Start-Process pwsh -WindowStyle Hidden -WorkingDirectory $plan.Repo -PassThru -ArgumentList $a
 }
 

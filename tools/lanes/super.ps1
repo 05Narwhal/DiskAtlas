@@ -10,7 +10,7 @@ $p = Import-Plan $Plan
 function Get-Age { if (Test-Path $p.Heartbeat) { ((Get-Date) - [datetime](Get-Content $p.Heartbeat -Raw).Trim()).TotalSeconds } else { 9999 } }
 
 $superPid = if (Test-Path $p.Pid) { [int]((Get-Content $p.Pid -Raw).Trim()) } else { 0 }
-$proc = if ($superPid) { Get-Process -Id $superPid -ErrorAction SilentlyContinue } else { $null }
+$proc = if ($superPid -and (Test-PidAlive $superPid)) { Get-Process -Id $superPid -ErrorAction SilentlyContinue } else { $null }   # a reused pid (svchost) is not a supervisor
 if ($proc -and (Get-Age) -lt 600) { "RUNNING: supervisor pid $superPid, heartbeat $([int](Get-Age)) s ago. Nothing to do."; return }
 if ($proc) {
     Stop-Process -Id $superPid -Force -ErrorAction SilentlyContinue

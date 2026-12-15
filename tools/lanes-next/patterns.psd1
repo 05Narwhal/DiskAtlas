@@ -4,7 +4,9 @@
     # A claude turn is running (the spinner line). Checked first: while it matches, only "stalled" is judged.
     Running     = 'esc to interrupt|ctrl\+c to interrupt'
     # The turn ended but a background shell or task of the session still runs (its footer says so): not idle.
-    Background  = '\d+\s+(background\s+)?(tasks?|shells?|bash(es)?)\b|background task'
+    # Not "Ran 1 shell command": that is Claude's own tool summary and sits in the last lines after almost every turn. Found 2026-12-15: it made every
+    # hand-off wait the 4 min grace for a "background task" that did not exist. The footer form ("1 shell", "2 background tasks") still matches.
+    Background  = '(?<!Ran )\d+\s+(background\s+)?(tasks?|shells?|bash(es)?)\b(?!\s+commands?\b)|background task'
     # A permission or confirmation prompt in a lane. Never answered by the supervisor: it goes to Julian.
     Permission  = 'Do you want to (proceed|make this edit|create|run|allow|overwrite|delete|fetch)|Allow (once|always)|\byes, and don.t ask again|\(y/n\)|Press Enter to continue|Would you like to'
     # Subscription or rate limits. ResetTime pulls "3pm", "5:30 pm", "17:00" out of the same text.
