@@ -60,3 +60,31 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: H2
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## H2 (2026-12-15): discovery, pairing, trust, the listener, the firewall script
+
+**Done.** `atlas-hop` in `Libraries\Rust\atlas-hop`, commits `d15d437` and `316d32a` fast-forwarded into its `main` (the app's `Cargo.toml` is still untouched, H3 wires it). Details in the crate's `DESIGN.md` ("Pairing, trust and the listener", "Discovery").
+
+- **Frames** `PairCommit` (16), `PairReveal` (17), `PairDone` (18, an H2 addition so trust is stored only when both users said yes), with caps and seeds.
+- **Pairing** (`pair`): commit-reveal six-digit code over the TLS exporter (the grindable bare-exporter version of the plan is not used); the responder's user is asked before any commitment is sent; a global failure lock (three failures in 60 s lock pairing for the minute); one pairing at a time.
+- **Trust** (`trust::TrustStore`): rename, forget, "always accept", atomic checksummed file, a damaged file is an error and never an empty store. `tls::Identity::load_or_create` keeps the identity in one atomic checksummed file.
+- **Visibility** off / trusted only / everyone, as in the plan: off refuses all incoming (sending still works), trusted only announces no name and refuses unpaired devices in the handshake, everyone lets an unpaired device do one thing: pair. Every outgoing connection is pinned (`Expect::Device` or `Expect::Pairing`).
+- **Listener** (`service::Service`): bounded routing stage; `Hello` only from a trusted fingerprint, checked before any state folder, lock or journal exists; **receive consent**: the callback re-reads the trust store on every offer, skips the question for "always accept", otherwise asks the UI (`ServiceUi::offer`), which may answer "accept always". `ReceiveOptions::new` now declines every offer (`accept_all()` for tests).
+- **Discovery** (`discover`): mDNS `_hop._udp.local.`, TXT hostile-input parser, 256-device cap, undialable addresses dropped; the announcement is only a hint, every connection is pinned to the stored fingerprint. `mdns-sd` 0.23.0 released 2026-12-14 (crates.io API, 2026-12-15): inside the 18 months.
+- **Firewall** (`tools/y5/hop-firewall.ps1`, app repo, commit `7e525b6`): inbound UDP rule per program (the QUIC port is chosen by the system and mDNS needs 5353), Private and Domain profiles only, group "Disk Atlas Hop", `Add` idempotent, `Remove` only touches rules of the group, `Status` needs no elevation. **Checked through the admin runner** on a test-named rule and a program path that does not exist: add, add again (still one rule), status, remove (none left), a relative path refused. Output: `X:\disk-atlas-testing\y5-h\hop-firewall-test.out.txt`.
+- **Advisor** reviewed the crypto and trust code at commit; its fixes are in `316d32a` (receive started on accept only, shutdown never waits for a dialog, atomic identity file, reveal-order test).
+
+**Gates:** `cargo fmt --check`, clippy `-D warnings` with `--all-targets --all-features` and with `--lib` and no features, `cargo test` (44 lib, 7 service, 9 transfer, seeds; the 3 ignored are the big benchmarks and the seed writer). Fuzz: see the line below.
+
+**Open.**
+- missing: installer step that calls `hop-firewall.ps1 -Action Add` (and `Remove` on uninstall) with the installed `disk-atlas.exe` path; the installer and uninstall steps are lane S's files -> S (H3 tells S when the app listens, the script is ready and tested)
+- missing: a real multicast test of `discover::Discovery` across two machines, and pairing and a send between two real peers (the unit tests cover the pure parts and the service over loopback; nothing opens multicast sockets on a dev PC) -> H4
+- missing: the app must say "not paired on the other device, pair again" when a send to a trusted device is closed with code 3 -> H3
+- missing: clean-up of interrupted transfers never resumed and a discard action -> H3 (carried from H1)
+- unverified: LAN throughput against iperf3 and robocopy to a share; small-file speed (935 files/s against robocopy's about 3,100 on the same disk) -> H4 (carried from H1)
+- unverified: nothing pushed or published, by rule -> Z
+
+```
+NEXT: H3
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
