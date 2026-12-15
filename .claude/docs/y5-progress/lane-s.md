@@ -124,7 +124,9 @@
   2,000,810-triangle sphere shaded and in wireframe (loads in about 12 s in a debug build, no
   crash, the app stays live, working set peaks at 625 MB in the app process); "Preview stopped"
   in both themes with `abort` and `panic` injected (the app and its main window stay alive);
-  killing the running helper by hand: the next frame starts a new one and draws.
+  killing the running helper by hand: the next frame starts a new one and draws; `hang` injected:
+  both helpers (the first and the software one) killed by their 10 s deadlines, "Preview stopped"
+  after about 25 s, the app live throughout.
 - The S1 stall detector in a live window: `watchdog: slow on the UI thread name="sidebar.render"
   took_ms=640` and `the UI thread has not answered ... in_scope=...` lines in `disk-atlas.log` of
   the scratch profile.
@@ -139,7 +141,7 @@ model sizes above are a debug build read from screenshots.
 **Open.**
 - missing: `com_thread::run` for Recycle Bin / `trash` deletes (`ops/mod.rs`, `ops/merge.rs`, `ops/undo.rs`, `state/recycle.rs`) and the file picker is still joined with no deadline (a delete can legitimately take long and its result is not optional; it needs a progress-aware design, not a timeout) -> S (S3 or a later S unit)
 - missing: `scan-<n>` workers of `NativeFs::scan`, sizes and Properties on a network path, the storage scan and the WPD/iOS listings are not behind a guarded pool -> S (a later S unit; the listing of a network folder already is)
-- missing: a 3D model that needs a real GPU timeout reproduction: the `hang` fault and a real device reset were not run (the 4 s / 10 s deadlines are unit-level reasoning plus the `abort` and `panic` runs) -> S
+- unverified: a real driver reset or TDR on Julian's GPU (the `hang`, `abort` and `panic` faults were injected and all end in "Preview stopped" with the hung helper killed; a real device-lost reply was not seen) -> Julian (final bug pass)
 - unverified: that a panic in a task on the Windows thread pool aborts the process (reasoned, not reproduced; a reproduction kills the test process) -> S, only if a safe harness appears
 - unverified: an unplugged phone mid-listing keeps the UI and other folders live (needs a real device) -> Julian (hand-check after all lanes merge)
 - unverified: the 15k and 2M wireframes on Julian's real GPU after a driver reset (only WARP and the machine's adapter without a reset were run) -> Julian (final bug pass)
