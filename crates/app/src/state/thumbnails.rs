@@ -744,7 +744,8 @@ fn model_still(want: &Want) -> Option<image::RgbaImage> {
     // Pictures only where the file carries them (a GLB); small, as the thumbnail is.
     let textures = crate::preview::decode_textures(&mesh, MODEL_THUMB_TEXTURE_SIDE);
     let pixels =
-        crate::viewport::still(Arc::new(mesh), &textures, edge, edge, MODEL_THUMB_COLOR).ok()?;
+        crate::viewport::client::still(&Arc::new(mesh), &textures, edge, edge, MODEL_THUMB_COLOR)
+            .ok()?;
     image::RgbaImage::from_raw(edge, edge, pixels)
 }
 

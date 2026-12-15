@@ -374,6 +374,11 @@ fn main() {
     // `disk-atlas <path>` and one instance per user. A `--flag` belongs to another mode (the
     // device helper, the agent, the picker), which must not hand over to the running window.
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // The 3D helper (Y5 S2): the only process that draws models on the graphics card. No window,
+    // no GPUI, no handover; it speaks to the app that started it over its standard input/output.
+    if viewport::helper::wanted(&args) {
+        std::process::exit(viewport::helper::run(&args));
+    }
     // Places only Explorer can show (Control Panel, the Recycle Bin, `shell:` folders), handed
     // to it by the default folder handler, go back to Explorer (Y1 V3).
     if cfg!(windows)

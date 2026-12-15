@@ -15,13 +15,15 @@
 
 //! The 3D viewport of the Quick Look Preview tab (Q8).
 //!
-//! The model is drawn by `viewport` on the GPU, off the UI thread: a frame
-//! is asked for when the camera, the size or the draw mode changes, one at a
-//! time, and the newest wish wins. The finished frame is a picture GPUI shows.
+//! The model is drawn by the 3D helper process (`viewport::client`), never by the app: a frame
+//! is asked for when the camera, the size or the draw mode changes, one at a time, and the
+//! newest wish wins. While the camera moves the coarse level of detail is drawn, and the
+//! detailed one once it rests. If the helper stops (a crash, a hang, a lost device) the view
+//! says "Preview stopped" and offers to try again. The finished frame is a picture GPUI shows.
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, OnceLock};
 
 use gpui::{
     Bounds, Context, Entity, ImageSource, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -29,9 +31,14 @@ use gpui::{
     Task, Window, canvas, div, img, prelude::*, px,
 };
 
+use crate::platform::guarded::SpawnCaught;
 use crate::preview::ModelPreview;
-use crate::theme::{Theme, scale::space};
-use crate::viewport::{self, Camera, Scene};
+use crate::theme::{
+    Theme,
+    scale::{radius, space},
+};
+use crate::viewport::client::{FrameParams, Prepared, SLOW_FRAME_MS, Session, ViewError};
+use crate::viewport::{self, Camera};
 
 /// What a mouse drag does.
 #[derive(Clone, Copy, PartialEq)]
@@ -43,8 +50,16 @@ enum Drag {
 /// The viewport: owns the camera and the latest frame.
 pub struct ModelView {
     model: ModelPreview,
-    /// Built on the first frame, on the background executor.
-    scene: Arc<Mutex<Option<Scene>>>,
+    /// The helper process this view talks to.
+    session: Arc<Session>,
+    /// The levels of detail, built on the first frame on the background executor.
+    prepared: Arc<OnceLock<Prepared>>,
+    /// The camera moved a moment ago: draw the coarse level.
+    moving: bool,
+    /// Draws the detailed level once the camera has rested.
+    settle: Option<Task<()>>,
+    /// Detailed frames that took the card too long; two make the coarse level the only one.
+    slow_frames: u8,
     camera: Camera,
     wireframe: bool,
     /// The viewport's last painted bounds.
@@ -55,7 +70,7 @@ pub struct ModelView {
     /// A frame is being drawn; a newer wish waits in `again`.
     busy: bool,
     again: bool,
-    error: Option<String>,
+    error: Option<ViewError>,
     drag: Option<(Drag, Point<Pixels>)>,
     /// The window scale factor at the last render.
     scale: f32,
@@ -67,13 +82,19 @@ pub struct ModelView {
 
 /// How long the pane's size must hold before its still is drawn again.
 const STILL_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(150);
+/// How long the camera must rest before the detailed level is drawn.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(180);
 
 impl ModelView {
     /// A viewport for `model`.
     pub fn new(model: ModelPreview, wireframe: bool) -> Self {
         Self {
             model,
-            scene: Arc::new(Mutex::new(None)),
+            session: Arc::new(Session::viewer()),
+            prepared: Arc::new(OnceLock::new()),
+            moving: false,
+            settle: None,
+            slow_frames: 0,
             camera: Camera::default(),
             wireframe,
             bounds: Rc::new(Cell::new(Bounds::default())),
@@ -118,7 +139,7 @@ impl ModelView {
     /// Back to the first view.
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.camera = Camera::default();
-        self.want_frame(cx);
+        self.moved(cx);
     }
 
     /// Releases the frame's texture; call before dropping the view.
@@ -148,10 +169,12 @@ impl ModelView {
         }
         self.busy = true;
         self.drawn_size = (w, h);
-        let scene = Arc::clone(&self.scene);
+        let session = Arc::clone(&self.session);
+        let prepared = Arc::clone(&self.prepared);
         let mesh = Arc::clone(&self.model.mesh);
         let textures = Arc::clone(&self.model.textures);
-        let (camera, wire) = (self.camera, self.wireframe);
+        let (camera, wireframe) = (self.camera, self.wireframe);
+        let (moving, degraded) = (self.moving && !self.still, self.slow_frames >= 2);
         let rgb = {
             let c = Theme::get(cx).colors.ink2.to_rgb();
             [c.r, c.g, c.b]
@@ -159,29 +182,46 @@ impl ModelView {
         cx.spawn(async move |this, cx| {
             let frame = cx
                 .background_executor()
-                .spawn(async move {
-                    let mut slot = scene.lock().map_err(|_| "The viewer failed.".to_string())?;
-                    if slot.is_none() {
-                        *slot = Some(Scene::upload(mesh, &textures)?);
-                    }
-                    let scene = slot
-                        .as_mut()
-                        .ok_or_else(|| "The viewer failed.".to_string())?;
-                    viewport::render(scene, &camera, w, h, wire, rgb)
+                .spawn_caught("3D preview", async move {
+                    let prepared = prepared.get_or_init(|| Prepared::viewer(&mesh, &textures));
+                    let level = prepared.level(moving, wireframe, degraded);
+                    session
+                        .render(
+                            prepared,
+                            &FrameParams {
+                                level,
+                                camera,
+                                width: w,
+                                height: h,
+                                wireframe,
+                                color: rgb,
+                            },
+                        )
+                        .map(|frame| (frame, level))
                 })
-                .await;
+                .await
+                .unwrap_or_else(|| {
+                    Err(ViewError::Stopped(
+                        "The 3D view stopped unexpectedly.".to_string(),
+                    ))
+                });
             this.update(cx, |this, cx| {
                 this.busy = false;
                 match frame {
-                    Ok(pixels) => {
-                        if let Some(buffer) = image::RgbaImage::from_raw(w, h, pixels) {
+                    Ok((frame, level)) => {
+                        if level == 0 && frame.gpu_ms > SLOW_FRAME_MS {
+                            this.slow_frames = this.slow_frames.saturating_add(1);
+                        }
+                        if let Some(buffer) =
+                            image::RgbaImage::from_raw(frame.width, frame.height, frame.bgra)
+                        {
                             let new = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
                             if let Some(old) = this.image.replace(new) {
                                 cx.defer(move |cx| cx.drop_image(old, None));
                             }
                         }
                     }
-                    Err(message) => this.error = Some(message),
+                    Err(error) => this.error = Some(error),
                 }
                 cx.notify();
                 if std::mem::take(&mut this.again) {
@@ -191,6 +231,28 @@ impl ModelView {
             .ok();
         })
         .detach();
+    }
+
+    /// The camera moved: draw the coarse level now, the detailed one when it rests.
+    fn moved(&mut self, cx: &mut Context<Self>) {
+        self.moving = true;
+        self.settle = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTLE).await;
+            this.update(cx, |this, cx| {
+                this.moving = false;
+                this.want_frame(cx);
+            })
+            .ok();
+        }));
+        self.want_frame(cx);
+    }
+
+    /// Starts the helper again after "Preview stopped".
+    fn try_again(&mut self, cx: &mut Context<Self>) {
+        self.session.retry();
+        self.error = None;
+        self.slow_frames = 0;
+        self.want_frame(cx);
     }
 }
 
@@ -281,7 +343,7 @@ impl Render for ModelView {
                     }
                 }
                 this.drag = Some((kind, event.position));
-                this.want_frame(cx);
+                this.moved(cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
@@ -298,17 +360,51 @@ impl Render for ModelView {
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
                 let delta = event.delta.pixel_delta(px(20.0));
                 this.camera.zoom_by(f32::from(delta.y) / 20.0);
-                this.want_frame(cx);
+                this.moved(cx);
                 cx.stop_propagation();
             }))
             .child(measure);
         match (&self.image, &self.error) {
-            (_, Some(message)) => body.flex().items_center().justify_center().child(
-                div()
-                    .text_color(colors.ink3)
+            (_, Some(error)) => {
+                let stopped = matches!(error, ViewError::Stopped(_));
+                let mut column = div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(space::S12)
                     .px(space::S16)
-                    .child(message.clone()),
-            ),
+                    .child(div().text_color(colors.ink).child(if stopped {
+                        "Preview stopped".to_string()
+                    } else {
+                        error.to_string()
+                    }));
+                if stopped {
+                    column = column
+                        .child(div().text_color(colors.ink3).child(
+                            "The 3D view hit a problem with the graphics driver. Disk Atlas is fine."
+                                .to_string(),
+                        ))
+                        .child(
+                            div()
+                                .id("model-try-again")
+                                .px(space::S12)
+                                .h(crate::theme::scale::size::CONTROL)
+                                .flex()
+                                .items_center()
+                                .rounded(radius::row())
+                                .border_1()
+                                .border_color(colors.line)
+                                .text_color(colors.ink)
+                                .cursor_pointer()
+                                .hover(|style| style.bg(colors.hover))
+                                .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                                    this.try_again(cx);
+                                }))
+                                .child("Try again"),
+                        );
+                }
+                body.flex().items_center().justify_center().child(column)
+            }
             (Some(image), None) => body.child(
                 img(ImageSource::Render(Arc::clone(image)))
                     .absolute()

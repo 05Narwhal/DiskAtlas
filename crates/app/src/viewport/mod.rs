@@ -15,73 +15,86 @@
 
 //! The 3D viewer's GPU renderer (design `r1` §7.2, the "readback" presenter).
 //!
-//! One `wgpu` device is made lazily and shared. A model is uploaded once as
-//! an indexed vertex buffer; each frame is drawn offscreen with 4x MSAA and a
-//! depth buffer, then copied into a mapped buffer and returned as BGRA pixels,
-//! which GPUI shows as an image. No window handle and no `unsafe`.
+//! Since Y5 S2 this runs only inside the model helper process (`helper.rs`), never in the app:
+//! a driver crash or a device reset there leaves Disk Atlas running. One `wgpu` device is made
+//! lazily. A model is uploaded once as indexed vertex buffers, one per level of detail; each
+//! frame is drawn offscreen with 4x MSAA and a depth buffer, then copied into a mapped buffer
+//! and written as BGRA pixels into the caller's slice. No window handle and no `unsafe`.
 //!
-//! Everything here blocks: call it from the background executor.
+//! The GPU work is bounded: the triangle budgets of [`lod`], an edge cap for wireframe, a wait
+//! with a deadline for each frame, and device-loss detection.
+//!
+//! Everything here blocks.
 
 pub mod camera;
+pub mod client;
+pub mod helper;
+pub mod lod;
+pub mod shm;
+pub mod wire;
 
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use disk_atlas_lib::model::Mesh;
 
 pub use camera::Camera;
 
-/// Most renders in flight at once, whoever asks (the viewer, the pane's still, thumbnails): the
-/// one shared device is not made to queue a dozen 4x MSAA frames (X2 P6).
-const MAX_RENDERS: usize = 2;
+/// The longest the renderer waits for one frame's GPU work. Past it the frame is abandoned and
+/// the helper reports a timeout: the card is not answering.
+const FRAME_TIMEOUT: Duration = Duration::from_secs(4);
+/// Most line indices the wireframe of one level may hold; past it edges are thinned evenly.
+const MAX_EDGE_INDICES: usize = 1_500_000;
 
-/// Counts the renders in flight; `render` waits here when [`MAX_RENDERS`] are running.
-static RENDERS: (std::sync::Mutex<usize>, std::sync::Condvar) =
-    (std::sync::Mutex::new(0), std::sync::Condvar::new());
+/// Why a frame or an upload failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// The device was lost (a driver reset or crash); a software device may still work.
+    Lost(String),
+    /// The GPU did not finish within [`FRAME_TIMEOUT`].
+    Timeout,
+    /// Anything else, in words for the user.
+    Other(String),
+}
 
-/// One slot of [`RENDERS`], given back on drop.
-struct Permit;
+impl Failure {
+    fn other(message: impl Into<String>) -> Self {
+        Self::Other(message.into())
+    }
+}
 
-impl Permit {
-    fn take() -> Self {
-        let (lock, wake) = &RENDERS;
-        let mut running = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while *running >= MAX_RENDERS {
-            running = wake
-                .wait(running)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Lost(why) => write!(f, "The graphics device was lost ({why})."),
+            Self::Timeout => f.write_str("The graphics card stopped answering."),
+            Self::Other(message) => f.write_str(message),
         }
-        *running += 1;
-        Self
     }
 }
 
-impl Drop for Permit {
-    fn drop(&mut self) {
-        let (lock, wake) = &RENDERS;
-        *lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) -= 1;
-        wake.notify_one();
-    }
+/// Use only the software adapter (WARP on Windows, lavapipe on Linux). Set before the first use.
+static SOFTWARE: AtomicBool = AtomicBool::new(false);
+/// The reason the device reported it was lost, when it did.
+static LOST: Mutex<Option<String>> = Mutex::new(None);
+
+/// Makes the renderer use the software adapter only; call before any other function here.
+pub fn use_software(on: bool) {
+    SOFTWARE.store(on, Ordering::SeqCst);
 }
 
-/// One still of `mesh` at the fixed three-quarter view, `width` by `height`, as straight RGBA
-/// (what the thumbnail pipeline and its disk cache hold). Blocking: uploads, draws, frees.
-pub fn still(
-    mesh: Arc<Mesh>,
-    textures: &Textures,
-    width: u32,
-    height: u32,
-    color: [f32; 3],
-) -> Result<Vec<u8>, String> {
-    let mut scene = Scene::upload(mesh, textures)?;
-    let mut pixels = render(&mut scene, &Camera::default(), width, height, false, color)?;
-    for pixel in pixels.as_chunks_mut::<4>().0.iter_mut() {
-        pixel.swap(0, 2);
-    }
-    Ok(pixels)
+/// The text the device gave when it was lost, if it was.
+fn lost() -> Option<String> {
+    LOST.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 const SHADER: &str = r"
@@ -207,8 +220,13 @@ static GPU: OnceLock<Result<Arc<Gpu>, String>> = OnceLock::new();
 
 const NO_GPU: &str = "3D previews need a graphics driver.";
 
-fn gpu() -> Result<Arc<Gpu>, String> {
-    GPU.get_or_init(|| make_gpu().map(Arc::new)).clone()
+fn gpu() -> Result<Arc<Gpu>, Failure> {
+    if let Some(why) = lost() {
+        return Err(Failure::Lost(why));
+    }
+    GPU.get_or_init(|| make_gpu().map(Arc::new))
+        .clone()
+        .map_err(Failure::Other)
 }
 
 fn make_gpu() -> Result<Gpu, String> {
@@ -221,10 +239,14 @@ fn make_gpu() -> Result<Gpu, String> {
             ..Default::default()
         }))
     };
-    // A real adapter first, then the software one (WARP on Windows).
-    let adapter = request(false)
-        .or_else(|_| request(true))
-        .map_err(|_| NO_GPU.to_string())?;
+    // A real adapter first, then the software one (WARP on Windows); only the software one when
+    // the app asked for it (after a failure on the real card).
+    let adapter = if SOFTWARE.load(Ordering::SeqCst) {
+        request(true)
+    } else {
+        request(false).or_else(|_| request(true))
+    }
+    .map_err(|_| NO_GPU.to_string())?;
     let limits = adapter.limits();
     let max_buffer = limits.max_buffer_size;
     let name = adapter.get_info().name;
@@ -234,6 +256,14 @@ fn make_gpu() -> Result<Gpu, String> {
         ..Default::default()
     }))
     .map_err(|_| NO_GPU.to_string())?;
+
+    device.set_device_lost_callback(|reason, message| {
+        tracing::error!(?reason, %message, "3D viewer: device lost");
+        *LOST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(format!("{reason:?}: {message}"));
+    });
 
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("model shader"),
@@ -423,35 +453,44 @@ pub type Textures = Arc<Vec<Option<Arc<TextureImage>>>>;
 struct Draw {
     first: u32,
     count: u32,
-    /// The material's uniforms, texture and sampler.
-    bind: wgpu::BindGroup,
+    /// Index into [`Scene::materials`]; `None` draws with the plain material.
+    material: Option<usize>,
 }
 
-/// A model on the GPU, centred and scaled to fit a unit box.
-pub struct Scene {
+/// One level of detail of a model on the GPU.
+struct Level {
     vertices: wgpu::Buffer,
     triangles: wgpu::Buffer,
-    /// What to draw in what order; one entry when the mesh has no materials.
+    /// What to draw in what order.
     draws: Vec<Draw>,
-    /// The mesh has vertex colours.
-    has_colors: bool,
     /// Unique edges, made the first time wireframe is drawn.
     edges: Option<(wgpu::Buffer, u32)>,
     mesh: Arc<Mesh>,
 }
 
+/// A model on the GPU, centred and scaled to fit a unit box, in one or more levels of detail
+/// (the first is the most detailed; every level comes from the same model).
+pub struct Scene {
+    levels: Vec<Level>,
+    /// The uniforms, texture and sampler of each material of the model.
+    materials: Vec<wgpu::BindGroup>,
+    /// The theme colour, or the vertex colours, with no texture.
+    plain: wgpu::BindGroup,
+    /// The mesh has vertex colours.
+    has_colors: bool,
+}
+
 impl Scene {
-    /// Uploads `mesh` and its `textures` (by material). Blocking.
-    pub fn upload(mesh: Arc<Mesh>, textures: &Textures) -> Result<Self, String> {
+    /// Uploads `levels` (all of one model, most detailed first) and the `textures` of its
+    /// materials (by material index). Blocking.
+    pub fn upload(levels: &[Arc<Mesh>], textures: &Textures) -> Result<Self, Failure> {
         let gpu = gpu()?;
-        let vertex_bytes = (mesh.positions.len() as u64).saturating_mul(VERTEX_STRIDE);
-        let index_bytes = (mesh.indices.len() as u64).saturating_mul(4);
-        if vertex_bytes.max(index_bytes) > gpu.max_buffer {
-            return Err("This model is too large for this graphics card.".to_string());
-        }
+        let first = levels
+            .first()
+            .ok_or_else(|| Failure::other("There is nothing to show."))?;
         // Centre on the bounding box and scale the longest side to 1.
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-        for p in &mesh.positions {
+        for p in &first.positions {
             for a in 0..3 {
                 lo[a] = lo[a].min(p[a]);
                 hi[a] = hi[a].max(p[a]);
@@ -459,31 +498,9 @@ impl Scene {
         }
         let side = (0..3).map(|a| hi[a] - lo[a]).fold(0.0f32, f32::max);
         let scale = if side > 0.0 { 1.0 / side } else { 1.0 };
-        let has_uvs = mesh.uvs.len() == mesh.positions.len();
-        let has_colors = mesh.colors.len() == mesh.positions.len() && !mesh.colors.is_empty();
-        let mut bytes = Vec::with_capacity(mesh.positions.len() * VERTEX_STRIDE as usize);
-        for (n, p) in mesh.positions.iter().enumerate() {
-            for a in 0..3 {
-                let v = (p[a] - (lo[a] + hi[a]) * 0.5) * scale;
-                bytes.extend_from_slice(&v.to_ne_bytes());
-            }
-            let uv = if has_uvs { mesh.uvs[n] } else { [0.0; 2] };
-            for v in uv {
-                bytes.extend_from_slice(&v.to_ne_bytes());
-            }
-            let color = if has_colors { mesh.colors[n] } else { [255; 4] };
-            bytes.extend_from_slice(&color);
-        }
-        let vertices = gpu.buffer("vertices", &bytes, wgpu::BufferUsages::VERTEX);
-        let mut bytes = Vec::with_capacity(mesh.indices.len() * 4);
-        for i in &mesh.indices {
-            bytes.extend_from_slice(&i.to_ne_bytes());
-        }
-        let triangles = gpu.buffer("triangles", &bytes, wgpu::BufferUsages::INDEX);
-        let total = u32::try_from(mesh.indices.len()).map_err(|_| "Too large.")?;
+        let has_colors = !first.colors.is_empty() && first.colors.len() == first.positions.len();
 
-        // One bind group per material; a mesh without groups gets a single plain one. A texture
-        // shared by several materials is uploaded once.
+        // One bind group per material; a texture shared by several materials is uploaded once.
         let layout = gpu.fill.get_bind_group_layout(1);
         let mut views: Vec<(*const TextureImage, wgpu::TextureView)> = Vec::new();
         let mut material =
@@ -530,44 +547,94 @@ impl Scene {
                     ],
                 })
             };
-        let mut draws = Vec::new();
-        if mesh.groups.is_empty() {
-            // The theme colour, unless vertex colours supply the colour.
-            let bind = material([1.0; 4], !has_colors, None, None);
-            draws.push(Draw {
-                first: 0,
-                count: total,
-                bind,
-            });
-        } else {
-            for group in &mesh.groups {
-                let found = usize::try_from(group.material)
-                    .ok()
-                    .and_then(|m| mesh.materials.get(m).map(|mat| (m, mat)));
-                let bind = match found {
-                    Some((m, mat)) => {
-                        let tex = textures.get(m).and_then(Option::as_ref);
-                        material(mat.base_color, false, mat.alpha_cutoff, tex)
-                    }
-                    None => material([1.0; 4], !has_colors, None, None),
-                };
-                draws.push(Draw {
-                    first: group.first,
-                    count: group.count,
-                    bind,
-                });
+        let plain = material([1.0; 4], !has_colors, None, None);
+        let materials: Vec<wgpu::BindGroup> = first
+            .materials
+            .iter()
+            .enumerate()
+            .map(|(m, mat)| {
+                let tex = textures.get(m).and_then(Option::as_ref);
+                material(mat.base_color, false, mat.alpha_cutoff, tex)
+            })
+            .collect();
+
+        let mut out = Vec::with_capacity(levels.len());
+        for mesh in levels {
+            let vertex_bytes = (mesh.positions.len() as u64).saturating_mul(VERTEX_STRIDE);
+            let index_bytes = (mesh.indices.len() as u64).saturating_mul(4);
+            if vertex_bytes.max(index_bytes) > gpu.max_buffer {
+                return Err(Failure::other(
+                    "This model is too large for this graphics card.",
+                ));
             }
+            let has_uvs = mesh.uvs.len() == mesh.positions.len();
+            let level_colors = mesh.colors.len() == mesh.positions.len() && !mesh.colors.is_empty();
+            let mut bytes = Vec::with_capacity(mesh.positions.len() * VERTEX_STRIDE as usize);
+            for (n, p) in mesh.positions.iter().enumerate() {
+                for a in 0..3 {
+                    let v = (p[a] - (lo[a] + hi[a]) * 0.5) * scale;
+                    bytes.extend_from_slice(&v.to_ne_bytes());
+                }
+                let uv = if has_uvs { mesh.uvs[n] } else { [0.0; 2] };
+                for v in uv {
+                    bytes.extend_from_slice(&v.to_ne_bytes());
+                }
+                let color = if level_colors {
+                    mesh.colors[n]
+                } else {
+                    [255; 4]
+                };
+                bytes.extend_from_slice(&color);
+            }
+            let vertices = gpu.buffer("vertices", &bytes, wgpu::BufferUsages::VERTEX);
+            let mut bytes = Vec::with_capacity(mesh.indices.len() * 4);
+            for i in &mesh.indices {
+                bytes.extend_from_slice(&i.to_ne_bytes());
+            }
+            let triangles = gpu.buffer("triangles", &bytes, wgpu::BufferUsages::INDEX);
+            let total = u32::try_from(mesh.indices.len())
+                .map_err(|_| Failure::other("This model is too large."))?;
+            let draws = if mesh.groups.is_empty() {
+                vec![Draw {
+                    first: 0,
+                    count: total,
+                    material: None,
+                }]
+            } else {
+                mesh.groups
+                    .iter()
+                    .map(|group| Draw {
+                        first: group.first,
+                        count: group.count,
+                        material: usize::try_from(group.material)
+                            .ok()
+                            .filter(|&m| m < materials.len()),
+                    })
+                    .collect()
+            };
+            out.push(Level {
+                vertices,
+                triangles,
+                draws,
+                edges: None,
+                mesh: Arc::clone(mesh),
+            });
         }
         Ok(Self {
-            vertices,
-            triangles,
-            draws,
+            levels: out,
+            materials,
+            plain,
             has_colors,
-            edges: None,
-            mesh,
         })
     }
 
+    /// How many levels of detail there are.
+    pub fn level_count(&self) -> usize {
+        self.levels.len()
+    }
+}
+
+impl Level {
     fn ensure_edges(&mut self, gpu: &Gpu) {
         if self.edges.is_none() {
             let mut keys: Vec<u64> = Vec::with_capacity(self.mesh.indices.len());
@@ -579,15 +646,19 @@ impl Scene {
             }
             keys.sort_unstable();
             keys.dedup();
-            let mut bytes = Vec::with_capacity(keys.len() * 8);
-            for k in &keys {
+            // Past the cap, keep every n-th edge: a thinner wire, never a stalled card.
+            let step = (keys.len() * 2).div_ceil(MAX_EDGE_INDICES).max(1);
+            let mut bytes = Vec::with_capacity(keys.len() / step * 8 + 8);
+            let mut count = 0usize;
+            for k in keys.iter().step_by(step) {
                 bytes.extend_from_slice(&((k >> 32) as u32).to_ne_bytes());
                 bytes.extend_from_slice(&((k & 0xFFFF_FFFF) as u32).to_ne_bytes());
+                count += 2;
             }
             if bytes.len() as u64 > gpu.max_buffer {
                 return;
             }
-            if let Ok(count) = u32::try_from(keys.len() * 2) {
+            if let Ok(count) = u32::try_from(count) {
                 let buffer = gpu.buffer("edges", &bytes, wgpu::BufferUsages::INDEX);
                 self.edges = Some((buffer, count));
             }
@@ -610,19 +681,26 @@ impl Gpu {
     }
 }
 
-/// Draws one frame and returns `width * height * 4` BGRA bytes, premultiplied
-/// (the background is transparent). Blocking.
+/// Draws one frame of `level` (clamped to the levels there are) into `out`, which must hold
+/// exactly `width * height * 4` bytes after both sides are clamped to `8..=MAX_SIDE`: BGRA,
+/// premultiplied (the background is transparent). Returns the milliseconds the GPU took, from
+/// submit to the pixels being readable. Blocking, for at most [`FRAME_TIMEOUT`] on the GPU.
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     scene: &mut Scene,
+    level: usize,
     camera: &Camera,
     width: u32,
     height: u32,
     wireframe: bool,
     color: [f32; 3],
-) -> Result<Vec<u8>, String> {
+    out: &mut [u8],
+) -> Result<f32, Failure> {
     let gpu = gpu()?;
-    let _permit = Permit::take();
     let (width, height) = (width.clamp(8, MAX_SIDE), height.clamp(8, MAX_SIDE));
+    if out.len() != width as usize * height as usize * 4 {
+        return Err(Failure::other("The picture does not fit its buffer."));
+    }
     let device = &gpu.device;
     let extent = wgpu::Extent3d {
         width,
@@ -663,6 +741,7 @@ pub fn render(
     let (msaa_view, resolve_view, depth_view) = (view(&msaa), view(&resolve), view(&depth));
 
     // Uniforms: mvp, mv, theme colour, flags.
+    let has_colors = scene.has_colors;
     let (mvp, mv) = camera.matrices(width as f32 / height as f32);
     let mut uniform = Vec::with_capacity(160);
     for m in mvp.iter().chain(mv.iter()) {
@@ -673,13 +752,14 @@ pub fn render(
         color[1],
         color[2],
         1.0,
-        f32::from(u8::from(scene.has_colors)),
+        f32::from(u8::from(has_colors)),
         0.0,
         0.0,
         0.0,
     ] {
         uniform.extend_from_slice(&c.to_ne_bytes());
     }
+    let level = level.min(scene.levels.len().saturating_sub(1));
     let ubuf = gpu.buffer("uniforms", &uniform, wgpu::BufferUsages::UNIFORM);
     let pipeline = if wireframe { &gpu.line } else { &gpu.fill };
     let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -699,12 +779,15 @@ pub fn render(
         mapped_at_creation: false,
     });
 
+    let Some(lvl) = scene.levels.get_mut(level) else {
+        return Err(Failure::other("There is nothing to show."));
+    };
     if wireframe {
-        scene.ensure_edges(&gpu);
+        lvl.ensure_edges(&gpu);
     }
-    let scene = &*scene;
+    let lvl = &*lvl;
     let edges = if wireframe {
-        scene.edges.as_ref().map(|(b, n)| (b, *n))
+        lvl.edges.as_ref().map(|(b, n)| (b, *n))
     } else {
         None
     };
@@ -735,16 +818,20 @@ pub fn render(
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bind, &[]);
-        pass.set_vertex_buffer(0, scene.vertices.slice(..));
+        pass.set_vertex_buffer(0, lvl.vertices.slice(..));
         match edges {
             Some((buffer, count)) => {
                 pass.set_index_buffer(buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..count, 0, 0..1);
             }
             None if !wireframe => {
-                pass.set_index_buffer(scene.triangles.slice(..), wgpu::IndexFormat::Uint32);
-                for draw in &scene.draws {
-                    pass.set_bind_group(1, &draw.bind, &[]);
+                pass.set_index_buffer(lvl.triangles.slice(..), wgpu::IndexFormat::Uint32);
+                for draw in &lvl.draws {
+                    let bind = draw
+                        .material
+                        .and_then(|m| scene.materials.get(m))
+                        .unwrap_or(&scene.plain);
+                    pass.set_bind_group(1, bind, &[]);
                     let end = draw.first.saturating_add(draw.count);
                     pass.draw_indexed(draw.first..end, 0, 0..1);
                 }
@@ -764,49 +851,44 @@ pub fn render(
         },
         extent,
     );
+    let started = Instant::now();
     gpu.queue.submit([encoder.finish()]);
 
     let (tx, rx) = std::sync::mpsc::channel();
     readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
         let _ = tx.send(r);
     });
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|e| format!("The graphics card stopped answering ({e})."))?;
+    let polled = device.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: Some(FRAME_TIMEOUT),
+    });
+    if let Some(why) = lost() {
+        return Err(Failure::Lost(why));
+    }
+    match polled {
+        Ok(_) => {}
+        Err(wgpu::PollError::Timeout) => return Err(Failure::Timeout),
+        Err(error) => {
+            return Err(Failure::other(format!(
+                "The graphics card failed ({error})."
+            )));
+        }
+    }
     rx.recv()
-        .map_err(|_| "The graphics card stopped answering.".to_string())?
-        .map_err(|e| format!("The picture could not be read back ({e})."))?;
+        .map_err(|_| Failure::Timeout)?
+        .map_err(|e| Failure::other(format!("The picture could not be read back ({e}).")))?;
+    let gpu_ms = started.elapsed().as_secs_f32() * 1000.0;
     let mapped = readback
         .slice(..)
         .get_mapped_range()
-        .map_err(|e| format!("The picture could not be read back ({e})."))?;
-    let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
-    for line in mapped.chunks(row as usize).take(height as usize) {
-        pixels.extend_from_slice(line.get(..width as usize * 4).unwrap_or(&[]));
+        .map_err(|e| Failure::other(format!("The picture could not be read back ({e}).")))?;
+    let line = width as usize * 4;
+    for (dst, src) in out.chunks_exact_mut(line).zip(mapped.chunks(row as usize)) {
+        if let Some(src) = src.get(..line) {
+            dst.copy_from_slice(src);
+        }
     }
     drop(mapped);
     readback.unmap();
-    Ok(pixels)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn at_most_two_renders_hold_a_permit() {
-        let a = Permit::take();
-        let b = Permit::take();
-        let waiter = std::thread::spawn(|| {
-            let _c = Permit::take();
-        });
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        assert!(!waiter.is_finished(), "a third render must wait");
-        drop(a);
-        waiter
-            .join()
-            .expect("the waiting render ran once a slot freed");
-        drop(b);
-        assert_eq!(*RENDERS.0.lock().unwrap(), 0);
-    }
+    Ok(gpu_ms)
 }

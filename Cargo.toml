@@ -216,6 +216,13 @@ resvg = { version = "0.45", default-features = false }
 wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "vulkan", "wgsl"] }
 # Blocks on wgpu's adapter and device futures on a background thread. MIT OR Apache-2.0.
 pollster = "0.4"
+# Mesh simplification for the Quick Look 3D preview (Y5 S2): a triangle budget so a 2-million
+# triangle model cannot hold the GPU for seconds. MIT OR Apache-2.0, 0.7.0 released 2026-10-17;
+# wraps the C++ meshoptimizer (MIT), built by `cc`.
+meshopt = "0.7"
+# Frames of the 3D helper process go back through a mapped file (Y5 S2). MIT OR Apache-2.0,
+# 0.9.12, already in the lock file through GPUI's font stack.
+memmap2 = "0.9"
 # Video and audio output for the Quick Look player (X2 P3, 2026-11-18). Apache-2.0, 0.18.2 released
 # 2026-08-16. WASAPI / CoreAudio / ALSA; the audio clock drives video timing.
 cpal = "0.18"
