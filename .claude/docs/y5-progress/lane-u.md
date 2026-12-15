@@ -6,7 +6,8 @@ Done. `state/row_priority.rs` ranks the texts of a sidebar row: name (last to gi
 
 Screenshots (dark, scratch profile, pid-targeted, `X:\disk-atlas-testing\y5-u\u1-a.png`, `u1-w165.png`): at default width "Local Disk (C:)" whole with "Lexar SSD NM…" cut; at 165 px the note shrinks to "Lex…", then is gone for "Server & Data (X:)"; disk names keep their text.
 
-### Open
-- Not verified by screenshot: **light theme**, and the partition-expand case itself (the two Lexar disks need the disk helper, so they show as unreadable whole-disk rows; no volumes to expand). Please check both in the final bug pass.
-- "This computer" rows carry no size today (format or the disk's name only); the order is applied to what exists. Adding a volume size there would be a small follow-up if wanted.
-- Rank is flex-factor based, so a note may lose a pixel or so to the name before it is fully gone; the tests check the rule, not GPUI's flex.
+**Open.**
+- missing, owner U (final bug pass, Julian): light-theme screenshot of the sidebar; not taken.
+- unverified, owner U (final bug pass, Julian): the partition-expand case itself (the two Lexar disks need the disk helper, so there were no volumes to expand).
+- missing, owner U (only if Julian wants it): "This computer" rows carry no size today (format or disk name only); the order is applied to what exists.
+- unverified, owner U: rank is flex-factor based, so a note may lose a pixel to the name before it is gone; tests check the rule, not GPUI's flex.
