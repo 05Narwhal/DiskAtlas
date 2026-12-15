@@ -32,5 +32,4 @@
 
 **Wildcards verified** (dark, `X:\disk-atlas-testing\y5-q\q2-w0`/`w1`, `x0`/`x1`): `*txt` selects the two .txt files; `?elta*` selects only Delta.txt. `tools/screenshot/shot.ps1` gained `Slash` and `Period` keys to send `?` and `.`.
 
-**Open.**
-- none
+**Open.** none
