@@ -32,3 +32,31 @@
 NEXT: H1
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## H1 (2026-12-15): the transfer engine
+
+**Done.** `atlas-hop` 26.2.0-a in `Libraries\Rust\atlas-hop`, fast-forwarded into its `main` (`bcf4621`; the app's `Cargo.toml` is still untouched, H3 wires it). Design details are in the crate's `DESIGN.md` ("Transfer engine and resume").
+
+- **Engine.** `send::send` and `recv::receive` over a `quinn::Connection`; `net` (endpoints, transport settings), `tls` (identity, pinned mutual TLS), `plan` (deterministic sorted walk, symlinks skipped and listed), `names` (a name the disk cannot hold is renamed; an existing top-level name is never written into or over), `journal` (parser, fuzz target), `node::Node` (blocking front: `send`, `accept`, a `Transfer` with progress, cancel, wait). New frames `Resume` (8) and `Finished` (9). 4 chunk streams pulling (file, chunk) jobs from one queue, frames built in one buffer and handed to QUIC without a copy, bounded in-flight memory (32 chunks), receiver hashes every chunk itself.
+- **Resume.** One journal and one `<n>.part` per large file in `.hop-<id>`; files of one chunk are written beside their final name as `.hop-<id>-<n>.part` and renamed. Claimed chunks are re-hashed from the part; one-chunk files claimed finished are always re-hashed. Cancel (close code 1) by either user deletes partial files and the journal, finished files stay; any other end is an interruption and resumes. One session per transfer (exclusive lock, a second one is told Busy).
+- **Review fixes** (advisor, after my first version): panics and errors on detached blocking work reach the session; quiescence before cleanup; hostile mtimes (`i64::MAX`) no longer panic; the Hello fingerprint must match the TLS peer; **TLS session resumption is off** because a resumed session skips the certificate check (a flippable-policy test proved the hole, then the fix); rustls' own signature check is kept in the custom verifiers.
+- **Tests (all pass, `cargo test`, 27 lib + 9 integration, plus the seed test):** round trip with empty folder, empty file and exact-chunk file; existing name never overwritten; decline leaves nothing; five random cuts of a 64 MiB tree with a **restarted sender** (journal still matches, resumed bytes equal on both sides); a pulled-cable UDP relay with 1 % loss and a 2 s idle timeout (both sides Connection errors, state kept, next session resumes); damaged state (a byte flipped in every chunk of the part, part truncated, journal byte flipped, journal deleted) never yields wrong bytes; receiver-side cancel with 400 small files (nothing half-done, no `.hop-` name left anywhere; every `same_tree` check now also fails on any leaked `.hop-` entry); pinning refuses an unlisted peer in both directions; forgotten peer cannot resume a TLS session; hostile resume frames; hostile mtimes.
+- **Fuzz at Y4's bar** (WSL Kali, nightly, code of `f629399`; only TLS and docs changed after): `frames` 14,207,438 runs in 601 s and `journal` 9,324,157 runs in 601 s, no crash, no artifact.
+- **Gates:** `cargo fmt --check`, clippy `-D warnings` with `--all-targets --all-features` and with `--lib` and no features, `cargo test`, `cargo package --list`.
+
+**Measured** (all on this PC, loopback, release build, files on `X:`; none is a LAN number):
+- 50,000 files, 159 MB (`ATLAS_HOP_SRC_TREE`, the same tree): whole transfer 53.5 s (935 files/s) including an 8.5 s walk; **`robocopy /E /MT:8` of the same tree to the same disk: 16.0 s**. Hop is about 3x slower here. The 5,000-file run is 3.6 s; the rate falls past about 35,000 files; not isolated. The first version took 71 s then 259 s: concurrent renames out of one shared folder cost NTFS about 5 ms each (`small_file_floor`: 16 threads plain write 131 us/file, write plus same-folder rename 204 us, from a shared folder 426 us), which is why one-chunk files live beside their final name.
+- 20 GB (20,000,012,345 bytes) one file, sparse source, receiver writing to `X:`: 128.3 s, **156 MB/s**. No disk baseline was taken, so this is not a statement about the link.
+- Dependencies, dates from the crates.io API: quinn 0.11.12 (2026-09-14), rustls 0.23.46 locked app-side (2026-10-14), rcgen 0.14.12 (2026-12-07), blake3 1.8.7 (2026-08-20), tokio 1.54.1 (2026-10-21), bytes 1.12.2 (2026-11-17), ring 0.17.14 (2025-03-11, past 18 months). **Provider decision (Julian, `e1215074022f61`): keep ring.** aws-lc-rs was built and the whole suite passed with it (3 feature lists plus `tls::provider()`, about 2 extra minutes of C build), so the switch is ready if he changes his mind.
+
+**Open.**
+- unverified: LAN throughput against iperf3 and robocopy to a share (90 % of the link target) -> H4
+- missing: small-file speed, 935 files/s against robocopy's about 3,100 on the same disk, the rate falls past about 35,000 files, cause not isolated (walk time 8.5 s of the 53 s is part of it) -> H4
+- missing: `PairCommit` and `PairReveal` frames, unpaired peers limited to pairing, the receive consent policy (`ReceiveOptions::new` accepts everything by default), `mdns-sd` release-date check -> H2
+- missing: clean-up of interrupted transfers never resumed (`.hop-<id>` folders and `.hop-*.part` files beside them) and a discard action -> H3
+- unverified: nothing pushed or published, by rule -> Z
+
+```
+NEXT: H2
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
