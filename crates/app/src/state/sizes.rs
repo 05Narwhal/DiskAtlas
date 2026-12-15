@@ -1062,10 +1062,15 @@ impl HostTrees {
                     if !network_ok && network {
                         return None;
                     }
-                    let sizes = Arc::new(HostSizes::new(
-                        place.clone(),
-                        Box::new(move || fanout.changed(source)),
-                    ));
+                    // A share that stops answering must not hold the tree's workers or the
+                    // caller of `invalidate`: a remote tree gives up on a read that makes no
+                    // progress (Y5 S2b).
+                    let on_change = Box::new(move || fanout.changed(source));
+                    let sizes = Arc::new(if network {
+                        HostSizes::new_remote(place.clone(), on_change)
+                    } else {
+                        HostSizes::new(place.clone(), on_change)
+                    });
                     // The saved numbers show at once; the quiet walk in `host_created` corrects
                     // them. A drive whose serial is unknown or changed loads nothing.
                     let seeded = load_saved

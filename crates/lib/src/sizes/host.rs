@@ -57,7 +57,8 @@ use std::fs;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{self, AtomicBool};
+use std::sync::atomic::{self, AtomicBool, AtomicU64, AtomicUsize};
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -73,6 +74,26 @@ pub const MAX_HOST_FOLDERS: u32 = 2_000_000;
 
 /// `on_change` is called at most once per this interval.
 pub const NOTIFY_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How long a read of one folder may make no progress before the tree gives up on it, on a
+/// local drive. A read that is working reports every few hundred entries, so only a call that is
+/// stuck in the operating system (a failing disk) passes it.
+pub const LOCAL_STALL: Duration = Duration::from_secs(120);
+
+/// The same for a network drive (`HostSizes::new_remote`): a dead share does not answer.
+pub const REMOTE_STALL: Duration = Duration::from_secs(60);
+
+/// Most reads of one tree that may be given up on while still stuck. Past it no replacement
+/// worker is started (and a remote tree skips `invalidate`), so a dead share cannot grow the
+/// number of threads without bound.
+const MAX_STUCK_READS: usize = 8;
+
+/// How long `shutdown` waits for a worker that is still inside a host call, after the stop
+/// flag is set; then it lets the thread go (it exits when the call returns).
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+
+/// Entries between two heartbeats of a read that is working.
+const BEAT_EVERY: u32 = 256;
 
 /// Worker threads per tree: half the cores, at least 1, at most 4; 1 when
 /// the number of cores cannot be told.
@@ -585,6 +606,92 @@ struct Job {
     /// A read of an already measured folder that only keeps its saved numbers right
     /// (`HostSizes::refresh_saved`): its sub-folders are queued the same way afterwards.
     quiet: bool,
+}
+
+impl Job {
+    /// What the stall watchdog needs to finish this job on its own.
+    fn key(&self) -> JobKey {
+        JobKey {
+            slot: self.slot,
+            generation: self.generation,
+            quiet: self.quiet,
+        }
+    }
+}
+
+/// A job without its path: enough for [`State::finish`].
+#[derive(Clone, Copy)]
+struct JobKey {
+    slot: u32,
+    generation: u32,
+    quiet: bool,
+}
+
+impl JobKey {
+    fn job(self) -> Job {
+        Job {
+            slot: self.slot,
+            generation: self.generation,
+            path: PathBuf::new(),
+            check: 0,
+            quiet: self.quiet,
+        }
+    }
+}
+
+/// What the stall watchdog sees of one reader (a worker, or a caller of `invalidate` on a
+/// remote tree): the job it is on and when it last made progress.
+struct Reader {
+    epoch: Instant,
+    /// Milliseconds since `epoch` of the last heartbeat; 0 when idle.
+    beat: AtomicU64,
+    /// The job being read. Whoever takes it (the reader when it ends, the watchdog when the
+    /// read stalled) finishes it; the other finds it gone.
+    job: Mutex<Option<JobKey>>,
+    /// The watchdog gave up on this reader's job and started a replacement: it exits when its
+    /// host call returns.
+    retired: AtomicBool,
+}
+
+impl Reader {
+    fn new() -> Self {
+        Self {
+            epoch: Instant::now(),
+            beat: AtomicU64::new(0),
+            job: Mutex::new(None),
+            retired: AtomicBool::new(false),
+        }
+    }
+
+    fn pulse(&self) {
+        let ms = u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.beat.store(ms.max(1), atomic::Ordering::Relaxed);
+    }
+
+    fn begin(&self, key: JobKey) {
+        *lock(&self.job) = Some(key);
+        self.pulse();
+    }
+
+    /// The reader finished its read: `true` when the job is still its own to finish.
+    fn end(&self) -> bool {
+        let mine = lock(&self.job).take().is_some();
+        self.beat.store(0, atomic::Ordering::Relaxed);
+        mine
+    }
+
+    /// Takes the job when the read has made no progress for `stall`.
+    fn take_if_stalled(&self, stall: Duration) -> Option<JobKey> {
+        let beat = self.beat.load(atomic::Ordering::Relaxed);
+        if beat == 0 {
+            return None;
+        }
+        let now = u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if Duration::from_millis(now.saturating_sub(beat)) < stall {
+            return None;
+        }
+        lock(&self.job).take()
+    }
 }
 
 /// The arena, the queues and the notification state. One lock.
@@ -1933,6 +2040,10 @@ struct Config {
     workers: usize,
     max_folders: u32,
     max_depth: usize,
+    /// How long a folder read may make no progress before it is given up on.
+    stall: Duration,
+    /// A network drive: `invalidate` reads on a helper thread it can give up on.
+    remote: bool,
     /// Called with each unit's path before it is read; `true` makes the
     /// read fail. It may block or panic.
     #[cfg(test)]
@@ -1945,6 +2056,8 @@ impl Config {
             workers: size_workers(),
             max_folders: MAX_HOST_FOLDERS,
             max_depth: MAX_DEPTH,
+            stall: LOCAL_STALL,
+            remote: false,
             #[cfg(test)]
             seam: None,
         }
@@ -1957,6 +2070,16 @@ struct Inner {
     /// The root's device on Unix; folders on other devices are not entered.
     root_dev: Option<u64>,
     workers: usize,
+    stall: Duration,
+    remote: bool,
+    /// The readers a watchdog looks at (workers still on their job).
+    readers: Mutex<Vec<Arc<Reader>>>,
+    /// Reads given up on that have not returned; and all given up on, ever.
+    stuck: AtomicUsize,
+    gave_up: AtomicUsize,
+    /// The watchdog sleeps on this; `shutdown` wakes it.
+    dog: Mutex<()>,
+    dog_wake: Condvar,
     state: Mutex<State>,
     work: Condvar,
     stop: AtomicBool,
@@ -1969,6 +2092,7 @@ struct Inner {
 struct Workers {
     started: bool,
     handles: Vec<JoinHandle<()>>,
+    watchdog: Option<JoinHandle<()>>,
 }
 
 /// The folder-size tree of one host drive or place.
@@ -1986,10 +2110,30 @@ pub struct HostSizes {
 }
 
 impl HostSizes {
-    /// One per host drive or place. `on_change` is called from a worker
+    /// One per host drive or place. `on_change` is called from a worker (or the stall watchdog)
     /// thread, at most once per `NOTIFY_INTERVAL`, when any total changed.
     pub fn new(root: PathBuf, on_change: Box<dyn Fn() + Send + Sync>) -> Self {
         Self::with_config(root, on_change, Config::standard())
+    }
+
+    /// A tree of a network drive: a folder read that makes no progress for [`REMOTE_STALL`]
+    /// counts as unreadable and the worker is replaced, and `invalidate` reads on a helper
+    /// thread it can give up on, so a dead share never holds the caller.
+    pub fn new_remote(root: PathBuf, on_change: Box<dyn Fn() + Send + Sync>) -> Self {
+        Self::with_config(
+            root,
+            on_change,
+            Config {
+                stall: REMOTE_STALL,
+                remote: true,
+                ..Config::standard()
+            },
+        )
+    }
+
+    /// Folder reads given up on so far because they made no progress (a dead share or disk).
+    pub fn stalled_reads(&self) -> usize {
+        self.inner.gave_up.load(atomic::Ordering::Relaxed)
     }
 
     fn with_config(root: PathBuf, on_change: Box<dyn Fn() + Send + Sync>, config: Config) -> Self {
@@ -2003,6 +2147,13 @@ impl HostSizes {
                 root,
                 root_dev,
                 workers: config.workers,
+                stall: config.stall,
+                remote: config.remote,
+                readers: Mutex::new(Vec::new()),
+                stuck: AtomicUsize::new(0),
+                gave_up: AtomicUsize::new(0),
+                dog: Mutex::new(()),
+                dog_wake: Condvar::new(),
                 state: Mutex::new(state),
                 work: Condvar::new(),
                 stop: AtomicBool::new(false),
@@ -2204,6 +2355,10 @@ impl HostSizes {
         if self.stopped() {
             return;
         }
+        if self.inner.remote && self.inner.stuck.load(atomic::Ordering::Relaxed) >= MAX_STUCK_READS
+        {
+            return;
+        }
         let Some(rel) = self.rel(dir) else {
             return;
         };
@@ -2236,9 +2391,12 @@ impl HostSizes {
                 }
             }
         };
-        let mut listing = Listing::default();
-        read_job(&self.inner, &job, &mut listing);
-        let pushed = {
+        let pushed = if self.inner.remote {
+            self.read_remote(job)
+        } else {
+            let mut listing = Listing::default();
+            let reader = Reader::new();
+            read_job(&self.inner, &job, &mut listing, &reader);
             let mut st = lock(&self.inner.state);
             st.finish(&job, &listing, true)
         };
@@ -2247,6 +2405,61 @@ impl HostSizes {
         }
         // Wake a worker to deliver `on_change` (and take new work).
         self.inner.work.notify_all();
+    }
+
+    /// `invalidate`'s read on a remote tree: a helper thread reads, the caller waits for it and
+    /// gives up when it makes no progress for the stall limit (the folder then reads as
+    /// unreadable and the helper is left to end when its host call returns).
+    fn read_remote(&self, job: Job) -> usize {
+        let key = job.key();
+        let reader = Arc::new(Reader::new());
+        reader.begin(key);
+        let (send, receive) = channel();
+        let inner = Arc::clone(&self.inner);
+        let theirs = Arc::clone(&reader);
+        let spawned = thread::Builder::new()
+            .name("disk-atlas-sizes-sync".into())
+            .spawn(move || {
+                let mut listing = Listing::default();
+                read_job(&inner, &job, &mut listing, &theirs);
+                if !theirs.end() {
+                    // The caller gave up on this read while it ran.
+                    inner.stuck.fetch_sub(1, atomic::Ordering::Relaxed);
+                    return;
+                }
+                let _ = send.send(listing);
+            });
+        let look = look_every(self.inner.stall);
+        let listing = if spawned.is_ok() {
+            loop {
+                match receive.recv_timeout(look) {
+                    Ok(listing) => break listing,
+                    Err(RecvTimeoutError::Disconnected) => return 0,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if reader.take_if_stalled(self.inner.stall).is_some() {
+                            self.inner.stuck.fetch_add(1, atomic::Ordering::Relaxed);
+                            self.inner.gave_up.fetch_add(1, atomic::Ordering::Relaxed);
+                            let unreadable = Listing {
+                                status: Status::Unreadable,
+                                ..Listing::default()
+                            };
+                            let mut st = lock(&self.inner.state);
+                            return st.finish(&key.job(), &unreadable, true);
+                        }
+                    }
+                }
+            }
+        } else {
+            // No thread: the folder stays as it was.
+            let mut st = lock(&self.inner.state);
+            let stopped = Listing {
+                status: Status::Stopped,
+                ..Listing::default()
+            };
+            return st.finish(&key.job(), &stopped, true);
+        };
+        let mut st = lock(&self.inner.state);
+        st.finish(&key.job(), &listing, true)
     }
 
     /// Everything may have changed (the watcher lost events). Every folder
@@ -2280,11 +2493,22 @@ impl HostSizes {
         // on it while we wait for that worker.
         let handles = std::mem::take(&mut lock(&self.workers).handles);
         let me = thread::current().id();
-        for handle in handles {
+        drop(lock(&self.inner.dog));
+        self.inner.dog_wake.notify_all();
+        let dog = lock(&self.workers).watchdog.take();
+        let deadline = Instant::now().checked_add(SHUTDOWN_GRACE);
+        for handle in handles.into_iter().chain(dog) {
             if handle.thread().id() == me {
                 continue;
             }
-            let _ = handle.join();
+            // A worker inside a host call that does not return (a dead share) is let go
+            // after the grace: it exits when the call returns, and does nothing else.
+            while !handle.is_finished() && deadline.is_none_or(|end| Instant::now() < end) {
+                thread::sleep(Duration::from_micros(200));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            }
         }
     }
 
@@ -2295,15 +2519,16 @@ impl HostSizes {
         }
         workers.started = true;
         for _ in 0..self.inner.workers {
-            let inner = Arc::clone(&self.inner);
-            match thread::Builder::new()
-                .name("disk-atlas-sizes".into())
-                .spawn(move || worker(inner))
-            {
-                Ok(handle) => workers.handles.push(handle),
-                Err(_) => break,
+            match spawn_worker(&self.inner) {
+                Some(handle) => workers.handles.push(handle),
+                None => break,
             }
         }
+        let inner = Arc::clone(&self.inner);
+        workers.watchdog = thread::Builder::new()
+            .name("disk-atlas-sizes-watch".into())
+            .spawn(move || watchdog(&inner))
+            .ok();
     }
 }
 
@@ -2317,7 +2542,83 @@ fn deliver(inner: &Inner) {
     let _ = catch_unwind(AssertUnwindSafe(|| (inner.on_change)()));
 }
 
-fn worker(inner: Arc<Inner>) {
+/// How often the watchdog (and a waiting `invalidate`) looks: a quarter of the stall limit, at
+/// least 2 ms and at most half a second.
+fn look_every(stall: Duration) -> Duration {
+    stall
+        .checked_div(4)
+        .unwrap_or(stall)
+        .clamp(Duration::from_millis(2), Duration::from_millis(500))
+}
+
+fn spawn_worker(inner: &Arc<Inner>) -> Option<JoinHandle<()>> {
+    let reader = Arc::new(Reader::new());
+    lock(&inner.readers).push(Arc::clone(&reader));
+    let owned = Arc::clone(inner);
+    let theirs = Arc::clone(&reader);
+    let spawned = thread::Builder::new()
+        .name("disk-atlas-sizes".into())
+        .spawn(move || worker(&owned, &theirs));
+    if spawned.is_err() {
+        lock(&inner.readers).retain(|r| !Arc::ptr_eq(r, &reader));
+    }
+    spawned.ok()
+}
+
+/// Looks every so often at the readers: one whose folder read has made no progress for the
+/// stall limit is in a host call that does not return (a dead share, a failing disk). Its
+/// folder is finished as unreadable, so the tree is not left waiting for it, and a replacement
+/// worker takes its place (up to [`MAX_STUCK_READS`] at a time); the stuck thread exits when
+/// its call returns. Ends with the tree.
+fn watchdog(inner: &Arc<Inner>) {
+    let look = look_every(inner.stall);
+    while !inner.stop.load(atomic::Ordering::SeqCst) {
+        {
+            let guard = lock(&inner.dog);
+            let _ = inner
+                .dog_wake
+                .wait_timeout(guard, look)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        if inner.stop.load(atomic::Ordering::SeqCst) {
+            return;
+        }
+        let readers: Vec<Arc<Reader>> = lock(&inner.readers).clone();
+        for reader in readers {
+            let Some(key) = reader.take_if_stalled(inner.stall) else {
+                continue;
+            };
+            inner.gave_up.fetch_add(1, atomic::Ordering::Relaxed);
+            let replace = inner.stuck.load(atomic::Ordering::Relaxed) < MAX_STUCK_READS;
+            if replace {
+                inner.stuck.fetch_add(1, atomic::Ordering::Relaxed);
+                reader.retired.store(true, atomic::Ordering::Release);
+            }
+            let (pushed, fire) = {
+                let mut st = lock(&inner.state);
+                let unreadable = Listing {
+                    status: Status::Unreadable,
+                    ..Listing::default()
+                };
+                let pushed = st.finish(&key.job(), &unreadable, false);
+                (pushed, st.take_notify(Instant::now()))
+            };
+            if replace {
+                lock(&inner.readers).retain(|r| !Arc::ptr_eq(r, &reader));
+                // The replacement is not joined by `shutdown`: it ends on the stop flag.
+                drop(spawn_worker(inner));
+            }
+            if pushed > 0 {
+                inner.work.notify_all();
+            }
+            if fire && !inner.stop.load(atomic::Ordering::SeqCst) {
+                deliver(inner);
+            }
+        }
+    }
+}
+
+fn worker(inner: &Arc<Inner>, me: &Arc<Reader>) {
     let mut listing = Listing::default();
     loop {
         let job = {
@@ -2346,10 +2647,20 @@ fn worker(inner: Arc<Inner>) {
             }
         };
         let Some(job) = job else {
-            deliver(&inner);
+            deliver(inner);
             continue;
         };
-        read_job(&inner, &job, &mut listing);
+        me.begin(job.key());
+        read_job(inner, &job, &mut listing, me);
+        if !me.end() {
+            // The watchdog gave up on this read and finished the folder; this thread was
+            // replaced (or, past the cap, carries on).
+            if me.retired.load(atomic::Ordering::Acquire) {
+                inner.stuck.fetch_sub(1, atomic::Ordering::Relaxed);
+                return;
+            }
+            continue;
+        }
         let (pushed, fire) = {
             let mut st = lock(&inner.state);
             let pushed = st.finish(&job, &listing, false);
@@ -2359,13 +2670,13 @@ fn worker(inner: Arc<Inner>) {
             inner.work.notify_all();
         }
         if fire {
-            deliver(&inner);
+            deliver(inner);
         }
     }
 }
 
 /// Reads one job's folder into `out`, catching a panic.
-fn read_job(inner: &Inner, job: &Job, out: &mut Listing) {
+fn read_job(inner: &Inner, job: &Job, out: &mut Listing, reader: &Reader) {
     let result = catch_unwind(AssertUnwindSafe(|| {
         out.reset();
         #[cfg(test)]
@@ -2379,7 +2690,7 @@ fn read_job(inner: &Inner, job: &Job, out: &mut Listing) {
             out.status = Status::Gone;
             return;
         }
-        list_dir(&job.path, inner.root_dev, &inner.stop, out);
+        list_dir(&job.path, inner.root_dev, &inner.stop, out, reader);
     }));
     if result.is_err() {
         out.reset();
@@ -2426,7 +2737,14 @@ fn root_device(_root: &Path) -> Option<u64> {
 }
 
 /// One unit: the direct entries of `path`.
-fn list_dir(path: &Path, root_dev: Option<u64>, stop: &AtomicBool, out: &mut Listing) {
+fn list_dir(
+    path: &Path,
+    root_dev: Option<u64>,
+    stop: &AtomicBool,
+    out: &mut Listing,
+    reader: &Reader,
+) {
+    let mut seen = 0_u32;
     let entries = match fs::read_dir(path) {
         Ok(entries) => entries,
         Err(e) => {
@@ -2442,6 +2760,10 @@ fn list_dir(path: &Path, root_dev: Option<u64>, stop: &AtomicBool, out: &mut Lis
         if stop.load(atomic::Ordering::Relaxed) {
             out.status = Status::Stopped;
             return;
+        }
+        seen = seen.wrapping_add(1);
+        if seen.is_multiple_of(BEAT_EVERY) {
+            reader.pulse();
         }
         let Ok(entry) = entry else {
             out.incomplete = true;
@@ -3107,6 +3429,80 @@ mod tests {
         );
         let st = lock(&s.inner.state);
         assert_eq!(st.nodes.get(ROOT).unwrap().bad, 1);
+    }
+
+    #[test]
+    fn a_read_stuck_in_the_host_is_given_up_on_and_the_rest_is_measured() {
+        let tmp = TempDir::new();
+        sample_tree(tmp.path());
+        let blocked = tmp.path().join("photos").join("raw");
+        let target = blocked.clone();
+        let started = Instant::now();
+        // One worker, so only a replacement can measure what comes after the stuck folder.
+        let s = HostSizes::with_config(
+            tmp.path().to_path_buf(),
+            quiet(),
+            Config {
+                stall: Duration::from_millis(150),
+                seam: Some(Box::new(move |p| {
+                    if p == target {
+                        thread::sleep(Duration::from_millis(2500));
+                    }
+                    false
+                })),
+                ..config(1)
+            },
+        );
+        s.request(tmp.path(), Priority::Visible);
+        let root = wait_done(&s, tmp.path());
+        assert!(matches!(root, SizeState::AtLeast(_)));
+        assert_eq!(s.state(&blocked), SizeState::AtLeast(Totals::default()));
+        assert_eq!(
+            exact(s.state(&tmp.path().join("music"))),
+            reference(&tmp.path().join("music")).totals
+        );
+        assert_eq!(s.stalled_reads(), 1);
+        assert!(started.elapsed() < Duration::from_millis(2400));
+        // `shutdown` does not wait for the stuck call for ever: its grace is shorter than the
+        // call's sleep, and the thread ends by itself afterwards.
+        let before = Instant::now();
+        s.shutdown();
+        assert!(before.elapsed() < SHUTDOWN_GRACE + Duration::from_millis(500));
+    }
+
+    #[test]
+    fn a_remote_invalidate_gives_up_on_a_stuck_read_and_the_caller_returns() {
+        let tmp = TempDir::new();
+        sample_tree(tmp.path());
+        let target = tmp.path().join("music");
+        let armed = Arc::new(AtomicBool::new(false));
+        let armed2 = Arc::clone(&armed);
+        let t2 = target.clone();
+        let s = HostSizes::with_config(
+            tmp.path().to_path_buf(),
+            quiet(),
+            Config {
+                stall: Duration::from_millis(150),
+                remote: true,
+                seam: Some(Box::new(move |p| {
+                    if p == t2 && armed2.load(atomic::Ordering::SeqCst) {
+                        thread::sleep(Duration::from_millis(1500));
+                    }
+                    false
+                })),
+                ..config(2)
+            },
+        );
+        s.request(tmp.path(), Priority::Visible);
+        wait_done(&s, tmp.path());
+        armed.store(true, atomic::Ordering::SeqCst);
+        let before = Instant::now();
+        s.invalidate(&target);
+        assert!(before.elapsed() < Duration::from_millis(1200));
+        assert_eq!(s.stalled_reads(), 1);
+        // The folder keeps what it had, now as a lower bound.
+        assert!(matches!(s.state(&target), SizeState::AtLeast(_)));
+        s.shutdown();
     }
 
     #[cfg(unix)]
