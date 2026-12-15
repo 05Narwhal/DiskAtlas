@@ -54,6 +54,7 @@ use super::sizes::{
 use super::sources::{Availability, SourceId, SourceKind, Sources, SourcesEvent};
 use super::visibility::{Rule, Visibility};
 use super::window_layout::WindowLayout;
+use crate::platform::guarded::SpawnCaught;
 
 /// The row the cursor lands on after a load: the one asked for, else the remembered one, but only
 /// for a re-read of the same folder. Arriving from another folder selects nothing (y1 item 1).
@@ -1119,10 +1120,15 @@ impl Listing {
         let epoch = self.load_epoch;
         self.live_resolving = true;
         self.live_task = Some(cx.spawn(async move |this, cx| {
-            let resolved = cx
+            let Some(resolved) = cx
                 .background_executor()
-                .spawn(async move { resolve_live(&sizes, source, &folder, &rows) })
-                .await;
+                .spawn_caught("live sizes", async move {
+                    resolve_live(&sizes, source, &folder, &rows)
+                })
+                .await
+            else {
+                return;
+            };
             this.update(cx, |this, cx| this.apply_live(epoch, resolved, cx))
                 .ok();
         }));
@@ -1252,7 +1258,7 @@ impl Listing {
         self.merge_task = Some(cx.spawn(async move |this, cx| {
             let merged = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_caught("folder refresh", async move {
                     let (mut rows, mut order, mut hidden, outcome) = Loader::new(fs, dir, sort)
                         .with_rule(load_rule.clone())
                         .run_to_end();
@@ -1286,7 +1292,8 @@ impl Listing {
                         pending,
                     })
                 })
-                .await;
+                .await
+                .flatten();
             this.update(cx, |this, cx| {
                 this.apply_merge(epoch, generation, sort, rule, merged, cx)
             })
@@ -1363,7 +1370,7 @@ impl Listing {
         self.resolve_task = Some(cx.spawn(async move |this, cx| {
             let resolved = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_caught("folder totals", async move {
                     let Some(table) = table else {
                         return (Vec::new(), false);
                     };
@@ -1381,7 +1388,8 @@ impl Listing {
                     }
                     (found, table.is_lower_bound())
                 })
-                .await;
+                .await
+                .unwrap_or_default();
             this.update(cx, |this, cx| {
                 this.apply_totals(epoch, resolved.0, resolved.1, cx)
             })
@@ -1433,8 +1441,9 @@ impl Listing {
                 let stop = Arc::clone(&cancel);
                 let done = cx
                     .background_executor()
-                    .spawn(async move { walk(fs.as_ref(), node, &stop) })
-                    .await;
+                    .spawn_caught("folder walk", async move { walk(fs.as_ref(), node, &stop) })
+                    .await
+                    .flatten();
                 let Some((totals, partial)) = done else {
                     return;
                 };
@@ -1876,10 +1885,11 @@ impl Listing {
         self.activate_task = Some(cx.spawn(async move |this, cx| {
             let resolved = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_caught("original lookup", async move {
                     disk_atlas_lib::mac::original::resolve(fs.as_ref(), &from, &name, node)
                 })
-                .await;
+                .await
+                .unwrap_or_else(|| Err(Error::unsupported("the original lookup stopped")));
             this.update(cx, |this, cx| {
                 if generation != this.generation {
                     return;
@@ -2497,29 +2507,35 @@ impl Listing {
             let mut loader = Loader::new(fs, dir, sort).with_sizes(table).with_rule(rule);
             let mut order: Arc<[u32]> = Arc::from([]);
             loop {
-                let (back, step) = cx
+                use crate::platform::guarded::{Class, NETWORK_LIMIT, Outcome as Guard};
+                let (back, step) = match cx
                     .background_executor()
-                    .spawn(async move {
+                    .spawn_caught("folder listing", async move {
                         if !guarded {
                             let step = loader.step();
-                            return Some((loader, step));
+                            return Ok((loader, step));
                         }
-                        crate::platform::guarded::run(
-                            crate::platform::guarded::Class::Network,
-                            crate::platform::guarded::NETWORK_LIMIT,
+                        match crate::platform::guarded::run(
+                            Class::Network,
+                            NETWORK_LIMIT,
                             move || {
                                 let step = loader.step();
                                 (loader, step)
                             },
-                        )
-                        .done()
+                        ) {
+                            Guard::Done(done) => Ok(done),
+                            // The loader went with the hung call: the folder is not answering.
+                            Guard::TimedOut | Guard::Busy => Err(io::ErrorKind::TimedOut),
+                            Guard::Panicked => Err(io::ErrorKind::Other),
+                        }
                     })
                     .await
-                    .map_or_else(
-                        // The loader went with the hung call: the folder is not answering.
-                        || (None, not_responding(Arc::clone(&order))),
-                        |(loader, step)| (Some(loader), step),
-                    );
+                {
+                    Some(Ok((loader, step))) => (Some(loader), step),
+                    Some(Err(kind)) => (None, stopped(Arc::clone(&order), kind)),
+                    // A reader that panicked on this folder: say so, do not take the app down.
+                    None => (None, stopped(Arc::clone(&order), io::ErrorKind::Other)),
+                };
                 order = Arc::clone(&step.order);
                 let Some(back) = back else {
                     this.update(cx, |this, cx| this.apply(generation, step, cx))
@@ -3147,8 +3163,9 @@ fn failure_text(error: &Error) -> SharedString {
     }
 }
 
-/// The step that ends a load whose OS call did not return in time (`order` is what was shown).
-fn not_responding(order: Arc<[u32]>) -> Step {
+/// The step that ends a load whose OS call did not return in time (`TimedOut`) or whose reader
+/// stopped (`order` is what was shown).
+fn stopped(order: Arc<[u32]>, kind: io::ErrorKind) -> Step {
     Step {
         page: None,
         order,
@@ -3156,7 +3173,14 @@ fn not_responding(order: Arc<[u32]>) -> Step {
         hidden: 0,
         outcome: Outcome::Failed(Error::io(
             IoContext::Read { offset: 0, len: 0 },
-            io::Error::from(io::ErrorKind::TimedOut),
+            io::Error::new(
+                kind,
+                if kind == io::ErrorKind::TimedOut {
+                    "no answer in time"
+                } else {
+                    "the folder reader stopped unexpectedly"
+                },
+            ),
         )),
     }
 }

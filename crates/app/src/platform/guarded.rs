@@ -36,10 +36,13 @@
 //! down: a panic that unwinds out of a task on the OS thread pool (Windows) crosses an
 //! `extern "system"` callback and aborts the whole program.
 
+use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Condvar, Mutex};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 /// What a pool's call came to.
@@ -255,6 +258,60 @@ pub fn catch<T>(what: &str, work: impl FnOnce() -> T) -> Option<T> {
     }
 }
 
+/// A future that turns a panic in its `poll` into `None`.
+struct Caught<F> {
+    work: Pin<Box<F>>,
+    what: &'static str,
+}
+
+impl<F: Future> Future for Caught<F> {
+    type Output = Option<F::Output>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = &mut *self;
+        match catch_unwind(AssertUnwindSafe(|| this.work.as_mut().poll(cx))) {
+            Ok(Poll::Pending) => Poll::Pending,
+            Ok(Poll::Ready(value)) => Poll::Ready(Some(value)),
+            Err(payload) => {
+                tracing::error!("{} panicked: {}", this.what, panic_text(payload.as_ref()));
+                Poll::Ready(None)
+            }
+        }
+    }
+}
+
+/// `spawn` for the shared background executor that cannot take the process down.
+///
+/// On Windows a task runs inside an `extern "system"` callback of the OS thread pool, and a panic
+/// that unwinds out of it aborts the program. `spawn_caught` logs the panic and resolves to
+/// `None` instead; the caller shows its failure state.
+pub trait SpawnCaught {
+    /// Runs `work` on the background executor; `None` when it panicked.
+    fn spawn_caught<R>(
+        &self,
+        what: &'static str,
+        work: impl Future<Output = R> + Send + 'static,
+    ) -> gpui::Task<Option<R>>
+    where
+        R: Send + 'static;
+}
+
+impl SpawnCaught for gpui::BackgroundExecutor {
+    fn spawn_caught<R>(
+        &self,
+        what: &'static str,
+        work: impl Future<Output = R> + Send + 'static,
+    ) -> gpui::Task<Option<R>>
+    where
+        R: Send + 'static,
+    {
+        self.spawn(Caught {
+            work: Box::pin(work),
+            what,
+        })
+    }
+}
+
 /// The text of a panic payload.
 fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     payload
@@ -341,6 +398,37 @@ mod tests {
         // The only slot is busy for 100 ms; this call waits for it and gets its own answer.
         assert_eq!(POOL.run(Duration::from_secs(5), || 2), Outcome::Done(2));
         assert_eq!(slow.join().expect("thread"), Outcome::Done(1));
+    }
+
+    /// Polls a future to its end on this thread.
+    fn block_on<F: Future>(work: F) -> F::Output {
+        let waker = std::task::Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        let mut work = Box::pin(work);
+        loop {
+            if let Poll::Ready(value) = work.as_mut().poll(&mut cx) {
+                return value;
+            }
+        }
+    }
+
+    #[test]
+    fn a_task_that_panics_resolves_to_none_and_one_that_does_not_to_its_value() {
+        let fine = Caught {
+            work: Box::pin(async { 4 }),
+            what: "test task",
+        };
+        assert_eq!(block_on(fine), Some(4));
+        let bad = Caught {
+            work: Box::pin(async {
+                if true {
+                    panic!("task boom");
+                }
+                1u8
+            }),
+            what: "test task",
+        };
+        assert_eq!(block_on(bad), None);
     }
 
     #[test]

@@ -24,6 +24,7 @@
 //! [`PropertiesWindows`] keeps the open windows so that asking again for the same target brings
 //! its window forward, and refuses a ninth window.
 
+use crate::platform::guarded::SpawnCaught;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1440,7 +1441,14 @@ impl Properties {
     ) {
         let generation = self.sheet.generation;
         let task = cx.spawn(async move |this, cx| {
-            let value = cx.background_executor().spawn(async move { work() }).await;
+            // A section whose reader panics stays empty; the panic is logged, not fatal.
+            let Some(value) = cx
+                .background_executor()
+                .spawn_caught("properties section", async move { work() })
+                .await
+            else {
+                return;
+            };
             this.update(cx, |this, cx| {
                 if this.sheet.generation == generation {
                     then(this, value, generation, cx);

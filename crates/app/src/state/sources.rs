@@ -30,6 +30,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use crate::components::disk_strip::{self, SegmentKind};
+use crate::platform::guarded::SpawnCaught;
 use crate::platform::ios::{IosDevice, IosNames, IosState};
 use crate::state::archives::{ExtractMode, archive_stem, eviction_choice, open_failure_text};
 use crate::state::device_access::DeviceAccess;
@@ -1971,10 +1972,17 @@ impl Sources {
                     let Ok(helper) = this.update(cx, |_, cx| DeviceAccess::live_session(cx)) else {
                         return;
                     };
-                    let prepared = cx
+                    let Some(prepared) = cx
                         .background_executor()
-                        .spawn(async move { scan_device(&info, &cache, helper) })
-                        .await;
+                        .spawn_caught(
+                            "disk scan",
+                            async move { scan_device(&info, &cache, helper) },
+                        )
+                        .await
+                    else {
+                        // A disk whose scan panicked is left out; the others still load.
+                        continue;
+                    };
                     // A session that arrived while this disk was being read was
                     // missed by the observer (the disk was not listed yet): the
                     // rescan picks it up; without a session it returns at once.
@@ -2031,10 +2039,15 @@ impl Sources {
                         else {
                             return;
                         };
-                        let prepared = cx
-                            .background_executor()
-                            .spawn(async move { scan_device(&info, &cache, helper) })
-                            .await;
+                        let Some(prepared) =
+                            cx.background_executor()
+                                .spawn_caught("disk scan", async move {
+                                    scan_device(&info, &cache, helper)
+                                })
+                                .await
+                        else {
+                            continue;
+                        };
                         let applied = this.update(cx, |this, cx| {
                             if changed {
                                 let old = this.remove_disk(&prepared.found.path);
@@ -2820,8 +2833,9 @@ impl Sources {
         cx.spawn(async move |this, cx| {
             let opened = cx
                 .background_executor()
-                .spawn(async move { fs.open_snapshot(id) })
-                .await;
+                .spawn_caught("snapshot open", async move { fs.open_snapshot(id) })
+                .await
+                .unwrap_or_else(|| Err(Error::unsupported("the snapshot reader stopped")));
             this.update(cx, |this, cx| {
                 // The same snapshot asked twice while it opened: the first one in wins.
                 let added = match this.snapshot_source(volume, id) {
@@ -3302,10 +3316,13 @@ impl Sources {
         }
         let cache = Arc::clone(&self.cache);
         cx.spawn(async move |this, cx| {
-            let prepared = cx
+            let Some(prepared) = cx
                 .background_executor()
-                .spawn(async move { scan_image(path, &cache) })
-                .await;
+                .spawn_caught("image scan", async move { scan_image(path, &cache) })
+                .await
+            else {
+                return;
+            };
             this.update(cx, |this, cx| {
                 if let Some(first) = this.add_disk(prepared, cx) {
                     cx.emit(SourcesEvent::Selected(first));
@@ -3787,8 +3804,11 @@ impl Sources {
             let (file, secret) = background;
             let opened = cx
                 .background_executor()
-                .spawn(async move { open_archive_file(&file, dir, cache_bytes, &cache, secret) })
-                .await;
+                .spawn_caught("archive open", async move {
+                    open_archive_file(&file, dir, cache_bytes, &cache, secret)
+                })
+                .await
+                .unwrap_or_else(|| Err(Error::unsupported("the archive reader stopped")));
             this.update(cx, |this, cx| {
                 if for_window && this.archive_request != request {
                     return;

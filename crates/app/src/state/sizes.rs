@@ -31,6 +31,7 @@
 //! The pure parts, [`RowSize`], [`ResortGuard`], [`Stamp`], [`Validated`] and [`plan`], carry no
 //! GPUI types.
 
+use crate::platform::guarded::SpawnCaught;
 use std::collections::{HashMap, HashSet};
 use std::future::poll_fn;
 use std::path::{Path, PathBuf};
@@ -1642,7 +1643,7 @@ impl Sizes {
         let task = cx.spawn(async move |this, cx| {
             let built = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_caught("size table", async move {
                     let stamp = Stamp::read(fs.as_ref(), image.as_ref());
                     let info = fs.info();
                     let table =
@@ -1659,7 +1660,8 @@ impl Sizes {
                     );
                     Some((Arc::new(table), stamp, image, facts))
                 })
-                .await;
+                .await
+                .flatten();
             this.update(cx, |this, cx| {
                 this.jobs.remove(&source);
                 if let Some((table, stamp, image, (classes, scale, lower_bound))) = built {
