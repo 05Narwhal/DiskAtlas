@@ -21,11 +21,11 @@
 
 **Dependencies (recorded, not added):** `quinn` 0.11.12 and `rustls` 0.23 are already in the app's lock; crypto provider **`ring`** (Apache-2.0 AND ISC, already in the lock, GPL-compatible; `aws-lc-rs` is also compatible but a second C build); **`rcgen` replaces `ed25519-dalek`** (the identity key is the certificate key); `blake3` 1.8.7, `mdns-sd` 0.23.0 (Apache-2.0 OR MIT). The 18-month release check is for the session that adds each (H1, H2). `atlas-casefold` is the one dependency in use.
 
-**Open:**
-- Run the fuzz target in WSL at the next checkpoint: `ATLAS_HOP_FUZZ_SEEDS=$PWD/fuzz/seeds/frames cargo test --test seeds -- --ignored` then `cargo +nightly fuzz run --fuzz-dir fuzz frames fuzz/seeds/frames -- -max_len=1048576` (seeds already written to `X:\disk-atlas-testing\y5-h\seeds`).
-- H1 adds the journal parser and gives it its own fuzz target, adds the `Resume` frame (reserved type range 8 to 15) and verifies the release date of each crate it adds.
-- H2 adds `PairCommit` and `PairReveal` (type range 16 to 31).
-- Nothing pushed or published.
+**Open.**
+- (owner: checkpoint, WSL) Run the fuzz target in WSL at the next checkpoint: `ATLAS_HOP_FUZZ_SEEDS=$PWD/fuzz/seeds/frames cargo test --test seeds -- --ignored` then `cargo +nightly fuzz run --fuzz-dir fuzz frames fuzz/seeds/frames -- -max_len=1048576` (seeds already written to `X:\disk-atlas-testing\y5-h\seeds`).
+- (owner: H1) H1 adds the journal parser and gives it its own fuzz target, adds the `Resume` frame (reserved type range 8 to 15) and verifies the release date of each crate it adds.
+- (owner: H2) H2 adds `PairCommit` and `PairReveal` (type range 16 to 31).
+- Nothing pushed or published (owner: Z).
 
 ```
 NEXT: H1
