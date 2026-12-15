@@ -694,6 +694,12 @@ pub mod metrics {
     pub const THUMB_SPINNER: Pixels = px(10.);
     /// Space between that spinner and the edge of its disc.
     pub const THUMB_SPINNER_PAD: Pixels = px(2.);
+    /// Height of a legend row (Y5 U2).
+    pub const STORAGE_LEGEND_ROW: f32 = 22.0;
+    /// Width a legend column is planned for.
+    pub const STORAGE_LEGEND_COLUMN: f32 = 260.0;
+    /// Width of the share column of a legend row.
+    pub const STORAGE_LEGEND_SHARE: Pixels = px(72.);
     /// The legend holds at most this many lines.
     pub const STORAGE_LEGEND_LINES: usize = 2;
     /// Average width of a character as a share of the font size, to guess how many chips fit.

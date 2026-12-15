@@ -523,6 +523,22 @@ pub fn legend(classes: &ClassBytes, used: u64, bar_width: f32) -> Vec<(Piece, u6
     out
 }
 
+const LEGEND_ROW_HEIGHT: f32 = metrics::STORAGE_LEGEND_ROW;
+const LEGEND_ROW_WIDTH: f32 = metrics::STORAGE_LEGEND_COLUMN;
+/// The most columns the legend uses.
+const LEGEND_COLUMNS: usize = 3;
+
+/// How many columns the legend has in `width` px.
+fn legend_columns(width: f32) -> usize {
+    let gap = f32::from(space::S16);
+    (((width + gap) / (LEGEND_ROW_WIDTH + gap)).floor() as usize).clamp(1, LEGEND_COLUMNS)
+}
+
+/// How many rows `count` chips take in `width` px.
+fn legend_rows_for(count: usize, width: f32) -> usize {
+    count.div_ceil(legend_columns(width))
+}
+
 /// The kind's name as the bar and legend say it.
 pub fn piece_name(piece: Piece) -> &'static str {
     match piece {
@@ -1534,14 +1550,7 @@ impl Render for StorageBar {
             Some((count, bytes, class)) => (Some((count, bytes)), class),
             None => (None, None),
         };
-        let right = self.right_text(
-            &model,
-            selection,
-            focused,
-            current.map(|c| c.2),
-            &colors,
-            cx,
-        );
+        let right = self.right_text(&model, selection, focused, &colors, cx);
 
         let glow = self.step_glow(&model, &laid, reduced, window, cx);
         let bar_row = self
@@ -1625,6 +1634,22 @@ impl Render for StorageBar {
                 },
             ));
 
+        // The legend lists every kind of the current partition (Y5 U2): colour, name, size and
+        // the share of the partition, laid out in as many columns as the width holds.
+        let legend_rows = if chips.is_empty() {
+            None
+        } else {
+            let partition_bytes = current.map_or(0, |c| c.2.bytes);
+            Some(self.legend_list(&chips, partition_bytes, width, cursor_at, &colors, cx))
+        };
+        let legend_height = if chips.is_empty() {
+            0.0
+        } else {
+            legend_rows_for(chips.len(), width) as f32 * LEGEND_ROW_HEIGHT
+                + (legend_rows_for(chips.len(), width).saturating_sub(1)) as f32
+                    * f32::from(space::S2)
+        };
+
         // Collapsed until the user opens it (Z5).
         let collapsed = !self.layout.read(cx).disk_header_open();
         let reveal = self.collapse_motion.and_then(|m| m.at(Instant::now()));
@@ -1637,7 +1662,12 @@ impl Render for StorageBar {
         // opening or closing, its height and opacity follow the motion.
         let below_full = f32::from(metrics::STORAGE_BRACKET_HEIGHT)
             + f32::from(metrics::STORAGE_LABEL_HEIGHT)
-            + f32::from(space::S8) * 2.0;
+            + f32::from(space::S8) * 2.0
+            + if legend_rows.is_some() {
+                legend_height + f32::from(space::S8)
+            } else {
+                0.0
+            };
         let below = div()
             .flex()
             .flex_col()
@@ -1652,7 +1682,8 @@ impl Render for StorageBar {
                     .h(metrics::STORAGE_BRACKET_HEIGHT)
                     .when_some(bracket, ParentElement::child),
             )
-            .child(labels);
+            .child(labels)
+            .when_some(legend_rows, ParentElement::child);
         let below = match reveal {
             Some(r) => Some(
                 below
@@ -1985,13 +2016,123 @@ impl StorageBar {
             .child(option("Layout", true, cx))
     }
 
+    /// The legend: a row per kind, filled column by column. Hovering a row hovers its segment
+    /// in the bar and the reverse (both go through `self.hover`).
+    fn legend_list(
+        &self,
+        chips: &[(Piece, u64)],
+        partition_bytes: u64,
+        width: f32,
+        cursor_at: Option<(usize, Option<Piece>)>,
+        colors: &Colors,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let columns = legend_columns(width).min(chips.len()).max(1);
+        let rows = legend_rows_for(chips.len(), width);
+        let hover = self.hover;
+        let used_total: u64 = chips.iter().map(|c| c.1).sum();
+        let mut grid = div().flex().flex_row().gap_x(space::S16).w_full();
+        for column in 0..columns {
+            let mut list = div()
+                .flex()
+                .flex_col()
+                .gap(space::S2)
+                .flex_none()
+                .w(px(LEGEND_ROW_WIDTH));
+            for row in 0..rows {
+                let index = column * rows + row;
+                let Some(&(piece, bytes)) = chips.get(index) else {
+                    break;
+                };
+                let lit = hover == Some(piece);
+                let dim = hover.is_some_and(|h| h != piece);
+                let act = match piece {
+                    Piece::Kind(class) => Act::Search(class),
+                    _ => Act::Nothing,
+                };
+                let focused = matches!(cursor_at, Some((_, Some(p))) if p == piece);
+                let tip: SharedString = format!(
+                    "{}: {}, {} of the disk, {} of what is used",
+                    piece_name(piece),
+                    format::size(bytes),
+                    percent(bytes, partition_bytes),
+                    percent(bytes, used_total)
+                )
+                .into();
+                let mut chip = div()
+                    .id(("storage-chip", index))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(space::S8)
+                    .h(px(LEGEND_ROW_HEIGHT))
+                    .px(space::S4)
+                    .rounded(radius::mark())
+                    .text_size(text::SMALL.size)
+                    .text_color(colors.ink2)
+                    .when(lit, |d| d.bg(colors.hover).text_color(colors.ink))
+                    .when(dim, |d| d.opacity(metrics::STORAGE_DIM_OPACITY))
+                    .when(focused, |d| d.border_1().border_color(colors.ink))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(metrics::STORAGE_CHIP_SWATCH)
+                            .rounded(radius::mark())
+                            .bg(piece_color(piece, colors)),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(piece_name(piece)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(colors.ink3)
+                            .child(format::size(bytes)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(metrics::STORAGE_LEGEND_SHARE)
+                            .text_right()
+                            .whitespace_nowrap()
+                            .text_color(colors.ink3)
+                            .child(percent(bytes, partition_bytes)),
+                    )
+                    .when(!self.menu.entity().is_some(), |d| {
+                        d.tooltip(move |_, cx| tooltip(tip.clone(), cx))
+                    })
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        let next = hovered.then_some(piece);
+                        if (*hovered || this.hover == Some(piece)) && this.hover != next {
+                            this.hover = next;
+                            cx.notify();
+                        }
+                    }));
+                if act != Act::Nothing {
+                    chip = chip
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.open_menu(act, e.position, window, cx);
+                            }),
+                        )
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.perform(act, cx);
+                        }));
+                }
+                list = list.child(chip);
+            }
+            grid = grid.child(list);
+        }
+        grid
+    }
+
     /// The text at the right of the first line.
     fn right_text(
         &self,
         model: &Model,
         selection: Option<(usize, u64)>,
         focused: bool,
-        current: Option<&PartInfo>,
         colors: &Colors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2006,10 +2147,6 @@ impl StorageBar {
             return small(stop.name.clone()).into_any_element();
         }
         if let Some((count, bytes)) = selection {
-            let part = current.map_or(SharedString::default(), |p| p.name.clone());
-            let share = current.map_or(String::new(), |p| {
-                format!(" · {} of {}", percent(bytes, p.bytes), part)
-            });
             let what = if count == 1 {
                 "1 selected".to_owned()
             } else {
@@ -2024,7 +2161,7 @@ impl StorageBar {
                 .text_size(text::SMALL.size)
                 .text_color(colors.ink2)
                 .child(div().size(metrics::DOT).rounded_full().bg(colors.pin))
-                .child(format!("{what} · {}{share}", format::size(bytes)))
+                .child(format!("{what} · {}", format::size(bytes)))
                 .into_any_element();
         }
         match &model.status {
@@ -2555,6 +2692,18 @@ mod tests {
         assert_eq!(percent(38, 100), "38 %");
         assert_eq!(percent(1, 10_000), "under 1 %");
         assert_eq!(percent(0, 0), "0 %");
+    }
+
+    #[test]
+    fn the_legend_keeps_every_kind_in_any_width() {
+        for width in [0.0, 120.0, 300.0, 600.0, 900.0, 5000.0] {
+            let columns = legend_columns(width);
+            assert!((1..=LEGEND_COLUMNS).contains(&columns));
+            for count in [0, 1, 7, 11] {
+                assert!(legend_rows_for(count, width) * columns >= count);
+            }
+        }
+        assert_eq!(legend_columns(5000.0), LEGEND_COLUMNS);
     }
 
     #[test]
