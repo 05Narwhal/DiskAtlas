@@ -20,9 +20,9 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, Global, IntoElement, MouseButton, MouseDownEvent,
-    NavigationDirection, PathPromptOptions, PromptLevel, Render, Subscription, Window,
-    WindowHandle, div, prelude::*,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, Global, IntoElement, MouseButton,
+    MouseDownEvent, NavigationDirection, PathPromptOptions, PromptLevel, Render, Subscription,
+    Window, WindowHandle, div, prelude::*,
 };
 
 mod tab_carry;
@@ -195,7 +195,17 @@ pub struct Workspace {
     quick_look_window: QuickLookWindow,
     /// This window, to close Quick Look through it when its window goes by itself.
     main: Option<WindowHandle<Workspace>>,
+    /// The command palette while it is open, with what held the focus before it.
+    palette: Option<OpenPalette>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// An open command palette (Y5 Q3).
+struct OpenPalette {
+    view: Entity<crate::components::palette::Palette>,
+    /// The element that had the focus; the chosen command runs there, as if typed there.
+    before: Option<FocusHandle>,
+    _subscription: Subscription,
 }
 
 impl Workspace {
@@ -655,6 +665,7 @@ impl Workspace {
             columns_peek: false,
             quick_look_window: QuickLookWindow::default(),
             main: window.window_handle().downcast::<Workspace>(),
+            palette: None,
             _subscriptions: subscriptions,
         }
     }
@@ -679,6 +690,67 @@ impl Workspace {
     fn edit_path(&mut self, _: &EditPath, window: &mut Window, cx: &mut Context<Self>) {
         self.titlebar
             .update(cx, |titlebar, cx| titlebar.edit_path(window, cx));
+    }
+
+    /// Ctrl+Shift+P: opens the command palette, or closes it when it is open.
+    fn toggle_palette(
+        &mut self,
+        _: &crate::keymap::workspace::CommandPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+            return;
+        }
+        // A name being typed keeps the keys.
+        if self.explorer.read(cx).is_renaming() || self.mode == Mode::Picker {
+            return;
+        }
+        let before = window.focused(cx);
+        let view = cx.new(crate::components::palette::Palette::new);
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, event: &crate::components::palette::PaletteEvent, window, cx| {
+                use crate::components::palette::PaletteEvent;
+                let before = this.close_palette(window, cx);
+                if let PaletteEvent::Run(id) = event
+                    && let Some(command) = crate::state::keybinds::command(id)
+                {
+                    // Back where the person was, so a list command reaches the list's handlers.
+                    // `dispatch_action` reads the focus now and runs on the next turn.
+                    if before {
+                        window.dispatch_action(command.action(), cx);
+                    } else {
+                        window.focus(&this.explorer.focus_handle(cx));
+                        window.dispatch_action(command.action(), cx);
+                    }
+                }
+            },
+        );
+        window.focus(&view.focus_handle(cx));
+        self.palette = Some(OpenPalette {
+            view,
+            before,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    /// Closes the palette and gives the focus back. True when the focus went back to where it was.
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(open) = self.palette.take() else {
+            return false;
+        };
+        cx.notify();
+        match open.before {
+            Some(handle) => {
+                window.focus(&handle);
+                true
+            }
+            None => false,
+        }
     }
 
     fn refresh(&mut self, _: &Refresh, _: &mut Window, cx: &mut Context<Self>) {
@@ -1276,6 +1348,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::eject_disk))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_log_console))
+            .on_action(cx.listener(Self::toggle_palette))
             .on_action(cx.listener(Self::toggle_fullscreen))
             .on_action(cx.listener(Self::open_properties))
             .on_action(cx.listener(Self::show_list))
@@ -1444,6 +1517,7 @@ impl Render for Workspace {
                             .children(self.picker_bar.clone()),
                     ),
             )
+            .children(self.palette.as_ref().map(|open| open.view.clone()))
             .child(crate::frame_trace::end_marker())
     }
 }

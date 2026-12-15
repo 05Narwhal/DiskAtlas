@@ -23,7 +23,7 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use gpui::{KeyBinding, Keystroke};
+use gpui::{Action, KeyBinding, Keystroke};
 
 use crate::keymap::{self, context, file_list, host_ops, quick_look, workspace};
 
@@ -188,17 +188,27 @@ pub struct Command {
     pub scope: Scope,
     /// Builds the binding of one chord.
     bind: fn(&str, Option<&'static str>) -> KeyBinding,
+    /// Builds the command's action, so the command palette can run it without a key.
+    make: fn() -> Box<dyn Action>,
+}
+
+impl Command {
+    /// The action this command runs (the palette sends it to the focused view).
+    pub fn action(&self) -> Box<dyn Action> {
+        (self.make)()
+    }
 }
 
 macro_rules! command {
-    ($id:literal, $group:literal, $label:literal, [$($key:literal),+], $scope:ident, $action:expr) => {
+    ($id:literal, $group:literal, $label:literal, [$($key:literal),*], $scope:ident, $action:expr) => {
         Command {
             id: $id,
             group: $group,
             label: $label,
-            defaults: &[$($key),+],
+            defaults: &[$($key),*],
             scope: Scope::$scope,
             bind: |keys, context| KeyBinding::new(keys, $action, context),
+            make: || Box::new($action),
         }
     };
 }
@@ -308,6 +318,22 @@ pub static COMMANDS: &[Command] = &[
         ["secondary-alt-i"],
         List,
         file_list::InvertSelection
+    ),
+    command!(
+        "open_terminal",
+        "Files",
+        "Open a terminal here",
+        ["secondary-shift-t"],
+        List,
+        context::OpenTerminal
+    ),
+    command!(
+        "new_text_file",
+        "Files",
+        "New text file",
+        [],
+        List,
+        host_ops::NewTextFile
     ),
     command!("rename", "Files", "Rename", ["f2"], List, host_ops::Rename),
     command!(
@@ -613,6 +639,14 @@ pub static COMMANDS: &[Command] = &[
         ["secondary-,"],
         App,
         workspace::OpenSettings
+    ),
+    command!(
+        "command_palette",
+        "Window",
+        "Command palette",
+        ["secondary-shift-p"],
+        App,
+        workspace::CommandPalette
     ),
     command!(
         "open_log",

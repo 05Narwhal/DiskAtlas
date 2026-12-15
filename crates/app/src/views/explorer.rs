@@ -1750,6 +1750,11 @@ impl Explorer {
         }
     }
 
+    /// A name is being edited in place: the command palette keeps out of its way.
+    pub fn is_renaming(&self) -> bool {
+        self.renaming.is_some()
+    }
+
     /// The open menu, for a view that stands in for the list (the space map).
     pub fn menu_layer(&self) -> Option<AnyElement> {
         self.menu.entity().map(IntoElement::into_any_element)
@@ -1955,6 +1960,9 @@ impl Explorer {
             _ => self.listing.read(cx).host_folder_path(cx),
         };
         let Some(dir) = dir else {
+            self.ops_notice =
+                Some("A terminal opens in a folder of this computer, and this is not one.".into());
+            cx.notify();
             return;
         };
         if let Err(error) = ops::launch::open_terminal(&dir) {

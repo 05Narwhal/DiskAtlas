@@ -46,13 +46,15 @@ const REPEATED_KEYS: [&str; 4] = [
     "history.files",
 ];
 /// Prefixes of the key families; each key of a family is one hidden text entry.
-const FAMILY_PREFIXES: [&str; 8] = [
+const FAMILY_PREFIXES: [&str; 9] = [
     // Widths of the list columns: `columns.<kind>.<column>` (X2 L4).
     "columns.",
     "extension.",
     "hfs_encoding.",
     "key.",
     "label_name.",
+    // The command palette's recent commands: `palette.recent` (Y5 Q3).
+    "palette.",
     // Where new windows open: `start.custom` (the chosen folder), `start.last` (the last folder
     // shown) (X3 Z13).
     "start.",

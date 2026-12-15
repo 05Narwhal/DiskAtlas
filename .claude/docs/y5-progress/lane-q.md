@@ -33,3 +33,16 @@
 **Wildcards verified** (dark, `X:\disk-atlas-testing\y5-q\q2-w0`/`w1`, `x0`/`x1`): `*txt` selects the two .txt files; `?elta*` selects only Delta.txt. `tools/screenshot/shot.ps1` gained `Slash` and `Period` keys to send `?` and `.`.
 
 **Open.** none
+
+## Q3 (2026-12-15)
+
+**Done**
+- **Command palette** (Ctrl+Shift+P, `components/palette.rs`, `state/palette.rs`): every command of the registry with its group and shortcut, fuzzy search (in-order letters, word starts and runs score higher, a contiguous run beats scattered letters: "enc" puts "Go to the enclosing folder" first), recent commands first (saved as `palette.recent`, 8 kept), Enter runs the command in place by giving the focus back to where it was and dispatching its action; Esc closes; it stays out of the way while a name is being renamed or in the picker. Commands that exist only as menu items got registry entries (`open_terminal`, `new_text_file`, `command_palette`).
+- **Open terminal here** (Ctrl+Shift+T, context menu already had it): Windows Terminal (`wt.exe`, found even though it is an app execution alias, `;` in the folder escaped), else PowerShell; macOS Terminal; Linux `$TERMINAL`, then the desktop's own terminal from `XDG_CURRENT_DESKTOP`, then the generic ones. On a non-host folder a notice says why nothing opened.
+
+**Checks**: fmt clean; clippy `-D warnings` clean for the app; `cargo test -p disk-atlas --bin disk-atlas` 1521 passed. New tests: matcher order and hostile query (100k chars), recent list, contiguous ranking, terminal choice per desktop, `;` escaping.
+**Screenshots** (scratch profile, by pid, `X:\disk-atlas-testing\y5-q\q3-*.png`): light: palette with recents (`q3-a1`), fuzzy "te" (`q3-a2`), "enc" ranking after the fix (`q3-d1`), "Edit the path" run from the palette puts the path field in edit (`q3-f1`); dark: empty palette with recents (`q3-g1`), "set" (`q3-g2`).
+
+**Open.**
+- unverified: Open terminal here actually opening a terminal window (the unit tests cover the command chosen; on this busy PC I could not tell a new Windows Terminal tab from the existing ones) -> lead
+- unverified: Enter on a command that needs the file list's focus (a list command such as Select all) from the palette, by screenshot -> lead

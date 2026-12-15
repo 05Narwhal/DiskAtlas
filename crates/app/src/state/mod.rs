@@ -52,6 +52,7 @@ pub mod meta;
 pub mod name_match;
 pub mod navigation;
 pub mod order;
+pub mod palette;
 pub mod path_input;
 pub mod permissions;
 pub mod permissions_edit;

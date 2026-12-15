@@ -102,6 +102,9 @@ pub const RENAMING: &str = "Renaming";
 /// Added to the file list's context while the name bar (live filter, select by pattern) is open.
 pub const NAME_BAR: &str = "NameBar";
 
+/// Key context of the command palette (`components/palette.rs`).
+pub const PALETTE: &str = "CommandPalette";
+
 /// Key context of an open menu (`components/menu.rs`).
 pub const MENU: &str = "Menu";
 
@@ -379,6 +382,27 @@ pub mod file_list {
             ShowPackageContents,
             /// Go to what the link or alias under the cursor points at.
             ShowOriginal,
+        ]
+    );
+}
+
+/// The keys of the command palette.
+pub mod palette {
+    gpui::actions!(
+        palette,
+        [
+            /// Cursor up one command.
+            Previous,
+            /// Cursor down one command.
+            Next,
+            /// Run the command under the cursor.
+            Run,
+            /// Close the palette.
+            Close,
+            /// Delete the character before the end of the text.
+            Backspace,
+            /// Delete the last word.
+            DeleteWord,
         ]
     );
 }
@@ -730,6 +754,8 @@ pub mod workspace {
             OpenSettings,
             /// Open the log console, or bring the open one to the front (Ctrl+Shift+L).
             OpenLogConsole,
+            /// Open the command palette (Ctrl+Shift+P).
+            CommandPalette,
             /// Full screen on or off for the main window (F11).
             ToggleFullscreen,
             /// Open the Properties window of the selection, or of the folder shown when nothing
@@ -1066,6 +1092,18 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("alt-backspace", name_bar::DeleteWord, bar),
         KeyBinding::new("escape", name_bar::Clear, bar),
         KeyBinding::new("enter", name_bar::Commit, bar),
+    ]);
+    let palette_keys = Some(PALETTE);
+    cx.bind_keys([
+        KeyBinding::new("up", palette::Previous, palette_keys),
+        KeyBinding::new("down", palette::Next, palette_keys),
+        KeyBinding::new("ctrl-p", palette::Previous, palette_keys),
+        KeyBinding::new("ctrl-n", palette::Next, palette_keys),
+        KeyBinding::new("enter", palette::Run, palette_keys),
+        KeyBinding::new("escape", palette::Close, palette_keys),
+        KeyBinding::new("backspace", palette::Backspace, palette_keys),
+        KeyBinding::new("ctrl-backspace", palette::DeleteWord, palette_keys),
+        KeyBinding::new("alt-backspace", palette::DeleteWord, palette_keys),
     ]);
     use search_field as field;
     let field_context = Some(SEARCH_FIELD);

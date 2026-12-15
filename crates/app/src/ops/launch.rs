@@ -26,11 +26,16 @@ pub fn terminal_command(
     dir: &Path,
     has: &dyn Fn(&str) -> bool,
     env_terminal: Option<&str>,
+    desktop: Option<&str>,
 ) -> Option<(String, Vec<String>)> {
     let dir_text = dir.to_string_lossy().into_owned();
     if cfg!(target_os = "windows") {
         if has("wt.exe") {
-            return Some(("wt.exe".into(), vec!["-d".into(), dir_text]));
+            // Windows Terminal reads an unescaped `;` as the start of another command.
+            return Some((
+                "wt.exe".into(),
+                vec!["-d".into(), dir_text.replace(';', "\\;")],
+            ));
         }
         return Some((
             "powershell.exe".into(),
@@ -53,24 +58,53 @@ pub fn terminal_command(
     if let Some(name) = env_terminal {
         return Some((name.to_owned(), Vec::new()));
     }
-    ["x-terminal-emulator", "gnome-terminal", "konsole", "xterm"]
+    // The desktop's own terminal first, then the generic ones.
+    desktop
+        .and_then(desktop_terminal)
         .into_iter()
+        .chain(["x-terminal-emulator", "gnome-terminal", "konsole", "xterm"])
         .find(|name| has(name))
         .map(|name| (name.to_owned(), Vec::new()))
 }
 
+/// The terminal a Linux desktop ships, from `XDG_CURRENT_DESKTOP` (a colon-separated list such as
+/// `ubuntu:GNOME`): the first name that is known wins.
+pub fn desktop_terminal(desktop: &str) -> Option<&'static str> {
+    desktop.split(':').find_map(|name| {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "gnome" | "unity" | "budgie" | "pantheon" => "gnome-terminal",
+            "kde" => "konsole",
+            "xfce" => "xfce4-terminal",
+            "lxqt" => "qterminal",
+            "lxde" => "lxterminal",
+            "mate" => "mate-terminal",
+            "cinnamon" | "x-cinnamon" => "gnome-terminal",
+            _ => return None,
+        })
+    })
+}
+
 /// True when a program called `name` is in a folder of `PATH`.
 fn on_path(name: &str) -> bool {
+    // Not `is_file`: Windows Terminal's `wt.exe` is an app execution alias, which cannot be
+    // opened for metadata that follows it.
     std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|folder| folder.join(name).is_file())
+        std::env::split_paths(&paths).any(|folder| {
+            folder
+                .join(name)
+                .symlink_metadata()
+                .is_ok_and(|meta| !meta.is_dir())
+        })
     })
 }
 
 /// Opens a terminal in `dir` (a folder). The terminal outlives the app.
 pub fn open_terminal(dir: &Path) -> io::Result<()> {
     let env_terminal = std::env::var("TERMINAL").ok();
-    let (program, args) = terminal_command(dir, &on_path, env_terminal.as_deref())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No terminal was found."))?;
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+    let (program, args) =
+        terminal_command(dir, &on_path, env_terminal.as_deref(), desktop.as_deref())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No terminal was found."))?;
     let mut command = Command::new(program);
     command.args(args).current_dir(dir);
     #[cfg(windows)]
@@ -184,7 +218,7 @@ mod tests {
     fn the_terminal_is_chosen_without_a_shell_string() {
         let dir = Path::new("C:/odd \"dir\" & more");
         let none = |_: &str| false;
-        let some = terminal_command(dir, &none, Some("my-term"));
+        let some = terminal_command(dir, &none, Some("my-term"), None);
         assert!(some.is_some());
         if cfg!(windows) {
             let (program, args) = some.expect("command");
@@ -192,9 +226,28 @@ mod tests {
             // The folder is its own argument, never part of the script.
             assert_eq!(args.last().map(String::as_str), dir.to_str());
         }
-        let wt = terminal_command(dir, &|name| name == "wt.exe", None);
+        let wt = terminal_command(dir, &|name| name == "wt.exe", None, None);
         if cfg!(windows) {
             assert_eq!(wt.expect("wt").0, "wt.exe");
         }
+    }
+
+    #[test]
+    fn a_semicolon_in_the_folder_is_escaped_for_windows_terminal() {
+        if cfg!(windows) {
+            let dir = Path::new("C:/a;b");
+            let (_, args) =
+                terminal_command(dir, &|name| name == "wt.exe", None, None).expect("wt");
+            assert_eq!(args, ["-d", "C:/a\\;b"]);
+        }
+    }
+
+    #[test]
+    fn a_desktop_picks_its_own_terminal() {
+        assert_eq!(desktop_terminal("ubuntu:GNOME"), Some("gnome-terminal"));
+        assert_eq!(desktop_terminal("KDE"), Some("konsole"));
+        assert_eq!(desktop_terminal("XFCE"), Some("xfce4-terminal"));
+        assert_eq!(desktop_terminal("sway"), None);
+        assert_eq!(desktop_terminal(""), None);
     }
 }
