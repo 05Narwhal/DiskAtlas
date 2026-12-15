@@ -60,6 +60,7 @@ use crate::state::navigation::{Location, Navigation};
 use crate::state::order::SortSpec;
 use crate::state::pins::{self, CloudPlace, SyncRequests};
 use crate::state::properties::{PropertiesTarget, PropertiesWindows, Request};
+use crate::state::row_priority::{Rank, shrink_factor};
 use crate::state::settings::{SettingValue, Settings};
 use crate::state::sidebar_layout::{self as layout, HIDDEN_KEY, SECTIONS_KEY, Section};
 use crate::state::sources::{
@@ -1579,11 +1580,8 @@ impl Sidebar {
                     .into_any_element()
             })
             .child({
-                let label = div()
-                    .flex_1()
-                    .min_w(name_least(detail.as_ref()))
-                    .overflow_hidden()
-                    .when(is_current, |label| label.font_weight(FontWeight::BOLD));
+                let label =
+                    name_frame(div()).when(is_current, |label| label.font_weight(FontWeight::BOLD));
                 match role_note(&source.label, source.role) {
                     // "Macintosh HD System": the role after the name, quieter. The name is what
                     // gives way.
@@ -1616,9 +1614,15 @@ impl Sidebar {
                     .is_writing(id)
                     .then(|| writing_mark(index, id, colors, cx)),
             )
-            .children(detail.map(|detail| match detail {
-                Detail::Fact(text) => detail_text(("sidebar-detail", index), text, colors),
-                Detail::Note(text) => note_text(text, colors),
+            .children(detail.into_iter().flat_map(|detail| match detail {
+                Detail::Fact(text) => {
+                    vec![detail_text(("sidebar-detail", index), text, colors).into_any_element()]
+                }
+                Detail::Note(text) => vec![note_text(text, colors).into_any_element()],
+                Detail::Both { note, fact } => vec![
+                    note_text(note, colors).into_any_element(),
+                    detail_text(("sidebar-detail", index), fact, colors).into_any_element(),
+                ],
             }))
             .children(eject);
         if is_current {
@@ -2025,7 +2029,14 @@ impl Sidebar {
             } else {
                 disk_size(disk)
             };
-            let detail = disk_fact(sources.disk_twin_note(disk), size).map(Detail::Fact);
+            let detail = match (sources.disk_twin_note(disk), size) {
+                (Some(note), Some(fact)) => Some(Detail::Both {
+                    note: note.into(),
+                    fact,
+                }),
+                (Some(note), None) => Some(Detail::Note(note.into())),
+                (None, fact) => fact.map(Detail::Fact),
+            };
             let row = self.row(
                 *next_index,
                 source,
@@ -2440,15 +2451,21 @@ impl Sidebar {
                             .size(metrics::MENU_CHECK_WIDTH)
                             .text_color(colors.ink2),
                     )
-                    .child(div().flex_1().min_w(NAME_FLOOR).overflow_hidden().child(
-                        crate::components::middle_text::end_label(
+                    .child(
+                        name_frame(div()).child(crate::components::middle_text::end_label(
                             ("sidebar-disk-label", index),
                             disk.label.clone(),
-                        ),
-                    ))
+                        )),
+                    )
+                    // The drive letter goes first, then the size; the name last (Y5 U1).
                     .children(
-                        disk_fact(sources.disk_twin_note(disk), disk_size(disk))
-                            .map(|fact| detail_text(("sidebar-disk-fact", index), fact, colors)),
+                        sources
+                            .disk_twin_note(disk)
+                            .map(|twin| note_text(SharedString::from(twin), colors)),
+                    )
+                    .children(
+                        disk_size(disk)
+                            .map(|size| detail_text(("sidebar-disk-fact", index), size, colors)),
                     )
                     .children(self.eject_button(
                         disk,
@@ -2694,24 +2711,29 @@ pub(crate) fn tooltip(text: SharedString, cx: &mut gpui::App) -> AnyView {
 enum Detail {
     /// A size, a format or a state: shown whole while the row holds it, else not at all.
     Fact(SharedString),
-    /// The model of the disk a drive is on: long, and cut with an ellipsis as the name is.
+    /// The model of the disk a drive is on, or a drive letter: it gives way first, with an
+    /// ellipsis.
     Note(SharedString),
+    /// A note and a fact: the note gives way first, then the fact, then the name.
+    Both {
+        note: SharedString,
+        fact: SharedString,
+    },
 }
 
-/// The least the name of a row with `detail` is cut to. A fact is worth more than the end of a
-/// name, so the name gives way almost entirely before the fact goes (Y4 U1); a note is not, so
-/// the name keeps [`NAME_MIN`] beside it (Y2 B1).
-fn name_least(detail: Option<&Detail>) -> Pixels {
-    match detail {
-        Some(Detail::Note(_)) => NAME_MIN,
-        Some(Detail::Fact(_)) | None => NAME_FLOOR,
-    }
+/// The box of a row's name. It takes the room the other texts leave and is the last to give
+/// way (Y5 U1: the note goes first, then the fact), down to [`NAME_FLOOR`].
+fn name_frame(frame: Div) -> Div {
+    let mut frame = frame.flex_grow().min_w(NAME_FLOOR).overflow_hidden();
+    frame.style().flex_shrink = Some(shrink_factor(Rank::Name));
+    frame
 }
 
 /// The box of the right-aligned secondary text of a row.
-fn detail_frame(colors: &Colors) -> Div {
-    div()
-        .flex_shrink()
+fn detail_frame(rank: Rank, colors: &Colors) -> Div {
+    let mut frame = div();
+    frame.style().flex_shrink = Some(shrink_factor(rank));
+    frame
         .min_w_0()
         .overflow_hidden()
         .ml(DETAIL_MARGIN)
@@ -2723,29 +2745,15 @@ fn detail_frame(colors: &Colors) -> Div {
 /// A fact at the right of a row. It stays whole while the name can still give way; when even the
 /// shortest name leaves it no room it fades out, and back in when the sidebar widens.
 fn detail_text(id: impl Into<ElementId>, text: SharedString, colors: &Colors) -> Div {
-    detail_frame(colors).child(crate::components::middle_text::whole_line(id, text))
+    detail_frame(Rank::Fact, colors).child(crate::components::middle_text::whole_line(id, text))
 }
 
 /// A note at the right of a row: it gives way with the name, with an ellipsis.
 fn note_text(text: SharedString, colors: &Colors) -> Div {
-    detail_frame(colors).child(crate::components::middle_text::note_line(text))
+    detail_frame(Rank::Note, colors).child(crate::components::middle_text::note_line(text))
 }
 
-/// A disk's fact: its size, after what tells it from another disk of its model
-/// (a drive letter: "C: · 3.7 TB").
-fn disk_fact(twin: Option<String>, size: Option<SharedString>) -> Option<SharedString> {
-    match (twin, size) {
-        (Some(twin), Some(size)) => Some(format!("{twin} \u{b7} {size}").into()),
-        (Some(twin), None) => Some(twin.into()),
-        (None, size) => size,
-    }
-}
-
-/// The least a name is cut to beside a note: about eight characters (96 px keeps
-/// "Local Disk (C:)" whole at the default sidebar width).
-const NAME_MIN: Pixels = px(96.);
-
-/// The least a name is cut to beside a fact: a letter and its ellipsis.
+/// The least a name is cut to: a letter and its ellipsis.
 const NAME_FLOOR: Pixels = px(20.);
 
 /// Added to the row's 8 px gap, so a name and its detail are never closer than 12 px.

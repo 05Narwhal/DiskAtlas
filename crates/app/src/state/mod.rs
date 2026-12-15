@@ -61,6 +61,7 @@ pub mod properties;
 pub mod quick_look;
 pub mod recycle;
 pub mod rename;
+pub mod row_priority;
 pub mod saved_sizes;
 pub mod scoped_search;
 pub mod scroll_memory;
