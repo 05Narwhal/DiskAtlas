@@ -68,12 +68,12 @@
 | `disk-atlas-batches`, `disk-atlas-sizes`, `disk-atlas-watch` (sizes) | std threads | per size job / watcher | host reads | none |
 | lib `search` (`index`, `meta`, `order`: rayon's global pool; `query`, `refresh`: scoped threads), `io/cache`, `extract`, `fs/disc` (scoped threads) | rayon global pool / `thread::scope` | per query or job | index in memory, block reads (a disc or device read can hang) | none |
 
-## Open
-
-- Measurement not yet done (hung SMB listing, thumbnails per second).
-- Not wrapped yet: `com_thread::run` callers other than the four thumbnail calls; `scan-<n>`
-  workers of `NativeFs::scan`; sizes and Properties on a network path; storage scan.
-- A timed-out or busy thumbnail becomes `Slot::Absent` for the session (S3 owns the "random
-  failures": it should retry those, not mark them absent).
-- Hand-check for Julian after all lanes merge: unplug a phone mid-listing and confirm the UI and
-  other folders stay live (needs a real device).
+**Open.**
+- missing: `com_thread::run` callers other than the four thumbnail shell calls (known folders, Quick Access, Recycle Bin, picker, wallpaper) are still joined with no deadline -> S (a follow-up unit S1b via `ctl.ps1 -Do add-unit`)
+- missing: `scan-<n>` workers of `NativeFs::scan`, sizes and Properties on a network path, the storage scan and the WPD/iOS listings are not behind a guarded pool -> S (S1b)
+- missing: the other background spawn sites (listing steps, sizes, sources) have no `guarded::catch`; only the thumbnails do -> S (S1b)
+- missing: a timed-out or busy thumbnail becomes `Slot::Absent` for the session; it should be retried -> S (S3, "random failures")
+- unverified: that a panic in a task on the Windows thread pool aborts the process (reasoned from GPUI's dispatcher and the `extern "system"` rule, not reproduced) -> S (S1b, if a safe reproduction exists)
+- unverified: the debug stall detector and the 100 ms scope warnings in a running window (unit-tested only, no live log or screenshot) -> Julian (final bug pass with a debug build against a dead share)
+- unverified: an unplugged phone mid-listing keeps the UI and other folders live (needs a real device) -> Julian (hand-check after all lanes merge)
+- unverified: thumbnails per second before and after (no benchmark taken; no speed claim made) -> S (S3 measures thumbnails)
