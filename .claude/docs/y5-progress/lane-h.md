@@ -96,3 +96,28 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: H3
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## H3 (2026-12-15): Hop in the app
+
+**Done.** App commits `264c4268` and `f172f364` plus the follow-up of this session; `atlas-hop` is wired in by path (`Cargo.toml`, `crates/app/Cargo.toml`). The previous session ended without a hand-off after the code was in; this one checked the tree, rebuilt, took the missing light shot of Settings and wrote this entry.
+
+- **State** (`state/hop.rs`, `state/hop_job.rs`): one `Hop` entity per process owns the `atlas-hop` service, the nearby list, the trusted list, the pairing window and the questions the service asks (pairing request, the code, an offer of files). The service's threads wait on a channel for the user's answer, so no engine call runs on the UI thread. History of finished transfers (`history`, `clear_history`).
+- **Transfers** go through the existing queue (`state/transfers.rs`, `views/transfers_window.rs`): send and receive are queue jobs with the same bar and window, no second progress UI.
+- **Sidebar**: a *Nearby* section (devices found, "Pair a new device", the pairing countdown, the Public-network hint). **Explorer**: "Send with Hop…" in the context menu (`menus.rs`, `explorer.rs`).
+- **Settings page** (`views/settings/hop.rs`, section *Hop*): visibility (off, paired devices only, everyone), device name, download folder, **Windows Firewall** row with "Allow Hop…" (asks for elevation once, via `hop-firewall.ps1`; carried from H2 for the just-me install), a "This network is Public" row (carried from H2), the paired devices (rename, forget, always accept) and unfinished transfers with a **Discard unfinished transfers** action over `interrupted::list` and `interrupted::discard` (carried from H1, H2). `HopError::NotPaired` becomes "pair again" on that device.
+- **Screenshots** (scratch profile `X:\disk-atlas-testing\profiles\y5-h`, by pid, debug build): main window dark and light with the Nearby section (`m70564.png`, `P29684.png`), Settings → Hop dark and light (`set-dark.png`, `set-light.png`). The visibility row's description was truncated in dark ("…receive from th"); shortened to "Send and receive files on this network, encrypted" and re-shot in light (`set-light.png`).
+- **Gates:** `cargo fmt --all --check` clean; `cargo clippy -p disk-atlas --all-targets --all-features -- -D warnings` 0 errors; `cargo test -p disk-atlas hop` 6 passed (name cleaning, code text, history). Not run: the whole workspace test suite (lean policy; nothing outside the app crate and one installer line changed).
+
+**Not verified in the app:** a real send between two running app instances (pairing sheet, receive sheet, resume after a kill). The engine has that covered by its own tests; the app path is H4's two-instance run.
+
+**Open.**
+- unverified: pairing and a send between two real app instances (Windows and WSL Kali, two Windows profiles), pulled network and killed sides mid-file, mDNS across two machines -> H4
+- unverified: LAN throughput against iperf3 and robocopy to a share (90 % of the link target) -> H4
+- missing: small-file speed, 935 files/s against robocopy's about 3,100 on the same disk; cause not isolated, needs a profile of the receive path with the walk time taken out -> H4
+- unverified: installer run end to end (an elevated install and uninstall on a scratch directory with the rule checked) -> S's installer test pass, with `Z`
+- unverified: nothing pushed or published, by rule -> Z
+
+```
+NEXT: H4
+MODEL: sonnet   ADVISOR: opus   EFFORT: medium
+```

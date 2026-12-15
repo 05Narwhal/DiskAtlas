@@ -701,7 +701,7 @@ pub static SETTINGS: &[SettingDef] = &[
         "hop.visibility",
         Section::Hop,
         "Hop",
-        "Send files to your other devices on this network and receive from them, encrypted",
+        "Send and receive files on this network, encrypted",
         &[
             ("off", "Off"),
             ("trusted", "Paired devices only"),
