@@ -9,13 +9,9 @@
 
 **Tier 2 write contract (A2 builds verify-after-write; each lane the repair rows)**
 
-- ext2, ext3 and ext4, write side, VerifyAfterWrite: not supported (built in Y5 A2)
 - ext2, ext3 and ext4, write side, RepairInWrite: not supported (contract in Y5 A1, engine work later)
-- XFS, write side, VerifyAfterWrite: not supported (built in Y5 A2)
 - XFS, write side, RepairInWrite: not supported (contract in Y5 A1, engine work later)
-- Btrfs, write side, VerifyAfterWrite: not supported (built in Y5 A2)
 - Btrfs, write side, RepairInWrite: not supported (contract in Y5 A1, engine work later)
-- F2FS, write side, VerifyAfterWrite: not supported (built in Y5 A2)
 - F2FS, write side, RepairInWrite: not supported (contract in Y5 A1, engine work later)
 
 **Tier 3 missing feature or limit**
@@ -32,3 +28,10 @@
 - Btrfs, read side, Encryption: not supported
 - F2FS, read side, Encryption: not supported (encrypted files do not open; names list as base64)
 - F2FS, write side, MultiDevice: not supported (several devices stay read-only)
+
+
+## From A2 (2026-12-15): replay and detect, read from the refusal sites
+
+- unverified: XFS refuses a log with changes only Linux can replay (`atlas-xfs write/log.rs:262`) and replays its own log on mount (`write/mount.rs:117`); no test shows a dirty volume refused; the read side does not replay (cell above)
+- unverified: Btrfs refuses a non-zero log root on commit (`atlas-btrfs write/commit.rs:84`); no test found
+- unverified: ext refuses at `mount_write.rs:83` (test `writable.rs:999`); F2FS at `write/engine.rs:175` (test `writable.rs:1031`)

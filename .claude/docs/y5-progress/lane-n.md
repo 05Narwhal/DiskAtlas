@@ -12,13 +12,9 @@
 
 **Tier 2 write contract (A2 builds verify-after-write; each lane the repair rows)**
 
-- HFS (classic), write side, VerifyAfterWrite: not supported (built in Y5 A2)
 - HFS (classic), write side, RepairInWrite: not supported (contract in Y5 A1, engine work later)
-- HFS+ and HFSX, write side, VerifyAfterWrite: not supported (built in Y5 A2)
 - HFS+ and HFSX, write side, RepairInWrite: not supported (contract in Y5 A1, engine work later)
-- NTFS, write side, VerifyAfterWrite: not supported (built in Y5 A2; on by default except NTFS on Windows)
 - NTFS, write side, RepairInWrite: not supported (contract in Y5 A1, engine work later)
-- APFS, write side, VerifyAfterWrite: not supported (built in Y5 A2)
 - APFS, write side, RepairInWrite: not supported (contract in Y5 A1, engine work later)
 
 **Tier 3 missing feature or limit**
@@ -28,3 +24,10 @@
 - NTFS, read side, Encryption: not supported (EFS files report Unsupported)
 - NTFS, read side, Journal: not supported ($LogFile is not replayed (lane N, P1))
 - APFS, read side, MultiDevice: not supported (Fusion Drive containers (lane W))
+
+
+## From A2 (2026-12-15): replay and detect
+
+- unverified: APFS refuses an unclean container (`atlas-apfs write/tx.rs:267, 275, 280, 924`); no test found
+- unverified: NTFS refuses a `$LogFile` that is not clean and a hibernated volume (`atlas-ntfs write/volume.rs:238`), without replay (N1)
+- unverified: HFS refuses (`atlas-hfs write.rs:1457`, test `write_tests.rs:182`); HFS+ replays its journal and refuses a dirty one (`atlas-hfsplus write.rs:2068`, test `journal_write_tests.rs:1028`)

@@ -9,9 +9,12 @@
 
 **Tier 2 write contract (A2 builds verify-after-write; each lane the repair rows)**
 
-- exFAT, write side, VerifyAfterWrite: not supported (built in Y5 A2)
 - exFAT, write side, RepairInWrite: not supported (lost clusters, bitmap mismatch (lane M))
-- FAT12, FAT16 and FAT32, write side, VerifyAfterWrite: not supported (built in Y5 A2)
 - FAT12, FAT16 and FAT32, write side, RepairInWrite: not supported (lost clusters, stale FSInfo (lane M))
-- UDF, write side, VerifyAfterWrite: not supported (built in Y5 A2)
 - UDF, write side, RepairInWrite: not supported (contract in Y5 A1, engine work later)
+
+
+## From A2 (2026-12-15): replay and detect
+
+- unverified: FAT and exFAT refuse a dirty volume in words (`atlas-fat write/mod.rs:235`, `atlas-exfat write/mod.rs:170`; test `writable.rs:1109`)
+- missing: UDF has no refusal for an unclosed or damaged volume that A2 could locate (`atlas-udf write/mount.rs`); `write_check` reports a bool and no test shows a dirty volume refused

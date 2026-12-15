@@ -140,12 +140,26 @@ impl HfsWriter {
     /// volume. The first difference is `Error::VerifyFailed`, which names the file; the file is
     /// left where it is. `progress` is told which file is being read (a cancel is not honoured:
     /// the data is already on the volume).
+    ///
+    /// `after_failure` is true when the batch itself failed: a format may then have dropped the
+    /// work it had not committed (NTFS says so, `FileSystemWrite::batch`), so a file that is no
+    /// longer there is skipped and the batch's own error is what the caller sees; a file that is
+    /// there and differs still outranks it.
     fn verify_written(
         &self,
         written: &[(NodeId, String, Expected)],
+        after_failure: bool,
         progress: &mut dyn FnMut(&str),
     ) -> Result<()> {
         for (node, name, expected) in written {
+            if after_failure
+                && self
+                    .fs
+                    .open(*node, disk_atlas_lib::fs::Stream::Data)
+                    .is_err()
+            {
+                continue;
+            }
             progress(name);
             let expected = match expected {
                 Expected::Tee(print) => *print,
@@ -711,7 +725,7 @@ impl HfsWriter {
         // difference between what was written and what reads back outranks both.
         if let Some(written) = written.as_deref() {
             let files = report.files;
-            self.verify_written(written, &mut |name| {
+            self.verify_written(written, batched.is_err(), &mut |name| {
                 let _ = progress(CopyInProgress {
                     bytes_done: plan.bytes,
                     total_bytes: plan.bytes,
@@ -777,7 +791,7 @@ impl HfsWriter {
         });
         if let Some(written) = walk.written.take() {
             let (total, files) = (walk.total, walk.report.files);
-            self.verify_written(&written, &mut |name| {
+            self.verify_written(&written, batched.is_err(), &mut |name| {
                 let _ = (walk.progress)(CopyInProgress {
                     bytes_done: total,
                     total_bytes: total,
@@ -1792,6 +1806,34 @@ mod tests {
         // The same volume without the fault copies and reads back fine.
         mem.corrupt.store(false, Ordering::Relaxed);
         assert!(w.copy_in(NodeId(2), &[root.join("top")], &|_| true).is_ok());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_batch_that_fails_after_some_files_reports_its_own_error_and_the_finished_files_are_checked()
+     {
+        let root = host_tree("verify-cancel");
+        // Cancelled once the first file is in: the caller sees the cancel, not a verify error.
+        let mem = Mem::new("\u{0}");
+        let w = writer(&mem);
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let result = w.copy_in(NodeId(2), &[root.join("top")], &|_| {
+            calls.fetch_add(1, Ordering::Relaxed) < 6
+        });
+        assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+        assert!(mem.log().iter().any(|line| line.starts_with("file ")));
+        // The same cut with a volume that reads back wrong: the difference outranks the cancel.
+        let bad = Mem::new("\u{0}");
+        bad.corrupt.store(true, Ordering::Relaxed);
+        let w = writer(&bad);
+        calls.store(0, Ordering::Relaxed);
+        let result = w.copy_in(NodeId(2), &[root.join("top")], &|_| {
+            calls.fetch_add(1, Ordering::Relaxed) < 6
+        });
+        assert!(
+            matches!(result, Err(Error::VerifyFailed { .. })),
+            "{result:?}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
