@@ -484,7 +484,7 @@ pub mod metrics {
     /// Height of a button of the Data | Resource switch in the header's meta line.
     pub const QUICK_LOOK_FORK_HEIGHT: Pixels = px(20.);
     /// Width of the Compress sheet.
-    pub const COMPRESS_SHEET_WIDTH: Pixels = px(400.);
+    pub const COMPRESS_SHEET_WIDTH: Pixels = px(480.);
     /// Width of the unlock sheet.
     pub const UNLOCK_SHEET_WIDTH: Pixels = px(440.);
     /// The unlock sheet's switch: the track, and the thumb that slides on it.

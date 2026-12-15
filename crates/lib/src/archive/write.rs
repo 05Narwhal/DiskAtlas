@@ -13,8 +13,9 @@
 //
 // See the LICENSE file for the full license text.
 
-//! The archive writer (X2 S4 task B): zip, 7z, tar.gz and tar.zst made from
-//! host files, always into a new file.
+//! The archive writer (X2 S4 task B, extended by Y5 R1): zip, 7z, tar, tar.gz,
+//! tar.xz and tar.zst made from host files, always into a new file (or, with a
+//! split size, a new set of volumes).
 //!
 //! [`create`] walks the sources first (so progress has a total and the entry
 //! cap is checked before a byte is written), then streams every file through a
@@ -24,9 +25,18 @@
 //! cancel removes the temp file.
 //!
 //! Levels, `0..=9` (clamped): 0 stores without compression where the format
-//! can (zip Stored, 7z Copy, gzip level 0) and uses zstd level 1; 1..=9 are
-//! deflate 1..=9 (zip, gzip), LZMA2 preset 1..=9 (7z), and zstd levels
-//! 1, 3, 5, 7, 9, 12, 15, 17, 19.
+//! can (zip Stored, 7z Copy, gzip level 0) and uses zstd level 1 and xz preset
+//! 0; 1..=9 are deflate 1..=9 (zip, gzip), LZMA2 preset 1..=9 (7z, xz), and
+//! zstd levels 1, 3, 5, 7, 9, 12, 15, 17, 19. Plain `tar` ignores the level.
+//! tar.xz is compressed in parallel blocks (a standard multi-block xz stream:
+//! `xz -d` reads it).
+//!
+//! A split size cuts the archive into volumes `name.ext.001`, `name.ext.002`,
+//! ... of that many bytes (the last one shorter): the convention 7-Zip opens
+//! (open the `.001`), and `cat name.ext.* > name.ext` joins them. Volumes are
+//! written as they are produced, even for zip and 7z, which seek back to patch
+//! their headers: the splitter maps every offset to its volume, so nothing is
+//! written twice and no unsplit copy exists on disk.
 //!
 //! 7z archives are non-solid (one folder per file): the reader opens any entry
 //! by decoding only that file, so memory stays bounded by one LZMA2 dictionary
@@ -39,7 +49,7 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -53,17 +63,22 @@ use crate::error::{CorruptKind, Corruption, Error, IoContext, Location, Result};
 pub enum WriteFormat {
     Zip,
     SevenZ,
+    /// Plain `.tar`, no compression.
+    Tar,
     TarGz,
+    TarXz,
     TarZst,
 }
 
 impl WriteFormat {
-    /// The file extension without the dot: `zip`, `7z`, `tar.gz` or `tar.zst`.
+    /// The file extension without the dot: `zip`, `7z`, `tar`, `tar.gz`, `tar.xz` or `tar.zst`.
     pub fn extension(self) -> &'static str {
         match self {
             Self::Zip => "zip",
             Self::SevenZ => "7z",
+            Self::Tar => "tar",
             Self::TarGz => "tar.gz",
+            Self::TarXz => "tar.xz",
             Self::TarZst => "tar.zst",
         }
     }
@@ -75,8 +90,12 @@ impl WriteFormat {
 pub struct CreateOptions {
     /// Compression level, 0 (none where the format can) to 9; larger values are clamped.
     pub level: u8,
-    /// Encrypts zip and 7z with AES-256. Empty means none. tar.gz and tar.zst refuse one.
+    /// Encrypts zip and 7z with AES-256. Empty means none. The tar formats refuse one.
     pub password: Option<String>,
+    /// Cut the archive into volumes of this many bytes (`name.ext.001`, `.002`, ...).
+    /// `None` makes one file. Smaller than [`MIN_SPLIT`] or needing more than
+    /// [`MAX_VOLUMES`] volumes is a limit error.
+    pub split: Option<u64>,
     /// Bytes read so far and the total; returns `false` to cancel.
     pub progress: Option<ProgressFn>,
     /// Most entries (files and folders); more is a limit error before anything is written.
@@ -88,6 +107,7 @@ impl Default for CreateOptions {
         Self {
             level: 6,
             password: None,
+            split: None,
             progress: None,
             max_entries: Limits::default().max_entries,
         }
@@ -99,6 +119,7 @@ impl std::fmt::Debug for CreateOptions {
         f.debug_struct("CreateOptions")
             .field("level", &self.level)
             .field("password", &self.password.is_some())
+            .field("split", &self.split)
             .field("progress", &self.progress.is_some())
             .field("max_entries", &self.max_entries)
             .finish()
@@ -111,6 +132,8 @@ impl std::fmt::Debug for CreateOptions {
 pub struct CreateResult {
     /// The archive's real path (`dest`, or `dest` with " (2)" and so on).
     pub path: PathBuf,
+    /// Volumes written: 1 unless a split size was given.
+    pub volumes: u32,
     /// Files stored (folders not counted).
     pub files: u64,
     /// Uncompressed bytes stored.
@@ -164,10 +187,20 @@ pub fn create(
     opts: &CreateOptions,
 ) -> Result<CreateResult> {
     let password = opts.password.as_deref().filter(|p| !p.is_empty());
-    if password.is_some() && matches!(format, WriteFormat::TarGz | WriteFormat::TarZst) {
+    if password.is_some()
+        && matches!(
+            format,
+            WriteFormat::Tar | WriteFormat::TarGz | WriteFormat::TarXz | WriteFormat::TarZst
+        )
+    {
         return Err(Error::unsupported(
-            "tar.gz and tar.zst archives cannot be password protected",
+            "tar archives cannot be password protected",
         ));
+    }
+    if let Some(size) = opts.split
+        && size < MIN_SPLIT
+    {
+        return Err(limit_err("split size (bytes, at least)", MIN_SPLIT));
     }
     let Some(dest_name) = dest.file_name() else {
         return Err(path_err(
@@ -200,23 +233,37 @@ pub fn create(
         cancelled: Cell::new(false),
     };
 
-    let (temp_path, file) = create_temp(dir, dest_name)?;
-    let guard = TempGuard(Some(temp_path));
-    if let Err(e) = write_archive(format, level, password, &items, &meter, file) {
-        return Err(if meter.cancelled.get() {
-            Error::Cancelled
-        } else {
-            e
-        });
-    }
+    let (temp_path, file) = create_temp(dir, dest_name, opts.split.is_some())?;
+    let guard = TempGuard {
+        base: Some(temp_path.clone()),
+        split: opts.split.is_some(),
+    };
+    let volumes = Volumes::new(temp_path, file, opts.split);
+    let written = match write_archive(format, level, password, &items, &meter, volumes) {
+        Ok(n) => n,
+        Err(e) => {
+            return Err(if meter.cancelled.get() {
+                Error::Cancelled
+            } else {
+                e
+            });
+        }
+    };
     meter.report();
-    let path = guard.publish(dest, format)?;
+    let path = guard.publish(dest, format, written)?;
     Ok(CreateResult {
         path,
+        volumes: written,
         files,
         bytes: total,
     })
 }
+
+/// The smallest volume a split may ask for.
+pub const MIN_SPLIT: u64 = 64 * 1024;
+
+/// The most volumes one archive may have (`.001` to `.9999`).
+pub const MAX_VOLUMES: u32 = 9999;
 
 // ---- walking ----
 
@@ -369,7 +416,19 @@ impl<R: Read> Read for MeterReader<'_, R> {
 
 static TEMP_N: AtomicU32 = AtomicU32::new(0);
 
-fn create_temp(dir: &Path, dest_name: &OsStr) -> Result<(PathBuf, File)> {
+/// `base` for a single file, `base.001` ... for volume `n` (1-based) of a split set.
+fn volume_path(base: &Path, split: bool, n: u32) -> PathBuf {
+    if !split {
+        return base.to_owned();
+    }
+    let mut name = base.as_os_str().to_owned();
+    name.push(format!(".{n:03}"));
+    PathBuf::from(name)
+}
+
+/// Creates the temp file (its first volume when split). Returns the base temp path, which
+/// is the file itself unless split.
+fn create_temp(dir: &Path, dest_name: &OsStr, split: bool) -> Result<(PathBuf, File)> {
     for _ in 0..1000 {
         let mut name = OsString::from(".");
         name.push(dest_name);
@@ -378,9 +437,15 @@ fn create_temp(dir: &Path, dest_name: &OsStr) -> Result<(PathBuf, File)> {
             std::process::id(),
             TEMP_N.fetch_add(1, Ordering::Relaxed)
         ));
-        let path = dir.join(name);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => return Ok((path, file)),
+        let base = dir.join(name);
+        let path = volume_path(&base, split, 1);
+        match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => return Ok((base, file)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(path_err("creating", &path, e)),
         }
@@ -393,17 +458,25 @@ fn create_temp(dir: &Path, dest_name: &OsStr) -> Result<(PathBuf, File)> {
 }
 
 /// Removes the temp file unless it was published.
-struct TempGuard(Option<PathBuf>);
+struct TempGuard {
+    base: Option<PathBuf>,
+    split: bool,
+}
 
 impl TempGuard {
-    /// Gives the temp file its final name without replacing anything.
-    fn publish(mut self, dest: &Path, format: WriteFormat) -> Result<PathBuf> {
-        let Some(temp) = self.0.take() else {
+    /// Gives the temp file (or every volume) its final name without replacing anything.
+    fn publish(mut self, dest: &Path, format: WriteFormat, volumes: u32) -> Result<PathBuf> {
+        let Some(mut temp) = self.base.take() else {
             return Err(Error::unsupported("archive already published"));
         };
-        let result = publish(&temp, dest, format);
+        if self.split && volumes == 1 {
+            // Everything fit in one volume: it is the plain archive, not "name.ext.001".
+            temp = volume_path(&temp, true, 1);
+            self.split = false;
+        }
+        let result = publish(&temp, self.split, volumes, dest, format);
         if result.is_err() {
-            let _ = std::fs::remove_file(&temp);
+            remove_temps(&temp, self.split);
         }
         result
     }
@@ -411,22 +484,77 @@ impl TempGuard {
 
 impl Drop for TempGuard {
     fn drop(&mut self) {
-        if let Some(p) = self.0.take() {
-            let _ = std::fs::remove_file(p);
+        if let Some(p) = self.base.take() {
+            remove_temps(&p, self.split);
+        }
+    }
+}
+
+/// Removes the temp file, or every temp volume (they are numbered without gaps).
+fn remove_temps(base: &Path, split: bool) {
+    if !split {
+        let _ = std::fs::remove_file(base);
+        return;
+    }
+    for n in 1..=MAX_VOLUMES + 1 {
+        if std::fs::remove_file(volume_path(base, true, n)).is_err() {
+            break;
         }
     }
 }
 
 const MAX_CANDIDATES: u32 = 10_000;
 
-fn publish(temp: &Path, dest: &Path, format: WriteFormat) -> Result<PathBuf> {
+/// Links one temp file under `target` without replacing anything. `Ok(false)` when the
+/// name is taken.
+fn link_new(temp: &Path, target: &Path) -> Result<bool> {
+    // A hard link cannot replace a file: it fails when the name is taken.
+    match std::fs::hard_link(temp, target) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(_) => {
+            // No hard links on this volume: rename, once the name is seen free.
+            if target.symlink_metadata().is_ok() {
+                return Ok(false);
+            }
+            match std::fs::rename(temp, target) {
+                Ok(()) => Ok(true),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+                Err(e) => Err(path_err("renaming", target, e)),
+            }
+        }
+    }
+}
+
+/// Takes placed volumes back out: a hard-linked one is just unlinked, a renamed one (no hard
+/// links on the volume) goes back to its temp name so a later candidate can still use it.
+fn undo_placed(placed: &[(PathBuf, PathBuf)]) {
+    for (from, target) in placed {
+        if from.symlink_metadata().is_ok() {
+            let _ = std::fs::remove_file(target);
+        } else {
+            let _ = std::fs::rename(target, from);
+        }
+    }
+}
+
+/// Publishes the temp file, or the whole set of `volumes` temp volumes, under the first free
+/// name. A set is published all or nothing: when a volume name turns out taken (or a link
+/// fails) the ones already placed are removed again and the next candidate is tried.
+fn publish(
+    temp: &Path,
+    split: bool,
+    volumes: u32,
+    dest: &Path,
+    format: WriteFormat,
+) -> Result<PathBuf> {
     let name = dest
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let ext = format!(".{}", format.extension());
     // ASCII-only comparison on a char boundary: `split_at` below cannot panic.
-    let split = name
+    let cut = name
         .len()
         .checked_sub(ext.len())
         .filter(|&at| {
@@ -434,32 +562,47 @@ fn publish(temp: &Path, dest: &Path, format: WriteFormat) -> Result<PathBuf> {
                 .is_some_and(|tail| tail.eq_ignore_ascii_case(&ext))
         })
         .unwrap_or(name.len());
-    let (base, suffix) = name.split_at(split);
+    let (base, suffix) = name.split_at(cut);
     for n in 1..=MAX_CANDIDATES {
         let candidate = if n == 1 {
             dest.to_owned()
         } else {
             dest.with_file_name(format!("{base} ({n}){suffix}"))
         };
-        // A hard link cannot replace a file: it fails when the name is taken.
-        match std::fs::hard_link(temp, &candidate) {
-            Ok(()) => {
+        if !split {
+            if link_new(temp, &candidate)? {
                 let _ = std::fs::remove_file(temp);
                 return Ok(candidate);
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(_) => {
-                // No hard links on this volume: rename, once the name is seen free.
-                if candidate.symlink_metadata().is_ok() {
-                    continue;
+            continue;
+        }
+        // Every name of the set must be free before any is taken.
+        if (1..=volumes).any(|v| volume_path(&candidate, true, v).symlink_metadata().is_ok()) {
+            continue;
+        }
+        let mut placed: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut clash = false;
+        for v in 1..=volumes {
+            let target = volume_path(&candidate, true, v);
+            let from = volume_path(temp, true, v);
+            match link_new(&from, &target) {
+                Ok(true) => placed.push((from, target)),
+                Ok(false) => {
+                    clash = true;
+                    break;
                 }
-                match std::fs::rename(temp, &candidate) {
-                    Ok(()) => return Ok(candidate),
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                    Err(e) => return Err(path_err("renaming", &candidate, e)),
+                Err(e) => {
+                    undo_placed(&placed);
+                    return Err(e);
                 }
             }
         }
+        if clash {
+            undo_placed(&placed);
+            continue;
+        }
+        remove_temps(temp, true);
+        return Ok(volume_path(&candidate, true, 1));
     }
     Err(path_err(
         "creating",
@@ -490,13 +633,152 @@ fn drive(items: &[Item], meter: &Meter, sink: &mut dyn Sink) -> Result<()> {
     Ok(())
 }
 
-/// Flushes the buffer through to the file and syncs it.
-fn finish_file(w: BufWriter<File>) -> Result<()> {
+/// The archive's output: one file, or a set of equal volumes behind one seekable stream.
+///
+/// Zip and 7z write their headers by seeking back, so a split cannot simply roll over to the
+/// next file: every offset maps to (volume, offset in it) and a seek back lands in the
+/// right volume. Only the current volume is open, so thousands of volumes cost no handles.
+struct Volumes {
+    base: PathBuf,
+    /// Volume size; `None` is one file.
+    size: Option<u64>,
+    /// Volumes created so far.
+    count: u32,
+    /// The open volume (0-based index) and its handle.
+    current: Option<(u32, File)>,
+    pos: u64,
+    len: u64,
+}
+
+impl Volumes {
+    fn new(base: PathBuf, first: File, size: Option<u64>) -> Self {
+        Self {
+            base,
+            size,
+            count: 1,
+            current: Some((0, first)),
+            pos: 0,
+            len: 0,
+        }
+    }
+
+    fn split(&self) -> bool {
+        self.size.is_some()
+    }
+
+    /// The volume holding `pos` and the offset inside it.
+    fn locate(&self, pos: u64) -> (u64, u64) {
+        match self.size {
+            Some(size) => (
+                pos.checked_div(size).unwrap_or(0),
+                pos.checked_rem(size).unwrap_or(0),
+            ),
+            None => (0, pos),
+        }
+    }
+
+    /// Makes `index` the open volume, creating it when it is the next one.
+    fn open(&mut self, index: u64) -> io::Result<&mut File> {
+        if self
+            .current
+            .as_ref()
+            .is_none_or(|(i, _)| u64::from(*i) != index)
+        {
+            let n = u32::try_from(index)
+                .ok()
+                .and_then(|i| i.checked_add(1))
+                .filter(|&n| n <= MAX_VOLUMES)
+                .ok_or_else(|| io::Error::other(limit_err("volumes", u64::from(MAX_VOLUMES))))?;
+            let path = volume_path(&self.base, self.split(), n);
+            let mut o = OpenOptions::new();
+            o.read(true).write(true);
+            let file = if n == self.count.saturating_add(1) {
+                self.count = n;
+                o.create_new(true).open(&path)?
+            } else if n <= self.count {
+                o.open(&path)?
+            } else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "write past the end of the last volume",
+                ));
+            };
+            // A volume left behind is synced when it is closed, not at the end.
+            if let Some((_, old)) = self.current.take() {
+                old.sync_all()?;
+            }
+            self.current = Some((n.saturating_sub(1), file));
+        }
+        match self.current.as_mut() {
+            Some((_, f)) => Ok(f),
+            None => Err(io::Error::other("no open volume")),
+        }
+    }
+
+    /// Syncs the last volume and returns how many there are.
+    fn finish(mut self) -> io::Result<u32> {
+        if let Some((_, f)) = self.current.take() {
+            f.sync_all()?;
+        }
+        Ok(self.count)
+    }
+}
+
+impl Write for Volumes {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let (index, offset) = self.locate(self.pos);
+        let room = match self.size {
+            Some(size) => size.saturating_sub(offset),
+            None => u64::MAX,
+        };
+        let take = usize::try_from(room).map_or(buf.len(), |r| r.min(buf.len()));
+        let chunk = buf.get(..take).unwrap_or(buf);
+        let file = self.open(index)?;
+        file.seek(SeekFrom::Start(offset))?;
+        file.write_all(chunk)?;
+        self.pos = self.pos.saturating_add(chunk.len() as u64);
+        self.len = self.len.max(self.pos);
+        Ok(chunk.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self.current.as_mut() {
+            Some((_, f)) => f.flush(),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Seek for Volumes {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let new = match to {
+            SeekFrom::Start(p) => Some(p),
+            SeekFrom::Current(d) => self.pos.checked_add_signed(d),
+            SeekFrom::End(d) => self.len.checked_add_signed(d),
+        };
+        match new {
+            Some(p) => {
+                self.pos = p;
+                Ok(p)
+            }
+            None => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "seek before the start of the archive",
+            )),
+        }
+    }
+}
+
+/// Flushes the buffer through to the output and syncs it; returns the volume count.
+fn finish_file(w: BufWriter<Volumes>) -> Result<u32> {
     let here = Path::new("archive");
-    let file = w
+    let out = w
         .into_inner()
         .map_err(|e| path_err("writing", here, e.into_error()))?;
-    file.sync_all().map_err(|e| path_err("writing", here, e))
+    out.finish().map_err(|e| path_err("writing", here, e))
 }
 
 const OUT_BUF: usize = 256 * 1024;
@@ -507,9 +789,9 @@ fn write_archive(
     password: Option<&str>,
     items: &[Item],
     meter: &Meter,
-    file: File,
-) -> Result<()> {
-    let out = BufWriter::with_capacity(OUT_BUF, file);
+    volumes: Volumes,
+) -> Result<u32> {
+    let out = BufWriter::with_capacity(OUT_BUF, volumes);
     let here = Path::new("archive");
     let io = |e| path_err("writing", here, e);
     match format {
@@ -546,6 +828,30 @@ fn write_archive(
             let mut sink = SevenSink { w };
             drive(items, meter, &mut sink)?;
             finish_file(sink.w.finish().map_err(io)?)
+        }
+        WriteFormat::Tar => {
+            let mut sink = TarSink {
+                b: tar::Builder::new(out),
+            };
+            drive(items, meter, &mut sink)?;
+            finish_file(sink.b.into_inner().map_err(io)?)
+        }
+        WriteFormat::TarXz => {
+            use lzma_rust2::{XzOptions, XzWriterMt};
+            let mut options = XzOptions::with_preset(level);
+            // Blocks of three dictionaries (as `xz -T` does), at least 1 MiB: each block is
+            // compressed on its own thread, so the memory held is bounded by workers x block.
+            let block = (u64::from(options.lzma_options.dict_size) * 3).clamp(1 << 20, 64 << 20);
+            options.set_block_size(std::num::NonZeroU64::new(block));
+            let workers = std::thread::available_parallelism().map_or(2, |n| n.get().min(4));
+            let enc =
+                XzWriterMt::new(out, options, u32::try_from(workers).unwrap_or(2)).map_err(io)?;
+            let mut sink = TarSink {
+                b: tar::Builder::new(enc),
+            };
+            drive(items, meter, &mut sink)?;
+            let enc = sink.b.into_inner().map_err(io)?;
+            finish_file(enc.finish().map_err(io)?)
         }
         WriteFormat::TarGz => {
             let enc = flate2::write::GzEncoder::new(out, flate2::Compression::new(level));
@@ -610,7 +916,7 @@ fn secs(t: Option<SystemTime>) -> u64 {
 // -- zip --
 
 struct ZipSink<'p> {
-    w: zip::ZipWriter<BufWriter<File>>,
+    w: zip::ZipWriter<BufWriter<Volumes>>,
     level: u32,
     password: Option<&'p str>,
 }
@@ -683,7 +989,7 @@ impl Sink for ZipSink<'_> {
 // -- 7z --
 
 struct SevenSink {
-    w: sevenz_rust2::ArchiveWriter<BufWriter<File>>,
+    w: sevenz_rust2::ArchiveWriter<BufWriter<Volumes>>,
 }
 
 impl SevenSink {

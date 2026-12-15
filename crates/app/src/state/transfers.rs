@@ -572,7 +572,11 @@ pub fn created_notice(job: JobId, made: &CreateResult) -> Notice {
     Notice {
         job,
         kind: NoticeKind::Done,
-        text: format!("Created {name}."),
+        text: if made.volumes > 1 {
+            format!("Created {name} and {} more volumes.", made.volumes - 1)
+        } else {
+            format!("Created {name}.")
+        },
         reveal: Some(made.path.clone()),
         details: None,
     }
@@ -795,6 +799,8 @@ pub enum Work {
         sources: Vec<PathBuf>,
         level: u8,
         password: Option<String>,
+        /// Volume size in bytes; `None` makes one file.
+        split: Option<u64>,
     },
     /// Copy host files and folders into the folder `dir` of a phone or camera storage. The job's
     /// destination is only the storage's name, for the words.
@@ -1228,7 +1234,8 @@ impl Launch {
                 sources,
                 level,
                 password,
-            } => self.compress(*format, sources, *level, password.clone()),
+                split,
+            } => self.compress(*format, sources, *level, password.clone(), *split),
             Work::CopyIn {
                 writer,
                 dir,
@@ -1403,6 +1410,7 @@ impl Launch {
         sources: &[PathBuf],
         level: u8,
         password: Option<String>,
+        split: Option<u64>,
     ) -> Result<Outcome, String> {
         let tx = self.tx.clone();
         let (cancel, pause) = (Arc::clone(&self.cancel), Arc::clone(&self.pause));
@@ -1419,6 +1427,7 @@ impl Launch {
         let mut options = CreateOptions::default();
         options.level = level;
         options.password = password;
+        options.split = split;
         options.progress = Some(progress);
         match create(format, sources, &self.dest, &options) {
             Ok(made) => Ok(Outcome::Created(made)),

@@ -2053,6 +2053,7 @@ impl Explorer {
             level: compress::DEFAULT_LEVEL,
             name: self.compress_stem(cx),
             password: None,
+            split: None,
         };
         self.compress_with(request, None, window, cx);
     }
@@ -2101,6 +2102,7 @@ impl Explorer {
                 sources,
                 level: request.level,
                 password: request.password,
+                split: request.split,
             },
             dest,
             total_bytes: None,

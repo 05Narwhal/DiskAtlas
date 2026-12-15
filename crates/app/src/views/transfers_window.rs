@@ -747,6 +747,7 @@ mod tests {
                     sources: vec![PathBuf::from("in/a.txt")],
                     level: 6,
                     password: None,
+                    split: None,
                 },
                 dest: PathBuf::from("out/a.zip"),
                 total_bytes: None,

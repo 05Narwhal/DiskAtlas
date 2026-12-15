@@ -22,15 +22,32 @@ use std::path::PathBuf;
 use disk_atlas_lib::archive::WriteFormat;
 
 /// The formats the sheet offers, in its order. The first is the one-click default.
-pub const FORMATS: [WriteFormat; 4] = [
+pub const FORMATS: [WriteFormat; 6] = [
     WriteFormat::Zip,
     WriteFormat::SevenZ,
+    WriteFormat::Tar,
     WriteFormat::TarGz,
+    WriteFormat::TarXz,
     WriteFormat::TarZst,
 ];
 
 /// The levels the sheet offers: the word and the engine's 0 to 9 level.
 pub const LEVELS: [(&str, u8); 4] = [("Store", 0), ("Fast", 1), ("Normal", 6), ("Best", 9)];
+
+/// Plain tar does not compress: no level to choose.
+pub fn takes_level(format: WriteFormat) -> bool {
+    !matches!(format, WriteFormat::Tar)
+}
+
+/// The volume sizes the sheet offers: the label and the bytes (`None`: one file). The sizes are
+/// binary (a "700 MB" CD is 700 MiB); "4 GB" is the largest file FAT32 holds, 4 GiB less a byte.
+pub const SPLITS: [(&str, Option<u64>); 5] = [
+    ("Off", None),
+    ("100 MB", Some(100 << 20)),
+    ("700 MB", Some(700 << 20)),
+    ("1 GB", Some(1 << 30)),
+    ("4 GB", Some((4 << 30) - 1)),
+];
 
 /// The level of the one-click "Compress to \u{201c}name.zip\u{201d}".
 pub const DEFAULT_LEVEL: u8 = 6;
@@ -51,6 +68,8 @@ pub struct Request {
     /// The name as typed, with or without the ending.
     pub name: String,
     pub password: Option<String>,
+    /// Volume size in bytes; `None` makes one file.
+    pub split: Option<u64>,
 }
 
 /// The name the archive starts with, without its ending: a single file's name without its
@@ -169,6 +188,18 @@ mod tests {
         assert_eq!(file_name("com1", WriteFormat::SevenZ), "_com1.7z");
         assert_eq!(file_name("COM0", WriteFormat::Zip), "COM0.zip");
         assert_eq!(file_name("console", WriteFormat::Zip), "console.zip");
+    }
+
+    #[test]
+    fn plain_tar_has_no_level_and_every_format_has_its_ending() {
+        assert!(!takes_level(WriteFormat::Tar) && takes_level(WriteFormat::TarXz));
+        assert_eq!(file_name("a", WriteFormat::TarXz), "a.tar.xz");
+        assert_eq!(file_name("a.tar", WriteFormat::Tar), "a.tar");
+        // Each size is above the engine minimum and FAT32 can hold a volume.
+        for (_, size) in SPLITS.iter().filter_map(|(w, s)| s.map(|s| (w, s))) {
+            assert!(size >= disk_atlas_lib::archive::MIN_SPLIT);
+        }
+        assert_eq!(SPLITS[4].1, Some(u64::from(u32::MAX)));
     }
 
     #[test]

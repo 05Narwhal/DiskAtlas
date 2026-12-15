@@ -58,7 +58,7 @@ mod fuzz_seeds;
 mod tests;
 
 pub use cache::{DEFAULT_CACHE_BYTES, ExtractionCache, sweep_stale_temp_caches};
-pub use write::{CreateOptions, CreateResult, WriteFormat, create};
+pub use write::{CreateOptions, CreateResult, MAX_VOLUMES, MIN_SPLIT, WriteFormat, create};
 
 use index::{Index, NO_REC};
 use stream::{Codec, decoder};
@@ -369,7 +369,17 @@ pub fn detect(head: &[u8], name_hint: &str) -> Option<ArchiveFormat> {
         // A cut-off or damaged head is fine: what decoded is what we test.
         let _ = dec.take(512).read_to_end(&mut first);
     }
-    Some(if tar_like(&first, &name) { tar } else { single })
+    // Incompressible data is stored in LZMA2 chunks of up to 64 KiB (a first file that is
+    // already compressed): the 64 KiB head can end before the first one does, and nothing
+    // decodes. A name that says tar then decides (a stream that really is not tar fails to
+    // list, with an error, instead of showing as a single file).
+    let undecoded_tar_name = first.len() < 512
+        && (name.ends_with(".tar.xz") || name.ends_with(".txz") || name.ends_with(".tar.zst"));
+    Some(if tar_like(&first, &name) || undecoded_tar_name {
+        tar
+    } else {
+        single
+    })
 }
 
 fn tar_like(block: &[u8], lower_name: &str) -> bool {

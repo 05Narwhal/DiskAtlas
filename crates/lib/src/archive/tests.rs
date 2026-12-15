@@ -683,7 +683,10 @@ fn writer_round_trips_every_format() {
         (WriteFormat::Zip, 0),
         (WriteFormat::SevenZ, 1),
         (WriteFormat::SevenZ, 0),
+        (WriteFormat::Tar, 6),
         (WriteFormat::TarGz, 6),
+        (WriteFormat::TarXz, 6),
+        (WriteFormat::TarXz, 0),
         (WriteFormat::TarZst, 3),
     ] {
         let dest = base.join(format!("out{level}.{}", format.extension()));
@@ -722,16 +725,142 @@ fn writer_passwords_for_zip_and_7z() {
         password: Some("x".into()),
         ..CreateOptions::default()
     };
-    let e = create(
+    for format in [
+        WriteFormat::Tar,
         WriteFormat::TarGz,
-        &[base.join("root")],
-        &base.join("t.tar.gz"),
-        &tar,
-    );
-    assert!(matches!(e, Err(Error::Unsupported(_))));
+        WriteFormat::TarXz,
+        WriteFormat::TarZst,
+    ] {
+        let dest = base.join(format!("t.{}", format.extension()));
+        let e = create(format, &[base.join("root")], &dest, &tar);
+        assert!(matches!(e, Err(Error::Unsupported(_))), "{format:?}");
+    }
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Reads a split set back: the volumes joined in order, written next to them as the archive
+/// without its `.001` (what `cat name.ext.* > name.ext` makes). Checks the volume sizes.
+fn join_volumes(first: &std::path::Path, size: u64, count: u32) -> PathBuf {
+    let name = first.file_name().unwrap().to_string_lossy().into_owned();
+    let stem = name
+        .strip_suffix(".001")
+        .expect("first volume ends in .001");
+    let joined = first.with_file_name(format!("joined-{stem}"));
+    let mut out = Vec::new();
+    for n in 1..=count {
+        let v = first.with_file_name(format!("{stem}.{n:03}"));
+        let bytes = std::fs::read(&v).unwrap();
+        if n < count {
+            assert_eq!(bytes.len() as u64, size, "volume {n} is a full volume");
+        } else {
+            assert!(
+                !bytes.is_empty() && bytes.len() as u64 <= size,
+                "last volume"
+            );
+        }
+        out.extend_from_slice(&bytes);
+    }
+    assert!(
+        !first
+            .with_file_name(format!("{stem}.{:03}", count + 1))
+            .exists(),
+        "no volume beyond the count"
+    );
+    std::fs::write(&joined, out).unwrap();
+    joined
+}
+
+#[test]
+fn writer_split_volumes_join_into_a_readable_archive() {
+    let (base, big) = write_tree();
+    let cases: [(WriteFormat, Option<&str>, u64); 9] = [
+        (WriteFormat::Zip, None, 700 * 1024),
+        (WriteFormat::Zip, Some("hunter2"), 700 * 1024),
+        (WriteFormat::SevenZ, None, 700 * 1024),
+        (WriteFormat::SevenZ, Some("hunter2"), 700 * 1024),
+        (WriteFormat::Tar, None, 700 * 1024),
+        (WriteFormat::TarGz, None, 700 * 1024),
+        (WriteFormat::TarXz, None, 700 * 1024),
+        // Many boundaries: the zip and 7z header patches and the tiny entries land
+        // in volumes written long before the end.
+        (WriteFormat::Zip, None, super::write::MIN_SPLIT),
+        (WriteFormat::SevenZ, None, super::write::MIN_SPLIT),
+    ];
+    for (n, (format, pw, size)) in cases.into_iter().enumerate() {
+        let dest = base.join(format!("s{n}.{}", format.extension()));
+        let opts = CreateOptions {
+            level: 1,
+            password: pw.map(Into::into),
+            split: Some(size),
+            ..CreateOptions::default()
+        };
+        let r = create(format, &[base.join("root")], &dest, &opts).unwrap();
+        assert!(r.volumes > 1, "{format:?}: {} volumes", r.volumes);
+        assert_eq!(
+            r.path,
+            base.join(format!("s{n}.{}.001", format.extension())),
+            "{format:?}"
+        );
+        assert!(
+            !dest.exists(),
+            "an unsplit file is not left beside the volumes"
+        );
+        let joined = join_volumes(&r.path, size, r.volumes);
+        let pw: Option<&'static str> = pw.map(|_| "hunter2");
+        check_tree(&open_made(&joined, pw).unwrap(), &big);
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn writer_split_small_archive_is_one_plain_file_and_rules_hold() {
+    let (base, _) = write_tree();
+    let src = [base.join("root").join("sub")];
+    let opts = CreateOptions {
+        split: Some(super::write::MIN_SPLIT),
+        ..CreateOptions::default()
+    };
+    // It fits in one volume: a plain archive, not a lone `.001`.
+    let r = create(WriteFormat::Zip, &src, &base.join("one.zip"), &opts).unwrap();
+    assert_eq!((r.volumes, &r.path), (1, &base.join("one.zip")));
+    // Smaller than the minimum is refused before anything is written.
+    let tiny = CreateOptions {
+        split: Some(super::write::MIN_SPLIT - 1),
+        ..CreateOptions::default()
+    };
+    let e = create(WriteFormat::Zip, &src, &base.join("tiny.zip"), &tiny).unwrap_err();
+    assert!(is_limit(&e));
+    // A taken volume name moves the whole set to the next free name; nothing is replaced.
+    let all = [base.join("root")];
+    std::fs::write(base.join("t.7z.002"), b"precious").unwrap();
+    let opts = CreateOptions {
+        level: 0,
+        split: Some(super::write::MIN_SPLIT * 4),
+        ..CreateOptions::default()
+    };
+    let r = create(WriteFormat::SevenZ, &all, &base.join("t.7z"), &opts).unwrap();
+    assert_eq!(r.path, base.join("t (2).7z.001"));
+    assert_eq!(std::fs::read(base.join("t.7z.002")).unwrap(), b"precious");
+    assert!(!base.join("t.7z.001").exists());
+    // Cancelled mid-write: no volume and no temp is left.
+    let before = std::fs::read_dir(&base).unwrap().count();
+    let done = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let seen = Arc::clone(&done);
+    let cancel = CreateOptions {
+        level: 0,
+        split: Some(super::write::MIN_SPLIT),
+        progress: Some(Arc::new(move |bytes, _| {
+            seen.store(1, std::sync::atomic::Ordering::Relaxed);
+            bytes < 2 * 1024 * 1024
+        })),
+        ..CreateOptions::default()
+    };
+    let e = create(WriteFormat::TarXz, &all, &base.join("x.tar.xz"), &cancel);
+    assert!(matches!(e, Err(Error::Cancelled)), "{e:?}");
+    assert_eq!(done.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(std::fs::read_dir(&base).unwrap().count(), before);
+    let _ = std::fs::remove_dir_all(&base);
+}
 #[test]
 fn writer_never_overwrites() {
     let (base, _) = write_tree();
@@ -772,7 +901,9 @@ fn writer_cancel_and_entry_cap_leave_nothing() {
     for format in [
         WriteFormat::Zip,
         WriteFormat::SevenZ,
+        WriteFormat::Tar,
         WriteFormat::TarGz,
+        WriteFormat::TarXz,
         WriteFormat::TarZst,
     ] {
         let dest = base.join(format!("c.{}", format.extension()));
@@ -1122,4 +1253,46 @@ fn cab_many_small_files_decode_once() {
         "{} files",
         names.len()
     );
+}
+
+/// Makes every writer format (and split sets) into `DISK_ATLAS_R1_OUT` for the outside
+/// checkers (`7z t`, `tar -t`, `xz -t`; `tools/y5/r1-check.sh`).
+/// `DISK_ATLAS_R1_OUT=X:\disk-atlas-testing\y5-r\out cargo test -p disk-atlas-lib --lib write_for_outside_check -- --ignored`
+#[test]
+#[ignore = "writes into DISK_ATLAS_R1_OUT for the outside checkers"]
+fn write_for_outside_check() {
+    let out = PathBuf::from(std::env::var_os("DISK_ATLAS_R1_OUT").expect("DISK_ATLAS_R1_OUT"));
+    let (base, _) = write_tree();
+    std::fs::create_dir_all(&out).unwrap();
+    for format in [
+        WriteFormat::Zip,
+        WriteFormat::SevenZ,
+        WriteFormat::Tar,
+        WriteFormat::TarGz,
+        WriteFormat::TarXz,
+        WriteFormat::TarZst,
+    ] {
+        for (tag, password, split) in [
+            ("plain", None, None),
+            ("pw", Some("hunter2"), None),
+            ("split", None, Some(700 * 1024)),
+            ("pwsplit", Some("hunter2"), Some(700 * 1024)),
+        ] {
+            let tar = matches!(
+                format,
+                WriteFormat::Tar | WriteFormat::TarGz | WriteFormat::TarXz | WriteFormat::TarZst
+            );
+            if tar && password.is_some() {
+                continue;
+            }
+            let opts = CreateOptions {
+                password: password.map(Into::into),
+                split,
+                ..CreateOptions::default()
+            };
+            let name = format!("{tag}.{}", format.extension());
+            create(format, &[base.join("root")], &out.join(name), &opts).unwrap();
+        }
+    }
+    let _ = std::fs::remove_dir_all(&base);
 }

@@ -32,7 +32,7 @@ use gpui::{
 use crate::components::copy_ui::outline_button;
 use crate::components::rename_text::rename_text;
 use crate::keymap::{BUTTON, COMPRESS_SHEET, PDF_INPUT, RENAMING, controls, host_ops, pdf};
-use crate::state::compress::{self, DEFAULT_LEVEL_INDEX, FORMATS, LEVELS, Request};
+use crate::state::compress::{self, DEFAULT_LEVEL_INDEX, FORMATS, LEVELS, Request, SPLITS};
 use crate::state::rename::RenameEdit;
 use crate::theme::{
     Colors, Theme, metrics, motion,
@@ -44,11 +44,21 @@ use crate::views::log_console::mix;
 const MAX_PASSWORD_CHARS: usize = 200;
 
 /// Element ids of the format and level chips (one per option, in order).
-const FORMAT_IDS: [&str; 4] = [
+const FORMAT_IDS: [&str; 6] = [
     "compress-format-0",
     "compress-format-1",
     "compress-format-2",
     "compress-format-3",
+    "compress-format-4",
+    "compress-format-5",
+];
+/// Element ids of the split-size chips.
+const SPLIT_IDS: [&str; 5] = [
+    "compress-split-0",
+    "compress-split-1",
+    "compress-split-2",
+    "compress-split-3",
+    "compress-split-4",
 ];
 const LEVEL_IDS: [&str; 4] = [
     "compress-level-0",
@@ -81,13 +91,16 @@ pub struct CompressSheet {
     name: RenameEdit,
     format: usize,
     level: usize,
+    /// Index into [`SPLITS`].
+    split: usize,
     password: String,
     name_focus: FocusHandle,
     password_focus: FocusHandle,
     cancel_focus: FocusHandle,
     ok_focus: FocusHandle,
-    format_focus: [FocusHandle; 4],
+    format_focus: [FocusHandle; 6],
     level_focus: [FocusHandle; 4],
+    split_focus: [FocusHandle; 5],
     /// Where the keyboard was before the sheet took it.
     previous: Option<FocusHandle>,
     /// The heading: [`TITLE`] or [`ADD_TITLE`].
@@ -107,6 +120,7 @@ impl CompressSheet {
             name: RenameEdit::new(""),
             format: 0,
             level: DEFAULT_LEVEL_INDEX,
+            split: 0,
             password: String::new(),
             name_focus: cx.focus_handle().tab_stop(true),
             password_focus: cx.focus_handle().tab_stop(true),
@@ -114,6 +128,7 @@ impl CompressSheet {
             ok_focus: cx.focus_handle().tab_stop(true),
             format_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             level_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            split_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             previous: None,
             title: TITLE,
         }
@@ -142,6 +157,7 @@ impl CompressSheet {
         self.name.select_all();
         self.format = 0;
         self.level = DEFAULT_LEVEL_INDEX;
+        self.split = 0;
         self.password.clear();
         self.phase = Phase::Open(Instant::now());
         window.focus(&self.name_focus);
@@ -173,6 +189,7 @@ impl CompressSheet {
         .into_iter()
         .chain(self.format_focus.iter())
         .chain(self.level_focus.iter())
+        .chain(self.split_focus.iter())
         .any(|handle| handle.is_focused(window))
     }
 
@@ -188,6 +205,7 @@ impl CompressSheet {
             level: LEVELS[self.level.min(LEVELS.len() - 1)].1,
             name: self.name.text().to_owned(),
             password,
+            split: SPLITS[self.split.min(SPLITS.len() - 1)].1,
         };
         cx.emit(CompressSheetEvent::Submit(request));
         self.close(window, cx);
@@ -196,6 +214,13 @@ impl CompressSheet {
     fn pick_format(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < FORMATS.len() && self.format != index {
             self.format = index;
+            cx.notify();
+        }
+    }
+
+    fn pick_split(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < SPLITS.len() && self.split != index {
+            self.split = index;
             cx.notify();
         }
     }
@@ -510,6 +535,33 @@ impl Render for CompressSheet {
             levels = levels.child(fade_chip(button, id, index == self.level, &colors, reduced));
         }
 
+        let mut splits = row("Split", &colors).gap(space::S4);
+        for (index, (word, _)) in SPLITS.iter().enumerate() {
+            let id = SPLIT_IDS[index];
+            let button = chip(id, word, &self.split_focus[index], &colors)
+                .on_action(cx.listener(move |this, _: &controls::Press, _, cx| {
+                    this.pick_split(index, cx);
+                }))
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if !event.is_keyboard() {
+                        this.pick_split(index, cx);
+                        window.focus(&this.name_focus);
+                    }
+                }));
+            splits = splits.child(fade_chip(button, id, index == self.split, &colors, reduced));
+        }
+        // What a split makes, said once a size is chosen.
+        let split_hint = SPLITS[self.split.min(SPLITS.len() - 1)].1.map(|_| {
+            div()
+                .pl(metrics::COMPRESS_LABEL_WIDTH + space::S12)
+                .text_size(text::SMALL.size)
+                .text_color(colors.ink3)
+                .child(SharedString::from(format!(
+                    "A larger archive is cut into name.{0}.001, .002 \u{2026} Open the .001 in 7-Zip, or join the parts with copy /b or cat.",
+                    format.extension()
+                )))
+        });
+
         // The password box, for the formats that can be encrypted.
         let password = compress::takes_password(format).then(|| {
             let focused = self.password_focus.is_focused(window);
@@ -599,7 +651,9 @@ impl Render for CompressSheet {
             )
             .child(name)
             .child(formats)
-            .child(levels)
+            .when(compress::takes_level(format), |card| card.child(levels))
+            .child(splits)
+            .children(split_hint)
             .children(password)
             .child(
                 div()
@@ -628,7 +682,9 @@ fn format_label(format: WriteFormat) -> &'static str {
     match format {
         WriteFormat::Zip => "zip",
         WriteFormat::SevenZ => "7z",
+        WriteFormat::Tar => "tar",
         WriteFormat::TarGz => "tar.gz",
+        WriteFormat::TarXz => "tar.xz",
         _ => "tar.zst",
     }
 }

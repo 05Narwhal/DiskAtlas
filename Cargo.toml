@@ -180,7 +180,8 @@ zstd = { version = "0.14", default-features = false }
 # xz decoder for .xz and .tar.xz (X2 S4). Apache-2.0 (compatible with GPL-3.0-or-later), 0.25.0, already
 # in the lock file through zip's lzma feature. Its `XzReader::new_mem_limit` bounds the dictionary
 # allocation, which a hostile stream header would otherwise choose.
-lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz"] }
+# Y5 R1: `encoder` adds XzWriterMt for creating .tar.xz (same crate, no new dependency).
+lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz", "encoder"] }
 # 7z reader and writer for the archive engine (X2 S4 part 2, 2026-11-19). Apache-2.0 (compatible with
 # GPL-3.0-or-later), 0.25.0 (hasenbanck/sevenz-rust2, maintained, 2026 releases), pure Rust, built on the
 # same lzma-rust2 0.25 as above. Default features off; `aes256` (encrypted 7z), `ppmd`, `bzip2` and
