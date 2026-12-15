@@ -2671,6 +2671,8 @@ impl Sidebar {
                     .flex_row()
                     .items_start()
                     .gap(space::S8)
+                    .min_w_0()
+                    .overflow_hidden()
                     .child(
                         div()
                             .id(("sidebar-fold", index))
@@ -2696,12 +2698,12 @@ impl Sidebar {
                             .size(metrics::MENU_CHECK_WIDTH)
                             .text_color(colors.ink2),
                     )
-                    .child(
-                        name_frame(div()).child(crate::components::middle_text::end_label(
+                    .child(name_frame(div()).child(
+                        crate::components::middle_text::end_title_label(
                             ("sidebar-disk-label", index),
                             disk.label.clone(),
-                        )),
-                    )
+                        ),
+                    ))
                     // The drive letter goes first, then the size; the name last (Y5 U1).
                     .children(
                         sources

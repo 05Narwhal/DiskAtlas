@@ -1804,11 +1804,9 @@ impl Render for StorageBar {
                             .items_baseline()
                             .gap(metrics::STRIP_HEADER_GAP)
                             .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_weight(FontWeight::BOLD)
-                                    .child(model.title.clone()),
+                                // GPUI's `truncate` clips with no ellipsis (Y2 B1).
+                                crate::components::middle_text::end_title(model.title.clone())
+                                    .font_weight(FontWeight::BOLD),
                             )
                             .child(
                                 div()

@@ -54,6 +54,12 @@ pub fn end_line(text: SharedString) -> Div {
     cut_line(text, Cut::End)
 }
 
+/// [`end_line`] for a title in a flex parent that sizes itself from a minimum-content probe (the
+/// storage bar's header): the line is whole for that probe and is cut to the width it is given.
+pub fn end_title(text: SharedString) -> Div {
+    cut_line(text, Cut::EndWhole)
+}
+
 /// [`end_line`] for a note beside a name: where nothing of it would be left but the ellipsis,
 /// nothing is painted (Y4 U1).
 pub fn note_line(text: SharedString) -> Div {
@@ -65,6 +71,14 @@ fn cut_line(text: SharedString, cut: Cut) -> Div {
         .min_w_0()
         .overflow_hidden()
         .child(MiddleText { name: text, cut })
+}
+
+/// [`end_title`] with the whole text in a tooltip. `id` must be unique in the window.
+pub fn end_title_label(id: impl Into<ElementId>, text: SharedString) -> Stateful<Div> {
+    let full = text.clone();
+    end_title(text)
+        .id(id)
+        .tooltip(move |_, cx| tooltip(full.clone(), cx))
 }
 
 /// [`end_line`] with the whole text in a tooltip. `id` must be unique in the window.
@@ -286,6 +300,8 @@ struct MiddleText {
 enum Cut {
     Middle,
     End,
+    /// [`Cut::End`] that is whole for a minimum-content probe.
+    EndWhole,
     /// The end, and the whole line when only the ellipsis would be left.
     EndOrNothing,
 }
@@ -332,6 +348,11 @@ impl Element for MiddleText {
             window.request_measured_layout(Style::default(), move |known, space, window, _| {
                 let available = known.width.or(match space.width {
                     AvailableSpace::Definite(width) => Some(width),
+                    // A line that reports its whole width to a minimum-content probe: a flex
+                    // parent that resolves its size from that probe (the storage bar's title)
+                    // kept the ellipsis alone otherwise (Y5 U3). The width it is finally given
+                    // still cuts it. Opt-in: on a sidebar heading it made a long name overflow.
+                    AvailableSpace::MinContent if matches!(cut, Cut::EndWhole) => None,
                     AvailableSpace::MinContent => Some(px(0.)),
                     AvailableSpace::MaxContent => None,
                 });
@@ -351,7 +372,7 @@ impl Element for MiddleText {
                         let width = f32::from(width.ceil());
                         match cut {
                             Cut::Middle => format::elide_name_middle(&name, width, measure),
-                            Cut::End => elide_end(&name, width, measure).into(),
+                            Cut::End | Cut::EndWhole => elide_end(&name, width, measure).into(),
                             Cut::EndOrNothing => elide_note(&name, width, measure).into(),
                         }
                     }
@@ -408,7 +429,7 @@ impl Element for MiddleText {
                 let width = f32::from(bounds.size.width.ceil());
                 let text: String = match self.cut {
                     Cut::Middle => format::elide_name_middle(&text, width, measure).into(),
-                    Cut::End => elide_end(&text, width, measure),
+                    Cut::End | Cut::EndWhole => elide_end(&text, width, measure),
                     Cut::EndOrNothing => elide_note(&text, width, measure),
                 };
                 shape(&text)
