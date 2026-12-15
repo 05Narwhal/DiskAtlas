@@ -92,7 +92,7 @@
 **How honest the evidence is.** The 18 harness cases are what native tools make small (a few hundred files and a 1 MiB to 40 MiB image); nothing is on a real device. The verify read-back is one more read of what was written: it proves the volume returns the bytes that were sent, not that another system would accept the volume (that is the outside checker's job, per release row). The replay table lists refusal *sites* read in code; only the rows with a test have been shown to refuse.
 
 **Open.**
-- missing: `y5-a-audit` (rebased on `dev` 54eca545 on 2026-12-15, one conflict in `settings.rs` resolved by keeping both the Hop rows and `disks.verify_always`; `cargo check -p disk-atlas` clean) is not fast-forwarded into `dev`: `git merge --ff-only y5-a-audit` in the main checkout aborts, because it holds someone else's uncommitted edits to `.claude/docs/y5-lanes.md` (this branch changes that file too) and about 20 files under `tools/lanes*`; not stashed or reverted -> whoever owns those edits (commit them, then rebase `y5-a-audit` on `dev` if `dev` moved, then `git merge --ff-only y5-a-audit` in the main checkout)
+- done: `y5-a-audit` is fast-forwarded into `dev` (rebased twice; conflicts: `settings.rs` kept both the Hop rows and `disks.verify_always`, `docs/capabilities.md` regenerated; `cargo check -p disk-atlas`, `fmt --check` and the 5 capability tests clean)
 - missing: verify-after-write for the SquashFS and cramfs rebuilt image (read back after Apply) -> A6
 - missing: a test that a dirty or unreplayed write mount is refused for littlefs and AFFS, and the refusal itself for littlefs if it needs one -> A6
 - missing: the same test for APFS and NTFS -> N (`lane-n.md`); Btrfs and XFS -> L (`lane-l.md`); UDF, and its refusal -> M (`lane-m.md`)
