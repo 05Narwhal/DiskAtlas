@@ -85,6 +85,8 @@
 
 **Findings (the harness and the audit).** None is a read bug; each is a repair, collected as **unit A6** (in the plan and registered with the supervisor) for what A owns: verify-after-write for the SquashFS and cramfs rebuild; the dirty-mount refusal tests for littlefs and AFFS; one rule for `open()` on a symlink (SquashFS and the archives give no data stream, other formats the target); the archives report owner 0 where nothing is stored (with lane R); the veracrypt seeds that reach the unlock path. Refusals and tests that belong to another lane's crates are in `lane-l.md`, `lane-m.md` and `lane-n.md` (the table above).
 
+**Merged:** `y5-a-audit` is fast-forwarded into `dev` (conflicts in `settings.rs`, both sides kept, and in the generated `docs/capabilities.md`, regenerated).
+
 **UI:** the Settings row seen in the running window, by pid, on the scratch profile `X:\\disk-atlas-testing\\profiles\\y5-a`, dark and light: `X:\\disk-atlas-testing\\y5-a\\shots\\verify-dark.png` and `verify-light.png` (row under "Disks and writing", toggle off by default; no input was sent).
 
 **Gates:** `cargo fmt --all --check` clean; clippy `-D warnings` on `disk-atlas-lib` and `disk-atlas` (all targets and features, and the lib with no features) and, in both forms, on archive, cramfs, iso9660, partition, squashfs, vdi, vhd, vmdk, luks, veracrypt and fs-core; 5 capability tests, the verify tests and `a_copy_that_reads_back_wrong_stops_and_names_the_file` pass; every crate's `tests/capabilities.rs` passes. No new dependency.
@@ -92,10 +94,10 @@
 **How honest the evidence is.** The 18 harness cases are what native tools make small (a few hundred files and a 1 MiB to 40 MiB image); nothing is on a real device. The verify read-back is one more read of what was written: it proves the volume returns the bytes that were sent, not that another system would accept the volume (that is the outside checker's job, per release row). The replay table lists refusal *sites* read in code; only the rows with a test have been shown to refuse.
 
 **Open.**
-- done: `y5-a-audit` is fast-forwarded into `dev` (rebased twice; conflicts: `settings.rs` kept both the Hop rows and `disks.verify_always`, `docs/capabilities.md` regenerated; `cargo check -p disk-atlas`, `fmt --check` and the 5 capability tests clean)
 - missing: verify-after-write for the SquashFS and cramfs rebuilt image (read back after Apply) -> A6
 - missing: a test that a dirty or unreplayed write mount is refused for littlefs and AFFS, and the refusal itself for littlefs if it needs one -> A6
 - missing: the same test for APFS and NTFS -> N (`lane-n.md`); Btrfs and XFS -> L (`lane-l.md`); UDF, and its refusal -> M (`lane-m.md`)
+- missing: the 600 s run of the `atlas-luks` unlock fuzz target (A2 ran 300 s, no crash, cov 2023) -> A6
 - missing: one rule for `open()` on a symlink, owner 0 in archives, veracrypt seeds that reach the unlock path -> A6
 - missing: `test:` proofs beyond the verify cells for the cells A owns (the kind works; the other rows still cite `release.md`) -> A6
 - unverified: `implemented` cells of the formats A owns (images, encryption layers, small filesystems) and cells proven only by `release.md` were not re-run; the Y4 rows are the evidence -> A6
