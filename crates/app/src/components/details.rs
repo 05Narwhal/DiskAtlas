@@ -458,6 +458,8 @@ impl Details {
                 crate::theme::keyboard_only(style, |style| style.border_color(ring))
             })
             .on_action(cx.listener(|this, _: &controls::Press, _, cx| this.toggle_more(cx)))
+            // A click does not take the keyboard: the arrows and Space stay with the columns.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(|this, _, _, cx| this.toggle_more(cx)))
             .child(if self.more { "Less" } else { "More\u{2026}" });
         Some(

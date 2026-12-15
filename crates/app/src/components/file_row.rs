@@ -378,11 +378,17 @@ fn overflows(window: &Window, text: &str, width: Pixels) -> bool {
 
 /// The text of one cell as the width fit measures it.
 pub fn fit_width(window: &Window, text: &str) -> f32 {
+    let size = window.text_style().font_size.to_pixels(window.rem_size());
+    fit_width_at(window, text, size)
+}
+
+/// [`fit_width`] at a given size: a handler runs outside the row's text style, so a caller that
+/// knows the size the row draws at (a name in the Columns view) says it.
+pub fn fit_width_at(window: &Window, text: &str, font_size: Pixels) -> f32 {
     if text.is_empty() {
         return 0.0;
     }
     let style = window.text_style();
-    let font_size = style.font_size.to_pixels(window.rem_size());
     f32::from(
         window
             .text_system()
@@ -858,6 +864,22 @@ impl RenderOnce for FileRow {
         };
         if self.link {
             name = name.italic();
+        }
+        // A narrow column keeps the end of a name: the number or the extension is what tells
+        // two names apart ("Document number 1 ... .txt"), as in Finder's columns.
+        if compact.is_some() && self.editing.is_none() && self.highlights.is_empty() {
+            name = div()
+                .id(("row-name", position))
+                .flex_1()
+                .min_w_0()
+                .text_color(name_color)
+                .child(crate::components::middle_text::file_name(
+                    "column-row-name",
+                    self.name.clone(),
+                ));
+            if self.link {
+                name = name.italic();
+            }
         }
         if let Some(edit) = &self.editing {
             let outside = self.on_rename_outside.take();

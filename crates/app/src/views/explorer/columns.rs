@@ -671,7 +671,11 @@ impl Explorer {
         let mut widest = 0f32;
         for position in 0..listing.len().min(FIT_ROWS) {
             if let Some(row) = listing.row(position) {
-                widest = widest.max(fit_width(window, row.entry.name));
+                widest = widest.max(crate::components::file_row::fit_width_at(
+                    window,
+                    row.entry.name,
+                    crate::theme::scale::text::BODY.size,
+                ));
             }
         }
         // The icon, the gaps and the chevron room around the name, and the insets of the row.
@@ -807,17 +811,14 @@ impl Explorer {
         )
         .track_scroll(col.scroll.clone())
         .size_full();
-        self.framed_column(depth, width, &colors, cx).child(list)
+        // The handle is drawn after the list, or the list takes the pointer over it.
+        self.framed_column(depth, width, &colors)
+            .child(list)
+            .child(self.edge_handle(Edge::Column(depth), &colors, cx))
     }
 
     /// The box of a column: its width, its right edge line and its resize handle.
-    fn framed_column(
-        &self,
-        depth: usize,
-        width: f32,
-        colors: &Colors,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    fn framed_column(&self, depth: usize, width: f32, colors: &Colors) -> Stateful<Div> {
         div()
             .id(("column", depth))
             .relative()
@@ -826,7 +827,6 @@ impl Explorer {
             .h_full()
             .border_r(metrics::HAIRLINE)
             .border_color(colors.line)
-            .child(self.edge_handle(Edge::Column(depth), colors, cx))
     }
 
     /// The strip: every column, the active one drawn from `active`, scrolled to keep it whole.
@@ -875,10 +875,11 @@ impl Explorer {
         let active_col = match plan.stand_in {
             Some(ix) => self.private_column(ix, active_depth, width, cx),
             None => self
-                .framed_column(active_depth, width, &colors, cx)
+                .framed_column(active_depth, width, &colors)
                 .flex()
                 .flex_col()
-                .child(active),
+                .child(active)
+                .child(self.edge_handle(Edge::Column(active_depth), &colors, cx)),
         };
         strip = strip.child(active_col);
         // What follows it.

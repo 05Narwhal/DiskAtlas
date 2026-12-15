@@ -2670,10 +2670,6 @@ impl Sidebar {
                     .flex()
                     .flex_row()
                     .items_start()
-                    // A definite width: without it the line is sized to its own minimum and the
-                    // name is left at its floor with the room unused ("hf…", Y5 U3).
-                    .w_full()
-                    .min_w_0()
                     .gap(space::S8)
                     .child(
                         div()
