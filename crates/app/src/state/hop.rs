@@ -78,7 +78,7 @@ enum Request {
         offer: Offer,
         reply: mpsc::Sender<Decision>,
     },
-    PairRequest {
+    PairAsk {
         peer: PairPeer,
         reply: mpsc::Sender<bool>,
     },
@@ -128,7 +128,7 @@ impl HopUi {
 impl PairUi for HopUi {
     fn request(&self, peer: &PairPeer, cancel: &CancelToken) -> bool {
         let (reply, replies) = mpsc::channel();
-        let request = Request::PairRequest {
+        let request = Request::PairAsk {
             peer: peer.clone(),
             reply,
         };
@@ -876,7 +876,7 @@ impl Hop {
                 .flatten();
             let Some(answer) = answer else { return };
             if answer.await == Some(1) {
-                cx.update(|cx| Self::turn_on(cx)).ok();
+                cx.update(Self::turn_on).ok();
                 this.update(cx, |this, cx| {
                     this.say("Hop is starting. Send again in a moment.", false, cx);
                 })
@@ -1002,7 +1002,7 @@ impl Hop {
                 })
                 .detach();
             }
-            Request::PairRequest { peer, reply } => {
+            Request::PairAsk { peer, reply } => {
                 cx.spawn(async move |_, cx| {
                     let message = format!("{} wants to pair with this device", peer.name);
                     let answer = cx

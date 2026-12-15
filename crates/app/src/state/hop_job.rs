@@ -123,6 +123,9 @@ pub struct SendWork {
     pub log: Arc<HopLog>,
 }
 
+/// The end of a receive, as the service reports it.
+pub type EndReceiver = Receiver<Result<ReceiveOutcome, HopError>>;
+
 /// A transfer the service accepted: the queue only watches it.
 #[derive(Clone)]
 pub struct ReceiveWork {
@@ -132,7 +135,7 @@ pub struct ReceiveWork {
     pub progress: Arc<HopProgress>,
     pub cancel: CancelToken,
     /// The end, from the service's `receive_ended`. Taken by the job thread.
-    pub ended: Arc<Mutex<Option<Receiver<Result<ReceiveOutcome, HopError>>>>>,
+    pub ended: Arc<Mutex<Option<EndReceiver>>>,
     pub log: Arc<HopLog>,
 }
 
