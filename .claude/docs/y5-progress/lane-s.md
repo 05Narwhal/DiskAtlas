@@ -165,7 +165,67 @@ model sizes above are a debug build read from screenshots.
 - unverified: thumbnails per second before and after (no benchmark) -> S (S3 measures thumbnails)
 - note for U: `sidebar.render` took 640 ms on the first frame of a debug build (stall log above); the sidebar is U's file.
 
+## S2b: reliability leftovers (2026-12-15)
+
+### What was built
+
+- **Scan workers.** `NativeFs::with_scan_stall(limit)` (lib `fs/native.rs`): the scan runs its
+  workers as detached threads that own what they use, and the calling thread gives up with a
+  `TimedOut` error when no folder's batch arrives for the limit (`REMOTE_SCAN_STALL`, 60 s). The
+  hung workers are told to stop, abandoned and counted (`STUCK_SCAN_WORKERS`, cap 16: past it a
+  guarded scan refuses to start); each settles the count when its host call returns. A local
+  disk's scan is unchanged (no limit, scoped threads). Used for `Remote` host roots
+  (`sources.rs` `probe_with`) and for the scoped search of a hang-prone source (`build_scoped`).
+- **Network and device pools.** New `guarded::Class::Device` (6 slots; `DEVICE_LIMIT` 20 s for a
+  listing step, `DEVICE_POLL_LIMIT` 60 s for the WPD and iOS polls). `Sources::hang_class` says
+  which pool a source's reads use (network share or optical drive: Network; phone or camera:
+  Device); the folder listing uses it. The storage scan's preflight (`volume_space` +
+  `is_network_drive`) and the folder-sizes tree creation (`is_network_drive` + serial) run on the
+  network pool: a drive that does not answer gets no numbers. Properties sections of a hang-prone
+  source are read on the network pool and, when it gives up, every section still loading shows
+  "This place is not answering" (`Sheet::fail_loading`).
+- **Recycle Bin / Trash bound without a timeout.** `com_thread::run_watched(stall, f)`: the call
+  runs on a `com-worker` thread and is watched for *progress*: a unit ticked by the call
+  (`Progress::tick`, one per chunk of 64 items) or CPU cycles spent by its thread
+  (`QueryThreadCycleTime`, per thread, so other work in the app does not hide a hang). Only 90 s
+  (`STALL_LIMIT`) with neither makes it `Stalled::NoAnswer`; the thread is abandoned, two
+  abandoned calls make later ones `Stalled::Busy` at once. Used by `ops::trash`, `trash_one` (the
+  replace paths of copy and move), undo's restore and pick, and the Recycle Bin window's
+  list, restore, purge and empty. Off Windows it calls the closure directly. New feature
+  `Win32_System_WindowsProgramming` on the existing `windows-sys` dependency (no new crate).
+- **Linux SIGBUS.** `viewport/shm.rs`: the app side no longer maps the frame file; it copies the
+  frame out with positional reads (`Frames::copy_out`), so a helper that truncates the file gives
+  an `UnexpectedEof` error (the session replaces the helper), never a signal. Only the helper
+  maps the file (to write). One `unsafe` remains, with its SAFETY comment updated.
+
+### Checked
+
+- Tests: `a_guarded_scan_gives_the_same_entries_and_a_hung_folder_times_out_and_settles`
+  (a folder whose listing sleeps 1.5 s: the scan returns `TimedOut` after the 250 ms limit, the
+  stuck count is at least 1, then settles to 0); `com_thread` (`StallWatch` decisions with
+  fake samples; a ticking call survives a 1 s limit for 3 s, an idle one is cut off on Windows);
+  `shm` (the truncated frame file is an error, not a signal; the Linux SIGBUS itself was not run:
+  this machine is Windows, the test asserts the read path that cannot fault).
+- `cargo fmt --all`, `cargo clippy -p disk-atlas --all-targets -D warnings` clean; `cargo clippy -p disk-atlas-lib` has one error in
+  `fs/capabilities.rs:264` (collapsible `if`) that is not mine and is in code this unit did not touch.
+
+### Not measured
+
+No benchmark: no speed claim. The local scan path is unchanged, so nothing is claimed about it.
+No hung SMB share or unplugged phone was available to drive the live window; the pools are
+covered by the unit tests above and the S1 pool tests only.
+
+**Open.**
+- missing: the file picker (`picker.rs`) waits for the person to choose and has no bound by design; a hung shell inside the picker dialog is not covered -> nobody (by design)
+- missing: off Windows, `run_watched` has no bound (the `trash` crate there does plain file operations and was never a hang source in the S1 audit) -> S (only if a Linux hang is reported)
+- missing: `HostSizes` workers (lib `sizes/host.rs`) already live on the lib's own threads, so a hung share holds only that tree's workers; they have no stall limit of their own -> S (S1b-style follow-up if a dead share shows it)
+- unverified: a real dead SMB share and an unplugged phone mid-listing with these pools in a live window (needs the devices) -> Julian (final bug pass with a debug build)
+- unverified: the Linux SIGBUS case itself (no Linux run in this session; the code no longer maps the file on the app side) -> Julian or a Linux lane run
+- unverified: the Recycle Bin watcher against a real hung shell extension (only the decision logic and a sleeping closure were tested) -> Julian
+- note: `cargo clippy -p disk-atlas-lib --all-targets` fails on `fs/capabilities.rs:264` (collapsible if), from another lane's file -> manager
+- missing: `y5-s-sys` is still not fast-forwarded into `dev` (S2 and S2b are on the branch; `dev` has moved on with R2 commits) -> manager
+
 ```
-NEXT: S2b
+NEXT: S3
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```

@@ -54,6 +54,212 @@ pub fn run<T: Send, F: FnOnce() -> T + Send>(f: F) -> T {
     f()
 }
 
+/// How long a Recycle Bin or Trash call may make no progress at all before it is called stalled.
+pub const STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// The call did not answer: it made no progress for [`STALL_LIMIT`], or earlier calls that did
+/// not answer still hold every slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stalled {
+    /// This call stopped making progress and was abandoned (it may still finish by itself).
+    NoAnswer,
+    /// Two earlier calls are still stuck; nothing was started.
+    Busy,
+}
+
+impl Stalled {
+    /// What to tell the person.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::NoAnswer => {
+                "Windows has not answered for a while, so Disk Atlas stopped waiting. The \
+                 operation may still finish; look in the folder before trying again."
+            }
+            Self::Busy => {
+                "Windows is still busy with an earlier request that did not answer. Try again \
+                 in a moment."
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for Stalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.text())
+    }
+}
+
+/// What a watched call reports as it goes: call [`Progress::tick`] after each unit of work (an
+/// item or a chunk of items done). The watcher also counts the CPU the call's thread spends, so
+/// a call that cannot tick (one shell call that works for a long time) is still seen working.
+#[derive(Clone, Default)]
+pub struct Progress(std::sync::Arc<std::sync::atomic::AtomicU64>);
+
+impl Progress {
+    /// One more unit of work is done.
+    pub fn tick(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[cfg(any(windows, test))]
+    fn ticks(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// Decides from samples whether a call has stopped making progress. A call that is waiting on a
+/// dead share or a hung shell extension spends no cycles and finishes no unit; a delete that is
+/// working does at least one of the two every few seconds, however long it takes in all.
+#[cfg(any(windows, test))]
+struct StallWatch {
+    last_ticks: u64,
+    last_cycles: u64,
+    last_move: std::time::Instant,
+    stall: std::time::Duration,
+}
+
+/// Cycles a thread must spend between two looks to count as working (about a millisecond).
+#[cfg(any(windows, test))]
+const WORKING_CYCLES: u64 = 3_000_000;
+
+#[cfg(any(windows, test))]
+impl StallWatch {
+    fn new(now: std::time::Instant, stall: std::time::Duration) -> Self {
+        Self {
+            last_ticks: 0,
+            last_cycles: 0,
+            last_move: now,
+            stall,
+        }
+    }
+
+    /// Looks at the call at `now`; `true` when it has made no progress for the stall limit.
+    fn stalled(&mut self, now: std::time::Instant, ticks: u64, cycles: u64) -> bool {
+        if ticks != self.last_ticks || cycles.saturating_sub(self.last_cycles) >= WORKING_CYCLES {
+            self.last_ticks = ticks;
+            self.last_cycles = cycles;
+            self.last_move = now;
+            return false;
+        }
+        now.saturating_duration_since(self.last_move) >= self.stall
+    }
+}
+
+/// [`run`] for a call that can legitimately take long but must not hang the caller for ever
+/// (a delete to the Recycle Bin, a restore, emptying it).
+///
+/// There is no plain timeout: the call is watched for *progress* ([`Progress`] and the CPU of its
+/// thread) and given up on only when it makes none for `stall`. Then the thread is abandoned (it
+/// cannot be cancelled) and the caller gets [`Stalled::NoAnswer`]; after two abandoned calls that
+/// have not returned, new ones get [`Stalled::Busy`] at once. Off Windows the call runs directly.
+pub fn run_watched<T, F>(stall: std::time::Duration, f: F) -> Result<T, Stalled>
+where
+    T: Send + 'static,
+    F: FnOnce(&Progress) -> T + Send + 'static,
+{
+    #[cfg(windows)]
+    {
+        watched::run(stall, f)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = stall;
+        Ok(f(&Progress::default()))
+    }
+}
+
+#[cfg(windows)]
+mod watched {
+    use std::os::windows::io::AsRawHandle;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::time::{Duration, Instant};
+
+    use super::{Progress, StallWatch, Stalled};
+
+    /// Abandoned calls that have not returned.
+    static STUCK: AtomicUsize = AtomicUsize::new(0);
+    const MAX_STUCK: usize = 2;
+    const LOOK_EVERY: Duration = Duration::from_millis(500);
+
+    /// CPU cycles the thread behind `handle` has used, 0 when they cannot be read.
+    #[allow(unsafe_code)]
+    fn cycles_of(handle: std::os::windows::io::RawHandle) -> u64 {
+        let mut cycles = 0_u64;
+        // SAFETY: `handle` is the live thread handle of a `JoinHandle` this function still
+        // holds; `cycles` is a valid out pointer for the call.
+        let ok = unsafe {
+            windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime(
+                handle.cast(),
+                &raw mut cycles,
+            )
+        };
+        if ok == 0 { 0 } else { cycles }
+    }
+
+    pub fn run<T, F>(stall: Duration, f: F) -> Result<T, Stalled>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Progress) -> T + Send + 'static,
+    {
+        if STUCK.load(Ordering::Relaxed) >= MAX_STUCK {
+            return Err(Stalled::Busy);
+        }
+        let progress = Progress::default();
+        let theirs = progress.clone();
+        let abandoned = Arc::new(AtomicBool::new(false));
+        let their_flag = Arc::clone(&abandoned);
+        let (send, receive) = channel();
+        let spawned = std::thread::Builder::new()
+            .name("com-worker".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&theirs)));
+                if their_flag.swap(true, Ordering::AcqRel) {
+                    // The caller gave up on this call while it ran; it is not stuck any more.
+                    STUCK.fetch_sub(1, Ordering::Relaxed);
+                    tracing::info!("a Recycle Bin call that had stalled returned");
+                }
+                let _ = send.send(result);
+            });
+        let handle = match spawned {
+            Ok(handle) => handle,
+            Err(error) => {
+                tracing::warn!("could not start a COM worker thread: {error}");
+                return Err(Stalled::Busy);
+            }
+        };
+        let raw = handle.as_raw_handle();
+        let mut watch = StallWatch::new(Instant::now(), stall);
+        loop {
+            match receive.recv_timeout(LOOK_EVERY) {
+                Ok(Ok(value)) => return Ok(value),
+                Ok(Err(payload)) => std::panic::resume_unwind(payload),
+                Err(RecvTimeoutError::Disconnected) => return Err(Stalled::NoAnswer),
+                Err(RecvTimeoutError::Timeout) => {
+                    if watch.stalled(Instant::now(), progress.ticks(), cycles_of(raw)) {
+                        // `swap` returns false when the thread has not finished: then it is
+                        // abandoned and counted; true means it finished in this instant.
+                        if abandoned.swap(true, Ordering::AcqRel) {
+                            return match receive.recv() {
+                                Ok(Ok(value)) => Ok(value),
+                                Ok(Err(payload)) => std::panic::resume_unwind(payload),
+                                Err(_) => Err(Stalled::NoAnswer),
+                            };
+                        }
+                        STUCK.fetch_add(1, Ordering::Relaxed);
+                        tracing::warn!(
+                            "a Recycle Bin call made no progress for {} s; abandoned",
+                            stall.as_secs()
+                        );
+                        return Err(Stalled::NoAnswer);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Puts the current thread in the multithreaded COM apartment for the guard's life.
 ///
 /// For a long-lived thread that does not pump messages but calls a library that would otherwise
@@ -106,7 +312,45 @@ impl Drop for Mta {
 
 #[cfg(test)]
 mod tests {
-    use super::run;
+    use super::{Progress, StallWatch, run, run_watched};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_call_with_no_ticks_and_no_cycles_stalls_but_either_keeps_it_alive() {
+        let t0 = Instant::now();
+        let mut watch = StallWatch::new(t0, Duration::from_secs(90));
+        assert!(!watch.stalled(t0 + Duration::from_secs(60), 0, 0));
+        // A tick at 80 s restarts the clock.
+        assert!(!watch.stalled(t0 + Duration::from_secs(80), 1, 0));
+        assert!(!watch.stalled(t0 + Duration::from_secs(150), 1, 100));
+        // Cycles spent at 160 s restart it again.
+        assert!(!watch.stalled(t0 + Duration::from_secs(160), 1, 50_000_000));
+        assert!(!watch.stalled(t0 + Duration::from_secs(240), 1, 50_000_100));
+        assert!(watch.stalled(t0 + Duration::from_secs(251), 1, 50_000_100));
+    }
+
+    #[test]
+    fn a_call_that_ticks_is_never_cut_off_and_one_that_idles_is() {
+        // Works for 3 s in 100 ms steps against a 1 s stall limit: ticking keeps it alive.
+        let done = run_watched(Duration::from_secs(1), |progress: &Progress| {
+            for _ in 0..30 {
+                std::thread::sleep(Duration::from_millis(100));
+                progress.tick();
+            }
+            7
+        });
+        assert_eq!(done, Ok(7));
+        // Sleeps without ticking or computing: stalled on Windows, where it is bounded.
+        let idle = run_watched(Duration::from_secs(1), |_: &Progress| {
+            std::thread::sleep(Duration::from_secs(4));
+            8
+        });
+        if cfg!(windows) {
+            assert_eq!(idle, Err(super::Stalled::NoAnswer));
+        } else {
+            assert_eq!(idle, Ok(8));
+        }
+    }
 
     /// What cpal does on the audio thread (a single-threaded `CoInitializeEx`) must be refused
     /// once the thread is in the multithreaded apartment, so no apartment window is made.

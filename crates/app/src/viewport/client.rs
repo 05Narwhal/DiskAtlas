@@ -514,9 +514,9 @@ impl Session {
                 let bgra = link
                     .frames
                     .as_ref()
-                    .and_then(|f| f.read(need))
-                    .ok_or_else(|| Attempt::Died("the frame is outside its file".into()))?
-                    .to_vec();
+                    .ok_or_else(|| Attempt::Died("no frame file".into()))?
+                    .copy_out(need)
+                    .map_err(|e| Attempt::Died(format!("the frame file is unreadable ({e})")))?;
                 Ok(Frame {
                     width,
                     height,

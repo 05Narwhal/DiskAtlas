@@ -811,11 +811,16 @@ impl Search {
         self.scoped_serial += 1;
         let serial = self.scoped_serial;
         let cancel = Arc::new(AtomicBool::new(false));
+        // A folder on a share or an optical drive can hang inside the walk: it stops waiting
+        // after a while instead of holding a worker for ever (Y5 S2b).
+        let hang_prone = self.sources.read(cx).is_hang_prone(source);
         let mut scoped = ScopedSearch::new(source, folder.clone(), serial, Arc::clone(&cancel));
         scoped._task = Some(cx.spawn(async move |this, cx| {
             let built = cx
                 .background_executor()
-                .spawn(async move { build_scoped(&folder, &root_name, &names, &cancel) })
+                .spawn(
+                    async move { build_scoped(&folder, &root_name, &names, &cancel, hang_prone) },
+                )
                 .await;
             this.update(cx, |this, cx| this.scoped_walked(serial, built, cx))
                 .ok();

@@ -472,8 +472,28 @@ fn run_plan(plan: Plan, cancel: &AtomicBool, sender: &async_channel::Sender<Mess
             if let Some(saved) = load_saved(&root) {
                 sender.try_send(Message::Cached(key.clone(), saved)).ok();
             }
-            let space = disk_atlas_lib::io::space::volume_space(&root);
-            let skip = space.is_none() || is_network_drive(&root);
+            // The volume's space and its drive type read the drive: on a dead share they hang.
+            // They run on the network pool with a limit (Y5 S2b), so a hung drive costs this
+            // volume its numbers and no worker of the shared executor.
+            let probed = {
+                let probe_root = root.clone();
+                crate::platform::guarded::run(
+                    crate::platform::guarded::Class::Network,
+                    crate::platform::guarded::NETWORK_LIMIT,
+                    move || {
+                        (
+                            disk_atlas_lib::io::space::volume_space(&probe_root),
+                            is_network_drive(&probe_root),
+                        )
+                    },
+                )
+                .done()
+            };
+            let Some((space, network)) = probed else {
+                sender.try_send(Message::Unreadable(key, None)).ok();
+                return;
+            };
+            let skip = space.is_none() || network;
             if skip {
                 let used_free = space.map(|(total, free)| unreadable(total, free));
                 sender.try_send(Message::Unreadable(key, used_free)).ok();

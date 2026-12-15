@@ -271,16 +271,29 @@ type Picked = Vec<trash::TrashItem>;
 
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn restore_picked(chosen: Picked) -> Result<(), String> {
-    crate::platform::com_thread::run(|| {
-        trash::os_limited::restore_all(chosen).map_err(|error| error.to_string())
+    use crate::platform::com_thread::{STALL_LIMIT, run_watched};
+    run_watched(STALL_LIMIT, move |progress| {
+        let mut chosen = chosen;
+        while !chosen.is_empty() {
+            let rest = chosen.split_off(chosen.len().min(64));
+            trash::os_limited::restore_all(chosen).map_err(|error| error.to_string())?;
+            progress.tick();
+            chosen = rest;
+        }
+        Ok(())
     })
+    .map_err(|stalled| stalled.to_string())?
 }
 
 /// The newest bin entry of each of `originals`: chosen before anything else is binned, so a
 /// file binned later under the same path is not mistaken for it.
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn pick(originals: &[PathBuf]) -> Result<Picked, String> {
-    crate::platform::com_thread::run(|| pick_inner(originals))
+    let originals = originals.to_vec();
+    crate::platform::com_thread::run_watched(crate::platform::com_thread::STALL_LIMIT, move |_| {
+        pick_inner(&originals)
+    })
+    .map_err(|stalled| stalled.to_string())?
 }
 
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]

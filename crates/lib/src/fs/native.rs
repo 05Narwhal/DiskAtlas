@@ -164,7 +164,13 @@ pub struct NativeFs {
     /// Scan workers run in background mode ([`Background`]); on by default.
     /// Per handle, not shared, so a clone can differ.
     background_scan: bool,
+    /// How long a scan may go without a folder's listing arriving before it gives up (Y5 S2b);
+    /// `None` waits for ever, as a local disk's scan does.
+    scan_stall: Option<std::time::Duration>,
 }
+
+/// How long a scan of a network share or an optical drive may wait for the next folder.
+pub const REMOTE_SCAN_STALL: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl NativeFs {
     /// `root` becomes the top folder; `name` is what [`FileSystem::info`]
@@ -196,7 +202,19 @@ impl NativeFs {
                 table: RwLock::new(Table::new()),
             }),
             background_scan: true,
+            scan_stall: None,
         })
+    }
+
+    /// Makes [`FileSystem::scan`] on this handle give up with a `TimedOut` error when no folder's
+    /// listing arrives for `stall`. For a network share or an optical drive, where one `read_dir`
+    /// can hang for ever: the scan's workers then run detached, are told to stop, and are
+    /// abandoned (at most [`MAX_STUCK_SCAN_WORKERS`] of them are ever left hung; past that a new
+    /// scan refuses to start). A local disk's scan keeps the default, which never gives up.
+    #[must_use]
+    pub fn with_scan_stall(mut self, stall: std::time::Duration) -> Self {
+        self.scan_stall = Some(stall);
+        self
     }
 
     /// Makes [`FileSystem::scan`] on this handle run its workers at normal
@@ -467,7 +485,12 @@ impl FileSystem for NativeFs {
     /// Names are reported as listings report them (lossy UTF-8); folders are
     /// still entered through their real host names.
     fn scan(&self, visit: &mut dyn FnMut(ScanEntry<'_>) -> ControlFlow<()>) -> Result<ScanSummary> {
-        scan_tree(&self.inner.root_path, self.background_scan, visit)
+        match self.scan_stall {
+            Some(stall) => {
+                scan_tree_guarded(&self.inner.root_path, self.background_scan, stall, visit)
+            }
+            None => scan_tree(&self.inner.root_path, self.background_scan, visit),
+        }
     }
 }
 
@@ -585,6 +608,11 @@ fn list_folder(shared: &Shared, token: u64, path: &Path) -> (Batch, Vec<(u64, Pa
         overflow: false,
     };
     let mut found = Vec::new();
+    // A test folder that stands for a share whose `read_dir` does not return for a while.
+    #[cfg(test)]
+    if path.ends_with("da-hang-test") {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    }
     let Ok(listing) = std::fs::read_dir(path) else {
         batch.skipped = 1;
         return (batch, found);
@@ -747,6 +775,122 @@ fn scan_tree(
         }
         Ok(ids.summary)
     })
+}
+
+/// Scan workers that were abandoned and have not returned from their host call yet.
+static STUCK_SCAN_WORKERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The most scan workers left hung by abandoned scans; past it a guarded scan refuses to start,
+/// so a dead share cannot make the app grow threads without bound.
+pub const MAX_STUCK_SCAN_WORKERS: usize = 16;
+
+/// Counts a guarded worker as hung once its scan has been abandoned, until it returns.
+struct StuckCount<'a> {
+    abandoned: &'a AtomicBool,
+}
+
+impl Drop for StuckCount<'_> {
+    fn drop(&mut self) {
+        // `swap` is the hand-over between "the scan abandoned me" and "I returned": whichever
+        // runs second finds the other's mark and settles the count.
+        if self.abandoned.swap(true, Ordering::AcqRel) {
+            STUCK_SCAN_WORKERS.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// [`scan_tree`] for a path whose `read_dir` can hang (a dead share, a drive without media).
+///
+/// The workers are detached threads that own what they use, so the calling thread can stop
+/// waiting: when no folder's batch arrives for `stall` it halts the workers, abandons the ones
+/// still inside a host call and fails with `TimedOut`. `visit` still only runs on the calling
+/// thread. Few workers (at most 4): a share does not list faster for more threads.
+fn scan_tree_guarded(
+    root: &Path,
+    background: bool,
+    stall: std::time::Duration,
+    visit: &mut dyn FnMut(ScanEntry<'_>) -> ControlFlow<()>,
+) -> Result<ScanSummary> {
+    let timed_out = |what: &'static str| {
+        Error::io(
+            IoContext::Path {
+                op: what,
+                path: root.to_path_buf(),
+            },
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the folder did not answer; Disk Atlas stopped waiting",
+            ),
+        )
+    };
+    if STUCK_SCAN_WORKERS.load(Ordering::Acquire) >= MAX_STUCK_SCAN_WORKERS {
+        return Err(timed_out("scanning"));
+    }
+    let workers = scan_workers().min(4);
+    let shared = Arc::new(Shared {
+        work: Mutex::new(Work {
+            queue: VecDeque::from([(0, root.to_path_buf())]),
+            pending: 1,
+        }),
+        wake: Condvar::new(),
+        stop: AtomicBool::new(false),
+        folders: AtomicU64::new(1),
+        next_token: AtomicU64::new(1),
+    });
+    let _halt = HaltOnDropArc(Arc::clone(&shared));
+    let (tx, rx) = sync_channel::<Batch>(workers.saturating_mul(4));
+    // Per started worker: set once when it returns or is abandoned, whichever happens first.
+    let mut spawned: Vec<Arc<AtomicBool>> = Vec::new();
+    for n in 0..workers {
+        let (tx, shared) = (tx.clone(), Arc::clone(&shared));
+        let mark = Arc::new(AtomicBool::new(false));
+        let theirs = Arc::clone(&mark);
+        let started = std::thread::Builder::new()
+            .name(format!("scan-{n}"))
+            .spawn(move || {
+                let _count = StuckCount { abandoned: &theirs };
+                worker(&shared, &tx, background);
+            });
+        if started.is_ok() {
+            spawned.push(mark);
+        }
+    }
+    drop(tx);
+    if spawned.is_empty() {
+        return Err(timed_out("starting a scan of"));
+    }
+    let mut ids = Ids::new();
+    loop {
+        match rx.recv_timeout(stall) {
+            Ok(batch) => match ids.take(&batch, visit) {
+                Ok(flow) if flow.is_break() => break Ok(ids.summary),
+                Ok(_) => {}
+                Err(error) => break Err(error),
+            },
+            // Every worker finished: the scan is complete.
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Ok(ids.summary),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                shared.halt();
+                // Abandon the workers still inside a host call: each one found unmarked now
+                // counts as hung until it returns and settles the count itself.
+                for mark in &spawned {
+                    if !mark.swap(true, Ordering::AcqRel) {
+                        STUCK_SCAN_WORKERS.fetch_add(1, Ordering::AcqRel);
+                    }
+                }
+                break Err(timed_out("scanning"));
+            }
+        }
+    }
+}
+
+/// Stops the workers of a guarded scan when it drops, whichever way the scan ends.
+struct HaltOnDropArc(Arc<Shared>);
+
+impl Drop for HaltOnDropArc {
+    fn drop(&mut self) {
+        self.0.halt();
+    }
 }
 
 /// Hands out scan ids on the calling thread as batches arrive.
@@ -1575,6 +1719,48 @@ mod tests {
 
     fn table_len(fs: &NativeFs) -> usize {
         fs.inner.read().nodes.len()
+    }
+
+    #[test]
+    fn a_guarded_scan_gives_the_same_entries_and_a_hung_folder_times_out_and_settles() {
+        use std::time::{Duration, Instant};
+        let (dir, plain) = fixture();
+        let want = scan_all(&plain, usize::MAX).1;
+        // A scan that is not stuck is the ordinary scan.
+        let guarded = NativeFs::new(&dir.0, "G")
+            .unwrap()
+            .with_scan_stall(Duration::from_secs(20));
+        assert_eq!(scan_all(&guarded, usize::MAX).1, want);
+
+        // A folder whose listing does not return: the scan gives up after the stall, the caller
+        // is not held for the whole hang, and the hung worker is counted until it returns.
+        std::fs::create_dir(dir.0.join("da-hang-test")).unwrap();
+        let hung = NativeFs::new(&dir.0, "H")
+            .unwrap()
+            .with_scan_stall(Duration::from_millis(250));
+        let begun = Instant::now();
+        let error = hung
+            .scan(&mut |_| ControlFlow::Continue(()))
+            .expect_err("the hung folder must stop the scan");
+        assert!(
+            begun.elapsed() < Duration::from_millis(1200),
+            "gave up after the stall, not after the hang: {:?}",
+            begun.elapsed()
+        );
+        assert!(
+            format!("{error:?}").contains("TimedOut"),
+            "the error says the folder timed out: {error:?}"
+        );
+        assert!(STUCK_SCAN_WORKERS.load(Ordering::Acquire) >= 1);
+        // The abandoned worker returns by itself and the count settles.
+        let settled = Instant::now();
+        while STUCK_SCAN_WORKERS.load(Ordering::Acquire) != 0 {
+            assert!(
+                settled.elapsed() < Duration::from_secs(10),
+                "count never settled"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

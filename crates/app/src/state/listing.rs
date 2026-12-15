@@ -2501,28 +2501,24 @@ impl Listing {
         // A folder on a network share or an optical drive can hang inside the OS call: it is read
         // on a pool of its own with a deadline (Y5 S1), so a dead share leaves the shared
         // executor and the other folders alone and this one says "not responding".
-        let guarded = self.sources.read(cx).is_hang_prone(location.source());
+        let guarded = self.sources.read(cx).hang_class(location.source());
         // Replacing the task drops the old one, and its stream with it.
         self.load_task = Some(cx.spawn(async move |this, cx| {
             let mut loader = Loader::new(fs, dir, sort).with_sizes(table).with_rule(rule);
             let mut order: Arc<[u32]> = Arc::from([]);
             loop {
-                use crate::platform::guarded::{Class, NETWORK_LIMIT, Outcome as Guard};
+                use crate::platform::guarded::Outcome as Guard;
                 let (back, step) = match cx
                     .background_executor()
                     .spawn_caught("folder listing", async move {
-                        if !guarded {
+                        let Some((class, limit)) = guarded else {
                             let step = loader.step();
                             return Ok((loader, step));
-                        }
-                        match crate::platform::guarded::run(
-                            Class::Network,
-                            NETWORK_LIMIT,
-                            move || {
-                                let step = loader.step();
-                                (loader, step)
-                            },
-                        ) {
+                        };
+                        match crate::platform::guarded::run(class, limit, move || {
+                            let step = loader.step();
+                            (loader, step)
+                        }) {
                             Guard::Done(done) => Ok(done),
                             // The loader went with the hung call: the folder is not answering.
                             Guard::TimedOut | Guard::Busy => Err(io::ErrorKind::TimedOut),

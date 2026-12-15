@@ -1628,18 +1628,30 @@ struct Probed {
 
 /// Opens a host root the engine listed, keeping whether it is a local volume.
 fn probe_root(root: &native::HostRoot) -> Option<Probed> {
-    let mut probed = probe(root.path.clone(), root.label.clone())?;
-    probed.remote = root.kind == native::HostRootKind::Remote;
+    // A network share or an optical drive: a scan of it gives up when a folder does not answer,
+    // instead of holding its workers for ever (Y5 S2b).
+    let remote = root.kind == native::HostRootKind::Remote;
+    let mut probed = probe_with(root.path.clone(), root.label.clone(), remote)?;
+    probed.remote = remote;
     Some(probed)
 }
 
 /// Opens one host root, or logs why it was skipped.
 fn probe(path: PathBuf, label: String) -> Option<Probed> {
+    probe_with(path, label, false)
+}
+
+/// [`probe`], with a scan that gives up on a folder that never answers when `stall` is set.
+fn probe_with(path: PathBuf, label: String, stall: bool) -> Option<Probed> {
     match NativeFs::new(path.clone(), label.clone()) {
         Ok(fs) => Some(Probed {
             path,
             label,
-            fs: Arc::new(fs),
+            fs: if stall {
+                Arc::new(fs.with_scan_stall(native::REMOTE_SCAN_STALL))
+            } else {
+                Arc::new(fs)
+            },
             remote: false,
         }),
         Err(error) => {
@@ -2089,7 +2101,17 @@ impl Sources {
                     let dir = crate::state::search::cache_sibling("archives");
                     let polled = cx
                         .background_executor()
-                        .spawn(async move { wpd_poll(&known, &cell, dir, cache_bytes) })
+                        .spawn(async move {
+                            // Listing and opening devices calls into WPD, which hangs for a
+                            // device unplugged mid-call: its own pool, with a limit (Y5 S2b).
+                            crate::platform::guarded::run(
+                                crate::platform::guarded::Class::Device,
+                                crate::platform::guarded::DEVICE_POLL_LIMIT,
+                                move || wpd_poll(&known, &cell, dir, cache_bytes),
+                            )
+                            .done()
+                            .flatten()
+                        })
                         .await;
                     let applied = this.update(cx, |this, cx| this.wpd_apply(polled, cx));
                     if applied.is_err() {
@@ -2117,7 +2139,23 @@ impl Sources {
                     let dir = crate::state::search::cache_sibling("archives");
                     let polled = cx
                         .background_executor()
-                        .spawn(async move { ios_poll(&known, names, &cell, dir, cache_bytes) })
+                        .spawn(async move {
+                            // The names the poll learned go with a poll that hangs: keep a copy
+                            // for the next one.
+                            let spare = names.clone();
+                            crate::platform::guarded::run(
+                                crate::platform::guarded::Class::Device,
+                                crate::platform::guarded::DEVICE_POLL_LIMIT,
+                                move || ios_poll(&known, names, &cell, dir, cache_bytes),
+                            )
+                            .done()
+                            .unwrap_or_else(|| IosPolled {
+                                names: spare,
+                                outcome: IosOutcome::Failed(
+                                    "The device service did not answer".to_owned(),
+                                ),
+                            })
+                        })
                         .await;
                     let applied = this.update(cx, |this, cx| this.ios_apply(polled, cx));
                     if applied.is_err() {
@@ -2726,6 +2764,19 @@ impl Sources {
     pub fn is_hang_prone(&self, id: SourceId) -> bool {
         self.host_root(id)
             .is_some_and(|root| is_unc(root) || !on_local_drive(root, &self.remote_roots))
+    }
+
+    /// The pool a read of the source `id` must go through, with its limit: the network pool for
+    /// a share or an optical drive, the device pool for a phone or camera; `None` for a source
+    /// that cannot hang (Y5 S2b).
+    pub fn hang_class(&self, id: SourceId) -> Option<(crate::platform::guarded::Class, Duration)> {
+        use crate::platform::guarded::{Class, DEVICE_LIMIT, NETWORK_LIMIT};
+        if self.is_hang_prone(id) {
+            return Some((Class::Network, NETWORK_LIMIT));
+        }
+        self.source(id)
+            .is_some_and(|source| matches!(source.kind, SourceKind::Portable { .. }))
+            .then_some((Class::Device, DEVICE_LIMIT))
     }
 
     /// The label of the physical disk (its model) under the host root `id`, when the host mounts

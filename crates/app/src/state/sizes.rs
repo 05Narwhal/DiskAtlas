@@ -1044,10 +1044,24 @@ impl HostTrees {
             let made = cx
                 .background_executor()
                 .spawn(async move {
-                    if !network_ok && is_network_drive(&place) {
+                    // The drive type and the serial read the drive, which hangs when it is a dead
+                    // share: both run on the network pool with a limit (Y5 S2b). A drive that
+                    // does not answer gets no tree.
+                    let probe_place = place.clone();
+                    let (network, serial) = crate::platform::guarded::run(
+                        crate::platform::guarded::Class::Network,
+                        crate::platform::guarded::NETWORK_LIMIT,
+                        move || {
+                            (
+                                is_network_drive(&probe_place),
+                                crate::platform::volume::serial(&probe_place),
+                            )
+                        },
+                    )
+                    .done()?;
+                    if !network_ok && network {
                         return None;
                     }
-                    let serial = crate::platform::volume::serial(&place);
                     let sizes = Arc::new(HostSizes::new(
                         place.clone(),
                         Box::new(move || fanout.changed(source)),

@@ -130,10 +130,33 @@ mod system {
     use std::ffi::OsString;
 
     use super::{BinRow, BinSize, sort_newest};
-    use crate::platform::com_thread::run;
+    use crate::platform::com_thread::{Progress, STALL_LIMIT, run_watched};
+
+    /// Runs a bin call watched for progress (Y5 S2b): listing, restoring or emptying a big bin
+    /// can take long, so it is given up on only after [`STALL_LIMIT`] with no progress.
+    fn run<T: Send + 'static>(
+        work: impl FnOnce(&Progress) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        run_watched(STALL_LIMIT, work).map_err(|stalled| stalled.to_string())?
+    }
+
+    /// `purge_all` or `restore_all` in chunks, one tick per chunk.
+    fn in_chunks(
+        mut items: Vec<trash::TrashItem>,
+        progress: &Progress,
+        act: fn(Vec<trash::TrashItem>) -> Result<(), trash::Error>,
+    ) -> Result<(), String> {
+        while !items.is_empty() {
+            let rest = items.split_off(items.len().min(64));
+            act(items).map_err(|error| error.to_string())?;
+            progress.tick();
+            items = rest;
+        }
+        Ok(())
+    }
 
     pub fn load() -> Result<Vec<BinRow>, String> {
-        run(load_inner)
+        run(|_| load_inner())
     }
 
     fn load_inner() -> Result<Vec<BinRow>, String> {
@@ -178,17 +201,27 @@ mod system {
     }
 
     pub fn restore(ids: &[OsString]) -> Result<(), String> {
-        run(|| trash::os_limited::restore_all(items_of(ids)?).map_err(|error| error.to_string()))
+        let ids = ids.to_vec();
+        run(move |progress| {
+            in_chunks(items_of(&ids)?, progress, |items| {
+                trash::os_limited::restore_all(items)
+            })
+        })
     }
 
     pub fn purge(ids: &[OsString]) -> Result<(), String> {
-        run(|| trash::os_limited::purge_all(items_of(ids)?).map_err(|error| error.to_string()))
+        let ids = ids.to_vec();
+        run(move |progress| {
+            in_chunks(items_of(&ids)?, progress, |items| {
+                trash::os_limited::purge_all(items)
+            })
+        })
     }
 
     pub fn empty() -> Result<(), String> {
-        run(|| {
+        run(|progress| {
             let all = trash::os_limited::list().map_err(|error| error.to_string())?;
-            trash::os_limited::purge_all(all).map_err(|error| error.to_string())
+            in_chunks(all, progress, trash::os_limited::purge_all)
         })
     }
 }

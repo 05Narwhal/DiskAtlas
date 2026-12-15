@@ -108,10 +108,15 @@ pub(super) fn build_scoped(
     root_name: &str,
     names: &[String],
     cancel: &AtomicBool,
+    hang_prone: bool,
 ) -> Result<Option<Index>> {
     let label = names.last().map_or(root_name, String::as_str);
+    let mut inner = NativeFs::new(folder, label)?.with_foreground_scan();
+    if hang_prone {
+        inner = inner.with_scan_stall(disk_atlas_lib::fs::native::REMOTE_SCAN_STALL);
+    }
     let fs = ScopedFs {
-        inner: NativeFs::new(folder, label)?.with_foreground_scan(),
+        inner,
         root_name: root_name.to_owned(),
         names: names.to_vec(),
     };

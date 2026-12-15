@@ -294,10 +294,35 @@ pub(crate) fn normal(path: &Path) -> PathBuf {
 }
 
 /// Moves `paths` to the Recycle Bin (Trash on macOS and Linux).
+///
+/// The items go in chunks, and the call is watched for progress instead of timed (Y5 S2b): a
+/// delete can legitimately take long (a big folder past the bin's size, a slow disk), so it is
+/// only given up on when a chunk makes no progress at all for [`com_thread::STALL_LIMIT`].
 pub fn trash(paths: &[HostPath]) -> Result<(), String> {
-    crate::platform::com_thread::run(|| {
-        trash::delete_all(paths.iter().map(HostPath::path)).map_err(|error| error.to_string())
+    /// Items sent to the bin in one call; a chunk done is a unit of progress.
+    const CHUNK: usize = 64;
+    let owned: Vec<PathBuf> = paths.iter().map(|item| item.path().to_path_buf()).collect();
+    crate::platform::com_thread::run_watched(
+        crate::platform::com_thread::STALL_LIMIT,
+        move |progress| {
+            for chunk in owned.chunks(CHUNK) {
+                trash::delete_all(chunk).map_err(|error| error.to_string())?;
+                progress.tick();
+            }
+            Ok(())
+        },
+    )
+    .map_err(|stalled| stalled.to_string())?
+}
+
+/// Sends one existing item to the Recycle Bin, watched for progress like [`trash`]; for the
+/// replace paths of a copy or move.
+pub(crate) fn trash_one(path: &Path) -> io::Result<()> {
+    let owned = path.to_path_buf();
+    crate::platform::com_thread::run_watched(crate::platform::com_thread::STALL_LIMIT, move |_| {
+        trash::delete(&owned).map_err(|error| io::Error::other(error.to_string()))
     })
+    .map_err(|stalled| io::Error::new(io::ErrorKind::TimedOut, stalled.to_string()))?
 }
 
 /// Deletes `paths` for good: files and links are unlinked, folders are removed with everything
@@ -526,8 +551,7 @@ fn settle_target(dir: &Path, name: &str, resolve: &Resolve) -> io::Result<Option
         Conflict::KeepBoth => Ok(Some(dir.join(unique_name(dir, name)))),
         Conflict::Replace => {
             resolve.guard_replace(&target)?;
-            crate::platform::com_thread::run(|| trash::delete(&target))
-                .map_err(|error| io::Error::other(error.to_string()))?;
+            trash_one(&target)?;
             Ok(Some(target))
         }
     }

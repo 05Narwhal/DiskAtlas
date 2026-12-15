@@ -258,8 +258,7 @@ fn place(
 ) -> io::Result<()> {
     ask(watch, Copying::Between)?;
     if let Some(old) = bin {
-        crate::platform::com_thread::run(|| trash::delete(old))
-            .map_err(|error| io::Error::other(error.to_string()))?;
+        super::trash_one(old)?;
         // The old file is in the bin now: undo must bring it back. A stop here is ignored; the
         // next step asks again.
         let _ = watch(Copying::Replaced(old));

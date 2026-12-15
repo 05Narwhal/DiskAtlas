@@ -278,6 +278,19 @@ impl Sheet {
         }
     }
 
+    /// Marks every section still loading as failed with `reason`, for a drive that does not
+    /// answer (Y5 S2b); sections already read keep what they show.
+    pub fn fail_loading(&mut self, generation: u64, reason: &SharedString) {
+        if generation != self.generation {
+            return;
+        }
+        for (_, slot) in &mut self.sections {
+            if matches!(slot, SectionState::Loading) {
+                *slot = SectionState::Failed(reason.clone());
+            }
+        }
+    }
+
     /// Applies `results`, then makes every section of `covers` that they did not mention `Absent`:
     /// a loader that builds several sections at once has nothing for the rest.
     pub fn settle(
@@ -1440,13 +1453,41 @@ impl Properties {
         then: impl FnOnce(&mut Self, T, u64, &mut Context<Self>) + 'static,
     ) {
         let generation = self.sheet.generation;
+        // A place on a network share or an optical drive can hang inside the OS call: its
+        // sections are read on the network pool with a limit (Y5 S2b), so a dead share leaves
+        // the shared executor alone and the sections say it is not answering.
+        let guarded = self
+            .target
+            .source()
+            .is_some_and(|source| self.env.sources.read(cx).is_hang_prone(source));
         let task = cx.spawn(async move |this, cx| {
             // A section whose reader panics stays empty; the panic is logged, not fatal.
-            let Some(value) = cx
+            let Some(read) = cx
                 .background_executor()
-                .spawn_caught("properties section", async move { work() })
+                .spawn_caught("properties section", async move {
+                    if !guarded {
+                        return Some(work());
+                    }
+                    crate::platform::guarded::run(
+                        crate::platform::guarded::Class::Network,
+                        crate::platform::guarded::NETWORK_LIMIT,
+                        work,
+                    )
+                    .done()
+                })
                 .await
             else {
+                return;
+            };
+            let Some(value) = read else {
+                this.update(cx, |this, cx| {
+                    let reason = SharedString::from(
+                        "This place is not answering. Check the connection and open Properties again.",
+                    );
+                    this.sheet.fail_loading(generation, &reason);
+                    cx.notify();
+                })
+                .ok();
                 return;
             };
             this.update(cx, |this, cx| {

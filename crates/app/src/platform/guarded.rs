@@ -76,6 +76,9 @@ pub enum Class {
     /// Paths on a network share or an optical drive (UNC, mapped drives, NFS, a drive that
     /// spins up and may never answer without media).
     Network,
+    /// Phones and cameras (WPD/MTP, the Apple service): a device unplugged mid-call leaves the
+    /// call hanging (Y5 S2b).
+    Device,
 }
 
 impl Class {
@@ -83,9 +86,11 @@ impl Class {
     pub fn pool(self) -> &'static Pool {
         static SHELL: Pool = Pool::new("shell", 8);
         static NETWORK: Pool = Pool::new("network", 4);
+        static DEVICE: Pool = Pool::new("device", 6);
         match self {
             Self::Shell => &SHELL,
             Self::Network => &NETWORK,
+            Self::Device => &DEVICE,
         }
     }
 }
@@ -98,6 +103,13 @@ pub const DECODE_LIMIT: Duration = Duration::from_secs(30);
 
 /// How long a call on a network path may take before the folder shows "not responding".
 pub const NETWORK_LIMIT: Duration = Duration::from_secs(15);
+
+/// How long a listing step on a phone or camera may take before the folder shows "not
+/// responding".
+pub const DEVICE_LIMIT: Duration = Duration::from_secs(20);
+
+/// How long one poll of the portable devices (listing them and opening new ones) may take.
+pub const DEVICE_POLL_LIMIT: Duration = Duration::from_secs(60);
 
 std::thread_local! {
     /// Set on the calling thread when a guarded call timed out or found its pool busy.
