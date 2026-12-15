@@ -11,7 +11,9 @@
 **Checks**: `cargo test -p disk-atlas --bin disk-atlas` 1492 passed; `search::order` tests passed; clippy `-D warnings` on both crates clean; fmt clean. New tests: mixed default sort, saved folders-first, mixed prefix search, menu items.
 **Screenshots** (scratch profile `X:\disk-atlas-testing\profiles\y5-q`, `X:\disk-atlas-testing\y5-q\s1-s3.png`): dark only; mixed order, the Sort menu and Folders first on checked. Not done: light shots, the Settings row and the Transfers window mode, a window-mode copy.
 
-**Open**
-- Light-theme shots and driving "Transfers window" mode.
-- Settings window row not seen on screen.
-- The app has no `DISK_ATLAS_INSTANCE`; the scratch profile was made by setting APPDATA and LOCALAPPDATA.
+**Open.**
+- Light-theme screenshots of the Sort menu, the header separators and the folders-first list: unverified, owner Q (next Q session, or Julian at the end-of-Y5 check).
+- Settings row "Show copies and moves" not seen on screen, and "Transfers window" mode (window opens by itself, bar hidden) not driven with a real copy: unverified, owner Q.
+- Header hairline is faint in dark; a contrast check in both themes belongs with the light shots: owner Q.
+- No `DISK_ATLAS_INSTANCE` in the app: scratch profiles use APPDATA and LOCALAPPDATA; the Rules' wording is wrong: owner lead.
+- After the rebase onto S1 only `cargo check --tests` was run, not the tests or clippy again: owner Q.
