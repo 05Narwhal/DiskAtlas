@@ -25,6 +25,8 @@ emulated-burner = ["disk-atlas-lib/emulated-burner"]
 [dependencies]
 gpui.workspace = true
 disk-atlas-lib.workspace = true
+# Hop: device-to-device transfer (Y5 H3).
+atlas-hop.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 tracing.workspace = true

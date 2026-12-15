@@ -84,6 +84,14 @@ fn buttons_of(state: RowState, has_details: bool) -> &'static [RowButton] {
     }
 }
 
+/// The buttons of `row`: a Hop transfer cannot be paused (the other device is waiting on it).
+fn buttons_for(row: &crate::state::transfers::Row) -> &'static [RowButton] {
+    if matches!(row.kind, Kind::Send | Kind::Receive) && row.state == RowState::Running {
+        return &[RowButton::Cancel];
+    }
+    buttons_of(row.state, row.details.is_some())
+}
+
 /// The height of the window's content (its title bar included) for `rows` rows, `expanded` of
 /// them with their details open. Past the height of the most rows shown, the list scrolls.
 fn window_height(rows: usize, expanded: usize) -> Pixels {
@@ -101,6 +109,7 @@ fn kind_icon(kind: Kind) -> Icon {
         Kind::Compress => Icon::Compress,
         Kind::CopyIn => Icon::Phone,
         Kind::Permissions => Icon::Properties,
+        Kind::Send | Kind::Receive => Icon::Share,
     }
 }
 
@@ -307,9 +316,7 @@ impl TransfersWindow {
                     .is_some_and(|slot| {
                         !self.rows.iter().any(|row| {
                             row.id == *id
-                                && buttons_of(row.state, row.details.is_some())
-                                    .iter()
-                                    .any(|button| button.slot() == slot)
+                                && buttons_for(row).iter().any(|button| button.slot() == slot)
                         })
                     })
             });
@@ -533,7 +540,7 @@ impl TransfersWindow {
             .items_center()
             .gap(space::S4)
             .child(status_line);
-        for &button in buttons_of(row.state, row.details.is_some()) {
+        for &button in buttons_for(row) {
             bottom = bottom.child(self.button(id, button, view, colors, cx));
         }
         if row.state == RowState::Done {

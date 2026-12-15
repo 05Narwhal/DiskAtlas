@@ -110,6 +110,10 @@ impl Shared {
         });
         crate::views::transfers_window::watch(&transfers, cx);
         crate::state::file_clipboard::init(&sources, &transfers, cx);
+        // Hop (Y5 H3). A test workspace without settings has none.
+        if cx.has_global::<crate::state::settings::Settings>() {
+            crate::state::hop::Hop::init(transfers.clone(), cx);
+        }
         let shared = Self {
             index_store: cx.new(|cx| IndexStore::new(sources.clone(), cx)),
             host_trees: cx.new(|cx| HostTrees::new(sources.clone(), cx)),

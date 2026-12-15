@@ -2104,6 +2104,21 @@ impl Explorer {
         }
     }
 
+    /// "Send with Hop": the selected host files go to a paired device the user picks.
+    fn send_with_hop(&mut self, _: &context::SendWithHop, _: &mut Window, cx: &mut Context<Self>) {
+        let paths: Vec<std::path::PathBuf> = self
+            .selected_host_paths(cx)
+            .iter()
+            .map(|item| item.path().to_path_buf())
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        if let Some(hop) = crate::state::hop::Hop::shared(cx) {
+            hop.update(cx, |hop, cx| hop.choose_and_send(paths, cx));
+        }
+    }
+
     /// "Open with": the system chooser of apps for the file under the cursor.
     fn open_with(&mut self, _: &context::OpenWith, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = self.listing.read(cx).host_path_of_cursor(cx) {
@@ -6295,6 +6310,7 @@ impl Render for Explorer {
             .on_action(cx.listener(Self::open_menu))
             .on_action(cx.listener(Self::copy_folder_path))
             .on_action(cx.listener(Self::share))
+            .on_action(cx.listener(Self::send_with_hop))
             .on_action(cx.listener(Self::open_with))
             .on_action(cx.listener(Self::set_wallpaper))
             .on_action(cx.listener(|this, _: &context::RotateLeft, w, cx| this.rotate(-1, w, cx)))

@@ -499,6 +499,12 @@ fn rows_menu(
             );
         }
     }
+    // Hop sends host files to a paired device; the folder or file itself, as it is on disk.
+    if on_host && !in_search && state.built.host_operations {
+        place.push(
+            MenuItem::action("Send with Hop\u{2026}", context::SendWithHop).icon(Icon::Share),
+        );
+    }
     if single && on_host && first.is_some_and(|row| row.picture) {
         place.push(
             MenuItem::action("Set as desktop background", context::SetWallpaper)

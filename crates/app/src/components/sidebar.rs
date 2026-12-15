@@ -33,9 +33,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    AnimationExt, AnyElement, AnyView, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle,
-    FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Render,
-    RenderImage, SharedString, Stateful, Subscription, Transformation, Window, canvas, div,
+    AnimationExt, AnyElement, AnyView, App, ClipboardItem, Context, Div, ElementId, Entity,
+    FocusHandle, FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point,
+    Render, RenderImage, SharedString, Stateful, Subscription, Transformation, Window, canvas, div,
     prelude::*, px, radians, relative, svg,
 };
 
@@ -55,6 +55,7 @@ use crate::state::dnd::{DragPaths, DragPin, accept_drops};
 use crate::state::extras::{self, Extra};
 use crate::state::goto;
 use crate::state::history;
+use crate::state::hop::{Hop, Status as HopStatus};
 use crate::state::menus::{BUILT, DiskFacts, LockOffer, MenuState, MenuTarget, VolumeFacts, build};
 use crate::state::navigation::{Location, Navigation};
 use crate::state::order::SortSpec;
@@ -349,7 +350,7 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.observe_global::<crate::state::labels::LabelRevision>(|_, cx| cx.notify()),
             cx.observe(&sources, |_, _, cx| cx.notify()),
             cx.observe(&view, |_, _, cx| cx.notify()),
@@ -363,6 +364,9 @@ impl Sidebar {
                 cx.notify();
             }),
         ];
+        if let Some(hop) = Hop::shared(cx) {
+            subscriptions.push(cx.observe(&hop, |_, _, cx| cx.notify()));
+        }
         pins::first_run(cx);
         pins::migrate(cx);
         let mut this = Self {
@@ -2310,6 +2314,210 @@ impl Sidebar {
     /// This frame of `fold`'s opening or closing, `None` at rest.
     /// A heading over a column of rows.
     /// A section whose heading `header` may decorate (a menu on right click).
+    /// The Nearby section: this device's Hop state and the devices on the network.
+    fn nearby_section(&self, colors: &Colors, cx: &Context<Self>) -> Option<AnyElement> {
+        use crate::theme::Icon;
+        let hop = Hop::shared(cx)?;
+        let hop = hop.read(cx);
+        let mut rows: Vec<AnyElement> = Vec::new();
+        match hop.status() {
+            HopStatus::Off => rows.push(
+                Self::hop_row(
+                    ("sidebar-hop", 0),
+                    Icon::Network,
+                    "Turn on Hop".to_owned(),
+                    Some("Off".to_owned()),
+                    colors,
+                    Hop::turn_on,
+                )
+                .into_any_element(),
+            ),
+            HopStatus::Starting => rows.push(Self::hop_note("Starting\u{2026}".to_owned(), colors)),
+            HopStatus::Failed(why) => rows.push(Self::hop_note(why, colors)),
+            HopStatus::Running => {
+                let timing = motion::timing_for(motion::STANDARD, motion::reduced(cx));
+                for (index, device) in hop.nearby().iter().enumerate() {
+                    let detail = match &device.trusted {
+                        Some(trusted) if hop.needs_pairing_again(&trusted.fingerprint) => {
+                            Some("Pair again".to_owned())
+                        }
+                        Some(_) => None,
+                        None => Some("Pair".to_owned()),
+                    };
+                    let fingerprint = device.trusted.as_ref().map(|trusted| trusted.fingerprint);
+                    let again = fingerprint.is_some_and(|fp| hop.needs_pairing_again(&fp));
+                    let name = device.name.clone();
+                    let chosen = device.clone();
+                    let mut row = Self::hop_row(
+                        ("sidebar-hop-device", index),
+                        Icon::Network,
+                        device.name.clone(),
+                        detail,
+                        colors,
+                        move |cx| {
+                            let Some(hop) = Hop::shared(cx) else { return };
+                            hop.update(cx, |hop, cx| match fingerprint {
+                                Some(fp) if !again => hop.pick_and_send(fp, cx),
+                                Some(_) => hop.pair_again(&chosen, cx),
+                                None => hop.pair(&chosen, cx),
+                            });
+                        },
+                    );
+                    if let Some(fp) = fingerprint.filter(|_| !again) {
+                        // A right-click opens the device's choices; files dropped on it are sent.
+                        row = row
+                            .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                                let Some(hop) = Hop::shared(cx) else { return };
+                                let name = name.clone();
+                                hop.update(cx, |hop, cx| hop.device_menu(fp, name, cx));
+                            })
+                            .drag_over::<DragPaths>(|style, _, _, cx| {
+                                crate::state::dnd::drop_style(style, cx)
+                            })
+                            .drag_over::<gpui::ExternalPaths>(|style, _, _, cx| {
+                                crate::state::dnd::drop_style(style, cx)
+                            })
+                            .on_drop(move |dragged: &DragPaths, _, cx| {
+                                crate::state::drag_flight::note_drop();
+                                let paths = dragged
+                                    .get()
+                                    .iter()
+                                    .map(|item| item.path().to_path_buf())
+                                    .collect();
+                                if let Some(hop) = Hop::shared(cx) {
+                                    hop.update(cx, |hop, cx| hop.send(fp, paths, cx));
+                                }
+                            })
+                            .on_drop(move |dropped: &gpui::ExternalPaths, _, cx| {
+                                crate::state::drag_flight::note_drop();
+                                let paths = dropped.paths().to_vec();
+                                if let Some(hop) = Hop::shared(cx) {
+                                    hop.update(cx, |hop, cx| hop.send(fp, paths, cx));
+                                }
+                            });
+                    }
+                    // A device that shows up fades in.
+                    rows.push(
+                        div()
+                            .child(row)
+                            .with_animation(
+                                ("sidebar-hop-in", index),
+                                timing.animation(),
+                                |frame, delta| frame.opacity(delta),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                let pairing = match hop.pairing_left() {
+                    Some(left) => Self::hop_row(
+                        ("sidebar-hop", 1),
+                        Icon::Plus,
+                        "Visible for pairing".to_owned(),
+                        Some(format!(
+                            "{}:{:02}",
+                            left.as_secs() / 60,
+                            left.as_secs() % 60
+                        )),
+                        colors,
+                        |cx| {
+                            if let Some(hop) = Hop::shared(cx) {
+                                hop.update(cx, |hop, cx| hop.close_pairing(cx));
+                            }
+                        },
+                    ),
+                    None => Self::hop_row(
+                        ("sidebar-hop", 1),
+                        Icon::Plus,
+                        "Pair a new device".to_owned(),
+                        None,
+                        colors,
+                        |cx| {
+                            if let Some(hop) = Hop::shared(cx) {
+                                hop.update(cx, |hop, cx| hop.open_pairing(cx));
+                            }
+                        },
+                    ),
+                };
+                rows.push(pairing.into_any_element());
+                if hop.nearby().is_empty() {
+                    rows.push(Self::hop_note(
+                        if hop.public_network() {
+                            "Windows calls this network Public, so other devices cannot reach this one. Mark it Private in Windows network settings."
+                                .to_owned()
+                        } else {
+                            "No devices found. Open Disk Atlas on the other device and turn on Hop."
+                                .to_owned()
+                        },
+                        colors,
+                    ));
+                }
+            }
+        }
+        Some(Self::section_with("Nearby", rows, colors, |header| header).into_any_element())
+    }
+
+    /// A row of the Nearby section.
+    fn hop_row(
+        id: (&'static str, usize),
+        glyph: crate::theme::Icon,
+        name: String,
+        detail: Option<String>,
+        colors: &Colors,
+        on_click: impl Fn(&mut App) + 'static,
+    ) -> Stateful<Div> {
+        let (hover, pressed) = (colors.sidebar_hover, colors.field);
+        div()
+            .id(id)
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_none()
+            .h(Density::default().sidebar_row_height())
+            .pl(metrics::ROW_PADDING)
+            .pr(space::S8)
+            .gap(space::S8)
+            .rounded(radius::row())
+            .cursor_pointer()
+            .text_color(colors.ink)
+            .hover(move |style| style.bg(hover))
+            .active(move |style| style.bg(pressed))
+            .on_click(move |_, _, cx| on_click(cx))
+            .child(
+                gpui::svg()
+                    .path(glyph.path())
+                    .flex_none()
+                    .size(metrics::MENU_CHECK_WIDTH)
+                    .text_color(colors.ink2),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(SharedString::from(name)),
+            )
+            .when_some(detail, |row, detail| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .text_size(text::SMALL.size)
+                        .text_color(colors.ink3)
+                        .child(SharedString::from(detail)),
+                )
+            })
+    }
+
+    /// A line of explanation under the Nearby rows.
+    fn hop_note(text: String, colors: &Colors) -> AnyElement {
+        div()
+            .px(space::S8)
+            .py(space::S4)
+            .text_size(text::SMALL.size)
+            .text_color(colors.ink3)
+            .child(SharedString::from(text))
+            .into_any_element()
+    }
+
     fn section_with(
         title: &'static str,
         rows: Vec<AnyElement>,
@@ -3335,6 +3543,12 @@ impl Render for Sidebar {
         }
         if let Some(gap) = section_drag.and_then(|drag| drag.gap(reflow::END, &colors, now)) {
             list = list.child(gap);
+        }
+        // Nearby (Y5 H3): a plain section after the others until the section API of U4 is on `dev`.
+        if !self.editing
+            && let Some(nearby) = self.nearby_section(&colors, cx)
+        {
+            list = list.child(nearby);
         }
         if self.editing {
             list = list

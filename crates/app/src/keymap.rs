@@ -226,6 +226,8 @@ pub mod context {
             SortFoldersFirst,
             /// Share the selected files through the system's share sheet.
             Share,
+            /// Send the selected files to a paired device with Hop.
+            SendWithHop,
             /// Choose an app for the selected file.
             OpenWith,
             /// Use the selected picture as the desktop background.

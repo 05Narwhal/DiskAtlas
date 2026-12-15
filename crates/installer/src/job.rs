@@ -979,7 +979,11 @@ mod tests {
         assert!(win::is_elevated(), "run this elevated");
         run_firewall(&program, true).unwrap();
         run_firewall(&program, true).unwrap();
-        assert_eq!(hop_rules_for(&program), 1, "an add replaces, never duplicates");
+        assert_eq!(
+            hop_rules_for(&program),
+            1,
+            "an add replaces, never duplicates"
+        );
         run_firewall(&program, false).unwrap();
         assert_eq!(hop_rules_for(&program), 0);
         run_firewall(&program, false).unwrap();

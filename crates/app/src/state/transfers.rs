@@ -48,6 +48,7 @@ use gpui::{AnyWindowHandle, App, Context, EventEmitter, PathPromptOptions, Task}
 use super::archives::{ExtractMode, ExtractPlan, extract_plan};
 use super::drag_stage::Owed;
 use super::history::History;
+use super::hop_job::{HopEnd, HopWork, ReceiveWork, SendWork};
 use super::listing::Listing;
 use super::portable::{CopiedIn, CopyingIn, PortableWriter};
 use super::sources::SourceId;
@@ -100,6 +101,10 @@ pub enum Kind {
     CopyIn,
     /// A folder's permissions passed on to what is inside it (NTFS).
     Permissions,
+    /// Files sent to another device with Hop.
+    Send,
+    /// Files another device sent with Hop.
+    Receive,
 }
 
 impl Kind {
@@ -111,6 +116,8 @@ impl Kind {
             Self::Extract => "Extracted",
             Self::Compress => "Created",
             Self::Permissions => "Changed permissions in",
+            Self::Send => "Sent",
+            Self::Receive => "Received",
         }
     }
 
@@ -122,6 +129,8 @@ impl Kind {
             Self::Extract => "Extract stopped",
             Self::Compress => "Compress stopped",
             Self::Permissions => "Permission change stopped",
+            Self::Send => "Send stopped",
+            Self::Receive => "Receive stopped",
         }
     }
 
@@ -133,6 +142,8 @@ impl Kind {
             Self::Extract => "Extracting",
             Self::Compress => "Compressing",
             Self::Permissions => "Changing permissions in",
+            Self::Send => "Sending",
+            Self::Receive => "Receiving",
         }
     }
 
@@ -144,6 +155,8 @@ impl Kind {
             Self::Extract => "Starting the extract\u{2026}",
             Self::Compress => "Starting to compress\u{2026}",
             Self::Permissions => "Reading the folder\u{2026}",
+            Self::Send => "Connecting\u{2026}",
+            Self::Receive => "Starting to receive\u{2026}",
         }
     }
 }
@@ -518,6 +531,8 @@ pub fn failure_notice(kind: Kind, job: JobId, dest: &Path, error: &str) -> Notic
         Kind::CopyIn => format!("Could not copy to {}: {error}.", destination_label(dest)),
         Kind::Permissions => format!("Could not change the permissions: {error}."),
         Kind::Move => format!("Could not move to {}: {error}.", destination_label(dest)),
+        Kind::Send => format!("Could not send to {}: {error}.", destination_label(dest)),
+        Kind::Receive => format!("Could not receive: {error}."),
     };
     Notice {
         job,
@@ -754,6 +769,9 @@ const LEAVING_TICKS: u32 = 4;
 /// How often a paused job looks whether it may go on.
 const PAUSE_POLL: Duration = Duration::from_millis(50);
 
+/// How often a Hop job reads its transfer's counters.
+const HOP_POLL: Duration = Duration::from_millis(100);
+
 /// Which job something belongs to. Never reused in a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct JobId(pub u64);
@@ -829,6 +847,8 @@ pub enum Work {
         op: HostOp,
         conflict: Resolve,
     },
+    /// A Hop transfer with another device, either way (`hop_job.rs`).
+    Hop(HopWork),
 }
 
 impl Work {
@@ -844,6 +864,8 @@ impl Work {
                 op: HostOp::Move, ..
             } => Kind::Move,
             Self::Host { .. } => Kind::Copy,
+            Self::Hop(HopWork::Send(_)) => Kind::Send,
+            Self::Hop(HopWork::Receive(_)) => Kind::Receive,
         }
     }
 
@@ -857,6 +879,7 @@ impl Work {
                 sources, within, ..
             } => sources.len() + within.len(),
             Self::Host { items, .. } => items.len(),
+            Self::Hop(hop) => return hop.asked(),
         };
         count as u64
     }
@@ -867,7 +890,8 @@ impl Work {
             Self::Copy { .. }
             | Self::Stage { .. }
             | Self::Extract { .. }
-            | Self::Permissions { .. } => None,
+            | Self::Permissions { .. }
+            | Self::Hop(_) => None,
             Self::Compress { sources, .. } | Self::CopyIn { sources, .. } => {
                 sources.first().map(PathBuf::as_path)
             }
@@ -903,6 +927,10 @@ pub struct Spec {
 
 /// The devices `work` reads or writes. Reads only the text of the paths.
 fn devices_of(work: &Work, dest: &Path, place: Option<&Place>) -> Vec<String> {
+    // A Hop transfer waits for no disk: a receive is already running when it is queued.
+    if matches!(work, Work::Hop(_)) {
+        return Vec::new();
+    }
     let mut devices: Vec<String> = place
         .map(|place| place.device.clone())
         .into_iter()
@@ -924,6 +952,10 @@ fn route_of(work: &Work, dest: &Path, place: Option<&Place>) -> String {
             .map_or_else(String::new, destination_label)
     };
     let (from, to) = match (work, place) {
+        (Work::Hop(hop @ HopWork::Send(_)), _) => (hop.source_label(), hop.device().to_owned()),
+        (Work::Hop(hop @ HopWork::Receive(_)), _) => {
+            (hop.device().to_owned(), destination_label(dest))
+        }
         (Work::CopyIn { .. }, _) => (host(), destination_label(dest)),
         (Work::Permissions { .. }, Some(place)) => {
             return format!("{} \u{b7} {}", place.label, destination_label(dest));
@@ -1068,12 +1100,28 @@ impl Job {
             id: self.id,
             kind,
             state,
-            title: match self.work {
+            title: match &self.work {
                 Work::Stage { .. } => {
                     format!("{} {} for pasting", kind.doing(), items_text(count))
                 }
                 Work::Permissions { .. } => {
                     format!("{} {}", kind.doing(), destination_label(&self.dest))
+                }
+                Work::Hop(HopWork::Send(send)) => {
+                    let what = if count == 0 {
+                        String::new()
+                    } else {
+                        format!(" {}", items_text(count))
+                    };
+                    format!("{}{what} to {}", kind.doing(), send.device)
+                }
+                Work::Hop(HopWork::Receive(receive)) => {
+                    let what = if count == 0 {
+                        String::new()
+                    } else {
+                        format!(" {}", items_text(count))
+                    };
+                    format!("{}{what} from {}", kind.doing(), receive.device)
                 }
                 _ => title_text(kind, count, &self.dest),
             },
@@ -1112,6 +1160,8 @@ enum Outcome {
     Host(host_job::Done),
     /// A permission change below a folder ended or was stopped.
     Permissions(BelowReport),
+    /// A Hop transfer ended, whichever way.
+    Hop(HopEnd),
 }
 
 /// What the job thread sends back.
@@ -1254,8 +1304,113 @@ impl Launch {
                 descriptor,
                 mode,
             } => self.permissions(writer, *node, descriptor, *mode),
+            Work::Hop(HopWork::Send(send)) => Ok(Outcome::Hop(self.hop_send(send))),
+            Work::Hop(HopWork::Receive(receive)) => Ok(Outcome::Hop(self.hop_receive(receive))),
         };
         self.tx.send(Msg::Done(result)).ok();
+    }
+
+    /// Tells the queue what a Hop transfer has moved so far; only what changed.
+    fn hop_report(&self, progress: &atlas_hop::session::Progress, last: &mut [u64; 4]) {
+        let now = [
+            progress.total_bytes.load(Ordering::Relaxed),
+            progress.total_files.load(Ordering::Relaxed),
+            progress.done_bytes.load(Ordering::Relaxed),
+            progress.done_files.load(Ordering::Relaxed),
+        ];
+        if now[0] != last[0] && now[0] > 0 {
+            self.tx.send(Msg::Total(now[0])).ok();
+        }
+        if now[1] != last[1] && now[1] > 0 {
+            self.tx.send(Msg::Files(now[1])).ok();
+        }
+        if now[2] != last[2] {
+            self.tx.send(Msg::Bytes(now[2])).ok();
+        }
+        if now[3] != last[3] {
+            self.tx.send(Msg::Items(now[3])).ok();
+        }
+        *last = now;
+    }
+
+    /// Sends to a trusted device. The addresses are tried in order while nothing has moved.
+    fn hop_send(&self, work: &SendWork) -> HopEnd {
+        let mut last = [0u64; 4];
+        let mut result = Err(atlas_hop::session::HopError::Connection(
+            "no address to reach the device".to_owned(),
+        ));
+        let mut moved = (0, 0);
+        for addr in &work.addrs {
+            if self.cancel.load(Ordering::Relaxed) {
+                result = Err(atlas_hop::session::HopError::Cancelled);
+                break;
+            }
+            let transfer = match work.service.send(&work.to, *addr, &work.roots) {
+                Ok(transfer) => transfer,
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            };
+            let progress = Arc::clone(transfer.progress());
+            while !transfer.is_finished() {
+                if self.cancel.load(Ordering::Relaxed) {
+                    transfer.cancel();
+                }
+                self.hop_report(&progress, &mut last);
+                std::thread::sleep(HOP_POLL);
+            }
+            self.hop_report(&progress, &mut last);
+            moved = (
+                progress.done_files.load(Ordering::Relaxed),
+                progress.done_bytes.load(Ordering::Relaxed),
+            );
+            result = transfer.wait();
+            let unreachable =
+                moved.1 == 0 && matches!(&result, Err(atlas_hop::session::HopError::Connection(_)));
+            if !unreachable {
+                break;
+            }
+        }
+        let end = HopEnd::from_send(work, result, moved);
+        work.log.record(&end);
+        end
+    }
+
+    /// Watches a transfer the service accepted until the service says how it ended.
+    fn hop_receive(&self, work: &ReceiveWork) -> HopEnd {
+        let ended = work
+            .ended
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let mut last = [0u64; 4];
+        let result = match ended {
+            None => Err(atlas_hop::session::HopError::Busy),
+            Some(ended) => loop {
+                if self.cancel.load(Ordering::Relaxed) {
+                    work.cancel.cancel();
+                }
+                self.hop_report(&work.progress, &mut last);
+                match ended.recv_timeout(HOP_POLL) {
+                    Ok(result) => break result,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        break Err(atlas_hop::session::HopError::Connection(
+                            "Hop stopped".to_owned(),
+                        ));
+                    }
+                }
+            },
+        };
+        self.hop_report(&work.progress, &mut last);
+        let moved = (
+            work.progress.done_files.load(Ordering::Relaxed),
+            work.progress.done_bytes.load(Ordering::Relaxed),
+        );
+        let end = HopEnd::from_receive(work, result, moved);
+        work.log.record(&end);
+        end
     }
 
     fn permissions(
@@ -1915,6 +2070,7 @@ impl Transfers {
                 created_notice(job.id, &made)
             }
             (_, Ok(Outcome::CompressStopped)) => compress_stopped_notice(job.id),
+            (_, Ok(Outcome::Hop(end))) => end.notice(job.id),
             (_, Ok(Outcome::Permissions(report))) => permissions_notice(job.id, &job.dest, &report),
             // Only a host job has a host outcome, and it is handled above.
             (_, Ok(Outcome::Host(done))) => host_notice(kind, job.id, &job.dest, &done),

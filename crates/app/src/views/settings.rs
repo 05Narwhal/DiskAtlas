@@ -65,6 +65,7 @@ use crate::views::log_console::mix;
 /// The key the window's bounds are saved under.
 mod accent;
 mod cards;
+mod hop;
 mod usage;
 
 const BOUNDS_KEY: &str = "window.settings";
@@ -122,13 +123,14 @@ const STEPS_ACROSS: u64 = 32;
 ///
 /// Y1 U1: seven pages and Quick Look. Browsing is "Files and folders" (folder sizes and copying
 /// settings moved into it), Advanced is "Storage and cache".
-pub const SECTIONS: [Section; 8] = [
+pub const SECTIONS: [Section; 9] = [
     Section::General,
     Section::Appearance,
     Section::Browsing,
     Section::QuickLook,
     Section::Keyboard,
     Section::Disks,
+    Section::Hop,
     Section::Advanced,
     Section::About,
 ];
@@ -144,6 +146,7 @@ pub const fn section_name(section: Section) -> &'static str {
         Section::QuickLook => "Quick Look",
         Section::Copying => "Copying",
         Section::Keyboard => "Keyboard",
+        Section::Hop => "Hop",
         Section::Extensions => "Extensions",
         Section::Advanced => "Storage and cache",
         Section::About => "About",
@@ -161,6 +164,7 @@ pub const fn section_key(section: Section) -> &'static str {
         Section::QuickLook => "quick_look",
         Section::Copying => "copying",
         Section::Keyboard => "keyboard",
+        Section::Hop => "hop",
         Section::Extensions => "extensions",
         Section::Advanced => "storage",
         Section::About => "about",
@@ -194,6 +198,7 @@ const fn section_glyph(section: Section) -> &'static str {
         Section::QuickLook => Glyph::Movie.path(),
         Section::Copying => Glyph::Document.path(),
         Section::Keyboard => Glyph::Code.path(),
+        Section::Hop => crate::theme::Icon::Share.path(),
         Section::Extensions | Section::Advanced => Glyph::Font.path(),
         Section::About => Glyph::Other.path(),
     }
@@ -565,6 +570,7 @@ pub fn count_in(section: Section, query: &str) -> usize {
         Section::About => usize::from(about_matches(query)),
         Section::Appearance => usize::from(accent_matches(query)),
         Section::Disks => usize::from(permission_matches(query)),
+        Section::Hop => usize::from(hop::matches(query)),
         Section::General => {
             integration_rows(query).len()
                 + usize::from(shortcut_matches(query))
@@ -836,6 +842,8 @@ pub struct SettingsView {
     recorder: Option<Subscription>,
     /// The label whose name is being typed (Appearance), with the text so far.
     label_edit: Option<(u8, crate::state::rename::RenameEdit)>,
+    /// Hop's name or a paired device's name being typed, and the buttons of the Hop page.
+    hop: hop::HopPage,
     /// Accent picker: the hex being typed, the colour as hue/saturation/value, what is dragged,
     /// and where the square and the strip were last drawn.
     hex_edit: Option<crate::state::rename::RenameEdit>,
@@ -852,10 +860,55 @@ pub struct SettingsView {
     _access: Subscription,
 }
 
+/// What a key did to a text being typed in a row.
+enum EditKey {
+    Typing,
+    Enter,
+    Escape,
+}
+
+/// Applies one key to `edit`: the cursor keys, deleting and typing up to `max` characters.
+fn edit_key(
+    edit: &mut crate::state::rename::RenameEdit,
+    keystroke: &gpui::Keystroke,
+    max: usize,
+) -> EditKey {
+    let plain = !keystroke.modifiers.control && !keystroke.modifiers.platform;
+    let extend = keystroke.modifiers.shift;
+    match keystroke.key.as_str() {
+        "escape" => return EditKey::Escape,
+        "enter" => return EditKey::Enter,
+        "backspace" => edit.backspace(),
+        "delete" => edit.delete(),
+        "left" => edit.left(extend),
+        "right" => edit.right(extend),
+        "home" => edit.home(extend),
+        "end" => edit.end(extend),
+        "a" if !plain => edit.select_all(),
+        _ => {
+            // Windows gives Space no `key_char`, so it is read by name.
+            let typed = keystroke
+                .key_char
+                .clone()
+                .or_else(|| (keystroke.key == "space").then(|| " ".to_owned()));
+            if plain && let Some(typed) = &typed {
+                let selection = edit.selection();
+                if edit.text().chars().count() < max || selection.start != selection.end {
+                    edit.insert(typed);
+                }
+            }
+        }
+    }
+    EditKey::Typing
+}
+
 impl SettingsView {
     fn new(section: Option<Section>, query: &str, cx: &mut Context<Self>) -> Self {
         let this = Self::build(section, query, cx);
         this.read_integration(cx);
+        if section == Some(Section::Hop) {
+            this.hop_opened(cx);
+        }
         this
     }
 
@@ -895,6 +948,7 @@ impl SettingsView {
             key_focus: HashMap::new(),
             recorder: None,
             label_edit: None,
+            hop: hop::HopPage::new(cx),
             hex_edit: None,
             accent_hsv: None,
             accent_drag: None,
@@ -1019,6 +1073,9 @@ impl SettingsView {
     }
 
     fn select_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        if section == Section::Hop {
+            self.hop_opened(cx);
+        }
         if section != self.section {
             self.moves += 1;
             self.content_moved = Some((Instant::now(), self.moves, true));
@@ -1045,6 +1102,7 @@ impl SettingsView {
     fn stop_recording(&mut self) {
         self.recording = None;
         self.label_edit = None;
+        self.hop.edit = None;
         self.hex_edit = None;
         self.recorder = None;
     }
@@ -1078,37 +1136,14 @@ impl SettingsView {
             return;
         };
         let colour = *colour;
-        let plain = !keystroke.modifiers.control && !keystroke.modifiers.platform;
-        let extend = keystroke.modifiers.shift;
-        match keystroke.key.as_str() {
-            "escape" => self.stop_recording(),
-            "enter" => {
+        match edit_key(edit, &keystroke, crate::state::labels::MAX_NAME) {
+            EditKey::Escape => self.stop_recording(),
+            EditKey::Enter => {
                 let typed = edit.text().to_owned();
                 self.stop_recording();
                 self.save_label_name(colour, &typed, cx);
             }
-            "backspace" => edit.backspace(),
-            "delete" => edit.delete(),
-            "left" => edit.left(extend),
-            "right" => edit.right(extend),
-            "home" => edit.home(extend),
-            "end" => edit.end(extend),
-            "a" if !plain => edit.select_all(),
-            _ => {
-                // Windows gives Space no `key_char`, so it is read by name.
-                let typed = keystroke
-                    .key_char
-                    .clone()
-                    .or_else(|| (keystroke.key == "space").then(|| " ".to_owned()));
-                if plain && let Some(typed) = &typed {
-                    let selection = edit.selection();
-                    if edit.text().chars().count() < crate::state::labels::MAX_NAME
-                        || selection.start != selection.end
-                    {
-                        edit.insert(typed);
-                    }
-                }
-            }
+            EditKey::Typing => {}
         }
         cx.notify();
     }
@@ -3390,6 +3425,7 @@ over the lazy dog",
         }
         match section {
             Section::Keyboard => body = body.child(self.render_keyboard(colors, cx)),
+            Section::Hop => body = body.child(self.render_hop(colors, cx)),
             Section::Appearance
                 if self.query.is_empty()
                     || "label names colour accent swatch glass transparency appearance"

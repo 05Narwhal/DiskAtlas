@@ -74,6 +74,7 @@ pub enum Section {
     QuickLook,
     Copying,
     Keyboard,
+    Hop,
     Extensions,
     Advanced,
     About,
@@ -695,6 +696,23 @@ pub static SETTINGS: &[SettingDef] = &[
         &[("bar", "Bottom bar"), ("window", "Transfers window")],
         "bar",
     ),
+    // Hop (Y5 H3): who may reach this device. "off" runs no listener at all.
+    choice(
+        "hop.visibility",
+        Section::Hop,
+        "Hop",
+        "Send files to your other devices on this network and receive from them, encrypted",
+        &[
+            ("off", "Off"),
+            ("trusted", "Paired devices only"),
+            ("everyone", "Everyone on this network"),
+        ],
+        "off",
+    ),
+    // The name other devices see; empty means the computer's own name.
+    hidden("hop.name", Section::Hop),
+    // The folder received files go into; empty means Downloads/Hop.
+    hidden("hop.dest", Section::Hop),
     // Advanced
     // Hidden
     hidden("last_copy_destination", Section::Browsing),
