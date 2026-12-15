@@ -36,6 +36,7 @@ use disk_atlas_lib::fs::bin_items::{BinEntry, Clash, Restored};
 use disk_atlas_lib::fs::ntfs::security::below::{Below, BelowReport, apply_below};
 use disk_atlas_lib::fs::pending::with_source;
 use disk_atlas_lib::fs::rebuild::Source;
+use disk_atlas_lib::fs::verify::{self, Fingerprint, Fingerprinter, Tee};
 use disk_atlas_lib::fs::{
     Allowed, ApplySecurity, DirBatch, DirProgress, EntryFlags, FileAttributes, FileSystem,
     FileSystemWrite, LinkKind, NewFile, NewTimes, NodeId, NodeKind, Owner, SetTimes, Timestamp,
@@ -125,6 +126,44 @@ impl HfsWriter {
     /// [`HfsWriter::trash`] uses.
     pub fn set_bin_context(&self, context: BinContext) {
         *self.bin.write().unwrap_or_else(PoisonError::into_inner) = context;
+    }
+
+    /// True when what this writer writes is read back (verify after write, Y5 A2): the policy
+    /// asks for it for this volume's format, and the writer writes the volume itself (a change
+    /// list for a rebuilt image or a disc reads back from its own sources, which proves
+    /// nothing; those are checked when the image is rebuilt or burned).
+    fn verifies(&self) -> bool {
+        !self.binless.load(Ordering::Acquire) && verify::required(self.fs.info().format)
+    }
+
+    /// Reads back each file of `written` (node, name, what was written) from the committed
+    /// volume. The first difference is `Error::VerifyFailed`, which names the file; the file is
+    /// left where it is. `progress` is told which file is being read (a cancel is not honoured:
+    /// the data is already on the volume).
+    fn verify_written(
+        &self,
+        written: &[(NodeId, String, Expected)],
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<()> {
+        for (node, name, expected) in written {
+            progress(name);
+            let expected = match expected {
+                Expected::Tee(print) => *print,
+                // A file written around its holes: what it should hold is the host file itself.
+                Expected::Host(path) => {
+                    let file = File::open(path).map_err(|e| host_error("opening", path, e))?;
+                    let mut prints = Fingerprinter::new();
+                    std::io::copy(
+                        &mut Tee::new(&mut BufReader::with_capacity(256 * 1024, file), &mut prints),
+                        &mut std::io::sink(),
+                    )
+                    .map_err(|e| host_error("reading", path, e))?;
+                    prints.finish()
+                }
+            };
+            expected.check(&verify::read_back(self.fs.as_ref(), *node, name)?, name)?;
+        }
+        Ok(())
     }
 
     /// The volume's write side, with the gate held shared for as long as the guard lives.
@@ -436,7 +475,10 @@ impl HfsWriter {
         let mut linked: HashMap<(u64, u64), NodeId> = HashMap::new();
         // One commit for many files, not one per file (`FileSystemWrite::batch`): what is
         // finished when a cancel or an error ends the loop is committed too.
-        writer.batch(&mut |w| {
+        // Verify after write (Y5 A2): the files written, to read back once the batch committed.
+        let mut written: Option<Vec<(NodeId, String, Expected)>> = self.verifies().then(Vec::new);
+        let batched = writer.batch(&mut |w| {
+            let verifying = written.is_some();
             // Set once a folder is filled: a compressed folder's flag is inherited, and every
             // item made inside a folder changes its dates.
             let mut folder_attributes: Vec<(NodeId, u32)> = Vec::new();
@@ -559,6 +601,7 @@ impl HfsWriter {
                         _ => Vec::new(),
                     };
                     let mut reader = BufReader::with_capacity(256 * 1024, file);
+                    let mut prints = Fingerprinter::new();
                     let (base, files) = (done, report.files);
                     let mut sent_progress = |sent: u64| {
                         if report_progress(base.saturating_add(sent), files) {
@@ -580,16 +623,40 @@ impl HfsWriter {
                             ..NewFile::default()
                         };
                         let node = if spec.holes.is_empty() {
-                            w.create_file_with(
-                                parent,
-                                name,
-                                &mut reader,
-                                &spec,
-                                &mut sent_progress,
-                            )?
+                            let mut tee;
+                            let data: &mut dyn std::io::Read = if verifying {
+                                tee = Tee::new(&mut reader, &mut prints);
+                                &mut tee
+                            } else {
+                                &mut reader
+                            };
+                            let node =
+                                w.create_file_with(parent, name, data, &spec, &mut sent_progress)?;
+                            if let Some(written) = written.as_mut() {
+                                written.push((
+                                    node,
+                                    name.to_owned(),
+                                    Expected::Tee(prints.finish()),
+                                ));
+                            }
+                            node
                         } else {
                             let mut data = SkipHoles::new(reader, spec.len, &spec.holes);
-                            w.create_file_with(parent, name, &mut data, &spec, &mut sent_progress)?
+                            let node = w.create_file_with(
+                                parent,
+                                name,
+                                &mut data,
+                                &spec,
+                                &mut sent_progress,
+                            )?;
+                            if let Some(written) = written.as_mut() {
+                                written.push((
+                                    node,
+                                    name.to_owned(),
+                                    Expected::Host(item.path.clone()),
+                                ));
+                            }
+                            node
                         };
                         copy_streams(w, node, &item.path)?;
                         set_dates(w, node, &dates)?;
@@ -602,16 +669,19 @@ impl HfsWriter {
                         // A SquashFS or cramfs image records the file until Apply and reads it
                         // again from here then (`pending::with_source`); other volumes ignore it.
                         let source = Source::Host(item.path.clone());
+                        let mut tee;
+                        let data: &mut dyn std::io::Read = if verifying {
+                            tee = Tee::new(&mut reader, &mut prints);
+                            &mut tee
+                        } else {
+                            &mut reader
+                        };
                         let node = with_source(source, || {
-                            w.create_file(
-                                parent,
-                                name,
-                                &mut reader,
-                                len,
-                                &times,
-                                &mut sent_progress,
-                            )
+                            w.create_file(parent, name, data, len, &times, &mut sent_progress)
                         })?;
+                        if let Some(written) = written.as_mut() {
+                            written.push((node, name.to_owned(), Expected::Tee(prints.finish())));
+                        }
                         if fat {
                             carry_fat_attributes(w, node, host.as_ref());
                         }
@@ -636,7 +706,21 @@ impl HfsWriter {
                 set_dates(w, *node, dates)?;
             }
             Ok(())
-        })?;
+        });
+        // After the commit, and also for the files finished before a cancel or an error: the
+        // difference between what was written and what reads back outranks both.
+        if let Some(written) = written.as_deref() {
+            let files = report.files;
+            self.verify_written(written, &mut |name| {
+                let _ = progress(CopyInProgress {
+                    bytes_done: plan.bytes,
+                    total_bytes: plan.bytes,
+                    files_done: files,
+                    current: name,
+                });
+            })?;
+        }
+        batched?;
         report.bytes = done;
         Ok(report)
     }
@@ -681,15 +765,28 @@ impl HfsWriter {
             total: plans.iter().map(WithinPlan::bytes).sum(),
             progress,
             copies: std::collections::HashMap::new(),
+            written: self.verifies().then(Vec::new),
         };
         self.dirty.store(true, Ordering::Release);
-        writer.batch(&mut |w| {
+        let batched = writer.batch(&mut |w| {
             for plan in &plans {
                 self.apply_within(w, plan, dir, &mut walk)?;
                 walk.report.names.push(plan.name.clone());
             }
             Ok(())
-        })?;
+        });
+        if let Some(written) = walk.written.take() {
+            let (total, files) = (walk.total, walk.report.files);
+            self.verify_written(&written, &mut |name| {
+                let _ = (walk.progress)(CopyInProgress {
+                    bytes_done: total,
+                    total_bytes: total,
+                    files_done: files,
+                    current: name,
+                });
+            })?;
+        }
+        batched?;
         Ok(walk.report)
     }
 
@@ -786,6 +883,14 @@ impl HfsWriter {
                     Err(Error::Unsupported(_)) => {
                         let source = self.fs.open(item.node, disk_atlas_lib::fs::Stream::Data)?;
                         let mut reader = BlockReader { source, pos: 0 };
+                        let mut prints = Fingerprinter::new();
+                        let mut tee;
+                        let data: &mut dyn std::io::Read = if walk.written.is_some() {
+                            tee = Tee::new(&mut reader, &mut prints);
+                            &mut tee
+                        } else {
+                            &mut reader
+                        };
                         let (base, total, files, progress) = (
                             walk.report.bytes,
                             walk.total,
@@ -798,12 +903,8 @@ impl HfsWriter {
                             unix: item.owner.map(UnixMeta::from),
                             ..NewFile::default()
                         };
-                        let made = w.create_file_with(
-                            parent,
-                            &item.name,
-                            &mut reader,
-                            &spec,
-                            &mut |sent| {
+                        let made =
+                            w.create_file_with(parent, &item.name, data, &spec, &mut |sent| {
                                 if progress(CopyInProgress {
                                     bytes_done: base.saturating_add(sent),
                                     total_bytes: total,
@@ -814,9 +915,11 @@ impl HfsWriter {
                                 } else {
                                     ControlFlow::Break(())
                                 }
-                            },
-                        )?;
+                            })?;
                         walk.copies.insert(item.node, made);
+                        if let Some(written) = walk.written.as_mut() {
+                            written.push((made, item.name.clone(), Expected::Tee(prints.finish())));
+                        }
                         if item.hidden {
                             let _ = w.set_attributes(made, FileAttributes(FileAttributes::HIDDEN));
                         }
@@ -1066,6 +1169,14 @@ fn host_attributes(_: &std::fs::Metadata) -> Option<u32> {
     None
 }
 
+/// What a written file must read back as.
+enum Expected {
+    /// The fingerprint of the bytes as they were handed to the volume.
+    Tee(Fingerprint),
+    /// The host file at this path, read again (a file written around its holes).
+    Host(PathBuf),
+}
+
 /// What a copy within one volume carries from item to item.
 struct Within<'a> {
     report: CopyInReport,
@@ -1075,6 +1186,9 @@ struct Within<'a> {
     /// The copy made of each source file so far: a second name for the same source node (a
     /// hard link) becomes a second name for the copy, where the volume has hard links.
     copies: std::collections::HashMap<NodeId, NodeId>,
+    /// Verify after write: the files this copy read and wrote, to read back once committed
+    /// (`None` when the policy does not ask for it).
+    written: Option<Vec<(NodeId, String, Expected)>>,
 }
 
 /// One item of a copy within a volume, read before anything is written.
@@ -1295,6 +1409,10 @@ mod tests {
         links: bool,
         /// Extra names of a node: (parent, name, node).
         aliases: Mutex<Vec<(u64, String, u64)>>,
+        /// What each file holds, so a copy can be read back (verify after write).
+        contents: Mutex<HashMap<u64, Vec<u8>>>,
+        /// The volume stores every file with its first byte flipped.
+        corrupt: std::sync::atomic::AtomicBool,
     }
 
     impl Mem {
@@ -1306,6 +1424,8 @@ mod tests {
                 bad,
                 links: false,
                 aliases: Mutex::new(Vec::new()),
+                contents: Mutex::new(HashMap::new()),
+                corrupt: AtomicBool::new(false),
             };
             Arc::new(mem)
         }
@@ -1355,6 +1475,20 @@ mod tests {
     impl FileSystem for Mem {
         fn info(&self) -> disk_atlas_lib::fs::VolumeInfo {
             disk_atlas_lib::fs::VolumeInfo::new("mem")
+        }
+        fn open(
+            &self,
+            node: NodeId,
+            _stream: disk_atlas_lib::fs::Stream,
+        ) -> Result<Arc<dyn disk_atlas_lib::io::block::BlockSource>> {
+            let bytes = self
+                .contents
+                .lock()
+                .unwrap()
+                .get(&node.0)
+                .cloned()
+                .ok_or(Error::NotFound { node: node.0 })?;
+            Ok(Arc::new(disk_atlas_lib::io::block::MemSource::new(bytes)))
         }
         fn root(&self) -> NodeId {
             NodeId(2)
@@ -1464,7 +1598,14 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("file {name} {}", sink.len()));
-            Ok(NodeId(self.add(parent.0, name, false)))
+            if self.corrupt.load(Ordering::Relaxed)
+                && let Some(first) = sink.first_mut()
+            {
+                *first ^= 0xFF;
+            }
+            let id = self.add(parent.0, name, false);
+            self.contents.lock().unwrap().insert(id, sink);
+            Ok(NodeId(id))
         }
         fn overwrite(
             &self,
@@ -1636,6 +1777,25 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_that_reads_back_wrong_stops_and_names_the_file() {
+        let mem = Mem::new("\u{0}");
+        mem.corrupt.store(true, Ordering::Relaxed);
+        let root = host_tree("verify");
+        let w = writer(&mem);
+        let result = w.copy_in(NodeId(2), &[root.join("top")], &|_| true);
+        let Err(Error::VerifyFailed { name, .. }) = result else {
+            panic!("expected VerifyFailed, got {result:?}");
+        };
+        assert!(name.ends_with(".txt"), "{name}");
+        // The file stays where it is on the volume: nothing is removed behind the person's back.
+        assert!(!mem.log().iter().any(|line| line.starts_with("remove")));
+        // The same volume without the fault copies and reads back fine.
+        mem.corrupt.store(false, Ordering::Relaxed);
+        assert!(w.copy_in(NodeId(2), &[root.join("top")], &|_| true).is_ok());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn cancelling_stops_the_copy_with_cancelled() {
         let mem = Mem::new("\u{0}");
         let root = host_tree("cancel");
@@ -1678,6 +1838,8 @@ mod tests {
             next: Mutex::new(100),
             bad: mem.bad,
             aliases: Mutex::new(Vec::new()),
+            contents: Mutex::new(HashMap::new()),
+            corrupt: AtomicBool::new(false),
         });
         let dir = mem.add(2, "dir", true);
         let file = mem.add(dir, "one.txt", false);

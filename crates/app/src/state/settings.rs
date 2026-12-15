@@ -713,6 +713,16 @@ pub static SETTINGS: &[SettingDef] = &[
     hidden("hop.name", Section::Hop),
     // The folder received files go into; empty means Downloads/Hop.
     hidden("hop.dest", Section::Hop),
+
+    // Y5 A2: verify after write. Off, a writer not proven on real devices is read back anyway;
+    // this forces it for every writer too (`disk_atlas_lib::fs::verify`).
+    boolean(
+        "disks.verify_always",
+        Section::Disks,
+        "Verify every write",
+        "Read each file back after it is written to a disk or image and compare it with the source. Always on for formats not yet proven on real devices; this adds the rest. Slower for big copies",
+        false,
+    ),
     // Advanced
     // Hidden
     hidden("last_copy_destination", Section::Browsing),
@@ -1305,6 +1315,7 @@ impl Settings {
         }
         let job = next.save_job();
         crate::format::set_unit_base(next.size_unit_base());
+        disk_atlas_lib::fs::verify::set_always(next.bool_of("disks.verify_always"));
         cx.set_global(next);
         if let Some(job) = job
             && SAVE_QUEUE.submit(job)

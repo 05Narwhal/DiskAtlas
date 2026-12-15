@@ -135,6 +135,7 @@ What exists already (the lead's audit, 2026-12-14; A1 checks it): every writer h
 | A3 | **P5 review**: `atlas-fs-core/docs/api-review.md` on a common ACL form, hard links, volume identity, health and state, structured diagnostics, a write transaction, async I/O and consistent errors: what to add, what to leave per format, in what order; one question to Julian (which to build in Y5) | A | medium |
 | A4 | **The P5 additions Julian accepts** from A3, with each filesystem crate updated by its owning lane (a unit added to that lane) or by A for the crates A owns | A | high |
 | A5 | **P3 scope study**: ZFS, ReFS, UFS/UFS2, bcachefs, NILFS2, JFS, BeFS, HAMMER2: public specifications and clean-room sources, size of the work, test oracles in WSL, practical value, a recommended order and what a first read-only step would be; `.claude/docs/y6-scope.md`; one question to Julian (the order). Nothing is built | | medium |
+| A6 | **A2 findings, the repairs** (added by A2, 2026-12-15): verify-after-write for the SquashFS and cramfs rebuild path (the rebuilt image read back after Apply; the copy into the pending overlay cannot be); a test per writer that a dirty or unreplayed write mount is refused (the table in `lane-a.md`, with the file and line of each refusal); one rule for `open()` on a symlink (SquashFS and the archives give no data stream, other formats the target); the archives report owner 0 where nothing is stored (with lane R); the veracrypt fuzz seeds that reach the unlock path | A | high |
 
 ## Lane R: archives and formats, P6 (wave 1)
 

@@ -36,10 +36,8 @@
 
 **Tier 2 write contract (A2 builds verify-after-write; each lane the repair rows)**
 
-- SquashFS 4, write side, VerifyAfterWrite: not supported (built in Y5 A2)
-- cramfs, write side, VerifyAfterWrite: not supported (built in Y5 A2)
-- littlefs 2, write side, VerifyAfterWrite: not supported (built in Y5 A2)
-- Amiga OFS and FFS, write side, VerifyAfterWrite: not supported (built in Y5 A2)
+- SquashFS 4, write side, VerifyAfterWrite: not supported (the rebuilt image is not read back: unit A6)
+- cramfs, write side, VerifyAfterWrite: not supported (the rebuilt image is not read back: unit A6)
 
 **Tier 3 missing feature or limit**
 
@@ -56,7 +54,51 @@
 - Apple disk images (UDIF .dmg), write side, ImageCompression: partial (written images are tested as zlib only)
 - VHD and VHDX, write side, Overwrite: partial (fixed VHD through the raw path; dynamic and differencing images are read-only)
 
+
+## A2: P0 gaps (2026-12-15)
+
+**Done.**
+
+- **Verify after write** (the write contract, `atlas-fs-core::verify`, fast-forwarded into the crate's `main`): `Tee` (fingerprints the source while it streams out: one pass, no second read of the host file), `Fingerprinter`, `read_back`, `VerifyPolicy` (`Auto` = on for every writer not proven on real devices, `Always` = the setting), `Error::VerifyFailed` (names the file). The app side is `disk_atlas_lib::fs::verify` (`required(format)`: NTFS on Windows is trusted, every other writer is read back; a test checks the policy against the matrix's `RealDevices` cells). The copy-in path in `crates/app/src/state/hfs_writer.rs` (every writer shares it) tees each file, commits the batch, then reads every file back from the volume and compares length and fingerprint; a difference stops the job and names the file; the files finished before a cancel or an error are still read back. Settings row `disks.verify_always` ("Verify every write", off by default; the app sets the policy at start and on every settings change). Test: `a_copy_that_reads_back_wrong_stops_and_names_the_file`. Every writer's `VerifyAfterWrite` cell is `implemented` with that `test:` proof, **except SquashFS and cramfs** (their rebuilt image is not read back; a copy into the pending overlay reads from its own source and proves nothing) -> A6.
+- **`test:` proofs** are now in use (the verify cells above); the matrix test checks that each one names a real test.
+- **Differential harness** `tools/y5/diff-check.sh` (WSL, no root, nothing mounted): native tools make 18 cases (SquashFS, cramfs, ISO 9660 with and without Rock Ridge and Joliet, qcow2, fixed and dynamic VHD, monolithic and stream-optimized VMDK, VDI, ZIP, 7z, TAR plain/gz/xz, cpio, MBR, GPT); `atlas_check --manifest --read-data` compares tree, metadata and content hash against a manifest of the folder the tool was given. **All 18 pass** (`X:\disk-atlas-testing\y5-a\diff\summary.txt`). Two comparison rules, both in `atlas_check` (`DISK_ATLAS_CHECK_UNSTORED=1`): a manifest column left blank is one the format does not store (an archive without owners reports 0, cramfs keeps a gid in 8 bits) and is not compared; a symlink with no data stream (SquashFS, archives) is not an error. `atlas_check` now also reads an archive file as a folder tree. The harness found **no read bug**; what it found are the two rules and the findings below.
+- **Read cells upgraded** `implemented` -> `generated images`, proof `doc:tools/y5/diff-check.sh`: SquashFS, cramfs (little-endian only; the format stops at 16 MiB), ISO 9660 (both forms), qcow2 (already), VHD fixed and dynamic, VMDK monolithic and stream-optimized, VDI dynamic, archives (ZIP, 7z, TAR, cpio; RAR not), MBR and GPT. Not upgraded, and said so in each cell's note: VHD differencing, VMDK descriptor-based, VDI fixed, cramfs big-endian and padded, Apple Partition Map, RAR, DC42. Crates fast-forwarded into `main`: squashfs, cramfs, iso9660, vhd, vmdk, vdi, archive, partition.
+- **Fuzz targets.** Every `atlas-*` crate but `atlas-fs-core` (no raw-byte parser) has at least one target, the app's `fuzz/` folder holds the mount, container and format ones. The four crates that had them only in the app's folder (`atlas-partition`, `atlas-archive`, `atlas-luks`, `atlas-veracrypt`) now have their own `fuzz/` (`tools/y5/fuzz-crates.sh`, WSL, from a native copy). 600 s run, no crash: `atlas-partition` read (cov 587, 6.8 M runs), `atlas-archive` parse (cov 1360, 5.9 M runs). `atlas-luks` unlock did not build the first time (a wrong import path, fixed in `cb09d83`) and `atlas-veracrypt` unlock sat at cov 41 on a one-byte corpus (the TrueCrypt family now runs in the target, `2b8e1b5`): both were re-run for 300 s, see below.
+
+**Replay and detect: what each writer refuses** (read from the refusal sites; the "test" column is the test that exists today).
+
+| Format | A dirty or unreplayed volume | Where | Test |
+|---|---|---|---|
+| HFS | refused ("not cleanly unmounted: run First Aid") | atlas-hfs `write.rs:1457` | `write_tests.rs:182` |
+| HFS+ / HFSX | journal replayed on mount; a dirty volume with nothing to replay is refused | atlas-hfsplus `write.rs:2068` | `journal_write_tests.rs:1028` |
+| APFS | refused (`REFUSED_UNCLEAN`) | atlas-apfs `write/tx.rs:267, 275, 280, 924` | none found |
+| NTFS | `$LogFile` not clean is refused (no replay: N1); a hibernated volume is refused | atlas-ntfs `write/volume.rs:238` | in the crate |
+| ext | journal replayed on mount (`recovering`); a checked volume is refused | atlas-ext `mount_write.rs:83`, `write/mod.rs:83` | `writable.rs:999` |
+| Btrfs | a non-zero log root is refused ("unreplayed log"); the read side does not replay it | atlas-btrfs `write/commit.rs:84` | none found |
+| F2FS | no clean-unmount checkpoint flag is refused | atlas-f2fs `write/engine.rs:175` | `writable.rs:1031` |
+| FAT, exFAT | dirty flag refused in words | atlas-fat `write/mod.rs:235`, atlas-exfat `write/mod.rs:170` | `writable.rs:1109` |
+| AFFS / OFS | a cut-off write repaired on mount; a damaged volume refused by `write_check` | atlas-affs `write.rs:1057, 1080` | in the crate |
+| XFS | **no dirty-log refusal found** (`geo.rs:139-194` refuse log layouts, not an unclean log) | atlas-xfs `write/mount.rs:115` | none |
+| UDF | **not located** (the integrity descriptor is stamped at `write/mount.rs`, no refusal read) | atlas-udf | none |
+| littlefs | **none located** (its own power-cut design makes every state mountable; to be confirmed) | atlas-littlefs `write.rs:1340` | none |
+| SquashFS, cramfs, ISO 9660 | no in-place write mount: the image is rebuilt | n/a | n/a |
+
+**Findings (the harness and the audit).** None is a read bug; each is a repair, collected as **unit A6** (added to the plan, `lane-a`): verify-after-write for the SquashFS and cramfs rebuild; a test per writer that a dirty or unreplayed mount is refused (the table above, with XFS, UDF, littlefs and APFS and Btrfs tests missing); one rule for `open()` on a symlink (SquashFS and the archives give no data stream, other formats the target); the archives report owner 0 where nothing is stored (with lane R); the veracrypt seeds that reach the unlock path.
+
+**Gates:** `cargo fmt --all --check` clean; clippy `-D warnings` on `disk-atlas-lib` and `disk-atlas` (all targets and features) and on the crates touched; 5 capability tests, the verify tests and `a_copy_that_reads_back_wrong_stops_and_names_the_file` pass; every crate's `tests/capabilities.rs` passes. No new dependency.
+
+**How honest the evidence is.** The 18 harness cases are what native tools make small (a few hundred files and a 1 MiB to 40 MiB image); nothing is on a real device. The verify read-back is one more read of what was written: it proves the volume returns the bytes that were sent, not that another system would accept the volume (that is the outside checker's job, per release row). The replay table lists refusal *sites* read in code; only the rows with a test have been shown to refuse.
+
+**Open.**
+- missing: verify-after-write for the SquashFS and cramfs rebuilt image (read back after Apply) -> A6
+- missing: a test per writer that a dirty or unreplayed write mount is refused (APFS, Btrfs, XFS, UDF, littlefs have none), and the XFS and UDF refusals themselves -> A6
+- missing: one rule for `open()` on a symlink, owner 0 in archives, veracrypt seeds that reach the unlock path -> A6
+- missing: `test:` proofs beyond the verify cells (the kind works; the other rows still cite `release.md`) -> A6
+- unverified: the 300 s re-run of the `atlas-luks` and `atlas-veracrypt` unlock fuzz targets (see the line below this block) -> A2 (this entry)
+- unverified: `implemented` write cells and cells proven only by `release.md` were not re-run: the Y4 rows are the evidence -> N, L, M (their lanes re-run what they change)
+- unverified: Windows host `chkdsk` and the real-device claims (NTFS) are Julian's, not re-run -> Z
+
 ```
-NEXT: A2
-MODEL: sonnet   ADVISOR: opus   EFFORT: high
+NEXT: A3
+MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 ```

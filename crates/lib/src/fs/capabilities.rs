@@ -263,10 +263,10 @@ mod tests {
                     continue;
                 }
                 rust_sources(&path, out);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                if let Ok(text) = std::fs::read_to_string(&path) {
-                    out.push_str(&text);
-                }
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && let Ok(text) = std::fs::read_to_string(&path)
+            {
+                out.push_str(&text);
             }
         }
     }

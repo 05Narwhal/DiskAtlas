@@ -76,6 +76,7 @@ pub use atlas_f2fs as f2fs;
 pub use atlas_squashfs as squashfs;
 pub use atlas_udf as udf;
 pub use atlas_xfs as xfs;
+pub mod verify;
 pub mod writable;
 
 #[cfg(test)]

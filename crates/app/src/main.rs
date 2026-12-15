@@ -499,6 +499,7 @@ fn main() {
         // One small synchronous read, before the first window opens.
         let settings = state::settings::Settings::load();
         format::set_unit_base(settings.size_unit_base());
+        disk_atlas_lib::fs::verify::set_always(settings.bool_of("disks.verify_always"));
         cx.set_global(settings);
         state::meta::register_builtin(cx);
         state::device_access::DeviceAccess::start(cx);

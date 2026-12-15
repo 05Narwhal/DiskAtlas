@@ -38,6 +38,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+use disk_atlas_lib::archive::{ArchiveFs, ArchiveOptions};
 use disk_atlas_lib::fs::hfsplus::{self, unicode};
 use disk_atlas_lib::fs::probe::{self, Content, Mount, VolumeState};
 use disk_atlas_lib::fs::{
@@ -440,6 +441,9 @@ fn walk_volume(fs: &dyn FileSystem, max_entries: usize, read_data: bool) -> Walk
                             }
                             Err(e) => walk.error(&child, "reading data", e),
                         },
+                        // A link's target is compared as metadata; formats that keep no data
+                        // stream for a link (SquashFS, the archives) are not at fault for it.
+                        Err(_) if entry.kind == NodeKind::Symlink => {}
                         Err(e) => walk.error(&child, "opening data", e),
                     }
                     walk.read_time += read_started.elapsed();
@@ -528,6 +532,10 @@ fn compare(manifest: &Manifest, walk: &Walk, read_data: bool) -> Differences {
     let engine: BTreeMap<String, &EngineEntry> =
         walk.entries.iter().map(|e| (key_of(&e.path), e)).collect();
     let mut seen = std::collections::BTreeSet::new();
+    // `DISK_ATLAS_CHECK_UNSTORED=1` (tools/y5/diff-check.sh): a column the manifest leaves
+    // blank is one the format does not store, so what the engine shows there is not compared
+    // (an archive without owners reports 0, cramfs keeps a gid in 8 bits).
+    let unstored = std::env::var_os("DISK_ATLAS_CHECK_UNSTORED").is_some();
     let mut note = |field: &'static str, path: &str, detail: String| {
         diff.mismatches
             .entry(field)
@@ -573,7 +581,7 @@ fn compare(manifest: &Manifest, walk: &Walk, read_data: bool) -> Differences {
                 format!("manifest {:?} engine {}", m.rsrc, e.rsrc),
             );
         }
-        if m.mode != e.mode {
+        if m.mode != e.mode && !(unstored && m.mode.is_none()) {
             let show = |mode: Option<u32>| mode.map_or("none".to_string(), |m| format!("{m:o}"));
             note(
                 "mode",
@@ -581,21 +589,21 @@ fn compare(manifest: &Manifest, walk: &Walk, read_data: bool) -> Differences {
                 format!("manifest {} engine {}", show(m.mode), show(e.mode)),
             );
         }
-        if m.uid != e.uid {
+        if m.uid != e.uid && !(unstored && m.uid.is_none()) {
             note(
                 "uid",
                 &m.path,
                 format!("manifest {:?} engine {:?}", m.uid, e.uid),
             );
         }
-        if m.gid != e.gid {
+        if m.gid != e.gid && !(unstored && m.gid.is_none()) {
             note(
                 "gid",
                 &m.path,
                 format!("manifest {:?} engine {:?}", m.gid, e.gid),
             );
         }
-        if m.mtime != e.mtime {
+        if m.mtime != e.mtime && !(unstored && m.mtime.is_none()) {
             note(
                 "mtime",
                 &m.path,
@@ -908,6 +916,29 @@ fn run(args: &Args) -> Result<bool, String> {
     let single = readable.len() == 1;
     let mut manifest_used = manifest.is_none();
     let mut problems = false;
+    // A file that is no disk but an archive (ZIP, 7z, TAR, cpio, ar, CAB, LHA, ...) is read as
+    // a folder tree and compared with the manifest the same way (Y5 A2, `tools/y5/diff-check.sh`).
+    let mut archive_seen = false;
+    for volume in volumes
+        .iter()
+        .filter(|v| v.content == Content::Unknown && v.label == "whole disk")
+    {
+        let hint = args.path.to_string_lossy();
+        if let Ok(fs) =
+            ArchiveFs::open(Arc::clone(&volume.source), &hint, ArchiveOptions::default())
+        {
+            archive_seen = true;
+            println!();
+            println!("== archive");
+            problems |= check_fs(
+                fs.as_ref(),
+                args,
+                manifest.as_ref(),
+                true,
+                &mut manifest_used,
+            );
+        }
+    }
     for volume in &readable {
         println!();
         println!("== {} ({})", volume.label, volume.content.format_name());
@@ -1012,7 +1043,7 @@ fn run(args: &Args) -> Result<bool, String> {
             volume.content.format_name()
         );
     }
-    if readable.is_empty() {
+    if readable.is_empty() && !archive_seen {
         println!();
         println!("no readable volume found");
     }
