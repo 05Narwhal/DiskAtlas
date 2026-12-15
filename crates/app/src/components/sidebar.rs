@@ -2671,7 +2671,6 @@ impl Sidebar {
                     .flex_row()
                     .items_start()
                     .gap(space::S8)
-                    .w_full()
                     .min_w_0()
                     .overflow_hidden()
                     .child(
@@ -2700,7 +2699,7 @@ impl Sidebar {
                             .text_color(colors.ink2),
                     )
                     .child(name_frame(div()).child(
-                        crate::components::middle_text::end_title_label(
+                        crate::components::middle_text::end_label(
                             ("sidebar-disk-label", index),
                             disk.label.clone(),
                         ),
