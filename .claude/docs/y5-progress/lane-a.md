@@ -14,18 +14,20 @@
 **How honest the evidence is.** Cells were filled from `y4-progress/release.md` (every `release:` proof is a real row, checked by a test), the `WRITERS` notes, the READMEs and the probe, not from reading the crates' source. A cell with no release row is `implemented` (the code exists and is used) and nothing stronger; the read side of a format with a writer is `generated images` or better only through its release row (read back is part of the bar). A1 did not read the code: cells the notes call "lane N audits" and the like (NTFS ACLs, alternate-stream writes, `$LogFile`; ext and Btrfs depth; HFS+ ACLs) are what the lead's audit and the plan said to check, **not findings**; the owning lane's first step is to confirm or correct them. READMEs of several crates still say "read-only" or "no public write API" above the generated table (NTFS, ext, HFS+...): the prose is stale, the table is current.
 
 **Open.**
-- missing: `test:` proofs (the kind is supported and checked, none used yet); upgrading `implemented` read cells (ISO 9660, SquashFS, cramfs, DC42, VHD, VMDK, VDI, archives, partition maps) to `generated images` or `real images` through the differential harness -> A2
+- missing: `test:` proofs (the kind is supported and checked, none used yet) and the upgrade of `implemented` read cells (ISO 9660, SquashFS, cramfs, DC42, VHD, VMDK, VDI, archives, partition maps) to `generated images` or `real images` through the differential harness -> A2
 - missing: verify-after-write in the write contract and its Settings row (every writer's `VerifyAfterWrite` cell is `not supported`) -> A2
-- missing: `RepairInWrite` for FAT, exFAT, UDF (lost clusters, bitmap or FSInfo mismatch, stale checkpoint) -> M; for the other writers when their lane reaches them -> N, L
-- missing: name rules (Q4's `NameRule`) for every format but HFS, HFS+, NTFS, exFAT, FAT -> Q (Q4), with each owning lane's limits
-- missing: the website's capability page, fed from `docs/capabilities.md` -> Z (asks Julian before publishing)
-- unverified: cells the notes mark "lane N audits" or similar (NTFS ACLs, alternate-stream writes, `$LogFile`; HFS+ ACLs; ext and Btrfs depth) are plan items A1 did not confirm by reading code -> N, L (first step of each lane)
-- unverified: `implemented` cells and cells proven only by `release.md` were not re-run in A1; evidence comes from the Y4 release rows, the `WRITERS` notes and READMEs -> A2
-- unverified: several crate READMEs still carry stale prose above the generated table ("read-only", "no public write API": NTFS, ext, HFS+) -> N, L (rewrite with the lane's README change)
-- unverified: `FileSystem::capabilities()` as a defaulted method was not added (lookup is by probe content) -> A3 (decides in the P5 review)
-- unverified: nothing pushed or published, by rule -> Z
+- missing: the repair-inside-a-write contract and `RepairInWrite` for FAT (lost clusters, stale FSInfo), then exFAT (bitmap and free-count mismatch) -> M1
+- missing: `RepairInWrite` for exFAT -> M2
+- missing: name rules (`NameRule`) for every format but HFS, HFS+, NTFS, exFAT and FAT, from each writer's limits -> Q4
+- missing: NTFS `$LogFile` (read replay and write) and the ACL and alternate-stream cells -> N1
+- unverified: NTFS ACL and EFS cells (a plan item A1 did not confirm by reading code) -> N2
+- unverified: HFS+ ACL cell and the stale README prose above the generated tables of HFS+ and NTFS ("read-only") -> N4
+- unverified: ext and Btrfs depth cells ("lane L audits": ACL and xattr preservation, Btrfs snapshots and multi-device) and the stale ext README prose ("no public write API") -> L1
+- unverified: `implemented` cells and cells proven only by `release.md` were not re-run in A1; the evidence is the Y4 release rows, the `WRITERS` notes and the READMEs -> A2
+- unverified: a defaulted `FileSystem::capabilities()` method was not added (the lookup is by probe content) -> A3
+- unverified: the website's capability page (fed from `docs/capabilities.md`) is not built or published; nothing is pushed by rule -> Z
 
-## A1 gap list for lane A (the formats it owns: images, encryption layers, small filesystems) (generated from the capability descriptions, 2026-12-15)
+## Gap list for lane A (the formats it owns: images, encryption layers, small filesystems) (generated from the capability descriptions, 2026-12-15)
 
 **Tier 1 data risk (a write path that is partial or unproven)**
 
