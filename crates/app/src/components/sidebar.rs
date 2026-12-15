@@ -318,6 +318,9 @@ pub struct Sidebar {
     wsl_found: Vec<Extra>,
     /// The host folder last counted in the history, so one visit counts once.
     last_visited: Option<PathBuf>,
+    /// The size of each host drive, asked of the system once and off the UI thread (Y5 U1).
+    host_sizes: HashMap<SourceId, SharedString>,
+    host_sizes_asked: HashSet<SourceId>,
     /// The tab stops of the permission notice's Allow once and Always allow.
     allow_focus: [FocusHandle; 2],
     /// The sidebar is in edit mode (X2 L6).
@@ -368,6 +371,8 @@ impl Sidebar {
             extras_found: Vec::new(),
             wsl_found: Vec::new(),
             last_visited: None,
+            host_sizes: HashMap::new(),
+            host_sizes_asked: HashSet::new(),
             focus: cx.focus_handle(),
             menu: MenuSlot::default(),
             hit: None,
@@ -439,6 +444,38 @@ impl Sidebar {
             .ok();
         })
         .detach();
+    }
+
+    /// Asks the system for the size of every host drive not asked about yet, off the UI thread
+    /// (a drive that cannot say, or a network share that hangs, never holds the sidebar).
+    fn ask_host_sizes(&mut self, cx: &mut Context<Self>) {
+        let wanted: Vec<_> = self
+            .sources
+            .read(cx)
+            .items()
+            .iter()
+            .filter(|source| matches!(source.kind, SourceKind::Host) && source.system.is_none())
+            .filter(|source| !self.host_sizes_asked.contains(&source.id))
+            .map(|source| (source.id, source.fs.clone()))
+            .collect();
+        for (id, fs) in wanted {
+            self.host_sizes_asked.insert(id);
+            cx.spawn(async move |this, cx| {
+                let total = cx
+                    .background_executor()
+                    .spawn(async move { fs.info().total_bytes })
+                    .await;
+                if let Some(total) = total.filter(|total| *total > 0) {
+                    this.update(cx, |this, cx| {
+                        this.host_sizes
+                            .insert(id, SharedString::from(format::size(total)));
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            })
+            .detach();
+        }
     }
 
     /// Looks for cloud and app places off the UI thread, then reads their icons.
@@ -2844,6 +2881,7 @@ impl Render for Sidebar {
             .read(cx)
             .current()
             .map(|location| location.source());
+        self.ask_host_sizes(cx);
         let sources = self.sources.clone();
         let sources = sources.read(cx);
 
@@ -2922,10 +2960,17 @@ impl Render for Sidebar {
                     }
                     Entry::Host(source) => {
                         next_index += 1;
-                        let detail = sources
-                            .host_disk_label(source.id)
-                            .map(Detail::Note)
-                            .or_else(|| source.format.clone().map(Detail::Fact));
+                        // The name first, then the size, then the physical disk's name (Y5 U1).
+                        let fact = self
+                            .host_sizes
+                            .get(&source.id)
+                            .cloned()
+                            .or_else(|| source.format.clone());
+                        let detail = match (sources.host_disk_label(source.id), fact) {
+                            (Some(note), Some(fact)) => Some(Detail::Both { note, fact }),
+                            (Some(note), None) => Some(Detail::Note(note)),
+                            (None, fact) => fact.map(Detail::Fact),
+                        };
                         let row = self.row(
                             next_index,
                             source,

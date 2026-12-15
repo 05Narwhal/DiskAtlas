@@ -299,8 +299,8 @@ impl IntoElement for MiddleText {
 }
 
 impl Element for MiddleText {
-    /// The line shaped by the last measurement, and its height.
-    type RequestLayoutState = Rc<RefCell<Option<(ShapedLine, Pixels)>>>;
+    /// The line shaped by the last measurement, its height and the width it was cut to.
+    type RequestLayoutState = Rc<RefCell<Option<(ShapedLine, Pixels, Option<f32>)>>>;
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
@@ -344,6 +344,7 @@ impl Element for MiddleText {
                     )
                 };
                 let measure = |text: &str| f32::from(shape(text).width);
+                let cut_to = available.map(|width| f32::from(width.ceil()));
                 let text = match available {
                     None => name.as_str().into(),
                     Some(width) => {
@@ -357,7 +358,7 @@ impl Element for MiddleText {
                 };
                 let line = shape(&text);
                 let bounds = size(line.width.ceil(), line_height);
-                measured.replace(Some((line, line_height)));
+                measured.replace(Some((line, line_height, cut_to)));
                 bounds
             });
         (layout, shaped)
@@ -384,10 +385,38 @@ impl Element for MiddleText {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if let Some((line, line_height)) = shaped.borrow().as_ref() {
-            // A paint failure drops this one line for a frame; there is nothing to recover.
-            let _ = line.paint(bounds.origin, *line_height, window, cx);
-        }
+        let Some((line, line_height, cut_to)) = shaped.borrow().clone() else {
+            return;
+        };
+        // Flex may probe a line at other widths (its minimum, its maximum) after the one it
+        // settles on, and the last probe is what was shaped: cut it again to the width it was
+        // really given (Y5 U1: a sidebar name stuck at "J…" with room to spare).
+        let line = match cut_to {
+            Some(width) if (width - f32::from(bounds.size.width.ceil())).abs() > 0.5 => {
+                let style = window.text_style();
+                let font_size = style.font_size.to_pixels(window.rem_size());
+                let text = self.name.replace(['\n', '\r'], " ");
+                let shape = |text: &str| {
+                    window.text_system().shape_line(
+                        SharedString::from(text.to_owned()),
+                        font_size,
+                        &[style.to_run(text.len())],
+                        None,
+                    )
+                };
+                let measure = |text: &str| f32::from(shape(text).width);
+                let width = f32::from(bounds.size.width.ceil());
+                let text: String = match self.cut {
+                    Cut::Middle => format::elide_name_middle(&text, width, measure).into(),
+                    Cut::End => elide_end(&text, width, measure),
+                    Cut::EndOrNothing => elide_note(&text, width, measure),
+                };
+                shape(&text)
+            }
+            _ => line,
+        };
+        // A paint failure drops this one line for a frame; there is nothing to recover.
+        let _ = line.paint(bounds.origin, line_height, window, cx);
     }
 }
 
