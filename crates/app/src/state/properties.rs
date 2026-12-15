@@ -45,9 +45,9 @@ use crate::platform::file_meta::WriteOutcome;
 use crate::state::checksum::{self, Outcome, PROGRESS_INTERVAL, Phase, Progress};
 use crate::state::facts::{
     DiskDescription, Fact, FactLink, HostFlags, ItemFacts, LISTED_LARGEST, LargestItem,
-    PartitionFacts, PartitionRow, PieceStrip, SectionId, SectionState, copy_everything,
-    disk_sections, general_item, inside_section, mac_item, on_disk_item, permissions_item,
-    scheme_name, several_items, subtitle, volume_sections, xattrs_with_mac,
+    PartitionFacts, PartitionRow, PieceStrip, SectionId, SectionState, VolumeState,
+    copy_everything, disk_sections, general_item, inside_section, mac_item, on_disk_item,
+    permissions_item, scheme_name, several_items, subtitle, volume_sections, xattrs_with_mac,
 };
 use crate::state::label_sync;
 use crate::state::labels;
@@ -1871,18 +1871,23 @@ impl Properties {
             move || {
                 let info = fs.info();
                 let identity = fs.identity();
+                let state = VolumeState {
+                    uuid: fs.volume_uuid(),
+                    health: fs.health(),
+                };
                 let inside = table
                     .zip(index)
                     .and_then(|(table, index)| folder_facts(&table, &index, fs.root(), false));
-                (info, identity, inside)
+                (info, identity, state, inside)
             },
-            move |this, (info, identity, inside), generation, _| {
+            move |this, (info, identity, state, inside), generation, _| {
                 this.volume_arrived(
                     source,
                     &base,
                     VolumeRead {
                         info,
                         identity,
+                        state,
                         inside,
                         classes,
                         lower_bound: lower,
@@ -1906,6 +1911,7 @@ impl Properties {
         let VolumeRead {
             info,
             identity,
+            state,
             mut inside,
             classes,
             lower_bound,
@@ -1926,7 +1932,8 @@ impl Properties {
             facts.lower_bound |= lower_bound;
         }
         let totals = inside.as_ref().map(|facts| facts.totals);
-        let mut results = volume_sections(&info, identity.as_ref(), totals, classes, partition);
+        let mut results =
+            volume_sections(&info, identity.as_ref(), &state, totals, classes, partition);
         if let Some(text) = &encryption {
             // After the format: what the bytes on the disk are wrapped in.
             for (section, state) in &mut results {
@@ -2052,6 +2059,7 @@ impl Properties {
             size: metadata.size,
             modified: metadata.modified,
             browsable,
+            links: None,
         };
         let request = self.env.request.clone();
         let from = request.from.clone();
@@ -2085,6 +2093,11 @@ impl Properties {
         {
             let (fs, metadata, table) = (Arc::clone(&fs), Arc::clone(&metadata), table.clone());
             self.spawn_section(cx, SectionId::General, move || {
+                // Asked here, off the UI thread, with the rest of the disk work.
+                let item = ItemFacts {
+                    links: fs.link_count(node).ok().flatten(),
+                    ..item
+                };
                 let on_disk = (item.kind == NodeKind::File && !host)
                     .then(|| fs.extents(node, Stream::Data))
                     .map(|runs| runs.map_err(|error| read_error("pieces", &error)));
@@ -2247,6 +2260,7 @@ struct ItemRead {
 struct VolumeRead {
     info: VolumeInfo,
     identity: Option<VolumeIdentity>,
+    state: VolumeState,
     inside: Option<FolderFacts>,
     classes: Option<ClassBytes>,
     lower_bound: bool,

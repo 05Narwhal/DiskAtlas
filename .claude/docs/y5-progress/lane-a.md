@@ -156,3 +156,22 @@ NEXT: A5
 MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 ```
 
+
+## A5: P3 scope study and the app consumers of A4 (2026-12-15)
+
+**Done.** `.claude/docs/y6-scope.md`: ZFS, ReFS, UFS/UFS2, bcachefs, NILFS2, JFS, BeFS and HAMMER2 with sources (clean room), size, writer, oracle, value and a recommended order. **Julian's answer (ask e1215183632499): ZFS read-only first** (single-vdev and mirror pools, after V3's discovery). ReFS is blocked: no public specification (only reverse-engineered, which clean room forbids). Nothing built. The sizes and document names are from the lead's knowledge, not fetched today; checked today only: none of the eight formats' native tools is installed in WSL and the WSL kernel (6.18.58.1) lists none of the filesystems.
+
+**App consumers carried from A4** (Properties): a volume shows its UUID or serial and a "Writing" row from `health()` (Yes / Yes after its journal is replayed / No with the reason; no row when the format says nothing); a file with more than one name shows a "Names" row from `link_count()`, asked off the UI thread. Files: `state/facts.rs`, `state/properties.rs`. Tests: 2 new in `facts` (the rows and their absence). Gates: fmt clean, clippy `-D warnings` clean, `cargo test -p disk-atlas facts::` 58 pass. **Not screenshotted** (dark and light) and no crate returns a verdict but littlefs yet, so the rows show nothing in the running app until N6, L6, M4.
+
+**Open.**
+- missing: a screenshot of the new Properties rows, dark and light, once a crate returns `health()` -> Z
+- missing: the state badge and the "cannot be written" reason shown before a write (outside Properties), in the disk strip -> U (Z if U does not take it)
+- missing: `identity()`-backed saved index for FAT, exFAT, UDF (needs the crates' `identity()`) -> M4
+- unverified: `capabilities()` not forwarded by `ArchiveFs`, `NativeFs` and other lib types; default `None` is right -> none
+- unverified: the remaining open items of A1 to A4 (A6, N, L, M lists above) are unchanged -> A6, N, L, M
+- missing: the ZFS read-only unit and the order of the rest -> Y6 plan
+
+```
+NEXT: A6
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```

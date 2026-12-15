@@ -23,7 +23,7 @@
 use chrono::{DateTime, FixedOffset, Local, TimeZone};
 use disk_atlas_lib::fs::{
     EntryFlags, Extent, FinderCodes, JournalState, Metadata, NodeId, NodeKind, Owner, Stream,
-    Timestamp, VolumeIdentity, VolumeInfo, XattrInfo,
+    Timestamp, VolumeHealth, VolumeIdentity, VolumeInfo, VolumeUuid, WriteVerdict, XattrInfo,
 };
 use disk_atlas_lib::mac::xattr::MacAttributes;
 use disk_atlas_lib::partition::Scheme;
@@ -669,6 +669,8 @@ pub struct ItemFacts {
     pub size: Option<u64>,
     pub modified: Option<Timestamp>,
     pub browsable: bool,
+    /// `FileSystem::link_count`: how many names the item has, when the format counts them.
+    pub links: Option<u32>,
 }
 
 /// The file's pieces on the volume as stretches of a strip of the volume's length.
@@ -823,7 +825,8 @@ fn ready_or_absent(rows: Vec<Fact>) -> SectionState {
 ///
 /// `on_disk` is the data stream's extents (`None` when they were not asked for), `totals` the
 /// folder's totals, `where_` the name of the folder it is in and where a click goes. `host` is
-/// true on the host's own filesystem, which has no "On disk" row.
+/// true on the host's own filesystem, which has no "On disk" row. A "Names" row appears when
+/// `item.links` is more than one.
 pub fn general_item(
     item: &ItemFacts,
     md: &Metadata,
@@ -860,6 +863,10 @@ pub fn general_item(
     }
     if let Some((name, link)) = where_ {
         rows.push(Fact::new("Where", name).linking(link));
+    }
+    // A file with one name says nothing; more than one is worth knowing before deleting it.
+    if let Some(names) = item.links.filter(|&n| n > 1) {
+        rows.push(Fact::new("Names", format!("{names} (hard links)")));
     }
     let date = |time: Timestamp| date_seconds(time, info.local_times);
     for (label, time) in [
@@ -1175,6 +1182,48 @@ pub fn inside_section(
     SectionState::Ready(rows)
 }
 
+/// What mounting learned about a volume besides its info: the number it carries
+/// (`FileSystem::volume_uuid`) and whether it may be written as it is (`FileSystem::health`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VolumeState {
+    pub uuid: Option<VolumeUuid>,
+    pub health: VolumeHealth,
+}
+
+impl VolumeState {
+    /// A volume that reports nothing.
+    #[cfg(test)]
+    pub fn unknown() -> Self {
+        Self {
+            uuid: None,
+            health: VolumeHealth::unknown(),
+        }
+    }
+}
+
+/// The "Writing" row: whether the volume may be written as it is and, when not, why, before
+/// anyone asks for a write. `None` when the format does not say.
+fn writing_text(health: &VolumeHealth) -> Option<String> {
+    use disk_atlas_lib::fs::HealthFlag;
+    match health.write {
+        WriteVerdict::Allowed => Some("Yes".to_owned()),
+        WriteVerdict::AllowedAfterReplay => Some("Yes, after its journal is replayed".to_owned()),
+        WriteVerdict::Refused(flag) => {
+            let why = match flag {
+                HealthFlag::Dirty => "it was not cleanly unmounted",
+                HealthFlag::Hibernated => "it was hibernated and not shut down",
+                HealthFlag::UnreplayedJournal => "its journal has not been replayed",
+                HealthFlag::ErrorsRecorded => "it recorded errors",
+                HealthFlag::ReadOnlyFeature => "it uses a feature that cannot be written safely",
+                HealthFlag::Unfinished => "a write was cut off",
+                _ => "its state does not allow it",
+            };
+            Some(format!("No, {why}"))
+        }
+        _ => None,
+    }
+}
+
 /// A volume's sections: General (format, capacity, used, free, files and folders), Volume (name,
 /// identity, journal) and, for a volume that lies in a partition, On the disk.
 ///
@@ -1183,6 +1232,7 @@ pub fn inside_section(
 pub fn volume_sections(
     info: &VolumeInfo,
     identity: Option<&VolumeIdentity>,
+    state: &VolumeState,
     totals: Option<Totals>,
     _classes: Option<ClassBytes>,
     partition: Option<PartitionFacts>,
@@ -1212,6 +1262,14 @@ pub fn volume_sections(
             .map(|byte| format!("{byte:02x}"))
             .collect();
         volume.push(Fact::new("Identity", hex));
+    }
+    match state.uuid {
+        Some(uuid @ VolumeUuid::Uuid(_)) => volume.push(Fact::new("UUID", uuid.to_string())),
+        Some(uuid) => volume.push(Fact::new("Serial", uuid.to_string())),
+        None => {}
+    }
+    if let Some(text) = writing_text(&state.health) {
+        volume.push(Fact::new("Writing", text));
     }
     if let Some(text) = info.journal.as_ref().and_then(journal_text) {
         volume.push(Fact::new("Journal", text));
@@ -1883,6 +1941,7 @@ mod tests {
             size: None,
             modified: None,
             browsable: kind == NodeKind::Directory,
+            links: None,
         }
     }
 
@@ -2278,7 +2337,14 @@ mod tests {
             files: 2_140,
             folders: 96,
         };
-        let sections = volume_sections(&info, Some(&identity), Some(totals), None, None);
+        let sections = volume_sections(
+            &info,
+            Some(&identity),
+            &VolumeState::unknown(),
+            Some(totals),
+            None,
+            None,
+        );
         assert_eq!(
             sections.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
             [SectionId::General, SectionId::Volume]
@@ -2309,7 +2375,14 @@ mod tests {
             len: 536_870_912,
             disk: Some(("Samsung SSD".into(), DiskId::for_test(3))),
         };
-        let sections = volume_sections(&info, None, None, None, Some(partition));
+        let sections = volume_sections(
+            &info,
+            None,
+            &VolumeState::unknown(),
+            None,
+            None,
+            Some(partition),
+        );
         assert_eq!(sections.len(), 3);
         assert_eq!(sections[2].0, SectionId::OnDisk);
         assert_eq!(
@@ -2333,8 +2406,74 @@ mod tests {
     }
 
     #[test]
+    fn a_volume_shows_its_number_and_whether_it_can_be_written() {
+        use disk_atlas_lib::fs::HealthFlag;
+        let info = VolumeInfo::new("Disk");
+        let rows = |state: VolumeState| {
+            let sections = volume_sections(&info, None, &state, None, None, None);
+            pairs(&sections[1].1)
+                .into_iter()
+                .map(|(l, v)| (l.to_owned(), v.to_owned()))
+                .collect::<Vec<_>>()
+        };
+        let dirty = rows(VolumeState {
+            uuid: Some(VolumeUuid::Serial32(0xA1B2_03C4)),
+            health: VolumeHealth::refused(HealthFlag::Dirty),
+        });
+        assert_eq!(
+            dirty,
+            [
+                ("Name".to_owned(), "Disk".to_owned()),
+                ("Serial".to_owned(), "A1B2-03C4".to_owned()),
+                (
+                    "Writing".to_owned(),
+                    "No, it was not cleanly unmounted".to_owned()
+                ),
+            ]
+        );
+        let clean = rows(VolumeState {
+            uuid: Some(VolumeUuid::Uuid([0x11; 16])),
+            health: VolumeHealth::clean(),
+        });
+        assert_eq!(clean[1].0, "UUID");
+        assert_eq!(clean[2], ("Writing".to_owned(), "Yes".to_owned()));
+        // A format that says nothing adds no row: unknown is not "yes".
+        assert_eq!(rows(VolumeState::unknown()).len(), 1);
+    }
+
+    #[test]
+    fn an_item_with_several_names_says_so() {
+        let md = metadata();
+        let names = |links| {
+            let mut file = item("a.txt", NodeKind::File);
+            file.links = links;
+            pairs(&general_item(
+                &file,
+                &md,
+                None,
+                &volume_info(),
+                None,
+                None,
+                true,
+            ))
+            .into_iter()
+            .any(|(label, _)| label == "Names")
+        };
+        assert!(!names(None));
+        assert!(!names(Some(1)));
+        assert!(names(Some(3)));
+    }
+
+    #[test]
     fn a_volume_that_knows_nothing_has_only_its_name() {
-        let sections = volume_sections(&VolumeInfo::new("USB"), None, None, None, None);
+        let sections = volume_sections(
+            &VolumeInfo::new("USB"),
+            None,
+            &VolumeState::unknown(),
+            None,
+            None,
+            None,
+        );
         assert_eq!(sections[0], (SectionId::General, SectionState::Absent));
         assert_eq!(pairs(&sections[1].1), [("Name", "USB")]);
     }
