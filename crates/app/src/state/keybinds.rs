@@ -305,7 +305,7 @@ pub static COMMANDS: &[Command] = &[
         "invert_selection",
         "Files",
         "Invert selection",
-        ["secondary-shift-a"],
+        ["secondary-alt-i"],
         List,
         file_list::InvertSelection
     ),

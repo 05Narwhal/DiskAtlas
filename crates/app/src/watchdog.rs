@@ -22,8 +22,10 @@
 //! it lasted, and whether an OS drag was running (a stall inside a drop target's wait is the
 //! target's, not the UI loop's).
 
+#[cfg(not(test))]
+use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use gpui::App;
@@ -61,7 +63,29 @@ static LAST_BEAT: AtomicU64 = AtomicU64::new(0);
 
 /// What the UI thread says it is doing: the innermost live [`Scope`]. The watcher reads it when a
 /// stall begins, so the log line names the work the thread is stuck in.
+#[cfg(not(test))]
 static WHAT: Mutex<&'static str> = Mutex::new("");
+
+// Tests run on many threads and render code sets scopes on all of them, so under test the label
+// is one per thread; otherwise a scope test sees another test's work name.
+#[cfg(test)]
+thread_local! {
+    static WHAT_TEST: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+}
+
+/// Replaces the label, returning the old one.
+fn swap_what(name: &'static str) -> &'static str {
+    #[cfg(not(test))]
+    {
+        WHAT.lock()
+            .map(|mut what| std::mem::replace(&mut *what, name))
+            .unwrap_or("")
+    }
+    #[cfg(test)]
+    {
+        WHAT_TEST.with(|what| what.replace(name))
+    }
+}
 
 /// Names the work the UI thread is in until it is dropped; in a debug build it is also logged
 /// when it lasts [`SLOW_SCOPE`] or more. UI thread only: it is one label, not one per thread.
@@ -74,10 +98,7 @@ pub struct Scope {
 
 /// Starts a [`Scope`] named `name`.
 pub fn scope(name: &'static str) -> Scope {
-    let outer = WHAT
-        .lock()
-        .map(|mut what| std::mem::replace(&mut *what, name))
-        .unwrap_or("");
+    let outer = swap_what(name);
     Scope {
         name,
         outer,
@@ -87,9 +108,7 @@ pub fn scope(name: &'static str) -> Scope {
 
 impl Drop for Scope {
     fn drop(&mut self) {
-        if let Ok(mut what) = WHAT.lock() {
-            *what = self.outer;
-        }
+        swap_what(self.outer);
         let took = self.since.elapsed();
         if cfg!(debug_assertions) && took >= SLOW_SCOPE {
             tracing::warn!(
@@ -103,7 +122,14 @@ impl Drop for Scope {
 
 /// The label of the work the UI thread is in now.
 fn what() -> &'static str {
-    WHAT.lock().map(|what| *what).unwrap_or("")
+    #[cfg(not(test))]
+    {
+        WHAT.lock().map(|what| *what).unwrap_or("")
+    }
+    #[cfg(test)]
+    {
+        WHAT_TEST.with(std::cell::Cell::get)
+    }
 }
 
 /// What the watcher found on one look.

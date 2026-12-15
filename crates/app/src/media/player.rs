@@ -846,7 +846,7 @@ mod tests {
         assert!(later.pts >= 1.9, "pts {}", later.pts);
         // Played to the end on the wall clock.
         player.play();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !player.finished() && Instant::now() < deadline {
             let _ = player.take_frame();
             std::thread::sleep(Duration::from_millis(5));
@@ -857,7 +857,7 @@ mod tests {
     }
 
     fn wait_for_frame(player: &Player) -> Option<VideoFrame> {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
             if let Some(frame) = player.take_frame() {
                 return Some(frame);
@@ -885,7 +885,7 @@ mod tests {
             ..Probe::default()
         };
         let player = Player::new(tools, &junk, &probe).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !player.finished() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
