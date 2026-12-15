@@ -110,11 +110,12 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 **Not verified in the app:** a real send between two running app instances (pairing sheet, receive sheet, resume after a kill). The engine has that covered by its own tests; the app path is H4's two-instance run.
 
+**Follow-up the same day (Julian: "fix now"): installer end to end, verified.** Admin runner job `20261215-174504-ee3` ran `X:\disk-atlas-testing\y5-h\installer-e2e.ps1` on a debug installer (payload packed by `disk-atlas-pack` from the staged build, no ffmpeg: `tools\package-windows.ps1` stalled on the ffmpeg step and fails under Git Bash because that `tar` reads `X:` as a host). Scratch folder, scratch APPDATA, no service, no Start-menu shortcut, no `--delete-data`; guards refuse to run over a real install or a resident app. Result (`installer-e2e.out.txt`, 0 failures): an **all-users** install makes exactly one rule ("Disk Atlas Hop", inbound allow UDP, Domain and Private, not Public) for the installed `disk-atlas.exe`; the uninstaller removes it, the Apps & features entry and the files, and keeps the settings; a **just-me** install makes no rule; machine and user PATH unchanged. Nothing left behind (no HKLM key, no rule).
+
 **Open.**
 - unverified: pairing and a send between two real app instances (Windows and WSL Kali, two Windows profiles), pulled network and killed sides mid-file, mDNS across two machines -> H4
 - unverified: LAN throughput against iperf3 and robocopy to a share (90 % of the link target) -> H4
 - missing: small-file speed, 935 files/s against robocopy's about 3,100 on the same disk; cause not isolated, needs a profile of the receive path with the walk time taken out -> H4
-- unverified: installer run end to end (an elevated install and uninstall on a scratch directory with the rule checked) -> S's installer test pass, with `Z`
 - unverified: nothing pushed or published, by rule -> Z
 
 ```
