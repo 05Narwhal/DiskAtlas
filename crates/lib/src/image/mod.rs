@@ -16,7 +16,7 @@
 //! Disk image formats. Each one yields a `BlockSource`.
 //!
 //! [`open`] sniffs the format from the content, never the file name, and
-//! opens the image read-only. Raw, UDIF, sparse image, sparse bundle,
+//! opens the image read-only. Raw, UDIF, sparse image, sparse bundle, Android sparse image,
 //! DiskCopy 4.2, VHD, VHDX, VDI and VMDK have readers.
 
 use std::io;
@@ -31,6 +31,7 @@ pub use atlas_dc42 as dc42;
 pub use atlas_dmg::{plist, udif};
 pub mod raw;
 pub use atlas_qcow2 as qcow2;
+pub use atlas_simg as simg;
 pub use atlas_sparsebundle::{sparsebundle, sparseimage};
 pub use atlas_vdi as vdi;
 pub use atlas_vhd::{vhd, vhdx};
@@ -60,6 +61,8 @@ pub enum ImageFormat {
     Vhdx,
     /// A VMware virtual disk (`.vmdk`).
     Vmdk,
+    /// An Android sparse image (`.img` written by `img2simg`).
+    AndroidSparse,
 }
 
 impl ImageFormat {
@@ -76,6 +79,7 @@ impl ImageFormat {
             Self::Vhd => "Virtual Hard Disk (VHD)",
             Self::Vhdx => "Hyper-V disk (VHDX)",
             Self::Vmdk => "VMware disk (VMDK)",
+            Self::AndroidSparse => "Android sparse image",
         }
     }
 }
@@ -130,6 +134,7 @@ pub fn open(path: &Path) -> Result<Image> {
         ImageFormat::Vhd => vhd::open(path)?,
         ImageFormat::Vhdx => vhdx::open(path)?,
         ImageFormat::Vmdk => vmdk::open(path)?,
+        ImageFormat::AndroidSparse => simg::open(path)?,
     };
     Ok(Image { format, source })
 }
@@ -205,6 +210,10 @@ fn sniff(source: &dyn BlockSource) -> Result<ImageFormat> {
     // (little-endian) sits at byte 64.
     if head.starts_with(b"<<< ") && head.get(64..68) == Some(&VDI_SIGNATURE[..]) {
         return Ok(ImageFormat::Vdi);
+    }
+    // Android sparse image: the magic 0xED26FF3A starts the file.
+    if simg::sniff(&head) {
+        return Ok(ImageFormat::AndroidSparse);
     }
     // qcow2: the magic "QFI\xfb" starts the file.
     if head.starts_with(b"QFI\xfb") {
@@ -538,6 +547,35 @@ RW 8 FLAT \"d-flat.vmdk\" 0
         // Only the magic: version 0 is not a qcow2 version.
         assert!(open(&qcow2.0).is_err());
         assert_eq!(ImageFormat::Qcow2.name(), "QEMU disk (qcow2)");
+    }
+
+    #[test]
+    fn android_sparse_is_sniffed_and_opens_as_the_expanded_disk() {
+        // Header: 2 blocks of 8 bytes, 2 chunks: one fill chunk and one don't-care chunk.
+        let mut bytes = Vec::new();
+        bytes.extend(0xED26_FF3Au32.to_le_bytes());
+        bytes.extend([1, 0, 0, 0, 28, 0, 12, 0]);
+        bytes.extend(8u32.to_le_bytes());
+        bytes.extend(2u32.to_le_bytes());
+        bytes.extend(2u32.to_le_bytes());
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend([0xC2, 0xCA, 0, 0]);
+        bytes.extend(1u32.to_le_bytes());
+        bytes.extend(16u32.to_le_bytes());
+        bytes.extend([1, 2, 3, 4]);
+        bytes.extend([0xC3, 0xCA, 0, 0]);
+        bytes.extend(1u32.to_le_bytes());
+        bytes.extend(12u32.to_le_bytes());
+        let image = Temp::file(&bytes);
+        assert_eq!(detect(&image.0).unwrap(), ImageFormat::AndroidSparse);
+        let opened = open(&image.0).unwrap();
+        assert_eq!(opened.source.len(), 16);
+        let mut disk = [0u8; 16];
+        opened.source.read_at(0, &mut disk).unwrap();
+        assert_eq!(disk, [1, 2, 3, 4, 1, 2, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0]);
+        // The magic alone is a damaged image, not a raw one.
+        let damaged = Temp::file(&0xED26_FF3Au32.to_le_bytes());
+        assert!(open(&damaged.0).is_err());
     }
 
     #[test]

@@ -67,6 +67,8 @@ atlas-vmdk = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Librar
 atlas-vdi = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-vdi" }
 # qcow2 reader and writer (Y4 E6: rule 10; crate lives outside this repo).
 atlas-qcow2 = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-qcow2" }
+# Android sparse image reader (Y5 R2: rule 10; crate lives outside this repo).
+atlas-simg = { version = "26.2.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-simg" }
 # cpio, ar, CAB, LHA and StuffIt archive readers (Y4 E7: rule 10; crate lives outside this repo).
 atlas-archive = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-archive" }
 # LUKS1 and LUKS2 reader (K3: extracted from the engine; crate lives outside this repo).

@@ -53,6 +53,7 @@ atlas-dc42.workspace = true
 atlas-vhd.workspace = true
 atlas-vmdk.workspace = true
 atlas-vdi.workspace = true
+atlas-simg.workspace = true
 atlas-qcow2.workspace = true
 atlas-archive.workspace = true
 atlas-luks.workspace = true

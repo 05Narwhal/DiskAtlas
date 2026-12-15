@@ -746,6 +746,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-simg"
+version = "26.2.0-a"
+dependencies = [
+ "atlas-fs-core",
+]
+
+[[package]]
 name = "atlas-sparsebundle"
 version = "26.1.1-a"
 dependencies = [
@@ -2335,6 +2342,7 @@ dependencies = [
  "atlas-optical",
  "atlas-partition",
  "atlas-qcow2",
+ "atlas-simg",
  "atlas-sparsebundle",
  "atlas-squashfs",
  "atlas-udf",
