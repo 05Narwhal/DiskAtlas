@@ -157,7 +157,6 @@ model sizes above are a debug build read from screenshots.
 - missing: `com_thread::run` for Recycle Bin / `trash` deletes (`ops/mod.rs`, `ops/merge.rs`, `ops/undo.rs`, `state/recycle.rs`) and the file picker is still joined with no deadline (a delete can legitimately take long and its result is not optional; it needs a progress-aware design, not a timeout) -> S (unit S2b)
 - missing: on Linux a helper that truncates the frame file would make the app's read of the mapping raise SIGBUS (Windows refuses to truncate a mapped file; the helper's code never truncates) -> S (unit S2b)
 - missing: `scan-<n>` workers of `NativeFs::scan`, sizes and Properties on a network path, the storage scan and the WPD/iOS listings are not behind a guarded pool -> S (unit S2b, added to the plan after S2)
-- missing: `y5-s-sys` is rebased on `dev` (584efa3) but not fast-forwarded into it: the main checkout has uncommitted edits to `.claude/docs/y5-lanes.md` (and the lanes tooling), and my S2b row is in that file, so `git merge --ff-only` refuses; I did not touch the main checkout's changes -> manager (commit or stash them there, then `git merge --ff-only y5-s-sys` from the main checkout)
 - unverified: a real driver reset or TDR on Julian's GPU (the `hang`, `abort` and `panic` faults were injected and all end in "Preview stopped" with the hung helper killed; a real device-lost reply was not seen) -> Julian (final bug pass)
 - unverified: that a panic in a task on the Windows thread pool aborts the process (reasoned, not reproduced; a reproduction kills the test process) -> S, only if a safe harness appears
 - unverified: an unplugged phone mid-listing keeps the UI and other folders live (needs a real device) -> Julian (hand-check after all lanes merge)
@@ -223,7 +222,6 @@ covered by the unit tests above and the S1 pool tests only.
 - unverified: the Linux SIGBUS case itself (no Linux run in this session; the code no longer maps the file on the app side) -> Julian or a Linux lane run
 - unverified: the Recycle Bin watcher against a real hung shell extension (only the decision logic and a sleeping closure were tested) -> Julian
 - note: `cargo clippy -p disk-atlas-lib --all-targets` fails on `fs/capabilities.rs:264` (collapsible if), from another lane's file -> manager
-- missing: `y5-s-sys` is rebased on `dev` (0 behind, 7 ahead: S2 and S2b) but not fast-forwarded: the main checkout (on `dev`) has 22 uncommitted files, among them `.claude/docs/y5-lanes.md` (which my S2b row also changes) and `tools/lanes-next/*`, so `git merge --ff-only y5-s-sys` is refused; I did not touch the main checkout's changes -> manager (commit or stash them there, then `git merge --ff-only y5-s-sys` from the main checkout)
 
 ```
 NEXT: S3
