@@ -92,16 +92,18 @@
 
 **Advisor.** Not called (R3 is not an A unit).
 
+**Fixed after the hand-off (same day, on Julian's "fix now").**
+- `fsck.erofs` (WSL, root): rc 0 on nine images (lz4, lz4legacy, lzma, deflate, zstd, plain, chunk, frag, extended); `fsck.erofs --extract` of lzma, deflate, zstd, lz4 and frag equals the source tree (`diff -rq`, fifo and symlink lines excluded). Our reader had already matched the source tree on all of them, so the native tool and ours agree, including the three compressors the kernel in WSL refuses.
+- Fuzzing, which had not been run: `atlas-erofs` had no fuzz crate (an empty folder), so I wrote `fuzz/Cargo.toml` and `fuzz/fuzz_targets/erofs.rs` (mount, walk, read the start of every file). **It found a real bug in the first run**: a packed inode whose fragments pointed at the packed inode recursed until the stack overflowed. Fixed (`is_packed`: the packed inode's own data may not use fragments), regression test `a_packed_inode_that_points_into_itself_is_an_error` with the crash file as a 33 KB fixture. After the fix: `atlas-erofs` 65 198 runs in 301 s, `atlas-wim` 101 272 runs in 241 s (WSL, nightly, seeded with the fixtures), no crash. Crate commit `ef57377`.
+
 **Open.**
-- unverified: `dump.erofs` / `fsck.erofs` not run against our reader (the kernel mount and the source tree are the oracles) -> Z if wanted
-- unverified: metadata compression (`incompat 0x180`, mkfs `-zlz4hc,... -Emz`) refused, not read -> Z if wanted
-- unverified: EROFS image of a real Android `system.img` (only mkfs-made images) -> hand-check
-- unverified: LZMS decoding (and solid `.esd` resources) of `atlas-wim` -> Z, only if Julian wants it; start from `X:\disk-atlas-testing\y5-r\wim\lzms-wip.rs`
-- unverified: tar.xz memory and speed on a large tree (no benchmark run) -> Z if wanted
+- missing: metadata compression and the 48-bit layout (`incompat 0x180`; `mkfs.erofs -m`, `-E 48bit`, `dot-omitted`, Linux 6.15 and 6.17) are refused by name, not read: they need the metabox inode and 48-bit addressing, and the only documentation available here is the man page, which does not give the on-disk layout (clean room: no source) -> Z, only if Julian wants it and a layout document is found
+- missing: LZMS decoding (and solid `.esd` resources) of `atlas-wim`: the previous attempt stopped at one literal's Huffman code and a half-right decoder is worse than none -> Z, only if Julian wants it; start from `X:\disk-atlas-testing\y5-r\wim\lzms-wip.rs`
+- missing: tar.xz memory and speed on a large tree: no benchmark exists for the writer and no speed claim is made -> Z if wanted
+- unverified: WIM on a real DISM-made `install.wim` and an EROFS or Android sparse image of a real `system.img` (only generated files; needs an image only Julian has) -> hand-check
+- unverified: split-set reading in the running app (engine-tested only, no screenshot) -> hand-check
 - unverified: `state/transfers.rs` hunk (R1's `split`, five lines) against lane Q's uncommitted changes -> whoever merges second rebases
-- unverified: WIM on a real DISM-made `install.wim` -> hand-check by Julian
 - unverified: `cargo clippy -p disk-atlas-lib --all-targets` one `collapsible_if` in `fs/capabilities.rs` and `every_proof_points_at_something_that_exists` fails on an `hfs` proof -> lane A (not mine)
-- unverified: fuzz targets of `atlas-wim` and `atlas-erofs` not run (Linux or macOS, nightly) -> Z
 
 **Hand-off.**
 
