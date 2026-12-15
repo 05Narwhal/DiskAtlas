@@ -77,3 +77,71 @@
 - unverified: the debug stall detector and the 100 ms scope warnings in a running window (unit-tested only, no live log or screenshot) -> Julian (final bug pass with a debug build against a dead share)
 - unverified: an unplugged phone mid-listing keeps the UI and other folders live (needs a real device) -> Julian (hand-check after all lanes merge)
 - unverified: thumbnails per second before and after (no benchmark taken; no speed claim made) -> S (S3 measures thumbnails)
+
+## S2: Quick Look 3D in a helper process (2026-12-15)
+
+### What was built
+
+- **The renderer is its own process.** `disk-atlas --model-helper [--software]`
+  (`viewport/helper.rs`, entered from `main.rs` before any GPUI start) is the only code that
+  touches the graphics card for a model. The app side is `viewport/client.rs`: a `Session` starts
+  the helper on first use, uploads the model (`viewport/wire.rs`: length-prefixed little-endian
+  messages over stdin/stdout, every count checked against the bytes left, 9 unit tests among them
+  hostile ones), asks for frames and gets the pixels back through a mapped file
+  (`viewport/shm.rs`, `memmap2`, in `%TEMP%\disk-atlas-3d`, stale files of earlier runs swept after
+  a day). Every wait on the helper has a deadline enforced by a watchdog thread that kills the
+  process (hello 20 s, model upload 60 s, frame 10 s on top of the helper's own 4 s GPU wait). The
+  helper is in the app's job object (`media::job::adopt`), so it dies with the app.
+- **Crash, hang or device loss never reaches the app.** A helper that dies, hangs or reports
+  `Lost`/`Timeout` is replaced once by one on the software adapter (WARP); a second failure
+  stops the session and the viewer shows "Preview stopped / The 3D view hit a problem with the
+  graphics driver. Disk Atlas is fine. / Try again" (Try again restarts on the software adapter).
+  Thumbnails share one helper that ends after 30 s idle and retries a stopped session after 60 s.
+- **The GPU work is bounded.** `viewport/lod.rs` (`meshopt` 0.7, MIT OR Apache-2.0, released
+  2026-10-17): a triangle budget per use (detailed level 400k, coarse 50k, thumbnail 60k), the
+  coarse level drawn while the camera moves and for a wireframe past 120k triangles, the detailed
+  one 180 ms after it rests; wireframe is a line list with an edge cap; two detailed frames over
+  60 ms on the card make the coarse level the only one (`degraded`); device-lost detection and the
+  4 s frame deadline sit in `viewport/mod.rs` (`Failure::{Lost, Timeout, Other}`).
+- A debug build reads `DISK_ATLAS_MODEL_HELPER_FAULT` (`panic`, `abort`, `lost`, `hang`) in the
+  helper to cause that fault on its first frame.
+
+### Carried from S1, finished here
+
+- `com_thread::run` callers that are reads (Quick Access, known folders, the drag's item IDs, the
+  wallpaper) now run through the shell pool with a limit (`SHELL_LIMIT` 8 s, 30 s for 4,096 item
+  IDs); an answer that does not come is an empty list, `None`, or a `TimedOut` error.
+- A thumbnail whose shell call timed out or found the pool busy is `Slot::Retry` and asked again
+  after 20 s (`guarded::take_gave_up`, a thread-local mark set by any pool call that gave up);
+  one that returned nothing stays `Absent`.
+- The panic catch on the listing, sizes, properties and sources spawns (commit `7cf9744`, earlier
+  in this unit).
+
+### Checked
+
+- Dark and light, by pid, `PrintWindow`, scratch profile `y5-s`
+  (`X:\disk-atlas-testing\y5-s\*.png`): the 15,000-triangle sphere shaded and in wireframe; the
+  2,000,810-triangle sphere shaded and in wireframe (loads in about 12 s in a debug build, no
+  crash, the app stays live, working set peaks at 625 MB in the app process); "Preview stopped"
+  in both themes with `abort` and `panic` injected (the app and its main window stay alive);
+  killing the running helper by hand: the next frame starts a new one and draws.
+- The S1 stall detector in a live window: `watchdog: slow on the UI thread name="sidebar.render"
+  took_ms=640` and `the UI thread has not answered ... in_scope=...` lines in `disk-atlas.log` of
+  the scratch profile.
+- Gates: `cargo fmt --all --check`, `cargo clippy -p disk-atlas --all-targets -D warnings`,
+  `cargo test -p disk-atlas` for `viewport` (9), `guarded` (8), `thumb` (26), `shell` (19).
+
+### Not measured
+
+No benchmark of frames per second or thumbnails per second was taken: no speed claim is made. The
+model sizes above are a debug build read from screenshots.
+
+**Open.**
+- missing: `com_thread::run` for Recycle Bin / `trash` deletes (`ops/mod.rs`, `ops/merge.rs`, `ops/undo.rs`, `state/recycle.rs`) and the file picker is still joined with no deadline (a delete can legitimately take long and its result is not optional; it needs a progress-aware design, not a timeout) -> S (S3 or a later S unit)
+- missing: `scan-<n>` workers of `NativeFs::scan`, sizes and Properties on a network path, the storage scan and the WPD/iOS listings are not behind a guarded pool -> S (a later S unit; the listing of a network folder already is)
+- missing: a 3D model that needs a real GPU timeout reproduction: the `hang` fault and a real device reset were not run (the 4 s / 10 s deadlines are unit-level reasoning plus the `abort` and `panic` runs) -> S
+- unverified: that a panic in a task on the Windows thread pool aborts the process (reasoned, not reproduced; a reproduction kills the test process) -> S, only if a safe harness appears
+- unverified: an unplugged phone mid-listing keeps the UI and other folders live (needs a real device) -> Julian (hand-check after all lanes merge)
+- unverified: the 15k and 2M wireframes on Julian's real GPU after a driver reset (only WARP and the machine's adapter without a reset were run) -> Julian (final bug pass)
+- unverified: thumbnails per second before and after (no benchmark) -> S (S3 measures thumbnails)
+- note for U: `sidebar.render` took 640 ms on the first frame of a debug build (stall log above); the sidebar is U's file.

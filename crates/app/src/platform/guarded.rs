@@ -99,6 +99,18 @@ pub const DECODE_LIMIT: Duration = Duration::from_secs(30);
 /// How long a call on a network path may take before the folder shows "not responding".
 pub const NETWORK_LIMIT: Duration = Duration::from_secs(15);
 
+std::thread_local! {
+    /// Set on the calling thread when a guarded call timed out or found its pool busy.
+    static GAVE_UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a guarded call on this thread gave up (timed out or found its pool busy) since the
+/// last call to this function; clears the mark. A caller that has no value to show uses it to
+/// tell "try again later" from "this can never be made".
+pub fn take_gave_up() -> bool {
+    GAVE_UP.replace(false)
+}
+
 /// The job's state, shared between its caller and its thread.
 const RUNNING: u8 = 0;
 const FINISHED: u8 = 1;
@@ -161,6 +173,18 @@ impl Pool {
     ///
     /// `work` must own what it uses (`'static`): it can outlive this call.
     pub fn run<T, F>(&'static self, limit: Duration, work: F) -> Outcome<T>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let outcome = self.run_inner(limit, work);
+        if matches!(outcome, Outcome::TimedOut | Outcome::Busy) {
+            GAVE_UP.set(true);
+        }
+        outcome
+    }
+
+    fn run_inner<T, F>(&'static self, limit: Duration, work: F) -> Outcome<T>
     where
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
@@ -383,6 +407,25 @@ mod tests {
         assert_eq!(POOL.run(Duration::from_secs(30), || 1), Outcome::Busy);
         assert!(asked.elapsed() < Duration::from_millis(100));
         RELEASE.store(true, Ordering::Release);
+    }
+
+    #[test]
+    fn a_timeout_marks_the_thread_so_the_caller_can_retry_later() {
+        static POOL: Pool = Pool::new("t-gave-up", 2);
+        take_gave_up();
+        assert_eq!(POOL.run(LIMIT, || 1), Outcome::Done(1));
+        assert!(!take_gave_up(), "a call that returned is not a give-up");
+        let release = Arc::new(AtomicBool::new(false));
+        let hold = Arc::clone(&release);
+        let hang = move || {
+            while !hold.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        assert_eq!(POOL.run(LIMIT, hang), Outcome::TimedOut);
+        assert!(take_gave_up());
+        assert!(!take_gave_up(), "the mark is cleared when read");
+        release.store(true, Ordering::Release);
     }
 
     #[test]

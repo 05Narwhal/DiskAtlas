@@ -328,6 +328,8 @@ enum Slot {
     Pending,
     /// Tried once, cannot be made.
     Absent,
+    /// The shell did not answer in time (or its pool was busy): asked again after this moment.
+    Retry(Instant),
     Ready {
         image: Arc<RenderImage>,
         bytes: u64,
@@ -388,7 +390,7 @@ impl Thumbnails {
             Some(Slot::Ready { since, spun, .. }) if *spun && since.elapsed() < FRESH => {
                 Wait::Arrived
             }
-            Some(Slot::Ready { .. } | Slot::Absent) => Wait::None,
+            Some(Slot::Ready { .. } | Slot::Absent | Slot::Retry(_)) => Wait::None,
             Some(Slot::Pending) | None => Wait::Making,
         }
     }
@@ -463,7 +465,8 @@ impl Thumbnails {
             match self.slots.get_mut(&want.key) {
                 Some(Slot::Ready { used, .. }) => *used = self.clock,
                 Some(Slot::Pending | Slot::Absent) => {}
-                None => {
+                Some(Slot::Retry(at)) if *at > Instant::now() => {}
+                Some(Slot::Retry(_)) | None => {
                     self.slots.insert(want.key, Slot::Pending);
                     fresh |= self.armed_for.insert(want.key);
                     if want.origin == Origin::Picture {
@@ -522,11 +525,20 @@ impl Thumbnails {
                     .spawn(async move {
                         // A panic in a decoder must not take the executor's worker (and, on
                         // Windows, the process) with it: the picture is just not made.
-                        crate::platform::guarded::catch("thumbnail", || make(&want)).flatten()
+                        crate::platform::guarded::take_gave_up();
+                        let made =
+                            crate::platform::guarded::catch("thumbnail", || make(&want)).flatten();
+                        // A shell call that timed out or found its pool busy is worth another
+                        // try later; a decoder that returned nothing is not.
+                        let retry = made.is_none() && crate::platform::guarded::take_gave_up();
+                        (made, retry)
                     })
                     .await;
-                this.update(cx, |this, cx| this.finish(key, is_picture, slow, made, cx))
-                    .ok();
+                let (made, retry) = made;
+                this.update(cx, |this, cx| {
+                    this.finish(key, is_picture, slow, made, retry, cx)
+                })
+                .ok();
             })
             .detach();
         }
@@ -538,6 +550,7 @@ impl Thumbnails {
         is_picture: bool,
         slow: bool,
         made: Option<(Arc<RenderImage>, u64)>,
+        retry: bool,
         cx: &mut Context<Self>,
     ) {
         self.running = self.running.saturating_sub(1);
@@ -568,7 +581,14 @@ impl Thumbnails {
                 cx.notify();
             }
             None => {
-                self.slots.insert(key, Slot::Absent);
+                self.slots.insert(
+                    key,
+                    if retry {
+                        Slot::Retry(Instant::now() + RETRY_AFTER)
+                    } else {
+                        Slot::Absent
+                    },
+                );
                 // The spinner and the count go on without it.
                 if is_picture {
                     cx.notify();
@@ -609,6 +629,9 @@ impl Thumbnails {
         }
     }
 }
+
+/// How long a thumbnail the shell did not answer for waits before it is asked for again.
+const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Most video posters made at once: they stage a whole file and wait on ffmpeg, so a folder of
 /// videos must not hold every one of the [`thumb_jobs`] slots while its pictures wait.

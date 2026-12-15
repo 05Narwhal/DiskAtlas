@@ -52,7 +52,16 @@ pub enum DragOutcome {
 /// Explorer's pinned folders (Quick access), in Explorer's order.
 pub fn quick_access() -> Vec<ShellPlace> {
     #[cfg(windows)]
-    return super::com_thread::run(win::quick_access);
+    {
+        // A hung shell extension must not hold the caller: an empty list after the limit.
+        super::guarded::run(
+            super::guarded::Class::Shell,
+            super::guarded::SHELL_LIMIT,
+            win::quick_access,
+        )
+        .done()
+        .unwrap_or_default()
+    }
     #[cfg(not(windows))]
     Vec::new()
 }
@@ -60,7 +69,16 @@ pub fn quick_access() -> Vec<ShellPlace> {
 /// A known folder by `shell:` name (`"shell:Downloads"`) or `KNOWNFOLDERID` string.
 pub fn known_folder(id: &str) -> Option<PathBuf> {
     #[cfg(windows)]
-    return super::com_thread::run(|| win::known_folder(id));
+    {
+        let id = id.to_string();
+        super::guarded::run(
+            super::guarded::Class::Shell,
+            super::guarded::SHELL_LIMIT,
+            move || win::known_folder(&id),
+        )
+        .done()
+        .flatten()
+    }
     #[cfg(not(windows))]
     {
         let _ = id;
@@ -291,7 +309,20 @@ pub fn set_wallpaper(path: &Path) -> std::io::Result<()> {
         ));
     }
     #[cfg(windows)]
-    return super::com_thread::run(|| win::set_wallpaper(path));
+    {
+        let path = path.to_path_buf();
+        match super::guarded::run(
+            super::guarded::Class::Shell,
+            super::guarded::SHELL_LIMIT,
+            move || win::set_wallpaper(&path),
+        ) {
+            super::guarded::Outcome::Done(result) => result,
+            _ => Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "Windows did not answer when asked to change the wallpaper",
+            )),
+        }
+    }
     #[cfg(target_os = "linux")]
     return linux_set_wallpaper(path);
     #[cfg(not(any(windows, target_os = "linux")))]
@@ -396,8 +427,16 @@ impl DragOut {
         {
             let mut this = self;
             let started = std::time::Instant::now();
-            this.ids = checked_paths(&this.paths, MAX_DRAG)
-                .and_then(|paths| super::com_thread::run(|| win::item_ids(paths)));
+            this.ids = checked_paths(&this.paths, MAX_DRAG).and_then(|paths| {
+                let paths = paths.to_vec();
+                super::guarded::run(
+                    super::guarded::Class::Shell,
+                    super::guarded::DECODE_LIMIT,
+                    move || win::item_ids(&paths),
+                )
+                .done()
+                .flatten()
+            });
             tracing::debug!(
                 items = this.paths.len(),
                 ready = this.ids.is_some(),
