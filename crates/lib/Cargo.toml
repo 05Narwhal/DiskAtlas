@@ -39,6 +39,7 @@ atlas-optical.workspace = true
 atlas-ntfs.workspace = true
 atlas-btrfs.workspace = true
 atlas-cramfs.workspace = true
+atlas-erofs.workspace = true
 atlas-squashfs.workspace = true
 atlas-f2fs.workspace = true
 atlas-littlefs.workspace = true

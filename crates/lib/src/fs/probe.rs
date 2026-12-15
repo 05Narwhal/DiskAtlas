@@ -64,6 +64,8 @@ pub enum Content {
     Btrfs,
     /// A cramfs image (either byte order, also with the 512-byte pad).
     Cramfs,
+    /// An EROFS image (Android and container read-only filesystem).
+    Erofs,
     /// A SquashFS 4 image.
     Squashfs,
     /// A littlefs 2 volume (a microcontroller's flash).
@@ -116,6 +118,7 @@ impl Content {
             Self::F2fs => "F2FS",
             Self::Btrfs => "Btrfs",
             Self::Cramfs => "cramfs",
+            Self::Erofs => "EROFS",
             Self::Squashfs => "SquashFS",
             Self::Littlefs => "littlefs",
             Self::Amiga => "Amiga FFS/OFS",
@@ -221,6 +224,10 @@ pub static PROBES: &[Probe] = &[
         check: check_cramfs,
     },
     Probe {
+        name: "erofs",
+        check: check_erofs,
+    },
+    Probe {
         name: "squashfs",
         check: check_squashfs,
     },
@@ -322,6 +329,9 @@ pub fn mount(source: Arc<dyn BlockSource>, content: Content) -> Result<Option<Mo
             source,
         )?)))),
         Content::Cramfs => Ok(Some(Mount::Volume(Arc::new(crate::fs::cramfs::mount(
+            source,
+        )?)))),
+        Content::Erofs => Ok(Some(Mount::Volume(Arc::new(crate::fs::erofs::mount(
             source,
         )?)))),
         Content::Squashfs => Ok(Some(Mount::Volume(Arc::new(crate::fs::squashfs::mount(
@@ -525,6 +535,11 @@ fn check_cramfs(head: &[u8], _len: u64) -> Option<Content> {
         .then_some(Content::Cramfs)
 }
 
+/// EROFS: the little-endian magic `0xE0F5E1E2` at byte 1024 (the superblock).
+fn check_erofs(head: &[u8], _len: u64) -> Option<Content> {
+    has(head, 1024, &[0xe2, 0xe1, 0xf5, 0xe0]).then_some(Content::Erofs)
+}
+
 /// Amiga: `DOS` and a type byte 0 to 7 at byte 0 of the boot block (the volume itself is checked when it is mounted: a tiny
 /// source fails there with an error).
 fn check_amiga(head: &[u8], _len: u64) -> Option<Content> {
@@ -640,6 +655,11 @@ mod tests {
                 Content::Cramfs,
                 "cramfs",
                 fixture(&[(0, &[0x45, 0x3d, 0xcd, 0x28]), (16, b"Compressed ROMFS")]),
+            ),
+            (
+                Content::Erofs,
+                "erofs",
+                fixture(&[(1024, &[0xe2, 0xe1, 0xf5, 0xe0])]),
             ),
             (
                 Content::Squashfs,
@@ -812,6 +832,7 @@ mod tests {
             (Content::Udf, "UDF"),
             (Content::Iso9660, "ISO 9660"),
             (Content::Cramfs, "cramfs"),
+            (Content::Erofs, "EROFS"),
             (Content::Squashfs, "SquashFS"),
             (Content::Littlefs, "littlefs"),
             (Content::Amiga, "Amiga FFS/OFS"),

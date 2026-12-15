@@ -17,9 +17,10 @@ Each cell says how it is known, weakest first: **n/a** (the format has no such t
 | Btrfs | filesystem | atlas-btrfs | generated images | generated images |
 | F2FS | filesystem | atlas-f2fs | generated images | generated images |
 | UDF | filesystem | atlas-udf | generated images | generated images |
-| ISO 9660 | filesystem | atlas-iso9660 | implemented | not supported |
-| SquashFS 4 | filesystem | atlas-squashfs | implemented | generated images |
-| cramfs | filesystem | atlas-cramfs | implemented | generated images |
+| ISO 9660 | filesystem | atlas-iso9660 | generated images | not supported |
+| SquashFS 4 | filesystem | atlas-squashfs | generated images | generated images |
+| cramfs | filesystem | atlas-cramfs | generated images | generated images |
+| EROFS | filesystem | atlas-erofs | generated images | not supported |
 | littlefs 2 | filesystem | atlas-littlefs | generated images | generated images |
 | Amiga OFS and FFS | filesystem | atlas-affs | generated images | generated images |
 | LUKS1 and LUKS2 | layer | atlas-luks | generated images | generated images |
@@ -29,14 +30,14 @@ Each cell says how it is known, weakest first: **n/a** (the format has no such t
 | Apple disk images (UDIF .dmg) | image | atlas-dmg | generated images | generated images |
 | Apple sparse bundles and sparse images | image | atlas-sparsebundle | generated images | generated images |
 | DiskCopy 4.2 | image | atlas-dc42 | implemented | no writer |
-| VHD and VHDX | image | atlas-vhd | implemented | partial |
-| VMware VMDK | image | atlas-vmdk | implemented | no writer |
-| VirtualBox VDI | image | atlas-vdi | implemented | no writer |
+| VHD and VHDX | image | atlas-vhd | generated images | partial |
+| VMware VMDK | image | atlas-vmdk | generated images | no writer |
+| VirtualBox VDI | image | atlas-vdi | generated images | no writer |
 | QEMU qcow2 | image | atlas-qcow2 | generated images | generated images |
 | Android sparse image | image | atlas-simg | generated images | no writer |
 | Windows Imaging (WIM) | archive | atlas-wim | generated images | no writer |
-| Archives (ZIP, TAR, 7z, RAR) | archive | atlas-archive | implemented | partial |
-| GPT, MBR and Apple Partition Map | partition map | atlas-partition | implemented | no writer |
+| Archives (ZIP, TAR, 7z, RAR) | archive | atlas-archive | generated images | partial |
+| GPT, MBR and Apple Partition Map | partition map | atlas-partition | generated images | no writer |
 | Optical drives and burning | layer | atlas-optical | implemented | generated images |
 | LVM2 | layer | none yet | not supported | no writer |
 | Linux MD RAID | layer | none yet | not supported | no writer |
@@ -52,7 +53,6 @@ Each cell says how it is known, weakest first: **n/a** (the format has no such t
 | JFS | filesystem | none yet | not supported | no writer |
 | BeFS | filesystem | none yet | not supported | no writer |
 | HAMMER2 | filesystem | none yet | not supported | no writer |
-| EROFS | filesystem | none yet | not supported | no writer |
 
 ### HFS (classic)
 
@@ -378,10 +378,10 @@ Limits and unsupported features:
 
 | Feature | Read | Write |
 |---|---|---|
-| Browse | implemented: Joliet and Rock Ridge picked automatically | - |
-| Read data | implemented | - |
-| Symbolic links | implemented: Rock Ridge | - |
-| Times, mode, owner | implemented: Rock Ridge modes, owners and times | - |
+| Browse | generated images (`doc:tools/y5/diff-check.sh`): Joliet and Rock Ridge picked automatically; genisoimage images, both forms | - |
+| Read data | generated images (`doc:tools/y5/diff-check.sh`) | - |
+| Symbolic links | generated images (`doc:tools/y5/diff-check.sh`): Rock Ridge | - |
+| Times, mode, owner | generated images (`doc:tools/y5/diff-check.sh`): Rock Ridge modes, owners and times | - |
 | Journal | n/a | n/a |
 | Compression | n/a | n/a |
 | Create | - | not supported: an ISO image is authored whole (see atlas-optical); there is no in-place writer |
@@ -392,12 +392,12 @@ Limits and unsupported features:
 
 | Feature | Read | Write |
 |---|---|---|
-| Browse | implemented | - |
-| Read data | implemented | - |
+| Browse | generated images (`doc:tools/y5/diff-check.sh`): mksquashfs images: tree, metadata and content hashes equal | - |
+| Read data | generated images (`doc:tools/y5/diff-check.sh`) | - |
 | Compression | implemented: gzip, lzma, lzo, xz, lz4, zstd | - |
 | Extended attributes | implemented | - |
-| Symbolic links | implemented | - |
-| Times, mode, owner | implemented | - |
+| Symbolic links | generated images (`doc:tools/y5/diff-check.sh`): targets compared; a link has no data stream | - |
+| Times, mode, owner | generated images (`doc:tools/y5/diff-check.sh`) | - |
 | Journal | n/a | n/a |
 | Encryption | n/a | n/a |
 | Create | - | generated images (`release:SquashFS and cramfs rebuild`): the image is rebuilt whole and swapped in (Apply); there is no in-place write |
@@ -417,9 +417,9 @@ Limits and unsupported features:
 
 | Feature | Read | Write |
 |---|---|---|
-| Browse | implemented: both byte orders, padded form | - |
-| Read data | implemented | - |
-| Compression | implemented | - |
+| Browse | generated images (`doc:tools/y5/diff-check.sh`): mkfs.cramfs images (little-endian, no big file: the format stops at 16 MiB); both byte orders and the padded form are read, not differentially checked | - |
+| Read data | generated images (`doc:tools/y5/diff-check.sh`) | - |
+| Compression | generated images (`doc:tools/y5/diff-check.sh`) | - |
 | Symbolic links | implemented | - |
 | Times, mode, owner | implemented: no timestamps: the format has none | - |
 | Journal | n/a | n/a |
@@ -435,6 +435,31 @@ Limits and unsupported features:
 Limits and unsupported features:
 
 - Images over 256 MiB with shifted offsets and execute-in-place pointers are not read; the encoder refuses a file over 16 MiB and a name over 252 bytes.
+
+### EROFS
+
+**EROFS** (filesystem)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | generated images (`test:every_layout_and_compressor_reads_back_like_its_source`): compact and extended inodes, block sizes 1 KiB and 4 KiB, compressed directories; made by mkfs.erofs; the mount of the Linux kernel lists the same tree | - |
+| Read data | generated images (`test:every_layout_and_compressor_reads_back_like_its_source`): plain, inline, chunked, fragment and deduplicated data; every file equals its source | - |
+| Compression | generated images (`test:every_layout_and_compressor_reads_back_like_its_source`): LZ4 (legacy and current), LZMA, DEFLATE and Zstandard clusters; metadata compression is refused by name | - |
+| Symbolic links | generated images (`test:every_layout_and_compressor_reads_back_like_its_source`) | - |
+| Times, mode, owner | generated images (`test:xattrs_modes_times_and_hard_links`) | - |
+| Journal | n/a | n/a |
+| Extended attributes | generated images (`test:xattrs_modes_times_and_hard_links`) | - |
+| Hard links | generated images (`test:xattrs_modes_times_and_hard_links`) | - |
+| Create | - | not supported |
+| Rename and move | - | not supported |
+| Remove | - | not supported |
+| Overwrite | - | not supported |
+| Crash safety | - | not supported |
+| Verify after write | - | not supported |
+
+Limits and unsupported features:
+
+- Read only: the format is built once by mkfs.erofs and never changed in place.
 
 ### littlefs 2
 
@@ -586,8 +611,8 @@ Limits and unsupported features:
 
 | Feature | Read | Write |
 |---|---|---|
-| Browse | implemented: fixed, dynamic and differencing | - |
-| Dynamic image | implemented | - |
+| Browse | generated images (`doc:tools/y5/diff-check.sh`): fixed and dynamic made by qemu-img, a FAT volume inside; differencing is read, not differentially checked | - |
+| Dynamic image | generated images (`doc:tools/y5/diff-check.sh`) | - |
 | Overwrite | - | partial: fixed VHD through the raw path; dynamic and differencing images are read-only |
 
 ### VMware VMDK
@@ -596,8 +621,8 @@ Limits and unsupported features:
 
 | Feature | Read | Write |
 |---|---|---|
-| Browse | implemented: monolithic sparse, stream-optimized, descriptor-based | - |
-| Dynamic image | implemented | - |
+| Browse | generated images (`doc:tools/y5/diff-check.sh`): monolithic sparse and stream-optimized made by qemu-img, a FAT volume inside; descriptor-based is read, not differentially checked | - |
+| Dynamic image | generated images (`doc:tools/y5/diff-check.sh`) | - |
 
 ### VirtualBox VDI
 
@@ -605,8 +630,8 @@ Limits and unsupported features:
 
 | Feature | Read | Write |
 |---|---|---|
-| Browse | implemented: dynamic and fixed | - |
-| Dynamic image | implemented | - |
+| Browse | generated images (`doc:tools/y5/diff-check.sh`): a dynamic image made by qemu-img, a FAT volume inside; fixed is read, not differentially checked | - |
+| Dynamic image | generated images (`doc:tools/y5/diff-check.sh`) | - |
 
 ### QEMU qcow2
 
@@ -645,7 +670,7 @@ Limits and unsupported features:
 
 | Feature | Read | Write |
 |---|---|---|
-| Browse | implemented: ZIP, TAR and 7z; RAR through libarchive | - |
+| Browse | generated images (`doc:tools/y5/diff-check.sh`): ZIP, 7z, TAR (plain, gz, xz) and cpio made by the native tools, tree and content hashes equal; RAR through libarchive is read from the seeds, not differentially checked | - |
 | Create | - | partial: creation exists in part (crates/lib/src/archive/write.rs): lane R finds out what, then builds ZIP, 7z and TAR |
 
 ### GPT, MBR and Apple Partition Map
@@ -654,7 +679,7 @@ Limits and unsupported features:
 
 | Feature | Read | Write |
 |---|---|---|
-| Browse | implemented: damage is reported, not hidden | - |
+| Browse | generated images (`doc:tools/y5/diff-check.sh`): MBR (sfdisk) and GPT (sgdisk) with a FAT volume read through the map; Apple Partition Map is read, not differentially checked; damage is reported, not hidden | - |
 | Hybrid and protective maps | implemented | - |
 
 Limits and unsupported features:
@@ -811,16 +836,6 @@ Limits and unsupported features:
 
 - P3 scope study only (A5).
 
-### EROFS
-
-**EROFS** (filesystem)
-
-Not supported yet.
-
-Limits and unsupported features:
-
-- Planned: lane R (Y5).
-
 ## Gaps
 
 Cells where the format has the feature and the crate lacks it or does it in part.
@@ -865,6 +880,12 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - ISO 9660 write Create: not supported: an ISO image is authored whole (see atlas-optical); there is no in-place writer
 - SquashFS 4 write Verify after write: not supported: a copy into the pending overlay is not read back (it reads from its own source); verifying the rebuilt image is unit A6 of Y5 lane A
 - cramfs write Verify after write: not supported: a copy into the pending overlay is not read back (it reads from its own source); verifying the rebuilt image is unit A6 of Y5 lane A
+- EROFS write Create: not supported
+- EROFS write Rename and move: not supported
+- EROFS write Remove: not supported
+- EROFS write Overwrite: not supported
+- EROFS write Crash safety: not supported
+- EROFS write Verify after write: not supported
 - Amiga OFS and FFS read Hard links: partial: listed as other entries and not opened
 - Amiga OFS and FFS write Hard links: not supported: refused (Julian, 2026-12-13)
 - LUKS1 and LUKS2 write Create new: not supported: making a LUKS volume is disk management (P4)

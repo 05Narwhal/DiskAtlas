@@ -74,3 +74,38 @@
 - unverified: split-set reading in the running app (engine-tested only, no screenshot) -> hand-check
 - unverified: `cargo clippy -p disk-atlas-lib --all-targets` has one `collapsible_if` in `fs/capabilities.rs:264` and `every_proof_points_at_something_that_exists` fails on an `hfs` proof -> lane A (not mine)
 - unverified: the fuzz target of `atlas-wim` was not run (Linux or macOS, nightly) -> Z
+
+## R3: EROFS (2026-12-15)
+
+**State found.** The previous session of R3 left `atlas-erofs` written but uncommitted (no commit in its repo, no README, not hooked into the app). I added README, CHANGELOG, capability proofs, committed it to `main` (`a750828`, `MIT OR Apache-2.0`, hooks path set, nothing published) and hooked it in.
+
+**Built.**
+- **`atlas-erofs`** (`Libraries\Rust\atlas-erofs`): compact and extended inodes, 1 KiB and 4 KiB blocks, plain / inline / chunked / fragment / deduplicated data, compressed clusters (LZ4 legacy and current, LZMA, DEFLATE, Zstandard), xattrs, hard links, symlinks, special files. A feature it cannot read (metadata compression, `incompat 0x180`) is refused by name. `#![forbid(unsafe_code)]`, the hostile-byte lints, a fuzz target in `fuzz/` (not run).
+- **App**: `Content::Erofs` in `fs/probe.rs` (magic `0xE0F5E1E2` at byte 1024), mounted through `fs::erofs`; `.erofs` in the kind table; `atlas-erofs` in the capability list (the "planned" row removed, `crates` 32 to 33), `docs/capabilities.md` regenerated.
+
+**Verified.**
+- Crate: `cargo test` (every layout and compressor read back byte for byte, xattrs, cut and bit-flipped images, an oversized cluster is an error): pass. Clippy `-D warnings` all targets and `--lib` with no features: clean.
+- Differential in WSL, images made by `mkfs.erofs`: our manifest (path, kind, mode, owner, size, SHA-256 or link target) equals the one taken from the Linux kernel's `mount -t erofs` for lz4, lz4legacy, plain, chunk, frag and extended (418 entries each, SAME). Our manifest equals the source tree's for 19 images (all of the above plus b1024, compact, dedupe, deflate, dirz, lz4big, lz4hc, lzma, lzmabig, tail, uuid, zstd). The kernel in WSL refuses LZMA, DEFLATE and Zstandard images, so those are checked against the source tree only.
+- App: `cargo test -p disk-atlas-lib --lib` erofs, probe, capabilities: pass except the `hfs` proof below; `cargo fmt --all --check` clean; `cargo check -p disk-atlas` clean. No UI was added, so no screenshot. No speed claim.
+
+**Changes during build.** `diff.sh` hashed a fifo and hung: fixed to list non-regular files without reading them. Kernel mounts from `/mnt/x` hang in WSL: the images are copied to `/tmp` first.
+
+**Advisor.** Not called (R3 is not an A unit).
+
+**Open.**
+- unverified: `dump.erofs` / `fsck.erofs` not run against our reader (the kernel mount and the source tree are the oracles) -> Z if wanted
+- unverified: metadata compression (`incompat 0x180`, mkfs `-zlz4hc,... -Emz`) refused, not read -> Z if wanted
+- unverified: EROFS image of a real Android `system.img` (only mkfs-made images) -> hand-check
+- unverified: LZMS decoding (and solid `.esd` resources) of `atlas-wim` -> Z, only if Julian wants it; start from `X:\disk-atlas-testing\y5-r\wim\lzms-wip.rs`
+- unverified: tar.xz memory and speed on a large tree (no benchmark run) -> Z if wanted
+- unverified: `state/transfers.rs` hunk (R1's `split`, five lines) against lane Q's uncommitted changes -> whoever merges second rebases
+- unverified: WIM on a real DISM-made `install.wim` -> hand-check by Julian
+- unverified: `cargo clippy -p disk-atlas-lib --all-targets` one `collapsible_if` in `fs/capabilities.rs` and `every_proof_points_at_something_that_exists` fails on an `hfs` proof -> lane A (not mine)
+- unverified: fuzz targets of `atlas-wim` and `atlas-erofs` not run (Linux or macOS, nightly) -> Z
+
+**Hand-off.**
+
+```
+NEXT: Z (lane R is done)
+MODEL: sonnet   ADVISOR: opus   EFFORT: medium
+```

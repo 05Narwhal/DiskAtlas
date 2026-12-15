@@ -50,6 +50,7 @@ pub mod capabilities;
 pub use atlas_affs as affs;
 pub use atlas_btrfs as btrfs;
 pub use atlas_cramfs as cramfs;
+pub use atlas_erofs as erofs;
 pub use atlas_exfat as exfat;
 pub use atlas_ext as ext;
 pub use atlas_fat as fat;
@@ -87,6 +88,8 @@ mod btrfs_fuzz_seeds;
 mod btrfs_tests;
 #[cfg(test)]
 mod cramfs_tests;
+#[cfg(test)]
+mod erofs_tests;
 #[cfg(test)]
 mod exfat_fuzz_seeds;
 #[cfg(test)]

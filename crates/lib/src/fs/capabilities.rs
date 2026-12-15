@@ -54,14 +54,13 @@ pub const PLANNED: &[Capabilities] = &[
     Capabilities::planned("befs", "BeFS", Kind::Filesystem).limits(&["P3 scope study only (A5)."]),
     Capabilities::planned("hammer2", "HAMMER2", Kind::Filesystem)
         .limits(&["P3 scope study only (A5)."]),
-    Capabilities::planned("erofs", "EROFS", Kind::Filesystem).limits(&["Planned: lane R (Y5)."]),
 ];
 
 /// Every description, crates first (in the order of the sidebar's formats),
 /// then [`PLANNED`].
 #[must_use]
 pub fn all() -> Vec<&'static Capabilities> {
-    let crates: [&'static [Capabilities]; 32] = [
+    let crates: [&'static [Capabilities]; 33] = [
         atlas_hfs::CAPABILITIES,
         atlas_hfsplus::CAPABILITIES,
         atlas_apfs::CAPABILITIES,
@@ -76,6 +75,7 @@ pub fn all() -> Vec<&'static Capabilities> {
         atlas_iso9660::CAPABILITIES,
         atlas_squashfs::CAPABILITIES,
         atlas_cramfs::CAPABILITIES,
+        atlas_erofs::CAPABILITIES,
         atlas_littlefs::CAPABILITIES,
         atlas_affs::CAPABILITIES,
         atlas_luks::CAPABILITIES,
@@ -126,6 +126,7 @@ pub fn for_content(content: Content) -> Option<&'static Capabilities> {
         Content::F2fs => "f2fs",
         Content::Btrfs => "btrfs",
         Content::Cramfs => "cramfs",
+        Content::Erofs => "erofs",
         Content::Squashfs => "squashfs",
         Content::Littlefs => "littlefs",
         Content::Amiga => "affs",
@@ -200,6 +201,7 @@ mod tests {
             Content::F2fs,
             Content::Btrfs,
             Content::Cramfs,
+            Content::Erofs,
             Content::Squashfs,
             Content::Littlefs,
             Content::Amiga,
@@ -234,7 +236,7 @@ mod tests {
         for caps in all() {
             let writes_in_place = caps.kind == Kind::Filesystem
                 && caps.can_write()
-                && !matches!(caps.id, "squashfs" | "cramfs");
+                && !matches!(caps.id, "squashfs" | "cramfs" | "erofs");
             if writes_in_place {
                 assert!(
                     WRITERS

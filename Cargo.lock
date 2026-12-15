@@ -661,6 +661,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-erofs"
+version = "26.2.0-a"
+dependencies = [
+ "atlas-fs-core",
+ "lz4_flex",
+ "lzma-rust2 0.26.0",
+ "miniz_oxide 0.8.9",
+ "zstd",
+]
+
+[[package]]
 name = "atlas-exfat"
 version = "26.1.1-a"
 dependencies = [
@@ -2425,6 +2436,7 @@ dependencies = [
  "atlas-dc42",
  "atlas-dmg",
  "atlas-dsstore",
+ "atlas-erofs",
  "atlas-exfat",
  "atlas-ext",
  "atlas-f2fs",

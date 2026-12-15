@@ -94,6 +94,8 @@ atlas-veracrypt = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/L
 
 # cramfs reader and encoder (Y4 B5: rule 10, GPL-3.0-or-later; crate lives outside this repo).
 atlas-cramfs = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-cramfs" }
+# EROFS reader (Y5 R3: rule 10, MIT OR Apache-2.0; crate lives outside this repo).
+atlas-erofs = { version = "26.2.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-erofs" }
 
 # littlefs reader and writer (Y4 B6: rule 10, GPL-3.0-or-later; crate lives outside this repo).
 atlas-littlefs = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-littlefs" }
