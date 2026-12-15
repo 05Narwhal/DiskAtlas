@@ -435,6 +435,8 @@ pub struct FileRow {
     on_rename_outside: Option<MouseDownHandler>,
     on_rename_pointer: Option<crate::components::text_line::PointerHandler>,
     selected: bool,
+    /// The selection is drawn in a neutral fill: the row is in a column that is not the active one.
+    quiet: bool,
     cursor: bool,
     /// True for a housekeeping item: drawn quieter.
     system: bool,
@@ -505,6 +507,7 @@ impl FileRow {
             on_rename_outside: None,
             on_rename_pointer: None,
             selected: row.selected,
+            quiet: false,
             cursor: row.cursor,
             system: false,
             dimmed: false,
@@ -600,6 +603,13 @@ impl FileRow {
     /// Draws `amount` of the hover fill (`None`: the row is not under the pointer).
     pub fn hover(mut self, amount: Option<f32>) -> Self {
         self.hover = amount;
+        self
+    }
+
+    /// Draws the selection neutral instead of in the accent (a column of the Columns view that is
+    /// not the active one: Finder greys the path the same way).
+    pub fn quiet_selection(mut self, quiet: bool) -> Self {
+        self.quiet = quiet;
         self
     }
 
@@ -740,11 +750,12 @@ impl RenderOnce for FileRow {
                     .border_color(colors.line)
             });
         let size_id = self.name.clone();
-        let (name_color, other_color, icon_color): (Hsla, Hsla, Hsla) = if self.selected {
-            (colors.on_mark, colors.on_mark, colors.on_mark)
-        } else {
-            (colors.ink, colors.ink2, colors.tint(self.glyph))
-        };
+        let (name_color, other_color, icon_color): (Hsla, Hsla, Hsla) =
+            if self.selected && !self.quiet {
+                (colors.on_mark, colors.on_mark, colors.on_mark)
+            } else {
+                (colors.ink, colors.ink2, colors.tint(self.glyph))
+            };
         let density = Density::default();
         let icon_size = density.icon_size();
         // A compact row draws the 16 px glyph bare; a taller one sets it on its tile.
@@ -759,7 +770,9 @@ impl RenderOnce for FileRow {
 
         let mut inner = columns(outline).rounded(radius::row());
         if self.selected {
-            if !self.under_plate {
+            if self.quiet {
+                inner = inner.bg(colors.line);
+            } else if !self.under_plate {
                 inner = inner.bg(colors.mark);
             }
         } else if let Some(amount) = self.hover {

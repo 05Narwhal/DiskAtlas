@@ -24,6 +24,7 @@
 //! Quick Look's Details tab, which say the same things in technical words.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use disk_atlas_lib::error::Error;
 use disk_atlas_lib::fs::{EntryFlags, NodeKind, Stream, Timestamp};
@@ -31,7 +32,7 @@ use disk_atlas_lib::search::kind::classify_entry;
 use gpui::{
     Context, Div, Entity, FocusHandle, FontWeight, HighlightStyle, ImageSource, IntoElement,
     MouseButton, ObjectFit, Render, SharedString, StyledImage, StyledText, Subscription, Task,
-    Window, div, img, prelude::*, svg,
+    Window, div, img, prelude::*, px, svg,
 };
 
 use crate::components::menu::{CloseReason, MenuItem, MenuSlot};
@@ -41,7 +42,7 @@ use crate::format;
 use crate::keymap::{BUTTON, controls, quick_look as actions};
 use crate::preview::highlight::{Span, Token};
 use crate::preview::{Preview, TextPreview};
-use crate::state::facts::{Extra, facts, journal_text, selection_text, subtitle};
+use crate::state::facts::{Extra, facts, journal_text, selection_text, size_with_bytes, subtitle};
 use crate::state::listing::{Listing, ReachKey};
 use crate::state::quick_look::{LoadState, QuickLook};
 use crate::state::sources::SourceId;
@@ -49,7 +50,8 @@ use crate::state::transfers::{
     NOTHING_SELECTED, Offer, Selection as CopySelection, Transfers, offer,
 };
 use crate::theme::{
-    Colors, Glyph, Syntax, Theme, metrics,
+    Colors, Glyph, Syntax, Theme, metrics, motion,
+    motion::Disclosure,
     scale::{radius, space, text},
 };
 use crate::views::model_view::{self, ModelView};
@@ -104,6 +106,15 @@ pub struct Details {
     menu: MenuSlot,
     /// What the peek's menu returns to: the pane itself, since the copy button is not always there.
     peek_focus: FocusHandle,
+    /// The width of the preview column of the Columns view when the pane is drawn as one: a large
+    /// thumbnail, the name, kind and size, the dates, and the rest behind "More…". `None` for the
+    /// pane at the side.
+    column: Option<f32>,
+    /// "More…" is open, and the movement of the last change.
+    more: bool,
+    more_motion: Option<Disclosure>,
+    /// The keyboard focus of "More…".
+    more_focus: FocusHandle,
     _subscriptions: [Subscription; 2],
 }
 
@@ -132,10 +143,39 @@ impl Details {
             select: TextSelect::default(),
             menu: MenuSlot::default(),
             peek_focus: cx.focus_handle(),
+            column: None,
+            more: false,
+            more_motion: None,
+            more_focus: cx.focus_handle().tab_stop(true),
             _subscriptions: [subscription, preview_subscription],
         };
         details.follow_selection(cx);
         details
+    }
+
+    /// Lays the pane out as the preview column of the Columns view, `width` wide, or (`None`) as
+    /// the pane at the side. Does nothing when nothing changed.
+    pub fn set_column(&mut self, width: Option<f32>, cx: &mut Context<Self>) {
+        let same = match (self.column, width) {
+            (Some(a), Some(b)) => (a - b).abs() < 0.5,
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.column = width;
+            cx.notify();
+        }
+    }
+
+    /// Opens or closes "More…".
+    fn toggle_more(&mut self, cx: &mut Context<Self>) {
+        self.more = !self.more;
+        self.more_motion = Some(Disclosure::new(
+            self.more,
+            Instant::now(),
+            motion::reduced(cx),
+        ));
+        cx.notify();
     }
 
     /// Starts fetching metadata when the selected node is not the one already requested.
@@ -295,6 +335,22 @@ fn heading(name: SharedString, subtitle: String, colors: &Colors) -> Div {
         )
 }
 
+/// [`heading`] centred, as the preview column of the Columns view sets it under the thumbnail.
+fn centered_heading(name: SharedString, subtitle: String, colors: &Colors) -> Div {
+    heading(name, subtitle, colors)
+        .items_center()
+        .text_center()
+        .px(space::S8)
+}
+
+/// The facts the preview column shows at once; the rest wait behind "More…".
+fn is_primary_fact(label: &str) -> bool {
+    matches!(label, "Created" | "Modified" | "Opened")
+}
+
+/// How tall one fact row is: a line of small text and the gap under it.
+const FACT_ROW_HEIGHT: f32 = 26.0;
+
 impl Details {
     /// "Copy to this computer", the one filled button of the app, at the foot of the pane. Not
     /// there for the computer's own filesystem; greyed, with its reason in the tooltip, when
@@ -344,6 +400,75 @@ impl Details {
                 .tooltip(|_, cx| tooltip(SharedString::new_static(NOTHING_SELECTED), cx))
         };
         Some(div().flex_none().w_full().child(button))
+    }
+
+    /// "More…" and the facts under it, which open and close with a movement. `None` when the
+    /// file has no more facts than the dates.
+    fn more_block(
+        &mut self,
+        rows: Vec<(&'static str, SharedString)>,
+        window: &mut Window,
+        colors: &Colors,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if rows.is_empty() {
+            return None;
+        }
+        let reveal = self
+            .more_motion
+            .as_ref()
+            .and_then(|motion| motion.at(Instant::now()));
+        if reveal.is_none() {
+            self.more_motion = None;
+        } else {
+            window.request_animation_frame();
+        }
+        let count = rows.len();
+        let body = (self.more || reveal.is_some()).then(|| {
+            let facts = fact_rows(rows, colors);
+            match reveal {
+                Some(reveal) => div()
+                    .flex_none()
+                    .overflow_hidden()
+                    .h(px(count as f32 * FACT_ROW_HEIGHT * reveal.extent))
+                    .opacity(reveal.opacity)
+                    .child(facts),
+                None => facts,
+            }
+        });
+        let (ink2, ink3) = (colors.ink2, colors.ink3);
+        let ring = colors.ink;
+        let toggle = div()
+            .id("details-more")
+            .key_context(BUTTON)
+            .track_focus(&self.more_focus)
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(space::S4)
+            .cursor_pointer()
+            .text_size(text::SMALL.size)
+            .text_color(ink3)
+            .rounded(radius::row())
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .hover(move |style| style.text_color(ink2))
+            .focus(move |style| {
+                crate::theme::keyboard_only(style, |style| style.border_color(ring))
+            })
+            .on_action(cx.listener(|this, _: &controls::Press, _, cx| this.toggle_more(cx)))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_more(cx)))
+            .child(if self.more { "Less" } else { "More\u{2026}" });
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(space::S8)
+                .child(toggle)
+                .children(body),
+        )
     }
 
     /// Asks the transfers for a copy of what is selected.
@@ -411,6 +536,10 @@ impl Details {
     /// The well above the name: the selection's picture or first lines when `QuickLook` has them
     /// ready, otherwise the kind's icon.
     fn preview_well(&mut self, glyph: Glyph, colors: &Colors, cx: &mut Context<Self>) -> Div {
+        // In the preview column the well is a large thumbnail that follows the column's width.
+        let image_height = self.column.map_or(metrics::PREVIEW_WELL_HEIGHT, |width| {
+            px((width - 2.0 * f32::from(space::S16)).clamp(160.0, 340.0))
+        });
         // The still belongs to one model: another file, or none, gives its texture back.
         let model = {
             let quick_look = self.quick_look.read(cx);
@@ -458,14 +587,14 @@ impl Details {
                 .justify_center()
         };
         match preview {
-            Some(Preview::Image(image)) => well(metrics::PREVIEW_WELL_HEIGHT).p(space::S8).child(
+            Some(Preview::Image(image)) => well(image_height).p(space::S8).child(
                 img(ImageSource::Render(image.image.clone()))
                     .object_fit(ObjectFit::Contain)
                     .size_full(),
             ),
             Some(Preview::Pdf(pdf)) if pdf.poster.is_some() => {
                 let poster = pdf.poster.as_ref().map(|poster| poster.image.clone());
-                well(metrics::PREVIEW_WELL_HEIGHT)
+                well(image_height)
                     .p(space::S8)
                     .children(poster.map(|image| {
                         img(ImageSource::Render(image))
@@ -475,7 +604,7 @@ impl Details {
             }
             Some(Preview::Media(media)) if media.poster.is_some() => {
                 let poster = media.poster.as_ref().map(|poster| poster.image.clone());
-                well(metrics::PREVIEW_WELL_HEIGHT)
+                well(image_height)
                     .p(space::S8)
                     .children(poster.map(|image| {
                         img(ImageSource::Render(image))
@@ -483,13 +612,11 @@ impl Details {
                             .size_full()
                     }))
             }
-            Some(Preview::Model(_)) if self.model_still.is_some() => {
-                well(metrics::PREVIEW_WELL_HEIGHT).children(
-                    self.model_still
-                        .clone()
-                        .map(|view| div().size_full().child(view)),
-                )
-            }
+            Some(Preview::Model(_)) if self.model_still.is_some() => well(image_height).children(
+                self.model_still
+                    .clone()
+                    .map(|view| div().size_full().child(view)),
+            ),
             Some(Preview::Text(text)) if !text.text().is_empty() => {
                 self.select.follow(generation);
                 let lines = (0..text.row_count().min(metrics::PEEK_LINES))
@@ -530,7 +657,7 @@ impl Details {
                     .text_color(colors.ink2)
                     .child(surface)
             }
-            _ => well(metrics::PREVIEW_WELL_HEIGHT).child(
+            _ => well(image_height).child(
                 div()
                     .flex_none()
                     .flex()
@@ -552,14 +679,16 @@ impl Details {
 }
 
 impl Render for Details {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _scope = crate::watchdog::scope("details.render");
         let colors = Theme::get(cx).colors;
+        let in_column = self.column.is_some();
         let pane = div()
             .size_full()
             .flex()
             .flex_col()
-            .overflow_hidden()
+            // The preview column scrolls when More... is open; the pane at the side does not.
+            .when(!in_column, |pane| pane.overflow_hidden())
             .p(space::S16)
             .gap(space::S16);
 
@@ -581,11 +710,34 @@ impl Render for Details {
                     subject.browsable,
                     compressed,
                 );
-                pane.child(well)
-                    .child(heading(subject.name, line, &colors))
-                    .child(fact_rows(rows, &colors))
-                    .child(div().flex_1().min_h_0())
-                    .children(button)
+                if self.column.is_some() {
+                    // The preview column: the thumbnail, the name centred, the dates, and the
+                    // facts only some files have behind "More…".
+                    let (near, mut far): (Vec<_>, Vec<_>) = rows
+                        .into_iter()
+                        .partition(|(label, _)| is_primary_fact(label));
+                    // What the side pane leaves out: the exact size and the folder it is in.
+                    if let Some(bytes) = subject.size.filter(|_| !subject.browsable) {
+                        far.insert(0, ("Size", size_with_bytes(bytes).into()));
+                    }
+                    if let Some(folder) = self.listing.read(cx).host_folder_path(cx) {
+                        far.push(("Where", folder.display().to_string().into()));
+                    }
+                    let more = self.more_block(far, window, &colors, cx);
+                    pane.child(well)
+                        .child(centered_heading(subject.name, line, &colors))
+                        .child(div().flex_none().h(metrics::HAIRLINE).bg(colors.line))
+                        .child(fact_rows(near, &colors))
+                        .children(more)
+                        .child(div().flex_1().min_h_0())
+                        .children(button)
+                } else {
+                    pane.child(well)
+                        .child(heading(subject.name, line, &colors))
+                        .child(fact_rows(rows, &colors))
+                        .child(div().flex_1().min_h_0())
+                        .children(button)
+                }
             }
             Content::Many(count) => pane
                 .child(
@@ -626,7 +778,16 @@ impl Render for Details {
                     cx.notify();
                 }
             }))
-            .child(content)
+            .child(if in_column {
+                div()
+                    .id("details-column-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .child(content)
+                    .into_any_element()
+            } else {
+                content.into_any_element()
+            })
             .children(menu)
     }
 }

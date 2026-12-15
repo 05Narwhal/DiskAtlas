@@ -37,6 +37,9 @@ use crate::theme::motion::Tween;
 /// How many private listings are kept for a moment: a screenful of columns and a few steps back.
 const POOL_LIMIT: usize = 10;
 
+/// The most names a double click on a handle measures to fit a column.
+const FIT_ROWS: usize = 3000;
+
 /// One column drawn from a listing of its own.
 pub(super) struct PrivateCol {
     location: Location,
@@ -59,12 +62,64 @@ impl PrivateCol {
     }
 }
 
+/// An edge of the strip that is dragged to resize: a folder column's right edge, or the preview
+/// column's left edge.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Edge {
+    Column(usize),
+    Preview,
+}
+
 /// A resize drag in progress.
 pub(super) struct Resize {
-    depth: usize,
+    edge: Edge,
     start: f32,
     from: f32,
     all: bool,
+}
+
+/// Which handle the pointer is over, and the one it left: their lines fade in and out.
+#[derive(Default)]
+pub(super) struct HandleHover {
+    now: Option<Edge>,
+    before: Option<Edge>,
+    since: Option<Instant>,
+}
+
+impl HandleHover {
+    /// The pointer entered (`true`) or left `edge`.
+    fn set(&mut self, edge: Edge, over: bool, at: Instant) {
+        if over {
+            if self.now != Some(edge) {
+                self.before = self.now;
+                self.now = Some(edge);
+                self.since = Some(at);
+            }
+        } else if self.now == Some(edge) {
+            self.before = Some(edge);
+            self.now = None;
+            self.since = Some(at);
+        }
+    }
+
+    /// How lit the handle of `edge` is at `at`, `0.0..=1.0`, and whether it is still changing.
+    fn glow(&self, edge: Edge, at: Instant, timing: crate::theme::motion::Timing) -> (f32, bool) {
+        let Some(since) = self.since else {
+            return (0.0, false);
+        };
+        let t = (at.saturating_duration_since(since).as_secs_f32()
+            / timing.duration.as_secs_f32().max(f32::EPSILON))
+        .min(1.0);
+        let t = timing.easing.apply(t);
+        let moving = t < 1.0;
+        if self.now == Some(edge) {
+            (t, moving)
+        } else if self.before == Some(edge) {
+            (1.0 - t, moving)
+        } else {
+            (0.0, false)
+        }
+    }
 }
 
 /// The strip scrolling to keep the active column and the one after it whole.
@@ -111,6 +166,14 @@ pub(super) struct ColumnsState {
     settle: Option<Settle>,
     /// What the strip last settled for: the active folder and what follows it.
     settled_for: Option<(NodeId, u8)>,
+    /// The width of the view and of the content when the strip last settled.
+    settled_extent: Option<(f32, f32)>,
+    /// The listing of each folder column drawn last frame, by depth: a double click on a handle
+    /// fits the column to its names.
+    lists: Vec<Entity<Listing>>,
+    hover: HandleHover,
+    /// The depth of the column the preview follows, while it is drawn.
+    before_preview: Option<usize>,
     preview: Option<Entity<Details>>,
     pending_menu: Option<PendingMenu>,
     /// A folder entered with Right: its first item is selected once it is read.
@@ -133,6 +196,10 @@ impl ColumnsState {
             resize: None,
             settle: None,
             settled_for: None,
+            settled_extent: None,
+            lists: Vec::new(),
+            hover: HandleHover::default(),
+            before_preview: None,
             preview: None,
             pending_menu: None,
             pending_first: None,
@@ -246,7 +313,8 @@ impl Explorer {
             Some(Some((node, name))) => {
                 Trail::Folder(self.pool_column(current.child(node, name), None, cx))
             }
-            Some(None) if self.columns.preview.is_some() => Trail::Preview,
+            // The Preview button hides the column; the folder columns stay.
+            Some(None) if self.columns.preview.is_some() && self.details_shown => Trail::Preview,
             _ => Trail::Nothing,
         };
         // The main listing has not read the active folder yet: its old column keeps standing in.
@@ -354,6 +422,8 @@ impl Explorer {
                 FileRow::new(&row, position, false, false)
                     .widths(widths)
                     .compact(is_folder)
+                    // The path to the active column is greyed: the accent marks where the keys act.
+                    .quiet_selection(true)
                     .decorate({
                         // A click (a press that does not become a drag) makes the column the active
                         // one; a drag from the row carries the row itself.
@@ -576,32 +646,142 @@ impl Explorer {
             self.columns.resize = None;
             return;
         }
-        let width =
-            column_strip::dragged_width(resize.start, resize.from, f32::from(event.position.x));
-        let (depth, all) = (resize.depth, resize.all);
-        self.columns.widths.set(depth, width, all);
+        let (edge, start, from, all) = (resize.edge, resize.start, resize.from, resize.all);
+        let now = f32::from(event.position.x);
+        match edge {
+            Edge::Column(depth) => {
+                let width = column_strip::dragged_width(start, from, now);
+                self.columns.widths.set(depth, width, all);
+            }
+            Edge::Preview => self
+                .columns
+                .widths
+                .set_preview(column_strip::dragged_preview(start, from, now)),
+        }
         cx.notify();
     }
 
-    /// The grab handle on the right edge of the column at `depth`.
-    fn column_handle(&self, depth: usize, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
-        div()
-            .id(("column-handle", depth))
+    /// A double click on the right edge of the column at `depth`: it takes the width of its
+    /// widest name.
+    fn fit_column_width(&mut self, depth: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(listing) = self.columns.lists.get(depth).cloned() else {
+            return;
+        };
+        let listing = listing.read(cx);
+        let mut widest = 0f32;
+        for position in 0..listing.len().min(FIT_ROWS) {
+            if let Some(row) = listing.row(position) {
+                widest = widest.max(fit_width(window, row.entry.name));
+            }
+        }
+        // The icon, the gaps and the chevron room around the name, and the insets of the row.
+        let chrome = f32::from(
+            Density::default().icon_size()
+                + metrics::ICON_GAP * 2.
+                + metrics::ROW_PADDING * 2.
+                + metrics::COLUMN_GAP
+                + metrics::COLUMNS_CHEVRON_ROOM
+                + metrics::ROW_INSET * 2.,
+        ) + 4.0;
+        let width = column_strip::fitted_width(widest, chrome, column_strip::DEFAULT_WIDTH);
+        self.columns.widths.set(depth, width, false);
+        cx.notify();
+    }
+
+    /// How lit the handle of `edge` is, and whether it is still changing.
+    fn handle_glow(&self, edge: Edge, cx: &App) -> (f32, bool) {
+        if self
+            .columns
+            .resize
+            .as_ref()
+            .is_some_and(|resize| resize.edge == edge)
+        {
+            return (1.0, false);
+        }
+        let timing = motion::timing_for(motion::QUICK, motion::reduced(cx));
+        self.columns.hover.glow(edge, Instant::now(), timing)
+    }
+
+    /// The grab handle on an edge of the strip: the right edge of a folder column, or the left
+    /// edge of the preview. A grip sits at its foot, always there; the line along the edge and
+    /// the grip light up under the pointer. A double click fits a folder column to its names (and
+    /// gives the preview its usual width); Alt while dragging resizes every column.
+    fn edge_handle(&self, edge: Edge, colors: &Colors, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (glow, _) = self.handle_glow(edge, cx);
+        let (id, left): (gpui::ElementId, bool) = match edge {
+            Edge::Column(depth) => (("column-handle", depth).into(), false),
+            Edge::Preview => ("preview-handle".into(), true),
+        };
+        let handle = div()
+            .id(id)
             .absolute()
             .top_0()
             .bottom_0()
-            .right_0()
             .w(px(column_strip::HANDLE))
-            .cursor_col_resize()
+            .cursor_col_resize();
+        let handle = if left {
+            handle.left_0()
+        } else {
+            handle.right_0()
+        };
+        let line = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .w(px(2.0))
+            .bg(colors.ink3.opacity(0.7 * glow));
+        let line = if left { line.left_0() } else { line.right_0() };
+        // The column before the preview shares its edge with the preview's handle: one grip there.
+        let shared =
+            matches!(edge, Edge::Column(depth) if self.columns.before_preview == Some(depth));
+        let grip = div()
+            .absolute()
+            .bottom(px(14.0))
+            .w(px(3.0))
+            .h(px(22.0))
+            .rounded_full()
+            .bg(colors
+                .ink3
+                .opacity(if shared { 0.0 } else { 0.4 + 0.5 * glow }));
+        let grip = if left {
+            grip.left(px(2.0))
+        } else {
+            grip.right(px(2.0))
+        };
+        handle
+            .child(line)
+            .child(grip)
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                this.columns.hover.set(edge, *over, Instant::now());
+                cx.notify();
+            }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
+                    if event.click_count >= 2 {
+                        this.columns.resize = None;
+                        match edge {
+                            Edge::Column(depth) => this.fit_column_width(depth, window, cx),
+                            Edge::Preview => {
+                                this.columns
+                                    .widths
+                                    .set_preview(column_strip::PREVIEW_DEFAULT);
+                                cx.notify();
+                            }
+                        }
+                        return;
+                    }
+                    let start = match edge {
+                        Edge::Column(depth) => this.column_width(depth),
+                        Edge::Preview => this.columns.widths.preview(),
+                    };
                     this.columns.resize = Some(Resize {
-                        depth,
-                        start: width,
+                        edge,
+                        start,
                         from: f32::from(event.position.x),
-                        all: event.modifiers.shift,
+                        all: matches!(edge, Edge::Column(_))
+                            && (event.modifiers.alt || event.modifiers.shift),
                     });
                 }),
             )
@@ -646,7 +826,7 @@ impl Explorer {
             .h_full()
             .border_r(metrics::HAIRLINE)
             .border_color(colors.line)
-            .child(self.column_handle(depth, width, cx))
+            .child(self.edge_handle(Edge::Column(depth), colors, cx))
     }
 
     /// The strip: every column, the active one drawn from `active`, scrolled to keep it whole.
@@ -661,6 +841,7 @@ impl Explorer {
             return active.into_any_element();
         };
         let active_depth = plan.current.crumbs().len() - 1;
+        self.columns.before_preview = matches!(plan.after, Trail::Preview).then_some(active_depth);
         let mut strip = div()
             .id("column-strip")
             .flex()
@@ -714,21 +895,53 @@ impl Explorer {
                 strip = strip.child(self.private_column(ix, active_depth + 1, width, cx));
             }
             Trail::Preview => {
-                let width = column_strip::PREVIEW_WIDTH;
+                let width = self.columns.widths.preview();
                 lefts.push((left, left + width));
                 left += width;
                 if let Some(details) = self.columns.preview.clone() {
+                    // The same pane as the Details pane, laid out for a column of this width.
+                    details.update(cx, |details, cx| details.set_column(Some(width), cx));
                     strip = strip.child(
                         div()
                             .id("column-preview")
+                            .relative()
                             .flex_none()
                             .w(px(width))
                             .h_full()
-                            .child(details),
+                            .child(details)
+                            .child(self.edge_handle(Edge::Preview, &colors, cx)),
                     );
                 }
             }
             Trail::Nothing => {}
+        }
+        // The columns drawn, by depth, for a double click on a handle.
+        self.columns.lists.clear();
+        for &ix in &plan.before {
+            if let Some(col) = self.columns.pool.get(ix) {
+                self.columns.lists.push(col.listing.clone());
+            }
+        }
+        self.columns.lists.push(match plan.stand_in {
+            Some(ix) => self.columns.pool[ix].listing.clone(),
+            None => self.listing.clone(),
+        });
+        if let Trail::Folder(ix) = plan.after
+            && let Some(col) = self.columns.pool.get(ix)
+        {
+            self.columns.lists.push(col.listing.clone());
+        }
+        if !matches!(plan.after, Trail::Preview)
+            && let Some(details) = self.columns.preview.clone()
+        {
+            details.update(cx, |details, cx| details.set_column(None, cx));
+        }
+        // A handle is still fading: draw the next frame.
+        let fading = std::iter::once(Edge::Preview)
+            .chain((0..=active_depth + 1).map(Edge::Column))
+            .any(|edge| self.handle_glow(edge, cx).1);
+        if fading {
+            window.request_animation_frame();
         }
         self.settle_strip(&plan, after_kind, &lefts, left, window, cx);
         div()
@@ -760,19 +973,34 @@ impl Explorer {
         let now = Instant::now();
         let offset = -f32::from(self.columns.strip.offset().x);
         let key = (plan.current.node(), after_kind);
-        if self.columns.settled_for != Some(key) {
-            self.columns.settled_for = Some(key);
+        let extent = (view, content);
+        let changed_place = self.columns.settled_for != Some(key);
+        // Dragging a handle changes the content under the pointer; the strip stays where it is.
+        let kind = column_strip::settle_kind(changed_place, self.columns.settled_extent, extent)
+            .filter(|_| self.columns.resize.is_none());
+        self.columns.settled_for = Some(key);
+        self.columns.settled_extent = Some(extent);
+        if let Some(kind) = kind {
             let active = plan.before.len();
             let right = lefts.last().map_or(0.0, |&(_, right)| right);
             let left = lefts.get(active).map_or(0.0, |&(left, _)| left);
             // The active column through whatever follows it, as far as the view allows.
             let target = column_strip::keep_whole(offset, view, left, right, max);
-            if (target - offset).abs() > 0.5 {
-                self.columns.settle = Some(Settle {
-                    from: offset,
-                    to: target,
-                    tween: Tween::new(now, motion::STANDARD),
-                });
+            match kind {
+                column_strip::Settle::Glide => {
+                    if (target - offset).abs() > 0.5 {
+                        self.columns.settle = Some(Settle {
+                            from: offset,
+                            to: target,
+                            tween: Tween::new(now, motion::STANDARD),
+                        });
+                    }
+                }
+                // The window is being resized: follow it at once, no glide behind it.
+                column_strip::Settle::Snap => {
+                    self.columns.settle = None;
+                    self.columns.strip.set_offset(point(px(-target), px(0.0)));
+                }
             }
         }
         if let Some(settle) = self.columns.settle.as_ref() {

@@ -494,7 +494,8 @@ impl Workspace {
             let columns = this.explorer.read(cx).columns_drawn(cx);
             if columns != this.columns_peek {
                 this.columns_peek = columns;
-                let want = columns || this.details_visible;
+                // The preview column is the Details pane: it follows the Preview button.
+                let want = this.details_visible;
                 this.quick_look
                     .update(cx, |quick_look, cx| quick_look.set_peek(want, None, cx));
                 cx.notify();
@@ -1173,7 +1174,7 @@ impl Workspace {
             Instant::now(),
             motion::reduced(cx),
         ));
-        let want = visible || self.columns_peek;
+        let want = visible;
         self.quick_look.update(cx, |quick_look, cx| {
             quick_look.set_peek(want, Some(window), cx);
         });
@@ -1312,6 +1313,9 @@ impl Render for Workspace {
                 .layout
                 .read(cx)
                 .details_width(window.viewport_size().width);
+            // The pane at the side, not the preview column of the Columns view.
+            self.details
+                .update(cx, |details, cx| details.set_column(None, cx));
             content = content.child(
                 div()
                     .flex_none()
