@@ -32,7 +32,7 @@ use std::sync::Arc;
 use std::sync::atomic::{self, AtomicBool};
 use std::time::{Duration, Instant};
 
-use disk_atlas_lib::error::Error;
+use disk_atlas_lib::error::{Error, IoContext};
 use disk_atlas_lib::fs::{DirEntry, FileSystem, JournalState, NodeId, NodeKind};
 use disk_atlas_lib::search::{HEAD, HitOrder, Hits, Index, order_hits};
 use disk_atlas_lib::sizes::{HostSizes, IndexSizes, Priority, Totals};
@@ -2405,17 +2405,44 @@ impl Listing {
             rows.set_lower_bound(table.is_lower_bound());
         }
 
+        // A folder on a network share or an optical drive can hang inside the OS call: it is read
+        // on a pool of its own with a deadline (Y5 S1), so a dead share leaves the shared
+        // executor and the other folders alone and this one says "not responding".
+        let guarded = self.sources.read(cx).is_hang_prone(location.source());
         // Replacing the task drops the old one, and its stream with it.
         self.load_task = Some(cx.spawn(async move |this, cx| {
             let mut loader = Loader::new(fs, dir, sort).with_sizes(table).with_rule(rule);
+            let mut order: Arc<[u32]> = Arc::from([]);
             loop {
                 let (back, step) = cx
                     .background_executor()
                     .spawn(async move {
-                        let step = loader.step();
-                        (loader, step)
+                        if !guarded {
+                            let step = loader.step();
+                            return Some((loader, step));
+                        }
+                        crate::platform::guarded::run(
+                            crate::platform::guarded::Class::Network,
+                            crate::platform::guarded::NETWORK_LIMIT,
+                            move || {
+                                let step = loader.step();
+                                (loader, step)
+                            },
+                        )
+                        .done()
                     })
-                    .await;
+                    .await
+                    .map_or_else(
+                        // The loader went with the hung call: the folder is not answering.
+                        || (None, not_responding(Arc::clone(&order))),
+                        |(loader, step)| (Some(loader), step),
+                    );
+                order = Arc::clone(&step.order);
+                let Some(back) = back else {
+                    this.update(cx, |this, cx| this.apply(generation, step, cx))
+                        .ok();
+                    break;
+                };
                 loader = back;
                 let more = matches!(step.outcome, Outcome::More);
                 if this
@@ -3003,6 +3030,10 @@ fn find_prefix_by_positions(rows: &Rows, positions: &Positions, prefix: &str) ->
 /// Why a folder could not be opened, for the user.
 fn failure_text(error: &Error) -> SharedString {
     match error {
+        Error::Io { source, .. } if source.kind() == io::ErrorKind::TimedOut => {
+            "This folder is not responding. The drive or share may be offline: try again in a moment."
+                .into()
+        }
         Error::AccessDenied { .. } => "You do not have permission to open this folder.".into(),
         Error::NotFound { .. } => "This folder no longer exists.".into(),
         Error::Io { source, .. } if source.kind() == io::ErrorKind::NotFound => {
@@ -3010,6 +3041,20 @@ fn failure_text(error: &Error) -> SharedString {
         }
         Error::NotADirectory { .. } => "This item is not a folder.".into(),
         other => format!("This folder could not be read ({other}).").into(),
+    }
+}
+
+/// The step that ends a load whose OS call did not return in time (`order` is what was shown).
+fn not_responding(order: Arc<[u32]>) -> Step {
+    Step {
+        page: None,
+        order,
+        totals: Vec::new(),
+        hidden: 0,
+        outcome: Outcome::Failed(Error::io(
+            IoContext::Read { offset: 0, len: 0 },
+            io::Error::from(io::ErrorKind::TimedOut),
+        )),
     }
 }
 

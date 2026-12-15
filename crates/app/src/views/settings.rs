@@ -3480,6 +3480,7 @@ impl Focusable for SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _scope = crate::watchdog::scope("settings.render");
         let colors = Theme::get(cx).colors;
         let shown = sections_with_matches(&self.query);
         let current = self.current_section();

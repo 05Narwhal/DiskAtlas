@@ -5745,6 +5745,7 @@ fn paths_of(items: &[HostPath]) -> Vec<std::path::PathBuf> {
 
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _scope = crate::watchdog::scope("explorer.render");
         let colors = Theme::get(cx).colors;
         let columns_on = self.columns_drawn(cx);
         let slide = {

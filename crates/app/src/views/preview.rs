@@ -1944,6 +1944,7 @@ impl Focusable for QuickLookPanel {
 
 impl Render for QuickLookPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _scope = crate::watchdog::scope("quick_look.render");
         let want_on_top = Settings::get(cx).bool_of("ql_keep_on_top");
         if want_on_top != self.on_top {
             self.on_top = want_on_top;

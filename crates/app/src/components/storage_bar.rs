@@ -1389,6 +1389,7 @@ fn piece_color(piece: Piece, colors: &Colors) -> Hsla {
 
 impl Render for StorageBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _scope = crate::watchdog::scope("storage_bar.render");
         let mode = mode(cx);
         self.ensure_kinds(cx);
         let colors = Theme::get(cx).colors;

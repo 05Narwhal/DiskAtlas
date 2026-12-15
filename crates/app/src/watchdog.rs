@@ -22,20 +22,33 @@
 //! it lasted, and whether an OS drag was running (a stall inside a drop target's wait is the
 //! target's, not the UI loop's).
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use gpui::App;
 
-/// How often the UI thread stamps the clock.
+/// How often the UI thread stamps the clock. A debug build looks ten times as closely, so a
+/// 100 ms stop (a frame over the budget, a blocking call that crept onto the UI thread) shows.
+#[cfg(not(debug_assertions))]
 const BEAT: Duration = Duration::from_millis(250);
+#[cfg(debug_assertions)]
+const BEAT: Duration = Duration::from_millis(25);
 
 /// How often the watcher thread looks.
+#[cfg(not(debug_assertions))]
 const LOOK: Duration = Duration::from_millis(500);
+#[cfg(debug_assertions)]
+const LOOK: Duration = Duration::from_millis(40);
 
-/// No stamp for this long is a stall.
+/// No stamp for this long is a stall: 2 s in a release build, 100 ms in a debug build (Y5 S1).
+#[cfg(not(debug_assertions))]
 const STALL: Duration = Duration::from_secs(2);
+#[cfg(debug_assertions)]
+const STALL: Duration = Duration::from_millis(100);
+
+/// A [`Scope`] that lasts this long is logged by name, in debug builds.
+const SLOW_SCOPE: Duration = Duration::from_millis(100);
 
 /// Milliseconds since the first call, as the clock both sides share.
 fn now_ms() -> u64 {
@@ -45,6 +58,53 @@ fn now_ms() -> u64 {
 
 /// The last stamp of the UI thread, in [`now_ms`].
 static LAST_BEAT: AtomicU64 = AtomicU64::new(0);
+
+/// What the UI thread says it is doing: the innermost live [`Scope`]. The watcher reads it when a
+/// stall begins, so the log line names the work the thread is stuck in.
+static WHAT: Mutex<&'static str> = Mutex::new("");
+
+/// Names the work the UI thread is in until it is dropped; in a debug build it is also logged
+/// when it lasts [`SLOW_SCOPE`] or more. UI thread only: it is one label, not one per thread.
+#[must_use = "the scope ends when it is dropped"]
+pub struct Scope {
+    name: &'static str,
+    outer: &'static str,
+    since: Instant,
+}
+
+/// Starts a [`Scope`] named `name`.
+pub fn scope(name: &'static str) -> Scope {
+    let outer = WHAT
+        .lock()
+        .map(|mut what| std::mem::replace(&mut *what, name))
+        .unwrap_or("");
+    Scope {
+        name,
+        outer,
+        since: Instant::now(),
+    }
+}
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        if let Ok(mut what) = WHAT.lock() {
+            *what = self.outer;
+        }
+        let took = self.since.elapsed();
+        if cfg!(debug_assertions) && took >= SLOW_SCOPE {
+            tracing::warn!(
+                name = self.name,
+                took_ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
+                "watchdog: slow on the UI thread"
+            );
+        }
+    }
+}
+
+/// The label of the work the UI thread is in now.
+fn what() -> &'static str {
+    WHAT.lock().map(|what| *what).unwrap_or("")
+}
 
 /// What the watcher found on one look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,16 +116,32 @@ pub enum Event {
 }
 
 /// The watcher's memory between looks.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Watch {
     /// The longest age seen in the stall that is going on.
     stalled: Option<u64>,
+    /// The age that counts as a stall, in milliseconds.
+    limit_ms: u64,
+}
+
+impl Default for Watch {
+    fn default() -> Self {
+        Self::with_limit(STALL)
+    }
 }
 
 impl Watch {
+    /// A watch that calls an age of `limit` a stall.
+    pub fn with_limit(limit: Duration) -> Self {
+        Self {
+            stalled: None,
+            limit_ms: u64::try_from(limit.as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+
     /// One look: the time since the UI thread's last stamp.
     pub fn look(&mut self, age_ms: u64) -> Option<Event> {
-        let limit = u64::try_from(STALL.as_millis()).unwrap_or(u64::MAX);
+        let limit = self.limit_ms;
         match (self.stalled, age_ms >= limit) {
             (None, true) => {
                 self.stalled = Some(age_ms);
@@ -104,6 +180,7 @@ pub fn start(cx: &mut App) {
                 match watch.look(age_ms) {
                     Some(Event::Stalled { age_ms }) => tracing::warn!(
                         age_ms,
+                        in_scope = what(),
                         dragging_out = crate::platform::shell::dragging_out(),
                         "watchdog: the UI thread has not answered"
                     ),
@@ -125,7 +202,7 @@ mod tests {
 
     #[test]
     fn a_stall_is_said_once_and_its_end_once() {
-        let mut watch = Watch::default();
+        let mut watch = Watch::with_limit(Duration::from_secs(2));
         assert_eq!(watch.look(300), None);
         assert_eq!(watch.look(1_999), None);
         assert_eq!(watch.look(2_000), Some(Event::Stalled { age_ms: 2_000 }));
@@ -135,5 +212,29 @@ mod tests {
         assert_eq!(watch.look(100), None);
         // A second stall is a new one.
         assert_eq!(watch.look(2_100), Some(Event::Stalled { age_ms: 2_100 }));
+    }
+
+    #[test]
+    fn the_default_limit_is_the_build_s_own() {
+        let mut watch = Watch::default();
+        let limit = u64::try_from(STALL.as_millis()).expect("fits");
+        assert_eq!(watch.look(limit - 1), None);
+        assert_eq!(watch.look(limit), Some(Event::Stalled { age_ms: limit }));
+        // The debug build's limit is the 100 ms of the plan.
+        #[cfg(debug_assertions)]
+        assert_eq!(limit, 100);
+    }
+
+    #[test]
+    fn a_scope_names_the_work_and_gives_the_outer_one_back() {
+        let outer = scope("outer");
+        assert_eq!(what(), "outer");
+        {
+            let _inner = scope("inner");
+            assert_eq!(what(), "inner");
+        }
+        assert_eq!(what(), "outer");
+        drop(outer);
+        assert_eq!(what(), "");
     }
 }

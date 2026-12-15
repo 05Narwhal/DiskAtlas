@@ -519,7 +519,11 @@ impl Thumbnails {
             cx.spawn(async move |this, cx| {
                 let made = cx
                     .background_executor()
-                    .spawn(async move { make(&want) })
+                    .spawn(async move {
+                        // A panic in a decoder must not take the executor's worker (and, on
+                        // Windows, the process) with it: the picture is just not made.
+                        crate::platform::guarded::catch("thumbnail", || make(&want)).flatten()
+                    })
                     .await;
                 this.update(cx, |this, cx| this.finish(key, is_picture, slow, made, cx))
                     .ok();

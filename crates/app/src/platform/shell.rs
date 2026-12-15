@@ -71,7 +71,17 @@ pub fn known_folder(id: &str) -> Option<PathBuf> {
 /// An icon at `edge` pixels from a resource (`"C:\x.dll,-12"`) or a file path.
 pub fn icon(resource: &str, edge: u32) -> Option<image::RgbaImage> {
     #[cfg(windows)]
-    return super::com_thread::run(|| win::icon(resource, edge.clamp(1, 256)));
+    return {
+        let resource = resource.to_owned();
+        let edge = edge.clamp(1, 256);
+        super::guarded::run(
+            super::guarded::Class::Shell,
+            super::guarded::SHELL_LIMIT,
+            move || win::icon(&resource, edge),
+        )
+        .done()
+        .flatten()
+    };
     #[cfg(not(windows))]
     {
         let _ = (resource, edge);
@@ -83,7 +93,17 @@ pub fn icon(resource: &str, edge: u32) -> Option<image::RgbaImage> {
 /// file is touched: the shell answers from its file-type registry.
 pub fn extension_icon(extension: &str, edge: u32) -> Option<image::RgbaImage> {
     #[cfg(windows)]
-    return super::com_thread::run(|| win::extension_icon(extension, edge.clamp(1, 256)));
+    return {
+        let extension = extension.to_owned();
+        let edge = edge.clamp(1, 256);
+        super::guarded::run(
+            super::guarded::Class::Shell,
+            super::guarded::SHELL_LIMIT,
+            move || win::extension_icon(&extension, edge),
+        )
+        .done()
+        .flatten()
+    };
     #[cfg(not(windows))]
     {
         let _ = (extension, edge);
@@ -94,7 +114,17 @@ pub fn extension_icon(extension: &str, edge: u32) -> Option<image::RgbaImage> {
 /// The shell's thumbnail for a host file, at most `edge` pixels on its long side.
 pub fn thumbnail(path: &Path, edge: u32) -> Option<image::RgbaImage> {
     #[cfg(windows)]
-    return super::com_thread::run(|| win::thumbnail(path, edge.clamp(1, 1024)));
+    return {
+        let path = path.to_path_buf();
+        let edge = edge.clamp(1, 1024);
+        super::guarded::run(
+            super::guarded::Class::Shell,
+            super::guarded::SHELL_LIMIT,
+            move || win::thumbnail(&path, edge),
+        )
+        .done()
+        .flatten()
+    };
     #[cfg(not(windows))]
     {
         let _ = (path, edge);
@@ -144,7 +174,23 @@ fn decode_dims(w: u32, h: u32, max_edge: u32) -> Option<(u32, u32)> {
 /// input at most. `None` on any failure.
 pub fn decode_image(source: ImageSource<'_>, max_edge: u32) -> Option<image::RgbaImage> {
     #[cfg(windows)]
-    return super::com_thread::run(|| win::decode_image(source, max_edge.clamp(1, 16384)));
+    return match source {
+        // A file on disk (maybe on a dead share) can hang the codec; bytes in memory cannot.
+        ImageSource::Path(path) => {
+            let path = path.to_path_buf();
+            let max_edge = max_edge.clamp(1, 16384);
+            super::guarded::run(
+                super::guarded::Class::Shell,
+                super::guarded::DECODE_LIMIT,
+                move || win::decode_image(ImageSource::Path(&path), max_edge),
+            )
+            .done()
+            .flatten()
+        }
+        ImageSource::Bytes(_) => {
+            super::com_thread::run(|| win::decode_image(source, max_edge.clamp(1, 16384)))
+        }
+    };
     #[cfg(not(windows))]
     {
         let _ = (source, max_edge);

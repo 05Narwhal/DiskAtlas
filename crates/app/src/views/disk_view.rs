@@ -78,6 +78,7 @@ fn detail_line(group: SourceGroup, removable: bool, size: u64, scheme: Option<&s
 
 impl Render for DiskView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _scope = crate::watchdog::scope("disk_view.render");
         let colors = Theme::get(cx).colors;
         let header = self.view.read(cx).disk().and_then(|id| {
             let sources = self.sources.read(cx);

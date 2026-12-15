@@ -2818,6 +2818,7 @@ fn customize_id(key: &str) -> usize {
 
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _scope = crate::watchdog::scope("sidebar.render");
         let colors = Theme::get(cx).colors;
         let now = Instant::now();
         self.frame_now = now;

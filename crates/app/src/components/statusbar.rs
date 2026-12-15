@@ -489,6 +489,7 @@ fn hidden_text(hidden: usize, revealed: bool) -> Option<String> {
 
 impl Render for StatusBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _scope = crate::watchdog::scope("statusbar.render");
         let colors = Theme::get(cx).colors;
         // A running copy takes the line over, then the notice of the last one.
         let (running, alone, notice) = {

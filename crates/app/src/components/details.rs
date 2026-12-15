@@ -553,6 +553,7 @@ impl Details {
 
 impl Render for Details {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _scope = crate::watchdog::scope("details.render");
         let colors = Theme::get(cx).colors;
         let pane = div()
             .size_full()

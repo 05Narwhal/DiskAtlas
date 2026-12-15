@@ -1166,6 +1166,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _scope = crate::watchdog::scope("workspace.render");
         crate::frame_trace::begin(cx);
         crate::platform::hover_guard::clear_on_leave(window, cx);
         let theme = Theme::get(cx);

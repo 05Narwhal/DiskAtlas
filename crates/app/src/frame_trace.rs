@@ -37,11 +37,17 @@ struct FrameTrace {
     started: Option<Instant>,
     previous_start: Option<Instant>,
     labels: Vec<&'static str>,
+    /// Every frame is logged (the environment variable is set), not only the slow ones.
+    every_frame: bool,
 }
 
 impl Global for FrameTrace {}
 
-/// Installs the trace when [`FRAME_TRACE_VAR`] is set to something other than `0`.
+/// A debug build warns about any frame whose UI-thread work lasted this long (Y5 S1).
+const SLOW_FRAME_MS: f64 = 100.0;
+
+/// Installs the trace when [`FRAME_TRACE_VAR`] is set to something other than `0`. A debug build
+/// installs it always, but then logs only the frames over [`SLOW_FRAME_MS`].
 pub fn init(cx: &mut App) {
     let on = std::env::var(FRAME_TRACE_VAR).is_ok_and(|value| {
         let value = value.trim();
@@ -49,7 +55,12 @@ pub fn init(cx: &mut App) {
     });
     if on {
         tracing::info!("frame trace on");
-        cx.set_global(FrameTrace::default());
+    }
+    if on || cfg!(debug_assertions) {
+        cx.set_global(FrameTrace {
+            every_frame: on,
+            ..FrameTrace::default()
+        });
     }
 }
 
@@ -91,6 +102,16 @@ pub fn end_marker() -> impl IntoElement {
             let interval_ms = trace
                 .previous_start
                 .map(|previous| started.saturating_duration_since(previous).as_secs_f64() * 1000.0);
+            if !trace.every_frame {
+                if cpu_ms >= SLOW_FRAME_MS {
+                    tracing::warn!(
+                        cpu_ms = format_args!("{cpu_ms:.1}"),
+                        labels = %trace.labels.join(","),
+                        "slow frame on the UI thread"
+                    );
+                }
+                return;
+            }
             tracing::info!(
                 target: "disk_atlas::frame",
                 cpu_ms = format_args!("{cpu_ms:.3}"),

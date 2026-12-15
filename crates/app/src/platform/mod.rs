@@ -31,6 +31,7 @@ pub mod file_meta;
 pub mod fullscreen;
 #[allow(dead_code)] // Agent entry points: some are used on some systems only.
 pub mod global_shortcut;
+pub mod guarded;
 #[allow(dead_code)]
 // Backend only (x2 S6 part a): the sidebar and mount wiring come in a later part.
 pub mod gvfs;

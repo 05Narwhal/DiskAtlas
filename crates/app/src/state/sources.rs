@@ -1262,6 +1262,20 @@ fn lay_out(source: &Arc<dyn BlockSource>, disk_label: &str) -> Layout {
     }
 }
 
+/// True for a Windows network path (`\\server\share`, `\\?\UNC\server\share`), which is not a
+/// local drive however it is spelled.
+fn is_unc(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    let text = text.as_ref();
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return rest
+            .get(..4)
+            .is_some_and(|head| head.eq_ignore_ascii_case(r"UNC\"));
+    }
+    // `\\.\` is a device namespace, not a share.
+    text.starts_with(r"\\") && !text.starts_with(r"\\.\")
+}
+
 /// A host root's path as text, without a trailing separator, for matching drive letters.
 /// True when `root` is on none of the `remote` drive roots (by path component).
 fn on_local_drive(root: &Path, remote: &[PathBuf]) -> bool {
@@ -2683,6 +2697,14 @@ impl Sources {
             .is_some_and(|root| on_local_drive(root, &self.remote_roots))
     }
 
+    /// True when listing the host source `id` can hang inside the OS: a network share (a UNC
+    /// path or a mapped drive) or an optical drive. Such a folder is read through
+    /// [`crate::platform::guarded`].
+    pub fn is_hang_prone(&self, id: SourceId) -> bool {
+        self.host_root(id)
+            .is_some_and(|root| is_unc(root) || !on_local_drive(root, &self.remote_roots))
+    }
+
     /// The label of the physical disk (its model) under the host root `id`, when the host mounts
     /// that root from a disk Disk Atlas listed.
     pub fn host_disk_label(&self, id: SourceId) -> Option<SharedString> {
@@ -4069,6 +4091,22 @@ impl Sources {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_unc_path_is_a_share_however_it_is_spelled() {
+        for share in [r"\\server\share", r"\\?\UNC\server\share", r"\\?\unc\s\x"] {
+            assert!(is_unc(Path::new(share)), "{share}");
+        }
+        for local in [
+            r"C:\Users",
+            r"\\?\C:\Users",
+            r"\\.\PhysicalDrive0",
+            "/home/a",
+            r"\\?\é",
+        ] {
+            assert!(!is_unc(Path::new(local)), "{local}");
+        }
+    }
 
     #[test]
     fn home_on_a_local_drive_is_local_and_a_folder_on_a_share_is_not() {
