@@ -49,6 +49,7 @@ pub mod loader;
 pub mod marquee;
 pub mod menus;
 pub mod meta;
+pub mod name_match;
 pub mod navigation;
 pub mod order;
 pub mod path_input;

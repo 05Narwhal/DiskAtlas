@@ -40,6 +40,7 @@ use gpui::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task}
 
 use super::loader::{Loader, Outcome, RowSource, Rows, Step, sort_rows_visible};
 use super::menus::SourceFacts;
+use super::name_match::NameMatcher;
 use super::navigation::{Crumb, Location, Navigation, NavigationEvent};
 use super::order::{
     Positions, SortColumn, SortSpec, compare_tokens, position_in, starts_with_folded,
@@ -652,6 +653,8 @@ pub struct Listing {
     resort_timer: Option<Task<()>>,
     /// The folder whose hidden items the status bar revealed; it ends when the user leaves it.
     revealed: Option<(SourceId, NodeId)>,
+    /// The live filter on the folder's rows (Y5 Q2); ends when the user leaves the folder.
+    filter: Option<NameMatcher>,
     /// The switches `shown` was last made under.
     visibility: Visibility,
     /// The window's layout, whose hidden-item switches this listing follows (Y2 L1). `None`:
@@ -735,6 +738,7 @@ impl Listing {
             resort_wanted: false,
             resort_timer: None,
             revealed: None,
+            filter: None,
             visibility: Visibility::current(cx),
             layout: None,
             hosts: HashMap::new(),
@@ -824,7 +828,77 @@ impl Listing {
                 .as_ref()
                 .is_some_and(|location| location.node() == location.fs().root()),
             reveal: key.is_some() && key == self.revealed,
+            filter: if self.results.is_none() {
+                self.filter.clone()
+            } else {
+                None
+            },
         }
+    }
+
+    /// Narrows the folder to the names `text` matches, in place (Y5 Q2). Empty text ends the
+    /// filter. Results are not filtered.
+    pub fn set_filter(&mut self, text: &str, cx: &mut Context<Self>) {
+        let matcher = NameMatcher::new(text);
+        if matcher == self.filter {
+            return;
+        }
+        self.filter = matcher;
+        if self.results.is_none() {
+            self.rebuild_order(cx);
+        }
+    }
+
+    /// True while a filter narrows the folder.
+    pub fn filtered(&self) -> bool {
+        self.filter.is_some() && self.results.is_none()
+    }
+
+    /// Rows the folder holds, whatever the filter leaves out of the list (0 in results).
+    pub fn unfiltered_len(&self) -> usize {
+        match &self.shown.rows {
+            RowSource::Folder(rows) => rows.len(),
+            RowSource::Index(_) => 0,
+        }
+    }
+
+    /// Selects the shown rows whose names `text` matches (wildcards as in [`NameMatcher`]),
+    /// replacing the selection. Returns how many it selected; an empty pattern changes nothing.
+    pub fn select_matching(&mut self, text: &str, cx: &mut Context<Self>) -> usize {
+        let Some(matcher) = NameMatcher::new(text) else {
+            return 0;
+        };
+        let matching: Vec<u32> = self
+            .shown
+            .order
+            .iter()
+            .copied()
+            .filter(|&arrival| {
+                self.shown
+                    .rows
+                    .get(arrival)
+                    .is_some_and(|entry| matcher.matches(entry.name))
+            })
+            .collect();
+        self.shown.selection.replace_all(&matching);
+        self.shown.cursor_position = self.find_cursor();
+        cx.notify();
+        matching.len()
+    }
+
+    /// Puts the cursor and the selection on the first row shown, if any.
+    pub fn select_first(&mut self, cx: &mut Context<Self>) {
+        if let Some(&first) = self.shown.order.first() {
+            self.shown.selection.replace(first);
+            self.shown.cursor_position = Some(0);
+            self.user_moved(cx);
+        }
+    }
+
+    /// Selects what is not selected and deselects what is, among the shown rows.
+    pub fn invert_selection(&mut self, cx: &mut Context<Self>) {
+        self.shown.selection.invert(&self.shown.order);
+        cx.notify();
     }
 
     /// Folder rows the switches hide (shown anyway while the folder is revealed). 0 in results.
@@ -1171,6 +1245,7 @@ impl Listing {
         let dir = location.node();
         let sort = self.shown.sort;
         let rule = self.rule(cx);
+        let load_rule = rule.clone();
         let live = self.host_ctx(cx);
         self.merge_generation += 1;
         let (epoch, generation) = (self.load_epoch, self.merge_generation);
@@ -1178,8 +1253,9 @@ impl Listing {
             let merged = cx
                 .background_executor()
                 .spawn(async move {
-                    let (mut rows, mut order, mut hidden, outcome) =
-                        Loader::new(fs, dir, sort).with_rule(rule).run_to_end();
+                    let (mut rows, mut order, mut hidden, outcome) = Loader::new(fs, dir, sort)
+                        .with_rule(load_rule.clone())
+                        .run_to_end();
                     let note = match outcome {
                         Outcome::Failed(error) => {
                             // The folder is gone or unreadable: leave what is on screen.
@@ -1197,7 +1273,7 @@ impl Listing {
                         pending = resolved.pending();
                         rows.set_live(Some(Arc::new(resolved.live)));
                         if sort.column == SortColumn::Size {
-                            (order, hidden) = sort_rows_visible(&rows, sort, &rule);
+                            (order, hidden) = sort_rows_visible(&rows, sort, &load_rule);
                         }
                     }
                     let positions = Positions::new(Arc::clone(&order));
@@ -1252,7 +1328,7 @@ impl Listing {
         self.shown.order = merged.order;
         self.shown.positions = merged.positions;
         self.shown.hidden = merged.hidden;
-        self.shown.rule = rule;
+        self.shown.rule = rule.clone();
         self.shown.selection = selection;
         self.shown.note = merged.note;
         self.shown.resorting = false;
@@ -2046,6 +2122,9 @@ impl Listing {
         if self.revealed != here {
             self.revealed = None;
         }
+        if !same_folder {
+            self.filter = None;
+        }
         self.activate_task = None;
         self.host = self.location.as_ref().is_some_and(|location| {
             self.sources
@@ -2401,7 +2480,7 @@ impl Listing {
         let sort = self.shown.sort;
         let table = self.current_table();
         let rule = self.rule(cx);
-        self.shown.rule = rule;
+        self.shown.rule = rule.clone();
         self.shown.hidden = 0;
         self.visibility = rule.visibility;
         self.loaded_with_table = table.is_some();
@@ -2576,11 +2655,12 @@ impl Listing {
         self.visibility = rule.visibility;
         let spec = self.shown.sort;
         self.shown.resorting = true;
+        let sort_rule = rule.clone();
         self.sort_task = Some(cx.spawn(async move |this, cx| {
             let (order, positions, hidden) = cx
                 .background_executor()
                 .spawn(async move {
-                    let (order, hidden) = sort_rows_visible(&rows, spec, &rule);
+                    let (order, hidden) = sort_rows_visible(&rows, spec, &sort_rule);
                     let positions = Positions::new(Arc::clone(&order));
                     (order, positions, hidden)
                 })

@@ -18,3 +18,17 @@
 - unverified: `state::sizes::tests::live::a_file_created_outside_appears_and_the_selection_stays` fails once in the full run and passes alone (file watcher timing, not touched by Q1) -> lead
 - missing: `cargo clippy -p disk-atlas-lib --all-targets -D warnings` is red on `crates/lib/src/fs/capabilities.rs:265` (collapsible `if`, lane A's A1 code, not Q1's) -> A
 - missing: the Rules name `DISK_ATLAS_INSTANCE` for scratch profiles but the app does not read it (I set APPDATA and LOCALAPPDATA instead) -> lead
+
+## Q2 (2026-12-15)
+
+**Done**
+- Name bar (`components/name_bar.rs`, `state/name_match.rs`): one bar for two modes, opened from the list without taking focus (arrows keep moving through the rows). **Filter this folder** (Ctrl+Shift+F) narrows the folder in place as you type through `Rule.filter` in the listing's visibility rule, so filtered rows are not "hidden" (status bar counts, reveal unaffected); the bar shows "98 of 123"; Esc clears the text and closes; "No names match" empty state. **Select by pattern** (Ctrl+Shift+S): `*` and `?` wildcards match the whole name, plain text is a case-blind substring; Enter selects the matches. **Invert selection** (Ctrl+Shift+A). "Select all of this kind" already existed (context menu).
+- All three are in the command registry (`state/keybinds.rs`, so rebinding and the shortcut list pick them up) and in the toolbar's More menu. The bar closes on leaving the folder.
+- The pattern matcher is iterative with backtracking only to the last `*` (linear on hostile patterns; test `a_hostile_pattern_stays_linear`).
+
+**Checks**: fmt clean; `cargo clippy -p disk-atlas --all-targets -D warnings` clean; `cargo test -p disk-atlas --bin disk-atlas` 1509 passed, 2 failed in the parallel run (`watchdog::...a_scope_names_the_work_and_gives_the_outer_one_back`, known; `media::player::...a_junk_file_ends_at_once_instead_of_hanging`, load-timing); both pass alone. New tests: matcher (substring, wildcards, hostile pattern), `Selection::invert`.
+**Screenshots**: one light shot of the filter bar open on the scratch profile (`X:\disk-atlas-testing\y5-q\q2-l1.png`: Filter chip, field, "98 of 123", "Esc to clear"). The typed-text, select-by-pattern and dark shots could not be taken: lane S's Quick Look window held the foreground and the screenshot tool sends keys to the foreground window, so I stopped driving input.
+
+**Open.**
+- unverified: filter with typed text, select by pattern result and the dark theme of the name bar, by screenshot -> lead (run when no other lane window is in the foreground)
+- unverified: `watchdog::tests::a_scope_names_the_work_and_gives_the_outer_one_back` and `media::player::tests::a_junk_file_ends_at_once_instead_of_hanging` fail in the full parallel run, pass alone -> S

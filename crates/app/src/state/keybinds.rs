@@ -285,6 +285,30 @@ pub static COMMANDS: &[Command] = &[
         List,
         file_list::SelectAll
     ),
+    command!(
+        "filter_folder",
+        "Files",
+        "Filter this folder",
+        ["secondary-shift-f"],
+        List,
+        file_list::FilterFolder
+    ),
+    command!(
+        "select_by_pattern",
+        "Files",
+        "Select by pattern",
+        ["secondary-shift-s"],
+        List,
+        file_list::SelectByPattern
+    ),
+    command!(
+        "invert_selection",
+        "Files",
+        "Invert selection",
+        ["secondary-shift-a"],
+        List,
+        file_list::InvertSelection
+    ),
     command!("rename", "Files", "Rename", ["f2"], List, host_ops::Rename),
     command!(
         "new_folder",

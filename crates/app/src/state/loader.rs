@@ -348,6 +348,8 @@ pub struct Loader {
     hides: Vec<bool>,
     /// Number of `true` in `hides`.
     hidden: usize,
+    /// True by arrival index for a row the live filter leaves out; empty without a filter.
+    misses: Vec<bool>,
 }
 
 impl Loader {
@@ -372,6 +374,7 @@ impl Loader {
             },
             hides: Vec::new(),
             hidden: 0,
+            misses: Vec::new(),
         }
     }
 
@@ -384,13 +387,18 @@ impl Loader {
 
     /// The display order to report: the full order, less the rows the rule drops.
     fn visible_order(&self) -> Arc<[u32]> {
-        if self.hidden == 0 || self.rule.reveal {
+        let hiding = self.hidden > 0 && !self.rule.reveal;
+        if !hiding && self.rule.filter.is_none() {
             return Arc::from(self.order.as_slice());
         }
+        let flagged =
+            |flags: &[bool], arrival: u32| flags.get(arrival as usize).copied() == Some(true);
         self.order
             .iter()
             .copied()
-            .filter(|&arrival| !self.hides.get(arrival as usize).copied().unwrap_or(false))
+            .filter(|&arrival| {
+                !(hiding && flagged(&self.hides, arrival)) && !flagged(&self.misses, arrival)
+            })
             .collect()
     }
 
@@ -519,6 +527,12 @@ impl Loader {
                 self.hides.push(hides);
             }
         }
+        if self.rule.filter.is_some() {
+            self.misses.resize(start as usize, false);
+            for entry in page.iter() {
+                self.misses.push(self.rule.filtered_out(&entry));
+            }
+        }
         if spec.column == SortColumn::Kind {
             self.kinds.extend(
                 page.iter()
@@ -599,7 +613,7 @@ pub fn sort_rows_visible(rows: &Rows, spec: SortSpec, rule: &Rule) -> (Arc<[u32]
         .filter(|(_, entry)| {
             let hides = rule.hides(entry);
             hidden += usize::from(hides);
-            !(hides && !rule.reveal)
+            !(hides && !rule.reveal) && !rule.filtered_out(entry)
         })
         .map(|(arrival, entry)| Key {
             kind: kind_of(spec, &entry),
@@ -1021,7 +1035,29 @@ mod tests {
             },
             at_root: false,
             reveal,
+            filter: None,
         }
+    }
+
+    #[test]
+    fn a_live_filter_leaves_out_names_it_does_not_match_without_counting_them_hidden() {
+        let filtered = Rule {
+            filter: crate::state::name_match::NameMatcher::new("*.TXT"),
+            ..rule(true, true, false)
+        };
+        let (names, hidden) = visible_names(filtered.clone());
+        assert_eq!(names, ["a.txt"]);
+        assert_eq!(hidden, 0);
+        // The same rows through a full re-sort agree with the loader.
+        let fs = four();
+        let loader = Loader::new(
+            Arc::clone(&fs) as Arc<dyn FileSystem>,
+            NodeId(1),
+            SortSpec::default(),
+        );
+        let (rows, _, _, _) = loader.run_to_end();
+        let (order, again) = sort_rows_visible(&rows, SortSpec::default(), &filtered);
+        assert_eq!((order.len(), again), (1, 0));
     }
 
     fn visible_names(rule: Rule) -> (Vec<String>, usize) {
@@ -1031,7 +1067,7 @@ mod tests {
             NodeId(1),
             SortSpec::default(),
         )
-        .with_rule(rule);
+        .with_rule(rule.clone());
         let mut rows = Rows::default();
         let step = loop {
             let step = loader.step();

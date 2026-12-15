@@ -126,6 +126,35 @@ impl Selection {
         }
     }
 
+    /// Swaps the state of every row in `order`: selected rows are deselected and the others are
+    /// selected. The cursor and the anchor stay.
+    pub fn invert(&mut self, order: &[u32]) {
+        for &row in order {
+            let (word, bit) = Self::locate(row);
+            self.grow(word);
+            if let Some(w) = self.bits.get_mut(word) {
+                *w ^= bit;
+                if *w & bit != 0 {
+                    self.count += 1;
+                } else {
+                    self.count -= 1;
+                }
+            }
+        }
+    }
+
+    /// Selects exactly the rows in `rows`; the cursor and the anchor go to the first.
+    pub fn replace_all(&mut self, rows: &[u32]) {
+        self.clear_bits();
+        for &row in rows {
+            self.set(row);
+        }
+        if let Some(&first) = rows.first() {
+            self.cursor = Some(first);
+            self.anchor = Some(first);
+        }
+    }
+
     /// The marquee's selection (x9 item 19): starts again from `base`, the selection at the
     /// press, then `hits` are added (`toggle` false) or swap their state (`toggle` true). The
     /// cursor and the anchor go to the first hit, so the keyboard carries on from there.
@@ -338,6 +367,20 @@ mod tests {
         s.extend_to(1, &ORDER);
         assert_eq!(selected(&s), [2, 4]);
         assert_eq!(s.anchor, Some(77));
+    }
+
+    #[test]
+    fn invert_swaps_listed_rows_and_keeps_the_cursor() {
+        let mut selection = Selection::new();
+        selection.replace(4);
+        selection.set(2);
+        selection.invert(&ORDER);
+        assert_eq!(selection.count(), 3);
+        assert!(!selection.is_selected(4) && !selection.is_selected(2));
+        assert!(selection.is_selected(0) && selection.is_selected(3) && selection.is_selected(1));
+        assert_eq!(selection.cursor(), Some(4));
+        selection.invert(&ORDER);
+        assert_eq!(selection.count(), 2);
     }
 
     #[test]

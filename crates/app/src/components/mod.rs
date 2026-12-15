@@ -37,6 +37,7 @@ pub mod markdown;
 pub mod menu;
 pub mod middle_text;
 pub mod modal;
+pub mod name_bar;
 pub mod pane_resize;
 pub mod path_field;
 pub mod pending_bar;

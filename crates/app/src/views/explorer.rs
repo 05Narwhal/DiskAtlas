@@ -60,13 +60,14 @@ use crate::components::file_row::{
 };
 use crate::components::icon_tile::IconTile;
 use crate::components::menu::MenuSlot;
+use crate::components::name_bar::{self, Mode as NameBarMode};
 use crate::components::permission;
 use crate::components::toast::Toast;
 use crate::components::toolbar::FilterRow;
 use crate::elevation;
 use crate::keymap::{
     BUTTON, FILE_LIST, RENAMING, context, controls, file_list, host_ops, menu as menu_keys,
-    quick_look,
+    name_bar as name_bar_keys, quick_look,
 };
 use crate::ops::host_job::HostOp;
 use crate::ops::{self, Conflict, DeletePlan, HostPath, Step};
@@ -626,6 +627,9 @@ pub struct Explorer {
     view: Entity<ViewState>,
     /// The name being edited in place.
     renaming: Option<Renaming>,
+    /// The name bar: the live filter or select by pattern (Y5 Q2). The text is typed with the
+    /// list focused, so the arrow keys keep moving through the rows it leaves.
+    name_bar: Option<(NameBarMode, String)>,
     /// How many steps the history had recorded when this window last looked: a newer one that
     /// came from the sidebar is announced here with a toast.
     seen_steps: u64,
@@ -886,6 +890,7 @@ impl Explorer {
                 if this.follow_folder(&listing, cx) {
                     this.menu.dismiss(window, cx);
                     this.renaming = None;
+                    this.name_bar = None;
                     this.label_pass = None;
                     this.label_task = None;
                     this.mac_labels.clear();
@@ -919,6 +924,7 @@ impl Explorer {
             listing,
             view,
             renaming: None,
+            name_bar: None,
             seen_steps: crate::state::history::History::recorded(cx).0,
             prompt_open: false,
             collapse_on_release: None,
@@ -1389,7 +1395,9 @@ impl Explorer {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.typed.is_active(Instant::now()) {
+        if self.name_bar.is_some() {
+            self.bar_insert(" ", cx);
+        } else if self.typed.is_active(Instant::now()) {
             self.type_text(" ", cx);
         } else {
             cx.propagate();
@@ -1399,6 +1407,149 @@ impl Explorer {
     fn select_all(&mut self, _: &file_list::SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.listing
             .update(cx, |listing, cx| listing.select_all(cx));
+    }
+
+    /// Opens the name bar in `mode`, or closes it when it is open in that mode already. A filter
+    /// that is on stays on while the bar is switched to selecting.
+    fn toggle_name_bar(&mut self, mode: NameBarMode, cx: &mut Context<Self>) {
+        if self.search.read(cx).is_active() || self.renaming.is_some() {
+            return;
+        }
+        match &self.name_bar {
+            Some((open, _)) if *open == mode => self.close_name_bar(cx),
+            Some((NameBarMode::Filter, _)) => {
+                self.name_bar = Some((mode, String::new()));
+                self.listing
+                    .update(cx, |listing, cx| listing.set_filter("", cx));
+            }
+            _ => self.name_bar = Some((mode, String::new())),
+        }
+        cx.notify();
+    }
+
+    /// Ends the bar, and the filter with it.
+    fn close_name_bar(&mut self, cx: &mut Context<Self>) {
+        if self.name_bar.take().is_some() {
+            self.listing
+                .update(cx, |listing, cx| listing.set_filter("", cx));
+        }
+        cx.notify();
+    }
+
+    /// Types `typed` into the name bar. Returns false when no bar is open.
+    fn bar_insert(&mut self, typed: &str, cx: &mut Context<Self>) -> bool {
+        let Some((_, text)) = self.name_bar.as_mut() else {
+            return false;
+        };
+        text.extend(typed.chars().filter(|ch| !ch.is_control()));
+        self.bar_changed(cx);
+        true
+    }
+
+    /// The bar's text changed: a filter narrows the folder at once.
+    fn bar_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some((NameBarMode::Filter, text)) = &self.name_bar {
+            let text = text.clone();
+            self.listing
+                .update(cx, |listing, cx| listing.set_filter(&text, cx));
+        }
+        cx.notify();
+    }
+
+    fn filter_folder(
+        &mut self,
+        _: &file_list::FilterFolder,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_name_bar(NameBarMode::Filter, cx);
+    }
+
+    fn select_by_pattern(
+        &mut self,
+        _: &file_list::SelectByPattern,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_name_bar(NameBarMode::Select, cx);
+    }
+
+    fn invert_selection(
+        &mut self,
+        _: &file_list::InvertSelection,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.listing
+            .update(cx, |listing, cx| listing.invert_selection(cx));
+    }
+
+    fn bar_backspace(
+        &mut self,
+        _: &name_bar_keys::Backspace,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((_, text)) = self.name_bar.as_mut() {
+            text.pop();
+            self.bar_changed(cx);
+        }
+    }
+
+    fn bar_delete_word(
+        &mut self,
+        _: &name_bar_keys::DeleteWord,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((_, text)) = self.name_bar.as_mut() {
+            let kept = text
+                .trim_end()
+                .rfind(char::is_whitespace)
+                .map_or(0, |at| at + 1);
+            text.truncate(kept);
+            self.bar_changed(cx);
+        }
+    }
+
+    fn bar_clear(&mut self, _: &name_bar_keys::Clear, _: &mut Window, cx: &mut Context<Self>) {
+        self.close_name_bar(cx);
+    }
+
+    /// Enter in the bar. Select: selects the matches and closes. Filter: opens the item under the
+    /// cursor, or the first one left when there is no cursor.
+    fn bar_commit(
+        &mut self,
+        _: &name_bar_keys::Commit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((mode, text)) = self.name_bar.clone() else {
+            return;
+        };
+        match mode {
+            NameBarMode::Select => {
+                self.name_bar = None;
+                let count = self
+                    .listing
+                    .update(cx, |listing, cx| listing.select_matching(&text, cx));
+                let said = match count {
+                    0 => "Nothing matches".to_owned(),
+                    1 => "Selected 1 item".to_owned(),
+                    n => format!("Selected {n} items"),
+                };
+                self.show_toast_with(said, None, None, cx);
+                cx.notify();
+            }
+            NameBarMode::Filter => {
+                self.listing.update(cx, |listing, cx| {
+                    if listing.selected_positions(1).is_empty() {
+                        listing.select_first(cx);
+                    }
+                });
+                window.dispatch_action(Box::new(file_list::Open), cx);
+            }
+        }
     }
 
     /// Type-to-select. Keys bound to actions never get here: GPUI runs the bindings first and
@@ -1421,6 +1572,12 @@ impl Explorer {
         let Some(text) = keystroke.key_char.as_deref() else {
             return;
         };
+        if self.name_bar.is_some() {
+            if self.bar_insert(text, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.type_text(text, cx) {
             cx.stop_propagation();
         }
@@ -5813,6 +5970,10 @@ impl Render for Explorer {
             Some(("Reading this folder\u{2026}".into(), None))
         } else {
             match listing.state() {
+                LoadState::Ready if listing.is_empty() && listing.filtered() => Some((
+                    "No names match".into(),
+                    Some("Clear the filter with Esc to see the folder again.".into()),
+                )),
                 LoadState::Ready if listing.is_empty() => {
                     let location = listing.location();
                     let folder = location.map(|location| location.name().clone());
@@ -6009,6 +6170,9 @@ impl Render for Explorer {
         let list_view = div()
             .key_context(if self.renaming.is_some() {
                 RENAMING
+            } else if self.name_bar.is_some() {
+                // Two identifiers: the list's keys stay, the name bar's come on top.
+                "FileList NameBar"
             } else {
                 FILE_LIST
             })
@@ -6113,6 +6277,13 @@ impl Render for Explorer {
             .on_action(cx.listener(Self::open_in_app))
             .on_action(cx.listener(Self::toggle_quick_look))
             .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::filter_folder))
+            .on_action(cx.listener(Self::select_by_pattern))
+            .on_action(cx.listener(Self::invert_selection))
+            .on_action(cx.listener(Self::bar_backspace))
+            .on_action(cx.listener(Self::bar_delete_word))
+            .on_action(cx.listener(Self::bar_clear))
+            .on_action(cx.listener(Self::bar_commit))
             .on_action(cx.listener(Self::open_menu))
             .on_action(cx.listener(Self::copy_folder_path))
             .on_action(cx.listener(Self::share))
@@ -6265,6 +6436,21 @@ impl Render for Explorer {
             }))
             .when(crate::picker::active().is_none(), |view| view.child(bar))
             .when(searching, |view| view.child(self.filter_row.clone()))
+            .children(
+                self.name_bar
+                    .as_ref()
+                    .filter(|_| !searching)
+                    .map(|(mode, text)| {
+                        let listing = self.listing.read(cx);
+                        let note = match mode {
+                            NameBarMode::Filter => {
+                                name_bar::filter_note(listing.len(), listing.unfiltered_len())
+                            }
+                            NameBarMode::Select => String::new(),
+                        };
+                        name_bar::view(*mode, text, note.into(), cx)
+                    }),
+            )
             .child(list_view)
     }
 }

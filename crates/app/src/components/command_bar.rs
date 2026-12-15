@@ -513,6 +513,18 @@ pub fn more_items(
     items
         .push(history_item(facts.redo, "Redo", "Nothing to redo", host_ops::Redo).icon(Icon::Redo));
     items.push(MenuItem::action("Select all", file_list::SelectAll).icon(Icon::SelectAll));
+    items.push(MenuItem::action(
+        "Invert selection",
+        file_list::InvertSelection,
+    ));
+    items.push(MenuItem::action(
+        "Select by pattern\u{2026}",
+        file_list::SelectByPattern,
+    ));
+    items.push(MenuItem::action(
+        "Filter this folder",
+        file_list::FilterFolder,
+    ));
     items.push(MenuItem::action("Open disk image\u{2026}", workspace::OpenImage).icon(Icon::Open));
     if folder_image {
         items.push(

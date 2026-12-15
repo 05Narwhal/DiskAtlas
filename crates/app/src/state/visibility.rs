@@ -25,6 +25,7 @@
 use disk_atlas_lib::fs::{DirEntry, EntryFlags};
 use disk_atlas_lib::mac::{SystemItem, system_item};
 
+use super::name_match::NameMatcher;
 use super::settings::Settings;
 
 /// The two switches, as the user set them.
@@ -74,7 +75,7 @@ impl Visibility {
 /// What a folder listing does with its entries: the switches, whether the folder is the volume's
 /// root (the housekeeping table has root-only names), and whether the status bar's "hidden"
 /// button has revealed the folder's hidden entries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Rule {
     /// The switches.
     pub visibility: Visibility,
@@ -82,6 +83,9 @@ pub struct Rule {
     pub at_root: bool,
     /// True while the folder shows everything, until the user leaves it.
     pub reveal: bool,
+    /// The live filter (Y5 Q2): rows whose names it does not match are left out of the order.
+    /// They are not "hidden" (the status bar does not count them and revealing does not show them).
+    pub filter: Option<NameMatcher>,
 }
 
 impl Rule {
@@ -91,7 +95,15 @@ impl Rule {
             visibility: Visibility::EVERYTHING,
             at_root: false,
             reveal: false,
+            filter: None,
         }
+    }
+
+    /// True when the live filter leaves `entry` out.
+    pub fn filtered_out(&self, entry: &DirEntry<'_>) -> bool {
+        self.filter
+            .as_ref()
+            .is_some_and(|matcher| !matcher.matches(entry.name))
     }
 
     /// The housekeeping class of `entry`, if it has one.
@@ -183,6 +195,7 @@ mod tests {
             visibility: vis(show_hidden, show_system),
             at_root: false,
             reveal: false,
+            filter: None,
         };
         // Only show_hidden: .gitignore appears, .DS_Store does not.
         assert!(!rule(true, false).hides(&ignore));
@@ -205,6 +218,7 @@ mod tests {
             visibility: Visibility::default(),
             at_root,
             reveal: false,
+            filter: None,
         };
         assert_eq!(
             at(true).system_of(&spotlight),
@@ -222,6 +236,7 @@ mod tests {
             visibility: Visibility::default(),
             at_root: false,
             reveal: true,
+            filter: None,
         };
         assert!(rule.hides(&ds));
     }

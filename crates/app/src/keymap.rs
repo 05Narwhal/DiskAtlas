@@ -99,6 +99,8 @@ pub const COPY_DETAILS: &str = "CopyDetails";
 pub const SEARCH_FIELD: &str = "SearchField";
 /// The file list while a name is being edited in place.
 pub const RENAMING: &str = "Renaming";
+/// Added to the file list's context while the name bar (live filter, select by pattern) is open.
+pub const NAME_BAR: &str = "NameBar";
 
 /// Key context of an open menu (`components/menu.rs`).
 pub const MENU: &str = "Menu";
@@ -363,6 +365,12 @@ pub mod file_list {
             Open,
             /// Select every row.
             SelectAll,
+            /// Open the name bar to narrow this folder as you type (Y5 Q2).
+            FilterFolder,
+            /// Open the name bar to select the names a pattern matches.
+            SelectByPattern,
+            /// Select what is not selected and deselect what is.
+            InvertSelection,
             /// In search results, show the file under the cursor in its folder.
             ShowInFolder,
             /// Open the file under the cursor in its own app (files of this computer).
@@ -371,6 +379,23 @@ pub mod file_list {
             ShowPackageContents,
             /// Go to what the link or alias under the cursor points at.
             ShowOriginal,
+        ]
+    );
+}
+
+/// The keys of the name bar (live filter and select by pattern).
+pub mod name_bar {
+    gpui::actions!(
+        name_bar,
+        [
+            /// Delete the character before the end of the text.
+            Backspace,
+            /// Delete the last word.
+            DeleteWord,
+            /// Clear the text and close the bar.
+            Clear,
+            /// Apply: select the matches, or open the item under the cursor.
+            Commit,
         ]
     );
 }
@@ -1033,6 +1058,15 @@ pub fn init(cx: &mut App) {
     // Escape in the list leaves a search. The field has its own Escape in its own context; the
     // two never meet because only one of them holds focus.
     cx.bind_keys([KeyBinding::new("escape", LeaveSearch, list)]);
+    // The name bar shares the list's focus; its keys come after the list's so they win.
+    let bar = Some(NAME_BAR);
+    cx.bind_keys([
+        KeyBinding::new("backspace", name_bar::Backspace, bar),
+        KeyBinding::new("ctrl-backspace", name_bar::DeleteWord, bar),
+        KeyBinding::new("alt-backspace", name_bar::DeleteWord, bar),
+        KeyBinding::new("escape", name_bar::Clear, bar),
+        KeyBinding::new("enter", name_bar::Commit, bar),
+    ]);
     use search_field as field;
     let field_context = Some(SEARCH_FIELD);
     cx.bind_keys([
