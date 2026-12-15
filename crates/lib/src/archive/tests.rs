@@ -808,6 +808,16 @@ fn writer_split_volumes_join_into_a_readable_archive() {
         let joined = join_volumes(&r.path, size, r.volumes);
         let pw: Option<&'static str> = pw.map(|_| "hunter2");
         check_tree(&open_made(&joined, pw).unwrap(), &big);
+        // The reader opens the set itself, with no joined copy.
+        assert!(super::split::is_split_first(&r.path));
+        let source = super::split::open_set(&r.path).unwrap();
+        assert_eq!(source.len(), std::fs::metadata(&joined).unwrap().len());
+        let mut o = ArchiveOptions::default();
+        if let Some(p) = pw {
+            o.password = Some(Arc::new(move || Some(p.to_owned())));
+        }
+        let name = super::split::set_name(r.path.file_name().unwrap().to_str().unwrap());
+        check_tree(&ArchiveFs::open(source, name, o).unwrap(), &big);
     }
     let _ = std::fs::remove_dir_all(&base);
 }

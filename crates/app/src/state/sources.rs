@@ -926,7 +926,12 @@ fn open_archive_file(
     cache: &OnceLock<Option<Arc<ExtractionCache>>>,
     secret: Arc<Mutex<Option<String>>>,
 ) -> EngineResult<Arc<ArchiveFs>> {
-    let source: Arc<dyn BlockSource> = Arc::new(FileSource::open(path)?);
+    let split = disk_atlas_lib::archive::split::is_split_first(path);
+    let source: Arc<dyn BlockSource> = if split {
+        disk_atlas_lib::archive::split::open_set(path)?
+    } else {
+        Arc::new(FileSource::open(path)?)
+    };
     let mut opts = ArchiveOptions::default();
     opts.cache = shared_cache(cache, dir, cache_bytes);
     opts.password = Some(Arc::new(move || {
@@ -935,6 +940,11 @@ fn open_archive_file(
     let name = path
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let name = if split {
+        disk_atlas_lib::archive::split::set_name(&name).to_owned()
+    } else {
+        name
+    };
     ArchiveFs::open(source, &name, opts)
 }
 

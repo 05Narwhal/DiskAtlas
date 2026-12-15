@@ -47,6 +47,7 @@ mod misc;
 mod rar;
 mod sevenz;
 mod single;
+pub mod split;
 mod stream;
 mod tar;
 mod wim;

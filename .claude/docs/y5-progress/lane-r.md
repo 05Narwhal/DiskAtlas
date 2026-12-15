@@ -63,12 +63,14 @@
 
 **Advisor.** Not called (R2 is not an A unit; no writer).
 
+**Fixed after the hand-off (same day).** Split sets now open directly: `archive/split.rs` (`is_split_first`, `open_set`, `set_name`) lays the volumes end to end as one `BlockSource` (no joined copy), and `open_archive_file` in the app uses it when a `.001` has a `.002` beside it; the archive shows under its name without the number. Test: the split-writer test now also opens every set (zip, 7z, tar flavours, encrypted) through it and checks the tree; `cargo test -p disk-atlas-lib --lib writer_split` 2 pass, clippy `-D warnings` of `disk-atlas` all targets clean, `disk-atlas-lib` clean apart from lane A's line below. `state/transfers.rs`: `dev` is an ancestor of this branch and the hunk is committed, so the rebase is whoever merges second.
+
 **Open.**
-- unverified: LZMS decoding (and solid `.esd` resources) -> R3 or Z, only if Julian wants it; start from `lzms-wip.rs`; needs the missing detail in the literal code, the x86 filter, solid resource headers
-- unverified: our own reader does not open a split set (`.001`): a split archive is read by joining it first or by 7-Zip -> Z, only if Julian wants it (carried from R1)
-- unverified: tar.xz memory and speed on a large tree (no benchmark run; no speed claim made) -> Z if wanted (carried from R1)
-- unverified: `state/transfers.rs` hunk (R1's `split`, five lines) rebased on lane Q's uncommitted changes -> whoever merges second rebases (carried from R1)
+- unverified: LZMS decoding (and solid `.esd` resources) -> R3 or Z, only if Julian wants it; start from `X:\disk-atlas-testing\y5-r\wim\lzms-wip.rs`; needs the missing detail in the literal code, the x86 filter, solid resource headers
+- unverified: tar.xz memory and speed on a large tree (no benchmark run; no speed claim made) -> Z if wanted
+- unverified: `state/transfers.rs` hunk (R1's `split`, five lines) against lane Q's uncommitted changes -> whoever merges second rebases
 - unverified: WIM on a real Windows `install.wim` (made by DISM; only wimlib-made files were read) -> hand-check by Julian, or Z with a captured image via the admin runner
 - unverified: Android sparse image of a real `system.img` (only generated images) -> hand-check
-- unverified: `cargo clippy -p disk-atlas-lib --all-targets` has one `collapsible_if` in `fs/capabilities.rs:265` (a test helper of lane A) and the proof test `every_proof_points_at_something_that_exists` fails on `hfs: no test a_copy_that_reads_back_wrong_stops_and_names_the_file` -> lane A (not mine)
+- unverified: split-set reading in the running app (engine-tested only, no screenshot) -> hand-check
+- unverified: `cargo clippy -p disk-atlas-lib --all-targets` has one `collapsible_if` in `fs/capabilities.rs:264` and `every_proof_points_at_something_that_exists` fails on an `hfs` proof -> lane A (not mine)
 - unverified: the fuzz target of `atlas-wim` was not run (Linux or macOS, nightly) -> Z
