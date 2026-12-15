@@ -43,6 +43,6 @@
 **Checks**: fmt clean; clippy `-D warnings` clean for the app; `cargo test -p disk-atlas --bin disk-atlas` 1521 passed. New tests: matcher order and hostile query (100k chars), recent list, contiguous ranking, terminal choice per desktop, `;` escaping.
 **Screenshots** (scratch profile, by pid, `X:\disk-atlas-testing\y5-q\q3-*.png`): light: palette with recents (`q3-a1`), fuzzy "te" (`q3-a2`), "enc" ranking after the fix (`q3-d1`), "Edit the path" run from the palette puts the path field in edit (`q3-f1`); dark: empty palette with recents (`q3-g1`), "set" (`q3-g2`).
 
-**Open.**
-- unverified: Open terminal here actually opening a terminal window (the unit tests cover the command chosen; on this busy PC I could not tell a new Windows Terminal tab from the existing ones) -> lead
-- unverified: Enter on a command that needs the file list's focus (a list command such as Select all) from the palette, by screenshot -> lead
+**Verified after the hand-off** (scratch profile, pid-targeted, `X:\disk-atlas-testing\y5-q\q3-t0` to `t6`): Open terminal here opens a real Windows Terminal window in the folder, both from the palette (Enter on "Open a terminal here": a new `OpenConsole.exe` and a window titled `pwsh :: termprobe_9137`) and from Ctrl+Shift+T on the list (a new `OpenConsole.exe`); Select all run from the palette (Enter) changes "1 selected" to "2 selected" with both rows highlighted (`q3-t4`, `q3-t5`), so a list command gets the list's focus back.
+
+**Open.** none
