@@ -39,3 +39,36 @@
 - unverified: the 4 GB (FAT32) volume size against a real FAT32 stick (no device testing in Y5) -> hand-check
 - unverified: tar.xz memory and speed on a large tree (no benchmark run; no speed claim made) -> Z if wanted
 - unverified: `state/transfers.rs` hunk rebased on lane Q's uncommitted changes (Q has the file modified in its worktree) -> whoever merges second rebases; the hunk is five lines
+
+## R2: WIM and Android sparse images (2026-12-15)
+
+**State found.** The previous session of R2 had finished the `atlas-simg` crate (committed in its repo, with a fuzz target and capabilities) and left the app side uncommitted: the dependency, `ImageFormat::AndroidSparse`, the sniff and a test pasted inside the qcow2 test (so it did not compile). I moved the test out, ran it, and committed that as `bea46c7`. Nothing of WIM existed.
+
+**Built.**
+- **Android sparse (`atlas-simg`, `MIT OR Apache-2.0`, in `Libraries\Rust\atlas-simg`, already on its `main`)**: a block source over raw, fill, don't-care and CRC chunks; the app sniffs the magic (`image::detect`) and opens it like any image, so the filesystem inside (ext4 `system.img`, `super.img`) opens through the usual probe. Test `android_sparse_is_sniffed_and_opens_as_the_expanded_disk` (lib), and the crate's own tests (checked against `simg2img` by the previous session).
+- **`atlas-wim` (new, `MIT OR Apache-2.0`, `Libraries\Rust\atlas-wim`, `main`, hooks path set, nothing published)**: header, resource table, XML image names, image metadata (security data, dentries, alternate-stream entries: the first unnamed stream holds the hash), reparse points as symlinks with their target (printed name first), stored / XPRESS-Huffman / LZX chunks of any size the format allows, 4-byte and 8-byte chunk tables, files streamed chunk by chunk into a `Write`. Hard links and duplicates share one resource. More than one image: each is a folder `N - name`; one image: its tree at the top. Version 0x0E00 (what wimlib writes for LZMS) is accepted; solid resources and LZMS are refused with a clear error. `#![forbid(unsafe_code)]`, the hostile-byte lints clean for the library with and without features, a fuzz target in `fuzz/` (not run: Linux or macOS only), README, capabilities (`tests/capabilities.rs`).
+- **App**: `ArchiveFormat::Wim` in `archive/mod.rs` (detect by magic, `wim.rs` lists and opens through the extraction cache with progress and cancel as for CAB), `.wim` in the kind table and the format names, `atlas-simg` and `atlas-wim` in the capability list (the two "planned" rows removed), `docs/capabilities.md` regenerated.
+
+**Verified.**
+- `atlas-wim`: `cargo test` (small committed fixtures made by wimlib, XPRESS and LZX: tree, link target, empty folder, text over one chunk, SHA-1 of an incompressible file; header bit flips, cuts every 37 bytes and a flip every 7th byte of the data: no panic) and the bigger set (`X:\disk-atlas-testing\y5-r\wim\out`, `ATLAS_WIM_FIXTURES`: none, XPRESS, LZX, XPRESS with 4 KiB chunks, LZX with 64 KiB chunks, two images, a 700 KB text file, a 300 KB random file, a symlink) with every file compared byte for byte with its source. Clippy `-D warnings` all targets all features and `--lib` no features: clean.
+- App: `cargo test -p disk-atlas-lib --lib wim` and `image::`: 20 pass (WIM opens as a folder and reads its files; damaged WIMs, cut and bit-flipped, are errors). `cargo fmt --all --check` clean; clippy of `disk-atlas-lib --lib --all-features` clean.
+- Not done: no screenshot (no UI was added: a WIM and a sparse image open through the existing archive and image paths); no speed claim made.
+
+**LZMS: not built, and why.** I wrote a decoder (range coder with the 64-bit probability history, the backward Huffman stream, adaptive Huffman codes rebuilt every 1024/512 symbols with a length-limited builder, the slot tables read out of `libwim.so` as data, LZ and delta matches, a lagging recent-offset queue). It decodes a 20 000-byte test file correctly for the first 8 940 bytes (eight Huffman rebuilds, every probability clamp) and a metadata resource up to the 56th item, then misreads the Huffman bit stream at one literal: our canonical code does not contain the code the bits need. The rebuild schedule (1024, tested at 1000 to 2048), the tie order (symbol ascending, leaf before merged node), the clamp (63) and the initial history were each shown right by the failures their alternatives cause, so what is left is a detail I could not find without more reference. Per the rules a half-right decoder is worse than none, so the shipped `lzms.rs` refuses the chunk with "LZMS-compressed WIM resources are not supported yet". The work in progress is `X:\disk-atlas-testing\y5-r\wim\lzms-wip.rs` with the example `chunk-example.rs`; the oracle is a `wimcapture --compress=LZMS` file of random bytes over a 40-letter alphabet (`dsrc\a40.bin`, `dout\data.wim`). Also needed afterwards: LZMS output goes through an x86 filter (not written), and a SHA-1 check of each LZMS resource should stay on until it has run against real executables.
+
+**Changes during build.**
+- A new crate `atlas-wim` instead of a module: rule 10. Capability ids: `wim` (kind Archive) and `simg`; the planned rows `wim` and `android-sparse` were dropped.
+- WIM images are folders `N - name` only when there is more than one.
+- `fs/capabilities.rs`: `crates` array 30 to 32. `docs/capabilities.md` was regenerated and also picked up lane A's "Verify after write" rows from the shared `atlas-fs-core`; whoever merges last regenerates it (`DISK_ATLAS_UPDATE_CAPABILITIES=1 cargo test -p disk-atlas-lib --lib the_capability_page`).
+
+**Advisor.** Not called (R2 is not an A unit; no writer).
+
+**Open.**
+- unverified: LZMS decoding (and solid `.esd` resources) -> R3 or Z, only if Julian wants it; start from `lzms-wip.rs`; needs the missing detail in the literal code, the x86 filter, solid resource headers
+- unverified: our own reader does not open a split set (`.001`): a split archive is read by joining it first or by 7-Zip -> Z, only if Julian wants it (carried from R1)
+- unverified: tar.xz memory and speed on a large tree (no benchmark run; no speed claim made) -> Z if wanted (carried from R1)
+- unverified: `state/transfers.rs` hunk (R1's `split`, five lines) rebased on lane Q's uncommitted changes -> whoever merges second rebases (carried from R1)
+- unverified: WIM on a real Windows `install.wim` (made by DISM; only wimlib-made files were read) -> hand-check by Julian, or Z with a captured image via the admin runner
+- unverified: Android sparse image of a real `system.img` (only generated images) -> hand-check
+- unverified: `cargo clippy -p disk-atlas-lib --all-targets` has one `collapsible_if` in `fs/capabilities.rs:265` (a test helper of lane A) and the proof test `every_proof_points_at_something_that_exists` fails on `hfs: no test a_copy_that_reads_back_wrong_stops_and_names_the_file` -> lane A (not mine)
+- unverified: the fuzz target of `atlas-wim` was not run (Linux or macOS, nightly) -> Z

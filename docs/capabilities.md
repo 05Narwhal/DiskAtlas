@@ -33,6 +33,8 @@ Each cell says how it is known, weakest first: **n/a** (the format has no such t
 | VMware VMDK | image | atlas-vmdk | implemented | no writer |
 | VirtualBox VDI | image | atlas-vdi | implemented | no writer |
 | QEMU qcow2 | image | atlas-qcow2 | generated images | generated images |
+| Android sparse image | image | atlas-simg | generated images | no writer |
+| Windows Imaging (WIM) | archive | atlas-wim | generated images | no writer |
 | Archives (ZIP, TAR, 7z, RAR) | archive | atlas-archive | implemented | partial |
 | GPT, MBR and Apple Partition Map | partition map | atlas-partition | implemented | no writer |
 | Optical drives and burning | layer | atlas-optical | implemented | generated images |
@@ -50,9 +52,7 @@ Each cell says how it is known, weakest first: **n/a** (the format has no such t
 | JFS | filesystem | none yet | not supported | no writer |
 | BeFS | filesystem | none yet | not supported | no writer |
 | HAMMER2 | filesystem | none yet | not supported | no writer |
-| WIM | archive | none yet | not supported | no writer |
 | EROFS | filesystem | none yet | not supported | no writer |
-| Android sparse images | image | none yet | not supported | no writer |
 
 ### HFS (classic)
 
@@ -77,7 +77,7 @@ Each cell says how it is known, weakest first: **n/a** (the format has no such t
 | Overwrite | - | generated images (`release:HFS`) |
 | Check | - | generated images (`release:HFS`): fsck.hfs -fn on the harness images |
 | Crash safety | - | partial (`release:HFS`): 168 crash cuts: 153 repair with fsck.hfs -fy, 15 do not; Julian accepted it (e1214144610ea3) |
-| Verify after write | - | not supported: built in Y5 A2 |
+| Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, in the app's writer); a difference stops the job and names the file; on by default except NTFS on Windows |
 | Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
 
 Limits and unsupported features:
@@ -110,7 +110,7 @@ Names: up to 31 bytes, Mac Roman (or the encoding the volume is mounted with); r
 | Overwrite | - | generated images (`release:HFS+ (HFSX, journaled)`) |
 | Check | - | generated images (`release:HFS+ (HFSX, journaled)`): fsck.hfsplus -fn; Linux fsck does not replay a journal |
 | Crash safety | - | generated images (`release:HFS+ (HFSX, journaled)`) |
-| Verify after write | - | not supported: built in Y5 A2 |
+| Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, in the app's writer); a difference stops the job and names the file; on by default except NTFS on Windows |
 | Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
 
 Limits and unsupported features:
@@ -142,7 +142,7 @@ Names: up to 255 UTF-16 units, UTF-16, decomposed form on disk; refused: colon i
 | Hard links | - | generated images (`release:APFS`) |
 | Check | - | generated images (`release:APFS`) |
 | Crash safety | - | generated images (`release:APFS`): every prefix of the write log |
-| Verify after write | - | not supported: built in Y5 A2 |
+| Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, in the app's writer); a difference stops the job and names the file; on by default except NTFS on Windows |
 | Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
 
 Limits and unsupported features:
@@ -171,7 +171,7 @@ Limits and unsupported features:
 | Overwrite | - | real devices (`release:NTFS`): on Windows, proven on a real device (Julian) |
 | Check | - | real images (`release:NTFS`): Windows chkdsk after its own replay; ntfsfix -n |
 | Crash safety | - | partial (`release:NTFS`): 25 cuts on a Windows-made base: chkdsk clean on 9, the other 16 clean after chkdsk /f /x (the $MFTMirr lags the $MFT) |
-| Verify after write | - | not supported: built in Y5 A2; on by default except NTFS on Windows |
+| Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, in the app's writer); a difference stops the job and names the file; on by default except NTFS on Windows |
 | Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
 
 Names: up to 255 UTF-16 units, UTF-16, case-insensitive through $UpCase; refused: NUL, slash, backslash, colon, and the Windows device names.
@@ -197,7 +197,7 @@ Names: up to 255 UTF-16 units, UTF-16, case-insensitive through $UpCase; refused
 | Times, mode, owner | - | real images (`release:FAT12`, `release:FAT16`, `release:FAT32`): attributes and times |
 | Check | - | real images (`release:FAT12`, `release:FAT16`, `release:FAT32`) |
 | Crash safety | - | real images (`release:FAT12`, `release:FAT16`, `release:FAT32`): leftovers a cut makes are put right by the checkers' own repair |
-| Verify after write | - | not supported: built in Y5 A2 |
+| Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, in the app's writer); a difference stops the job and names the file; on by default except NTFS on Windows |
 | Repair inside a write | - | not supported: lost clusters, stale FSInfo (lane M) |
 
 Limits and unsupported features:
@@ -225,7 +225,7 @@ Names: up to 255 UTF-16 units, UTF-16 long names plus an OEM code page 437 8.3 a
 | Overwrite | - | real images (`release:exFAT`) |
 | Check | - | real images (`release:exFAT`) |
 | Crash safety | - | real images (`release:exFAT`): a lost cluster is put right by chkdsk /f |
-| Verify after write | - | not supported: built in Y5 A2 |
+| Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, in the app's writer); a difference stops the job and names the file; on by default except NTFS on Windows |
 | Repair inside a write | - | not supported: lost clusters, bitmap mismatch (lane M) |
 
 Names: up to 255 UTF-16 units, UTF-16, folded by the volume's up-case table; refused: control characters and the characters Windows refuses.
@@ -253,7 +253,7 @@ Names: up to 255 UTF-16 units, UTF-16, folded by the volume's up-case table; ref
 | Overwrite | - | generated images (`release:ext2`, `release:ext3`, `release:ext4`) |
 | Check | - | generated images (`release:ext4`) |
 | Crash safety | - | partial (`release:ext2`, `release:ext3`, `release:ext4`): a torn write of the 1 KiB superblock on a one-group volume has no backup and cannot be repaired (as for the kernel) |
-| Verify after write | - | not supported: built in Y5 A2 |
+| Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, in the app's writer); a difference stops the job and names the file; on by default except NTFS on Windows |
 | Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
 
 Limits and unsupported features:
@@ -282,7 +282,7 @@ Limits and unsupported features:
 | Times, mode, owner | - | generated images (`release:XFS`) |
 | Check | - | generated images (`release:XFS`) |
 | Crash safety | - | generated images (`release:XFS`): 144 kernel-replayed cut images |
-| Verify after write | - | not supported: built in Y5 A2 |
+| Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, in the app's writer); a difference stops the job and names the file; on by default except NTFS on Windows |
 | Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
 
 Limits and unsupported features:
@@ -311,7 +311,7 @@ Limits and unsupported features:
 | Overwrite | - | generated images (`release:Btrfs`) |
 | Check | - | generated images (`release:Btrfs`) |
 | Crash safety | - | generated images (`release:Btrfs`): every cut checks clean |
-| Verify after write | - | not supported: built in Y5 A2 |
+| Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, in the app's writer); a difference stops the job and names the file; on by default except NTFS on Windows |
 | Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
 
 ### F2FS
@@ -337,7 +337,7 @@ Limits and unsupported features:
 | Check | - | generated images (`release:F2FS`) |
 | Crash safety | - | partial (`release:F2FS`): 140 old cut images judged by fsck exit code only; the stricter gate ran on 27 images and the casefold cuts |
 | Multi-device | - | not supported: several devices stay read-only |
-| Verify after write | - | not supported: built in Y5 A2 |
+| Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, in the app's writer); a difference stops the job and names the file; on by default except NTFS on Windows |
 | Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
 
 Limits and unsupported features:
@@ -365,7 +365,7 @@ Limits and unsupported features:
 | Append to write-once media | - | generated images (`release:UDF VAT and sparable`): on an emulated drive; a real burner is a hand-check |
 | Check | - | generated images (`release:UDF (in place)`) |
 | Crash safety | - | partial (`release:UDF (in place)`, `release:UDF VAT and sparable`): replay is the documented first write; see the rename caveat |
-| Verify after write | - | not supported: built in Y5 A2 |
+| Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, in the app's writer); a difference stops the job and names the file; on by default except NTFS on Windows |
 | Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
 
 Limits and unsupported features:
@@ -405,7 +405,7 @@ Limits and unsupported features:
 | Remove | - | generated images (`release:SquashFS and cramfs rebuild`) |
 | Overwrite | - | generated images (`release:SquashFS and cramfs rebuild`) |
 | Crash safety | - | generated images (`release:SquashFS and cramfs rebuild`): the original stays byte-identical until the swap; cuts are sampled every 37th byte |
-| Verify after write | - | not supported: built in Y5 A2 |
+| Verify after write | - | not supported: a copy into the pending overlay is not read back (it reads from its own source); verifying the rebuilt image is unit A6 of Y5 lane A |
 
 Limits and unsupported features:
 
@@ -430,7 +430,7 @@ Limits and unsupported features:
 | Remove | - | generated images (`release:SquashFS and cramfs rebuild`) |
 | Overwrite | - | generated images (`release:SquashFS and cramfs rebuild`) |
 | Crash safety | - | generated images (`release:SquashFS and cramfs rebuild`): cuts are sampled every 61st byte |
-| Verify after write | - | not supported: built in Y5 A2 |
+| Verify after write | - | not supported: a copy into the pending overlay is not read back (it reads from its own source); verifying the rebuilt image is unit A6 of Y5 lane A |
 
 Limits and unsupported features:
 
@@ -454,7 +454,7 @@ Limits and unsupported features:
 | Overwrite | - | generated images (`release:littlefs`) |
 | Check | - | generated images (`release:littlefs`) |
 | Crash safety | - | generated images (`release:littlefs`): every pair is written whole to its older block |
-| Verify after write | - | not supported: built in Y5 A2 |
+| Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, read-back in the app's writer); a difference stops the job and names the file |
 
 Limits and unsupported features:
 
@@ -477,7 +477,7 @@ Limits and unsupported features:
 | Overwrite | - | generated images (`release:AFFS`) |
 | Check | - | generated images (`release:AFFS`) |
 | Crash safety | - | generated images (`release:AFFS`): a leaked block at worst, put right by the next writable mount |
-| Verify after write | - | not supported: built in Y5 A2 |
+| Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, read-back in the app's writer); a difference stops the job and names the file |
 
 Limits and unsupported features:
 
@@ -618,6 +618,26 @@ Limits and unsupported features:
 | Dynamic image | generated images (`release:qcow2`) | - |
 | Overwrite | - | generated images (`release:qcow2`): qemu-img check: no corruption |
 | Crash safety | - | partial (`release:qcow2`): qemu-img check reports leaks only after cuts (exit 3), as qemu's own writers do |
+
+### Android sparse image
+
+**Android sparse image** (image)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | generated images (`test:every_chunk_kind_and_a_trailing_hole_read_back`): raw, fill and don't-care chunks; checked against simg2img | - |
+| Dynamic image | generated images (`test:every_chunk_kind_and_a_trailing_hole_read_back`): holes read as zeros | - |
+
+### Windows Imaging (WIM)
+
+**Windows Imaging (WIM)** (archive)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | generated images (`test:xpress_and_lzx_small_images_read_back`): every image as a folder; stored, XPRESS and LZX chunks; made by wimlib | - |
+| Read data | generated images (`test:xpress_and_lzx_small_images_read_back`): streamed chunk by chunk; hashes match the originals | - |
+| Compression | generated images (`test:xpress_and_lzx_small_images_read_back`): XPRESS and LZX | - |
+| Symbolic links | partial: reparse points are listed with their target; never followed | - |
 
 ### Archives (ZIP, TAR, 7z, RAR)
 
@@ -791,29 +811,9 @@ Limits and unsupported features:
 
 - P3 scope study only (A5).
 
-### WIM
-
-**WIM** (archive)
-
-Not supported yet.
-
-Limits and unsupported features:
-
-- Planned: lane R (Y5).
-
 ### EROFS
 
 **EROFS** (filesystem)
-
-Not supported yet.
-
-Limits and unsupported features:
-
-- Planned: lane R (Y5).
-
-### Android sparse images
-
-**Android sparse images** (image)
 
 Not supported yet.
 
@@ -826,13 +826,10 @@ Limits and unsupported features:
 Cells where the format has the feature and the crate lacks it or does it in part.
 
 - HFS (classic) write Crash safety: partial (`release:HFS`): 168 crash cuts: 153 repair with fsck.hfs -fy, 15 do not; Julian accepted it (e1214144610ea3)
-- HFS (classic) write Verify after write: not supported: built in Y5 A2
 - HFS (classic) write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - HFS+ and HFSX read ACLs: partial: the ACL is an extended attribute, readable raw and not interpreted
-- HFS+ and HFSX write Verify after write: not supported: built in Y5 A2
 - HFS+ and HFSX write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - APFS read Multi-device: not supported: Fusion Drive containers (lane W)
-- APFS write Verify after write: not supported: built in Y5 A2
 - APFS write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - NTFS read ACLs: partial: raw security descriptors through FileSystem::security; not interpreted (lane N audits)
 - NTFS read Encryption: not supported: EFS files report Unsupported
@@ -841,45 +838,35 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - NTFS write ACLs: partial: set_security exists; the audit decides which operations keep descriptors right (lane N)
 - NTFS write Alternate data streams: partial: lane N audits create and remove of streams
 - NTFS write Journal: not supported: $LogFile is not written (lane N)
-- NTFS write Verify after write: not supported: built in Y5 A2; on by default except NTFS on Windows
 - NTFS write Repair inside a write: not supported: contract in Y5 A1, engine work later
-- FAT12, FAT16 and FAT32 write Verify after write: not supported: built in Y5 A2
 - FAT12, FAT16 and FAT32 write Repair inside a write: not supported: lost clusters, stale FSInfo (lane M)
-- exFAT write Verify after write: not supported: built in Y5 A2
 - exFAT write Repair inside a write: not supported: lost clusters, bitmap mismatch (lane M)
 - ext2, ext3 and ext4 read ACLs: partial: POSIX ACLs are extended attributes, readable raw
 - ext2, ext3 and ext4 read Encryption: not supported: fscrypt folders are not opened
 - ext2, ext3 and ext4 write Crash safety: partial (`release:ext2`, `release:ext3`, `release:ext4`): a torn write of the 1 KiB superblock on a one-group volume has no backup and cannot be repaired (as for the kernel)
-- ext2, ext3 and ext4 write Verify after write: not supported: built in Y5 A2
 - ext2, ext3 and ext4 write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - XFS read Journal: not supported: mount() does not replay the log; a volume that was not unmounted cleanly may show the state before its last changes
 - XFS read Extended attributes: not supported: extended attributes are not read by the read-only mount
 - XFS read Encryption: not supported
-- XFS write Verify after write: not supported: built in Y5 A2
 - XFS write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - Btrfs read Snapshots: partial: subvolumes and snapshots are folders of the default subvolume; no snapshot list or read-only view
 - Btrfs read Extended attributes: not supported: reading extended attributes
 - Btrfs read Multi-device: not supported: one device only; RAID0, RAID5, RAID6, RAID10 profiles
 - Btrfs read Journal: not supported: log tree replay: a volume not unmounted cleanly may show the state before its last changes
 - Btrfs read Encryption: not supported
-- Btrfs write Verify after write: not supported: built in Y5 A2
 - Btrfs write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - F2FS read Encryption: not supported: encrypted files do not open; names list as base64
 - F2FS write Crash safety: partial (`release:F2FS`): 140 old cut images judged by fsck exit code only; the stricter gate ran on 27 images and the casefold cuts
 - F2FS write Multi-device: not supported: several devices stay read-only
-- F2FS write Verify after write: not supported: built in Y5 A2
 - F2FS write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - UDF write Rename and move: partial (`release:UDF (in place)`): a power cut during a rename or move can leave the file under both names
 - UDF write Crash safety: partial (`release:UDF (in place)`, `release:UDF VAT and sparable`): replay is the documented first write; see the rename caveat
-- UDF write Verify after write: not supported: built in Y5 A2
 - UDF write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - ISO 9660 write Create: not supported: an ISO image is authored whole (see atlas-optical); there is no in-place writer
-- SquashFS 4 write Verify after write: not supported: built in Y5 A2
-- cramfs write Verify after write: not supported: built in Y5 A2
-- littlefs 2 write Verify after write: not supported: built in Y5 A2
+- SquashFS 4 write Verify after write: not supported: a copy into the pending overlay is not read back (it reads from its own source); verifying the rebuilt image is unit A6 of Y5 lane A
+- cramfs write Verify after write: not supported: a copy into the pending overlay is not read back (it reads from its own source); verifying the rebuilt image is unit A6 of Y5 lane A
 - Amiga OFS and FFS read Hard links: partial: listed as other entries and not opened
 - Amiga OFS and FFS write Hard links: not supported: refused (Julian, 2026-12-13)
-- Amiga OFS and FFS write Verify after write: not supported: built in Y5 A2
 - LUKS1 and LUKS2 write Create new: not supported: making a LUKS volume is disk management (P4)
 - BitLocker read TPM and key-file protectors: not supported
 - BitLocker write Create new: not supported: encrypting a volume is disk management (P4)
@@ -891,5 +878,6 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - Apple disk images (UDIF .dmg) write Image compression: partial (`release:DMG (compressed)`): written images are tested as zlib only
 - VHD and VHDX write Overwrite: partial: fixed VHD through the raw path; dynamic and differencing images are read-only
 - QEMU qcow2 write Crash safety: partial (`release:qcow2`): qemu-img check reports leaks only after cuts (exit 3), as qemu's own writers do
+- Windows Imaging (WIM) read Symbolic links: partial: reparse points are listed with their target; never followed
 - Archives (ZIP, TAR, 7z, RAR) write Create: partial: creation exists in part (crates/lib/src/archive/write.rs): lane R finds out what, then builds ZIP, 7z and TAR
 - Optical drives and burning write Burn on a real drive: not supported: a real burner is a hand-check (no burner to test on)

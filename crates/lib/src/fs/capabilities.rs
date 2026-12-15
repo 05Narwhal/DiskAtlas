@@ -54,17 +54,14 @@ pub const PLANNED: &[Capabilities] = &[
     Capabilities::planned("befs", "BeFS", Kind::Filesystem).limits(&["P3 scope study only (A5)."]),
     Capabilities::planned("hammer2", "HAMMER2", Kind::Filesystem)
         .limits(&["P3 scope study only (A5)."]),
-    Capabilities::planned("wim", "WIM", Kind::Archive).limits(&["Planned: lane R (Y5)."]),
     Capabilities::planned("erofs", "EROFS", Kind::Filesystem).limits(&["Planned: lane R (Y5)."]),
-    Capabilities::planned("android-sparse", "Android sparse images", Kind::Image)
-        .limits(&["Planned: lane R (Y5)."]),
 ];
 
 /// Every description, crates first (in the order of the sidebar's formats),
 /// then [`PLANNED`].
 #[must_use]
 pub fn all() -> Vec<&'static Capabilities> {
-    let crates: [&'static [Capabilities]; 30] = [
+    let crates: [&'static [Capabilities]; 32] = [
         atlas_hfs::CAPABILITIES,
         atlas_hfsplus::CAPABILITIES,
         atlas_apfs::CAPABILITIES,
@@ -92,6 +89,8 @@ pub fn all() -> Vec<&'static Capabilities> {
         atlas_vmdk::CAPABILITIES,
         atlas_vdi::CAPABILITIES,
         atlas_qcow2::CAPABILITIES,
+        atlas_simg::CAPABILITIES,
+        atlas_wim::CAPABILITIES,
         atlas_archive::CAPABILITIES,
         atlas_partition::CAPABILITIES,
         atlas_optical::CAPABILITIES,

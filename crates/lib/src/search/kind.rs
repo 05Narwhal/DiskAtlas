@@ -223,6 +223,7 @@ const EXTENSIONS: &[(&str, KindClass)] = &[
     ("wav", KindClass::Audio),
     ("webm", KindClass::Video),
     ("webp", KindClass::Image),
+    ("wim", KindClass::Archive),
     ("wmv", KindClass::Video),
     ("xls", KindClass::Document),
     ("xlsx", KindClass::Document),

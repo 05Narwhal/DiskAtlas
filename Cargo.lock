@@ -824,6 +824,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-wim"
+version = "26.2.0-a"
+dependencies = [
+ "atlas-fs-core",
+]
+
+[[package]]
 name = "atlas-xfs"
 version = "26.1.1-a"
 dependencies = [
@@ -2350,6 +2357,7 @@ dependencies = [
  "atlas-veracrypt",
  "atlas-vhd",
  "atlas-vmdk",
+ "atlas-wim",
  "atlas-xfs",
  "base64 0.22.1",
  "bzip2",

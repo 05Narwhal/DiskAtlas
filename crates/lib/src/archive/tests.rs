@@ -1296,3 +1296,67 @@ fn write_for_outside_check() {
     }
     let _ = std::fs::remove_dir_all(&base);
 }
+
+fn wim_fixture(name: &str) -> Vec<u8> {
+    std::fs::read(format!(
+        "{}/src/archive/fixtures/wim/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
+}
+
+/// WIMs made by wimlib (one image, so the tree is at the top): XPRESS and LZX chunks, a folder,
+/// an empty folder, a link, an incompressible file and a text file over one chunk.
+#[test]
+fn wim_opens_as_a_folder_and_reads_its_files() {
+    for name in ["XPRESS.wim", "LZX.wim"] {
+        let bytes = wim_fixture(name);
+        assert_eq!(
+            detect(&bytes[..bytes.len().min(65536)], name),
+            Some(ArchiveFormat::Wim)
+        );
+        let fs = open_bytes(bytes, name).unwrap();
+        assert_eq!(fs.format(), ArchiveFormat::Wim);
+        assert_eq!(read_path(&fs, "hello.txt").unwrap(), b"hello\n", "{name}");
+        let text = read_path(&fs, "sub/text.txt").unwrap();
+        assert_eq!(text.len(), 20_000, "{name}");
+        let line = b"the quick brown fox jumps over the lazy dog\n";
+        assert!(
+            text.chunks(line.len()).all(|c| line.starts_with(c)),
+            "{name}"
+        );
+        assert_eq!(
+            read_path(&fs, "sub/rand.bin").unwrap().len(),
+            3000,
+            "{name}"
+        );
+        assert!(paths(&fs).contains(&"empty/".to_owned()), "{name}");
+    }
+}
+
+/// A WIM cut anywhere, or with a byte flipped in its first 4 KiB, is an error or a short
+/// read and never a panic.
+#[test]
+fn damaged_wims_return_errors_not_panics() {
+    for name in ["XPRESS.wim", "LZX.wim"] {
+        let bytes = wim_fixture(name);
+        let mut at = 0;
+        while at < bytes.len() {
+            if let Ok(fs) = open_bytes(bytes[..at].to_vec(), name) {
+                for p in paths(&fs).iter().filter(|p| !p.ends_with('/')) {
+                    let _ = read_path(&fs, p);
+                }
+            }
+            at += if at < 300 { 1 } else { 401 };
+        }
+        for i in (0..bytes.len().min(4096)).step_by(3) {
+            let mut b = bytes.clone();
+            b[i] ^= 0x5a;
+            if let Ok(fs) = open_bytes(b, name) {
+                for p in paths(&fs).iter().filter(|p| !p.ends_with('/')) {
+                    let _ = read_path(&fs, p);
+                }
+            }
+        }
+    }
+}

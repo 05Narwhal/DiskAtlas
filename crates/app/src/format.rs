@@ -194,6 +194,7 @@ static KINDS: &[(&str, &str)] = &[
     ("tgz", "Gzip archive"),
     ("bz2", "Bzip2 archive"),
     ("xz", "XZ archive"),
+    ("wim", "Windows Imaging file"),
     ("7z", "7-Zip archive"),
     ("rar", "RAR archive"),
     // Disk images

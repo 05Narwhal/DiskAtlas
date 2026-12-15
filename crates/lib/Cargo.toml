@@ -56,6 +56,7 @@ atlas-vdi.workspace = true
 atlas-simg.workspace = true
 atlas-qcow2.workspace = true
 atlas-archive.workspace = true
+atlas-wim.workspace = true
 atlas-luks.workspace = true
 atlas-bitlocker.workspace = true
 atlas-dsstore.workspace = true

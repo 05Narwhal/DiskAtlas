@@ -71,6 +71,8 @@ atlas-qcow2 = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libra
 atlas-simg = { version = "26.2.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-simg" }
 # cpio, ar, CAB, LHA and StuffIt archive readers (Y4 E7: rule 10; crate lives outside this repo).
 atlas-archive = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-archive" }
+# WIM reader: images, file trees, XPRESS and LZX (Y5 R2: rule 10; crate lives outside this repo).
+atlas-wim = { version = "26.2.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-wim" }
 # LUKS1 and LUKS2 reader (K3: extracted from the engine; crate lives outside this repo).
 atlas-luks = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-luks" }
 # BitLocker reader (K3: extracted from the engine; crate lives outside this repo).

@@ -49,6 +49,7 @@ mod sevenz;
 mod single;
 mod stream;
 mod tar;
+mod wim;
 mod write;
 mod zip;
 
@@ -91,6 +92,8 @@ pub enum ArchiveFormat {
     Lha,
     /// StuffIt (classic and 5), through `atlas-archive`.
     Sit,
+    /// Windows Imaging (WIM), through `atlas-wim`: every image is a folder.
+    Wim,
 }
 
 impl ArchiveFormat {
@@ -114,6 +117,7 @@ impl ArchiveFormat {
             Self::Cab => "cab",
             Self::Lha => "lha",
             Self::Sit => "sit",
+            Self::Wim => "wim",
         }
     }
 
@@ -131,7 +135,8 @@ impl ArchiveFormat {
             | Self::Ar
             | Self::Cab
             | Self::Lha
-            | Self::Sit => None,
+            | Self::Sit
+            | Self::Wim => None,
         }
     }
 }
@@ -335,6 +340,9 @@ pub fn detect(head: &[u8], name_hint: &str) -> Option<ArchiveFormat> {
     if head.starts_with(b"MSCF") && atlas_archive::cab::sniff(head) {
         return Some(ArchiveFormat::Cab);
     }
+    if atlas_wim::sniff(head) {
+        return Some(ArchiveFormat::Wim);
+    }
     if atlas_archive::ar::sniff(head) {
         return Some(ArchiveFormat::Ar);
     }
@@ -466,6 +474,7 @@ impl ArchiveFs {
             | ArchiveFormat::Cab
             | ArchiveFormat::Lha
             | ArchiveFormat::Sit => misc::list(&shared, format)?,
+            ArchiveFormat::Wim => wim::list(&shared)?,
             ArchiveFormat::Tar => tar::list(&shared, None)?,
             ArchiveFormat::TarGz
             | ArchiveFormat::TarBz2
