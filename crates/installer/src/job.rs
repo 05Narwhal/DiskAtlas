@@ -323,10 +323,15 @@ fn service_plan(o: &InstallOptions, in_payload: bool, registered_before: bool) -
 
 /// Runs `<dir>\disk-atlas-index.exe <verb>` with a bounded wait. The error is a short sentence.
 fn run_service_exe(exe: &Path, verb: &str) -> Result<(), String> {
-    use std::process::{Command, Stdio};
-    let mut command = Command::new(exe);
+    let mut command = std::process::Command::new(exe);
+    command.arg(verb);
+    run_bounded(command)
+}
+
+/// Runs a prepared command without a window and waits at most [`SERVICE_WAIT`].
+fn run_bounded(mut command: std::process::Command) -> Result<(), String> {
+    use std::process::Stdio;
     command
-        .arg(verb)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -365,6 +370,47 @@ fn run_service_exe(exe: &Path, verb: &str) -> Result<(), String> {
             Err(e) => return Err(e.to_string()),
         }
     }
+}
+
+/// The Windows Firewall rule for Hop (device-to-device transfer): inbound UDP for this program on Private and
+/// Domain networks only, the same rule `tools\y5\hop-firewall.ps1` makes (group "Disk Atlas Hop"). Per program
+/// because the QUIC port is chosen by the system and mDNS needs 5353. Needs an elevated process, so it is made
+/// only by an all-users install; a just-me install leaves it to Windows' own first-listen prompt.
+const FIREWALL_GROUP: &str = "Disk Atlas Hop";
+
+/// PowerShell text that removes this program's Hop rules and, for an add, makes the one rule. The program path
+/// travels in an environment variable, never inside the text, so no path can change what runs.
+fn firewall_script(add: bool) -> String {
+    let remove = format!(
+        "$ErrorActionPreference='Stop';$p=$env:DISK_ATLAS_HOP_PROGRAM;\
+         Get-NetFirewallRule -Group '{FIREWALL_GROUP}' -ErrorAction SilentlyContinue|\
+         Where-Object{{(Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $_).Program -ieq $p}}|\
+         Remove-NetFirewallRule;"
+    );
+    if !add {
+        return remove;
+    }
+    format!(
+        "{remove}New-NetFirewallRule -DisplayName '{FIREWALL_GROUP}' -Group '{FIREWALL_GROUP}' -Direction Inbound \
+         -Action Allow -Protocol UDP -Program $p -Profile Private,Domain \
+         -Description 'Lets Disk Atlas receive files from devices you paired with (Hop) and answer device discovery on private networks.'|Out-Null"
+    )
+}
+
+/// Adds (or removes) the Hop firewall rule for `program`. The error is a short sentence.
+fn run_firewall(program: &Path, add: bool) -> Result<(), String> {
+    let mut command = std::process::Command::new("powershell.exe");
+    command
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+        ])
+        .arg(firewall_script(add))
+        .env("DISK_ATLAS_HOP_PROGRAM", program);
+    run_bounded(command)
 }
 
 type ServiceRunner<'a> = &'a dyn Fn(&Path, &str) -> Result<(), String>;
@@ -418,6 +464,18 @@ fn install(o: &InstallOptions, exe: &Path, emit: &mut dyn FnMut(Event)) -> Resul
     win::running::quit_and_wait(QUIT_WAIT);
     let note = install_with(o, exe, emit, &run_service_exe)?;
     let mut notes: Vec<String> = note.into_iter().collect();
+    if o.scope == Scope::All && win::is_elevated() {
+        emit(Event::Progress {
+            done: 0,
+            total: 1,
+            file: "Allowing Hop through the firewall".to_owned(),
+        });
+        if let Err(why) = run_firewall(&o.dir.join("disk-atlas.exe"), true) {
+            notes.push(format!(
+                "The firewall rule for Hop could not be made ({why}); Windows will ask the first time Disk Atlas listens."
+            ));
+        }
+    }
     if resident_wanted() {
         if win::set_run_value(&o.dir.join("disk-atlas.exe")).is_err() {
             notes.push("Disk Atlas could not be set to start when you sign in; turn it on in Settings › General.".to_owned());
@@ -593,7 +651,18 @@ fn uninstall(dir: &Path, keep_data: bool, emit: &mut dyn FnMut(Event)) -> Result
     });
     win::running::quit_and_wait(QUIT_WAIT);
     win::clear_run_values();
-    uninstall_with(dir, keep_data, emit, &run_service_exe)
+    // The rule is only ever made by an elevated install; an elevated uninstall removes it, a plain one cannot.
+    let firewall = (win::is_elevated() && dir.join("disk-atlas.exe").is_file())
+        .then(|| run_firewall(&dir.join("disk-atlas.exe"), false))
+        .and_then(Result::err);
+    let note = uninstall_with(dir, keep_data, emit, &run_service_exe)?;
+    let mut notes: Vec<String> = note.into_iter().collect();
+    if let Some(why) = firewall {
+        notes.push(format!(
+            "The Hop firewall rule could not be removed ({why})."
+        ));
+    }
+    Ok((!notes.is_empty()).then(|| notes.join(" ")))
 }
 
 fn uninstall_with(
@@ -859,6 +928,61 @@ mod tests {
         assert!(!service_plan(&me, true, false).install);
         // An upgrade removes the registered service first, even when the new one is declined.
         assert!(service_plan(&options(Scope::All, false), true, true).uninstall_first);
+    }
+
+    #[test]
+    fn firewall_script_keeps_the_path_out_of_the_text_and_matches_the_ps1_rule() {
+        let add = firewall_script(true);
+        let remove = firewall_script(false);
+        assert!(
+            add.starts_with(&remove),
+            "an add replaces an older rule first"
+        );
+        assert!(!remove.contains("New-NetFirewallRule"));
+        for needle in [
+            "Inbound",
+            "Allow",
+            "UDP",
+            "Private,Domain",
+            "-Program $p",
+            "'Disk Atlas Hop'",
+        ] {
+            assert!(add.contains(needle), "{needle}");
+        }
+        assert!(
+            !add.contains(r"C:\"),
+            "the program path is an environment variable"
+        );
+    }
+
+    /// Number of Hop rules for `program`, asked of PowerShell itself (not through the code under test).
+    #[cfg(windows)]
+    fn hop_rules_for(program: &Path) -> usize {
+        let out = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command"])
+            .arg(format!(
+                "@(Get-NetFirewallRule -Group '{FIREWALL_GROUP}' -ErrorAction SilentlyContinue|Where-Object{{(Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $_).Program -ieq $env:P}}).Count"
+            ))
+            .env("P", program)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
+    }
+
+    /// Needs an elevated shell and touches the real firewall (for a program path that does not exist), so it
+    /// is run by hand through the admin runner: `cargo test -p disk-atlas-installer -- --ignored firewall`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs an elevated shell; changes the Windows Firewall"]
+    fn firewall_rule_is_made_once_and_removed() {
+        let program = PathBuf::from(r"X:\disk-atlas-testing\y5-h\fake-install\disk-atlas.exe");
+        assert!(win::is_elevated(), "run this elevated");
+        run_firewall(&program, true).unwrap();
+        run_firewall(&program, true).unwrap();
+        assert_eq!(hop_rules_for(&program), 1, "an add replaces, never duplicates");
+        run_firewall(&program, false).unwrap();
+        assert_eq!(hop_rules_for(&program), 0);
+        run_firewall(&program, false).unwrap();
     }
 
     #[test]

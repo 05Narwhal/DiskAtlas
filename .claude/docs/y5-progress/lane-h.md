@@ -76,12 +76,20 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 **Gates:** `cargo fmt --check`, clippy `-D warnings` with `--all-targets --all-features` and with `--lib` and no features, `cargo test` (44 lib, 7 service, 9 transfer, seeds; the 3 ignored are the big benchmarks and the seed writer). Fuzz (WSL Kali, nightly): target `frames`, now with the pairing frames, 8,143,044 runs in 301 s from the generated seeds, no crash, no artifact (lean bar; the 10-minute runs of H1 covered the unchanged parsers).
 
+**Follow-up the same day (Julian: "fix the items now"):**
+- **Installer** (`crates/installer/src/job.rs`): an all-users (elevated) install makes the Hop rule for the installed `disk-atlas.exe` (progress line "Allowing Hop through the firewall"), the same rule as `hop-firewall.ps1` (group "Disk Atlas Hop", Private and Domain, per program); an elevated uninstall removes it before the files go. The program path reaches PowerShell through an environment variable, never inside the command text. A failure is a note, not a failed install. A just-me install is not elevated and makes no rule; Windows asks on first listen (recorded below). One unit test (script text); the command runner is the existing bounded runner of the service step, now shared.
+- **`atlas-hop` `interrupted`**: `list(dest)` and `discard(dest, id)` for transfers never resumed (the state folder, its lock, the one-chunk parts beside the final names; finished files stay; a live session means `Busy`). 3 tests (strict names, only this transfer's state removed and nested parts found, bad id and busy refused).
+- **`HopError::NotPaired`**: a close code 3 and a TLS handshake alert 40 (a trusted-only receiver) both reach the sender as `NotPaired`, so H3 can say "pair again". Two tests (receiver visibility *everyone*, and *trusted only*, after the receiver forgot the sender).
+- **Real multicast**: `tests/discovery.rs` (ignored by default) ran on this PC under a test-named firewall rule through the admin runner: two instances, announcement seen with its name and port, gone after *off*, 2.2 s. It also exercised `hop-firewall.ps1` a second time. Output: `X:\disk-atlas-testing\y5-h\discovery-test.out.txt`. **Finding:** this PC's main network ("Network 2") is a **Public** profile, so Hop's rule (Private and Domain only, on purpose) does not cover it: Hop will not be reachable on a Public network until the user marks it Private. H3 should say so when no device is found on a Public network.
+- Crate commit `6036161` (fast-forwarded into `atlas-hop` `main`). A full `cargo test` run once failed `a_cancel_by_the_receiving_user_deletes_the_partial_files` while the app's clippy ran beside it; it passed alone 3 times and in a quiet full run of `--test transfer` (9 passed). A timing test under CPU load, not reproduced.
+
 **Open.**
-- missing: installer step that calls `hop-firewall.ps1 -Action Add` (and `Remove` on uninstall) with the installed `disk-atlas.exe` path; the installer and uninstall steps are lane S's files -> S (H3 tells S when the app listens, the script is ready and tested)
-- missing: a real multicast test of `discover::Discovery` across two machines, and pairing and a send between two real peers (the unit tests cover the pure parts and the service over loopback; nothing opens multicast sockets on a dev PC) -> H4
-- missing: the app must say "not paired on the other device, pair again" when a send to a trusted device is closed with code 3 -> H3
-- missing: clean-up of interrupted transfers never resumed and a discard action -> H3 (carried from H1)
-- unverified: LAN throughput against iperf3 and robocopy to a share; small-file speed (935 files/s against robocopy's about 3,100 on the same disk) -> H4 (carried from H1)
+- missing: nothing in the installer for a just-me install (it cannot elevate; Windows' own first-listen prompt applies and only covers the profile the user picks there) -> H3 (Settings row: "Allow Hop through the firewall" asking for elevation once, via the same script) 
+- missing: the app side of the new engine calls: show "pair again" on `HopError::NotPaired`, offer `interrupted::list` and `discard` (a "Discard unfinished transfers" action), hint for Public networks -> H3
+- unverified: pairing and a send between two real peers (Windows and WSL Kali, two Windows profiles), pulled network and killed sides mid-file; mDNS across two machines (one PC is verified) -> H4
+- unverified: LAN throughput against iperf3 and robocopy to a share (90 % of the link target) -> H4 (carried from H1)
+- missing: small-file speed, 935 files/s against robocopy's about 3,100 on the same disk; cause not isolated, needs a profile of the receive path with the walk time taken out -> H4 (carried from H1; it needs the real disk and LAN runs it is measured against)
+- unverified: installer run end to end (an elevated install and uninstall on a scratch directory with the rule checked) -> S's installer test pass, with `Z`
 - unverified: nothing pushed or published, by rule -> Z
 
 ```
