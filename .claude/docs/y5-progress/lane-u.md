@@ -6,8 +6,8 @@ Done. `state/row_priority.rs` ranks the texts of a sidebar row: name (last to gi
 
 Screenshots (dark, scratch profile, pid-targeted, `X:\disk-atlas-testing\y5-u\u1-a.png`, `u1-w165.png`): at default width "Local Disk (C:)" whole with "Lexar SSD NM…" cut; at 165 px the note shrinks to "Lex…", then is gone for "Server & Data (X:)"; disk names keep their text.
 
+**Verified in the follow-up (screenshots in `X:\disk-atlas-testing\y5-u\`):** light theme (`u1-light.png`, `u1-img.png`: sidebar rows and a disk-image heading in light) and the partition-expand case (`u1-img.png`: the opened image `hfsplus-c4b-map.img` is a heading with its partition open at a 165 px sidebar; the name stays whole, the size gives way, no "L…").
+
 **Open.**
-- missing, owner U (final bug pass, Julian): light-theme screenshot of the sidebar; not taken.
-- unverified, owner U (final bug pass, Julian): the partition-expand case itself (the two Lexar disks need the disk helper, so there were no volumes to expand).
-- missing, owner U (only if Julian wants it): "This computer" rows carry no size today (format or disk name only); the order is applied to what exists.
-- unverified, owner U: rank is flex-factor based, so a note may lose a pixel to the name before it is gone; tests check the rule, not GPUI's flex.
+- missing: a size on "This computer" rows (they show only the format or the disk's name today; a size needs a statvfs-style call off the UI thread, which is a feature beyond U1, so U1 applied the order to what exists) -> U (a follow-up unit, Julian decides whether he wants it)
+- unverified: that a note loses nothing to the name before it is fully gone (rank is flex-factor based; tests check the rule, screenshots at two widths looked right) -> U (final bug pass, Julian)
