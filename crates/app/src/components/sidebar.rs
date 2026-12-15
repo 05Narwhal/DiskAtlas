@@ -2671,6 +2671,7 @@ impl Sidebar {
                     .flex_row()
                     .items_start()
                     .gap(space::S8)
+                    .w_full()
                     .min_w_0()
                     .overflow_hidden()
                     .child(

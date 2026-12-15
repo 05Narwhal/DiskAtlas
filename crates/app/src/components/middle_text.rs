@@ -344,44 +344,50 @@ impl Element for MiddleText {
         let cut = self.cut;
         let shaped = Self::RequestLayoutState::default();
         let measured = shaped.clone();
-        let layout =
-            window.request_measured_layout(Style::default(), move |known, space, window, _| {
-                let available = known.width.or(match space.width {
-                    AvailableSpace::Definite(width) => Some(width),
-                    // A line that reports its whole width to a minimum-content probe: a flex
-                    // parent that resolves its size from that probe (the storage bar's title)
-                    // kept the ellipsis alone otherwise (Y5 U3). The width it is finally given
-                    // still cuts it. Opt-in: on a sidebar heading it made a long name overflow.
-                    AvailableSpace::MinContent if matches!(cut, Cut::EndWhole) => None,
-                    AvailableSpace::MinContent => Some(px(0.)),
-                    AvailableSpace::MaxContent => None,
-                });
-                let shape = |text: &str| {
-                    window.text_system().shape_line(
-                        SharedString::from(text.to_owned()),
-                        font_size,
-                        &[style.to_run(text.len())],
-                        None,
-                    )
-                };
-                let measure = |text: &str| f32::from(shape(text).width);
-                let cut_to = available.map(|width| f32::from(width.ceil()));
-                let text = match available {
-                    None => name.as_str().into(),
-                    Some(width) => {
-                        let width = f32::from(width.ceil());
-                        match cut {
-                            Cut::Middle => format::elide_name_middle(&name, width, measure),
-                            Cut::End | Cut::EndWhole => elide_end(&name, width, measure).into(),
-                            Cut::EndOrNothing => elide_note(&name, width, measure).into(),
-                        }
-                    }
-                };
-                let line = shape(&text);
-                let bounds = size(line.width.ceil(), line_height);
-                measured.replace(Some((line, line_height, cut_to)));
-                bounds
+        let mut leaf = Style::default();
+        if matches!(cut, Cut::EndWhole) {
+            // The width of its parent, once that is known: the final layout gives the leaf the
+            // width the frame ended with, so the cut follows the frame (a heading whose name is
+            // longer than the sidebar), where a leaf sized by its probes kept its natural width.
+            leaf.size.width = gpui::Length::Definite(gpui::relative(1.));
+        }
+        let layout = window.request_measured_layout(leaf, move |known, space, window, _| {
+            let available = known.width.or(match space.width {
+                AvailableSpace::Definite(width) => Some(width),
+                // A line that reports its whole width to a minimum-content probe: a flex
+                // parent that resolves its size from that probe (the storage bar's title)
+                // kept the ellipsis alone otherwise (Y5 U3). The width it is finally given
+                // still cuts it. Opt-in: on a sidebar heading it made a long name overflow.
+                AvailableSpace::MinContent if matches!(cut, Cut::EndWhole) => None,
+                AvailableSpace::MinContent => Some(px(0.)),
+                AvailableSpace::MaxContent => None,
             });
+            let shape = |text: &str| {
+                window.text_system().shape_line(
+                    SharedString::from(text.to_owned()),
+                    font_size,
+                    &[style.to_run(text.len())],
+                    None,
+                )
+            };
+            let measure = |text: &str| f32::from(shape(text).width);
+            let cut_to = available.map(|width| f32::from(width.ceil()));
+            let text = match available {
+                None => name.as_str().into(),
+                Some(width) => {
+                    let width = f32::from(width.ceil());
+                    match cut {
+                        Cut::Middle => format::elide_name_middle(&name, width, measure),
+                        Cut::End | Cut::EndWhole => elide_end(&name, width, measure).into(),
+                        Cut::EndOrNothing => elide_note(&name, width, measure).into(),
+                    }
+                }
+            };
+            let line = shape(&text);
+            let bounds = size(line.width.ceil(), line_height);
+            measured.replace(Some((line, line_height, cut_to)));
+            bounds
+        });
         (layout, shaped)
     }
 
