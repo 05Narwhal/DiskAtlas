@@ -140,6 +140,9 @@ serde_json = "1"
 # Theme files (X2 L1, lead decision under rule 7): `theme.toml`. MIT OR Apache-2.0, released 2026, already in
 # the lock file through GPUI's tree. Read as a plain table, no serde derive.
 toml = "1"
+# Names compared, cut and edited by grapheme (Y5 Q4, lead decision under rule 7): MIT OR Apache-2.0, 1.13 released
+# 2025, already in the lock file through GPUI.
+unicode-segmentation = "1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Search (approved by Julian on 2026-11-11, M4). Parallel query scan, index

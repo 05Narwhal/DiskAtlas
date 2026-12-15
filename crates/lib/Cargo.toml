@@ -77,6 +77,7 @@ zip.workspace = true
 zstd.workspace = true
 rayon.workspace = true
 thiserror.workspace = true
+unicode-segmentation.workspace = true
 
 [dev-dependencies]
 # SHA-256 of the files written in the ignored BitLocker queue test (Y3 N3); the workspace version.

@@ -27,6 +27,7 @@ pub mod customize;
 pub mod details;
 pub mod disk_strip;
 pub mod drag_ghost;
+pub mod emoji_bar;
 pub mod file_row;
 pub mod h_scrollbar;
 pub mod handler_pane;

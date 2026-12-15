@@ -627,6 +627,8 @@ pub struct Explorer {
     view: Entity<ViewState>,
     /// The name being edited in place.
     renaming: Option<Renaming>,
+    /// The pointer is over the emoji bar (shown while renaming), so a press there is not "outside".
+    emoji_hover: bool,
     /// The name bar: the live filter or select by pattern (Y5 Q2). The text is typed with the
     /// list focused, so the arrow keys keep moving through the rows it leaves.
     name_bar: Option<(NameBarMode, String)>,
@@ -924,6 +926,7 @@ impl Explorer {
             listing,
             view,
             renaming: None,
+            emoji_hover: false,
             name_bar: None,
             seen_steps: crate::state::history::History::recorded(cx).0,
             prompt_open: false,
@@ -2626,7 +2629,10 @@ impl Explorer {
                         .under_plate(under_plate)
                         .editing(self.edit_of(position))
                         .on_rename_outside(cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                            this.commit_rename(window, cx);
+                            // A press on the emoji bar picks an emoji; the rename goes on.
+                            if !this.emoji_hover {
+                                this.commit_rename(window, cx);
+                            }
                         }))
                         .on_rename_pointer(cx.listener(
                             |this, pointer: &crate::components::text_line::FieldPointer, _, cx| {
@@ -3972,12 +3978,14 @@ impl Explorer {
 
     /// A press outside the field, Escape and a lost focus cancel; Enter commits (X9 item 3).
     fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+        self.emoji_hover = false;
         if self.renaming.take().is_some() {
             cx.notify();
         }
     }
 
     fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.emoji_hover = false;
         let Some(renaming) = self.renaming.take() else {
             return;
         };
@@ -4231,7 +4239,9 @@ impl Explorer {
         });
     }
 
-    /// Host files go onto a phone or camera: a job in the footer's queue with Cancel.
+    /// Host files go onto a phone, camera or volume: a job in the footer's queue with Cancel.
+    /// On a volume, the names it cannot hold are found first (off the UI thread) and the user is
+    /// asked once: rename them to names that fit, or leave them out (Y5 Q4).
     fn copy_to_device(
         &mut self,
         paths: Vec<std::path::PathBuf>,
@@ -4242,6 +4252,84 @@ impl Explorer {
         if paths.is_empty() || !self.can_write_device(&target, cx) {
             return;
         }
+        if !target.writer.is_volume() {
+            self.enqueue_copy_in(paths, Vec::new(), target, window, cx);
+            return;
+        }
+        let (writer, dir, scanned) = (target.writer.clone(), target.dir, paths.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let refused = cx
+                .background_executor()
+                .spawn(async move { writer.refused_names(dir, &scanned) })
+                .await
+                // A scan that fails changes nothing: the copy itself reports the real error.
+                .unwrap_or_default();
+            this.update_in(cx, |this, window, cx| {
+                if refused.is_empty() {
+                    this.enqueue_copy_in(paths, Vec::new(), target, window, cx);
+                    return;
+                }
+                this.ask_about_names(paths, refused, target, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Asks what to do with the names the volume cannot hold: Rename (to the suggestions),
+    /// Skip (leave them out, as before) or Cancel.
+    fn ask_about_names(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        refused: Vec<crate::state::hfs_writer::RefusedName>,
+        target: PortableTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (question, detail, can_rename) = portable::names_prompt(&refused, &target.label);
+        let mut buttons = Vec::new();
+        if can_rename {
+            buttons.push("Rename");
+        }
+        buttons.push("Skip");
+        buttons.push("Cancel");
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &question,
+            Some(&detail),
+            &buttons,
+            cx,
+        );
+        self.prompt_open = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            this.update(cx, |this, _| this.prompt_open = false).ok();
+            let Ok(chosen) = answer else { return };
+            let label = buttons.get(chosen).copied().unwrap_or("Cancel");
+            let renames: Vec<(std::path::PathBuf, String)> = match label {
+                "Rename" => refused
+                    .into_iter()
+                    .filter_map(|r| r.suggestion.map(|name| (r.path, name)))
+                    .collect(),
+                "Skip" => Vec::new(),
+                _ => return,
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.enqueue_copy_in(paths, renames, target, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn enqueue_copy_in(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        renames: Vec<(std::path::PathBuf, String)>,
+        target: PortableTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.ops_notice = None;
         let sources = self.listing.read(cx).sources().clone();
         let place = Place {
@@ -4254,6 +4342,7 @@ impl Explorer {
                 source: target.source,
                 dir: target.dir,
                 sources: paths,
+                renames,
                 within: Vec::new(),
             },
             dest: std::path::PathBuf::from(target.label.replace(['/', '\\'], " ")),
@@ -4291,6 +4380,7 @@ impl Explorer {
                 source: target.source,
                 dir: target.dir,
                 sources: Vec::new(),
+                renames: Vec::new(),
                 within: rows,
             },
             dest: std::path::PathBuf::from(target.label.replace(['/', '\\'], " ")),
@@ -5366,7 +5456,9 @@ impl Explorer {
                                 .editing(self.edit_of(position))
                                 .on_rename_outside(cx.listener(
                                     |this, _: &MouseDownEvent, window, cx| {
-                                        this.commit_rename(window, cx)
+                                        if !this.emoji_hover {
+                                            this.commit_rename(window, cx);
+                                        }
                                     },
                                 ))
                                 .on_rename_pointer(cx.listener(
@@ -6475,6 +6567,20 @@ impl Render for Explorer {
                         name_bar::view(*mode, text, note.into(), cx)
                     }),
             )
+            .when(self.renaming.is_some(), |view| {
+                let this = cx.entity().downgrade();
+                let hover = this.clone();
+                view.child(crate::components::emoji_bar::view(
+                    move |emoji, _, cx| {
+                        this.update(cx, |this, cx| this.edit(cx, |edit| edit.insert(emoji)))
+                            .ok();
+                    },
+                    move |over, _, cx| {
+                        hover.update(cx, |this, _| this.emoji_hover = over).ok();
+                    },
+                    cx,
+                ))
+            })
             .child(list_view)
     }
 }

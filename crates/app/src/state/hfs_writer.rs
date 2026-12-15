@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 use disk_atlas_lib::error::{Error, Result};
 use disk_atlas_lib::fs::bin::BinContext;
 use disk_atlas_lib::fs::bin_items::{BinEntry, Clash, Restored};
+use disk_atlas_lib::fs::name_rules;
 use disk_atlas_lib::fs::ntfs::security::below::{Below, BelowReport, apply_below};
 use disk_atlas_lib::fs::pending::with_source;
 use disk_atlas_lib::fs::rebuild::Source;
@@ -59,6 +60,22 @@ const MAX_DEPTH: usize = 128;
 const MAX_EMPTY_BATCHES: u32 = 1_000;
 /// Entries asked of a folder stream at a time.
 const BATCH: usize = 1024;
+
+/// How many refused names the question lists at most; the rest are counted by the copy.
+pub const MAX_REFUSED_LISTED: usize = 1000;
+
+/// A name a volume cannot hold, found before a copy starts (Y5 Q4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedName {
+    /// The host item.
+    pub path: PathBuf,
+    /// Its name.
+    pub name: String,
+    /// Why the volume cannot hold it, in a sentence.
+    pub reason: String,
+    /// A name that fits and is free, when one can be made.
+    pub suggestion: Option<String>,
+}
 
 /// The write side of one mounted HFS family volume.
 pub struct HfsWriter {
@@ -227,7 +244,21 @@ impl HfsWriter {
     /// Checks `name` as a new name in `parent` without writing.
     pub fn check_name(&self, parent: NodeId, name: &str) -> Result<()> {
         let (_gate, writer) = self.write()?;
-        writer.check_name(parent, name)
+        match writer.check_name(parent, name) {
+            // The writer's refusal, in the words of the format's name rule when it has one.
+            Err(Error::InvalidName { reason }) => {
+                let said = self
+                    .fs
+                    .info()
+                    .format
+                    .and_then(name_rules::rule_for)
+                    .and_then(|r| name_rules::check(r, name).err().map(|p| p.message(r)));
+                Err(Error::InvalidName {
+                    reason: said.map_or(reason, Into::into),
+                })
+            }
+            other => other,
+        }
     }
 
     /// Makes the folder `name` in `dir`.
@@ -445,6 +476,97 @@ impl HfsWriter {
         sources: &[PathBuf],
         progress: &dyn Fn(CopyInProgress<'_>) -> bool,
     ) -> Result<CopyInReport> {
+        self.copy_in_renamed(dir, sources, &HashMap::new(), progress)
+    }
+
+    /// The names a copy of `sources` into `dir` cannot use on this volume, with why and a name
+    /// that would fit (Y5 Q4). Walks the sources as the copy does, bounded the same way, and
+    /// asks the writer itself (`check_name`), so what the writer would skip is what is listed.
+    /// Names the host walk already leaves out (not UTF-8, device-reserved) are not listed.
+    pub fn refused_names(&self, dir: NodeId, sources: &[PathBuf]) -> Result<Vec<RefusedName>> {
+        let (_gate, writer) = self.write()?;
+        let plan = plan_sources_with_links(
+            sources,
+            PlanLimits {
+                max_children: MAX_CHILDREN,
+                max_total: MAX_ENTRIES,
+                max_depth: MAX_DEPTH,
+            },
+            false,
+        )?;
+        let rule = self.fs.info().format.and_then(name_rules::rule_for);
+        let mut inside: Vec<bool> = Vec::with_capacity(plan.items.len());
+        // Names taken in each planned folder (None: the target), folded, so suggestions differ.
+        let mut taken: HashMap<Option<usize>, HashSet<String>> = HashMap::new();
+        let mut out = Vec::new();
+        for item in &plan.items {
+            let hidden = item
+                .parent
+                .is_some_and(|p| inside.get(p).copied().unwrap_or(true));
+            inside.push(hidden);
+            if hidden {
+                continue;
+            }
+            let invalid = match writer.check_name(dir, &item.name) {
+                Err(Error::InvalidName { reason }) => Some(reason.to_string()),
+                Err(Error::AlreadyExists { .. }) | Ok(()) => None,
+                Err(other) => return Err(other),
+            };
+            let Some(writers_reason) = invalid else {
+                taken
+                    .entry(item.parent)
+                    .or_default()
+                    .insert(fold(&item.name));
+                continue;
+            };
+            inside.pop();
+            inside.push(true);
+            let reason = rule
+                .and_then(|r| name_rules::check(r, &item.name).err().map(|p| p.message(r)))
+                .unwrap_or(writers_reason);
+            let used = taken.entry(item.parent).or_default();
+            let suggestion = rule
+                .and_then(|r| name_rules::suggest(r, &item.name))
+                .and_then(|base| {
+                    let mut candidate = base.clone();
+                    for n in 2..=MAX_NAME_TRIES {
+                        if !used.contains(&fold(&candidate)) {
+                            break;
+                        }
+                        let (stem, ext) = base.split_at(crate::ops::stem_len(&base));
+                        candidate = format!("{stem} ({n}){ext}");
+                    }
+                    let fits = writer.check_name(dir, &candidate);
+                    (!used.contains(&fold(&candidate))
+                        && matches!(fits, Ok(()) | Err(Error::AlreadyExists { .. })))
+                    .then_some(candidate)
+                });
+            if let Some(name) = &suggestion {
+                used.insert(fold(name));
+            }
+            out.push(RefusedName {
+                path: item.path.clone(),
+                name: item.name.clone(),
+                reason,
+                suggestion,
+            });
+            if out.len() >= MAX_REFUSED_LISTED {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// [`copy_in`](Self::copy_in) where the host items in `renames` (by their path) get the
+    /// name given instead of their own: what the user chose when asked about names the volume
+    /// cannot hold.
+    pub fn copy_in_renamed(
+        &self,
+        dir: NodeId,
+        sources: &[PathBuf],
+        renames: &HashMap<PathBuf, String>,
+        progress: &dyn Fn(CopyInProgress<'_>) -> bool,
+    ) -> Result<CopyInReport> {
         let (_gate, writer) = self.write()?;
         Self::allowed(writer, dir, |support| &support.create)?;
         // An NTFS volume also keeps the four dates, the attributes, the compression and the holes
@@ -457,7 +579,7 @@ impl HfsWriter {
             self.fs.info().format,
             Some("FAT12" | "FAT16" | "FAT32" | "exFAT")
         );
-        let plan = plan_sources_with_links(
+        let mut plan = plan_sources_with_links(
             sources,
             PlanLimits {
                 max_children: MAX_CHILDREN,
@@ -466,6 +588,11 @@ impl HfsWriter {
             },
             ntfs,
         )?;
+        for item in &mut plan.items {
+            if let Some(name) = renames.get(&item.path) {
+                item.name.clone_from(name);
+            }
+        }
         let mut taken = folded_names(self.fs.as_ref(), dir)?;
         let names = final_names(&plan, &mut taken)?;
         let skipped = unusable(&plan, &names, |name| {
@@ -1834,6 +1961,25 @@ mod tests {
             matches!(result, Err(Error::VerifyFailed { .. })),
             "{result:?}"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn refused_names_are_found_first_and_a_rename_is_copied_under_the_new_name() {
+        let mem = Mem::new("#");
+        let root = host_tree("renamed");
+        let w = writer(&mem);
+        let found = w.refused_names(NodeId(2), &[root.join("top")]).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "bad#name.txt");
+        assert!(!found[0].reason.is_empty());
+        // Give the name the user was offered (a test volume has no format rule, so none here).
+        let renames = HashMap::from([(found[0].path.clone(), "bad_name.txt".to_owned())]);
+        let report = w
+            .copy_in_renamed(NodeId(2), &[root.join("top")], &renames, &|_| true)
+            .unwrap();
+        assert_eq!(report.skipped_names, 0);
+        assert!(mem.log().contains(&"file bad_name.txt 1".to_owned()));
         let _ = std::fs::remove_dir_all(&root);
     }
 

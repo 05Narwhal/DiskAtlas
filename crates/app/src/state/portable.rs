@@ -318,6 +318,48 @@ impl PortableWriter {
         })
     }
 
+    /// The names of `sources` the volume cannot hold, with a name that fits where one can be
+    /// made. Empty for a phone or camera (it takes any name until it is sent). Blocking.
+    pub fn refused_names(
+        &self,
+        dir: NodeId,
+        sources: &[PathBuf],
+    ) -> Result<Vec<super::hfs_writer::RefusedName>, Error> {
+        match &self.backend {
+            Backend::Hfs(fs) => fs.refused_names(dir, sources),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// As [`copy_in`](Self::copy_in), the host items in `renames` (by path) under the name
+    /// given. A phone or camera ignores the renames (it never refuses a name here).
+    pub fn copy_in_renamed(
+        &self,
+        dir: NodeId,
+        sources: &[PathBuf],
+        renames: &std::collections::HashMap<PathBuf, String>,
+        progress: &dyn Fn(CopyingIn) -> bool,
+    ) -> Result<CopiedIn, Error> {
+        let Backend::Hfs(fs) = &self.backend else {
+            return self.copy_in(dir, sources, progress);
+        };
+        let progress = |p: CopyInProgress<'_>| {
+            progress(CopyingIn {
+                bytes_done: p.bytes_done,
+                total_bytes: p.total_bytes,
+                files_done: p.files_done,
+            })
+        };
+        let report = fs.copy_in_renamed(dir, sources, renames, &progress)?;
+        Ok(CopiedIn {
+            files: report.files,
+            folders: report.folders,
+            bytes: report.bytes,
+            skipped_links: report.skipped_links,
+            skipped_names: report.skipped_names,
+        })
+    }
+
     /// Copies host files and folders into `dir`; `progress` returns false to cancel. Blocking.
     pub fn copy_in(
         &self,
@@ -375,6 +417,33 @@ pub fn delete_prompt(names: &[String], storage: &str, on_disc: bool) -> (String,
         "This cannot be undone."
     };
     (format!("Delete {what} from {storage}?"), detail)
+}
+
+/// The question for names a volume cannot hold (Y5 Q4): the title, the detail (the first few
+/// names with why, and what each would become) and whether any can be renamed.
+pub fn names_prompt(
+    refused: &[super::hfs_writer::RefusedName],
+    storage: &str,
+) -> (String, String, bool) {
+    const SHOWN: usize = 4;
+    let title = match refused {
+        [one] => format!("\u{201c}{}\u{201d} cannot be stored on {storage}", one.name),
+        many => format!("{} names cannot be stored on {storage}", many.len()),
+    };
+    let mut detail = String::new();
+    for r in refused.iter().take(SHOWN) {
+        detail.push_str(&r.reason);
+        if let Some(name) = &r.suggestion {
+            detail.push_str(&format!(" It can be \u{201c}{name}\u{201d}."));
+        }
+        detail.push('\n');
+    }
+    if refused.len() > SHOWN {
+        detail.push_str(&format!("And {} more.\n", refused.len() - SHOWN));
+    }
+    detail.push_str("Rename uses the new names; Skip leaves these items out.");
+    let can_rename = refused.iter().any(|r| r.suggestion.is_some());
+    (title, detail, can_rename)
 }
 
 /// The footer line of a finished delete or a refusal that names the storage.

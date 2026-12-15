@@ -807,6 +807,7 @@ pub fn write_error_text(error: &Error) -> String {
     match error {
         Error::ReadOnly { reason } => reason.to_string(),
         Error::Unsupported(what) => what.to_string(),
+        Error::InvalidName { reason } => reason.to_string(),
         Error::NoSpace { .. } => "There is not enough room on the volume.".to_owned(),
         Error::AccessDenied { .. } => {
             "Disk Atlas is not allowed to write to this disk. Allow access to disks first."

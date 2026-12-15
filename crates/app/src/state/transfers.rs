@@ -828,6 +828,9 @@ pub enum Work {
         source: SourceId,
         dir: NodeId,
         sources: Vec<PathBuf>,
+        /// Host items to put on the volume under another name (path, new name): what the user
+        /// chose when asked about names the volume cannot hold.
+        renames: Vec<(PathBuf, String)>,
         /// Rows of the same volume (node and name) copied into `dir` instead of host files:
         /// a file shares its blocks where the volume can (APFS clones).
         within: Vec<(NodeId, String)>,
@@ -1290,9 +1293,10 @@ impl Launch {
                 writer,
                 dir,
                 sources,
+                renames,
                 within,
                 ..
-            } => self.copy_in(writer, *dir, sources, within),
+            } => self.copy_in(writer, *dir, sources, renames, within),
             Work::Host {
                 items,
                 op,
@@ -1509,6 +1513,7 @@ impl Launch {
         writer: &PortableWriter,
         dir: NodeId,
         sources: &[PathBuf],
+        renames: &[(PathBuf, String)],
         within: &[(NodeId, String)],
     ) -> Result<Outcome, String> {
         let done_files = std::cell::Cell::new(0u64);
@@ -1524,7 +1529,11 @@ impl Launch {
             self.tx.send(Msg::Bytes(p.bytes_done)).ok();
             gate(&self.cancel, &self.pause)
         };
-        let copied = if within.is_empty() {
+        let copied = if within.is_empty() && !renames.is_empty() {
+            let renames: std::collections::HashMap<PathBuf, String> =
+                renames.iter().cloned().collect();
+            writer.copy_in_renamed(dir, sources, &renames, &progress)
+        } else if within.is_empty() {
             writer.copy_in(dir, sources, &progress)
         } else {
             writer.copy_within(dir, within, &progress)

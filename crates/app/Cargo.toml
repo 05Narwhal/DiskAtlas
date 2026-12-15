@@ -42,6 +42,7 @@ zip.workspace = true
 quick-xml.workspace = true
 resvg.workspace = true
 pulldown-cmark.workspace = true
+unicode-segmentation.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
 meshopt.workspace = true

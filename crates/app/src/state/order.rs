@@ -88,11 +88,21 @@ fn char_at(s: &str, at: usize) -> Option<char> {
     s.get(at..).and_then(|rest| rest.chars().next())
 }
 
+/// True when the ASCII digit at `at` starts a keycap emoji ("1\u{FE0F}\u{20E3}"): it is one
+/// grapheme, not a number, so it never joins a digit run (Y5 Q4).
+#[inline]
+fn is_keycap(bytes: &[u8], at: usize) -> bool {
+    matches!(
+        bytes.get(at + 1..at + 4),
+        Some([0xEF, 0xB8, 0x8F] | [0xE2, 0x83, 0xA3])
+    )
+}
+
 /// End of the run of ASCII digits starting at `start`.
 #[inline]
 fn digit_run_end(bytes: &[u8], start: usize) -> usize {
     let mut end = start;
-    while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+    while bytes.get(end).is_some_and(u8::is_ascii_digit) && !is_keycap(bytes, end) {
         end += 1;
     }
     end
@@ -123,7 +133,26 @@ pub fn compare_tokens(a: &str, b: &str) -> Ordering {
             (Some(_), None) => return Ordering::Greater,
             (Some(&x), Some(&y)) => (x, y),
         };
-        if x.is_ascii_digit() && y.is_ascii_digit() {
+        let (key_a, key_b) = (
+            x.is_ascii_digit() && is_keycap(ab, i),
+            y.is_ascii_digit() && is_keycap(bb, j),
+        );
+        if key_a || key_b {
+            // A keycap is one token whose key is U+20E3, after every digit and letter of ASCII:
+            // keys stay per token, so the order stays total ("1\u{FE0F}\u{20E3}" never ties with
+            // "10" while "10" < "2"). Which digit it was is left to the final byte tie-break.
+            let (Some(ca), Some(cb)) = (char_at(a, i), char_at(b, j)) else {
+                return a.cmp(b);
+            };
+            let ka = if key_a { '\u{20E3}' } else { fold(ca) };
+            let kb = if key_b { '\u{20E3}' } else { fold(cb) };
+            let by_key = ka.cmp(&kb);
+            if by_key != Ordering::Equal {
+                return by_key;
+            }
+            i += ca.len_utf8();
+            j += cb.len_utf8();
+        } else if x.is_ascii_digit() && y.is_ascii_digit() {
             let (end_a, end_b) = (digit_run_end(ab, i), digit_run_end(bb, j));
             let (num_a, num_b) = (significant(ab, i, end_a), significant(bb, j, end_b));
             let by_value = num_a.len().cmp(&num_b.len()).then_with(|| num_a.cmp(num_b));
@@ -303,6 +332,35 @@ pub fn position_in(order: &Arc<[u32]>, positions: Option<&Positions>, id: u32) -
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn emoji_names_sort_totally_and_a_keycap_is_not_a_number() {
+        let mut names = vec![
+            "file10",
+            "file2",
+            "1\u{FE0F}\u{20E3} one",
+            "\u{1F600}",
+            "\u{1F468}\u{200D}\u{1F469}",
+            "10",
+            "2",
+            "caf\u{E9}",
+            "cafe\u{301}",
+            "\u{1F1E9}\u{1F1EA}",
+        ];
+        names.sort_by(|a, b| compare_names(a, b));
+        // Plain numbers still sort by value; the keycap is compared as the character it is.
+        let at = |n: &str| names.iter().position(|x| *x == n).unwrap();
+        assert!(at("2") < at("10") && at("file2") < at("file10"));
+        // Total order: the reverse comparison always agrees, whatever the pair.
+        for a in &names {
+            for b in &names {
+                assert_eq!(compare_names(a, b), compare_names(b, a).reverse());
+            }
+        }
+        // A hostile run of keycaps terminates.
+        let keys = "1\u{FE0F}\u{20E3}".repeat(50_000);
+        let _ = compare_names(&keys, &format!("{keys}2"));
+    }
+
     use super::*;
     use disk_atlas_lib::fs::{EntryFlags, NodeId, NodeKind, Timestamp};
 

@@ -19,6 +19,8 @@
 
 use std::ops::Range;
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use crate::ops::stem_len;
 
 /// A name being edited.
@@ -178,13 +180,19 @@ impl RenameEdit {
         self.place(offset, true);
     }
 
-    /// `offset` moved down to a char boundary inside the text.
+    /// `offset` moved down to a grapheme boundary inside the text (a press inside an emoji
+    /// lands before it).
     fn clamp_boundary(&self, offset: usize) -> usize {
         let mut at = offset.min(self.text.len());
         while !self.text.is_char_boundary(at) {
             at -= 1;
         }
-        at
+        self.text
+            .grapheme_indices(true)
+            .map(|(start, _)| start)
+            .take_while(|&start| start <= at)
+            .last()
+            .map_or(at, |start| if at == self.text.len() { at } else { start })
     }
 
     fn place(&mut self, to: usize, extend: bool) {
@@ -194,18 +202,20 @@ impl RenameEdit {
         }
     }
 
+    /// The start of the grapheme before `from`: an emoji with its joiners and modifiers, a
+    /// letter with its accents, a flag or a keycap is one step.
     fn prev(&self, from: usize) -> usize {
         self.text[..from]
-            .char_indices()
+            .grapheme_indices(true)
             .next_back()
             .map_or(0, |(at, _)| at)
     }
 
     fn next(&self, from: usize) -> usize {
         self.text[from..]
-            .chars()
+            .graphemes(true)
             .next()
-            .map_or(from, |c| from + c.len_utf8())
+            .map_or(from, |g| from + g.len())
     }
 }
 
@@ -271,6 +281,29 @@ pub fn typed(keystroke: &gpui::Keystroke) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_caret_and_backspace_move_by_grapheme_not_by_code_point() {
+        // A family (7 code points), a keycap, a flag and e + combining acute, each one step.
+        let text = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}1\u{FE0F}\u{20E3}\u{1F1E9}\u{1F1EA}e\u{301}x";
+        let mut edit = RenameEdit::new(text);
+        edit.end(false);
+        edit.left(false);
+        assert_eq!(&edit.text()[edit.caret()..], "x");
+        edit.left(false);
+        assert_eq!(&edit.text()[edit.caret()..], "e\u{301}x");
+        edit.left(false);
+        assert_eq!(&edit.text()[edit.caret()..], "\u{1F1E9}\u{1F1EA}e\u{301}x");
+        // Backspace removes the whole keycap before the flag.
+        edit.backspace();
+        assert!(!edit.text().contains('\u{20E3}'));
+        edit.home(false);
+        edit.right(false);
+        assert_eq!(&edit.text()[edit.caret()..], "\u{1F1E9}\u{1F1EA}e\u{301}x");
+        // A press inside the family lands before it.
+        edit.press(5, 1, false);
+        assert_eq!(edit.caret(), 0);
+    }
+
     use super::*;
 
     #[test]
