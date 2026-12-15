@@ -24,7 +24,7 @@
 - unverified: HFS+ ACL cell and the stale README prose above the generated tables of HFS+ and NTFS ("read-only") -> N4
 - unverified: ext and Btrfs depth cells ("lane L audits": ACL and xattr preservation, Btrfs snapshots and multi-device) and the stale ext README prose ("no public write API") -> L1
 - unverified: `implemented` cells and cells proven only by `release.md` were not re-run in A1; the evidence is the Y4 release rows, the `WRITERS` notes and the READMEs -> A2
-- unverified: a defaulted `FileSystem::capabilities()` method was not added (the lookup is by probe content) -> A3
+- unverified: a defaulted `FileSystem::capabilities()` method was not added (the lookup is by probe content); A3 decided to add it with the additive set (api-review.md item 9) -> A4
 - unverified: the website's capability page (fed from `docs/capabilities.md`) is not built or published; nothing is pushed by rule -> Z
 
 ## Gap list for lane A (the formats it owns: images, encryption layers, small filesystems) (generated from the capability descriptions, 2026-12-15)
@@ -108,7 +108,20 @@
 - unverified: the same for APFS and NTFS -> N5; Btrfs and ext -> L2; F2FS and XFS -> L5; UDF, FAT and exFAT -> M3
 - unverified: Windows host `chkdsk` and the real-device claims (NTFS) are Julian's hand-check, not re-run -> Z
 
+## A3: P5 review (2026-12-15)
+
+**Done.** `atlas-fs-core/docs/api-review.md` (in the crate's `main`, docs only, no code, no version change). It takes the seven topics (hard links, volume identity, health and state, structured diagnostics, a write transaction, async I/O, consistent errors) plus the common ACL form and the carried `capabilities()` item. Each has what exists today with file and line, the gap, a proposal marked additive or breaking, what stays per format, the owning lane and an order. What fixed the order: `Error`, `JournalState`, `Level`, `Feature` and `Capabilities` are `#[non_exhaustive]`, but `Metadata`, `VolumeInfo`, `VolumeIdentity`, `CheckReport` and `CheckProblem` have public fields and are built as literals in about 20 crate files. So every proposal is a defaulted trait method or a new type, and no field is added to those structs while N, L and M edit them. Findings recorded: a dirty or unreplayed volume is refused with `ReadOnly` by HFS, HFS+, APFS, NTFS and XFS but with `Unsupported` by Btrfs and F2FS (one rule proposed, two small moves for lane L); FAT, exFAT and UDF have no `identity()`, so their search index is never saved; xfs, btrfs and f2fs have a private `link_count` that can be lifted to the trait; `batch` semantics differ by writer and verify-after-write rests on them. Recommendations: no async in the engine; the ACL view and a transaction type wait for the N and L audits (Y6). The carried item is settled: `FileSystem::capabilities()` is added with the additive set (item 9).
+
+**Question to Julian:** ask `e12151754432ee` (not blocking): which additions Y5 builds. Recommended: the additive set (link count, identity for FAT, exFAT and UDF with `volume_uuid`, `health()`, the error rule, `capabilities()`, the written batch semantics).
+
+**Gates:** documentation only; nothing compiled. The `batch` and atomicity table in item 5 comes from A2's notes and the doc comments, not from reading each writer.
+
+**Open.**
+- missing: Julian's choice of what Y5 builds (ask e12151754432ee), then those additions in fs-core and each crate -> A4
+- unverified: the per-writer `batch` and atomicity semantics in api-review.md item 5 come from A2's notes and doc comments, not from reading each writer -> A4
+- unverified: the ACL cells (NTFS, ext, Btrfs, HFS+) the common ACL form would stand on are not yet audited -> N2
+
 ```
-NEXT: A3
-MODEL: sonnet   ADVISOR: opus   EFFORT: medium
+NEXT: A4
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
