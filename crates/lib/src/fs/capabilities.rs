@@ -284,6 +284,17 @@ mod tests {
             .collect();
         let mut sources = String::new();
         rust_sources(&workspace().join("crates"), &mut sources);
+        // The `atlas-*` crates the workspace depends on by path keep their own tests.
+        let manifest = std::fs::read_to_string(workspace().join("Cargo.toml")).expect("Cargo.toml");
+        for line in manifest.lines().filter(|l| l.starts_with("atlas-")) {
+            if let Some(path) = line
+                .split("path = \"")
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+            {
+                rust_sources(Path::new(path), &mut sources);
+            }
+        }
         for caps in all() {
             for cell in caps.read.iter().chain(caps.write.iter()) {
                 for proof in cell.proof.split("; ").filter(|p| !p.is_empty()) {
