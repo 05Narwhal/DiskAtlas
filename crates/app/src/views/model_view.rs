@@ -52,6 +52,8 @@ pub struct ModelView {
     model: ModelPreview,
     /// The helper process this view talks to.
     session: Arc<Session>,
+    /// "Try again" after "Preview stopped", reachable by keyboard.
+    retry_focus: gpui::FocusHandle,
     /// The levels of detail, built on the first frame on the background executor.
     prepared: Arc<OnceLock<Prepared>>,
     /// The camera moved a moment ago: draw the coarse level.
@@ -87,10 +89,11 @@ const SETTLE: std::time::Duration = std::time::Duration::from_millis(180);
 
 impl ModelView {
     /// A viewport for `model`.
-    pub fn new(model: ModelPreview, wireframe: bool) -> Self {
+    pub fn new(model: ModelPreview, wireframe: bool, cx: &mut Context<Self>) -> Self {
         Self {
             model,
             session: Arc::new(Session::viewer()),
+            retry_focus: cx.focus_handle(),
             prepared: Arc::new(OnceLock::new()),
             moving: false,
             settle: None,
@@ -111,10 +114,10 @@ impl ModelView {
     }
 
     /// A fixed three-quarter still, shaded, that takes no input.
-    pub fn new_still(model: ModelPreview) -> Self {
+    pub fn new_still(model: ModelPreview, cx: &mut Context<Self>) -> Self {
         Self {
             still: true,
-            ..Self::new(model, false)
+            ..Self::new(model, false, cx)
         }
     }
 
@@ -209,6 +212,13 @@ impl ModelView {
                 this.busy = false;
                 match frame {
                     Ok((frame, level)) => {
+                        tracing::debug!(
+                            level,
+                            gpu_ms = frame.gpu_ms,
+                            width = frame.width,
+                            height = frame.height,
+                            "3D frame"
+                        );
                         if level == 0 && frame.gpu_ms > SLOW_FRAME_MS {
                             this.slow_frames = this.slow_frames.saturating_add(1);
                         }
@@ -387,6 +397,18 @@ impl Render for ModelView {
                         .child(
                             div()
                                 .id("model-try-again")
+                                .key_context(crate::keymap::QUICK_LOOK_BUTTON)
+                                .track_focus(&self.retry_focus)
+                                .on_action(cx.listener(
+                                    |this, _: &crate::keymap::controls::Press, _, cx| {
+                                        this.try_again(cx);
+                                    },
+                                ))
+                                .focus(|style| {
+                                    crate::theme::keyboard_only(style, |style| {
+                                        style.border_color(colors.ink)
+                                    })
+                                })
                                 .px(space::S12)
                                 .h(crate::theme::scale::size::CONTROL)
                                 .flex()
@@ -397,8 +419,11 @@ impl Render for ModelView {
                                 .text_color(colors.ink)
                                 .cursor_pointer()
                                 .hover(|style| style.bg(colors.hover))
-                                .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
-                                    this.try_again(cx);
+                                .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                                    // Enter arrives as `Press`; Space is the panel's.
+                                    if !event.is_keyboard() {
+                                        this.try_again(cx);
+                                    }
                                 }))
                                 .child("Try again"),
                         );
@@ -418,10 +443,10 @@ impl Render for ModelView {
 
 /// A still-picture entity for `model`, for the details pane.
 pub fn make_still(model: ModelPreview, cx: &mut gpui::App) -> Entity<ModelView> {
-    cx.new(|_| ModelView::new_still(model))
+    cx.new(|cx| ModelView::new_still(model, cx))
 }
 
 /// A viewport entity for `model`.
 pub fn make(model: ModelPreview, wireframe: bool, cx: &mut gpui::App) -> Entity<ModelView> {
-    cx.new(|_| ModelView::new(model, wireframe))
+    cx.new(|cx| ModelView::new(model, wireframe, cx))
 }

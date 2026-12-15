@@ -104,6 +104,12 @@ std::thread_local! {
     static GAVE_UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Like [`take_gave_up`] without clearing the mark: for code that must not remember an answer
+/// the shell never gave (a cache of "no icon") but leaves the mark for its caller.
+pub fn gave_up() -> bool {
+    GAVE_UP.get()
+}
+
 /// Whether a guarded call on this thread gave up (timed out or found its pool busy) since the
 /// last call to this function; clears the mark. A caller that has no value to show uses it to
 /// tell "try again later" from "this can never be made".

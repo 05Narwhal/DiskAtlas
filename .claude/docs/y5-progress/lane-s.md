@@ -91,7 +91,8 @@
   (`viewport/shm.rs`, `memmap2`, in `%TEMP%\disk-atlas-3d`, stale files of earlier runs swept after
   a day). Every wait on the helper has a deadline enforced by a watchdog thread that kills the
   process (hello 20 s, model upload 60 s, frame 10 s on top of the helper's own 4 s GPU wait). The
-  helper is in the app's job object (`media::job::adopt`), so it dies with the app.
+  helper is in the app's kill-on-close job object (`media::job::adopt`): after the app was force-killed
+  many times in these checks no `--model-helper` process was left running (listed by parent id).
 - **Crash, hang or device loss never reaches the app.** A helper that dies, hangs or reports
   `Lost`/`Timeout` is replaced once by one on the software adapter (WARP); a second failure
   stops the session and the viewer shows "Preview stopped / The 3D view hit a problem with the
@@ -103,6 +104,11 @@
   one 180 ms after it rests; wireframe is a line list with an edge cap; two detailed frames over
   60 ms on the card make the coarse level the only one (`degraded`); device-lost detection and the
   4 s frame deadline sit in `viewport/mod.rs` (`Failure::{Lost, Timeout, Other}`).
+- "Try again" is reachable by keyboard (Tab to it, the focus ring shows, Enter presses it; same
+  `QUICK_LOOK_BUTTON` / `Press` pattern as the other Quick Look buttons).
+- New dependencies (rule 7): `meshopt` 0.7 (MIT OR Apache-2.0, released 2026-10-17, builds the C++
+  meshoptimizer with `cc`) and `memmap2` 0.9 (MIT OR Apache-2.0, 0.9.12, already in the lock file
+  through GPUI's font stack); `shm.rs` is the one file with `unsafe` (SAFETY comment there).
 - A debug build reads `DISK_ATLAS_MODEL_HELPER_FAULT` (`panic`, `abort`, `lost`, `hang`) in the
   helper to cause that fault on its first frame.
 
@@ -113,7 +119,8 @@
   IDs); an answer that does not come is an empty list, `None`, or a `TimedOut` error.
 - A thumbnail whose shell call timed out or found the pool busy is `Slot::Retry` and asked again
   after 20 s (`guarded::take_gave_up`, a thread-local mark set by any pool call that gave up);
-  one that returned nothing stays `Absent`.
+  one that returned nothing stays `Absent`. The per-extension icon cache (`TYPE_ICONS`) no longer
+  remembers an answer the shell never gave (`guarded::gave_up`), so the retry can succeed.
 - The panic catch on the listing, sizes, properties and sources spawns (commit `7cf9744`, earlier
   in this unit).
 
@@ -130,8 +137,16 @@
 - The S1 stall detector in a live window: `watchdog: slow on the UI thread name="sidebar.render"
   took_ms=640` and `the UI thread has not answered ... in_scope=...` lines in `disk-atlas.log` of
   the scratch profile.
+- Real drags (`shot.ps1 drag`, idle mouse) with `gpu_ms` logged per frame (debug log line `3D frame`),
+  light theme: the 15,000-triangle model rotates (22 frames, 1.5 to 16 ms on the card, all
+  level 0: it is under the 50k coarse budget); the 2,000,810-triangle model rotates with the coarse
+  level while the camera moves and the detailed one once it rests (levels 1 and 0 alternate; the
+  moving frames 1 to 9 ms on the card, one settle frame 36 ms), and in wireframe. Card: this
+  machine's adapter, debug build, a 808 x 391 viewport.
 - Gates: `cargo fmt --all --check`, `cargo clippy -p disk-atlas --all-targets -D warnings`,
-  `cargo test -p disk-atlas` for `viewport` (9), `guarded` (8), `thumb` (26), `shell` (19).
+  `cargo test -p disk-atlas` for `viewport` (9), `guarded` (8), `thumb` (26), `shell` (19). The `guarded` timing tests (150 ms limits) and `live_shell_calls` failed once each
+  in a run with other lanes building and passed on every rerun, alone and together: load, not a
+  change in behaviour.
 
 ### Not measured
 
@@ -139,11 +154,17 @@ No benchmark of frames per second or thumbnails per second was taken: no speed c
 model sizes above are a debug build read from screenshots.
 
 **Open.**
-- missing: `com_thread::run` for Recycle Bin / `trash` deletes (`ops/mod.rs`, `ops/merge.rs`, `ops/undo.rs`, `state/recycle.rs`) and the file picker is still joined with no deadline (a delete can legitimately take long and its result is not optional; it needs a progress-aware design, not a timeout) -> S (S3 or a later S unit)
-- missing: `scan-<n>` workers of `NativeFs::scan`, sizes and Properties on a network path, the storage scan and the WPD/iOS listings are not behind a guarded pool -> S (a later S unit; the listing of a network folder already is)
+- missing: `com_thread::run` for Recycle Bin / `trash` deletes (`ops/mod.rs`, `ops/merge.rs`, `ops/undo.rs`, `state/recycle.rs`) and the file picker is still joined with no deadline (a delete can legitimately take long and its result is not optional; it needs a progress-aware design, not a timeout) -> S (unit S2b)
+- missing: on Linux a helper that truncates the frame file would make the app's read of the mapping raise SIGBUS (Windows refuses to truncate a mapped file; the helper's code never truncates) -> S (unit S2b)
+- missing: `scan-<n>` workers of `NativeFs::scan`, sizes and Properties on a network path, the storage scan and the WPD/iOS listings are not behind a guarded pool -> S (unit S2b, added to the plan after S2)
 - unverified: a real driver reset or TDR on Julian's GPU (the `hang`, `abort` and `panic` faults were injected and all end in "Preview stopped" with the hung helper killed; a real device-lost reply was not seen) -> Julian (final bug pass)
 - unverified: that a panic in a task on the Windows thread pool aborts the process (reasoned, not reproduced; a reproduction kills the test process) -> S, only if a safe harness appears
 - unverified: an unplugged phone mid-listing keeps the UI and other folders live (needs a real device) -> Julian (hand-check after all lanes merge)
 - unverified: the 15k and 2M wireframes on Julian's real GPU after a driver reset (only WARP and the machine's adapter without a reset were run) -> Julian (final bug pass)
 - unverified: thumbnails per second before and after (no benchmark) -> S (S3 measures thumbnails)
 - note for U: `sidebar.render` took 640 ms on the first frame of a debug build (stall log above); the sidebar is U's file.
+
+```
+NEXT: S2b
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```

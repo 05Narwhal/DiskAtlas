@@ -722,7 +722,10 @@ fn shell_icon(want: &Want) -> Option<image::RgbaImage> {
         return hit.clone();
     }
     let made = crate::platform::shell::extension_icon(&key.0, edge);
-    if let Ok(mut guard) = TYPE_ICONS.lock() {
+    // A shell that did not answer in time has not said "no icon": do not remember that.
+    if !crate::platform::guarded::gave_up()
+        && let Ok(mut guard) = TYPE_ICONS.lock()
+    {
         let map = guard.get_or_insert_with(Default::default);
         if map.len() < 512 {
             map.insert(key, made.clone());

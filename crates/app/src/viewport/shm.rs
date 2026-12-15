@@ -71,7 +71,10 @@ impl Frames {
         // making; the helper writes only between a request and its reply, and the app reads
         // only after the reply and before the next request, so no slice of the mapping is read
         // while the other process writes it. A process that broke this would garble pixels but
-        // cannot make a read out of bounds, because the mapping's length is fixed here.
+        // cannot make a read out of bounds, because the mapping's length is fixed here. The
+        // helper is not trusted beyond that: on Windows a mapped file cannot be truncated, but on
+        // Linux a helper that truncated the file would make the app's next read of the mapping
+        // raise SIGBUS (open item for unit S2b; the helper's own code never truncates).
         let map = unsafe { MmapMut::map_mut(&file)? };
         Ok(Self {
             map,
