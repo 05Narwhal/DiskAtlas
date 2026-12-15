@@ -58,6 +58,22 @@ impl FileSystem for ScopedFs {
         self.inner.root()
     }
 
+    fn volume_uuid(&self) -> Option<disk_atlas_lib::fs::VolumeUuid> {
+        self.inner.volume_uuid()
+    }
+
+    fn health(&self) -> disk_atlas_lib::fs::VolumeHealth {
+        self.inner.health()
+    }
+
+    fn capabilities(&self) -> Option<&'static disk_atlas_lib::fs::capabilities::Capabilities> {
+        self.inner.capabilities()
+    }
+
+    fn link_count(&self, node: NodeId) -> Result<Option<u32>> {
+        self.inner.link_count(node)
+    }
+
     fn metadata(&self, node: NodeId) -> Result<Metadata> {
         self.inner.metadata(node)
     }

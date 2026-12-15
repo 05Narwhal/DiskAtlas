@@ -263,6 +263,18 @@ impl FileSystem for SidecarFs {
     fn identity(&self) -> Option<VolumeIdentity> {
         self.inner.identity()
     }
+
+    fn volume_uuid(&self) -> Option<atlas_fs_core::fs::VolumeUuid> {
+        self.inner.volume_uuid()
+    }
+
+    fn health(&self) -> atlas_fs_core::fs::VolumeHealth {
+        self.inner.health()
+    }
+
+    fn capabilities(&self) -> Option<&'static atlas_fs_core::capability::Capabilities> {
+        self.inner.capabilities()
+    }
 }
 
 #[cfg(test)]

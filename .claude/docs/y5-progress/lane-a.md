@@ -125,3 +125,34 @@
 NEXT: A4
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## A4: the P5 additions Julian accepted (2026-12-15)
+
+**Julian's answer (ask e12151754432ee): the additive set.** Built: the four defaulted methods and their types in `atlas-fs-core` (fast-forwarded into `main`, additive, version unchanged, entry under Unreleased), the error rule, the written `batch` semantics, and the one-line implementations in the crates A owns. Not built (Y6, as A3 recommended): `ProblemCode`, the common ACL view, a transaction type, a vectored read, async I/O; `Feature::Atomicity` and `FileSystemWrite::atomicity()` were left out on purpose (a new `Feature` regenerates the README of every crate, and a method on `FileSystemWrite` must be forwarded by every wrapper, for a fact the `batch` doc now states).
+
+- **fs-core** (`atlas-fs-core`, commit `2eaf376`): `FileSystem::link_count(node) -> Result<Option<u32>>` (default `Ok(None)`), `volume_uuid() -> Option<VolumeUuid>` (`Uuid`, `Serial32`, `Serial64`, with `Display`: 8-4-4-4-12, `XXXX-XXXX`, 16 hex), `health() -> VolumeHealth { flags: Vec<HealthFlag>, write: WriteVerdict }` and `capabilities() -> Option<&'static Capabilities>`. All types `#[non_exhaustive]`, built through constructors. **The default verdict is `WriteVerdict::Unknown`, never `Allowed`** (a crate that never implements `health()` cannot look writable); a format with no writer is the absence of a writer, not a verdict. `Refused(flag)` means a write mount refuses with `Error::ReadOnly`. Tests: defaults and constructors, `VolumeUuid` display.
+- **The error rule**, written on `Error::ReadOnly` and `Error::Unsupported`: a volume in a state that forbids writing is `ReadOnly`; a format or writer that lacks a feature is `Unsupported`. The moves for Btrfs and F2FS are in L6.
+- **`batch` semantics read from the writers** (closes A3's unverified item 5): only HFS+, APFS, Btrfs and NTFS override `batch`; HFS+, APFS and Btrfs commit what `f` finished when `f` fails and return `f`'s error; NTFS commits staged work but drops the whole uncommitted group when an operation fails after it began to change the volume (files `f` saw succeed can be gone and `batch` fails: A2's read-back skip path depends on exactly this); every other writer (FAT, exFAT, ext, XFS, F2FS, HFS, UDF, AFFS, littlefs) uses the default (nothing pending, nothing atomic across operations). No writer promises all-or-nothing for `f`. The table is in `api-review.md` item 5 and the `FileSystemWrite::batch` doc.
+- **Crates A owns** (each fast-forwarded into `main`): `capabilities()` for AFFS, littlefs, SquashFS, cramfs, ISO 9660 and EROFS; EROFS `volume_uuid()` (the superblock UUID, `None` when all zero); littlefs `health()` (`Allowed` in every state: its design leaves none that forbids writing; a volume past the writer's block limit gets no verdict) with a test that the write mount opens the volume the verdict allowed; AFFS: a damaged volume is refused with `ReadOnly` (was `Unsupported`), with a test; AFFS `health()` is left at the default on purpose (damage needs a walk, which is I/O, and `write_check` is its decider). No `link_count` where it is not already reliably parsed: SquashFS stores `nlink` only in extended inodes, so a count for a basic inode would be a guess (check against `mksquashfs` hard links in the harness first); ISO 9660, cramfs, AFFS and littlefs have no count.
+- **Wrappers forward the new methods** (a defaulted method on a wrapper would silently answer `None`): `ScopedFs` (all four: its node ids are the inner's), `SidecarFs` and `PendingFs` (all but `link_count`: sidecar nodes and pending nodes are not the inner volume's, so the inner count would be wrong). `disk_atlas_lib::fs::capabilities` re-exports `Capabilities`.
+- **Other lanes**: units **N6**, **L6** and **M4** added to the plan (rows in the Units tables, notes, and the lane files): `capabilities()`, `volume_uuid()`, `link_count()`, `health()` for their crates, the Btrfs and F2FS moves to `ReadOnly`, and **`identity()` for FAT, exFAT and UDF** (their search index is never saved today).
+
+**Gates:** `cargo fmt` clean; clippy `-D warnings` clean in both forms (all targets and features, and `--lib`) for fs-core, affs, littlefs, squashfs, cramfs, iso9660, erofs and the app workspace (`disk-atlas-lib`, `disk-atlas`); fs-core 69 unit tests, each touched crate's tests (all pass but the EROFS one below), the 5 capability tests in the app lib. `cargo check --workspace --all-targets` of the app after fs-core reached `main`: 0 errors. No `Cargo.toml` change; no new dependency. The dependants of fs-core are built from `main` by path, so the lanes' branches pick the change up on their next rebase; it adds only defaulted items and names that no crate used (checked by a grep of every `atlas-*` crate and the app for `link_count`, `volume_uuid`, `health`, `capabilities`, `atomicity` and the type names: only the inherent `link_count` of xfs, btrfs, f2fs and ntfs, which an inherent method wins over).
+
+**How honest the evidence is.** The fs-core methods have defaults and unit tests; nothing yet *returns* a verdict except littlefs, so `health()` shows nothing in the app until N6, L6 and M4 land. The `batch` table comes from reading the four overrides, not from running them. The littlefs verdict is tested on a clean volume only (no dirty state exists to test).
+
+**Open.**
+- missing: `capabilities()`, `volume_uuid()`, `link_count()` and `health()` for HFS, HFS+, APFS, NTFS -> N6
+- missing: the same for ext, Btrfs, XFS, F2FS, and the Btrfs and F2FS refusal moved from `Unsupported` to `ReadOnly` -> L6
+- missing: `identity()`, `volume_uuid()`, `capabilities()` and `health()` for FAT, exFAT, UDF -> M4
+- missing: app consumers: a state badge and the "cannot be written" reason from `health()` before a write, the UUID or serial and the link count in Properties, `identity()`-backed index for FAT, exFAT and UDF volumes (no UI in A4) -> Q (Properties and the disk strip belong to U; list it for the Z pass if neither takes it)
+- missing: `link_count` for SquashFS (extended inodes only) after a check against `mksquashfs` hard links in `tools/y5/diff-check.sh` -> A6
+- unverified: `capabilities()` is not forwarded by `ArchiveFs`, `NativeFs` and the other lib types (their default `None` is right: they are not described volumes) -> none
+- unverified: the EROFS test `every_layout_and_compressor_reads_back_like_its_source` fails on this checkout (the fixture `hello.txt` is read back with CRLF vs LF: a git autocrlf checkout of the fixture on Windows, not caused by A4; it fails without the change) -> A6
+- unverified: the other unfinished Open items of A1 to A3 (the `implemented` read cells, verify-after-write for SquashFS and cramfs, A2's refusal tests) are unchanged -> A6, N, L, M as listed there
+
+```
+NEXT: A5
+MODEL: sonnet   ADVISOR: opus   EFFORT: medium
+```
+

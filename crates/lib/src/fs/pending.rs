@@ -435,6 +435,18 @@ impl FileSystem for PendingFs {
         self.base.info()
     }
 
+    fn volume_uuid(&self) -> Option<atlas_fs_core::fs::VolumeUuid> {
+        self.base.volume_uuid()
+    }
+
+    fn health(&self) -> atlas_fs_core::fs::VolumeHealth {
+        self.base.health()
+    }
+
+    fn capabilities(&self) -> Option<&'static atlas_fs_core::capability::Capabilities> {
+        self.base.capabilities()
+    }
+
     fn root(&self) -> NodeId {
         self.base.root()
     }

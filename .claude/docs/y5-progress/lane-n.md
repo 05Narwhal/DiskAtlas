@@ -31,3 +31,9 @@
 - unverified: APFS refuses an unclean container (`atlas-apfs write/tx.rs:267, 275, 280, 924`); no test found -> N5
 - unverified: NTFS refuses a `$LogFile` that is not clean and a hibernated volume (`atlas-ntfs write/volume.rs:238`), without replay (N1); no test of the refusal -> N1
 - unverified: HFS refuses (`atlas-hfs write.rs:1457`, test `write_tests.rs:182`); HFS+ replays its journal and refuses a dirty one (`atlas-hfsplus write.rs:2068`, test `journal_write_tests.rs:1028`)
+
+## From A4 (2026-12-15): the P5 additions (unit N6)
+
+fs-core has new defaulted `FileSystem` methods (`link_count`, `volume_uuid`, `health`, `capabilities`) and the rule that a state that forbids writing is `Error::ReadOnly`. Your part is unit N6 (row in the plan).
+
+- missing: `capabilities()`, `volume_uuid()`, `link_count()` and `health()` for HFS, HFS+, APFS and NTFS (read and write mounts), each verdict pinned by a test -> N6

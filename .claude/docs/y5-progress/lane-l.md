@@ -35,3 +35,10 @@
 - unverified: XFS refuses a log with changes only Linux can replay (`atlas-xfs write/log.rs:262`) and replays its own log on mount (`write/mount.rs:117`); no test shows a dirty volume refused; the read side does not replay (cell above) -> L3
 - unverified: Btrfs refuses a non-zero log root on commit (`atlas-btrfs write/commit.rs:84`); no test found -> L2
 - unverified: ext refuses at `mount_write.rs:83` (test `writable.rs:999`); F2FS at `write/engine.rs:175` (test `writable.rs:1031`)
+
+## From A4 (2026-12-15): the P5 additions (unit L6)
+
+fs-core has new defaulted `FileSystem` methods (`link_count`, `volume_uuid`, `health`, `capabilities`) and the rule that a state that forbids writing is `Error::ReadOnly`. Your part is unit L6 (row in the plan).
+
+- missing: `capabilities()`, `volume_uuid()`, `link_count()` (lift the inherent method of xfs, btrfs, f2fs) and `health()` for ext, Btrfs, XFS and F2FS -> L6
+- missing: Btrfs (`write/commit.rs:84`) and F2FS (`write/engine.rs:175`) refuse a not-clean volume with `Unsupported`; the rule says `ReadOnly` -> L6

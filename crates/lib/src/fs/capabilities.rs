@@ -23,7 +23,8 @@
 //! `release:` and `doc:` proof against its file.
 
 use super::probe::Content;
-use atlas_fs_core::capability::{Capabilities, Kind};
+pub use atlas_fs_core::capability::Capabilities;
+use atlas_fs_core::capability::Kind;
 
 /// Formats the project knows of and no crate reads yet: they claim nothing,
 /// and the gap list names the lane that owns each (`y5-lanes.md`).
