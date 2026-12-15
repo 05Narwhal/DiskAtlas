@@ -223,7 +223,7 @@ covered by the unit tests above and the S1 pool tests only.
 - unverified: the Linux SIGBUS case itself (no Linux run in this session; the code no longer maps the file on the app side) -> Julian or a Linux lane run
 - unverified: the Recycle Bin watcher against a real hung shell extension (only the decision logic and a sleeping closure were tested) -> Julian
 - note: `cargo clippy -p disk-atlas-lib --all-targets` fails on `fs/capabilities.rs:264` (collapsible if), from another lane's file -> manager
-- missing: `y5-s-sys` is still not fast-forwarded into `dev` (S2 and S2b are on the branch; `dev` has moved on with R2 commits) -> manager
+- missing: `y5-s-sys` is rebased on `dev` (0 behind, 7 ahead: S2 and S2b) but not fast-forwarded: the main checkout (on `dev`) has 22 uncommitted files, among them `.claude/docs/y5-lanes.md` (which my S2b row also changes) and `tools/lanes-next/*`, so `git merge --ff-only y5-s-sys` is refused; I did not touch the main checkout's changes -> manager (commit or stash them there, then `git merge --ff-only y5-s-sys` from the main checkout)
 
 ```
 NEXT: S3
