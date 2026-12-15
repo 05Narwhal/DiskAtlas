@@ -1,0 +1,895 @@
+# What Disk Atlas can do with each format
+
+Generated from the `CAPABILITIES` of every `atlas-*` crate (`atlas_fs_core::capability`); do not edit by hand. To rewrite it after a change, run `DISK_ATLAS_UPDATE_CAPABILITIES=1 cargo test -p disk-atlas-lib --lib capabilities`.
+
+Each cell says how it is known, weakest first: **n/a** (the format has no such thing), **not supported** (it has, and the crate does not do it), **partial**, **implemented** (the code is there, no test or checker proves it), **generated images** (proven on images this project generated, with the outside checker named), **real images** (proven on images another system made or accepted by that system's own checker), **real devices**. A `-` is a feature the description does not list for that side. Proofs are rows of `.claude/docs/y4-progress/release.md` (`release:`) or test names (`test:`).
+
+| Format | Kind | Crate | Read | Write |
+|---|---|---|---|---|
+| HFS (classic) | filesystem | atlas-hfs | generated images | generated images |
+| HFS+ and HFSX | filesystem | atlas-hfsplus | generated images | generated images |
+| APFS | filesystem | atlas-apfs | generated images | generated images |
+| NTFS | filesystem | atlas-ntfs | real images | real devices |
+| FAT12, FAT16 and FAT32 | filesystem | atlas-fat | real images | real images |
+| exFAT | filesystem | atlas-exfat | real images | real images |
+| ext2, ext3 and ext4 | filesystem | atlas-ext | generated images | generated images |
+| XFS | filesystem | atlas-xfs | generated images | generated images |
+| Btrfs | filesystem | atlas-btrfs | generated images | generated images |
+| F2FS | filesystem | atlas-f2fs | generated images | generated images |
+| UDF | filesystem | atlas-udf | generated images | generated images |
+| ISO 9660 | filesystem | atlas-iso9660 | implemented | not supported |
+| SquashFS 4 | filesystem | atlas-squashfs | implemented | generated images |
+| cramfs | filesystem | atlas-cramfs | implemented | generated images |
+| littlefs 2 | filesystem | atlas-littlefs | generated images | generated images |
+| Amiga OFS and FFS | filesystem | atlas-affs | generated images | generated images |
+| LUKS1 and LUKS2 | layer | atlas-luks | generated images | generated images |
+| BitLocker | layer | atlas-bitlocker | real images | real images |
+| VeraCrypt and TrueCrypt | layer | atlas-veracrypt | generated images | generated images |
+| Core Storage | layer | atlas-corestorage | generated images | generated images |
+| Apple disk images (UDIF .dmg) | image | atlas-dmg | generated images | generated images |
+| Apple sparse bundles and sparse images | image | atlas-sparsebundle | generated images | generated images |
+| DiskCopy 4.2 | image | atlas-dc42 | implemented | no writer |
+| VHD and VHDX | image | atlas-vhd | implemented | partial |
+| VMware VMDK | image | atlas-vmdk | implemented | no writer |
+| VirtualBox VDI | image | atlas-vdi | implemented | no writer |
+| QEMU qcow2 | image | atlas-qcow2 | generated images | generated images |
+| Archives (ZIP, TAR, 7z, RAR) | archive | atlas-archive | implemented | partial |
+| GPT, MBR and Apple Partition Map | partition map | atlas-partition | implemented | no writer |
+| Optical drives and burning | layer | atlas-optical | implemented | generated images |
+| LVM2 | layer | none yet | not supported | no writer |
+| Linux MD RAID | layer | none yet | not supported | no writer |
+| ZFS | filesystem | none yet | not supported | no writer |
+| Windows Storage Spaces | layer | none yet | not supported | no writer |
+| Windows Dynamic Disks (LDM) | layer | none yet | not supported | no writer |
+| Fusion Drive | layer | none yet | not supported | no writer |
+| Macintosh File System (MFS) | filesystem | none yet | not supported | no writer |
+| ReFS | filesystem | none yet | not supported | no writer |
+| UFS and UFS2 | filesystem | none yet | not supported | no writer |
+| bcachefs | filesystem | none yet | not supported | no writer |
+| NILFS2 | filesystem | none yet | not supported | no writer |
+| JFS | filesystem | none yet | not supported | no writer |
+| BeFS | filesystem | none yet | not supported | no writer |
+| HAMMER2 | filesystem | none yet | not supported | no writer |
+| WIM | archive | none yet | not supported | no writer |
+| EROFS | filesystem | none yet | not supported | no writer |
+| Android sparse images | image | none yet | not supported | no writer |
+
+### HFS (classic)
+
+**HFS (classic)** (filesystem)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | generated images (`release:HFS`) | - |
+| Read data | generated images (`release:HFS`) | - |
+| Resource forks | generated images (`release:HFS`) | generated images (`release:HFS`) |
+| Times, mode, owner | generated images (`release:HFS`): Finder type and creator codes, flags, dates | - |
+| Journal | n/a | n/a |
+| ACLs | n/a | n/a |
+| Extended attributes | n/a | n/a |
+| Hard links | n/a | n/a |
+| Symbolic links | n/a | n/a |
+| Compression | n/a | n/a |
+| Encryption | n/a | n/a |
+| Create | - | generated images (`release:HFS`) |
+| Rename and move | - | generated images (`release:HFS`) |
+| Remove | - | generated images (`release:HFS`) |
+| Overwrite | - | generated images (`release:HFS`) |
+| Check | - | generated images (`release:HFS`): fsck.hfs -fn on the harness images |
+| Crash safety | - | partial (`release:HFS`): 168 crash cuts: 153 repair with fsck.hfs -fy, 15 do not; Julian accepted it (e1214144610ea3) |
+| Verify after write | - | not supported: built in Y5 A2 |
+| Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
+
+Limits and unsupported features:
+
+- Names are stored in the volume's Mac text encoding (Roman by default); a name is at most 31 bytes and holds no colon.
+- A volume inside an HFS wrapper is HFS+ and is handled by atlas-hfsplus; wrapped volumes are not written.
+
+Names: up to 31 bytes, Mac Roman (or the encoding the volume is mounted with); refused: colon.
+
+### HFS+ and HFSX
+
+**HFS+ and HFSX** (filesystem)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | generated images (`release:HFS+ (HFSX, journaled)`) | - |
+| Read data | generated images (`release:HFS+ (HFSX, journaled)`) | - |
+| Journal | generated images (`release:HFS+ (HFSX, journaled)`): dirty journal replayed in memory, never written on a read | generated images (`release:HFS+ (HFSX, journaled)`): 764 cut images on journaled volumes: old or new state |
+| Compression | implemented: decmpfs: zlib, LZVN, LZFSE | - |
+| Extended attributes | implemented | - |
+| Resource forks | implemented | - |
+| Hard links | implemented: to files and folders | - |
+| Symbolic links | implemented | - |
+| Case folding | implemented: HFSX is case-sensitive; HFS+ folds | - |
+| ACLs | partial: the ACL is an extended attribute, readable raw and not interpreted | - |
+| Encryption | n/a: FileVault 2 is Core Storage (atlas-corestorage) | n/a |
+| Create | - | generated images (`release:HFS+ (HFSX, journaled)`) |
+| Rename and move | - | generated images (`release:HFS+ (HFSX, journaled)`) |
+| Remove | - | generated images (`release:HFS+ (HFSX, journaled)`) |
+| Overwrite | - | generated images (`release:HFS+ (HFSX, journaled)`) |
+| Check | - | generated images (`release:HFS+ (HFSX, journaled)`): fsck.hfsplus -fn; Linux fsck does not replay a journal |
+| Crash safety | - | generated images (`release:HFS+ (HFSX, journaled)`) |
+| Verify after write | - | not supported: built in Y5 A2 |
+| Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
+
+Limits and unsupported features:
+
+- A volume inside an HFS wrapper, and a volume that needs First Aid, are read and not written.
+
+Names: up to 255 UTF-16 units, UTF-16, decomposed form on disk; refused: colon is stored as a slash.
+
+### APFS
+
+**APFS** (filesystem)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | generated images (`release:APFS`) | - |
+| Read data | generated images (`release:APFS`) | - |
+| Snapshots | implemented: opened as read-only views | generated images (`release:APFS`) |
+| Clones | implemented: cloned extents | generated images (`release:APFS`) |
+| Sparse files | implemented | - |
+| Compression | implemented: decmpfs through atlas-hfsplus | - |
+| Encryption | implemented: software encryption: password or recovery key; Secure Enclave keys are reported unreadable | generated images (`release:APFS Encrypted`): judged by our check and libfsapfs; no outside checker can exist |
+| Case folding | implemented: case-sensitive and case-insensitive volumes | - |
+| Extended attributes | implemented | - |
+| Multi-device | not supported: Fusion Drive containers (lane W) | - |
+| Create | - | generated images (`release:APFS`): apfsck silent; Apple's own check has not run |
+| Rename and move | - | generated images (`release:APFS`) |
+| Remove | - | generated images (`release:APFS`) |
+| Overwrite | - | generated images (`release:APFS`) |
+| Hard links | - | generated images (`release:APFS`) |
+| Check | - | generated images (`release:APFS`) |
+| Crash safety | - | generated images (`release:APFS`): every prefix of the write log |
+| Verify after write | - | not supported: built in Y5 A2 |
+| Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
+
+Limits and unsupported features:
+
+- One writer serves every volume of a container (mount_apfs_writable); a single volume is not opened alone.
+- The write path has never met a Mac: Apple's check is a hand-check.
+
+### NTFS
+
+**NTFS** (filesystem)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | real images (`release:NTFS`): Windows-made base volumes | - |
+| Read data | real images (`release:NTFS`) | - |
+| Compression | implemented: LZNT1 | - |
+| Alternate data streams | implemented: read as extended attributes | partial: lane N audits create and remove of streams |
+| Symbolic links | implemented: reported as stored, never followed | - |
+| Hard links | implemented | - |
+| ACLs | partial: raw security descriptors through FileSystem::security; not interpreted (lane N audits) | partial: set_security exists; the audit decides which operations keep descriptors right (lane N) |
+| Encryption | not supported: EFS files report Unsupported | - |
+| Journal | not supported: $LogFile is not replayed (lane N, P1) | not supported: $LogFile is not written (lane N) |
+| Create | - | real devices (`release:NTFS`): on Windows, proven on a real device (Julian) |
+| Rename and move | - | real devices (`release:NTFS`): on Windows, proven on a real device (Julian) |
+| Remove | - | real devices (`release:NTFS`): on Windows, proven on a real device (Julian) |
+| Overwrite | - | real devices (`release:NTFS`): on Windows, proven on a real device (Julian) |
+| Check | - | real images (`release:NTFS`): Windows chkdsk after its own replay; ntfsfix -n |
+| Crash safety | - | partial (`release:NTFS`): 25 cuts on a Windows-made base: chkdsk clean on 9, the other 16 clean after chkdsk /f /x (the $MFTMirr lags the $MFT) |
+| Verify after write | - | not supported: built in Y5 A2; on by default except NTFS on Windows |
+| Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
+
+Names: up to 255 UTF-16 units, UTF-16, case-insensitive through $UpCase; refused: NUL, slash, backslash, colon, and the Windows device names.
+
+### FAT12, FAT16 and FAT32
+
+**FAT12, FAT16 and FAT32** (filesystem)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | real images (`release:FAT12`, `release:FAT16`, `release:FAT32`) | - |
+| Read data | real images (`release:FAT12`, `release:FAT16`, `release:FAT32`) | - |
+| Journal | n/a | n/a |
+| ACLs | n/a | n/a |
+| Extended attributes | n/a | n/a |
+| Hard links | n/a | n/a |
+| Symbolic links | n/a | n/a |
+| Compression | n/a | n/a |
+| Create | - | real images (`release:FAT12`, `release:FAT16`, `release:FAT32`): fsck.fat and Windows chkdsk |
+| Rename and move | - | real images (`release:FAT12`, `release:FAT16`, `release:FAT32`) |
+| Remove | - | real images (`release:FAT12`, `release:FAT16`, `release:FAT32`) |
+| Overwrite | - | real images (`release:FAT12`, `release:FAT16`, `release:FAT32`) |
+| Times, mode, owner | - | real images (`release:FAT12`, `release:FAT16`, `release:FAT32`): attributes and times |
+| Check | - | real images (`release:FAT12`, `release:FAT16`, `release:FAT32`) |
+| Crash safety | - | real images (`release:FAT12`, `release:FAT16`, `release:FAT32`): leftovers a cut makes are put right by the checkers' own repair |
+| Verify after write | - | not supported: built in Y5 A2 |
+| Repair inside a write | - | not supported: lost clusters, stale FSInfo (lane M) |
+
+Limits and unsupported features:
+
+- Names get Windows-style 8.3 aliases and NT case bits; volumes without long names are not refused yet (Q4 adds the check).
+
+Names: up to 255 UTF-16 units, UTF-16 long names plus an OEM code page 437 8.3 alias; refused: control characters and \ / : * ? " < > |.
+
+### exFAT
+
+**exFAT** (filesystem)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | real images (`release:exFAT`) | - |
+| Read data | real images (`release:exFAT`) | - |
+| Journal | n/a: TexFAT is not used | n/a |
+| ACLs | n/a | n/a |
+| Hard links | n/a | n/a |
+| Symbolic links | n/a | n/a |
+| Compression | n/a | n/a |
+| Create | - | real images (`release:exFAT`): fsck.exfat and Windows chkdsk |
+| Rename and move | - | real images (`release:exFAT`) |
+| Remove | - | real images (`release:exFAT`) |
+| Overwrite | - | real images (`release:exFAT`) |
+| Check | - | real images (`release:exFAT`) |
+| Crash safety | - | real images (`release:exFAT`): a lost cluster is put right by chkdsk /f |
+| Verify after write | - | not supported: built in Y5 A2 |
+| Repair inside a write | - | not supported: lost clusters, bitmap mismatch (lane M) |
+
+Names: up to 255 UTF-16 units, UTF-16, folded by the volume's up-case table; refused: control characters and the characters Windows refuses.
+
+### ext2, ext3 and ext4
+
+**ext2, ext3 and ext4** (filesystem)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | generated images (`release:ext2`, `release:ext3`, `release:ext4`) | - |
+| Read data | generated images (`release:ext2`, `release:ext3`, `release:ext4`) | - |
+| Journal | generated images (`release:ext3`): JBD2 replay in memory (checksums v2 and v3, revokes) | generated images (`release:ext3`): every journaled cut passes e2fsck -fn after replay |
+| Extended attributes | implemented | generated images (`release:ext4`) |
+| Symbolic links | implemented | - |
+| Hard links | implemented | generated images (`release:ext4`) |
+| Sparse files | implemented | - |
+| Case folding | implemented: casefold folders | - |
+| ACLs | partial: POSIX ACLs are extended attributes, readable raw | - |
+| Compression | n/a | n/a |
+| Encryption | not supported: fscrypt folders are not opened | - |
+| Create | - | generated images (`release:ext2`, `release:ext3`, `release:ext4`): e2fsck -fn and the kernel |
+| Rename and move | - | generated images (`release:ext2`, `release:ext3`, `release:ext4`) |
+| Remove | - | generated images (`release:ext2`, `release:ext3`, `release:ext4`) |
+| Overwrite | - | generated images (`release:ext2`, `release:ext3`, `release:ext4`) |
+| Check | - | generated images (`release:ext4`) |
+| Crash safety | - | partial (`release:ext2`, `release:ext3`, `release:ext4`): a torn write of the 1 KiB superblock on a one-group volume has no backup and cannot be repaired (as for the kernel) |
+| Verify after write | - | not supported: built in Y5 A2 |
+| Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
+
+Limits and unsupported features:
+
+- e2fsck has been run on test images only, not on real disks.
+
+### XFS
+
+**XFS** (filesystem)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | generated images (`release:XFS`) | - |
+| Read data | generated images (`release:XFS`) | - |
+| Journal | not supported: mount() does not replay the log; a volume that was not unmounted cleanly may show the state before its last changes | generated images (`release:XFS`): every operation is one logged transaction; the writer replays what it logged itself |
+| Extended attributes | not supported: extended attributes are not read by the read-only mount | generated images (`release:XFS`) |
+| ACLs | n/a: POSIX ACLs are extended attributes | n/a |
+| Compression | n/a | n/a |
+| Encryption | not supported | - |
+| Create | - | generated images (`release:XFS`): xfs_repair -n and the kernel mount |
+| Rename and move | - | generated images (`release:XFS`) |
+| Remove | - | generated images (`release:XFS`) |
+| Overwrite | - | generated images (`release:XFS`) |
+| Hard links | - | generated images (`release:XFS`) |
+| Symbolic links | - | generated images (`release:XFS`) |
+| Times, mode, owner | - | generated images (`release:XFS`) |
+| Check | - | generated images (`release:XFS`) |
+| Crash safety | - | generated images (`release:XFS`): 144 kernel-replayed cut images |
+| Verify after write | - | not supported: built in Y5 A2 |
+| Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
+
+Limits and unsupported features:
+
+- Writing opens version 5 volumes without quotas, a realtime section or an external log; the others stay read-only.
+- Realtime files, the free-space map and the metadata directory feature of the newest kernels are not supported.
+
+### Btrfs
+
+**Btrfs** (filesystem)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | generated images (`release:Btrfs`) | - |
+| Read data | generated images (`release:Btrfs`) | - |
+| Compression | generated images (`release:Btrfs compressed`): zlib, LZO, zstd | generated images (`release:Btrfs compressed`) |
+| Snapshots | partial: subvolumes and snapshots are folders of the default subvolume; no snapshot list or read-only view | - |
+| Extended attributes | not supported: reading extended attributes | - |
+| Multi-device | not supported: one device only; RAID0, RAID5, RAID6, RAID10 profiles | - |
+| Journal | not supported: log tree replay: a volume not unmounted cleanly may show the state before its last changes | - |
+| Encryption | not supported | - |
+| ACLs | n/a: POSIX ACLs are extended attributes | n/a |
+| Create | - | generated images (`release:Btrfs`): btrfs check and the kernel mount |
+| Rename and move | - | generated images (`release:Btrfs`) |
+| Remove | - | generated images (`release:Btrfs`) |
+| Overwrite | - | generated images (`release:Btrfs`) |
+| Check | - | generated images (`release:Btrfs`) |
+| Crash safety | - | generated images (`release:Btrfs`): every cut checks clean |
+| Verify after write | - | not supported: built in Y5 A2 |
+| Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
+
+### F2FS
+
+**F2FS** (filesystem)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | generated images (`release:F2FS`) | - |
+| Read data | generated images (`release:F2FS`) | - |
+| Compression | generated images (`release:F2FS compressed`): LZO, LZ4, zstd, LZO-RLE clusters | generated images (`release:F2FS compressed`) |
+| Case folding | generated images (`release:F2FS`): casefold folders, hashed by their fold | generated images (`release:F2FS compressed`) |
+| Extended attributes | implemented | - |
+| Symbolic links | implemented | - |
+| Hard links | implemented | - |
+| Sparse files | implemented | - |
+| Encryption | not supported: encrypted files do not open; names list as base64 | - |
+| ACLs | n/a | n/a |
+| Create | - | generated images (`release:F2FS`): fsck.f2fs and the kernel mount |
+| Rename and move | - | generated images (`release:F2FS`) |
+| Remove | - | generated images (`release:F2FS`) |
+| Overwrite | - | generated images (`release:F2FS`) |
+| Check | - | generated images (`release:F2FS`) |
+| Crash safety | - | partial (`release:F2FS`): 140 old cut images judged by fsck exit code only; the stricter gate ran on 27 images and the casefold cuts |
+| Multi-device | - | not supported: several devices stay read-only |
+| Verify after write | - | not supported: built in Y5 A2 |
+| Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
+
+Limits and unsupported features:
+
+- Volumes the kernel did not unmount, casefold folders of another Unicode table, encrypted and released-compressed files, and zoned volumes stay read-only.
+
+### UDF
+
+**UDF** (filesystem)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | generated images (`release:UDF (in place)`) | - |
+| Read data | generated images (`release:UDF (in place)`) | - |
+| Sparse files | implemented | - |
+| Symbolic links | implemented | - |
+| Write-once media (VAT) | generated images (`release:UDF VAT and sparable`) | - |
+| Sparable media | generated images (`release:UDF VAT and sparable`): CD-RW and DVD-RW | - |
+| Journal | n/a | n/a |
+| Compression | n/a | n/a |
+| Create | - | generated images (`release:UDF (in place)`): kernel mount, udfinfo and Windows chkdsk |
+| Rename and move | - | partial (`release:UDF (in place)`): a power cut during a rename or move can leave the file under both names |
+| Remove | - | generated images (`release:UDF (in place)`) |
+| Overwrite | - | generated images (`release:UDF (in place)`) |
+| Append to write-once media | - | generated images (`release:UDF VAT and sparable`): on an emulated drive; a real burner is a hand-check |
+| Check | - | generated images (`release:UDF (in place)`) |
+| Crash safety | - | partial (`release:UDF (in place)`, `release:UDF VAT and sparable`): replay is the documented first write; see the rename caveat |
+| Verify after write | - | not supported: built in Y5 A2 |
+| Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
+
+Limits and unsupported features:
+
+- In-place writing is for rewritable media and images; write-once volumes, strategy 4096 and a volume another system left open are read-only for it.
+
+### ISO 9660
+
+**ISO 9660** (filesystem)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | implemented: Joliet and Rock Ridge picked automatically | - |
+| Read data | implemented | - |
+| Symbolic links | implemented: Rock Ridge | - |
+| Times, mode, owner | implemented: Rock Ridge modes, owners and times | - |
+| Journal | n/a | n/a |
+| Compression | n/a | n/a |
+| Create | - | not supported: an ISO image is authored whole (see atlas-optical); there is no in-place writer |
+
+### SquashFS 4
+
+**SquashFS 4** (filesystem)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | implemented | - |
+| Read data | implemented | - |
+| Compression | implemented: gzip, lzma, lzo, xz, lz4, zstd | - |
+| Extended attributes | implemented | - |
+| Symbolic links | implemented | - |
+| Times, mode, owner | implemented | - |
+| Journal | n/a | n/a |
+| Encryption | n/a | n/a |
+| Create | - | generated images (`release:SquashFS and cramfs rebuild`): the image is rebuilt whole and swapped in (Apply); there is no in-place write |
+| Rename and move | - | generated images (`release:SquashFS and cramfs rebuild`) |
+| Remove | - | generated images (`release:SquashFS and cramfs rebuild`) |
+| Overwrite | - | generated images (`release:SquashFS and cramfs rebuild`) |
+| Crash safety | - | generated images (`release:SquashFS and cramfs rebuild`): the original stays byte-identical until the swap; cuts are sampled every 37th byte |
+| Verify after write | - | not supported: built in Y5 A2 |
+
+Limits and unsupported features:
+
+- Versions before 4.0 and images with a compressed compressor-options block are not read.
+
+### cramfs
+
+**cramfs** (filesystem)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | implemented: both byte orders, padded form | - |
+| Read data | implemented | - |
+| Compression | implemented | - |
+| Symbolic links | implemented | - |
+| Times, mode, owner | implemented: no timestamps: the format has none | - |
+| Journal | n/a | n/a |
+| Extended attributes | n/a | n/a |
+| Hard links | n/a | n/a |
+| Create | - | generated images (`release:SquashFS and cramfs rebuild`): the image is rebuilt whole and swapped in (Apply) |
+| Rename and move | - | generated images (`release:SquashFS and cramfs rebuild`) |
+| Remove | - | generated images (`release:SquashFS and cramfs rebuild`) |
+| Overwrite | - | generated images (`release:SquashFS and cramfs rebuild`) |
+| Crash safety | - | generated images (`release:SquashFS and cramfs rebuild`): cuts are sampled every 61st byte |
+| Verify after write | - | not supported: built in Y5 A2 |
+
+Limits and unsupported features:
+
+- Images over 256 MiB with shifted offsets and execute-in-place pointers are not read; the encoder refuses a file over 16 MiB and a name over 252 bytes.
+
+### littlefs 2
+
+**littlefs 2** (filesystem)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | generated images (`release:littlefs`): littlefs-python mounts and compares 472 images | - |
+| Read data | generated images (`release:littlefs`) | - |
+| Extended attributes | implemented: user attributes | generated images (`release:littlefs`) |
+| Journal | n/a: commit logs are the format itself | n/a |
+| ACLs | n/a | n/a |
+| Hard links | n/a | n/a |
+| Create | - | generated images (`release:littlefs`) |
+| Rename and move | - | generated images (`release:littlefs`) |
+| Remove | - | generated images (`release:littlefs`) |
+| Overwrite | - | generated images (`release:littlefs`) |
+| Check | - | generated images (`release:littlefs`) |
+| Crash safety | - | generated images (`release:littlefs`): every pair is written whole to its older block |
+| Verify after write | - | not supported: built in Y5 A2 |
+
+Limits and unsupported features:
+
+- littlefs-python has read the images of test volumes, not those of real devices.
+
+### Amiga OFS and FFS
+
+**Amiga OFS and FFS** (filesystem)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | generated images (`release:AFFS`) | - |
+| Read data | generated images (`release:AFFS`) | - |
+| Hard links | partial: listed as other entries and not opened | not supported: refused (Julian, 2026-12-13) |
+| Extended attributes | implemented: the file comment as affs.comment | - |
+| Journal | n/a | n/a |
+| Create | - | generated images (`release:AFFS`): xdftool fsck, unpack and fstool |
+| Rename and move | - | generated images (`release:AFFS`) |
+| Remove | - | generated images (`release:AFFS`) |
+| Overwrite | - | generated images (`release:AFFS`) |
+| Check | - | generated images (`release:AFFS`) |
+| Crash safety | - | generated images (`release:AFFS`): a leaked block at worst, put right by the next writable mount |
+| Verify after write | - | not supported: built in Y5 A2 |
+
+Limits and unsupported features:
+
+- Directory caches (DOS\4, DOS\5) and block sizes over 512 bytes are refused for writing.
+
+### LUKS1 and LUKS2
+
+**LUKS1 and LUKS2** (layer)
+
+| Feature | Read | Write |
+|---|---|---|
+| Password unlock | generated images (`release:LUKS`): cryptsetup opens the same images | - |
+| Encryption | generated images (`release:LUKS`): AES-XTS and AES-CBC | - |
+| Overwrite | - | generated images (`release:LUKS`): the inner filesystem is written through |
+| Crash safety | - | generated images (`release:LUKS`): 4,251 cuts |
+| Create new | - | not supported: making a LUKS volume is disk management (P4) |
+
+### BitLocker
+
+**BitLocker** (layer)
+
+| Feature | Read | Write |
+|---|---|---|
+| Password unlock | real images (`release:BitLocker To Go`): Windows opens the same volumes | - |
+| Recovery key or key file | implemented: recovery password | - |
+| Encryption | implemented: AES-XTS and AES-CBC | - |
+| TPM and key-file protectors | not supported | - |
+| Overwrite | - | real images (`release:BitLocker To Go`): exFAT, FAT32 and NTFS inside; Windows chkdsk clean |
+| Crash safety | - | real images (`release:BitLocker To Go`): after the documented chkdsk /f /x replay |
+| Create new | - | not supported: encrypting a volume is disk management (P4) |
+
+### VeraCrypt and TrueCrypt
+
+**VeraCrypt and TrueCrypt** (layer)
+
+| Feature | Read | Write |
+|---|---|---|
+| Password unlock | generated images (`release:VeraCrypt`): veracrypt --mount opens the same containers | - |
+| Encryption | generated images (`release:VeraCrypt`): five hashes, cascades, hidden volumes | - |
+| System-encrypted drives | generated images (`release:VeraCrypt system`) | generated images (`release:VeraCrypt system`): 345 cuts, all clean |
+| Serpent and Twofish TrueCrypt | partial: read back only; no outside check | - |
+| Overwrite | - | generated images (`release:VeraCrypt`): 23 containers written and opened by VeraCrypt |
+| Crash safety | - | generated images (`release:VeraCrypt`): 1,483 cuts |
+| Create new | - | not supported: creating a container is disk management (P4) |
+
+Limits and unsupported features:
+
+- Fuzz inputs are at most 11 bytes, bound by key derivation.
+
+### Core Storage
+
+**Core Storage** (layer)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | generated images (`release:CoreStorage HFS+`) | - |
+| Password unlock | implemented: FileVault 2 | - |
+| Encryption | implemented | - |
+| Multi-device | not supported: Fusion Drive (lane W) | - |
+| Overwrite | - | generated images (`release:CoreStorage HFS+`): HFS+ inside |
+| Crash safety | - | generated images (`release:CoreStorage HFS+`): 330 and 126 cuts |
+| Writes into unmapped space | - | not supported: refused by decision (Julian e1214121156f96) |
+
+### Apple disk images (UDIF .dmg)
+
+**Apple disk images (UDIF .dmg)** (image)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | generated images (`release:DMG (compressed)`) | - |
+| Image compression | implemented: zlib, bzip2, LZFSE, LZMA, ADC | partial (`release:DMG (compressed)`): written images are tested as zlib only |
+| Encryption | not supported: encrypted .dmg files | - |
+| Overwrite | - | generated images (`release:DMG (compressed)`): HFS+ inside a zlib image |
+| Crash safety | - | generated images (`release:DMG (compressed)`) |
+
+Limits and unsupported features:
+
+- hdiutil on a Mac has not run on a saved image (hand-check).
+
+### Apple sparse bundles and sparse images
+
+**Apple sparse bundles and sparse images** (image)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | generated images (`release:sparse bundle`, `release:sparse image`) | - |
+| Dynamic image | generated images (`release:sparse bundle`, `release:sparse image`) | - |
+| Overwrite | - | generated images (`release:sparse bundle`, `release:sparse image`) |
+| Crash safety | - | generated images (`release:sparse bundle`, `release:sparse image`) |
+
+Limits and unsupported features:
+
+- A sparse image with a single header only; larger disks are refused.
+
+### DiskCopy 4.2
+
+**DiskCopy 4.2** (image)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | implemented | - |
+
+### VHD and VHDX
+
+**VHD and VHDX** (image)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | implemented: fixed, dynamic and differencing | - |
+| Dynamic image | implemented | - |
+| Overwrite | - | partial: fixed VHD through the raw path; dynamic and differencing images are read-only |
+
+### VMware VMDK
+
+**VMware VMDK** (image)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | implemented: monolithic sparse, stream-optimized, descriptor-based | - |
+| Dynamic image | implemented | - |
+
+### VirtualBox VDI
+
+**VirtualBox VDI** (image)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | implemented: dynamic and fixed | - |
+| Dynamic image | implemented | - |
+
+### QEMU qcow2
+
+**QEMU qcow2** (image)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | generated images (`release:qcow2`) | - |
+| Dynamic image | generated images (`release:qcow2`) | - |
+| Overwrite | - | generated images (`release:qcow2`): qemu-img check: no corruption |
+| Crash safety | - | partial (`release:qcow2`): qemu-img check reports leaks only after cuts (exit 3), as qemu's own writers do |
+
+### Archives (ZIP, TAR, 7z, RAR)
+
+**Archives (ZIP, TAR, 7z, RAR)** (archive)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | implemented: ZIP, TAR and 7z; RAR through libarchive | - |
+| Create | - | partial: creation exists in part (crates/lib/src/archive/write.rs): lane R finds out what, then builds ZIP, 7z and TAR |
+
+### GPT, MBR and Apple Partition Map
+
+**GPT, MBR and Apple Partition Map** (partition map)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | implemented: damage is reported, not hidden | - |
+| Hybrid and protective maps | implemented | - |
+
+Limits and unsupported features:
+
+- Writing partition tables is general disk management and is out of Y5 (P4).
+
+### Optical drives and burning
+
+**Optical drives and burning** (layer)
+
+| Feature | Read | Write |
+|---|---|---|
+| Read discs through a drive | implemented | - |
+| Burn on an emulated drive | - | generated images (`release:burning (emulated drive)`): CD-RW, DVD-RW, DVD+RW, BD-RE and the write-once media |
+| Burn on a real drive | - | not supported: a real burner is a hand-check (no burner to test on) |
+
+### LVM2
+
+**LVM2** (layer)
+
+Not supported yet.
+
+Limits and unsupported features:
+
+- Planned: lane V (Y5). Starting point: the Linux device code in io/device.
+
+### Linux MD RAID
+
+**Linux MD RAID** (layer)
+
+Not supported yet.
+
+Limits and unsupported features:
+
+- Planned: lane V (Y5).
+
+### ZFS
+
+**ZFS** (filesystem)
+
+Not supported yet.
+
+Limits and unsupported features:
+
+- Planned: pool and vdev discovery only, lane V (Y5); the filesystem is a P3 study (A5).
+
+### Windows Storage Spaces
+
+**Windows Storage Spaces** (layer)
+
+Not supported yet.
+
+Limits and unsupported features:
+
+- Planned: lane W (Y5).
+
+### Windows Dynamic Disks (LDM)
+
+**Windows Dynamic Disks (LDM)** (layer)
+
+Not supported yet.
+
+Limits and unsupported features:
+
+- Planned: lane W (Y5).
+
+### Fusion Drive
+
+**Fusion Drive** (layer)
+
+Not supported yet.
+
+Limits and unsupported features:
+
+- Planned: APFS multi-device containers and Core Storage Fusion, lane W (Y5).
+
+### Macintosh File System (MFS)
+
+**Macintosh File System (MFS)** (filesystem)
+
+Not supported yet.
+
+Limits and unsupported features:
+
+- The probe names it; there is no reader.
+
+### ReFS
+
+**ReFS** (filesystem)
+
+Not supported yet.
+
+Limits and unsupported features:
+
+- P3 scope study only (A5).
+
+### UFS and UFS2
+
+**UFS and UFS2** (filesystem)
+
+Not supported yet.
+
+Limits and unsupported features:
+
+- P3 scope study only (A5).
+
+### bcachefs
+
+**bcachefs** (filesystem)
+
+Not supported yet.
+
+Limits and unsupported features:
+
+- P3 scope study only (A5).
+
+### NILFS2
+
+**NILFS2** (filesystem)
+
+Not supported yet.
+
+Limits and unsupported features:
+
+- P3 scope study only (A5).
+
+### JFS
+
+**JFS** (filesystem)
+
+Not supported yet.
+
+Limits and unsupported features:
+
+- P3 scope study only (A5).
+
+### BeFS
+
+**BeFS** (filesystem)
+
+Not supported yet.
+
+Limits and unsupported features:
+
+- P3 scope study only (A5).
+
+### HAMMER2
+
+**HAMMER2** (filesystem)
+
+Not supported yet.
+
+Limits and unsupported features:
+
+- P3 scope study only (A5).
+
+### WIM
+
+**WIM** (archive)
+
+Not supported yet.
+
+Limits and unsupported features:
+
+- Planned: lane R (Y5).
+
+### EROFS
+
+**EROFS** (filesystem)
+
+Not supported yet.
+
+Limits and unsupported features:
+
+- Planned: lane R (Y5).
+
+### Android sparse images
+
+**Android sparse images** (image)
+
+Not supported yet.
+
+Limits and unsupported features:
+
+- Planned: lane R (Y5).
+
+## Gaps
+
+Cells where the format has the feature and the crate lacks it or does it in part.
+
+- HFS (classic) write Crash safety: partial (`release:HFS`): 168 crash cuts: 153 repair with fsck.hfs -fy, 15 do not; Julian accepted it (e1214144610ea3)
+- HFS (classic) write Verify after write: not supported: built in Y5 A2
+- HFS (classic) write Repair inside a write: not supported: contract in Y5 A1, engine work later
+- HFS+ and HFSX read ACLs: partial: the ACL is an extended attribute, readable raw and not interpreted
+- HFS+ and HFSX write Verify after write: not supported: built in Y5 A2
+- HFS+ and HFSX write Repair inside a write: not supported: contract in Y5 A1, engine work later
+- APFS read Multi-device: not supported: Fusion Drive containers (lane W)
+- APFS write Verify after write: not supported: built in Y5 A2
+- APFS write Repair inside a write: not supported: contract in Y5 A1, engine work later
+- NTFS read ACLs: partial: raw security descriptors through FileSystem::security; not interpreted (lane N audits)
+- NTFS read Encryption: not supported: EFS files report Unsupported
+- NTFS read Journal: not supported: $LogFile is not replayed (lane N, P1)
+- NTFS write Crash safety: partial (`release:NTFS`): 25 cuts on a Windows-made base: chkdsk clean on 9, the other 16 clean after chkdsk /f /x (the $MFTMirr lags the $MFT)
+- NTFS write ACLs: partial: set_security exists; the audit decides which operations keep descriptors right (lane N)
+- NTFS write Alternate data streams: partial: lane N audits create and remove of streams
+- NTFS write Journal: not supported: $LogFile is not written (lane N)
+- NTFS write Verify after write: not supported: built in Y5 A2; on by default except NTFS on Windows
+- NTFS write Repair inside a write: not supported: contract in Y5 A1, engine work later
+- FAT12, FAT16 and FAT32 write Verify after write: not supported: built in Y5 A2
+- FAT12, FAT16 and FAT32 write Repair inside a write: not supported: lost clusters, stale FSInfo (lane M)
+- exFAT write Verify after write: not supported: built in Y5 A2
+- exFAT write Repair inside a write: not supported: lost clusters, bitmap mismatch (lane M)
+- ext2, ext3 and ext4 read ACLs: partial: POSIX ACLs are extended attributes, readable raw
+- ext2, ext3 and ext4 read Encryption: not supported: fscrypt folders are not opened
+- ext2, ext3 and ext4 write Crash safety: partial (`release:ext2`, `release:ext3`, `release:ext4`): a torn write of the 1 KiB superblock on a one-group volume has no backup and cannot be repaired (as for the kernel)
+- ext2, ext3 and ext4 write Verify after write: not supported: built in Y5 A2
+- ext2, ext3 and ext4 write Repair inside a write: not supported: contract in Y5 A1, engine work later
+- XFS read Journal: not supported: mount() does not replay the log; a volume that was not unmounted cleanly may show the state before its last changes
+- XFS read Extended attributes: not supported: extended attributes are not read by the read-only mount
+- XFS read Encryption: not supported
+- XFS write Verify after write: not supported: built in Y5 A2
+- XFS write Repair inside a write: not supported: contract in Y5 A1, engine work later
+- Btrfs read Snapshots: partial: subvolumes and snapshots are folders of the default subvolume; no snapshot list or read-only view
+- Btrfs read Extended attributes: not supported: reading extended attributes
+- Btrfs read Multi-device: not supported: one device only; RAID0, RAID5, RAID6, RAID10 profiles
+- Btrfs read Journal: not supported: log tree replay: a volume not unmounted cleanly may show the state before its last changes
+- Btrfs read Encryption: not supported
+- Btrfs write Verify after write: not supported: built in Y5 A2
+- Btrfs write Repair inside a write: not supported: contract in Y5 A1, engine work later
+- F2FS read Encryption: not supported: encrypted files do not open; names list as base64
+- F2FS write Crash safety: partial (`release:F2FS`): 140 old cut images judged by fsck exit code only; the stricter gate ran on 27 images and the casefold cuts
+- F2FS write Multi-device: not supported: several devices stay read-only
+- F2FS write Verify after write: not supported: built in Y5 A2
+- F2FS write Repair inside a write: not supported: contract in Y5 A1, engine work later
+- UDF write Rename and move: partial (`release:UDF (in place)`): a power cut during a rename or move can leave the file under both names
+- UDF write Crash safety: partial (`release:UDF (in place)`, `release:UDF VAT and sparable`): replay is the documented first write; see the rename caveat
+- UDF write Verify after write: not supported: built in Y5 A2
+- UDF write Repair inside a write: not supported: contract in Y5 A1, engine work later
+- ISO 9660 write Create: not supported: an ISO image is authored whole (see atlas-optical); there is no in-place writer
+- SquashFS 4 write Verify after write: not supported: built in Y5 A2
+- cramfs write Verify after write: not supported: built in Y5 A2
+- littlefs 2 write Verify after write: not supported: built in Y5 A2
+- Amiga OFS and FFS read Hard links: partial: listed as other entries and not opened
+- Amiga OFS and FFS write Hard links: not supported: refused (Julian, 2026-12-13)
+- Amiga OFS and FFS write Verify after write: not supported: built in Y5 A2
+- LUKS1 and LUKS2 write Create new: not supported: making a LUKS volume is disk management (P4)
+- BitLocker read TPM and key-file protectors: not supported
+- BitLocker write Create new: not supported: encrypting a volume is disk management (P4)
+- VeraCrypt and TrueCrypt read Serpent and Twofish TrueCrypt: partial: read back only; no outside check
+- VeraCrypt and TrueCrypt write Create new: not supported: creating a container is disk management (P4)
+- Core Storage read Multi-device: not supported: Fusion Drive (lane W)
+- Core Storage write Writes into unmapped space: not supported: refused by decision (Julian e1214121156f96)
+- Apple disk images (UDIF .dmg) read Encryption: not supported: encrypted .dmg files
+- Apple disk images (UDIF .dmg) write Image compression: partial (`release:DMG (compressed)`): written images are tested as zlib only
+- VHD and VHDX write Overwrite: partial: fixed VHD through the raw path; dynamic and differencing images are read-only
+- QEMU qcow2 write Crash safety: partial (`release:qcow2`): qemu-img check reports leaks only after cuts (exit 3), as qemu's own writers do
+- Archives (ZIP, TAR, 7z, RAR) write Create: partial: creation exists in part (crates/lib/src/archive/write.rs): lane R finds out what, then builds ZIP, 7z and TAR
+- Optical drives and burning write Burn on a real drive: not supported: a real burner is a hand-check (no burner to test on)

@@ -46,6 +46,7 @@ mod bin_windows_tests;
 mod bin_xfs_tests;
 #[cfg(test)]
 mod bin_y4_tests;
+pub mod capabilities;
 pub use atlas_affs as affs;
 pub use atlas_btrfs as btrfs;
 pub use atlas_cramfs as cramfs;
