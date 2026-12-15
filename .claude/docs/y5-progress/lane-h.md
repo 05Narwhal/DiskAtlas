@@ -21,9 +21,12 @@
 
 **Dependencies (recorded, not added):** `quinn` 0.11.12 and `rustls` 0.23 are already in the app's lock; crypto provider **`ring`** (Apache-2.0 AND ISC, already in the lock, GPL-compatible; `aws-lc-rs` is also compatible but a second C build); **`rcgen` replaces `ed25519-dalek`** (the identity key is the certificate key); `blake3` 1.8.7, `mdns-sd` 0.23.0 (Apache-2.0 OR MIT). The 18-month release check is for the session that adds each (H1, H2). `atlas-casefold` is the one dependency in use.
 
-**Open.** Nothing missing or unverified in H0.
-- Fuzz target `frames` run in WSL (Kali, nightly, cargo-fuzz 0.13.2) on 2026-12-15: 1,101,112 runs in 121 s from the generated seeds, no crash, no artifacts. Longer runs belong to the crate's later units, which add targets of their own.
-- Carried forward, not H0 gaps (design work scheduled for later units): `missing: journal parser and its fuzz target, Resume frame (type 8 to 15), release-date check of each crate added -> H1`; `missing: PairCommit and PairReveal frames (type 16 to 31) -> H2`; `unverified: nothing pushed or published, by rule -> Z`.
+**Fuzz run:** target `frames` ran in WSL (Kali, nightly, cargo-fuzz 0.13.2) on 2026-12-15: 1,101,112 runs in 121 s from the generated seeds, no crash, no artifacts.
+
+**Open.**
+- missing: journal parser and its fuzz target, `Resume` frame (type 8 to 15), release-date check of each crate added -> H1
+- missing: `PairCommit` and `PairReveal` frames (type 16 to 31) -> H2
+- unverified: nothing pushed or published, by rule -> Z
 
 ```
 NEXT: H1
