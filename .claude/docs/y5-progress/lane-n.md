@@ -28,6 +28,6 @@
 
 ## From A2 (2026-12-15): replay and detect
 
-- unverified: APFS refuses an unclean container (`atlas-apfs write/tx.rs:267, 275, 280, 924`); no test found
-- unverified: NTFS refuses a `$LogFile` that is not clean and a hibernated volume (`atlas-ntfs write/volume.rs:238`), without replay (N1)
+- unverified: APFS refuses an unclean container (`atlas-apfs write/tx.rs:267, 275, 280, 924`); no test found -> N5
+- unverified: NTFS refuses a `$LogFile` that is not clean and a hibernated volume (`atlas-ntfs write/volume.rs:238`), without replay (N1); no test of the refusal -> N1
 - unverified: HFS refuses (`atlas-hfs write.rs:1457`, test `write_tests.rs:182`); HFS+ replays its journal and refuses a dirty one (`atlas-hfsplus write.rs:2068`, test `journal_write_tests.rs:1028`)

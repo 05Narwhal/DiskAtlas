@@ -135,7 +135,7 @@ What exists already (the lead's audit, 2026-12-14; A1 checks it): every writer h
 | A3 | **P5 review**: `atlas-fs-core/docs/api-review.md` on a common ACL form, hard links, volume identity, health and state, structured diagnostics, a write transaction, async I/O and consistent errors: what to add, what to leave per format, in what order; one question to Julian (which to build in Y5) | A | medium |
 | A4 | **The P5 additions Julian accepts** from A3, with each filesystem crate updated by its owning lane (a unit added to that lane) or by A for the crates A owns | A | high |
 | A5 | **P3 scope study**: ZFS, ReFS, UFS/UFS2, bcachefs, NILFS2, JFS, BeFS, HAMMER2: public specifications and clean-room sources, size of the work, test oracles in WSL, practical value, a recommended order and what a first read-only step would be; `.claude/docs/y6-scope.md`; one question to Julian (the order). Nothing is built | | medium |
-| A6 | **A2 findings, the repairs** (added by A2, 2026-12-15): verify-after-write for the SquashFS and cramfs rebuild path (the rebuilt image read back after Apply; the copy into the pending overlay cannot be); a test per writer A owns that a dirty or unreplayed write mount is refused (littlefs, AFFS; the other formats' refusals and tests are listed in `lane-l.md`, `lane-m.md` and `lane-n.md`); one rule for `open()` on a symlink (SquashFS and the archives give no data stream, other formats the target); the archives report owner 0 where nothing is stored (with lane R); the veracrypt fuzz seeds that reach the unlock path; more `test:` proofs for the cells A owns | A | high |
+| A6 | **A2 findings, the repairs** (added by A2, 2026-12-15): verify-after-write for the SquashFS and cramfs rebuild path (the rebuilt image read back after Apply; the copy into the pending overlay cannot be); a test per writer A owns that a dirty or unreplayed write mount is refused (littlefs, AFFS; the other formats' refusals and tests are listed in `lane-l.md`, `lane-m.md` and `lane-n.md`); one rule for `open()` on a symlink (SquashFS and the archives give no data stream, other formats the target); the archives report owner 0 where nothing is stored (with lane R); the veracrypt fuzz seeds that reach the unlock path; more `test:` proofs for the cells A owns Also: re-run the cells of A's formats that A1 left `implemented` or `release.md`-only (images, encryption layers, small filesystems) and correct the matrix where one does not hold; the 600 s run of the `atlas-luks` unlock fuzz target. | A | high |
 
 ## Lane R: archives and formats, P6 (wave 1)
 
@@ -153,21 +153,21 @@ Starts from A1's gap list for its formats; each listed gap that is not below bec
 
 | Unit | Work | A | Effort |
 |---|---|---|---|
-| N1 | **NTFS `$LogFile`**: replay of a volume left dirty by Windows (redo and undo of the records the writer and Windows use), detection of what cannot be replayed (refuse writing, report), tests on Windows-made dirty VHDs (admin runner) and cut images; the writer's own logging checked against Windows' replay | A | high |
+| N1 | **NTFS `$LogFile`**: replay of a volume left dirty by Windows (redo and undo of the records the writer and Windows use), detection of what cannot be replayed (refuse writing, report), tests on Windows-made dirty VHDs (admin runner) and cut images; the writer's own logging checked against Windows' replay Also (from A2): a test that a dirty `$LogFile` or hibernated volume is refused for writing, and that the cuts N1 makes are refused or replayed (`atlas-ntfs write/volume.rs:238`). | A | high |
 | N2 | **NTFS ACLs**: security descriptors read and shown (Properties, a readable owner and rules), preserved on copy between NTFS volumes, set on new files from the parent's inheritable rules; **EFS**: encrypted files listed and marked, read with the user's EFS certificate (the Windows certificate store, or a `.pfx` the user picks), never written; `chkdsk` and Windows' own reads as oracles | A | high |
 | N3 | **APFS snapshots and clones**: browse a snapshot as a read-only tree, restore files from it, clone-aware copies inside a container (a copy is a clone, not a byte copy, where APFS allows), snapshot creation and deletion if A1 finds the writer can do it safely | A | high |
 | N4 | **HFS and HFS+**: journal replay hardened (every case A1 and A2 find), the writers validated against native-made volumes in WSL (`fsck.hfsplus`, `fsck.hfs`, the kernel reading our output), compatibility gaps closed | | high |
-| N5 | The rest of A1's gap list for N's formats, most dangerous first | | high |
+| N5 | The rest of A1's gap list for N's formats, most dangerous first Also (from A2): a test that an unclean APFS container is refused for writing (`atlas-apfs write/tx.rs:267, 275, 280, 924` refuse it today, no test); re-run, against the native checkers or the Y4 release rows, the APFS and NTFS cells A1 left `implemented` or proven only by `release.md`, and correct the matrix where a cell does not hold. | | high |
 
 ## Lane L: Linux filesystems, P1 (wave 2, after A1)
 
 | Unit | Work | A | Effort |
 |---|---|---|---|
 | L1 | **ext4**: writer completeness per A1 (the features the writer refuses today), JBD2 replay hardened (revoke blocks, checksummed journals, fast-commit detected and refused or replayed), ACL and xattr preservation on copy and write, modern features (`metadata_csum_seed`, `orphan_file`, large folders) | A | high |
-| L2 | **Btrfs**: multi-device filesystems (assembling the devices, RAID0/1/10/1C3/1C4 read, RAID5/6 read with a missing device), snapshots (browse, restore, create and delete if the writer can do it safely), checksums verified on read with a clear report, writing on multi-device where A1 shows it is safe | A | high |
-| L3 | **XFS**: writer completeness per A1, log recovery hardened, realtime subvolume read (and write if small), metadata validation on read | A | high |
+| L2 | **Btrfs**: multi-device filesystems (assembling the devices, RAID0/1/10/1C3/1C4 read, RAID5/6 read with a missing device), snapshots (browse, restore, create and delete if the writer can do it safely), checksums verified on read with a clear report, writing on multi-device where A1 shows it is safe Also (from A2): a test that a Btrfs volume with a non-zero log root is refused for writing (`atlas-btrfs write/commit.rs:84`, no test today); re-run the cells A1 left `implemented` or `release.md`-only for Btrfs and ext and correct the matrix where one does not hold. | A | high |
+| L3 | **XFS**: writer completeness per A1, log recovery hardened, realtime subvolume read (and write if small), metadata validation on read Also (from A2): a test that an XFS volume with a log only Linux can replay is refused (`atlas-xfs write/log.rs:262`, no test today). | A | high |
 | L4 | **F2FS**: roll-forward recovery, checkpoint validation (both packs, CRCs, the newer one chosen correctly), writer gaps per A1; repair-in-write for a stale checkpoint (rules above) | A | high |
-| L5 | The rest of A1's gap list for L's formats | | high |
+| L5 | The rest of A1's gap list for L's formats Also (from A2): re-run the F2FS and XFS cells A1 left `implemented` or `release.md`-only and correct the matrix where one does not hold. | | high |
 
 ## Lane M: FAT, exFAT, UDF, P1 (wave 2, after A1)
 
@@ -175,7 +175,7 @@ Starts from A1's gap list for its formats; each listed gap that is not below bec
 |---|---|---|---|
 | M1 | **The repair-inside-a-confirmed-write contract** in `atlas-fs-core` (with A: the sector backup, the log line, the "only what the native checker fixes without asking" list per format) and **FAT**: full consistency check (cross-linked chains, lost clusters, size mismatches, both FATs) with a clear report; lost clusters freed and FSInfo corrected only inside a confirmed write | A | high |
 | M2 | **exFAT**: allocation bitmap validation against the chains, the up-case table and checksums, free-count repair inside a confirmed write; the writer's coverage clarified in the matrix (what it does, what it refuses) | | high |
-| M3 | **UDF**: writer coverage clarified (in-place, VAT, sparable, which revisions), compatibility with media written by Windows, macOS and Nero-style tools from images (real discs are a later hand-check), A1's gaps | | high |
+| M3 | **UDF**: writer coverage clarified (in-place, VAT, sparable, which revisions), compatibility with media written by Windows, macOS and Nero-style tools from images (real discs are a later hand-check), A1's gaps Also (from A2): the refusal of an unclosed or damaged UDF volume for writing, with a test (A2 located none in `atlas-udf write/mount.rs`; `write_check` reports a bool); re-run the cells A1 left `implemented` or `release.md`-only for UDF, FAT and exFAT and correct the matrix where one does not hold. | | high |
 
 ## Lane V: Linux storage layers, P2 (wave 2, after A1)
 

@@ -17,4 +17,4 @@
 ## From A2 (2026-12-15): replay and detect
 
 - unverified: FAT and exFAT refuse a dirty volume in words (`atlas-fat write/mod.rs:235`, `atlas-exfat write/mod.rs:170`; test `writable.rs:1109`)
-- missing: UDF has no refusal for an unclosed or damaged volume that A2 could locate (`atlas-udf write/mount.rs`); `write_check` reports a bool and no test shows a dirty volume refused
+- missing: UDF has no refusal for an unclosed or damaged volume that A2 could locate (`atlas-udf write/mount.rs`); `write_check` reports a bool and no test shows a dirty volume refused -> M3

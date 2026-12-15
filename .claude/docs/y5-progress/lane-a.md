@@ -96,13 +96,17 @@
 **Open.**
 - missing: verify-after-write for the SquashFS and cramfs rebuilt image (read back after Apply) -> A6
 - missing: a test that a dirty or unreplayed write mount is refused for littlefs and AFFS, and the refusal itself for littlefs if it needs one -> A6
-- missing: the same test for APFS and NTFS -> N (`lane-n.md`); Btrfs and XFS -> L (`lane-l.md`); UDF, and its refusal -> M (`lane-m.md`)
 - missing: the 600 s run of the `atlas-luks` unlock fuzz target (A2 ran 300 s, no crash, cov 2023) -> A6
 - missing: one rule for `open()` on a symlink, owner 0 in archives, veracrypt seeds that reach the unlock path -> A6
 - missing: `test:` proofs beyond the verify cells for the cells A owns (the kind works; the other rows still cite `release.md`) -> A6
-- unverified: `implemented` cells of the formats A owns (images, encryption layers, small filesystems) and cells proven only by `release.md` were not re-run; the Y4 rows are the evidence -> A6
-- unverified: the same for the formats of N, L and M: their lanes re-run what they change -> N, L, M
-- unverified: Windows host `chkdsk` and the real-device claims (NTFS) are Julian's, not re-run -> Z
+- missing: a test that a dirty `$LogFile` or hibernated NTFS volume is refused for writing -> N1
+- missing: a test that an unclean APFS container is refused for writing -> N5
+- missing: a test that a Btrfs volume with an unreplayed log root is refused for writing -> L2
+- missing: a test that an XFS volume with a log only Linux can replay is refused -> L3
+- missing: the refusal of an unclosed or damaged UDF volume for writing, with its test -> M3
+- unverified: `implemented` cells and cells proven only by `release.md` for the formats A owns (images, encryption layers, small filesystems) were not re-run -> A6
+- unverified: the same for APFS and NTFS -> N5; Btrfs and ext -> L2; F2FS and XFS -> L5; UDF, FAT and exFAT -> M3
+- unverified: Windows host `chkdsk` and the real-device claims (NTFS) are Julian's hand-check, not re-run -> Z
 
 ```
 NEXT: A3
