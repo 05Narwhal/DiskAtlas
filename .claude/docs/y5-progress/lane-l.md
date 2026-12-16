@@ -54,7 +54,7 @@ Crate commits (`atlas-ext`, branch `y5-l`, fast-forwarded into `main`; `atlas-fs
 - **Stale prose**: the crate doc (`src/lib.rs`), the README's first line and the package description said "read-only, nothing is ever written"; it now says the crate writes. The README's "no public write API" was already gone.
 - **Gates**: fmt, clippy `-D warnings` all targets and `--lib`, 124 tests pass (`--all-features`). Fuzz 600 s each, no finding (`X:\disk-atlas-testing\y5-l\ext\fuzz2.out`): `mount` 16 499 runs, `journal` 25 340, `ext_write` 20 233. Capability page: the ext Journal and ACLs rows and the gap-list line are regenerated and committed; the other crates' regenerated rows are left for their lanes (a full regeneration here fails `every_proof_points_at_something_that_exists` until lane A's SquashFS tests are merged).
 
-### Open (L1)
+**Open.**
 
 - **Btrfs depth, owner L2**: ACL and xattr preservation (Btrfs read `Xattrs` cell says not supported), snapshots (browse, restore) and multi-device: not audited yet (A1's carried item).
 - ext writer refusals that remain, by design: values kept in inodes of their own (`ea_inode`), fscrypt, an external journal, a journal with the fast-commit feature (refused for writing); fast-commit replay is not built (reported). Owner L5 if Julian wants them built.
