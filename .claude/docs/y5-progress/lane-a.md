@@ -205,3 +205,8 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: Z (lane A is done)
 MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 ```
+
+## From N2 (2026-12-16): a change to `atlas-fs-core`
+
+- `EntryFlags::ENCRYPTED` (bit 5, "the filesystem encrypts the entry's content"), additive, on `atlas-fs-core` `main` (fc23965). Set by `atlas-ntfs` for EFS items; no other format sets it yet. The capability description of a format that can show encrypted entries (APFS per-file keys are not one) may use it.
+- unverified: the Btrfs `Acls` cell says "not applicable: POSIX ACLs are extended attributes"; Btrfs does carry POSIX ACLs as xattrs, so the cell should be `partial` or `implemented` (raw) like HFS+ -> L2

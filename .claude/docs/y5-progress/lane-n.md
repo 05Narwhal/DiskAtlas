@@ -64,7 +64,33 @@ fs-core has new defaulted `FileSystem` methods (`link_count`, `volume_uuid`, `he
 
 **App** (`y5-n-ntfs`, fast-forwarded to `dev` d091e647 first): `cargo check` and `cargo clippy --workspace --all-targets --all-features -- -D warnings` clean against the new crate. The app's tests were not run beyond `capab`.
 
+## N2: NTFS ACLs and EFS (2026-12-16, a checkpoint: the EFS content is N2b)
+
+**Audit of the ACL cells.** Most of the ACL half was already built in Y3 and the matrix was stale. Read: `security::Descriptor` parses owner, group, DACL and SACL; every item of a Windows-made volume with ACL folders reads back a valid descriptor (`windows_made`, run today on `acl-folders.vhd`, 2 passed) and Properties and the permissions editor show them. Write: a new item takes the parent's inheritable entries (`security_for`, `security/inherit.rs`), `set_security` for one item and below a folder, Windows `chkdsk` CLEAN with 0 event 55 on the Y3 images (`s5-inherit`, `s5-root`, `s5b-set`, `s5b-push`, `s5b-cross`). Both ACL cells are now `real images` with those proofs; the `icacls` wording check stays a hand check (Y3 hand-check row 6). HFS+ stays `partial` (the ACL is a raw xattr, honest). ext is graded with a test already. The Btrfs cell ("not applicable") is wrong (POSIX ACLs are xattrs there) -> L2.
+
+**Copy keeps the permissions** (app, `hfs_writer.rs`): `can_copy_within` now includes NTFS. A copy inside one NTFS volume keeps the source's owner and explicit entries, drops what came from the old parent and takes the new parent's inheritable entries (`reinherit`, the same function as the permissions editor; `robocopy /SEC`-like, no SACL logic of its own). It uses the existing `set_security` inside the one `batch`, so no new writer operation and no new release bar. Crate test `a_copy_keeps_owner_and_explicit_entries_and_takes_the_new_parents_inherited_ones`; app test `copy_within_an_ntfs_volume_carries_the_permissions` (ignored, needs `DISK_ATLAS_NTFS_BASES`, copy of a Windows-made base in memory, our check at the end).
+
+**EFS: marked and never written** (`atlas-ntfs` 08d199c on `main`; `atlas-fs-core` fc23965 on `main`, a line in `lane-a.md`): new `EntryFlags::ENCRYPTED`, set from the `0x4000` attribute bit. The writer treats the bit, the `$DATA` flag and the `$EFS` stream alike: no overwrite and no stream change of an encrypted file, nothing created in an encrypted folder; rename and remove stay allowed. A copy inside a volume leaves encrypted files out and counts them under "other items were not copied". Tests: `an_encrypted_file_and_folder_are_marked_in_metadata`, `nothing_is_written_into_an_encrypted_folder_and_an_encrypted_file_is_not_overwritten`. Cells: Encryption read `partial`, write `not supported` (never written). Gates on the crate: fmt, clippy `-D warnings` (with features and `--lib`), 348 tests.
+
+**N1's carried item closed.** The 64 MiB-log images were made (job db1, `snaps4`, a 1 GiB volume with `chkdsk /L:65536` asked; the log size itself was not read back). `replay_measure` on both: 0 differences from Windows with the replay (4,619 and 1,677 without), 226,162 and 19,462 records redone. The 32 tail pages hold. The first run of that job (f51) hung 90 minutes in `chkdsk /L` and was run again; why is unknown.
+
+**Julian** (e12161643244bd, scope, not answered yet): a direct volume-to-volume copy that carries permissions (today a paste between two open volumes goes out to a host folder and back in).
+
+**Changes during build.** EFS content, keys and the host-to-volume carry did not fit one session: split off as unit **N2b** (row in the plan, added with `ctl.ps1 -Do add-unit`). The decision on what a copy keeps (owner and explicit entries kept, inherited ones recomputed from the destination parent) is mine, from Windows' rule that inherited entries follow the current parent.
+
+**Open.**
+- missing: EFS content: the Windows-made EFS image (admin script with the registry undo), the `$EFS` parse, key providers (`.pfx`, Windows store through CNG), decrypt, nothing decrypted in a cache, the app state -> N2b
+- missing: a copy from a host NTFS folder into an engine NTFS volume carries the host descriptor -> N2b
+- missing: volume-to-volume copy carrying permissions (waits for Julian's answer to e12161643244bd) -> N2b
+- unverified: the app test `copy_within_an_ntfs_volume_carries_the_permissions` was compiling when the session stopped; run it: `DISK_ATLAS_NTFS_BASES=X:\disk-atlas-testing\y3-bases cargo test -p disk-atlas --bin disk-atlas copy_within_an_ntfs -- --ignored` -> N2b
+- unverified: Windows' own check of an image after a copy inside the volume (the Y3 queue pattern, one image, `chkdsk` and `icacls`) -> N2b
+- unverified: the listing marks EFS from the folder index entry's attribute bits; the tests set the record's bit (`metadata`). A Windows-made EFS volume confirms the index copy -> N2b
+- unverified: `disk-atlas-lib` `fs::capabilities` and `docs/capabilities.md` were not regenerated for the new NTFS cells (the SquashFS and ext lags listed under N1 remain) -> A6 for the page; N2b for the NTFS lines
+- unverified: the ACL `icacls` wording against our rows -> Z (hand check)
+- missing: the Btrfs `Acls` cell says not applicable -> L2
+- carried from N1, unchanged: version 1.1 log (N5); index entries of a free MFT record (N5); `health()` for a volume read through a replay and `log_status()` in the app (N6); alternate-stream create and remove cells (N5); NTFS crash-safety and RepairInWrite (N5); the `fs::capabilities` SquashFS and ext lags (A6, L5)
+
 ```
-NEXT: N2
+NEXT: N2b
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```

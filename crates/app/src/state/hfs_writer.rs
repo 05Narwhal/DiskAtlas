@@ -34,7 +34,9 @@ use disk_atlas_lib::error::{Error, Result};
 use disk_atlas_lib::fs::bin::BinContext;
 use disk_atlas_lib::fs::bin_items::{BinEntry, Clash, Restored};
 use disk_atlas_lib::fs::name_rules;
+use disk_atlas_lib::fs::ntfs::security::Descriptor as NtfsDescriptor;
 use disk_atlas_lib::fs::ntfs::security::below::{Below, BelowReport, apply_below};
+use disk_atlas_lib::fs::ntfs::security::inherit::reinherit;
 use disk_atlas_lib::fs::pending::with_source;
 use disk_atlas_lib::fs::rebuild::Source;
 use disk_atlas_lib::fs::verify::{self, Fingerprint, Fingerprinter, Tee};
@@ -879,7 +881,61 @@ impl HfsWriter {
         // where its files share blocks: APFS. HFS+ would lose forks in a plain copy. ext shares
         // nothing but its copy keeps what a paste through the host would lose: mode, owner,
         // extended attributes and ACLs, read and written inside the one session.
-        self.writable() && matches!(self.fs.info().format, Some("APFS" | "ext"))
+        //
+        // NTFS (Y5 N2): the copy keeps the permissions. The owner and the explicit entries of
+        // a descriptor stay, the entries inherited from the old parent go, and the new parent's
+        // inheritable ones come in, as `robocopy /SEC` does; a paste through the host would give
+        // the copy the destination's permissions alone.
+        self.writable() && matches!(self.fs.info().format, Some("APFS" | "ext" | "NTFS"))
+    }
+
+    /// The descriptor a copy of an item with `source`'s permissions gets below a parent with
+    /// `parent`'s: `None` outside NTFS and where either is missing or unreadable (the copy then
+    /// keeps what creating it gave, the parent's inheritable entries).
+    fn carried_security(
+        &self,
+        source: Option<&[u8]>,
+        parent: Option<&NtfsDescriptor>,
+        is_folder: bool,
+    ) -> Option<NtfsDescriptor> {
+        if self.fs.info().format != Some("NTFS") {
+            return None;
+        }
+        let source = NtfsDescriptor::parse(source?).ok()?;
+        Some(reinherit(&source, parent?, is_folder))
+    }
+
+    /// The raw descriptor of `node` on an NTFS volume; `None` elsewhere or when unreadable.
+    fn ntfs_security_bytes(&self, node: NodeId) -> Option<Vec<u8>> {
+        if self.fs.info().format != Some("NTFS") {
+            return None;
+        }
+        self.fs
+            .security(node)
+            .ok()
+            .flatten()
+            .map(|raw| raw.to_vec())
+    }
+
+    /// The descriptor of `node` on an NTFS volume, parsed; `None` elsewhere or when unreadable.
+    fn ntfs_descriptor(&self, node: NodeId) -> Option<NtfsDescriptor> {
+        if self.fs.info().format != Some("NTFS") {
+            return None;
+        }
+        let raw = self.fs.security(node).ok().flatten()?;
+        NtfsDescriptor::parse(&raw).ok()
+    }
+
+    /// Gives the new `made` the carried descriptor, best effort: a copy that keeps the
+    /// permissions it was created with is still a copy of the data.
+    fn apply_carried(w: &dyn FileSystemWrite, made: NodeId, carried: Option<&NtfsDescriptor>) {
+        let Some(descriptor) = carried else { return };
+        let Ok(bytes) = descriptor.to_bytes() else {
+            return;
+        };
+        if let Err(error) = w.set_security(made, &bytes, ApplySecurity::ThisItem) {
+            tracing::debug!(%error, "the permissions were not carried to the copy");
+        }
     }
 
     /// Copies `items` (node and name, rows of this volume) into the folder `dir` of the same
@@ -914,10 +970,11 @@ impl HfsWriter {
             copies: std::collections::HashMap::new(),
             written: self.verifies().then(Vec::new),
         };
+        let dir_security = self.ntfs_descriptor(dir);
         self.dirty.store(true, Ordering::Release);
         let batched = writer.batch(&mut |w| {
             for plan in &plans {
-                self.apply_within(w, plan, dir, &mut walk)?;
+                self.apply_within(w, plan, dir, dir_security.as_ref(), &mut walk)?;
                 walk.report.names.push(plan.name.clone());
             }
             Ok(())
@@ -967,6 +1024,8 @@ impl HfsWriter {
             hidden: md.flags.contains(EntryFlags::HIDDEN),
             link_target: md.link_target,
             owner: md.owner,
+            encrypted: md.flags.contains(EntryFlags::ENCRYPTED),
+            security: self.ntfs_security_bytes(node),
             xattrs: Vec::new(),
             children: Vec::new(),
         };
@@ -987,6 +1046,7 @@ impl HfsWriter {
         w: &dyn FileSystemWrite,
         item: &WithinPlan,
         parent: NodeId,
+        parent_security: Option<&NtfsDescriptor>,
         walk: &mut Within<'_>,
     ) -> Result<()> {
         match item.kind {
@@ -996,16 +1056,23 @@ impl HfsWriter {
                     None => w.create_dir(parent, &item.name, &item.times)?,
                 };
                 walk.report.folders = walk.report.folders.saturating_add(1);
+                let carried =
+                    self.carried_security(item.security.as_deref(), parent_security, true);
+                Self::apply_carried(w, made, carried.as_ref());
                 if item.hidden {
                     let _ = w.set_attributes(made, FileAttributes(FileAttributes::HIDDEN));
                 }
                 Self::write_xattrs(w, made, &item.xattrs);
                 for child in &item.children {
-                    self.apply_within(w, child, made, walk)?;
+                    self.apply_within(w, child, made, carried.as_ref().or(parent_security), walk)?;
                 }
                 Ok(())
             }
             NodeKind::File => {
+                if item.encrypted {
+                    walk.report.skipped_names = walk.report.skipped_names.saturating_add(1);
+                    return Ok(());
+                }
                 if !(walk.progress)(CopyInProgress {
                     bytes_done: walk.report.bytes,
                     total_bytes: walk.total,
@@ -1071,6 +1138,9 @@ impl HfsWriter {
                             let _ = w.set_attributes(made, FileAttributes(FileAttributes::HIDDEN));
                         }
                         Self::write_xattrs(w, made, &self.read_xattrs(item.node));
+                        let carried =
+                            self.carried_security(item.security.as_deref(), parent_security, false);
+                        Self::apply_carried(w, made, carried.as_ref());
                     }
                     Err(other) => return Err(other),
                 }
@@ -1350,6 +1420,10 @@ struct WithinPlan {
     /// Mode and owner as the volume records them (ext, HFS+, APFS), kept by a copy that reads
     /// and writes the bytes.
     owner: Option<Owner>,
+    /// An EFS file: its content cannot be read without the owner's key, so a copy leaves it out.
+    encrypted: bool,
+    /// The NTFS security descriptor of the source, carried to the copy.
+    security: Option<Vec<u8>>,
     xattrs: Vec<(String, Vec<u8>)>,
     children: Vec<WithinPlan>,
 }
@@ -2919,6 +2993,100 @@ mod tests {
             .unwrap();
         assert_eq!(rights_of(leaf, false), 0);
         assert_eq!(rights_of(leaf, true), rights::MODIFY);
+
+        writer.close().unwrap();
+        let report = disk_atlas_lib::fs::ntfs::check::check(Arc::new(
+            disk_atlas_lib::io::block::MemSource::new(target.snapshot()),
+        ));
+        assert!(report.is_clean(), "{:?}", report.problems);
+    }
+
+    /// Y5 N2: a copy inside an NTFS volume keeps the owner and the explicit entries of the
+    /// source and takes the inheritable entries of the new parent, for the folder and for the
+    /// file inside it. On a copy of a Windows-made volume in memory, ours and Windows' check.
+    #[test]
+    #[ignore = "needs the Windows-made bases: set DISK_ATLAS_NTFS_BASES"]
+    fn copy_within_an_ntfs_volume_carries_the_permissions() {
+        use disk_atlas_lib::fs::NewTimes;
+        use disk_atlas_lib::fs::ntfs::security::{Descriptor, Sid, ace_flags, rights};
+        use disk_atlas_lib::io::block::{BlockTarget, MemTarget};
+
+        let Some(bases) = std::env::var_os("DISK_ATLAS_NTFS_BASES") else {
+            return;
+        };
+        let image = std::fs::read(std::path::Path::new(&bases).join("recycle-item.vhd")).unwrap();
+        let at = (0..image.len() / 512)
+            .map(|sector| sector * 512)
+            .find(|&o| image.get(o + 3..o + 11) == Some(b"NTFS    ".as_slice()))
+            .unwrap();
+        let target = Arc::new(MemTarget::new(image[at..image.len() - 512].to_vec()));
+        let as_target: Arc<dyn BlockTarget> = target.clone();
+        let fs = disk_atlas_lib::fs::writable::mount_writable(
+            as_target,
+            disk_atlas_lib::fs::probe::Content::Ntfs,
+            0,
+        )
+        .unwrap();
+        let writer = HfsWriter::new(Arc::clone(&fs)).expect("mounted for writing");
+        assert!(writer.can_copy_within());
+        let read = |node| Descriptor::parse(&fs.security(node).unwrap().unwrap()).unwrap();
+        let everyone = Sid::parse_str("S-1-1-0").unwrap();
+        let users = Sid::parse_str("S-1-5-32-545").unwrap();
+        let inherit = ace_flags::OBJECT_INHERIT | ace_flags::CONTAINER_INHERIT;
+
+        // A source tree under a parent that passes Everyone on, with one explicit entry for
+        // Users on the folder and on the file, and an owner of its own.
+        let from = writer.create_folder(fs.root(), "from").unwrap();
+        let mut from_d = read(from);
+        from_d.set_rights(&everyone, true, rights::READ, inherit);
+        writer
+            .set_security(from, &from_d.to_bytes().unwrap())
+            .unwrap();
+        let src = writer.create_folder(from, "src").unwrap();
+        let w = fs.writer().unwrap();
+        let body = b"carried";
+        let file = w
+            .create_file(
+                src,
+                "a.txt",
+                &mut &body[..],
+                body.len() as u64,
+                &NewTimes::default(),
+                &mut |_| ControlFlow::Continue(()),
+            )
+            .unwrap();
+        let owner = Sid::parse_str("S-1-5-21-7-7-7-1005").unwrap();
+        for node in [src, file] {
+            let mut d = read(node);
+            d.set_rights(&users, true, rights::MODIFY, 0);
+            d.set_owner(owner.clone());
+            writer.set_security(node, &d.to_bytes().unwrap()).unwrap();
+        }
+
+        // Another parent that passes Administrators on instead.
+        let to = writer.create_folder(fs.root(), "to").unwrap();
+        let admins = Sid::parse_str("S-1-5-32-544").unwrap();
+        let mut to_d = read(to);
+        to_d.set_rights(&admins, true, rights::READ, inherit);
+        writer.set_security(to, &to_d.to_bytes().unwrap()).unwrap();
+
+        writer
+            .copy_within(to, &[(src, "src".into())], &|_| true)
+            .unwrap();
+        let copy = fs.lookup(to, "src").unwrap().unwrap();
+        let copied = fs.lookup(copy, "a.txt").unwrap().unwrap();
+        for node in [copy, copied] {
+            let d = read(node);
+            assert_eq!(d.owner.as_ref(), Some(&owner), "the owner is the source's");
+            let aces = &d.dacl.acl().unwrap().aces;
+            let has = |sid: &Sid, inherited: bool| {
+                aces.iter()
+                    .any(|a| a.sid.as_ref() == Some(sid) && a.inherited() == inherited)
+            };
+            assert!(has(&users, false), "the explicit entry stays");
+            assert!(has(&admins, true), "the new parent's entry comes in");
+            assert!(!has(&everyone, true), "the old parent's entry goes");
+        }
 
         writer.close().unwrap();
         let report = disk_atlas_lib::fs::ntfs::check::check(Arc::new(
