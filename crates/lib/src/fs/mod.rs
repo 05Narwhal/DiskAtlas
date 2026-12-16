@@ -73,6 +73,7 @@ pub mod probe;
 pub mod rebuild;
 #[cfg(test)]
 mod rebuild_tests;
+pub mod repair;
 pub use atlas_f2fs as f2fs;
 pub use atlas_squashfs as squashfs;
 pub use atlas_udf as udf;

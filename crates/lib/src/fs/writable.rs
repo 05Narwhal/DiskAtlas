@@ -209,8 +209,16 @@ fn open_ntfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>
 }
 
 fn open_fat(target: Arc<dyn BlockTarget>, utc_offset_secs: i32) -> Result<Arc<dyn FileSystem>> {
-    let opts = atlas_fat::write::WriteOptions::new(utc_offset_secs);
+    let opts = fat_options(atlas_fat::write::WriteOptions::new(utc_offset_secs));
     Ok(Arc::new(atlas_fat::write::mount_writable(target, opts)?))
+}
+
+/// The FAT writer's options, with the journal that lets it repair ([`crate::fs::repair`]).
+fn fat_options(opts: atlas_fat::write::WriteOptions) -> atlas_fat::write::WriteOptions {
+    match crate::fs::repair::journal() {
+        Some(journal) => opts.with_repair(journal),
+        None => opts,
+    }
 }
 
 fn open_exfat(target: Arc<dyn BlockTarget>, utc_offset_secs: i32) -> Result<Arc<dyn FileSystem>> {
@@ -604,8 +612,10 @@ pub fn mount_bitlocker_writable_as(
     match content {
         Content::Ntfs => mount_bitlocker_writable(unlocked),
         Content::Fat => {
-            let opts = atlas_fat::write::WriteOptions::new(utc_offset_secs)
-                .under_bitlocker(unlocked.reserved);
+            let opts = fat_options(
+                atlas_fat::write::WriteOptions::new(utc_offset_secs)
+                    .under_bitlocker(unlocked.reserved),
+            );
             Ok(Arc::new(atlas_fat::write::mount_writable(
                 unlocked.target,
                 opts,

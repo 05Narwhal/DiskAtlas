@@ -353,6 +353,23 @@ fn serve_tab(cx: &mut App, path: Option<PathBuf>, search: Option<String>, new_ta
     .detach();
 }
 
+/// Writers may repair small faults inside a write the user confirmed (Y5 M1): the bytes they
+/// change are kept in `repair-backups` in the app's config folder first, one line per repair in
+/// the log. Without a config folder nothing is repaired.
+fn set_repair_journal() {
+    use disk_atlas_lib::fs::repair::{self, FileJournal};
+    let journal = state::settings::config_dir(state::settings::Os::current(), |name| {
+        std::env::var_os(name)
+    })
+    .map(|dir| {
+        let journal = FileJournal::new(dir.join("repair-backups"), |line| {
+            tracing::info!("{line}");
+        });
+        std::sync::Arc::new(journal) as std::sync::Arc<dyn repair::RepairJournal>
+    });
+    repair::set_journal(journal);
+}
+
 /// Serves the request this launch was given, then every one that arrives on the channel (a later
 /// launch, the hotkey thread, the resident window's quit message), each as soon as it is sent.
 fn serve_requests(cx: &mut App, first: Request, incoming: RequestReceiver) {
@@ -527,6 +544,7 @@ fn main() {
         let settings = state::settings::Settings::load();
         format::set_unit_base(settings.size_unit_base());
         disk_atlas_lib::fs::verify::set_always(settings.bool_of("disks.verify_always"));
+        set_repair_journal();
         cx.set_global(settings);
         state::meta::register_builtin(cx);
         state::device_access::DeviceAccess::start(cx);
