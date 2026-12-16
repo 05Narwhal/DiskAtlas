@@ -743,7 +743,7 @@ pub static SETTINGS: &[SettingDef] = &[
             "devices.on_arrival",
             Section::Disks,
             "When a phone or drive is connected",
-            "What Windows does on its own for drives, memory cards, phones and cameras. Leave it to Windows puts your earlier AutoPlay choices back",
+            "What Windows does by itself for drives, cards, phones and cameras",
             &[
                 ("nothing", "Nothing"),
                 ("atlas", "Open Disk Atlas"),

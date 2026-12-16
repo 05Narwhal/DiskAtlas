@@ -295,3 +295,84 @@ were before that commit.
 NEXT: S4
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## S4: Disk Atlas everywhere (2026-12-16)
+
+Two sessions: the first wrote the code and the commit and ended without a hand-off; the second
+kept it, measured the claims it had not checked, fixed what that found, and wrote this.
+
+### Audit of what other programs call (Windows)
+
+| What a program calls | Before S4 | Now |
+|---|---|---|
+| `ii .`, `start .`, "Open folder" (`Directory\shell\open`, `Drive\shell\open`, `Folder\shell\open`) | handled by Y2's folder handler | unchanged |
+| the `explore` verb (`Directory\shell\explore`, `Drive\shell\explore`): some programs use it for "open folder" and got Explorer | Explorer | handled: both verbs are written with the other values, recorded and undone with them |
+| a drive root passed as `"X:\"` (the closing quote swallows the backslash, the argument arrives as `X:"`) | opened nothing sensible | `unquote_root` in `single_instance.rs` |
+| `explorer.exe /select,<file>` | Explorer, by name: no registry entry routes it | **not changed**: a program that starts `explorer.exe` itself gets Explorer (the Settings row now says so) |
+| `SHOpenFolderAndSelectItems` ("Show in folder" of browsers and editors) | folder opens here, nothing selected, the caller waits 20 s | folder opens here; selection works only for a call made while a window of ours is already listed (below) |
+| Linux `org.freedesktop.FileManager1` | Y2's `file_manager.rs` | unchanged, audited (`ShowFolders`, `ShowItems`, `ShowItemProperties`) |
+| macOS default viewer | not checked (no Mac) | not checked |
+
+An older install that had the folder handler on gains the `explore` verbs at the next start
+(`refresh_folder_handler`; never in a tagged debug instance).
+
+### AutoPlay (`platform/autoplay.rs`, Settings > Disks and writing)
+
+Row "When a phone or drive is connected", Windows only: **Nothing** (default, Windows' own "take no
+action": no window at all), **Open Disk Atlas** (registered as an AutoPlay handler for the storage
+events and for portable devices; it starts `--autoplay <drive>` and opens that drive, or just the
+app for a phone, whose sidebar entry is there), **Leave it to Windows** (every earlier choice put
+back). Everything is under HKCU, recorded before it is written (the undo record of `integration`),
+and a value somebody changed since is left alone. At the app's start and for a phone or camera it has
+not seen, the choice is applied without overwriting what an earlier run did not write (release
+builds only). The uninstaller runs `disk-atlas.exe --undo-integrations`, which hands the folder
+handler and AutoPlay back.
+
+- A debug or tagged instance (`DISK_ATLAS_INSTANCE`) never writes AutoPlay (`allowed()`); `keep`
+  also needs a release build. The scratch-profile shots below therefore changed no registry value.
+- **Round trip on the real HKCU** (ignored test `live_choice_on_the_real_registry`, undo record in a
+  scratch `APPDATA`): `reg export` of `Explorer\AutoplayHandlers` before, after *Nothing* (20
+  `MSTakeNoAction` selections), after *Open Disk Atlas* (30 `DiskAtlasOpenArrival` entries, the
+  `DiskAtlas.AutoPlay` ProgID) and after *Leave it to Windows*: before and after are identical (0
+  differing lines), the ProgID key is gone, the record is removed. Files in
+  `X:\disk-atlas-testing\y5-s\ap\`.
+- Fixed here: the row's help text was cut off mid-sentence (a long description next to the wide
+  three-way control); it is now two lines.
+
+### Show in folder: what was measured, and what is not done
+
+`platform/shell_window.rs` (unsafe COM, one short-lived STA thread) lists a hidden window for the
+launched folder in the shell's `IShellWindows` and answers `SelectItem`.
+`X:\disk-atlas-testing\y5-s\s4\e2e-*.ps1` call `SHOpenFolderAndSelectItems` with this build as the
+folder handler (the handler value is restored in `finally`):
+
+| Case | Result |
+|---|---|
+| the window is listed before the call (in-process live test, and a launch 1.5 s before the call from another process) | answered in 78 to 173 ms, the file is selected (`late-first.png`) |
+| the call itself starts the launch (the normal case), through `wscript` or the exe directly | `E_ABORT` after 20 s, nothing selected: the shell does not look at a window that appears after its call began |
+| `RegisterPending` + `OnCreated` instead of `Register` | same |
+
+So the commit message of the first session ("Show in folder selects the file") was only true for the
+first row; the second case behaves as before S4 (the folder opens, the caller waits 20 s). The module
+doc says so now. No fix tried beyond the above (budget).
+
+### Checked
+
+- Dark and light, scratch profile `y5-s`: `X:\disk-atlas-testing\y5-s\s4\row-dark.png`,
+  `row-light.png` (the row, found through the settings search).
+- `cargo fmt --all --check`; `cargo clippy -p disk-atlas -p disk-atlas-installer --all-targets -D
+  warnings`; `cargo test -p disk-atlas` for `autoplay` (4), `integration` (12), `shell_window` (1),
+  `settings` (46); `cargo test -p disk-atlas-installer uninstall` (1).
+
+**Open.**
+- missing: Show in folder selects only when a window of ours is already listed. Next lead: keep a window listed in `IShellWindows` for every folder the running app shows (registered at open, `Revoke` at close, `SelectItem` forwarded to that tab), so the shell's first look finds it -> S4 (a later session)
+- unverified: AutoPlay with a real phone or USB stick (registry round trip checked; no device plugged in) -> hand-check
+- unverified: the uninstaller's `--undo-integrations` end to end (unit test of the call order only; an uninstall of a real install was not run) -> Z
+- unverified: an `explorer.exe /select,<path>` call from a program (it starts Explorer by name; no registry route exists) -> not fixable, noted in the Settings help
+- unverified: macOS default viewer -> not checked (no Mac)
+- unverified: the sidebar shows the opened folder's name as a row ("target folder", with the disk's size) above Local Disk when the app starts on a folder of X: (seen in `select-first.png`; not S4's code) -> lane U
+
+```
+NEXT: S5
+MODEL: sonnet   ADVISOR: opus   EFFORT: medium
+```

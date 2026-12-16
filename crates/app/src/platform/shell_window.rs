@@ -17,9 +17,17 @@
 //!
 //! The shell runs the folder's `open` verb (our folder handler, with the folder only), then waits
 //! for a window that shows that folder to appear in the shell's window list and tells it what to
-//! select. Without one the file is never selected and the caller hangs for 20 s. So a launch with a
-//! folder puts a hidden window into that list for a few seconds, takes the `SelectItem` calls and
-//! reports the items. This is the documented `IShellWindows` list; nothing is injected anywhere.
+//! select. A launch with a folder therefore puts a hidden window into that list for a few seconds,
+//! takes the `SelectItem` calls and reports the items. This is the documented `IShellWindows`
+//! list; nothing is injected anywhere.
+//!
+//! Measured (Windows 11, `X:\disk-atlas-testing\y5-s\s4\e2e-*.ps1`): a call that comes while the
+//! window is already listed is answered at once and the file is selected, also from another
+//! process. A call that starts the launch itself is not: the shell never looks at a window that
+//! appears after its call began (it gives up after 20 s with `E_ABORT`, as it did before this
+//! module; `RegisterPending` with `OnCreated` makes no difference). So today this covers the second
+//! request of a burst; selecting on a first request needs a window that is listed for as long as
+//! the folder is open (the lane's Open block).
 //!
 //! Everything runs on one short-lived thread of its own (an STA with a message pump), so a dead
 //! share holds that thread and nothing else. What the other process sends is untrusted: at most
@@ -134,6 +142,7 @@ impl Shared {
     /// Records the item `child` of the folder, when `flags` ask for it to be selected.
     fn select(&self, child: *const ITEMIDLIST, flags: u32) {
         let wanted = (SVSI_SELECT.0 | SVSI_FOCUSED.0) as u32;
+        tracing::debug!(flags, "the shell asked the folder window to select an item");
         if child.is_null() || flags & wanted == 0 {
             return;
         }
@@ -221,6 +230,10 @@ fn listed(shared: &Rc<Shared>, ready: &mpsc::Sender<()>) -> Result<Vec<PathBuf>>
         unsafe { InitVariantFromBuffer(shared.folder.0.cast(), ILGetSize(Some(shared.folder.0))) }
             // SAFETY: `location` outlives the call.
             .and_then(|location: VARIANT| unsafe { windows.OnNavigate(cookie, &location) });
+    tracing::debug!(
+        registered = navigated.is_ok(),
+        "folder window put in the shell's list"
+    );
     if navigated.is_ok() {
         ready.send(()).ok();
         pump(shared);

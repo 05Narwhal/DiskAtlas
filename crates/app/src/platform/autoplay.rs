@@ -564,4 +564,14 @@ mod tests {
         assert_eq!(launch_args(args(&[FLAG])), args(&[]));
         assert_eq!(launch_args(args(&["D:\\x"])), args(&["D:\\x"]));
     }
+    /// Applies one choice to the real current-user registry: `ATLAS_AUTOPLAY_STEP` is `nothing`,
+    /// `atlas` or `windows`. The undo record goes to the folder `APPDATA` names, so a run points
+    /// that at a scratch folder and compares `reg export` before and after the last step.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "writes the real current-user AutoPlay keys; run by hand with a scratch APPDATA"]
+    fn live_choice_on_the_real_registry() {
+        let step = std::env::var("ATLAS_AUTOPLAY_STEP").expect("ATLAS_AUTOPLAY_STEP");
+        choose(OnArrival::from_setting(&step)).expect("choose");
+    }
 }
