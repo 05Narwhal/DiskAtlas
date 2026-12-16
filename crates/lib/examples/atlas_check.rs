@@ -1158,7 +1158,7 @@ fn check_link_counts(fs: &dyn FileSystem, list: &Path) -> bool {
         match fs.link_count(node) {
             Ok(got) if got == want => {}
             other => {
-                println!("link counts: {path}: expected {want}, got {other:?}");
+                println!("link counts: {path}: expected {want:?}, got {other:?}");
                 problems = true;
             }
         }
