@@ -81,13 +81,13 @@ fs-core has new defaulted `FileSystem` methods (`link_count`, `volume_uuid`, `he
 **Open.**
 - missing: EFS content: the Windows-made EFS image (admin script with the registry undo), the `$EFS` parse, key providers (`.pfx`, Windows store through CNG), decrypt, nothing decrypted in a cache, the app state -> N2b
 - missing: a copy from a host NTFS folder into an engine NTFS volume carries the host descriptor -> N2b
+- fixed (2026-12-16, same session): `docs/capabilities.md` regenerated for the NTFS ACL and Encryption cells (`DISK_ATLAS_UPDATE_CAPABILITIES=1`); all 5 `fs::capabilities` tests pass on `dev`, so the SquashFS and ext lags listed under N1 are gone too (A6 and L brought their rows). The Encryption read cell changes again when N2b reads EFS content -> N2b (with the code)
 - missing: volume-to-volume copy carrying permissions (Julian said build it (e12161643244bd), so N2b item (8) is approved) -> N2b
 - unverified: Windows' own check of an image after a copy inside the volume (the Y3 queue pattern, one image, `chkdsk` and `icacls`) -> N2b
 - unverified: the listing marks EFS from the folder index entry's attribute bits; the tests set the record's bit (`metadata`). A Windows-made EFS volume confirms the index copy -> N2b
-- unverified: `disk-atlas-lib` `fs::capabilities` and `docs/capabilities.md` were not regenerated for the new NTFS cells (the SquashFS and ext lags listed under N1 remain) -> A6 for the page; N2b for the NTFS lines
 - unverified: the ACL `icacls` wording against our rows -> Z (hand check)
 - missing: the Btrfs `Acls` cell says not applicable -> L2
-- carried from N1, unchanged: version 1.1 log (N5); index entries of a free MFT record (N5); `health()` for a volume read through a replay and `log_status()` in the app (N6); alternate-stream create and remove cells (N5); NTFS crash-safety and RepairInWrite (N5); the `fs::capabilities` SquashFS and ext lags (A6, L5)
+- carried from N1, unchanged: version 1.1 log (N5); index entries of a free MFT record (N5); `health()` for a volume read through a replay and `log_status()` in the app (N6); alternate-stream create and remove cells (N5); NTFS crash-safety and RepairInWrite (N5)
 
 ```
 NEXT: N2b
