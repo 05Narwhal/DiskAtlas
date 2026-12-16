@@ -148,9 +148,15 @@ impl HfsWriter {
     /// True when what this writer writes is read back (verify after write, Y5 A2): the policy
     /// asks for it for this volume's format, and the writer writes the volume itself (a change
     /// list for a rebuilt image or a disc reads back from its own sources, which proves
-    /// nothing; those are checked when the image is rebuilt or burned).
+    /// nothing; those are checked when the image is rebuilt or burned: `rebuild_squashfs` and
+    /// `rebuild_cramfs` read the new image back, Y5 A6).
     fn verifies(&self) -> bool {
-        !self.binless.load(Ordering::Acquire) && verify::required(self.fs.info().format)
+        let format = self.fs.info().format;
+        // SquashFS and cramfs are only ever written through the pending overlay, which holds the
+        // changes until Apply; the rebuilt image is read back there (`rebuild_squashfs`).
+        let rebuilt = format
+            .is_some_and(|f| disk_atlas_lib::fs::rebuild::RebuildFormat::from_name(f).is_some());
+        !self.binless.load(Ordering::Acquire) && !rebuilt && verify::required(format)
     }
 
     /// Reads back each file of `written` (node, name, what was written) from the committed
