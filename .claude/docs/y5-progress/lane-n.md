@@ -82,7 +82,6 @@ fs-core has new defaulted `FileSystem` methods (`link_count`, `volume_uuid`, `he
 - missing: EFS content: the Windows-made EFS image (admin script with the registry undo), the `$EFS` parse, key providers (`.pfx`, Windows store through CNG), decrypt, nothing decrypted in a cache, the app state -> N2b
 - missing: a copy from a host NTFS folder into an engine NTFS volume carries the host descriptor -> N2b
 - missing: volume-to-volume copy carrying permissions (waits for Julian's answer to e12161643244bd) -> N2b
-- unverified: the app test `copy_within_an_ntfs_volume_carries_the_permissions` was compiling when the session stopped; run it: `DISK_ATLAS_NTFS_BASES=X:\disk-atlas-testing\y3-bases cargo test -p disk-atlas --bin disk-atlas copy_within_an_ntfs -- --ignored` -> N2b
 - unverified: Windows' own check of an image after a copy inside the volume (the Y3 queue pattern, one image, `chkdsk` and `icacls`) -> N2b
 - unverified: the listing marks EFS from the folder index entry's attribute bits; the tests set the record's bit (`metadata`). A Windows-made EFS volume confirms the index copy -> N2b
 - unverified: `disk-atlas-lib` `fs::capabilities` and `docs/capabilities.md` were not regenerated for the new NTFS cells (the SquashFS and ext lags listed under N1 remain) -> A6 for the page; N2b for the NTFS lines
