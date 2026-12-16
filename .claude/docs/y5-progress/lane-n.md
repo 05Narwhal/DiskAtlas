@@ -37,3 +37,32 @@
 fs-core has new defaulted `FileSystem` methods (`link_count`, `volume_uuid`, `health`, `capabilities`) and the rule that a state that forbids writing is `Error::ReadOnly`. Your part is unit N6 (row in the plan).
 
 - missing: `capabilities()`, `volume_uuid()`, `link_count()` and `health()` for HFS, HFS+, APFS and NTFS (read and write mounts), each verdict pinned by a test -> N6
+
+## N1: NTFS `$LogFile` (2026-12-16)
+
+**Done** (`atlas-ntfs`, fast-forwarded into its `main` at 586a7dd). `mount` replays a log Windows did not close, in memory: redo, then undo of unfinished transactions; `Ntfs::log_status` says clean, replayed or not replayed and why. Nothing is written by a mount. The writer keeps refusing an unclean log or hibernation (tests), `check_writable` also refuses a volume read through a replay, and `check::check` looks at the disk as it is. New: `lfs.rs`, `replay.rs`, fuzz target `ntfs_log`.
+
+**Measured** (six dirty VHDs Windows 11 made, against Windows' own recovery of the same bytes; `replay_measure`): 1,156 differences in names, sizes and contents without replay, 0 with it; every listed name is also found by lookup; 11 changes of unfinished transactions taken back; the checker's findings differ only by our still-dirty log and by the USN journal trim Windows makes after recovering (its `$J` record has a later LSN than the log's last). Mount 7 to 31 ms with replay, under 1 ms without (release, 2 MiB logs). Fuzz: `ntfs_log` 10 + 4 minutes and `ntfs_mount` 4 minutes, no crash. Gates: fmt, clippy `-D warnings` and `--lib`, 343 tests.
+
+**What the images taught** (not in the published descriptions as used here): the 2.0 log keeps 32 tail pages after the two restart pages; a tail copy holding only the end of a record names a record of the page before; all-zero payloads are logged as a length with no bytes; `0x0A` carries (cluster, count) pairs; `0x25` changes nothing.
+
+**Making dirty images** (scripts in `X:\disk-atlas-testing\y5-n\`): the raw copy must be taken with the writers paused (`dirty-snap3.ps1`). With them running the copies were torn and Windows itself found them corrupt (`snaps2`); the first set (`snaps`) copied the log last and so never had anything to replay.
+
+**Julian** (e1216151724b15): no `$LogFile` writing; the writer stays unlogged.
+
+**Open.**
+- unverified: the 32 tail pages are measured on 2 MiB logs only. A wrong count ends in "not replayed", not in a wrong replay (every record must carry its own LSN and the log must reach its newest page). Admin job e1216154139f5c (`dirty-snap4.ps1`, 64 MiB log) is queued; then `Y5_N1_SNAPS=X:\disk-atlas-testing\y5-n\snaps4 cargo test --release --lib replay:: -- --ignored --nocapture` -> N2
+- missing: a version 1.1 log is reported and not replayed (none measured) -> N5
+- unverified: the reader lists index entries whose MFT record is free (`snaps\snap-3.img`, a torn copy); Windows hides them -> N5
+- unverified: a volume Windows has mounted and busy is now read through a replay fixed at mount time -> N6 (say so in `health()`)
+- missing: the app shows nothing of `log_status()` -> N6
+- missing: NTFS ACL cells -> N2; alternate-stream create and remove cells -> N5
+- missing: NTFS crash-safety cell (the `$MFTMirr` lag) and RepairInWrite for NTFS, HFS, HFS+, APFS (from A1) -> N5
+- unverified: two tests in `disk-atlas-lib` `fs::capabilities` fail against the crates' current `main`, on other lanes' rows: SquashFS names a test lane A has not brought to `dev`, and the page lags the ext, SquashFS and cramfs descriptions. Only the NTFS lines of `docs/capabilities.md` were changed here -> A6, L
+
+**App** (`y5-n-ntfs`, fast-forwarded to `dev` d091e647 first): `cargo check` and `cargo clippy --workspace --all-targets --all-features -- -D warnings` clean against the new crate. The app's tests were not run beyond `capab`.
+
+```
+NEXT: N2
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```

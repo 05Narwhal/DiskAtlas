@@ -164,7 +164,7 @@ Limits and unsupported features:
 | Hard links | implemented | - |
 | ACLs | partial: raw security descriptors through FileSystem::security; not interpreted (lane N audits) | partial: set_security exists; the audit decides which operations keep descriptors right (lane N) |
 | Encryption | not supported: EFS files report Unsupported | - |
-| Journal | not supported: $LogFile is not replayed (lane N, P1) | not supported: $LogFile is not written (lane N) |
+| Journal | partial (`test:finished_changes_are_redone_and_unfinished_ones_taken_back`): an unclean $LogFile is replayed in memory: six crash images Windows 11 made (writers paused during the copy, 2 MiB logs only) match its own recovery file for file; a version 1.1 log or an operation not measured is not replayed and Ntfs::log_status says so | not supported: the writer adds no $LogFile records: it refuses an unclean log or hibernation and marks the volume dirty while it writes |
 | Create | - | real devices (`release:NTFS`): on Windows, proven on a real device (Julian) |
 | Rename and move | - | real devices (`release:NTFS`): on Windows, proven on a real device (Julian) |
 | Remove | - | real devices (`release:NTFS`): on Windows, proven on a real device (Julian) |
@@ -848,11 +848,11 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - APFS write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - NTFS read ACLs: partial: raw security descriptors through FileSystem::security; not interpreted (lane N audits)
 - NTFS read Encryption: not supported: EFS files report Unsupported
-- NTFS read Journal: not supported: $LogFile is not replayed (lane N, P1)
+- NTFS read Journal: partial (`test:finished_changes_are_redone_and_unfinished_ones_taken_back`): an unclean $LogFile is replayed in memory: six crash images Windows 11 made (writers paused during the copy, 2 MiB logs only) match its own recovery file for file; a version 1.1 log or an operation not measured is not replayed and Ntfs::log_status says so
 - NTFS write Crash safety: partial (`release:NTFS`): 25 cuts on a Windows-made base: chkdsk clean on 9, the other 16 clean after chkdsk /f /x (the $MFTMirr lags the $MFT)
 - NTFS write ACLs: partial: set_security exists; the audit decides which operations keep descriptors right (lane N)
 - NTFS write Alternate data streams: partial: lane N audits create and remove of streams
-- NTFS write Journal: not supported: $LogFile is not written (lane N)
+- NTFS write Journal: not supported: the writer adds no $LogFile records: it refuses an unclean log or hibernation and marks the volume dirty while it writes
 - NTFS write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - FAT12, FAT16 and FAT32 write Repair inside a write: not supported: lost clusters, stale FSInfo (lane M)
 - exFAT write Repair inside a write: not supported: lost clusters, bitmap mismatch (lane M)
