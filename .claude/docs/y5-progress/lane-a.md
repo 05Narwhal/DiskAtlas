@@ -198,6 +198,7 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - missing: the archives report owner 0 (not "none") where nothing is stored, and tar hard links are listed as `Symlink` (so they now open as their path text): both are in `crates/lib/src/archive/` (`tar.rs`, `zip.rs`, `sevenz.rs`) -> R follow-up if lane R reopens, else Z
 - missing: a faster `atlas-veracrypt` unlock target (2 exec/s: one header place, a fixed PRF) so a 600 s run gives more than 1,400 runs -> Z, only if wanted
 - unverified: the `release.md`-only write cells of the small filesystems and the encryption layers, and SquashFS Xattrs and its compressors beyond gzip and zstd, were not upgraded (no outside tool run for them today) -> Z
+- unverified: the app test `state::hfs_writer::tests::copy_within_an_ext_volume_keeps_mode_owner_and_attributes` fails on `dev` (its expected ACL attribute bytes are the old form, `atlas-ext` now returns the form programs see since L1; not caused by A6) -> L (or whoever owns `hfs_writer.rs` tests when L merges)
 - unverified: the read-back of the rebuilt image in the running app (engine and `state/sources/rebuild.rs` tests only; no screenshot, no UI change) -> hand-check
 
 ```
