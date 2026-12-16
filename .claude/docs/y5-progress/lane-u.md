@@ -57,10 +57,11 @@ Done. The carried heading fix first (`e2f24caa`): a disk image's long name now e
 
 Screenshots, pid-targeted, scratch profile (`X:\disk-atlas-testing\y5-u\`): dark `s2` (closed sections, Recent folders), `s4`/`s5` (row menu), `s12`/`s13` (new section, renamed), `s14` (pin dragged in), `s26` (Nearby and Recent moved to the top); light `s15`, `s16` (heading menu), `s17` (customize mode), `s18` (drive dragged in), `s21` (the setting), `s25` (after Reset), `s23` (Space opens Quick Look after a click in the preview column, the U3 item).
 
-Gates: fmt, clippy -D warnings (disk-atlas, all targets); the app's tests with two failures that are not from U (see Open).
+Gates: fmt, clippy -D warnings (disk-atlas, all targets); the app's tests: 1549 pass, 4 fail in code U did not change (see Open).
 
 **Open.**
 - missing: two tests of `state/menus.rs` fail on `dev` since H3 (`a_host_file_has_the_action_row_opens_with_and_never_names_a_file_manager`, `several_rows_have_no_open_and_plural_copy_labels`): their expected lists lack "Send with Hop…" -> Z (gates)
+- missing: two tests of `state/sources/rebuild.rs` fail (`the_view_after_apply_covers_the_whole_new_file`, `changes_made_through_the_explorers_writer_are_in_the_rebuilt_image`) with `VerifyFailed { "0 bytes were written, 300000 read back" }`: the read-back check of A2 (verify after write) makes Apply of a rebuilt image fail; nothing is lost, but the change is refused -> A (A6 has the rebuild read-back)
 - unverified: the drag feedback in flight (the gap, the section tint, the "New section" box, dropping on the box, dragging a heading) and dropping a folder from the list on a section: the shot tool cannot capture or hold a drag -> Julian
 - unverified: keyboard use of the headings (Tab to one, Enter to close) -> Julian
 - unverified: the legend with more than 3 columns' worth of kinds (from U3) -> Julian
