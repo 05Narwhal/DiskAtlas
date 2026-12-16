@@ -352,9 +352,11 @@ pub fn mount(source: Arc<dyn BlockSource>, content: Content) -> Result<Option<Mo
             source,
             mount_inside_bitlocker,
         )?))),
-        Content::Ntfs => Ok(Some(Mount::Volume(Arc::new(crate::fs::ntfs::mount(
-            source,
-        )?)))),
+        Content::Ntfs => {
+            let fs = crate::fs::ntfs::mount(source)?;
+            crate::fs::efs::attach(&fs);
+            Ok(Some(Mount::Volume(Arc::new(fs))))
+        }
         Content::CoreStorage => Ok(Some(Mount::Container(atlas_corestorage::mount(
             source,
             mount_inside_core_storage,

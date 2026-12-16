@@ -145,6 +145,11 @@ pub struct CopyOptions {
     /// The naming rules. The host's own rules are applied on top, so a name
     /// is always legal where it is written.
     pub rules: HostRules,
+    /// Read EFS-encrypted NTFS files with the keys the user offered
+    /// ([`crate::fs::efs::keyring`]) and write them out as plain files. Only an explicit copy
+    /// to a place the user chose sets it; staging for other programs, drags to temporary
+    /// folders and previews leave it off and are refused those files. Default off.
+    pub decrypt: bool,
 }
 
 impl Default for CopyOptions {
@@ -154,6 +159,7 @@ impl Default for CopyOptions {
             hidden: true,
             copy_system_items: false,
             rules: HostRules::current(),
+            decrypt: false,
         }
     }
 }
@@ -1061,7 +1067,9 @@ impl Ctx<'_> {
             in_dest,
             seq,
         } = task;
-        let source = match self.fs.open(node, Stream::Data) {
+        let source = match crate::fs::efs::granted(self.options.decrypt, || {
+            self.fs.open(node, Stream::Data)
+        }) {
             Ok(source) => source,
             Err(error) => {
                 failed(out, &vol, error);
@@ -2128,6 +2136,7 @@ mod tests {
                 hidden: true,
                 copy_system_items: false,
                 rules,
+                decrypt: false,
             };
             let (result, _) = run(&fs, &items, &dest, &options);
             let summary = result.unwrap();

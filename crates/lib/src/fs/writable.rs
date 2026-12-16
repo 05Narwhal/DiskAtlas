@@ -205,7 +205,9 @@ fn open_hfs_plus(
 
 fn open_ntfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
     let opts = atlas_ntfs::write::WriteOptions::default();
-    Ok(Arc::new(atlas_ntfs::write::mount_writable(target, opts)?))
+    let fs = atlas_ntfs::write::mount_writable(target, opts)?;
+    crate::fs::efs::attach_write(&fs);
+    Ok(Arc::new(fs))
 }
 
 fn open_fat(target: Arc<dyn BlockTarget>, utc_offset_secs: i32) -> Result<Arc<dyn FileSystem>> {
@@ -601,10 +603,9 @@ pub fn mount_bitlocker_writable(unlocked: UnlockedWritable) -> Result<Arc<dyn Fi
         under_bitlocker: Some(unlocked.reserved),
         ..atlas_ntfs::write::WriteOptions::default()
     };
-    Ok(Arc::new(atlas_ntfs::write::mount_writable(
-        unlocked.target,
-        opts,
-    )?))
+    let fs = atlas_ntfs::write::mount_writable(unlocked.target, opts)?;
+    crate::fs::efs::attach_write(&fs);
+    Ok(Arc::new(fs))
 }
 
 /// [`mount_bitlocker_writable`] for the volume inside BitLocker that `content` names: NTFS, or the FAT

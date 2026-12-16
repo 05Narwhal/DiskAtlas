@@ -42,7 +42,7 @@ atlas-udf = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Librari
 # Optical drives: the MMC commands, burning, the emulated drive (Y4 F7; lives outside this repo). The engine reads a drive's write features for the burner flag; F8 burns with it.
 atlas-optical = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-optical" }
 # NTFS reader (K2: extracted from the engine; crate lives outside this repo).
-atlas-ntfs = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-ntfs" }
+atlas-ntfs = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-ntfs", features = ["efs", "pfx"] }
 # Btrfs reader (K2: extracted from the engine; crate lives outside this repo).
 atlas-btrfs = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-btrfs" }
 # XFS reader (K2: extracted from the engine; crate lives outside this repo).

@@ -649,6 +649,9 @@ fn options_for(forks: bool, copy_system_items: bool) -> CopyOptions {
     CopyOptions {
         forks,
         copy_system_items,
+        // A copy the user started to a place the user chose may read EFS files with the keys
+        // they offered; nothing else (previews, thumbnails, drags) may.
+        decrypt: true,
         ..CopyOptions::default()
     }
 }

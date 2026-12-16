@@ -89,7 +89,26 @@ fs-core has new defaulted `FileSystem` methods (`link_count`, `volume_uuid`, `he
 - missing: the Btrfs `Acls` cell says not applicable -> L2
 - carried from N1, unchanged: version 1.1 log (N5); index entries of a free MFT record (N5); `health()` for a volume read through a replay and `log_status()` in the app (N6); alternate-stream create and remove cells (N5); NTFS crash-safety and RepairInWrite (N5)
 
+## N2b: EFS content (2026-12-16, a checkpoint: the crate side is done and measured, the app side is partly built)
+
+**Done, measured.** A Windows-made EFS image (admin script `X:\disk-atlas-testing\y5-n\efs-image.ps1`: records `HKCU ...\EFS\CurrentKeys` (absent), makes the certificate with Windows' own `cipher`, 96 MiB VHD, 14 files plus an alternate stream, plaintext SHA-256 taken before encryption, three test `.pfx`, removes only its own certificates from every user and machine store, `cipher /flushcache` at the end). It took five runs: runs 3 and 4 found that EFS keeps using a key cached by the logon session after its certificate is deleted (fixed by `/flushcache`); run 5 left certificates in `LocalMachine\TrustedPeople` and `CurrentUser\CA` (removed by `efs-cleanup.ps1`, and the script now sweeps every store). `cipher /adduser` failed (exit 1), so there is no two-key image.
+- `atlas-ntfs` (`main` at the N2b commits): `efs.rs` parses `$EFS` (layout measured: header, key list at 0x40, entry `[len][credentials offset][key length][key offset]`, credentials with the certificate hash and the owner name), `KeyProvider` (the crate never sees a private key; the wrapped key is stored little-endian and handed over big-endian), AES-256 files and alternate streams decrypted as read (`EfsStream`: 512-byte sectors, CBC, IV = a constant measured on Windows' volumes with the byte offset added to both 64-bit halves, holes and bytes past the initialized size read as zeros), `efs_pfx::PfxKeys` (`.pfx`, features `efs`, `pfx`). **Every file of the Windows-made volume decrypts to the hash Windows recorded**, with the AES and the 3DES `.pfx`; ranged reads agree with the whole; the listing marks encrypted items from the index bits (the N2 item is now verified); our checker is clean on the volume. Fuzz target `efs_parse` and seeds written, **not run**. Gates on the crate: fmt, clippy `-D warnings` with `pfx`, with `efs`, `--lib` with none; 351 tests plus 6 EFS tests.
+- New dependencies (rule 7): `aes` 0.9, `p12-keystore` 0.4.3 (MIT/Apache-2.0, updated 2026-12-13; pulls the RustCrypto pre-releases `cms 0.3.0-rc.2`, `pkcs12 0.2.0-rc.0`, `x509-parser`, `des`, `rc2`), `rsa` 0.10.0 (the release that fixes RUSTSEC-2023-0071), `sha1` 0.11. Note the RSA PKCS #1 v1.5 decrypt rejects implicitly (garbage, not an error), so the file key blob is checked by structure.
+- App/lib (`y5-n-ntfs`, builds, **not committed before this entry's commit, no UI**): `fs/efs.rs` (a process-wide `Keyring`, `.pfx` and Windows-store sources, attached to every NTFS mount; **a key is unwrapped only inside `efs::granted`**, so thumbnails, previews, the index and checksums are refused: item 5 by construction), `CopyOptions::decrypt` (set only by the Copy-to-host job in `transfers.rs`), `fs/efs_windows.rs` (the Windows store through CNG and CAPI, silent, `unsafe` with SAFETY comments), workspace features `efs`, `pfx`.
+
+**Changes during build.** The per-call gate replaces a volume-wide provider (advisor): the app cannot reach the concrete type behind `dyn FileSystem`, so the gate is a thread-local grant in the keyring. A "no key" refusal is `Error::Unsupported` whose text starts with `encrypted with EFS: ` (`efs::is_key_error`); no fs-core change.
+
+**Open.**
+- unverified: the Windows-store provider has not been run: `efs-import.ps1 add cng|capi` (puts the test certificate in the user's store, `remove` takes it out; I ran `add` and `remove` once, the store is back to 5 certificates), then `Y5_N2B_EFS=X:\disk-atlas-testing\y5-n\efs cargo test -p disk-atlas-lib --lib the_windows_store -- --ignored` for both kinds; the test compiles -> N2c
+- missing: the fuzz run of `efs_parse` (10 minutes, WSL, Y4 bar) -> N2c
+- missing: the app: "Encrypted (EFS)" state, certificate picker and password prompt, dark and light shots; the Settings and Properties lines; drag-out (`virtual_files.rs`), previews and Quick Look are refused encrypted files today (listed on purpose) -> N2c
+- missing: `docs/capabilities.md` regeneration (`DISK_ATLAS_UPDATE_CAPABILITIES=1`) and the capability note in the crate says the Windows store is used by the app: reword until N2c, and add "ECC keys, DESX and 3DES files are not read" -> N2c
+- missing: item (7), a copy from a host NTFS folder carrying the host descriptor, and item (8), the volume-to-volume copy carrying permissions (Julian said build it), both writer changes needing the commit-time advisor call; and the Windows `chkdsk`/`icacls` job on an image after a copy inside the volume -> N2c
+- unverified: no image with two keys or a recovery agent (`cipher /adduser` failed); `open_key` also tries recovery entries, untested on a real one -> N2c
+- unverified: files made by XP-era DESX or 3DES are named and refused, not tested on a real one -> N5
+- carried unchanged: version 1.1 log, index entries of a free record, alternate-stream cells, NTFS crash safety and RepairInWrite (N5); `health()` and `log_status()` in the app (N6); `icacls` wording (Z); the Btrfs `Acls` cell (L2)
+
 ```
-NEXT: N2b
+NEXT: N2c
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
