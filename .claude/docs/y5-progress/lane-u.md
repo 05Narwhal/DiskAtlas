@@ -41,3 +41,27 @@ Driving notes: shot.ps1 clicks land about 8 px left of what the screenshot shows
 - unverified: the legend with more than 3 columns' worth of kinds: the index of the open image was still running when the window was at its minimum, so no legend could be shot there (the width rule is tested, the window cannot go under about 762 px) -> U (final bug pass, Julian)
 - unverified: Alt-drag resizing every column (the shot tool cannot hold a modifier during a drag; the code reads Alt or Shift) -> U (final bug pass, Julian)
 - unverified: Space for Quick Look after a click in the preview column, by screenshot -> U (final bug pass, Julian)
+
+## U4: sidebar customising (2026-12-16)
+
+Done. The carried heading fix first (`e2f24caa`): a disk image's long name now ends in "…" (`h1-dark.png`, `s15-light.png`); its size drops out, which is the plan's order (name outranks size), and the disk view header still shows it.
+
+**What is new** (`components/sidebar/sections.rs`, the saved form in `state/sidebar_layout.rs`, hostile-text tests there):
+- Every section, built-in or the user's, can be closed (click the heading; chevron on hover), renamed, reordered (drag the heading, or Move up/down in its menu), hidden; its menu also has New section and Reset sidebar.
+- User sections (up to 16): made from a heading menu, a row's "Move to > New section", or by dropping a dragged row on the "New section" box that shows during a drag. A new one is placed above Pinned with its name field open.
+- Rows move between sections by drag or "Move to": pins, cloud places, "More places", recent folders (as a folder shortcut; into Pinned it is pinned) and the drives of This computer. A folder dragged from the list onto a user section becomes a shortcut there.
+- Recent folders section, 10 by default, 5 to 30 in Settings (Files and folders). "Pin to sidebar" on its rows.
+- Disks and disk images stay in their sections (Julian, e12161534332e2: "Keep disks fixed").
+- Nearby is a section like the others (lane H: the special case after the others is gone; `nearby_rows` gives its rows).
+- New keys `sidebar.user`, `sidebar.titles`, `sidebar.collapsed`, `sidebar.moved`, `sidebar.recent_count`; all but closing are undo steps, and Reset clears them.
+
+Screenshots, pid-targeted, scratch profile (`X:\disk-atlas-testing\y5-u\`): dark `s2` (closed sections, Recent folders), `s4`/`s5` (row menu), `s12`/`s13` (new section, renamed), `s14` (pin dragged in), `s26` (Nearby and Recent moved to the top); light `s15`, `s16` (heading menu), `s17` (customize mode), `s18` (drive dragged in), `s21` (the setting), `s25` (after Reset), `s23` (Space opens Quick Look after a click in the preview column, the U3 item).
+
+Gates: fmt, clippy -D warnings (disk-atlas, all targets); the app's tests with two failures that are not from U (see Open).
+
+**Open.**
+- missing: two tests of `state/menus.rs` fail on `dev` since H3 (`a_host_file_has_the_action_row_opens_with_and_never_names_a_file_manager`, `several_rows_have_no_open_and_plural_copy_labels`): their expected lists lack "Send with Hop…" -> Z (gates)
+- unverified: the drag feedback in flight (the gap, the section tint, the "New section" box, dropping on the box, dragging a heading) and dropping a folder from the list on a section: the shot tool cannot capture or hold a drag -> Julian
+- unverified: keyboard use of the headings (Tab to one, Enter to close) -> Julian
+- unverified: the legend with more than 3 columns' worth of kinds (from U3) -> Julian
+- unverified: Alt-drag resizing every column (from U3; the shot tool cannot hold a modifier) -> Julian
