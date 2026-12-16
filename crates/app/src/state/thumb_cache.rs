@@ -95,7 +95,10 @@ pub fn store(dir: &Path, name: &str, image: &RgbaImage) {
     if image.write_to(&mut out, ImageFormat::Png).is_err() || fs::create_dir_all(dir).is_err() {
         return;
     }
-    let temp = dir.join(format!("{name}.tmp"));
+    // Two jobs can make the same picture at once; each writes its own temporary file.
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let unique = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp = dir.join(format!("{name}.{}.{unique}.tmp", std::process::id()));
     if fs::write(&temp, out.into_inner()).is_ok() && fs::rename(&temp, dir.join(name)).is_err() {
         let _ = fs::remove_file(&temp);
     }

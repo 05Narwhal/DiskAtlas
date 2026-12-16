@@ -518,6 +518,7 @@ impl Thumbnails {
             let slow = is_slow(&want);
             self.slow_running += usize::from(slow);
             let is_picture = want.origin == Origin::Picture;
+            let retry_when_empty = want.origin == Origin::ShellIcon && want.path.is_some();
             self.pictures_running += usize::from(is_picture);
             cx.spawn(async move |this, cx| {
                 let made = cx
@@ -530,7 +531,10 @@ impl Thumbnails {
                             crate::platform::guarded::catch("thumbnail", || make(&want)).flatten();
                         // A shell call that timed out or found its pool busy is worth another
                         // try later; a decoder that returned nothing is not.
-                        let retry = made.is_none() && crate::platform::guarded::take_gave_up();
+                        // An icon from the shell that came back empty was a failed call (see
+                        // `shell_icon`), so it is asked again too.
+                        let gave_up = crate::platform::guarded::take_gave_up();
+                        let retry = made.is_none() && (gave_up || retry_when_empty);
                         (made, retry)
                     })
                     .await;
@@ -674,7 +678,15 @@ fn make(want: &Want) -> Option<(Arc<RenderImage>, u64)> {
         .and_then(|source| picture_from(source, &want.name, want.key.edge))
         .or_else(|| model_still(want))
         .or_else(|| shell(want))
-        .or_else(|| video_poster(want))?;
+        .or_else(|| video_poster(want));
+    let Some(small) = small else {
+        // A PDF, Office file or video the shell has no picture of keeps its type's icon; that
+        // is not saved as the file's thumbnail.
+        return shell_eligible(&want.name, NodeKind::File)
+            .then(|| shell_icon(want))
+            .flatten()
+            .and_then(render_image);
+    };
     if let (Some((_, dir)), Some(name)) = (&cache, &cache_name) {
         thumb_cache::store(dir, name, &small);
         if STORES
@@ -722,8 +734,10 @@ fn shell_icon(want: &Want) -> Option<image::RgbaImage> {
         return hit.clone();
     }
     let made = crate::platform::shell::extension_icon(&key.0, edge);
-    // A shell that did not answer in time has not said "no icon": do not remember that.
-    if !crate::platform::guarded::gave_up()
+    // Only an icon is remembered. The shell has an icon for every type (a plain one at worst),
+    // so an empty answer is a failed call, never "no icon": remembering it left that type
+    // without an icon for the rest of the session (Y5 S3).
+    if made.is_some()
         && let Ok(mut guard) = TYPE_ICONS.lock()
     {
         let map = guard.get_or_insert_with(Default::default);
@@ -1150,6 +1164,106 @@ mod tests {
                 secs,
                 secs * 1e3 / files.len().max(1) as f64
             );
+        }
+    }
+
+    /// Y5 S3 timing and failure report, not a check: `DA_MIXED=<folder> cargo test -p disk-atlas
+    /// --release --bin disk-atlas mixed_folder_icons -- --ignored --nocapture`. Makes the shell
+    /// icon of every file in the folder with `thumb_jobs()` workers, as the pipeline would, and
+    /// says which ones came back empty and how many a second were made.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "timing; needs DA_MIXED"]
+    #[allow(clippy::print_stdout)]
+    fn mixed_folder_icons() {
+        let Some(dir) = std::env::var_os("DA_MIXED") else {
+            println!("skipped: DA_MIXED unset");
+            return;
+        };
+        let dir = PathBuf::from(dir);
+        let fs: Arc<dyn FileSystem> =
+            Arc::new(disk_atlas_lib::fs::native::NativeFs::new(&dir, "mixed").expect("opens"));
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .expect("folder")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .collect();
+        files.sort();
+        let edge: u32 = std::env::var("DA_EDGE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(64);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let failed = std::sync::Mutex::new(Vec::<(String, u128)>::new());
+        let started = std::time::Instant::now();
+        std::thread::scope(|scope| {
+            for _ in 0..thumb_jobs() {
+                scope.spawn(|| {
+                    loop {
+                        let at = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(path) = files.get(at) else { break };
+                        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                        let size = std::fs::metadata(path).map_or(0, |m| m.len());
+                        // What the explorer's row decides: a picture or a file icon.
+                        let origin = if eligible(name, NodeKind::File, Some(size))
+                            || shell_eligible(name, NodeKind::File)
+                        {
+                            Origin::Picture
+                        } else if shell_icon_eligible(name, NodeKind::File) {
+                            Origin::ShellIcon
+                        } else {
+                            continue;
+                        };
+                        let want = Want {
+                            key: Key {
+                                source: SourceId::for_test(1),
+                                node: NodeId(at as u64 + 1),
+                                edge,
+                                modified: None,
+                                fan: false,
+                            },
+                            fs: Arc::clone(&fs),
+                            name: SharedString::from(name.to_owned()),
+                            origin,
+                            path: Some(path.clone()),
+                            size,
+                        };
+                        let one = std::time::Instant::now();
+                        crate::platform::guarded::take_gave_up();
+                        let got =
+                            crate::platform::guarded::catch("thumbnail", || make(&want)).flatten();
+                        let gave = crate::platform::guarded::take_gave_up();
+                        if got.is_none() || gave {
+                            failed.lock().unwrap().push((
+                                format!("{name}{}", if gave { " (gave up)" } else { "" }),
+                                one.elapsed().as_millis(),
+                            ));
+                        }
+                    }
+                });
+            }
+        });
+        let secs = started.elapsed().as_secs_f64();
+        let failed = failed.into_inner().unwrap();
+        println!(
+            "{} files, edge {edge}, {} workers: {:.2} s ({:.0} per second), {} without an icon",
+            files.len(),
+            thumb_jobs(),
+            secs,
+            files.len() as f64 / secs,
+            failed.len()
+        );
+        let mut by_ext = std::collections::BTreeMap::<String, usize>::new();
+        for (name, _) in &failed {
+            *by_ext
+                .entry(
+                    name.rsplit_once('.')
+                        .map_or(String::new(), |(_, e)| e.to_owned()),
+                )
+                .or_default() += 1;
+        }
+        println!("failed by extension: {by_ext:?}");
+        for (name, ms) in failed.iter().take(15) {
+            println!("  {name}: {ms} ms");
         }
     }
 

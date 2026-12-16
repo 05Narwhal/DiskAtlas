@@ -758,6 +758,20 @@ fn bgra_premultiplied_to_rgba(bgra: &[u8], width: i64, height: i64) -> Option<im
     image::RgbaImage::from_raw(u32::try_from(width).ok()?, u32::try_from(height).ok()?, out)
 }
 
+/// True when the picture's visible part spans at least half of its canvas on one side. An icon
+/// the shell draws as a small picture in a corner of a big transparent canvas does not.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn fills_canvas(img: &image::RgbaImage) -> bool {
+    let (mut right, mut bottom) = (0_u32, 0_u32);
+    for (x, y, pixel) in img.enumerate_pixels() {
+        if pixel.0[3] > 16 {
+            right = right.max(x + 1);
+            bottom = bottom.max(y + 1);
+        }
+    }
+    right.max(bottom).saturating_mul(2) >= img.width().max(img.height())
+}
+
 /// Shrinks `img` to at most `edge` on its long side, keeping the aspect.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn fit(img: image::RgbaImage, edge: u32) -> image::RgbaImage {
@@ -1174,6 +1188,27 @@ mod win {
             return None;
         }
         ensure_com();
+        // One at a time, process-wide. Eight threads asking for the first icons of different
+        // types together made `SHGetFileInfoW` answer 0 for most of them (the system image list
+        // is built by the first caller); the pipeline's workers all start together on a new
+        // folder, so zip, jar, rar, dll and plain text files stayed without an icon until the
+        // app was restarted (Y5 S3, 5,000-file folder: 2,361 of 4,928 files empty, none after).
+        // The calls are a millisecond each and every answer is kept per type.
+        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        // A call stuck in the shell must not hold everyone else: wait at most two seconds for
+        // the turn, then go on without it.
+        let mut _one = None;
+        for _ in 0..2_000 {
+            match ONE_AT_A_TIME.try_lock() {
+                Ok(guard) => _one = Some(guard),
+                Err(std::sync::TryLockError::Poisoned(p)) => _one = Some(p.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    continue;
+                }
+            }
+            break;
+        }
         let mut name: Vec<u16> = format!("x.{extension}").encode_utf16().collect();
         name.push(0);
         let mut info = SHFILEINFOW::default();
@@ -1191,17 +1226,36 @@ mod win {
         if ok == 0 {
             return None;
         }
-        let list_kind = match edge {
-            0..=16 => SHIL_SMALL,
-            17..=32 => SHIL_LARGE,
-            33..=48 => SHIL_EXTRALARGE,
-            _ => SHIL_JUMBO,
+        // The list of the size asked for, then each smaller one: a type whose icon file has no
+        // large picture (Java's .jar has only a 16 px one) comes back from the jumbo list as a
+        // 16 px picture in the corner of an empty 256 px canvas, which drew as a speck.
+        let kinds: &[u32] = match edge {
+            0..=16 => &[SHIL_SMALL],
+            17..=32 => &[SHIL_LARGE, SHIL_SMALL],
+            33..=48 => &[SHIL_EXTRALARGE, SHIL_LARGE, SHIL_SMALL],
+            _ => &[SHIL_JUMBO, SHIL_EXTRALARGE, SHIL_LARGE, SHIL_SMALL],
         };
+        let mut best = None;
+        for &kind in kinds {
+            let Some(image) = icon_in_list(kind, info.iIcon) else {
+                continue;
+            };
+            let fills = super::fills_canvas(&image);
+            best = Some(image);
+            if fills {
+                break;
+            }
+        }
+        Some(fit(best?, edge))
+    }
+
+    /// The icon `index` of the system image list of `kind` (`SHIL_*`).
+    fn icon_in_list(kind: u32, index: i32) -> Option<image::RgbaImage> {
         // SAFETY: plain call; the interface is released by the `windows` crate on drop.
-        let list: IImageList = unsafe { SHGetImageList(list_kind as i32) }.ok()?;
-        // SAFETY: `info.iIcon` came from the shell for this list; the icon is ours and `Icon`
+        let list: IImageList = unsafe { SHGetImageList(kind as i32) }.ok()?;
+        // SAFETY: `index` came from the shell for the system list; the icon is ours and `Icon`
         // destroys it.
-        let icon = Icon(unsafe { list.GetIcon(info.iIcon, ILD_TRANSPARENT.0) }.ok()?);
+        let icon = Icon(unsafe { list.GetIcon(index, ILD_TRANSPARENT.0) }.ok()?);
         if icon.0.is_invalid() {
             return None;
         }
@@ -1210,7 +1264,7 @@ mod win {
         unsafe { GetIconInfo(icon.0, &mut icon_info) }.ok()?;
         let color = Bitmap(icon_info.hbmColor);
         let _mask = Bitmap(icon_info.hbmMask);
-        Some(fit(hbitmap_to_rgba(color.0)?, edge))
+        hbitmap_to_rgba(color.0)
     }
 
     pub(super) fn thumbnail(path: &Path, edge: u32) -> Option<image::RgbaImage> {
@@ -2398,6 +2452,23 @@ mod tests {
     }
 
     #[test]
+    fn an_icon_in_a_corner_of_a_big_canvas_does_not_fill_it() {
+        let mut corner = image::RgbaImage::new(256, 256);
+        for y in 0..16 {
+            for x in 0..16 {
+                corner.put_pixel(x, y, image::Rgba([10, 20, 30, 255]));
+            }
+        }
+        assert!(!fills_canvas(&corner));
+        let mut full = image::RgbaImage::new(256, 256);
+        for y in 20..236 {
+            full.put_pixel(128, y, image::Rgba([10, 20, 30, 255]));
+        }
+        assert!(fills_canvas(&full));
+        assert!(!fills_canvas(&image::RgbaImage::new(64, 64)));
+    }
+
+    #[test]
     fn fit_keeps_aspect() {
         let small = fit(image::RgbaImage::new(200, 100), 50);
         assert_eq!((small.width(), small.height()), (50, 25));
@@ -2427,6 +2498,32 @@ mod tests {
         let _ = icon(r"%SystemRoot%\System32\shell32.dll,3", 32);
         let _ = quick_access();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Y5 S3: the first icon requests of many types, made together by the thumbnail workers, must
+    /// all be answered (they were not: `SHGetFileInfoW` returned 0 for most of them).
+    #[cfg(windows)]
+    #[test]
+    fn extension_icons_asked_together_are_all_answered() {
+        let types = [
+            "zip", "jar", "rar", "dll", "txt", "bat", "json", "xml", "md", "ps1",
+        ];
+        let answers: Vec<_> = std::thread::scope(|scope| {
+            let handles: Vec<_> = types
+                .iter()
+                .map(|ext| scope.spawn(move || (*ext, extension_icon(ext, 64).is_some())))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("no panic"))
+                .collect()
+        });
+        let missing: Vec<_> = answers
+            .iter()
+            .filter(|(_, ok)| !ok)
+            .map(|(e, _)| *e)
+            .collect();
+        assert!(missing.is_empty(), "no icon for {missing:?}");
     }
 
     /// What the shell gives on this machine. `cargo test -p disk-atlas shell_live_report -- --ignored --nocapture`
