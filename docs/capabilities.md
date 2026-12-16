@@ -163,7 +163,7 @@ Limits and unsupported features:
 | Symbolic links | implemented: reported as stored, never followed | - |
 | Hard links | implemented | - |
 | ACLs | real images (`test:every_node_of_a_windows_made_volume_reads_back_a_valid_descriptor`): owner, group and every entry of the DACL and SACL are parsed (`security::Descriptor`); every item of a Windows-made volume with ACL folders reads back a valid descriptor, and `$Secure` is checked link by link; Properties shows them | real images (`release:NTFS`): a new item takes the parent's inheritable entries; `set_security` for one item and below a folder; Windows chkdsk clean with no event 55 on the images where the engine wrote `$Secure` (s5-inherit, s5-root, s5b-set, s5b-push, s5b-cross); a copy inside the volume keeps owner and explicit entries and re-inherits (the app, Y5 N2); reading the descriptors back with `icacls` was a hand check (y3 hand-check row 6) |
-| Encryption | partial: EFS files and folders are listed and marked (`EntryFlags::ENCRYPTED`); their content is not readable yet (`open` reports Unsupported) and a copy leaves them out | not supported (`test:nothing_is_written_into_an_encrypted_folder_and_an_encrypted_file_is_not_overwritten`): EFS is never written: an encrypted file's content and streams are not changed, nothing is made in an encrypted folder; renaming and removing them is allowed |
+| Encryption | real images (`test:windows_made_efs_files_decrypt_to_the_recorded_hashes`): EFS (AES-256) files are listed and marked (`EntryFlags::ENCRYPTED`) and read, with their alternate streams, through a `KeyProvider` (a `.pfx` file with feature `pfx`; the app also uses the Windows certificate store): every file of a Windows-made volume decrypts to the SHA-256 Windows recorded before encrypting; files made with DESX or 3DES, and the data recovery key path, are not read; a copy leaves encrypted files out | not supported (`test:nothing_is_written_into_an_encrypted_folder_and_an_encrypted_file_is_not_overwritten`): EFS is never written: an encrypted file's content and streams are not changed, nothing is made in an encrypted folder; renaming and removing them is allowed |
 | Journal | partial (`test:finished_changes_are_redone_and_unfinished_ones_taken_back`): an unclean $LogFile is replayed in memory: six crash images Windows 11 made (writers paused during the copy, 2 MiB logs only) match its own recovery file for file; a version 1.1 log or an operation not measured is not replayed and Ntfs::log_status says so | not supported: the writer adds no $LogFile records: it refuses an unclean log or hibernation and marks the volume dirty while it writes |
 | Create | - | real devices (`release:NTFS`): on Windows, proven on a real device (Julian) |
 | Rename and move | - | real devices (`release:NTFS`): on Windows, proven on a real device (Julian) |
@@ -300,11 +300,11 @@ Limits and unsupported features:
 | Read data | generated images (`release:Btrfs`) | - |
 | Compression | generated images (`release:Btrfs compressed`): zlib, LZO, zstd | generated images (`release:Btrfs compressed`) |
 | Snapshots | partial: subvolumes and snapshots are folders of the default subvolume; no snapshot list or read-only view | - |
-| Extended attributes | not supported: reading extended attributes | - |
+| Extended attributes | implemented (`test:attributes_are_set_replaced_listed_and_removed`): read and listed, in every namespace; written images only (no kernel-made image with attributes is read yet) | implemented (`test:attributes_are_set_replaced_listed_and_removed`): set, replaced and removed; the namespaces user., trusted. and security. |
 | Multi-device | not supported: one device only; RAID0, RAID5, RAID6, RAID10 profiles | - |
 | Journal | not supported: log tree replay: a volume not unmounted cleanly may show the state before its last changes | - |
 | Encryption | not supported | - |
-| ACLs | n/a: POSIX ACLs are extended attributes | n/a |
+| ACLs | implemented (`test:access_control_lists_are_kept_in_the_form_the_kernel_reads`): POSIX ACLs are extended attributes, kept in the version 2 form programs see (the bytes of a measured setfacl); an invalid ACL is refused on write | implemented (`test:access_control_lists_are_kept_in_the_form_the_kernel_reads`): either POSIX ACL attribute, version 2 form, checked before it is stored |
 | Create | - | generated images (`release:Btrfs`): btrfs check and the kernel mount |
 | Rename and move | - | generated images (`release:Btrfs`) |
 | Remove | - | generated images (`release:Btrfs`) |
@@ -847,7 +847,6 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - HFS+ and HFSX write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - APFS read Multi-device: not supported: Fusion Drive containers (lane W)
 - APFS write Repair inside a write: not supported: contract in Y5 A1, engine work later
-- NTFS read Encryption: partial: EFS files and folders are listed and marked (`EntryFlags::ENCRYPTED`); their content is not readable yet (`open` reports Unsupported) and a copy leaves them out
 - NTFS read Journal: partial (`test:finished_changes_are_redone_and_unfinished_ones_taken_back`): an unclean $LogFile is replayed in memory: six crash images Windows 11 made (writers paused during the copy, 2 MiB logs only) match its own recovery file for file; a version 1.1 log or an operation not measured is not replayed and Ntfs::log_status says so
 - NTFS write Crash safety: partial (`release:NTFS`): 25 cuts on a Windows-made base: chkdsk clean on 9, the other 16 clean after chkdsk /f /x (the $MFTMirr lags the $MFT)
 - NTFS write Encryption: not supported (`test:nothing_is_written_into_an_encrypted_folder_and_an_encrypted_file_is_not_overwritten`): EFS is never written: an encrypted file's content and streams are not changed, nothing is made in an encrypted folder; renaming and removing them is allowed
@@ -863,7 +862,6 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - XFS read Encryption: not supported
 - XFS write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - Btrfs read Snapshots: partial: subvolumes and snapshots are folders of the default subvolume; no snapshot list or read-only view
-- Btrfs read Extended attributes: not supported: reading extended attributes
 - Btrfs read Multi-device: not supported: one device only; RAID0, RAID5, RAID6, RAID10 profiles
 - Btrfs read Journal: not supported: log tree replay: a volume not unmounted cleanly may show the state before its last changes
 - Btrfs read Encryption: not supported

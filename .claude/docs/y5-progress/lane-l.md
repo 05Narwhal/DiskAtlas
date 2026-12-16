@@ -54,16 +54,21 @@ Crate commits (`atlas-ext`, branch `y5-l`, fast-forwarded into `main`; `atlas-fs
 - **Stale prose**: the crate doc (`src/lib.rs`), the README's first line and the package description said "read-only, nothing is ever written"; it now says the crate writes. The README's "no public write API" was already gone.
 - **Gates**: fmt, clippy `-D warnings` all targets and `--lib`, 124 tests pass (`--all-features`). Fuzz 600 s each, no finding (`X:\disk-atlas-testing\y5-l\ext\fuzz2.out`): `mount` 16 499 runs, `journal` 25 340, `ext_write` 20 233. Capability page: the ext Journal and ACLs rows and the gap-list line are regenerated and committed; the other crates' regenerated rows are left for their lanes (a full regeneration here fails `every_proof_points_at_something_that_exists` until lane A's SquashFS tests are merged).
 
+- **The Btrfs audit A1 carried (settled here)**: the read side already reads extended attributes and POSIX ACLs (`xattr_list`, `xattr_value`), and the writer sets them (version 2 form, validated): the matrix said "not supported" and "not applicable", which was wrong. In `atlas-btrfs` `main` the Xattrs and Acls cells are now `implemented` with `test:` proofs (clippy and the two tests pass); the page rows are regenerated here. Snapshots (folders of the default subvolume only) and multi-device (one device only) were confirmed as real gaps and are listed below.
+- **The ACL form across lane L**: ext now hands out the version 2 form; Btrfs stores and accepts it (an ext to Btrfs copy keeps the ACL); the F2FS writer (`write/xattr.rs:37`) and the XFS writer (`write/mount.rs:396`) refuse `system.posix_acl_*`, so an ext to F2FS or ext to XFS copy drops the ACL (the app logs the attribute, the copy goes on, nothing wrong is written).
+- The ext limits that stay by the kernel's own rule: a torn 1 KiB primary superblock on a one-group volume has no backup (`CrashSafety` stays partial); the real-device cells are hand-checks.
+
 **Open.**
 
-- **Btrfs depth, owner L2**: ACL and xattr preservation (Btrfs read `Xattrs` cell says not supported), snapshots (browse, restore) and multi-device: not audited yet (A1's carried item).
-- ext writer refusals that remain, by design: values kept in inodes of their own (`ea_inode`), fscrypt, an external journal, a journal with the fast-commit feature (refused for writing); fast-commit replay is not built (reported). Owner L5 if Julian wants them built.
-- ext `RepairInWrite` (A1 Tier 2) is not built; it follows M1's contract in `atlas-fs-core` (`repair`). Owner L5.
-- ext `CrashSafety` stays *partial*: a torn 1 KiB primary superblock on a one-group volume (the kernel has the same exposure).
-- The `RealDevices` cells of ext stay hand-checks.
-- ext `link_count`, `volume_uuid`, `health`, `capabilities` on the trait: L6.
-- **ACL form across lane L (target shape, owners L2, L3, L4)**: every lane-L reader gives out the version 2 form and every lane-L writer accepts it. Checked in the sources after the ext change: Btrfs stores version 2 and validates the value (an ext→Btrfs copy now works); the F2FS writer (`write/xattr.rs:37`) and the XFS writer (`write/mount.rs:396`) refuse `system.posix_acl_*` with `Unsupported`, so an ext→F2FS or ext→XFS copy loses the ACL (the app logs the failed attribute and the copy goes on) but nothing wrong is written; F2FS reads its ACL as stored (own form, not version 2) and the XFS read mount reads no attributes. Owners: L4 (F2FS: read as version 2, accept either form), L3 (XFS: attributes and ACLs).
-- **Resolved after the rebase on dev (both capability tests pass there)**; they had failed on the branch before it: `the_capability_page_is_current` (the page is regenerated for the ext rows only; the rest is lane A's and N's to regenerate) and `every_proof_points_at_something_that_exists` (lane A's SquashFS and cramfs `a_rebuilt_*_that_reads_back_wrong_*` tests are not in this branch). Fix: after the merge into `dev`, run `DISK_ATLAS_UPDATE_CAPABILITIES=1 cargo test -p disk-atlas-lib --lib the_capability_page`; lane A owns `docs/capabilities.md`.
+- missing: Btrfs snapshots: a list, a read-only view, restore, create and delete (today a snapshot is a folder of the default subvolume) -> L2
+- missing: Btrfs multi-device (assembling the devices; RAID0, RAID1, RAID10, RAID1C3, RAID1C4 read; RAID5 and RAID6 read with a missing device) -> L2
+- unverified: Btrfs extended attributes and ACLs are proven on images our own writer made, not on a kernel-made image that carries them -> L2
+- missing: ext writer: values kept in inodes of their own (ea_inode) are refused, as are fscrypt, an external journal and a journal with the fast-commit feature -> L5
+- missing: ext fast-commit replay (pending fast commits are reported as JournalState::Partial, not applied) -> L5
+- missing: ext repair inside a confirmed write (A1 Tier 2, RepairInWrite), after M1's contract in atlas-fs-core -> L5
+- missing: ext capabilities(), volume_uuid(), link_count() and health() on the FileSystem trait -> L6
+- missing: F2FS reads an ACL as stored (not the version 2 form) and its writer refuses ACLs; target: read version 2, accept either form -> L4
+- missing: XFS writer refuses extended attributes and ACLs, and the read mount reads no attributes -> L3
 
 NEXT: L2
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
