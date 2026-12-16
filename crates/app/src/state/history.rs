@@ -22,10 +22,20 @@ use gpui::{App, Global};
 use crate::ops::undo::SidebarLayout;
 use crate::ops::{Step, UndoStack};
 use crate::state::settings::{SettingValue, Settings};
-use crate::state::sidebar_layout::{HIDDEN_KEY, SECTIONS_KEY};
+use crate::state::sidebar_layout::{
+    COLLAPSED_KEY, HIDDEN_KEY, MOVED_KEY, SECTIONS_KEY, TITLES_KEY, USER_KEY,
+};
 
 /// The text settings a sidebar step snapshots, besides the pins.
-const SIDEBAR_TEXTS: [&str; 3] = [SECTIONS_KEY, HIDDEN_KEY, crate::state::extras::EXTRAS_KEY];
+const SIDEBAR_TEXTS: [&str; 7] = [
+    SECTIONS_KEY,
+    HIDDEN_KEY,
+    crate::state::extras::EXTRAS_KEY,
+    USER_KEY,
+    TITLES_KEY,
+    COLLAPSED_KEY,
+    MOVED_KEY,
+];
 
 /// The global: the stack, and what was recorded last (so a window can tell a new step from a
 /// change that only moved a step between the two sides).

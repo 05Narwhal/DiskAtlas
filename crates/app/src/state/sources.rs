@@ -106,18 +106,6 @@ pub enum SourceGroup {
     Archives,
 }
 
-impl SourceGroup {
-    /// The group's heading in the sidebar.
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Disks => "Disks",
-            Self::DiskImages => "Disk images",
-            Self::ThisComputer => "This computer",
-            Self::Archives => "Archives",
-        }
-    }
-}
-
 /// Where a source comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceKind {

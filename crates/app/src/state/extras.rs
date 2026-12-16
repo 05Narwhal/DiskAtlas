@@ -160,6 +160,11 @@ pub fn frequent(list: &[String], limit: usize) -> Vec<String> {
     all.into_iter().take(limit).map(|v| v.path).collect()
 }
 
+/// The `limit` folders visited last, newest first.
+pub fn recent_folders(list: &[String], limit: usize) -> Vec<String> {
+    recent(list, limit)
+}
+
 /// The `limit` files opened last, newest first.
 pub fn recent(list: &[String], limit: usize) -> Vec<String> {
     let mut all = visits(list);

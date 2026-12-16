@@ -42,7 +42,7 @@ use gpui::{
 use crate::assets::icon;
 use crate::components::customize;
 use crate::components::drag_ghost::DragGhost;
-use crate::components::menu::{CloseReason, MenuSlot};
+use crate::components::menu::{CloseReason, MenuItem, MenuSlot};
 use crate::components::permission;
 use crate::components::reflow::{self, Reflow};
 use crate::elevation;
@@ -61,6 +61,7 @@ use crate::state::navigation::{Location, Navigation};
 use crate::state::order::SortSpec;
 use crate::state::pins::{self, CloudPlace, SyncRequests};
 use crate::state::properties::{PropertiesTarget, PropertiesWindows, Request};
+use crate::state::rename::RenameEdit;
 use crate::state::row_priority::{Rank, shrink_factor};
 use crate::state::settings::{SettingValue, Settings};
 use crate::state::sidebar_layout::{self as layout, HIDDEN_KEY, SECTIONS_KEY, Section};
@@ -87,6 +88,9 @@ const GROUP_ORDER: [SourceGroup; 3] = [
     SourceGroup::DiskImages,
     SourceGroup::ThisComputer,
 ];
+
+mod sections;
+use sections::{Arrangement, Buckets};
 
 /// For each group in `GROUP_ORDER` that has at least one entry, the positions in `groups` that
 /// belong to it, in their original order. Groups with no entries are left out.
@@ -262,6 +266,10 @@ enum Hit {
     Heading,
     /// A cloud or app place, by its place in the list.
     Cloud(usize),
+    /// A folder row that is none of the above (a recent, an extra or a moved folder).
+    Folder,
+    /// The heading of a section.
+    Section(Section),
 }
 
 /// A part of the sidebar that opens and closes: a disk's volumes, its other partitions, or a
@@ -271,6 +279,7 @@ enum Fold {
     Disk(DiskId),
     Others(DiskId),
     Snapshots(SourceId),
+    Section(Section),
 }
 
 /// The sidebar: the sources, grouped.
@@ -337,6 +346,14 @@ pub struct Sidebar {
     measured: Rc<RefCell<reflow::Measured>>,
     /// The drag in progress that moves the others out of the way (X3 L3).
     reflow: Option<Reflow>,
+    /// A row that can change section is being dragged (Y5 U4).
+    row_dragging: bool,
+    /// The row and the folder the open menu is about, for the items that move or pin it.
+    hit_key: Option<String>,
+    hit_path: Option<PathBuf>,
+    /// The section being renamed and its field.
+    renaming: Option<(Section, RenameEdit)>,
+    rename_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -400,6 +417,11 @@ impl Sidebar {
             fold_heights: Rc::new(RefCell::new(HashMap::new())),
             measured: Rc::new(RefCell::new(reflow::Measured::new())),
             reflow: None,
+            row_dragging: false,
+            hit_key: None,
+            hit_path: None,
+            renaming: None,
+            rename_focus: cx.focus_handle(),
             frame_now: Instant::now(),
             _subscriptions: subscriptions,
         };
@@ -547,7 +569,7 @@ impl Sidebar {
                 })
             }
             Hit::PinHeader => Some(MenuTarget::SidebarPins),
-            Hit::Heading => Some(MenuTarget::SidebarHeading),
+            Hit::Heading | Hit::Folder | Hit::Section(_) => Some(MenuTarget::SidebarHeading),
             Hit::Cloud(index) => (index < self.cloud.len()).then_some(MenuTarget::SidebarCloud),
             Hit::Disk(id) => Some(MenuTarget::SidebarDisk(disk_facts(sources.disk(id)?))),
             Hit::Source(id) => {
@@ -606,7 +628,26 @@ impl Sidebar {
             show_system_volumes: false,
             columns_unavailable: false,
         };
-        let items = build(&target, &state);
+        let mut items = build(&target, &state);
+        if matches!(hit, Hit::Folder) && self.hit_path.is_some() {
+            let open = MenuItem::action("Open", context::Open).icon(crate::theme::Icon::Open);
+            items.splice(0..0, [open, MenuItem::Separator]);
+        }
+        let extra = self.extra_menu_items(hit, cx);
+        if !extra.is_empty() {
+            // A heading's own items come first; a row's come before "Customize sidebar", after
+            // what the row does itself.
+            let at = match hit {
+                Hit::Section(_) | Hit::PinHeader => 0,
+                _ => items
+                    .iter()
+                    .rposition(|item| matches!(item, MenuItem::Separator))
+                    .map_or(0, |at| at + 1),
+            };
+            let mut added = extra;
+            added.push(MenuItem::Separator);
+            items.splice(at..at, added);
+        }
         if items.is_empty() {
             return;
         }
@@ -661,6 +702,7 @@ impl Sidebar {
         let sources = self.sources.read(cx);
         match self.hit? {
             Hit::Pin(_) | Hit::Cloud(_) | Hit::PinHeader | Hit::Heading => None,
+            Hit::Folder | Hit::Section(_) => None,
             Hit::Disk(id) => Some(id),
             Hit::Source(id) => match sources.source(id)?.kind {
                 SourceKind::Volume { disk, .. }
@@ -676,6 +718,7 @@ impl Sidebar {
         let sources = self.sources.read(cx);
         match self.hit? {
             Hit::Pin(_) | Hit::Cloud(_) | Hit::PinHeader | Hit::Heading => None,
+            Hit::Folder | Hit::Section(_) => None,
             Hit::Disk(id) => sources.source(sources.disk(id)?.first_source()?),
             Hit::Source(id) => sources.source(id),
         }
@@ -691,7 +734,8 @@ impl Sidebar {
                 path => Some(PathBuf::from(path)),
             },
             Hit::Cloud(index) => self.cloud.get(index).map(|(place, _)| place.path.clone()),
-            Hit::Disk(_) | Hit::Source(_) | Hit::PinHeader | Hit::Heading => None,
+            Hit::Folder => self.hit_path.clone(),
+            Hit::Disk(_) | Hit::Source(_) | Hit::PinHeader | Hit::Heading | Hit::Section(_) => None,
         }
     }
 
@@ -804,7 +848,8 @@ impl Sidebar {
     /// Puts `from` before the section at `slot` of the saved order and saves it.
     fn reorder_to_slot(&mut self, from: Section, slot: usize, cx: &mut Context<Self>) {
         history::sidebar(cx, "Move section", |cx| {
-            let mut order = layout::parse_order(Settings::get(cx).text_of(SECTIONS_KEY));
+            let users = Arrangement::read(cx).users;
+            let mut order = layout::parse_order(Settings::get(cx).text_of(SECTIONS_KEY), &users);
             let Some(position) = order.iter().position(|s| *s == from) else {
                 return;
             };
@@ -825,6 +870,10 @@ impl Sidebar {
             Settings::reset(cx, SECTIONS_KEY);
             Settings::reset(cx, HIDDEN_KEY);
             Settings::reset(cx, extras::EXTRAS_KEY);
+            Settings::reset(cx, layout::USER_KEY);
+            Settings::reset(cx, layout::TITLES_KEY);
+            Settings::reset(cx, layout::COLLAPSED_KEY);
+            Settings::reset(cx, layout::MOVED_KEY);
         });
     }
 
@@ -1049,14 +1098,31 @@ impl Sidebar {
         lay: &Layout,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let index = lay.order.iter().position(|s| *s == section).unwrap_or(0);
+        let measure = |frame: Stateful<Div>| {
+            frame.child(
+                self.measure(reflow::Kind::Section, index)
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
+        };
         if !lay.editing && !hidden {
-            return element;
+            return measure(
+                div()
+                    .id(("sidebar-section", section.index()))
+                    .relative()
+                    .flex_none()
+                    .child(element),
+            )
+            .into_any_element();
         }
         let timing = motion::timing_for(motion::QUICK, motion::reduced(cx));
         let body = div().child(element).with_animation(
             (
                 "sidebar-section-dim",
-                section as usize * 2 + usize::from(hidden),
+                section.index() * 2 + usize::from(hidden),
             ),
             timing.animation(),
             move |body, delta| {
@@ -1067,17 +1133,19 @@ impl Sidebar {
                 })
             },
         );
-        let frame = div()
-            .id(("sidebar-section", section as usize))
-            .relative()
-            .flex_none()
-            .child(body);
+        let frame = measure(
+            div()
+                .id(("sidebar-section", section.index()))
+                .relative()
+                .flex_none()
+                .child(body),
+        );
         if !lay.editing {
             return frame.into_any_element();
         }
         let grip_ink = colors.ink3;
         let grip = div()
-            .id(("sidebar-grip", section as usize))
+            .id(("sidebar-grip", section.index()))
             .flex()
             .flex_none()
             .items_center()
@@ -1087,14 +1155,15 @@ impl Sidebar {
             .tooltip(|_, cx| tooltip("Drag to move this section".into(), cx))
             .on_drag(DragSection(section), {
                 let sidebar = cx.entity();
+                let title = Arrangement::read(cx).title(section);
                 let index = lay.order.iter().position(|s| *s == section).unwrap_or(0);
-                move |drag, _, _, cx| {
+                move |_, _, _, cx| {
                     sidebar.update(cx, |this, cx| {
                         this.begin_reflow(reflow::Kind::Section, index, cx);
                     });
                     cx.new(|_| customize::ItemGhost {
                         icon: None,
-                        name: drag.0.title().into(),
+                        name: title.clone(),
                     })
                 }
             })
@@ -1104,15 +1173,7 @@ impl Sidebar {
                     .size(metrics::ICON_SMALL)
                     .text_color(grip_ink),
             );
-        let index = lay.order.iter().position(|s| *s == section).unwrap_or(0);
         frame
-            .child(
-                self.measure(reflow::Kind::Section, index)
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-            )
             .child(
                 div()
                     .absolute()
@@ -1122,7 +1183,7 @@ impl Sidebar {
                     .flex_row()
                     .items_center()
                     .child(self.eye(
-                        ("sidebar-eye-section", section as usize),
+                        ("sidebar-eye-section", section.index()),
                         hidden,
                         section.hidden_key(),
                         colors,
@@ -1231,6 +1292,7 @@ impl Sidebar {
         };
         let target = match hit {
             Hit::Pin(_) | Hit::Cloud(_) | Hit::PinHeader | Hit::Heading => return,
+            Hit::Folder | Hit::Section(_) => return,
             Hit::Disk(disk) => PropertiesTarget::Disk { disk },
             Hit::Source(source) => {
                 match self.sources.read(cx).source(source).map(|s| s.kind.clone()) {
@@ -1782,11 +1844,13 @@ impl Sidebar {
     /// place that could be added, dim, each with an eye. Empty when nothing is shown.
     fn extras_rows(
         &self,
+        buckets: &mut Buckets,
+        arranged: &Arrangement,
         here: Option<&std::path::Path>,
         lay: &Layout,
         colors: &Colors,
         cx: &Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) {
         let settings = Settings::get(cx);
         let shown = layout::parse_hidden(settings.text_of(extras::EXTRAS_KEY));
         let pinned: Vec<String> = settings.list_of("pinned").to_vec();
@@ -1813,7 +1877,6 @@ impl Sidebar {
             show_hidden: lay.show_hidden,
             editing: lay.editing,
         };
-        let mut rows: Vec<AnyElement> = Vec::new();
         for (index, extra) in candidates.iter().enumerate() {
             let current = here.is_some_and(|here| {
                 pins::same(
@@ -1835,13 +1898,19 @@ impl Sidebar {
                     cx,
                 )
                 .into_any_element();
-            rows.extend(self.hideable(
-                layout::row_key('x', &extra.id),
-                row,
-                &extra_lay,
-                colors,
-                cx,
-            ));
+            let key = layout::row_key('x', &extra.id);
+            if let Some(row) = self.hideable(key.clone(), row, &extra_lay, colors, cx) {
+                self.place(
+                    buckets,
+                    arranged,
+                    Section::Extras,
+                    key,
+                    extra.name.clone().into(),
+                    Some(extra.path.clone()),
+                    row,
+                    cx,
+                );
+            }
         }
         for (id, title, glyph, list_key, base) in [
             (
@@ -1861,13 +1930,11 @@ impl Sidebar {
         ] {
             if lay.editing {
                 let toggle = self.group_label(title, glyph, colors).into_any_element();
-                rows.extend(self.hideable(
-                    layout::row_key('x', id),
-                    toggle,
-                    &extra_lay,
-                    colors,
-                    cx,
-                ));
+                if let Some(row) =
+                    self.hideable(layout::row_key('x', id), toggle, &extra_lay, colors, cx)
+                {
+                    buckets.add(Section::Extras, row);
+                }
             }
             if !shown.contains(id) {
                 continue;
@@ -1905,7 +1972,8 @@ impl Sidebar {
                     colors,
                     cx,
                 );
-                rows.push(
+                buckets.add(
+                    Section::Extras,
                     div()
                         .flex_none()
                         .when(lay.editing, |row| row.pl(space::S8))
@@ -1914,7 +1982,6 @@ impl Sidebar {
                 );
             }
         }
-        rows
     }
 
     /// A pinned folder or a cloud place: an icon, the name, and a click that opens the folder.
@@ -2002,6 +2069,7 @@ impl Sidebar {
                 let sidebar = cx.entity();
                 row.on_drag(DragPin(index), move |_, _, _, cx| {
                     sidebar.update(cx, |this, cx| {
+                        this.row_dragging = true;
                         this.begin_reflow(reflow::Kind::Pin, index, cx);
                     });
                     cx.new(|_| DragGhost::plain(ghost_name.clone(), Glyph::Folder, 1))
@@ -2315,11 +2383,13 @@ impl Sidebar {
     /// A heading over a column of rows.
     /// A section whose heading `header` may decorate (a menu on right click).
     /// The Nearby section: this device's Hop state and the devices on the network.
-    fn nearby_section(&self, colors: &Colors, cx: &Context<Self>) -> Option<AnyElement> {
+    fn nearby_rows(&self, colors: &Colors, cx: &Context<Self>) -> Vec<AnyElement> {
         use crate::theme::Icon;
-        let hop = Hop::shared(cx)?;
-        let hop = hop.read(cx);
         let mut rows: Vec<AnyElement> = Vec::new();
+        let Some(hop) = Hop::shared(cx) else {
+            return rows;
+        };
+        let hop = hop.read(cx);
         match hop.status() {
             HopStatus::Off => rows.push(
                 Self::hop_row(
@@ -2453,7 +2523,7 @@ impl Sidebar {
                 }
             }
         }
-        Some(Self::section_with("Nearby", rows, colors, |header| header).into_any_element())
+        rows
     }
 
     /// A row of the Nearby section.
@@ -2516,34 +2586,6 @@ impl Sidebar {
             .text_color(colors.ink3)
             .child(SharedString::from(text))
             .into_any_element()
-    }
-
-    fn section_with(
-        title: &'static str,
-        rows: Vec<AnyElement>,
-        colors: &Colors,
-        header: impl FnOnce(Div) -> Div,
-    ) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .child(header(
-                div()
-                    .px(space::S8)
-                    .pb(space::S4)
-                    .text_size(text::SMALL_BOLD.size)
-                    .font_weight(text::SMALL_BOLD.weight)
-                    .text_color(colors.ink3)
-                    .child(title),
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(metrics::HAIRLINE)
-                    .children(rows),
-            )
     }
 
     fn fold_frame(&self, fold: Fold) -> Option<Reveal> {
@@ -2698,12 +2740,12 @@ impl Sidebar {
                             .size(metrics::MENU_CHECK_WIDTH)
                             .text_color(colors.ink2),
                     )
-                    .child(name_frame(div()).child(
-                        crate::components::middle_text::end_label(
+                    .child(
+                        name_frame(div()).child(crate::components::middle_text::end_label(
                             ("sidebar-disk-label", index),
                             disk.label.clone(),
-                        ),
-                    ))
+                        )),
+                    )
                     // The drive letter goes first, then the size; the name last (Y5 U1).
                     .children(
                         sources
@@ -3070,8 +3112,9 @@ impl Render for Sidebar {
         let now = Instant::now();
         self.frame_now = now;
         // A drag that ended anywhere (dropped outside, released) leaves nothing behind.
-        if self.reflow.is_some() && !cx.has_active_drag() {
+        if !cx.has_active_drag() {
             self.reflow = None;
+            self.row_dragging = false;
         }
         if self
             .reflow
@@ -3137,17 +3180,24 @@ impl Render for Sidebar {
             .overflow_y_scroll();
 
         let settings = Settings::get(cx);
+        let arranged = Arrangement::read(cx);
         let lay = Layout {
-            order: layout::parse_order(settings.text_of(SECTIONS_KEY)),
+            order: layout::parse_order(settings.text_of(SECTIONS_KEY), &arranged.users),
             hidden: layout::parse_hidden(settings.text_of(HIDDEN_KEY)),
             show_hidden: settings.text_of("sidebar.show_hidden") == Some("on"),
             editing: self.editing,
         };
         let home = std::env::home_dir();
-        let mut sections: Vec<(Section, AnyElement)> = Vec::new();
+        let mut buckets = Buckets::default();
         let mut next_index = 0usize;
         for (group, indices) in group_indices(&groups) {
-            let mut rows: Vec<AnyElement> = Vec::new();
+            let section = match group {
+                SourceGroup::Disks => Section::Disks,
+                SourceGroup::DiskImages => Section::DiskImages,
+                SourceGroup::ThisComputer => Section::ThisComputer,
+                // Never listed here: `entries` holds hosts and disks only.
+                SourceGroup::Archives => continue,
+            };
             for entry in indices.into_iter().filter_map(|index| entries.get(index)) {
                 match entry {
                     // Home is a pinned place; it is not a drive (X3 item 15).
@@ -3201,7 +3251,20 @@ impl Render for Sidebar {
                             Some(root) => accept_drops(row, root.to_path_buf()),
                             None => row,
                         };
-                        rows.extend(self.hideable(key, row.into_any_element(), &lay, &colors, cx));
+                        if let Some(row) =
+                            self.hideable(key.clone(), row.into_any_element(), &lay, &colors, cx)
+                        {
+                            self.place(
+                                &mut buckets,
+                                &arranged,
+                                section,
+                                key,
+                                source.label.clone(),
+                                sources.host_root(source.id).map(PathBuf::from),
+                                row,
+                                cx,
+                            );
+                        }
                     }
                     Entry::Disk(disk) => {
                         let opacity = self
@@ -3225,7 +3288,9 @@ impl Render for Sidebar {
                             ))
                             .into_any_element();
                         let key = layout::row_key('d', &disk.path.display().to_string());
-                        rows.extend(self.hideable(key, block, &lay, &colors, cx));
+                        if let Some(block) = self.hideable(key, block, &lay, &colors, cx) {
+                            buckets.add(section, block);
+                        }
                     }
                 }
             }
@@ -3242,54 +3307,11 @@ impl Render for Sidebar {
             };
             // The file picker only picks: no way to give permission there.
             if locked > 0 && crate::picker::active().is_none() {
-                rows.push(
+                buckets.add(
+                    section,
                     self.permission_notice(locked, &colors, cx)
                         .into_any_element(),
                 );
-            }
-            if !rows.is_empty() {
-                let section = match group {
-                    SourceGroup::Disks => Section::Disks,
-                    SourceGroup::DiskImages => Section::DiskImages,
-                    SourceGroup::ThisComputer => Section::ThisComputer,
-                    // Never listed here: `entries` holds hosts and disks only.
-                    SourceGroup::Archives => continue,
-                };
-                sections.push((
-                    section,
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_none()
-                        .child(
-                            div()
-                                .px(space::S8)
-                                .pb(space::S4)
-                                .text_size(text::SMALL_BOLD.size)
-                                .font_weight(text::SMALL_BOLD.weight)
-                                .text_color(colors.ink3)
-                                .on_mouse_down(
-                                    MouseButton::Right,
-                                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                        this.open_menu_for(
-                                            Hit::Heading,
-                                            event.position,
-                                            window,
-                                            cx,
-                                        );
-                                    }),
-                                )
-                                .child(group.title()),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(metrics::HAIRLINE)
-                                .children(rows),
-                        )
-                        .into_any_element(),
-                ));
             }
         }
 
@@ -3305,166 +3327,134 @@ impl Render for Sidebar {
                 .reflow
                 .as_ref()
                 .filter(|reflow| reflow.kind == reflow::Kind::Pin);
-            let rows: Vec<AnyElement> = pinned
-                .iter()
-                .enumerate()
-                .filter(|(_, pin)| {
-                    pin.as_str() != pins::BIN_MARK || crate::state::recycle::SUPPORTED
-                })
-                .filter_map(|(index, path)| {
-                    let bin = path == pins::BIN_MARK;
-                    let (target, glyph) = match path.as_str() {
-                        pins::HOME_MARK => {
-                            (pins::home().unwrap_or_default(), crate::theme::Icon::Home)
-                        }
-                        pins::BIN_MARK => (PathBuf::new(), crate::theme::Icon::RecycleBin),
-                        other => (PathBuf::from(other), pins::pin_icon(other)),
-                    };
-                    let current = if bin {
-                        self.view.read(cx).recycle()
-                    } else {
-                        here.as_deref().is_some_and(|here| {
-                            pins::same(&here.display().to_string(), &target.display().to_string())
-                        })
-                    };
-                    let row = self
-                        .place_row(
-                            ("sidebar-pin", index),
-                            Hit::Pin(index),
-                            &names[index],
-                            target,
-                            glyph,
-                            None,
-                            current,
-                            bin,
-                            &colors,
-                            cx,
-                        )
-                        .into_any_element();
-                    let row = self.hideable(layout::row_key('p', path), row, &lay, &colors, cx)?;
-                    let row = div()
-                        .relative()
-                        .flex_none()
-                        .child(row)
-                        .child(
-                            self.measure(reflow::Kind::Pin, index)
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full(),
-                        )
-                        .into_any_element();
-                    // A pin being dragged: its place closes and the gap opens where it lands.
-                    let Some(drag) = pin_drag else {
-                        return Some(vec![row]);
-                    };
-                    let mut parts: Vec<AnyElement> =
-                        drag.gap(index, &colors, now).into_iter().collect();
-                    parts.push(if drag.from == index {
-                        drag.source(row, now)
-                    } else {
-                        row
-                    });
-                    Some(parts)
-                })
-                .flatten()
-                .chain(pin_drag.and_then(|drag| drag.gap(reflow::END, &colors, now)))
-                // While customizing, a default pin the user removed waits to be put back.
-                .chain(
-                    lay.editing
-                        .then(|| self.removed_pin_rows(&pinned, &colors, cx))
-                        .into_iter()
-                        .flatten(),
-                )
-                .collect();
-            if !rows.is_empty() {
-                sections.push((
-                    Section::Pinned,
-                    Self::section_with("Pinned", rows, &colors, |header| {
-                        header.on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                this.open_menu_for(Hit::PinHeader, event.position, window, cx);
-                            }),
-                        )
+            for (index, path) in pinned.iter().enumerate() {
+                if path.as_str() == pins::BIN_MARK && !crate::state::recycle::SUPPORTED {
+                    continue;
+                }
+                let bin = path == pins::BIN_MARK;
+                let (target, glyph) = match path.as_str() {
+                    pins::HOME_MARK => (pins::home().unwrap_or_default(), crate::theme::Icon::Home),
+                    pins::BIN_MARK => (PathBuf::new(), crate::theme::Icon::RecycleBin),
+                    other => (PathBuf::from(other), pins::pin_icon(other)),
+                };
+                let current = if bin {
+                    self.view.read(cx).recycle()
+                } else {
+                    here.as_deref().is_some_and(|here| {
+                        pins::same(&here.display().to_string(), &target.display().to_string())
                     })
-                    .id("sidebar-pinned")
-                    .on_drag_move::<DragPin>(cx.listener(
-                        |this, event: &gpui::DragMoveEvent<DragPin>, _, cx| {
-                            this.point_reflow(reflow::Kind::Pin, event.event.position.y.into(), cx);
-                        },
-                    ))
-                    .on_drop(cx.listener(|this, drag: &DragPin, _, cx| {
-                        let Some(slot) = this.reflow.take().map(|reflow| reflow.slot) else {
-                            return;
-                        };
-                        let len = Settings::get(cx).list_of("pinned").len();
-                        pins::edit(cx, drag.0, Some(reflow::final_index(drag.0, slot, len)));
-                    }))
-                    .drag_over::<DragPaths>(|style, _, _, cx| {
-                        crate::state::dnd::drop_style(style, cx)
-                    })
-                    .on_drop(|dragged: &DragPaths, _, cx| {
-                        // A folder dropped on the header (or between rows) is pinned.
-                        crate::state::drag_flight::note_drop();
-                        for item in dragged.get() {
-                            if item.path().is_dir() {
-                                pins::pin(cx, item.path());
-                            }
-                        }
-                    })
-                    .into_any_element(),
-                ));
+                };
+                let row = self
+                    .place_row(
+                        ("sidebar-pin", index),
+                        Hit::Pin(index),
+                        &names[index],
+                        target.clone(),
+                        glyph,
+                        None,
+                        current,
+                        bin,
+                        &colors,
+                        cx,
+                    )
+                    .into_any_element();
+                let key = layout::row_key('p', path);
+                let Some(row) = self.hideable(key.clone(), row, &lay, &colors, cx) else {
+                    continue;
+                };
+                let path = (!bin).then_some(target);
+                if arranged.is_moved(&key) {
+                    let name = names[index].clone().into();
+                    self.place(
+                        &mut buckets,
+                        &arranged,
+                        Section::Pinned,
+                        key,
+                        name,
+                        path,
+                        row,
+                        cx,
+                    );
+                    continue;
+                }
+                let row = div()
+                    .relative()
+                    .flex_none()
+                    .child(self.movable(key, names[index].clone().into(), path, false, row, cx))
+                    .child(
+                        self.measure(reflow::Kind::Pin, index)
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                    )
+                    .into_any_element();
+                // A pin being dragged: its place closes and the gap opens where it lands.
+                let Some(drag) = pin_drag else {
+                    buckets.add(Section::Pinned, row);
+                    continue;
+                };
+                if let Some(gap) = drag.gap(index, &colors, now) {
+                    buckets.add(Section::Pinned, gap);
+                }
+                let row = if drag.from == index {
+                    drag.source(row, now)
+                } else {
+                    row
+                };
+                buckets.add(Section::Pinned, row);
+            }
+            if let Some(gap) = pin_drag.and_then(|drag| drag.gap(reflow::END, &colors, now)) {
+                buckets.add(Section::Pinned, gap);
+            }
+            // While customizing, a default pin the user removed waits to be put back.
+            if lay.editing {
+                for row in self.removed_pin_rows(&pinned, &colors, cx) {
+                    buckets.add(Section::Pinned, row);
+                }
             }
         }
-        if !self.cloud.is_empty() {
-            let rows: Vec<AnyElement> = self
-                .cloud
-                .iter()
-                .enumerate()
-                .filter_map(|(index, (place, image))| {
-                    let row = self
-                        .place_row(
-                            ("sidebar-cloud", index),
-                            Hit::Cloud(index),
-                            &place.name,
-                            place.path.clone(),
-                            crate::theme::Icon::Cloud,
-                            image.clone(),
-                            false,
-                            false,
-                            &colors,
-                            cx,
-                        )
-                        .into_any_element();
-                    let key = layout::row_key('c', &place.path.display().to_string());
-                    self.hideable(key, row, &lay, &colors, cx)
-                })
-                .collect();
-            if !rows.is_empty() {
-                sections.push((
+        self.recent_rows(&mut buckets, &arranged, here.as_deref(), &lay, &colors, cx);
+        for (index, (place, image)) in self.cloud.iter().enumerate() {
+            let row = self
+                .place_row(
+                    ("sidebar-cloud", index),
+                    Hit::Cloud(index),
+                    &place.name,
+                    place.path.clone(),
+                    crate::theme::Icon::Cloud,
+                    image.clone(),
+                    false,
+                    false,
+                    &colors,
+                    cx,
+                )
+                .into_any_element();
+            let key = layout::row_key('c', &place.path.display().to_string());
+            if let Some(row) = self.hideable(key.clone(), row, &lay, &colors, cx) {
+                self.place(
+                    &mut buckets,
+                    &arranged,
                     Section::Cloud,
-                    Self::section_with("Cloud and apps", rows, &colors, |header| {
-                        header.on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                this.open_menu_for(Hit::Heading, event.position, window, cx);
-                            }),
-                        )
-                    })
-                    .into_any_element(),
-                ));
+                    key,
+                    place.name.clone().into(),
+                    Some(place.path.clone()),
+                    row,
+                    cx,
+                );
             }
         }
         let counts = crate::state::labels::counts();
-        let rows: Vec<AnyElement> = crate::state::labels::MENU_ORDER
+        for &colour in crate::state::labels::MENU_ORDER
             .iter()
             .filter(|&&colour| counts[usize::from(colour)] > 0)
-            .map(|&colour| {
-                // A colour that comes into use opens from nothing with a fade (x1 §9).
-                let timing = motion::timing_for(motion::STANDARD, motion::reduced(cx));
-                let height = Density::default().sidebar_row_height();
-                let row = self.label_row(colour, counts[usize::from(colour)], &colors, cx);
+        {
+            // A colour that comes into use opens from nothing with a fade (x1 §9).
+            let timing = motion::timing_for(motion::STANDARD, motion::reduced(cx));
+            let height = Density::default().sidebar_row_height();
+            let row = self.label_row(colour, counts[usize::from(colour)], &colors, cx);
+            buckets.add(
+                Section::Labels,
                 div()
                     .overflow_hidden()
                     .child(row)
@@ -3473,99 +3463,27 @@ impl Render for Sidebar {
                         timing.animation(),
                         move |frame, delta| frame.h(height * delta).opacity(delta),
                     )
-                    .into_any_element()
-            })
-            .collect();
-        if !rows.is_empty() {
-            sections.push((
-                Section::Labels,
-                Self::section_with("Labels", rows, &colors, |header| {
-                    header.on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                            this.open_menu_for(Hit::Heading, event.position, window, cx);
-                        }),
-                    )
-                })
-                .into_any_element(),
-            ));
-        }
-
-        let extra_rows = self.extras_rows(here.as_deref(), &lay, &colors, cx);
-        if !extra_rows.is_empty() {
-            sections.push((
-                Section::Extras,
-                Self::section_with("More places", extra_rows, &colors, |header| {
-                    header.on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                            this.open_menu_for(Hit::Heading, event.position, window, cx);
-                        }),
-                    )
-                })
-                .into_any_element(),
-            ));
-        }
-
-        // The sections in the user's order; one the user hid is left out, or dim while the
-        // View menu shows hidden items or the sidebar is being customized.
-        let mut by_section: HashMap<Section, AnyElement> = sections.into_iter().collect();
-        let order = lay.order.clone();
-        let section_drag = self
-            .reflow
-            .as_ref()
-            .filter(|reflow| reflow.kind == reflow::Kind::Section);
-        for (position, section) in order.iter().copied().enumerate() {
-            let Some(element) = by_section.remove(&section) else {
-                continue;
-            };
-            let hidden = lay.hidden.contains(&section.hidden_key());
-            if hidden && !lay.editing && !lay.show_hidden {
-                continue;
-            }
-            let frame = self.section_frame(section, element, hidden, &colors, &lay, cx);
-            let Some(drag) = section_drag else {
-                list = list.child(frame);
-                continue;
-            };
-            // One block per section keeps the list's spacing; the gap rides in front of it.
-            let frame = if drag.from == position {
-                drag.source(frame, now)
-            } else {
-                frame
-            };
-            list = list.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .children(drag.gap(position, &colors, now))
-                    .child(frame),
+                    .into_any_element(),
             );
         }
-        if let Some(gap) = section_drag.and_then(|drag| drag.gap(reflow::END, &colors, now)) {
-            list = list.child(gap);
+        self.extras_rows(&mut buckets, &arranged, here.as_deref(), &lay, &colors, cx);
+        // Nearby (Y5 H3).
+        for row in self.nearby_rows(&colors, cx) {
+            buckets.add(Section::Nearby, row);
         }
-        // Nearby (Y5 H3): a plain section after the others until the section API of U4 is on `dev`.
-        if !self.editing
-            && let Some(nearby) = self.nearby_section(&colors, cx)
-        {
-            list = list.child(nearby);
-        }
-        if self.editing {
-            list = list
-                .on_drag_move::<DragSection>(cx.listener(
-                    |this, event: &gpui::DragMoveEvent<DragSection>, _, cx| {
-                        this.point_reflow(reflow::Kind::Section, event.event.position.y.into(), cx);
-                    },
-                ))
-                .on_drop(cx.listener(|this, drag: &DragSection, _, cx| {
-                    let slot = this.reflow.take().map(|reflow| reflow.slot);
-                    if let Some(slot) = slot {
-                        this.reorder_to_slot(drag.0, slot, cx);
-                    }
-                }));
-        }
+        list = self.assemble(list, buckets, &arranged, here.as_deref(), &lay, &colors, cx);
+        list = list
+            .on_drag_move::<DragSection>(cx.listener(
+                |this, event: &gpui::DragMoveEvent<DragSection>, _, cx| {
+                    this.point_reflow(reflow::Kind::Section, event.event.position.y.into(), cx);
+                },
+            ))
+            .on_drop(cx.listener(|this, drag: &DragSection, _, cx| {
+                let slot = this.reflow.take().map(|reflow| reflow.slot);
+                if let Some(slot) = slot {
+                    this.reorder_to_slot(drag.0, slot, cx);
+                }
+            }));
 
         let edit_reveal = self.edit_motion.and_then(|motion| motion.at(now));
         if edit_reveal.is_some() {
@@ -3577,8 +3495,15 @@ impl Render for Sidebar {
             customize::reveal_box(self.edit_header(&colors, cx), EDIT_HEADER, edit_reveal)
         });
 
-        div()
+        let root = div()
             .id("sidebar")
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
+                // What the last menu was about is gone before the row under the press says.
+                if event.button == MouseButton::Right {
+                    this.hit_key = None;
+                    this.hit_path = None;
+                }
+            }))
             .key_context(SIDEBAR)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::open_menu))
@@ -3635,7 +3560,8 @@ impl Render for Sidebar {
             .flex_col()
             .children(edit_header)
             .child(list)
-            .children(self.menu.entity())
+            .children(self.menu.entity());
+        self.section_actions(root, cx)
     }
 }
 

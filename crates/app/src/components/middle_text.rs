@@ -424,7 +424,8 @@ impl Element for MiddleText {
             None => bounds,
         };
         let recut = visible.is_some()
-            || cut_to.is_some_and(|width| (width - f32::from(bounds.size.width.ceil())).abs() > 0.5);
+            || cut_to
+                .is_some_and(|width| (width - f32::from(bounds.size.width.ceil())).abs() > 0.5);
         let line = match cut_to {
             _ if recut => {
                 let style = window.text_style();

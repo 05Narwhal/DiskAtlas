@@ -522,6 +522,19 @@ pub static SETTINGS: &[SettingDef] = &[
         },
     },
     SettingDef {
+        key: "sidebar.recent_count",
+        section: Section::Browsing,
+        label: "Recent folders in the sidebar",
+        help: "How many of the folders you opened last the sidebar lists",
+        kind: SettingKind::Int {
+            min: 5,
+            max: 30,
+            default: 10,
+            unit: "folders",
+        },
+        platforms: Platforms::ALL,
+    },
+    SettingDef {
         key: "cache_megabytes",
         section: Section::Disks,
         label: "Index memory",
@@ -774,6 +787,10 @@ pub static SETTINGS: &[SettingDef] = &[
     // The extra sidebar items the user added ("More places"): ids separated by commas. Absent
     // means none are shown.
     hidden("sidebar.extras", Section::Advanced),
+    hidden("sidebar.user", Section::Advanced),
+    hidden("sidebar.titles", Section::Advanced),
+    hidden("sidebar.collapsed", Section::Advanced),
+    hidden("sidebar.moved", Section::Advanced),
     // The subtitle language last chosen in Quick Look's player, as the language's name
     // ("English"), or "off" when subtitles were switched off (X4 W13).
     hidden("ql_subtitle_lang", Section::Advanced),
