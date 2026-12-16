@@ -276,9 +276,20 @@ thumbnails per second.
 - `cargo fmt --all --check`, `cargo clippy -p disk-atlas --all-targets -D warnings`,
   `cargo test -p disk-atlas` for `thumb` (26), `shell` (21), `guarded` (8).
 
+### Carried into `dev` with this unit
+
+The last S2b commit (remote size trees give up on a read that makes no progress, `run_watched` on
+Linux too) had not reached `dev`; this unit's fast-forward took it. Checked here: `cargo clippy -p
+disk-atlas-lib --all-targets -D warnings` clean, `cargo test -p disk-atlas-lib --lib sizes` (106),
+`cargo test -p disk-atlas com_thread` (6). This settles S2b's items about `HostSizes` workers and
+the `capabilities.rs` lint. Two live timing tests in `state::sizes` miss their 5 s limit (about 6 s)
+when the module runs together and pass alone (2.8 s); they do the same with the three files as they
+were before that commit.
+
 **Open.**
 - unverified: a PDF or video thumbnail whose shell call times out is asked for again (reasoned from the code; no hung thumbnail handler to drive it) -> hand-check
 - unverified: what Explorer's own window shows for .7z, .rar, .tar and .gz on this machine (only the shell calls were compared) -> hand-check
+- unverified: a full `cargo test` pass with the two live `state::sizes` timing tests, which miss their 5 s limit when run alongside the rest of the module -> Z
 
 ```
 NEXT: S4
