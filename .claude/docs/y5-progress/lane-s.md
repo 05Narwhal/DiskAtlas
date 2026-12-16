@@ -227,3 +227,60 @@ covered by the unit tests above and the S1 pool tests only.
 NEXT: S3
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## S3: thumbnails (2026-12-16)
+
+Two sessions: the first wrote the fixes and the screenshots and ended without a hand-off; the second
+kept them, fixed one regression in them, measured, ran the gates and wrote this.
+
+### Cause of the "random" failures
+
+A 5,329-file mixed folder (`X:\disk-atlas-testing\y5-s\mixed`) reproduced it: whole file types came
+up without an icon, different ones each run.
+
+- `SHGetFileInfoW` answers 0 for most callers when the eight thumbnail workers ask for the first
+  icons of different types together. `shell::extension_icon` now takes a process-wide turn (it
+  waits at most 2 s, so a call stuck in the shell does not hold the others).
+- The empty answer was then cached per type as "no icon" for the rest of the session. Only an icon
+  is cached now, and an empty shell icon is asked for again (`Slot::Retry`, 20 s).
+- Two jobs making the same picture shared one temporary file in the disk cache; each has its own.
+
+### Programs and archives
+
+- A type whose icon has only small pictures (`.jar`) came out as a speck in the corner of a 256 px
+  canvas: the smaller system image lists are tried until the picture fills its canvas.
+- A PDF, Office file or video the shell has no picture of shows its type's icon (not saved as the
+  file's thumbnail). If the shell gave up (timeout or busy pool) it is asked again instead.
+- `.exe`, `.lnk`, `.msi`, `.dll`, `.jar` and `.zip` show their icons. `.7z`, `.rar`, `.tar` and `.gz`
+  show the plain page on this machine: their registry entries name WinRAR, but the shell itself
+  answers `shell32.dll,0` (`AssocQueryString`) and draws the same page
+  (`IShellItemImageFactory`), so the app matches Windows. Not changed.
+
+### Measured
+
+`mixed_folder_icons` (ignored test in `state/thumbnails.rs`): 5,329 files, 64 px, 8 workers, debug
+build (dependencies at opt-level 3), empty thumbnail cache, warm OS file cache, 3 runs each.
+
+| | files without an icon | files per second |
+|---|---|---|
+| before | 2,165 / 1,381 / 1,574 | 1,065 / 967 / 1,047 |
+| after | 0 / 0 / 0 | 973 / 1,069 / 1,083 |
+
+Throughput is the same within run-to-run noise: no speed claim. This also answers S2's item about
+thumbnails per second.
+
+### Checked
+
+- Dark and light, scratch profile `y5-s` (`X:\disk-atlas-testing\y5-s\s3-dark.png`,
+  `s3-light.png`): the icons of the types above in the grid.
+- `cargo fmt --all --check`, `cargo clippy -p disk-atlas --all-targets -D warnings`,
+  `cargo test -p disk-atlas` for `thumb` (26), `shell` (21), `guarded` (8).
+
+**Open.**
+- unverified: a PDF or video thumbnail whose shell call times out is asked for again (reasoned from the code; no hung thumbnail handler to drive it) -> hand-check
+- unverified: what Explorer's own window shows for .7z, .rar, .tar and .gz on this machine (only the shell calls were compared) -> hand-check
+
+```
+NEXT: S4
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```

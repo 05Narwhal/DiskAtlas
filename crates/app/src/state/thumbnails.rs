@@ -681,8 +681,10 @@ fn make(want: &Want) -> Option<(Arc<RenderImage>, u64)> {
         .or_else(|| video_poster(want));
     let Some(small) = small else {
         // A PDF, Office file or video the shell has no picture of keeps its type's icon; that
-        // is not saved as the file's thumbnail.
-        return shell_eligible(&want.name, NodeKind::File)
+        // is not saved as the file's thumbnail. Not when the shell gave up: that file may well
+        // have a picture, and is asked again later.
+        let none_to_have = !crate::platform::guarded::gave_up();
+        return (none_to_have && shell_eligible(&want.name, NodeKind::File))
             .then(|| shell_icon(want))
             .flatten()
             .and_then(render_image);

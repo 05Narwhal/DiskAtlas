@@ -116,8 +116,8 @@ std::thread_local! {
     static GAVE_UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Like [`take_gave_up`] without clearing the mark: for code that must not remember an answer
-/// the shell never gave (a cache of "no icon") but leaves the mark for its caller.
+/// Like [`take_gave_up`] without clearing the mark: for code that must not treat an answer the
+/// shell never gave as "there is none" but leaves the mark for its caller.
 pub fn gave_up() -> bool {
     GAVE_UP.get()
 }
