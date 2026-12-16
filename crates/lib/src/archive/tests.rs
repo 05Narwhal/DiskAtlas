@@ -152,7 +152,11 @@ fn tar_and_targz_round_trip() {
         let meta = fs.metadata(link).unwrap();
         assert_eq!(meta.kind, NodeKind::Symlink);
         assert_eq!(meta.link_target.as_deref(), Some("d/a.txt"));
-        assert!(fs.open(link, Stream::Data).is_err());
+        // Opening it gives the stored target path, as on every other format.
+        let data = fs.open(link, Stream::Data).unwrap();
+        let mut buf = vec![0u8; usize::try_from(data.len()).unwrap()];
+        data.read_at(0, &mut buf).unwrap();
+        assert_eq!(buf, b"d/a.txt");
     }
 }
 

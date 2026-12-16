@@ -31,8 +31,13 @@ run() { # run <crate> <target> <seed folder name>
     copy "$crate-y5a" "$crate"
     local dir="$WS/$crate/fuzz" corpus="$WS/corpus/$crate-$target"
     mkdir -p "$corpus"
-    local extra=()
-    [ -n "$SEEDS" ] && [ -d "$SEEDS/$seeds" ] && extra=("$SEEDS/$seeds")
+    local extra=() sd="$SEEDS"
+    # A crate with its own seed generator (tests/fuzz_seeds.rs, `write_fuzz_seeds`) makes its seeds here (Y5 A6).
+    if [ -f "$WS/$crate/tests/fuzz_seeds.rs" ]; then
+        ( cd "$WS/$crate" && DISK_ATLAS_FUZZ_SEEDS="$WS/seeds" cargo test --features test-util --test fuzz_seeds -- --ignored write_fuzz_seeds ) \
+            > "$WS/$crate-seeds.log" 2>&1 < /dev/null && { sd="$WS/seeds"; seeds="${crate#atlas-}_$target"; }
+    fi
+    [ -n "$sd" ] && [ -d "$sd/$seeds" ] && extra=("$sd/$seeds")
     ( cd "$WS/$crate" && cargo fuzz run --fuzz-dir fuzz "$target" "$corpus" "${extra[@]}" \
         -- -max_total_time="$SECS" -max_len=1048576 -timeout=10 -rss_limit_mb=2048 ) \
         > "$WS/$crate-$target.log" 2>&1 < /dev/null
@@ -49,5 +54,5 @@ run() { # run <crate> <target> <seed folder name>
 run atlas-partition read partition_map
 run atlas-archive parse archive_misc
 run atlas-luks unlock luks_mount
-run atlas-veracrypt unlock veracrypt_mount
+run atlas-veracrypt unlock veracrypt_mount # its own generator (tests/fuzz_seeds.rs) wins: veracrypt_unlock
 exit "$FAILED"

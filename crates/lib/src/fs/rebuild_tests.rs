@@ -976,3 +976,206 @@ fn leaving_a_file_out_follows_its_renames_and_never_drops_what_acts_on_an_existi
     assert!(matches!(&rest.changes()[0], Change::Remove { .. }));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ---- Verify-after-write of the rebuilt image (Y5 A6) ----------------------------------------------
+
+/// Incompressible bytes, so a block is stored as it is and the image holds them verbatim.
+fn noise(len: usize) -> Vec<u8> {
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    (0..len)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 24) as u8
+        })
+        .collect()
+}
+
+/// Flips one byte of `noise` inside the file at `path` (the first 64 bytes of it are found by search).
+fn corrupt_noise(path: &Path, data: &[u8]) {
+    let mut bytes = std::fs::read(path).unwrap();
+    let at = bytes
+        .windows(64)
+        .position(|w| w == &data[..64])
+        .expect("the stored noise is in the image");
+    bytes[at + 20] ^= 0x55;
+    std::fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn a_rebuilt_squashfs_that_reads_back_wrong_names_the_file_and_leaves_the_original() {
+    use crate::fs::rebuild::{apply_atomically_verified, build_squashfs_tree, verify_squashfs};
+    let dir = scratch("verify-sq");
+    let image = dir.join("a.sqfs");
+    std::fs::write(
+        &image,
+        atlas_squashfs::testkit::encoded_small(atlas_squashfs::Compressor::Gzip),
+    )
+    .unwrap();
+    let before = std::fs::read(&image).unwrap();
+    let data = noise(6000);
+    let mut list = ChangeList::new();
+    list.record(
+        RebuildFormat::Squashfs,
+        Change::Overwrite {
+            path: "a".into(),
+            source: Source::Bytes(data.clone().into()),
+        },
+    )
+    .unwrap();
+    // Untouched, the rebuild verifies.
+    rebuild_squashfs(&image, &list).unwrap();
+    std::fs::write(&image, &before).unwrap();
+    let err = apply_atomically_verified(
+        &image,
+        |f| {
+            let mut out = std::io::BufWriter::new(f);
+            let tree = build_squashfs_tree(&image, &list, &mut out)?;
+            out.flush().unwrap();
+            Ok(tree)
+        },
+        |rebuilt, tree| {
+            corrupt_noise(rebuilt, &data);
+            verify_squashfs(rebuilt, &tree)
+        },
+    )
+    .unwrap_err();
+    match err {
+        atlas_fs_core::error::Error::VerifyFailed { name, .. } => {
+            assert!(name.ends_with("/a"), "{name}")
+        }
+        other => panic!("{other}"),
+    }
+    assert_eq!(std::fs::read(&image).unwrap(), before);
+    assert!(!rebuild_path(&image).exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_rebuilt_cramfs_that_reads_back_wrong_names_the_file_and_leaves_the_original() {
+    use crate::fs::rebuild::{apply_atomically_verified, build_cramfs_tree, verify_cramfs};
+    let dir = scratch("verify-cram");
+    let image = dir.join("a.cramfs");
+    std::fs::write(
+        &image,
+        atlas_cramfs::testkit::image(&atlas_cramfs::build::Options::default()),
+    )
+    .unwrap();
+    let before = std::fs::read(&image).unwrap();
+    let probe = atlas_cramfs::mount(Arc::new(FileSource::open(&image).unwrap())).unwrap();
+    let file = {
+        let mut s = probe.read_dir(probe.root()).unwrap();
+        let mut b = atlas_fs_core::fs::DirBatch::new();
+        let mut found = None;
+        loop {
+            b.clear();
+            let p = s.next_batch(&mut b, 64).unwrap();
+            for e in b.iter() {
+                if found.is_none() && e.kind == atlas_fs_core::fs::NodeKind::File {
+                    found = Some(e.name.to_owned());
+                }
+            }
+            if p == atlas_fs_core::fs::DirProgress::Done {
+                break;
+            }
+        }
+        found.expect("the sample has a file")
+    };
+    drop(probe);
+    let data = noise(6000);
+    let mut list = ChangeList::new();
+    list.record(
+        RebuildFormat::Cramfs,
+        Change::Overwrite {
+            path: file.clone(),
+            source: Source::Bytes(data.clone().into()),
+        },
+    )
+    .unwrap();
+    rebuild_cramfs(&image, &list).unwrap();
+    std::fs::write(&image, &before).unwrap();
+    let err = apply_atomically_verified(
+        &image,
+        |f| build_cramfs_tree(&image, &list, f),
+        |rebuilt, tree| {
+            corrupt_noise(rebuilt, &data);
+            verify_cramfs(rebuilt, &tree)
+        },
+    )
+    .unwrap_err();
+    match err {
+        atlas_fs_core::error::Error::VerifyFailed { name, .. } => {
+            assert!(name.ends_with(&format!("/{file}")), "{name}");
+        }
+        other => panic!("{other}"),
+    }
+    assert_eq!(std::fs::read(&image).unwrap(), before);
+    assert!(!rebuild_path(&image).exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What the read-back costs (rule 5, Y5 A6): a 64-file, 128 MiB SquashFS image rebuilt with one
+/// change, timed without and with `verify_squashfs`. Run with
+/// `cargo test -p disk-atlas-lib --release --lib verify_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, writes 130 MiB to the temp folder"]
+fn verify_cost_of_a_rebuild() {
+    use crate::fs::rebuild::{apply_atomically_verified, build_squashfs_tree, verify_squashfs};
+    use atlas_squashfs::build::{Content, Data, Node, Options, encode};
+    let dir = scratch("verify-cost");
+    let image = dir.join("big.sqfs");
+    let kids: Vec<Node> = (0..64)
+        .map(|i| {
+            let mut n = Node::dir(&format!("f{i}"), 0o644, Vec::new());
+            n.content = Content::File(Data::Bytes(noise(2 << 20).into()));
+            n
+        })
+        .collect();
+    let root = Node::dir("", 0o755, kids);
+    let options = Options {
+        compressor: atlas_squashfs::Compressor::Gzip,
+        block_size: 131_072,
+        compressor_options: Vec::new(),
+        mod_time: 1,
+        fragments: true,
+        exportable: false,
+    };
+    let mut f = File::create(&image).unwrap();
+    encode(&root, &options, &mut f).unwrap();
+    drop(f);
+    for verify in [false, true] {
+        let mut list = ChangeList::new();
+        list.record(
+            RebuildFormat::Squashfs,
+            Change::NewFolder {
+                parent: String::new(),
+                name: format!("made-{verify}"),
+            },
+        )
+        .unwrap();
+        let started = std::time::Instant::now();
+        apply_atomically_verified(
+            &image,
+            |f| {
+                let mut out = std::io::BufWriter::with_capacity(1 << 20, f);
+                let tree = build_squashfs_tree(&image, &list, &mut out)?;
+                out.flush().unwrap();
+                Ok(tree)
+            },
+            |rebuilt, tree| {
+                if verify {
+                    verify_squashfs(rebuilt, &tree)?;
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        println!(
+            "verify={verify}: {:.2} s for {} MiB",
+            started.elapsed().as_secs_f64(),
+            std::fs::metadata(&image).unwrap().len() >> 20
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

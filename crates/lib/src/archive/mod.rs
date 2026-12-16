@@ -635,8 +635,16 @@ impl FileSystem for ArchiveFs {
         match n.kind {
             NodeKind::File => {}
             NodeKind::Directory => return Err(Error::IsADirectory { node: node.0 }),
-            NodeKind::Symlink | NodeKind::Other => {
-                return Err(Error::unsupported("opening a link or special entry"));
+            // A link's data is its stored target path (the rule of `FileSystem::open`), not the file it names.
+            NodeKind::Symlink => {
+                let target = n
+                    .link
+                    .as_deref()
+                    .ok_or_else(|| Error::unsupported("a link with no stored target"))?;
+                return Ok(Arc::new(MemSource::new(target.as_bytes().to_vec())));
+            }
+            NodeKind::Other => {
+                return Err(Error::unsupported("opening a special entry"));
             }
         }
         if n.size == Some(0) {

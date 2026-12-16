@@ -732,6 +732,17 @@ pub fn apply_atomically<F>(original: &Path, build: F) -> Result<()>
 where
     F: FnOnce(&mut File) -> Result<()>,
 {
+    apply_atomically_verified(original, build, |_, ()| Ok(()))
+}
+
+/// [`apply_atomically`] with a read-back (Y5 A6): `build` hands what it built to `verify`, which
+/// reads the finished `.rebuild` back (no handle of the builder is open then) before it replaces
+/// `original`. A failed verification removes the `.rebuild` and leaves the original untouched.
+pub fn apply_atomically_verified<V, F, G>(original: &Path, build: F, verify: G) -> Result<()>
+where
+    F: FnOnce(&mut File) -> Result<V>,
+    G: FnOnce(&Path, V) -> Result<()>,
+{
     let rebuild = rebuild_path(original);
     remove_stale(original)?;
     let mut file = OpenOptions::new()
@@ -740,12 +751,13 @@ where
         .create_new(true)
         .open(&rebuild)
         .map_err(|e| path_error("creating", &rebuild, e))?;
-    let built = build(&mut file).and_then(|()| {
+    let built = build(&mut file).and_then(|v| {
         file.sync_all()
-            .map_err(|e| path_error("flushing", &rebuild, e))
+            .map_err(|e| path_error("flushing", &rebuild, e))?;
+        Ok(v)
     });
     drop(file);
-    let result = built.and_then(|()| {
+    let result = built.and_then(|v| verify(&rebuild, v)).and_then(|()| {
         std::fs::rename(&rebuild, original).map_err(|e| path_error("replacing", original, e))
     });
     if result.is_err() {
@@ -759,11 +771,21 @@ fn open_original(original: &Path) -> Result<Arc<dyn BlockSource>> {
 }
 
 /// Builds the rebuilt SquashFS image of `original` with `changes` into `out`.
+#[cfg(test)]
 pub(crate) fn build_squashfs<W: Write + Seek>(
     original: &Path,
     changes: &ChangeList,
     out: &mut W,
 ) -> Result<()> {
+    build_squashfs_tree(original, changes, out).map(|_| ())
+}
+
+/// [`build_squashfs`], giving back the tree it encoded (what the image should hold, for the read-back).
+pub(crate) fn build_squashfs_tree<W: Write + Seek>(
+    original: &Path,
+    changes: &ChangeList,
+    out: &mut W,
+) -> Result<squashfs::build::Node> {
     let fs = squashfs::mount(open_original(original)?)?;
     let options = squashfs::build::Options {
         compressor: fs.compressor(),
@@ -775,16 +797,27 @@ pub(crate) fn build_squashfs<W: Write + Seek>(
     };
     let mut tree = fs.tree()?;
     apply_changes(&mut tree, changes.changes())?;
-    squashfs::build::encode(&tree, &options, out)
+    squashfs::build::encode(&tree, &options, out)?;
+    Ok(tree)
 }
 
 /// Builds the rebuilt cramfs image of `original` with `changes` into `out`. The encoder
 /// reads back what it wrote to find the image's CRC.
+#[cfg(test)]
 pub(crate) fn build_cramfs<W: Read + Write + Seek>(
     original: &Path,
     changes: &ChangeList,
     out: &mut W,
 ) -> Result<()> {
+    build_cramfs_tree(original, changes, out).map(|_| ())
+}
+
+/// [`build_cramfs`], giving back the tree it encoded.
+pub(crate) fn build_cramfs_tree<W: Read + Write + Seek>(
+    original: &Path,
+    changes: &ChangeList,
+    out: &mut W,
+) -> Result<cramfs::build::Node> {
     let fs = cramfs::mount(open_original(original)?)?;
     let options = cramfs::build::Options {
         order: fs.byte_order(),
@@ -796,20 +829,72 @@ pub(crate) fn build_cramfs<W: Read + Write + Seek>(
     };
     let mut tree = fs.tree()?;
     apply_changes(&mut tree, changes.changes())?;
-    cramfs::build::encode(&tree, &options, out)
+    cramfs::build::encode(&tree, &options, out)?;
+    Ok(tree)
 }
 
-/// Rebuilds the SquashFS image at `original` with `changes` (see [`apply_atomically`]).
+/// What a failed mount or walk of the rebuilt image is: a failed verification (of the image as a whole).
+fn unreadable(format: &str, e: &Error) -> Error {
+    Error::VerifyFailed {
+        name: format!("the rebuilt {format} image"),
+        reason: format!("could not be read back: {e}").into(),
+    }
+}
+
+/// Reads the rebuilt SquashFS image at `rebuilt` back and checks it is `expected`: every entry
+/// and every file's bytes ([`squashfs::build::verify_written`]). The handle on the file is
+/// closed when this returns.
+pub(crate) fn verify_squashfs(rebuilt: &Path, expected: &squashfs::build::Node) -> Result<()> {
+    let written = {
+        let fs =
+            squashfs::mount(open_original(rebuilt)?).map_err(|e| unreadable("SquashFS", &e))?;
+        fs.tree().map_err(|e| unreadable("SquashFS", &e))?
+    };
+    squashfs::build::verify_written(expected, &written)
+}
+
+/// The cramfs twin of [`verify_squashfs`].
+pub(crate) fn verify_cramfs(rebuilt: &Path, expected: &cramfs::build::Node) -> Result<()> {
+    let written = {
+        let fs = cramfs::mount(open_original(rebuilt)?).map_err(|e| unreadable("cramfs", &e))?;
+        fs.tree().map_err(|e| unreadable("cramfs", &e))?
+    };
+    cramfs::build::verify_written(expected, &written)
+}
+
+/// Rebuilds the SquashFS image at `original` with `changes` (see [`apply_atomically`]), then
+/// reads the new image back before it replaces the original (verify-after-write, on unless the
+/// format is proven on real devices: [`super::verify::required`]).
 pub fn rebuild_squashfs(original: &Path, changes: &ChangeList) -> Result<()> {
-    apply_atomically(original, |file| {
-        // The encoder writes large runs and seeks only for the superblock, so a buffer is enough.
-        let mut out = BufWriter::with_capacity(1 << 20, file);
-        build_squashfs(original, changes, &mut out)?;
-        out.flush().map_err(|e| path_error("writing", original, e))
-    })
+    apply_atomically_verified(
+        original,
+        |file| {
+            // The encoder writes large runs and seeks only for the superblock, so a buffer is enough.
+            let mut out = BufWriter::with_capacity(1 << 20, file);
+            let tree = build_squashfs_tree(original, changes, &mut out)?;
+            out.flush()
+                .map_err(|e| path_error("writing", original, e))?;
+            Ok(tree)
+        },
+        |rebuilt, tree| {
+            if super::verify::required(Some(RebuildFormat::Squashfs.name())) {
+                verify_squashfs(rebuilt, &tree)?;
+            }
+            Ok(())
+        },
+    )
 }
 
-/// Rebuilds the cramfs image at `original` with `changes` (see [`apply_atomically`]).
+/// Rebuilds the cramfs image at `original` with `changes` (see [`apply_atomically`]) and reads it back.
 pub fn rebuild_cramfs(original: &Path, changes: &ChangeList) -> Result<()> {
-    apply_atomically(original, |file| build_cramfs(original, changes, file))
+    apply_atomically_verified(
+        original,
+        |file| build_cramfs_tree(original, changes, file),
+        |rebuilt, tree| {
+            if super::verify::required(Some(RebuildFormat::Cramfs.name())) {
+                verify_cramfs(rebuilt, &tree)?;
+            }
+            Ok(())
+        },
+    )
 }

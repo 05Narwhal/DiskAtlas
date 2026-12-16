@@ -15,7 +15,7 @@
 #
 # Cases (default: all):
 #   disk images read by Disk Atlas that A carries (A2):
-#     squashfs cramfs iso-rr iso-plain
+#     squashfs squashfs-hardlinks cramfs iso-rr iso-plain
 #     qcow2 vhd-fixed vhd-dynamic vmdk vmdk-stream vdi      a FAT32 volume inside each container
 #   archives (read as a folder tree):
 #     zip 7z tar targz tarxz cpio
@@ -38,7 +38,7 @@ CHECK="${2:?usage: diff-check.sh <outdir> <atlas_check> [cases...]}"
 shift 2
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONF="$HERE/../conformance"
-ALL="squashfs cramfs iso-rr iso-plain qcow2 vhd-fixed vhd-dynamic vmdk vmdk-stream vdi zip 7z tar targz tarxz cpio mbr gpt"
+ALL="squashfs squashfs-hardlinks cramfs iso-rr iso-plain qcow2 vhd-fixed vhd-dynamic vmdk vmdk-stream vdi zip 7z tar targz tarxz cpio mbr gpt"
 CASES="${*:-$ALL}"
 
 # A manifest column left blank is one the format does not store: atlas_check does not compare it
@@ -64,6 +64,23 @@ blank() { dd if=/dev/zero of="$1" bs=1M count="$2" status=none; }
 # Each make_<case> <artifact> sets TREE_USED (the folder the native tool was given) and BLANK (the
 # manifest columns the format does not store), and writes the artifact.
 make_squashfs() { need mksquashfs || return 77; TREE_USED="$TREE_LINKS"; BLANK=""
+    mksquashfs "$TREE_USED" "$1" -quiet -no-progress -noappend > /dev/null; }
+# SquashFS with hard links: mksquashfs writes a file with several names as an extended inode (which
+# stores the link count), a lone file as a basic one (which does not: `-` = no count is known).
+# atlas_check --link-counts compares FileSystem::link_count with what ln made (Y5 A6).
+make_squashfs_hardlinks() { need mksquashfs rsync || return 77; TREE_USED="$OUT/tree-hardlinks"; BLANK=""
+    if [ ! -d "$TREE_USED" ]; then
+        rsync -a "$TREE_LINKS/" "$TREE_USED/"
+        printf 'shared content\n' > "$TREE_USED/hl-a.txt"
+        ln "$TREE_USED/hl-a.txt" "$TREE_USED/hl-b.txt"
+        mkdir -p "$TREE_USED/hl-dir"
+        ln "$TREE_USED/hl-a.txt" "$TREE_USED/hl-dir/hl-c.txt"
+        printf 'alone\n' > "$TREE_USED/hl-alone.txt"
+        printf 'pair\n' > "$TREE_USED/hl-pair-1.txt"
+        ln "$TREE_USED/hl-pair-1.txt" "$TREE_USED/hl-pair-2.txt"
+    fi
+    LINK_COUNTS="$OUT/squashfs-hardlinks.counts"
+    printf '%s\t%s\n' hl-a.txt 3 hl-b.txt 3 hl-dir/hl-c.txt 3 hl-pair-1.txt 2 hl-pair-2.txt 2 hl-alone.txt - > "$LINK_COUNTS"
     mksquashfs "$TREE_USED" "$1" -quiet -no-progress -noappend > /dev/null; }
 make_cramfs() { need mkfs.cramfs rsync || return 77; TREE_USED="$OUT/tree-cramfs"; BLANK="mtime,gid"
     # cramfs keeps no times and the gid in 8 bits, and a file over 16 MiB does not fit it.
@@ -149,7 +166,7 @@ for c in $CASES; do
         FAILED=1
         continue
     fi
-    MISSING=""
+    MISSING=""; LINK_COUNTS=""
     "$fn" "$art" > "$OUT/$c.make.log" 2>&1
     rc=$?
     if [ "$rc" -eq 77 ]; then
@@ -166,7 +183,8 @@ for c in $CASES; do
     else
         "$CONF/manifest-linux.sh" "$TREE_USED" > "$manifest"
     fi
-    "$CHECK" "$(winpath "$art")" --manifest "$(winpath "$manifest")" --read-data > "$log" 2>&1
+    extra=(); [ -n "$LINK_COUNTS" ] && extra=(--link-counts "$(winpath "$LINK_COUNTS")")
+    "$CHECK" "$(winpath "$art")" --manifest "$(winpath "$manifest")" --read-data "${extra[@]}" > "$log" 2>&1
     rc=$?
     if [ "$rc" -eq 0 ]; then
         echo "$c: PASS ($(wc -l < "$manifest") manifest lines)" | tee -a "$SUMMARY"

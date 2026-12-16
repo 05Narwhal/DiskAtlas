@@ -66,17 +66,19 @@ struct Args {
     max_entries: usize,
     read_data: bool,
     index: bool,
+    link_counts: Option<PathBuf>,
 }
 
 fn usage() -> &'static str {
-    "usage: atlas_check <path> [--manifest FILE] [--max-entries N] [--read-data] [--index]\n\
+    "usage: atlas_check <path> [--manifest FILE] [--max-entries N] [--read-data] [--index] [--link-counts FILE]\n\
      \n\
      <path>           an image file, a sparse bundle folder, or a device\n\
      \x20                (\\\\.\\PhysicalDriveN on Windows, /dev/... elsewhere)\n\
      --manifest FILE  compare with a manifest from tools/conformance/manifest.sh\n\
      --max-entries N  stop each volume's walk after N entries\n\
      --read-data      read every file's data (timing, checksums for the manifest)\n\
-     --index          build each volume's search index and print its size and time"
+     --index          build each volume's search index and print its size and time\n\
+     --link-counts F  lines `path<TAB>count` (`-` = none): each path's link count must equal it"
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -85,6 +87,7 @@ fn parse_args() -> Result<Args, String> {
     let mut max_entries = usize::MAX;
     let mut read_data = false;
     let mut index = false;
+    let mut link_counts = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -102,6 +105,11 @@ fn parse_args() -> Result<Args, String> {
             }
             Some("--read-data") => read_data = true,
             Some("--index") => index = true,
+            Some("--link-counts") => {
+                link_counts = Some(PathBuf::from(
+                    args.next().ok_or("--link-counts needs a file name")?,
+                ));
+            }
             Some("-h" | "--help") => return Err(String::new()),
             Some(flag) if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
             _ => {
@@ -117,6 +125,7 @@ fn parse_args() -> Result<Args, String> {
         max_entries,
         read_data,
         index,
+        link_counts,
     })
 }
 
@@ -1106,6 +1115,58 @@ fn check_snapshots(fs: &dyn FileSystem) -> bool {
     problems
 }
 
+/// Compares `FileSystem::link_count` with a list of `path<TAB>count` lines (`-`: no count stored) (Y5 A6: the SquashFS
+/// hard-link check against `mksquashfs`). Returns whether anything differs or could not be read.
+fn check_link_counts(fs: &dyn FileSystem, list: &Path) -> bool {
+    let text = match std::fs::read_to_string(list) {
+        Ok(t) => t,
+        Err(e) => {
+            println!("link counts: cannot read {}: {e}", list.display());
+            return true;
+        }
+    };
+    let mut problems = false;
+    let mut checked = 0usize;
+    for line in text.lines().filter(|l| !l.is_empty()) {
+        let Some((path, want)) = line.rsplit_once('\t') else {
+            println!("link counts: bad line {line:?}");
+            problems = true;
+            continue;
+        };
+        // `-` means the format stores no count for this entry: `link_count` must say `None`.
+        let want: Option<u32> = match want.trim() {
+            "-" => None,
+            n => Some(n.parse().unwrap_or(u32::MAX)),
+        };
+        let mut node = fs.root();
+        let mut found = true;
+        for part in path.split('/').filter(|p| !p.is_empty()) {
+            match fs.lookup(node, part) {
+                Ok(Some(n)) => node = n,
+                _ => {
+                    found = false;
+                    break;
+                }
+            }
+        }
+        checked += 1;
+        if !found {
+            println!("link counts: {path}: not found");
+            problems = true;
+            continue;
+        }
+        match fs.link_count(node) {
+            Ok(got) if got == want => {}
+            other => {
+                println!("link counts: {path}: expected {want}, got {other:?}");
+                problems = true;
+            }
+        }
+    }
+    println!("link counts: {checked} paths checked");
+    problems
+}
+
 /// Walks one mounted volume, times its scan, optionally builds its index
 /// and compares it with the manifest. Returns whether anything failed.
 fn check_fs(
@@ -1116,6 +1177,9 @@ fn check_fs(
     manifest_used: &mut bool,
 ) -> bool {
     let mut problems = false;
+    if let Some(list) = &args.link_counts {
+        problems |= check_link_counts(fs, list);
+    }
     let info = fs.info();
     println!("volume name: {:?}", info.name);
     if let Some(format) = &info.format {
