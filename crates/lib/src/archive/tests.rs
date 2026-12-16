@@ -1001,7 +1001,7 @@ mod rar {
             read_path(&fs, "testdir/LibarchiveAddingTest.html").unwrap(),
             html
         );
-        // The link is listed with its target and never opened.
+        // The link is listed with its target; opening it gives the target path, never the file.
         let link = fs.lookup(fs.root(), "testlink").unwrap().unwrap();
         let meta = fs.metadata(link).unwrap();
         assert_eq!(meta.kind, NodeKind::Symlink);
@@ -1009,10 +1009,10 @@ mod rar {
             meta.link_target.as_deref(),
             Some("LibarchiveAddingTest.html")
         );
-        assert!(matches!(
-            fs.open(link, Stream::Data),
-            Err(Error::Unsupported(_))
-        ));
+        let data = fs.open(link, Stream::Data).unwrap();
+        let mut buf = vec![0u8; usize::try_from(data.len()).unwrap()];
+        data.read_at(0, &mut buf).unwrap();
+        assert_eq!(buf, b"LibarchiveAddingTest.html");
     }
 
     #[test]

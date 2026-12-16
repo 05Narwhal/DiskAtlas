@@ -1120,6 +1120,7 @@ fn a_rebuilt_cramfs_that_reads_back_wrong_names_the_file_and_leaves_the_original
 /// `cargo test -p disk-atlas-lib --release --lib verify_cost -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement, writes 130 MiB to the temp folder"]
+#[allow(clippy::print_stdout)] // the measurement is printed
 fn verify_cost_of_a_rebuild() {
     use crate::fs::rebuild::{apply_atomically_verified, build_squashfs_tree, verify_squashfs};
     use atlas_squashfs::build::{Content, Data, Node, Options, encode};

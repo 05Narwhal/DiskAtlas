@@ -111,3 +111,5 @@
 NEXT: Z (lane R is done)
 MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 ```
+
+**From A6 (2026-12-16):** `ArchiveFs::open` on a link now returns the stored target path (the rule of `FileSystem::open`), so a link no longer fails with `Unsupported` (`archive/mod.rs`, tests in `archive/tests.rs`). Open for R if it reopens: archives report owner 0 where nothing is stored, and `tar.rs` lists a tar hard link as `Symlink`, so it opens as its path text.
