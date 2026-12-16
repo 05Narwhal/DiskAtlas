@@ -238,13 +238,13 @@ Names: up to 255 UTF-16 units, UTF-16, folded by the volume's up-case table; ref
 |---|---|---|
 | Browse | generated images (`release:ext2`, `release:ext3`, `release:ext4`) | - |
 | Read data | generated images (`release:ext2`, `release:ext3`, `release:ext4`) | - |
-| Journal | generated images (`release:ext3`): JBD2 replay in memory (checksums v2 and v3, revokes) | generated images (`release:ext3`): every journaled cut passes e2fsck -fn after replay |
+| Journal | generated images (`release:ext3`): JBD2 replay in memory (checksums v2 and v3, revokes); newer fast commits are not applied and are reported | generated images (`release:ext3`): every journaled cut passes e2fsck -fn after replay |
 | Extended attributes | implemented | generated images (`release:ext4`) |
 | Symbolic links | implemented | - |
 | Hard links | implemented | generated images (`release:ext4`) |
 | Sparse files | implemented | - |
 | Case folding | implemented: casefold folders | - |
-| ACLs | partial: POSIX ACLs are extended attributes, readable raw | - |
+| ACLs | generated images (`test:acls_the_kernel_wrote_read_as_getfattr_shows_them`): POSIX ACLs in the form Linux hands to programs, byte for byte what the kernel shows | generated images (`test:an_acl_in_the_form_programs_see_is_kept_in_ours_and_read_back_in_theirs`): an ACL in either form is stored compactly; the kernel and e2fsck read it |
 | Compression | n/a | n/a |
 | Encryption | not supported: fscrypt folders are not opened | - |
 | Create | - | generated images (`release:ext2`, `release:ext3`, `release:ext4`): e2fsck -fn and the kernel |
@@ -396,7 +396,8 @@ Limits and unsupported features:
 | Read data | generated images (`doc:tools/y5/diff-check.sh`) | - |
 | Compression | implemented: gzip, lzma, lzo, xz, lz4, zstd | - |
 | Extended attributes | implemented | - |
-| Symbolic links | generated images (`doc:tools/y5/diff-check.sh`): targets compared; a link has no data stream | - |
+| Symbolic links | generated images (`doc:tools/y5/diff-check.sh`): targets compared; opening a link gives its target path | - |
+| Hard links | generated images (`doc:tools/y5/diff-check.sh`): names share one inode; link_count from extended inodes (squashfs-hardlinks case), none for a basic file inode | - |
 | Times, mode, owner | generated images (`doc:tools/y5/diff-check.sh`) | - |
 | Journal | n/a | n/a |
 | Encryption | n/a | n/a |
@@ -405,7 +406,7 @@ Limits and unsupported features:
 | Remove | - | generated images (`release:SquashFS and cramfs rebuild`) |
 | Overwrite | - | generated images (`release:SquashFS and cramfs rebuild`) |
 | Crash safety | - | generated images (`release:SquashFS and cramfs rebuild`): the original stays byte-identical until the swap; cuts are sampled every 37th byte |
-| Verify after write | - | not supported: a copy into the pending overlay is not read back (it reads from its own source); verifying the rebuilt image is unit A6 of Y5 lane A |
+| Verify after write | - | implemented (`test:a_rebuilt_squashfs_that_reads_back_wrong_names_the_file_and_leaves_the_original`): Apply reads the rebuilt image back (every entry and every file) before it replaces the original; a copy into the pending overlay is not read back, it reads from its own source |
 
 Limits and unsupported features:
 
@@ -430,7 +431,7 @@ Limits and unsupported features:
 | Remove | - | generated images (`release:SquashFS and cramfs rebuild`) |
 | Overwrite | - | generated images (`release:SquashFS and cramfs rebuild`) |
 | Crash safety | - | generated images (`release:SquashFS and cramfs rebuild`): cuts are sampled every 61st byte |
-| Verify after write | - | not supported: a copy into the pending overlay is not read back (it reads from its own source); verifying the rebuilt image is unit A6 of Y5 lane A |
+| Verify after write | - | implemented (`test:a_rebuilt_cramfs_that_reads_back_wrong_names_the_file_and_leaves_the_original`): Apply reads the rebuilt image back (every entry and every file) before it replaces the original; a copy into the pending overlay is not read back, it reads from its own source |
 
 Limits and unsupported features:
 
@@ -856,7 +857,6 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - NTFS write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - FAT12, FAT16 and FAT32 write Repair inside a write: not supported: lost clusters, stale FSInfo (lane M)
 - exFAT write Repair inside a write: not supported: lost clusters, bitmap mismatch (lane M)
-- ext2, ext3 and ext4 read ACLs: partial: POSIX ACLs are extended attributes, readable raw
 - ext2, ext3 and ext4 read Encryption: not supported: fscrypt folders are not opened
 - ext2, ext3 and ext4 write Crash safety: partial (`release:ext2`, `release:ext3`, `release:ext4`): a torn write of the 1 KiB superblock on a one-group volume has no backup and cannot be repaired (as for the kernel)
 - ext2, ext3 and ext4 write Repair inside a write: not supported: contract in Y5 A1, engine work later
@@ -878,8 +878,6 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - UDF write Crash safety: partial (`release:UDF (in place)`, `release:UDF VAT and sparable`): replay is the documented first write; see the rename caveat
 - UDF write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - ISO 9660 write Create: not supported: an ISO image is authored whole (see atlas-optical); there is no in-place writer
-- SquashFS 4 write Verify after write: not supported: a copy into the pending overlay is not read back (it reads from its own source); verifying the rebuilt image is unit A6 of Y5 lane A
-- cramfs write Verify after write: not supported: a copy into the pending overlay is not read back (it reads from its own source); verifying the rebuilt image is unit A6 of Y5 lane A
 - EROFS write Create: not supported
 - EROFS write Rename and move: not supported
 - EROFS write Remove: not supported
