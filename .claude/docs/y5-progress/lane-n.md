@@ -74,14 +74,14 @@ fs-core has new defaulted `FileSystem` methods (`link_count`, `volume_uuid`, `he
 
 **N1's carried item closed.** The 64 MiB-log images were made (job db1, `snaps4`, a 1 GiB volume with `chkdsk /L:65536` asked; the log size itself was not read back). `replay_measure` on both: 0 differences from Windows with the replay (4,619 and 1,677 without), 226,162 and 19,462 records redone. The 32 tail pages hold. The first run of that job (f51) hung 90 minutes in `chkdsk /L` and was run again; why is unknown.
 
-**Julian** (e12161643244bd, scope, not answered yet): a direct volume-to-volume copy that carries permissions (today a paste between two open volumes goes out to a host folder and back in).
+**Julian** (e12161643244bd, scope, answered 2026-12-16: build it in N2b): a direct volume-to-volume copy that carries permissions (today a paste between two open volumes goes out to a host folder and back in).
 
 **Changes during build.** EFS content, keys and the host-to-volume carry did not fit one session: split off as unit **N2b** (row in the plan, added with `ctl.ps1 -Do add-unit`). The decision on what a copy keeps (owner and explicit entries kept, inherited ones recomputed from the destination parent) is mine, from Windows' rule that inherited entries follow the current parent.
 
 **Open.**
 - missing: EFS content: the Windows-made EFS image (admin script with the registry undo), the `$EFS` parse, key providers (`.pfx`, Windows store through CNG), decrypt, nothing decrypted in a cache, the app state -> N2b
 - missing: a copy from a host NTFS folder into an engine NTFS volume carries the host descriptor -> N2b
-- missing: volume-to-volume copy carrying permissions (waits for Julian's answer to e12161643244bd) -> N2b
+- missing: volume-to-volume copy carrying permissions (Julian said build it (e12161643244bd), so N2b item (8) is approved) -> N2b
 - unverified: Windows' own check of an image after a copy inside the volume (the Y3 queue pattern, one image, `chkdsk` and `icacls`) -> N2b
 - unverified: the listing marks EFS from the folder index entry's attribute bits; the tests set the record's bit (`metadata`). A Windows-made EFS volume confirms the index copy -> N2b
 - unverified: `disk-atlas-lib` `fs::capabilities` and `docs/capabilities.md` were not regenerated for the new NTFS cells (the SquashFS and ext lags listed under N1 remain) -> A6 for the page; N2b for the NTFS lines
