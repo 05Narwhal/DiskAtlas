@@ -27,7 +27,7 @@ use super::index::{EntryInfo, IndexBuilder, NO_REC};
 use super::stream::{Guard, Input, SourceReader, copy_all, from_io};
 use super::{Backend, Opened, Rec, Shared};
 use crate::error::{CorruptKind, Corruption, Error, Location, Result};
-use crate::fs::{NodeKind, Owner, Timestamp};
+use crate::fs::{NodeKind, Timestamp};
 use crate::io::block::{BlockSource, Slice};
 
 /// Longest symlink target read at listing time.
@@ -121,7 +121,6 @@ pub(crate) fn list(shared: &Shared) -> Result<Opened> {
         };
         let size = entry.size();
         let encrypted = entry.encrypted();
-        let mode = entry.unix_mode();
         let modified = entry.last_modified().and_then(timestamp);
         let link = if kind == NodeKind::Symlink && !encrypted && size <= MAX_LINK {
             read_link(&meta, i, &mut reader)
@@ -145,11 +144,8 @@ pub(crate) fn list(shared: &Shared) -> Result<Opened> {
             kind,
             size: (kind == NodeKind::File).then_some(size),
             modified,
-            owner: mode.map(|m| Owner {
-                user: 0,
-                group: 0,
-                mode: u16::try_from(m & 0o7777).unwrap_or(0),
-            }),
+            // A zip stores no user or group: no owner, not owner 0.
+            owner: None,
             link,
             rec,
         })?;

@@ -58,7 +58,7 @@ use super::index::{EntryInfo, IndexBuilder, NO_REC};
 use super::stream::{CHUNK, Guard, Input, SourceReader, from_io};
 use super::{Backend, Opened, Rec, Shared};
 use crate::error::{CorruptKind, Corruption, Error, Location, Result};
-use crate::fs::{NodeKind, Owner, Timestamp};
+use crate::fs::{NodeKind, Timestamp};
 use crate::io::block::BlockSource;
 
 /// Size of the signature header that starts every 7z archive.
@@ -334,11 +334,8 @@ pub(crate) fn list(shared: &Shared) -> Result<Opened> {
                 .has_last_modified_date
                 .then(|| timestamp(entry.last_modified_date()))
                 .flatten(),
-            owner: mode.map(|m| Owner {
-                user: 0,
-                group: 0,
-                mode: m & 0o7777,
-            }),
+            // A 7z stores no user or group: no owner, not owner 0.
+            owner: None,
             link: None,
             rec,
         })?;

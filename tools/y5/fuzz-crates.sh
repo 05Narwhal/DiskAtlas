@@ -55,4 +55,5 @@ run atlas-partition read partition_map
 run atlas-archive parse archive_misc
 run atlas-luks unlock luks_mount
 run atlas-veracrypt unlock veracrypt_mount # its own generator (tests/fuzz_seeds.rs) wins: veracrypt_unlock
+run atlas-veracrypt header veracrypt_header # no key derivation: the decrypted-header parser with its CRCs fixed up (fast)
 exit "$FAILED"

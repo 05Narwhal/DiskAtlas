@@ -161,6 +161,35 @@ fn tar_and_targz_round_trip() {
 }
 
 #[test]
+fn a_tar_hard_link_is_a_file_with_the_content_of_its_target() {
+    let mut b = tar::Builder::new(Vec::new());
+    let mut file = tar::Header::new_gnu();
+    file.set_size(9);
+    file.set_mode(0o644);
+    b.append_data(&mut file, "d/a.txt", &b"hello tar"[..])
+        .unwrap();
+    // A hard link to it, named with a leading "./", and a link to that link.
+    for (name, target) in [("one", "./d/a.txt"), ("two", "one"), ("gone", "not/here")] {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Link);
+        h.set_size(0);
+        h.set_mode(0o644);
+        b.append_link(&mut h, name, target).unwrap();
+    }
+    let fs = open_bytes(b.into_inner().unwrap(), "h.tar").unwrap();
+    for name in ["one", "two"] {
+        let node = fs.lookup(fs.root(), name).unwrap().unwrap();
+        let meta = fs.metadata(node).unwrap();
+        assert_eq!(meta.kind, NodeKind::File, "{name}");
+        assert_eq!(meta.size, Some(9), "{name}");
+        assert_eq!(read_path(&fs, name).unwrap(), b"hello tar", "{name}");
+    }
+    // A target outside the archive has nothing to show, and is not a symlink.
+    let gone = fs.lookup(fs.root(), "gone").unwrap().unwrap();
+    assert_eq!(fs.metadata(gone).unwrap().kind, NodeKind::Other);
+}
+
+#[test]
 fn single_gz_takes_its_name_from_the_header_or_the_file_name() {
     let named = open_bytes(gzip(b"payload", Some("inner.txt")), "whatever.gz").unwrap();
     assert_eq!(named.format(), ArchiveFormat::Gz);

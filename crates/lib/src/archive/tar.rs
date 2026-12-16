@@ -18,6 +18,7 @@
 //! decompressed once, discarding data, to list it; reading an entry later
 //! decompresses up to it again.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::sync::Arc;
 
@@ -67,6 +68,16 @@ pub(crate) fn list(shared: &Shared, codec: Option<Codec>) -> Result<Opened> {
     })
 }
 
+/// A path as a hard link names it and as the entry was stored: no leading `./` or `/`, no
+/// trailing `/`.
+fn link_key(path: &str) -> String {
+    let mut p = path;
+    while let Some(rest) = p.strip_prefix("./").or_else(|| p.strip_prefix('/')) {
+        p = rest;
+    }
+    p.trim_end_matches('/').to_string()
+}
+
 fn walk<R: Read>(
     entries: ::tar::Entries<'_, R>,
     builder: &mut IndexBuilder,
@@ -74,20 +85,32 @@ fn walk<R: Read>(
     plain: bool,
 ) -> Result<()> {
     let _ = plain;
+    // The data of every regular file seen so far, by path: a hard link names an earlier entry.
+    let mut files: HashMap<String, Rec> = HashMap::new();
     for entry in entries {
         let entry = entry.map_err(from_io)?;
         let ty = entry.header().entry_type();
+        // A hard link is another name of an earlier file, with that file's content (its own
+        // header has size 0). A target that is not in this archive (an incremental part) has
+        // nothing to show: `Other`, not a symlink whose "target" would open as path text.
+        let hard = if ty.is_hard_link() {
+            entry
+                .link_name_bytes()
+                .and_then(|b| files.get(&link_key(&String::from_utf8_lossy(&b))).copied())
+        } else {
+            None
+        };
         let kind = if ty.is_dir() {
             NodeKind::Directory
-        } else if ty.is_symlink() || ty.is_hard_link() {
+        } else if ty.is_symlink() {
             NodeKind::Symlink
-        } else if ty.is_file() || ty.is_contiguous() {
+        } else if hard.is_some() || ty.is_file() || ty.is_contiguous() {
             NodeKind::File
         } else {
             NodeKind::Other
         };
         let path = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
-        let size = entry.size();
+        let size = hard.and_then(|r| r.size).unwrap_or_else(|| entry.size());
         let link = (kind == NodeKind::Symlink)
             .then(|| entry.link_name_bytes())
             .flatten()
@@ -113,11 +136,13 @@ fn walk<R: Read>(
         let rec = if kind == NodeKind::File {
             let index =
                 u32::try_from(recs.len()).map_err(|_| Error::unsupported("too many entries"))?;
-            recs.push(Rec {
+            let rec = hard.unwrap_or(Rec {
                 id: entry.raw_file_position(),
                 size: Some(size),
                 encrypted: false,
             });
+            recs.push(rec);
+            files.insert(link_key(&path), rec);
             index
         } else {
             NO_REC
