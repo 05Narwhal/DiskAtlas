@@ -17,6 +17,7 @@
 //! runs on the background executor.
 
 pub mod accounts;
+pub mod autoplay;
 pub mod clipboard;
 pub mod close_filter;
 pub mod com_thread;
@@ -52,6 +53,8 @@ pub mod registry;
 pub mod resident;
 #[allow(dead_code)] // Stubs (x1 §6.6) filled in W3 and W7; lanes E and Q call them.
 pub mod shell;
+#[cfg(windows)]
+pub mod shell_window;
 pub mod single_instance;
 pub mod tab_window;
 pub mod upload;

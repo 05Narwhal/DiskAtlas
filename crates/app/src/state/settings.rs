@@ -735,6 +735,23 @@ pub static SETTINGS: &[SettingDef] = &[
         "Read each file back after it is written to a disk or image and compare it with the source. Always on for formats not yet proven on real devices; this adds the rest. Slower for big copies",
         false,
     ),
+    // Y5 S4: Windows AutoPlay for drives, memory cards, phones and cameras
+    // (`platform/autoplay.rs`).
+    SettingDef {
+        platforms: WINDOWS_ONLY,
+        ..choice(
+            "devices.on_arrival",
+            Section::Disks,
+            "When a phone or drive is connected",
+            "What Windows does on its own for drives, memory cards, phones and cameras. Leave it to Windows puts your earlier AutoPlay choices back",
+            &[
+                ("nothing", "Nothing"),
+                ("atlas", "Open Disk Atlas"),
+                ("windows", "Leave it to Windows"),
+            ],
+            "nothing",
+        )
+    },
     // Advanced
     // Hidden
     hidden("last_copy_destination", Section::Browsing),

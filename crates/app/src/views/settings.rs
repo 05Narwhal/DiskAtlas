@@ -478,7 +478,7 @@ struct IntegrationDef {
 
 /// What the folder handler row says it does, in the system's own commands.
 #[cfg(windows)]
-const FOLDERS_HELP: &str = "Folders that programs open (ii ., start ., Open folder) open here. The Recycle Bin and Control Panel stay in File Explorer";
+const FOLDERS_HELP: &str = "Folders that programs open (ii ., start ., Open folder, Show in folder) open here. The Recycle Bin, Control Panel and programs that start explorer.exe themselves stay in File Explorer";
 #[cfg(target_os = "linux")]
 const FOLDERS_HELP: &str = "Folders that programs open (xdg-open ., gio open .) open here, and so does Show in folder when no other file manager is running";
 #[cfg(target_os = "macos")]

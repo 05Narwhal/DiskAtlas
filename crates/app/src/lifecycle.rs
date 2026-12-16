@@ -32,6 +32,7 @@ use gpui::{
 };
 
 use crate::picker;
+use crate::platform::autoplay;
 use crate::platform::global_shortcut::{self, Hotkey};
 use crate::platform::integration;
 use crate::platform::resident;
@@ -184,6 +185,46 @@ pub fn sync(cx: &mut App) {
             .detach();
     }
 }
+
+/// The system integrations a running app keeps up (Y5 S4), for the one instance: the folder
+/// handler gains what newer versions write, and the AutoPlay choice is applied at start and each
+/// time the user changes it.
+pub fn keep_integrations(cx: &mut App) {
+    let mut wanted = on_arrival(cx);
+    let mut earlier = Some(cx.background_spawn(async move {
+        integration::refresh_folder_handler();
+        autoplay::keep(wanted);
+    }));
+    cx.observe_global::<Settings>(move |cx| {
+        let now = on_arrival(cx);
+        if now == wanted {
+            return;
+        }
+        wanted = now;
+        // One after the other, in the order the choices were made.
+        let before = earlier.take();
+        earlier = Some(cx.background_spawn(async move {
+            if let Some(before) = before {
+                before.await;
+            }
+            if let Err(error) = autoplay::choose(now) {
+                tracing::warn!(error, "could not change what AutoPlay does");
+            }
+        }));
+    })
+    .detach();
+}
+
+/// The setting "When a phone or drive is connected".
+pub fn on_arrival(cx: &App) -> autoplay::OnArrival {
+    cx.try_global::<Settings>()
+        .map_or(autoplay::OnArrival::Windows, |settings| {
+            autoplay::OnArrival::from_setting(settings.choice_of(ON_ARRIVAL_SETTING))
+        })
+}
+
+/// The settings key of the AutoPlay choice.
+pub const ON_ARRIVAL_SETTING: &str = "devices.on_arrival";
 
 /// Undoes the X2 and X3 integrations once (idempotent): Explorer's Win+E redirect goes back as it
 /// was and the setting keeps the user's choice, and the old agent's Run value is removed.

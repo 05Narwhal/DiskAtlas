@@ -651,12 +651,24 @@ fn uninstall(dir: &Path, keep_data: bool, emit: &mut dyn FnMut(Event)) -> Result
     });
     win::running::quit_and_wait(QUIT_WAIT);
     win::clear_run_values();
+    // The folder handler and AutoPlay go back to what they were, while the program is still here
+    // to do it: it holds the record of what was there before (Y5 S4).
+    let app = dir.join("disk-atlas.exe");
+    let integrations = app
+        .is_file()
+        .then(|| run_service_exe(&app, "--undo-integrations"))
+        .and_then(Result::err);
     // The rule is only ever made by an elevated install; an elevated uninstall removes it, a plain one cannot.
     let firewall = (win::is_elevated() && dir.join("disk-atlas.exe").is_file())
         .then(|| run_firewall(&dir.join("disk-atlas.exe"), false))
         .and_then(Result::err);
     let note = uninstall_with(dir, keep_data, emit, &run_service_exe)?;
     let mut notes: Vec<String> = note.into_iter().collect();
+    if let Some(why) = integrations {
+        notes.push(format!(
+            "Windows' folder and AutoPlay settings could not be put back ({why})."
+        ));
+    }
     if let Some(why) = firewall {
         notes.push(format!(
             "The Hop firewall rule could not be removed ({why})."

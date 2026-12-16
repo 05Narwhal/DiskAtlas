@@ -96,8 +96,12 @@ const FOLDER_KEY: &str = r"Software\Classes\Folder\shell\open\command";
 /// Naming `open` makes the plain open run the command written above (Y2 U3).
 const DIRECTORY_SHELL_KEY: &str = r"Software\Classes\Directory\shell";
 const DRIVE_SHELL_KEY: &str = r"Software\Classes\Drive\shell";
+/// The `explore` verb, which some programs use for "open folder": without these it runs the
+/// system's `Folder\shell\explore`, which opens Explorer (Y5 S4).
+const DIRECTORY_EXPLORE_KEY: &str = r"Software\Classes\Directory\shell\explore\command";
+const DRIVE_EXPLORE_KEY: &str = r"Software\Classes\Drive\shell\explore\command";
 /// Most lines and bytes of a record that are read back.
-const MAX_RECORD_LINES: usize = 64;
+const MAX_RECORD_LINES: usize = 512;
 const MAX_RECORD_BYTES: u64 = 256 * 1024;
 
 /// A value to write.
@@ -168,7 +172,7 @@ pub enum Step {
 }
 
 /// A string value as the registry stores it: UTF-16, NUL-terminated.
-fn sz(text: &str) -> Vec<u8> {
+pub(crate) fn sz(text: &str) -> Vec<u8> {
     text.encode_utf16()
         .chain(Some(0))
         .flat_map(u16::to_le_bytes)
@@ -209,6 +213,8 @@ pub fn writes(toggle: Toggle, exe: &str) -> Vec<Write> {
                 value(FOLDER_KEY, "", &command),
                 value(DIRECTORY_SHELL_KEY, "", "open"),
                 value(DRIVE_SHELL_KEY, "", "open"),
+                value(DIRECTORY_EXPLORE_KEY, "", &command),
+                value(DRIVE_EXPLORE_KEY, "", &command),
             ]
         }
     }
@@ -651,7 +657,7 @@ fn record_path(name: &str) -> Result<PathBuf, String> {
 }
 
 /// Writes the record to a temporary file and renames it into place.
-fn save_record_named(name: &str, record: &Record) -> Result<(), String> {
+pub(crate) fn save_record_named(name: &str, record: &Record) -> Result<(), String> {
     let path = record_path(name)?;
     let temp = path.with_extension("tmp");
     let io = |error: std::io::Error| format!("could not save the undo record: {error}");
@@ -663,7 +669,7 @@ fn save_record_named(name: &str, record: &Record) -> Result<(), String> {
 }
 
 /// The saved record, if there is a readable one.
-fn load_record_named(name: &str) -> Option<Record> {
+pub(crate) fn load_record_named(name: &str) -> Option<Record> {
     use std::io::Read;
     let path = record_path(name).ok()?;
     let mut text = String::new();
@@ -675,7 +681,7 @@ fn load_record_named(name: &str) -> Option<Record> {
     parse(&text)
 }
 
-fn remove_record_named(name: &str) {
+pub(crate) fn remove_record_named(name: &str) {
     if let Ok(path) = record_path(name) {
         std::fs::remove_file(path).ok();
     }
@@ -711,6 +717,53 @@ pub fn set_enabled(toggle: Toggle, on: bool) -> Result<(), String> {
     } else {
         os::disable(toggle)
     }
+}
+
+/// True when the folder handler's command for a plain open is this program's.
+#[cfg(windows)]
+fn folder_handler_is_this_program() -> bool {
+    let Some(exe) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.to_str().map(str::to_owned))
+    else {
+        return false;
+    };
+    let Ok(Some((_, data))) = crate::platform::registry::read_value(DIRECTORY_KEY, "") else {
+        return false;
+    };
+    data.eq_ignore_ascii_case(&sz(&format!("\"{exe}\" \"%1\"")))
+}
+
+/// Adds the values a newer version writes to a folder handler that is already on for this program
+/// (the `explore` verbs, Y5 S4). Nothing happens when it is off, belongs to another copy of the
+/// program, or in a tagged debug instance. Blocking.
+pub fn refresh_folder_handler() {
+    #[cfg(windows)]
+    if crate::platform::single_instance::debug_instance_tag().is_empty()
+        && folder_handler_is_this_program()
+        && !is_enabled(Toggle::Folders)
+        && let Err(error) = set_enabled(Toggle::Folders, true)
+    {
+        tracing::warn!(error, "could not bring the folder handler up to date");
+    }
+}
+
+/// `--undo-integrations`, for the uninstaller: gives the folder handler (when it starts this
+/// program) and the AutoPlay choices back to what they were. Blocking.
+pub fn undo_for_uninstall() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let folders = if folder_handler_is_this_program() {
+            set_enabled(Toggle::Folders, false)
+        } else {
+            Ok(())
+        };
+        let autoplay =
+            crate::platform::autoplay::choose(crate::platform::autoplay::OnArrival::Windows);
+        folders.and(autoplay)
+    }
+    #[cfg(not(windows))]
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1792,7 +1845,11 @@ mod tests {
             [
                 r"Software\Classes\Folder\shell",
                 r"Software\Classes\Folder\shell\open",
-                FOLDER_KEY
+                FOLDER_KEY,
+                r"Software\Classes\Directory\shell\explore",
+                DIRECTORY_EXPLORE_KEY,
+                r"Software\Classes\Drive\shell\explore",
+                DRIVE_EXPLORE_KEY,
             ]
         );
         let steps = plan_off(&record);
@@ -1824,15 +1881,15 @@ mod tests {
                 }
             );
         }
-        assert_eq!(steps.len(), 8);
+        assert_eq!(steps.len(), 14);
         assert_eq!(
-            steps[5],
+            steps[11],
             Step::DeleteKey {
                 key: FOLDER_KEY.into()
             }
         );
         assert_eq!(
-            steps[7],
+            steps[13],
             Step::DeleteKey {
                 key: r"Software\Classes\Folder\shell".into()
             }
@@ -1864,7 +1921,7 @@ mod tests {
         )
         .unwrap();
         assert!(changed);
-        assert_eq!(record.values.len(), 5);
+        assert_eq!(record.values.len(), 7);
         // Only the Drive verb's key was missing; the old entries are untouched.
         assert!(record.created.contains(&DRIVE_SHELL_KEY.to_owned()));
         assert!(!record.created.contains(&DIRECTORY_SHELL_KEY.to_owned()));
@@ -1954,7 +2011,7 @@ mod tests {
         old.xdg = None;
         save_record(Toggle::Folders, &old).unwrap();
         set_enabled(Toggle::Folders, true).unwrap();
-        assert!(load_record(Toggle::Folders).unwrap().values.len() == 5);
+        assert!(load_record(Toggle::Folders).unwrap().values.len() == 7);
         set_enabled(Toggle::Folders, false).unwrap();
         assert_eq!(snapshot(), before);
         assert!(load_record(Toggle::Folders).is_none());

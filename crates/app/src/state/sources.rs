@@ -2313,6 +2313,17 @@ impl Sources {
                 cx.emit(SourcesEvent::Replaced { old, new });
             }
         }
+        // A phone or camera seen for the first time has its own AutoPlay choice, made as the
+        // setting says so that its next connection follows it (Y5 S4).
+        if now
+            .iter()
+            .any(|device| !self.wpd_known.iter().any(|known| known.id == device.id))
+        {
+            let mode = crate::lifecycle::on_arrival(cx);
+            cx.background_executor()
+                .spawn(async move { crate::platform::autoplay::keep(mode) })
+                .detach();
+        }
         self.wpd_known = now;
     }
 

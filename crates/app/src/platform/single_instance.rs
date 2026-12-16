@@ -131,7 +131,19 @@ pub fn tab_request(args: &[OsString]) -> Option<Request> {
 /// The path among the command-line arguments (without the program name): the first one that is
 /// not a `--flag`. Flags belong to other units.
 pub fn path_arg(args: impl IntoIterator<Item = OsString>) -> Option<OsString> {
-    args.into_iter().find(|arg| !is_flag(arg))
+    args.into_iter().find(|arg| !is_flag(arg)).map(unquote_root)
+}
+
+/// The folder handler passes a drive as `"X:\"`, where the last backslash escapes the closing
+/// quote, so the argument arrives as `X:"` (Y5 S4). A Windows path cannot hold a quote, so one at
+/// the end stood for that backslash.
+pub(crate) fn unquote_root(arg: OsString) -> OsString {
+    if cfg!(windows)
+        && let Some(rest) = arg.to_str().and_then(|text| text.strip_suffix('"'))
+    {
+        return OsString::from(format!("{rest}\\"));
+    }
+    arg
 }
 
 /// True for an argument that starts with `--`.
