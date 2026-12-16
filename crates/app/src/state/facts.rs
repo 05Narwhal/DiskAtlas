@@ -233,6 +233,13 @@ pub fn journal_text(state: &JournalState) -> Option<String> {
         JournalState::NotReplayed { reason } => {
             Some(format!("Not replayed, shown as on disk ({reason})"))
         }
+        JournalState::Partial {
+            transactions: count,
+            reason,
+        } => Some(format!(
+            "Replayed in memory, {}; newer changes not read ({reason})",
+            transactions(*count)
+        )),
         _ => None,
     }
 }
@@ -1544,6 +1551,16 @@ mod tests {
             })
             .as_deref(),
             Some("Not replayed, shown as on disk (journal header: bad magic)")
+        );
+        assert_eq!(
+            text(JournalState::Partial {
+                transactions: 2,
+                reason: "they are in fast commits".into()
+            })
+            .as_deref(),
+            Some(
+                "Replayed in memory, 2 transactions; newer changes not read (they are in fast commits)"
+            )
         );
     }
 

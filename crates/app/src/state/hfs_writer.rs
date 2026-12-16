@@ -2195,10 +2195,12 @@ mod tests {
         let wr = fs.writer().unwrap();
         let t = NewTimes::default();
         let root = fs.root();
-        let mut acl = vec![1, 0, 0, 0];
+        // The form programs see (version 2), which the ext engine hands out whatever it stores.
+        let mut acl = vec![2, 0, 0, 0];
         for (tag, perm) in [(1u16, 6u16), (4, 4), (0x10, 4), (0x20, 0)] {
             acl.extend(tag.to_le_bytes());
             acl.extend(perm.to_le_bytes());
+            acl.extend(u32::MAX.to_le_bytes());
         }
         let folder = wr
             .create_dir_as(
