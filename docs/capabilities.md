@@ -198,7 +198,7 @@ Names: up to 255 UTF-16 units, UTF-16, case-insensitive through $UpCase; refused
 | Check | - | real images (`release:FAT12`, `release:FAT16`, `release:FAT32`) |
 | Crash safety | - | real images (`release:FAT12`, `release:FAT16`, `release:FAT32`): leftovers a cut makes are put right by the checkers' own repair |
 | Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, in the app's writer); a difference stops the job and names the file; on by default except NTFS on Windows |
-| Repair inside a write | - | not supported: lost clusters, stale FSInfo (lane M) |
+| Repair inside a write | - | generated images (`test:lost_clusters_are_freed_at_the_first_write_with_the_old_bytes_kept`): lost clusters and a stale FSInfo count only, with a repair journal that keeps the old bytes first; not on a volume left dirty (refused); mkfs.fat images judged by fsck.fat, no chkdsk run on a repaired volume |
 
 Limits and unsupported features:
 
@@ -854,7 +854,6 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - NTFS write Alternate data streams: partial: lane N audits create and remove of streams
 - NTFS write Journal: not supported: the writer adds no $LogFile records: it refuses an unclean log or hibernation and marks the volume dirty while it writes
 - NTFS write Repair inside a write: not supported: contract in Y5 A1, engine work later
-- FAT12, FAT16 and FAT32 write Repair inside a write: not supported: lost clusters, stale FSInfo (lane M)
 - exFAT write Repair inside a write: not supported: lost clusters, bitmap mismatch (lane M)
 - ext2, ext3 and ext4 read Encryption: not supported: fscrypt folders are not opened
 - ext2, ext3 and ext4 write Crash safety: partial (`release:ext2`, `release:ext3`, `release:ext4`): a torn write of the 1 KiB superblock on a one-group volume has no backup and cannot be repaired (as for the kernel)
