@@ -21,6 +21,11 @@ path = "src/bin_atlas.rs"
 [features]
 # Emulated burners in the device list, to drive Burn in the app (Y4 F8). Off by default.
 emulated-burner = ["disk-atlas-lib/emulated-burner"]
+# The test pipe (`platform/test_pipe.rs`, `app/test_driver.rs`): a command pipe that lets a script open
+# folders, select, run commands, type into the search box, read the UI state as JSON and capture the
+# window with PrintWindow, without the mouse, the keyboard or the focus. Debug builds only: a release
+# build with this feature does not compile. Off by default.
+test-driver = []
 
 [dependencies]
 gpui.workspace = true
@@ -58,7 +63,8 @@ tokio.workspace = true
 plist.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true
+# Win32_Storage_Xps: `PrintWindow`, the test pipe's window capture (feature `test-driver`).
+windows-sys = { workspace = true, features = ["Win32_Storage_Xps"] }
 win32job.workspace = true
 # Win32_System_Memory: the movable CF_HDROP block of the drag-out data object (x8 A2c).
 # Win32_System_DataExchange: `RegisterClipboardFormatW`, to read the effect an optimised move

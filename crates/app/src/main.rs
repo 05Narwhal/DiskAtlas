@@ -189,6 +189,8 @@ fn open_main_window_seeded(
         crate::state::index_trace::line(|| "window: platform window made".into());
         platform::window_icon::apply_current(window, cx);
         platform::close_filter::allow(window);
+        #[cfg(feature = "test-driver")]
+        platform::test_pipe::cloak_if_wanted(window);
         let workspace = cx.new(|cx| Workspace::new(window, cx));
         crate::state::index_trace::line(|| "window: workspace made".into());
         workspace
@@ -559,6 +561,9 @@ fn main() {
         components::modal::install(cx);
         // The disks, indexes and copy queue every window shares live as long as the process.
         app::init_shared(cx);
+        // The test pipe (feature `test-driver`, debug builds only): scripts drive the window.
+        #[cfg(feature = "test-driver")]
+        platform::test_pipe::start(cx);
 
         // Closing the last main window closes every auxiliary window; quit when the last window
         // closes. macOS keeps running without a window: the Dock opens a new one. A resident

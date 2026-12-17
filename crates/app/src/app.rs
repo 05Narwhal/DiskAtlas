@@ -27,6 +27,8 @@ use gpui::{
 
 mod tab_carry;
 mod tabs;
+#[cfg(feature = "test-driver")]
+mod test_driver;
 pub(crate) use tabs::TabSnapshot;
 
 use crate::components::{
