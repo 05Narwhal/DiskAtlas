@@ -1,0 +1,122 @@
+# The test pipe
+
+A debug-only command pipe that lets a script drive the running app without the mouse, the keyboard
+or the focus (WMUX-PLAN section 7, option A). GPUI draws its own pixels, so there is no DOM to
+automate; this is the door the app opens for that.
+
+It exists only in a build made with `--features test-driver`, and only in a debug build: the same
+feature in a release build does not compile (`compile_error!` in `platform/test_pipe.rs`).
+
+```
+cargo build -p disk-atlas --features test-driver --bin disk-atlas
+```
+
+Code: `crates/app/src/platform/test_pipe.rs` (the pipe, the protocol checks, the capture) and
+`crates/app/src/app/test_driver.rs` (what a request does to the window, and the state JSON).
+Client: `tools/test-pipe/pipe.ps1`.
+
+## Running it safely
+
+- `DISK_ATLAS_TEST_CLOAK=1`: the instance stays off the screen and out of the focus (next section).
+- Give the instance its own name: `DISK_ATLAS_INSTANCE=<tag>`. Without it a launch is handed to a
+  running Disk Atlas (the single instance), and the pipe is `disk-atlas-test`; with it the pipe is
+  `disk-atlas-test-<tag>`.
+- `DISK_ATLAS_TEST_ROOT=<folder>`: `open` and `select` then only reach paths below that folder
+  (checked again after links are resolved). Set it to the scratch folder.
+- Point `APPDATA` and `LOCALAPPDATA` at scratch folders: a dev run writes the real settings.
+- Run it against a scratch folder or image only, never the library or a device.
+- `DISK_ATLAS_TEST_ALLOW_WRITES=1` lets commands that write run (`move_to_trash`, `paste`,
+  `new_folder`, `undo`, ...). Without it they are refused. The app still asks where it asks a
+  person.
+
+## Protocol
+
+One JSON object per line in, one JSON line out, in order. The connection stays open until the
+client leaves. At most 4 connections and 64 KiB a line; a longer line gets one error and the
+connection closes. Every reply has `id` (echoed when it is a short string or a number), `ok`, and
+`error` when `ok` is false.
+
+| Request | Does |
+|---|---|
+| `{"cmd":"ping"}` | `{"pong":true,"windows":n}`, with or without a window |
+| `{"cmd":"open","path":"C:\\x"}` | shows the folder (or the folder of a file); returns at once, wait on `state` |
+| `{"cmd":"open_image","path":"C:\\x\\disk.img"}` | opens a disk image (a file, or a sparse bundle folder) as a source, read only like the menu item; wait on `state` (`crumbs` names the place) |
+| `{"cmd":"select","name":"a.txt"}` | selects the row of that name in the folder shown |
+| `{"cmd":"select","path":"C:\\x\\a.txt"}` | goes to the folder and selects the item |
+| `{"cmd":"command","id_of":"select_all"}` | runs a command of Settings > Keys (`state/keybinds.rs`), as if its key were pressed |
+| `{"cmd":"search","text":"note"}` | types into the search box and searches; `""` leaves the search |
+| `{"cmd":"state"}` | the UI state (below) |
+| `{"cmd":"shot","name":"after-search"}` | a PNG of the window at `<temp>\disk-atlas-test<-tag>\shots\<name>.png`, path in the reply |
+
+Commands never available: `delete_permanently`, `eject`, `open_item`, `open_in_app`,
+`open_terminal`, `show_in_folder`, `open_image`, `open_image_folder` (they start another program
+or a native dialog). Nothing on the pipe quits the app.
+
+`state` holds: `folder` (host folders), `crumbs` (any place, an image included), `load` (`idle`, `loading`, `ready`, `failed`, `unavailable`), `rows`,
+`cursor`, `selected_count`, `selected` (up to 50: `position`, `name`, `kind`, `size`),
+`in_results`, `result_terms`, `search` (`active`, `text`, `metadata_progress`, `notice`),
+`details_open`, `quick_look_open`, `palette_open`, `window` (`active`, `width`, `height`, `scale`).
+
+Waiting is on state, not on sleeps: `load` is `loading` while a folder is read, and a search is
+current when `in_results` is true and `result_terms` are its words (`Wait-AtlasIdle`,
+`Wait-AtlasSearch` in `pipe.ps1`).
+
+## Staying off the screen and out of the focus
+
+Start the test instance with `DISK_ATLAS_TEST_CLOAK=1`. Each new main window is then cloaked at
+once (`DWMWA_CLOAK`, from `platform/test_pipe.rs`): it never appears on a desktop, is never in
+front, cannot be minimised by accident, and keeps drawing, so PrintWindow still gets the whole
+frame. Checked 2026-12-17 with a plain launch (no minimised flag): the foreground window did not
+change once from before the launch to after search, shot and command, polled through start-up.
+The window shows a visible-but-cloaked state (`DWMWA_CLOAKED` = 1).
+
+Without the variable the instance behaves like the app: it opens in front, and the pipe cannot
+promise anything about the focus. Even then no pipe request activates the window.
+
+## What PrintWindow does (tried 2026-12-17, Windows 11 26300, Seelen UI 2.8.11)
+
+| Window | Result |
+|---|---|
+| Visible, behind other windows, not focused | complete frame |
+| Cloaked by the app (`DWMWA_CLOAK`) | complete frame, and it was still updating |
+| Minimised | black (a stray 160 x 28 patch) |
+| `SW_HIDE` | black |
+
+`shot` refuses a minimised window ("the window is minimised ...") and a window that drew nothing
+("the window drew nothing"): an error, never a black PNG.
+
+Restoring a minimised window for the frame works (it draws within a moment) but made the app
+take the foreground, so the pipe does not do it.
+
+Seelen on this machine: the windows of other workspaces are visible and cloaked by the shell
+(`DWMWA_CLOAKED` = 2, three of them when read), not minimised and not hidden. That is the state
+the cloak above reproduces for the app's own window, with the cloak reason `APP` (1) instead of
+`SHELL` (2). Capturing a real other-workspace window of this app was not tried (it needs a
+workspace switch on a desktop somebody is using); the two reasons are expected to behave alike.
+
+The app does not render its own frame to a PNG. GPUI 0.2.2 has no public read-back on Windows
+(the swap chain and render target are private to the crate); it would mean vendoring GPUI under
+`vendor/` with a `[patch.crates-io]` entry, as is done for `xattr`. The cloak above makes that
+unnecessary so far; it is the choice to revisit if a real other-workspace capture comes back
+black.
+
+## What it does not cover
+
+Real OS input: hover, drag and drop, native file dialogs, IME and Explorer integration still need
+a pass with real input.
+
+## Smoke test and an example script
+
+`tools\test-pipe\smoke.ps1` starts its own cloaked instance on scratch folders (settings, a
+3-file folder), opens the folder, selects, searches, takes a shot, checks that
+`delete_permanently` and a path outside `DISK_ATLAS_TEST_ROOT` are refused, and stops only the
+process it started. Run it after `cargo build -p disk-atlas --features test-driver --bin disk-atlas`:
+
+```
+pwsh -File tools\test-pipe\smoke.ps1
+```
+
+It is also the template for a tester script: dot-source `pipe.ps1`, set the environment above,
+wait on `Wait-AtlasIdle` / `Wait-AtlasSearch`, assert on `state`. Checked 2026-12-17: all six
+checks pass; `cargo check --features test-driver --release` is rejected by the `compile_error!`;
+clippy with `-D warnings` is clean for the debug feature build.

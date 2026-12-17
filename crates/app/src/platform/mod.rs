@@ -57,6 +57,8 @@ pub mod shell;
 pub mod shell_window;
 pub mod single_instance;
 pub mod tab_window;
+#[cfg(feature = "test-driver")]
+pub mod test_pipe;
 pub mod upload;
 pub mod virtual_files;
 pub mod volume;
