@@ -110,3 +110,35 @@ Crate `atlas-btrfs`, branch `y5-l` (worktree `Libraries\Rust\atlas-btrfs-y5l`), 
 
 NEXT: L2
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## L2 (2026-12-18, session 2): multi-device read finished and merged
+
+`atlas-btrfs` `main` is at `72b5ac1` (fast-forwarded from `y5-l`, nothing pushed).
+
+**Done**
+- Reads try up-to-date devices first; a device that missed commits (`devices().stale`) is read only when nothing else can give the bytes, and never used in a RAID5/6 rebuild (test `a_device_that_missed_commits_is_read_last`).
+- `extents()` of data that is striped or on several devices is now `Unsupported` (it returned a partial list). The app only displays runs (disk strip, Quick Look details, Properties), checked.
+- Kernel-made ACL asserted on every profile; Xattrs, ACLs and Multi-device read cells are `generated images`; write-side Multi-device cell `not supported`. Crate docs, README and CHANGELOG corrected; the Btrfs rows of `docs/capabilities.md` regenerated.
+- New fuzz target `btrfs_chunk` (hostile stripe lists), script `X:\disk-atlas-testing\y5-l\btrfs\fuzz.sh` (`TARGETS=...`).
+- Gates: fmt, clippy `-D warnings` (all targets, and `--lib`), 67 tests pass (15 ignored), fuzz 601 s each with no finding (`btrfs_chunk` 41 284 306 runs, `btrfs_mount` 553 314). App: `disk-atlas-lib` btrfs tests (6) and capability tests (7) pass.
+- **Behaviour change the app sees now:** one device of a multi-device volume mounts (it was refused), with nothing in the UI saying it is degraded until V1.
+
+**Next, in order**
+1. Data checksums on read (csum tree, key type 128), another copy on a mismatch (`Trees::read_logical_from` takes the copy number), error naming file and offset. They cover the on-disk bytes (compressed extents: the compressed bytes); NODATASUM inodes, preallocated and inline extents have none; size depends on the checksum kind. Measure the cost (rule 5).
+2. Snapshots, read side: `FileSystem::snapshots()` / `open_snapshot(id)` from ROOT_ITEM and ROOT_BACKREF. Oracle: `btrfs inspect-internal dump-tree -t root` and `btrfs subvolume show` on the `dup1` image (one device); expected lists in `X:\disk-atlas-testing\y5-l\btrfs\*.subvols.txt`. Check: which time `show` calls creation (likely otime); old short root items have no uuid or times (check the item length; v2 fields only when `generation_v2 == generation`); a subvolume being deleted (refs 0 / orphan, no backref) is not listed; decide whether plain subvolumes (`vol`) are listed or only those with a parent uuid, and record it.
+3. Snapshots, write side, if safe: the writer already copies shared blocks (`write/share.rs`); create needs a new root (ref on each child), ROOT_ITEM, ROOT_REF/BACKREF, the parent's directory entry, the UUID tree and the source's `last_snapshot`. Commit-time advisor call for it.
+
+**Open.**
+
+- missing: Btrfs data checksums verified on read, with a report naming file and offset; a bad copy replaced by another -> L2
+- missing: Btrfs snapshots: a list, a read-only view (trait methods exist in fs-core), restore, create and delete -> L2
+- missing: the Btrfs and ext cells A1 left `implemented` or `release.md`-only are not re-run yet (L2 row) -> L2
+- unverified: bytes that only a stale device holds are returned without a warning, and tree blocks are not checked against the parent pointer's generation (a stale metadata copy passes; with the check it would fall back to the next copy) -> L2
+- missing: Btrfs multi-device writing (refused on any volume of more than one device) -> L5
+- missing: RAID6 rebuild with two devices missing (Q parity, GF(2^8)); refused with a clear message -> L5
+- missing: app wiring of multi-device Btrfs: group members by `probe_member().fsid`, open with `mount_devices`, show `devices().missing` and `stale` as degraded -> V1
+- missing: Btrfs log tree replay (writing is refused) -> L5
+- unverified: `docs/capabilities.md` on this branch lags the merged APFS, exFAT, NTFS encryption and Core Storage crate rows (only the Btrfs rows were regenerated here) -> Z
+
+NEXT: L2
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
