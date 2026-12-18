@@ -13,11 +13,11 @@
 
 **Not run:** a `chkdsk` pass on a repaired volume (the matrix row says so).
 
-## Open
+**Open.**
 
-- **exFAT `RepairInWrite`** (carried from A1, owner **M2**): bitmap against the chains and free-count mismatch, same contract (`RepairJournal`, nothing without one, nothing on a dirty volume). The app already hands the journal to FAT only: `open_exfat` in `crates/lib/src/fs/writable.rs` needs the same `with_repair` once the crate has it.
-- **UDF `RepairInWrite`** stays `not supported` (owner M3).
-- A Windows `chkdsk` on a repaired FAT image: hand-check list for the Y4 release bar (owner Z).
+- missing: **exFAT `RepairInWrite`** (carried from A1, owner **M2**): bitmap against the chains and free-count mismatch, same contract (`RepairJournal`, nothing without one, nothing on a dirty volume). The app already hands the journal to FAT only: `open_exfat` in `crates/lib/src/fs/writable.rs` needs the same `with_repair` once the crate has it.
+- missing: **UDF `RepairInWrite`** stays `not supported` (owner M3).
+- unverified: a Windows `chkdsk` on a repaired FAT image: hand-check list for the Y4 release bar (owner Z).
 
 NEXT: M2
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
