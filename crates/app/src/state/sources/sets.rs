@@ -24,7 +24,7 @@
 
 use std::collections::HashMap;
 
-use disk_atlas_lib::layer::{self, Member, SetKey, SetState};
+use disk_atlas_lib::layer::{self, LayerKind, Member, SetKey, SetState, SetVolume};
 
 use super::*;
 
@@ -74,7 +74,8 @@ pub(super) fn wanted_sets(members: &HashMap<DiskId, Vec<MemberAt>>, disks: &[Dis
             continue;
         }
         for (member, source) in members.get(&disk.id).into_iter().flatten() {
-            let key = member.key();
+            // A physical volume that names no group makes no set.
+            let Some(key) = member.key() else { continue };
             let print = format!("{}|{}", disk.path.display(), member.fingerprint());
             let at = wanted
                 .iter()
@@ -127,6 +128,19 @@ pub(super) fn set_label(name: &str, level: &str, state: &SetState) -> String {
 /// What a member partition says in place of its files.
 pub(super) fn member_text(member: &Member) -> String {
     let name = member.set_name();
+    if let Member::Lvm(pv) = member {
+        return if !pv.vg_uuid.is_empty() {
+            format!(
+                "Part of the volume group \u{201c}{name}\u{201d}. Its files are under that group."
+            )
+        } else if pv.damage.is_some() {
+            "An LVM physical volume whose metadata is damaged.".to_owned()
+        } else if pv.copies == 0 {
+            "An LVM physical volume that keeps no copy of its group\u{2019}s metadata.".to_owned()
+        } else {
+            "An LVM physical volume that is in no volume group.".to_owned()
+        };
+    }
     let set = if name.is_empty() {
         format!("a {} set", member.level())
     } else {
@@ -154,38 +168,47 @@ pub(super) fn scan_set(wanted: &Wanted) -> (PreparedDisk, DiskSet) {
         wanted.key.kind.slug(),
         wanted.key.id
     ));
-    let assembled = layer::assemble(&wanted.members);
-    let (name, level, state, present, slots, source) = match assembled {
-        Ok(set) => (
-            set.name,
-            set.level,
-            set.state,
-            set.present,
-            set.slots,
-            set.source,
-        ),
-        Err(error) => {
-            let level = wanted.members.first().map_or("RAID", |(m, _)| m.level());
-            (
-                String::new(),
-                level,
-                SetState::Unreadable(error.to_string()),
-                0,
-                0,
-                None,
-            )
-        }
-    };
+    let (name, level, state, present, slots, source, volumes) =
+        match layer::assemble(&wanted.members) {
+            Ok(set) => (
+                set.name,
+                set.level,
+                set.state,
+                set.present,
+                set.slots,
+                set.source,
+                set.volumes,
+            ),
+            Err(error) => {
+                let level = wanted.members.first().map_or("RAID", |(m, _)| m.level());
+                (
+                    String::new(),
+                    level,
+                    SetState::Unreadable(error.to_string()),
+                    0,
+                    0,
+                    None,
+                    Vec::new(),
+                )
+            }
+        };
     let label = set_label(&name, level, &state);
     let size = source.as_ref().map_or(0, |source| source.len());
-    let opened = match (source, &state) {
-        (Some(source), _) => Ok(source),
-        (None, SetState::Unreadable(why)) => Err(Availability::Failed(
-            format!("This set cannot be read: {why}.").into(),
-        )),
-        (None, _) => Err(Availability::Failed("This set cannot be read.".into())),
-    };
     let found = Found::plain(wanted.group, label, path, size);
+    let prepared = match (source, &state) {
+        (Some(source), _) => prepare(found, Ok(source)),
+        (None, SetState::Unreadable(why)) => prepare(
+            found,
+            Err(Availability::Failed(
+                format!("This set cannot be read: {why}.").into(),
+            )),
+        ),
+        (None, _) if wanted.key.kind == LayerKind::Lvm => prepare_volumes(found, volumes),
+        (None, _) => prepare(
+            found,
+            Err(Availability::Failed("This set cannot be read.".into())),
+        ),
+    };
     let set = DiskSet {
         key: wanted.key.clone(),
         state,
@@ -195,7 +218,95 @@ pub(super) fn scan_set(wanted: &Wanted) -> (PreparedDisk, DiskSet) {
         origins: wanted.origins.clone(),
         depth: wanted.depth,
     };
-    (prepare(found, opened), set)
+    (prepared, set)
+}
+
+/// Lists the named volumes of a set (LVM) as the volumes of its disk. Each is laid out and
+/// mounted on its own bytes, then placed after the one before it: two volumes of a disk must not
+/// share a place, or they would be taken for one partition. Blocking.
+fn prepare_volumes(mut found: Found, volumes: Vec<SetVolume>) -> PreparedDisk {
+    let mut rows = Vec::new();
+    let mut members = Vec::new();
+    let mut base = 0u64;
+    for volume in volumes {
+        let mut own = match &volume.source {
+            Some(source) => {
+                let layout = lay_out(source, &volume.name, true);
+                members.extend(members_of(source, &layout.volumes));
+                let partitioned = layout.scheme.is_some();
+                match layout.failure {
+                    Some(failure) => vec![unmounted(&volume, failure)],
+                    None => {
+                        let mut mounted: Vec<PreparedVolume> = layout
+                            .volumes
+                            .into_iter()
+                            .flat_map(|plan| mount_volume(source, plan))
+                            .collect();
+                        // The volume goes by its name in the group, not by the filesystem's:
+                        // that is what tells a group's volumes apart.
+                        if partitioned {
+                            for row in &mut mounted {
+                                row.plan.label = format!("{}: {}", volume.name, row.plan.label);
+                            }
+                        } else if let [row] = mounted.as_mut_slice() {
+                            row.plan.label.clone_from(&volume.name);
+                        }
+                        mounted
+                    }
+                }
+            }
+            None => {
+                let why = volume
+                    .unavailable
+                    .as_deref()
+                    .unwrap_or("its disks are missing");
+                let why = why
+                    .strip_prefix(&format!("{}: ", volume.name))
+                    .unwrap_or(why);
+                vec![unmounted(
+                    &volume,
+                    Availability::Failed(format!("This volume cannot be read: {why}.").into()),
+                )]
+            }
+        };
+        for row in &mut own {
+            row.plan.start = row.plan.start.saturating_add(base);
+        }
+        rows.append(&mut own);
+        base = base.saturating_add(volume.len);
+    }
+    found.size = base;
+    let whole = rows
+        .is_empty()
+        .then(|| Availability::Failed("This volume group holds no volumes.".into()));
+    PreparedDisk {
+        found,
+        scheme: None,
+        volumes: rows,
+        whole,
+        members,
+    }
+}
+
+/// The row of a volume that has nothing to mount.
+fn unmounted(volume: &SetVolume, availability: Availability) -> PreparedVolume {
+    PreparedVolume {
+        plan: VolumePlan {
+            label: volume.name.clone(),
+            start: 0,
+            len: volume.len,
+            format: LayerKind::Lvm.member_format(),
+            content: Content::Unknown,
+            system: None,
+            member: None,
+        },
+        fs: None,
+        availability,
+        trash: Vec::new(),
+        role: None,
+        locked: None,
+        through: None,
+    }
 }
 
 impl Sources {

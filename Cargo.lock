@@ -803,6 +803,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-lvm"
+version = "26.2.0-a"
+dependencies = [
+ "atlas-fs-core",
+]
+
+[[package]]
 name = "atlas-ntfs"
 version = "26.1.1-a"
 dependencies = [
@@ -2485,6 +2492,7 @@ dependencies = [
  "atlas-ext",
  "atlas-fat",
  "atlas-hop",
+ "atlas-lvm",
  "atlas-raid",
  "atlas-squashfs",
  "chrono",
@@ -2584,6 +2592,7 @@ dependencies = [
  "atlas-iso9660",
  "atlas-littlefs",
  "atlas-luks",
+ "atlas-lvm",
  "atlas-ntfs",
  "atlas-optical",
  "atlas-partition",

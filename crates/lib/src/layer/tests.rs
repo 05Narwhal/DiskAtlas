@@ -19,6 +19,9 @@ use atlas_raid::testing::Sb;
 use super::*;
 use crate::io::block::MemSource;
 
+const PV0: &str = "PvZeroPvZeroPvZeroPvZeroPvZeroPv";
+const PV1: &str = "PvOneePvOneePvOneePvOneePvOneePv";
+
 fn source(bytes: Vec<u8>) -> Arc<dyn BlockSource> {
     Arc::new(MemSource::new(bytes))
 }
@@ -90,4 +93,29 @@ fn a_change_that_matters_changes_the_fingerprint() {
         member(|sb| sb.corrupt_checksum = true).0.fingerprint(),
         base
     );
+}
+
+/// A RAID 1 leg with its superblock at the end starts with the array's bytes: when those are a
+/// physical volume, every leg reads as that volume too and must still be a RAID member.
+#[test]
+fn a_leg_that_also_reads_as_a_physical_volume_is_a_raid_member() {
+    let text = atlas_lvm::testing::text(1, [PV0, PV1], 2, 1);
+    let pv = atlas_lvm::testing::pv(PV0, &text, 2 << 20, 0);
+    let alone = probe(&*source(pv.clone())).unwrap().expect("a PV");
+    assert_eq!(alone.kind(), LayerKind::Lvm);
+    let mut leg = Sb::new(Version::V090).image();
+    leg[..4096].copy_from_slice(&pv[..4096]);
+    let as_pv = atlas_lvm::probe(&*source(leg.clone())).unwrap();
+    assert!(as_pv.is_some(), "the leg does read as a physical volume");
+    let member = probe(&*source(leg)).unwrap().expect("a member");
+    assert_eq!(member.kind(), LayerKind::MdRaid);
+}
+
+#[test]
+fn a_disk_with_partitions_is_not_a_physical_volume() {
+    let text = atlas_lvm::testing::text(1, [PV0, PV1], 2, 1);
+    let pv = atlas_lvm::testing::pv(PV0, &text, 2 << 20, 0);
+    assert!(probe_whole(&*source(pv.clone()), None).unwrap().is_some());
+    let (disk, map) = partitioned(pv, 2048, 1024);
+    assert!(probe_whole(&*disk, Some(&map)).unwrap().is_none());
 }

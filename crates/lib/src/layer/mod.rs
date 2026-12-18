@@ -13,9 +13,10 @@
 //
 // See the LICENSE file for the full license text.
 
-//! Storage layers under filesystems (Y5 V1): the members of multi-device sets (Linux MD RAID now;
-//! LVM, ZFS, Storage Spaces, Dynamic Disks and Fusion as their crates land) and putting them
-//! together into a block source a filesystem opens on like any disk.
+//! Storage layers under filesystems (Y5 V1): the members of multi-device sets (Linux MD RAID and
+//! LVM2 now; ZFS, Storage Spaces, Dynamic Disks and Fusion as their crates land) and putting them
+//! together into block sources a filesystem opens on like any disk. A layer makes either one
+//! assembled disk (MD) or several named volumes (LVM).
 //!
 //! Each layer's parser is its own `atlas-*` crate; this module is the adapter between them and the
 //! app. Looking for members comes **before** reading a partition map or probing a filesystem: a
@@ -37,6 +38,8 @@ use crate::partition::PartitionMap;
 pub enum LayerKind {
     /// Linux MD RAID (`mdadm`).
     MdRaid,
+    /// Linux LVM2.
+    Lvm,
 }
 
 impl LayerKind {
@@ -45,6 +48,7 @@ impl LayerKind {
     pub fn slug(self) -> &'static str {
         match self {
             Self::MdRaid => "md",
+            Self::Lvm => "lvm",
         }
     }
 
@@ -53,6 +57,7 @@ impl LayerKind {
     pub fn member_format(self) -> &'static str {
         match self {
             Self::MdRaid => "Linux RAID",
+            Self::Lvm => "LVM",
         }
     }
 }
@@ -72,24 +77,33 @@ pub struct SetKey {
 pub enum Member {
     /// A Linux MD RAID member.
     Md(atlas_raid::Member),
+    /// An LVM2 physical volume.
+    Lvm(atlas_lvm::Member),
 }
 
 impl Member {
-    /// The set it belongs to.
+    /// The set it belongs to. `None` for a physical volume that names no volume group: one in no
+    /// group, one that keeps no copy of the metadata, or one whose metadata is damaged.
     #[must_use]
-    pub fn key(&self) -> SetKey {
-        match self {
-            Self::Md(member) => SetKey {
-                kind: LayerKind::MdRaid,
-                id: member.array.to_string(),
-            },
-        }
+    pub fn key(&self) -> Option<SetKey> {
+        let id = match self {
+            Self::Md(member) => member.array.to_string(),
+            Self::Lvm(member) if member.vg_uuid.is_empty() => return None,
+            Self::Lvm(member) => member.vg_uuid.clone(),
+        };
+        Some(SetKey {
+            kind: self.kind(),
+            id,
+        })
     }
 
     /// The layer.
     #[must_use]
     pub fn kind(&self) -> LayerKind {
-        self.key().kind
+        match self {
+            Self::Md(_) => LayerKind::MdRaid,
+            Self::Lvm(_) => LayerKind::Lvm,
+        }
     }
 
     /// The set's name for the user, or an empty string when the set has none. MD names are
@@ -101,6 +115,7 @@ impl Member {
                 .name
                 .rsplit_once(':')
                 .map_or(member.name.as_str(), |(_, name)| name),
+            Self::Lvm(member) => &member.vg_name,
         }
     }
 
@@ -109,13 +124,15 @@ impl Member {
     pub fn level(&self) -> &'static str {
         match self {
             Self::Md(member) => member.level.label(),
+            Self::Lvm(_) => "LVM",
         }
     }
 
-    /// Where the member's superblock is on it, in bytes.
+    /// Where the member's superblock or label is on it, in bytes.
     fn superblock_at(&self) -> u64 {
         match self {
             Self::Md(member) => member.super_offset,
+            Self::Lvm(member) => member.super_offset,
         }
     }
 
@@ -131,27 +148,45 @@ impl Member {
                 member.damage.is_some(),
                 member.recovered_to
             ),
+            Self::Lvm(member) => format!(
+                "{}/{}/{}/{}/{}",
+                member.pv_uuid,
+                member.vg_uuid,
+                member.seqno,
+                member.damaged_copies,
+                member.damage.is_some()
+            ),
         }
     }
 }
 
 /// The member `source` is, if it is one. An error only when reading fails.
+///
+/// MD is looked for first: a leg of a mirror with its superblock at the end starts with whatever
+/// the array holds, so each leg of an array carrying a physical volume would also read as that
+/// physical volume.
 pub fn probe(source: &dyn BlockSource) -> Result<Option<Member>> {
-    Ok(atlas_raid::probe(source)?.map(Member::Md))
+    if let Some(member) = atlas_raid::probe(source)? {
+        return Ok(Some(Member::Md(member)));
+    }
+    Ok(atlas_lvm::probe(source)?.map(Member::Lvm))
 }
 
 /// The member the whole disk is, if it is one, given its partition map when it has one. A
 /// superblock that lies inside a partition belongs to that partition, not to the disk (a member
 /// partition that ends where the disk ends would otherwise be read as a whole-disk member too).
+/// A disk with partitions is never a whole-disk physical volume: LVM refuses such a disk, so a
+/// label there is left over from before it was partitioned.
 pub fn probe_whole(source: &dyn BlockSource, map: Option<&PartitionMap>) -> Result<Option<Member>> {
     let Some(member) = probe(source)? else {
         return Ok(None);
     };
     let at = member.superblock_at();
-    let covered = map.is_some_and(|map| {
-        map.partitions.iter().any(|partition| {
+    let covered = map.is_some_and(|map| match member.kind() {
+        LayerKind::MdRaid => map.partitions.iter().any(|partition| {
             at >= partition.start && at.checked_sub(partition.start) < Some(partition.len)
-        })
+        }),
+        LayerKind::Lvm => !map.partitions.is_empty(),
     });
     Ok((!covered).then_some(member))
 }
@@ -175,7 +210,7 @@ pub struct Set {
     pub key: SetKey,
     /// Its name, or an empty string.
     pub name: String,
-    /// "RAID 1" and the like.
+    /// "RAID 1", "LVM" and the like.
     pub level: &'static str,
     /// Members the set has.
     pub slots: u32,
@@ -183,8 +218,24 @@ pub struct Set {
     pub present: u32,
     /// Complete, degraded or unreadable.
     pub state: SetState,
-    /// The assembled volume, when it reads.
+    /// The assembled disk, when the layer makes one (MD) and it reads. It may carry a partition
+    /// map.
     pub source: Option<Arc<dyn BlockSource>>,
+    /// The named volumes, when the layer holds several (LVM), in the order its metadata lists.
+    pub volumes: Vec<SetVolume>,
+}
+
+/// One volume of a set that holds several.
+#[non_exhaustive]
+pub struct SetVolume {
+    /// Its name in the set.
+    pub name: String,
+    /// Its size in bytes.
+    pub len: u64,
+    /// Its bytes, when it can be read.
+    pub source: Option<Arc<dyn BlockSource>>,
+    /// Why it cannot be read, when `source` is `None`.
+    pub unavailable: Option<String>,
 }
 
 /// Assembles the set that `members` belong to; they must all carry the same [`SetKey`].
@@ -192,16 +243,22 @@ pub fn assemble(members: &[(Member, Arc<dyn BlockSource>)]) -> Result<Set> {
     let Some((first, _)) = members.first() else {
         return Err(Error::unsupported("a set with no members"));
     };
-    let key = first.key();
-    if members.iter().any(|(member, _)| member.key() != key) {
+    let Some(key) = first.key() else {
+        return Err(Error::unsupported("a physical volume in no volume group"));
+    };
+    if members
+        .iter()
+        .any(|(member, _)| member.key().as_ref() != Some(&key))
+    {
         return Err(Error::unsupported("members of different sets"));
     }
-    match first.kind() {
+    match key.kind {
         LayerKind::MdRaid => {
             let md: Vec<(atlas_raid::Member, Arc<dyn BlockSource>)> = members
                 .iter()
-                .map(|(member, source)| match member {
-                    Member::Md(member) => (member.clone(), Arc::clone(source)),
+                .filter_map(|(member, source)| match member {
+                    Member::Md(member) => Some((member.clone(), Arc::clone(source))),
+                    Member::Lvm(_) => None,
                 })
                 .collect();
             let array = atlas_raid::assemble(&md)?;
@@ -223,6 +280,47 @@ pub fn assemble(members: &[(Member, Arc<dyn BlockSource>)]) -> Result<Set> {
                 present: array.present,
                 state,
                 source: array.source,
+                volumes: Vec::new(),
+            })
+        }
+        LayerKind::Lvm => {
+            let pvs: Vec<(atlas_lvm::Member, Arc<dyn BlockSource>)> = members
+                .iter()
+                .filter_map(|(member, source)| match member {
+                    Member::Lvm(member) => Some((member.clone(), Arc::clone(source))),
+                    Member::Md(_) => None,
+                })
+                .collect();
+            let group = atlas_lvm::assemble(&pvs)?;
+            let state = match group.state {
+                atlas_lvm::State::Complete => SetState::Complete,
+                atlas_lvm::State::Degraded => SetState::Degraded,
+                _ => SetState::Unreadable(
+                    group
+                        .why_unreadable
+                        .clone()
+                        .unwrap_or_else(|| "the volume group cannot be read".to_owned()),
+                ),
+            };
+            let volumes = group
+                .volumes
+                .into_iter()
+                .map(|volume| SetVolume {
+                    name: volume.name,
+                    len: volume.len,
+                    source: volume.source,
+                    unavailable: volume.unavailable,
+                })
+                .collect();
+            Ok(Set {
+                key,
+                name: group.name,
+                level: "LVM",
+                slots: group.pvs,
+                present: group.present,
+                state,
+                source: None,
+                volumes,
             })
         }
     }

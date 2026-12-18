@@ -29,8 +29,6 @@ use atlas_fs_core::capability::Kind;
 /// Formats the project knows of and no crate reads yet: they claim nothing,
 /// and the gap list names the lane that owns each (`y5-lanes.md`).
 pub const PLANNED: &[Capabilities] = &[
-    Capabilities::planned("lvm2", "LVM2", Kind::Layer)
-        .limits(&["Planned: lane V (Y5). Starting point: the Linux device code in io/device."]),
     Capabilities::planned("zfs", "ZFS", Kind::Filesystem).limits(&[
         "Planned: pool and vdev discovery only, lane V (Y5); the filesystem is a P3 study (A5).",
     ]),
@@ -59,7 +57,7 @@ pub const PLANNED: &[Capabilities] = &[
 /// then [`PLANNED`].
 #[must_use]
 pub fn all() -> Vec<&'static Capabilities> {
-    let crates: [&'static [Capabilities]; 34] = [
+    let crates: [&'static [Capabilities]; 35] = [
         atlas_hfs::CAPABILITIES,
         atlas_hfsplus::CAPABILITIES,
         atlas_apfs::CAPABILITIES,
@@ -93,6 +91,7 @@ pub fn all() -> Vec<&'static Capabilities> {
         atlas_archive::CAPABILITIES,
         atlas_partition::CAPABILITIES,
         atlas_raid::CAPABILITIES,
+        atlas_lvm::CAPABILITIES,
         atlas_optical::CAPABILITIES,
     ];
     crates

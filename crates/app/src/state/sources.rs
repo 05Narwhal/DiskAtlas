@@ -1488,20 +1488,7 @@ fn prepare(found: Found, opened: Result<Arc<dyn BlockSource>, Availability>) -> 
         Ok(source) => {
             // A disc is not searched for members: it would cost a seek to its far end.
             let layout = lay_out(&source, &found.label, !found.optical);
-            let members = layout
-                .volumes
-                .iter()
-                .filter_map(|plan| {
-                    let member = plan.member.clone()?;
-                    let bytes: Arc<dyn BlockSource> = if plan.start == 0 && plan.len == source.len()
-                    {
-                        Arc::clone(&source)
-                    } else {
-                        Arc::new(Slice::new(Arc::clone(&source), plan.start, plan.len).ok()?)
-                    };
-                    Some((member, bytes))
-                })
-                .collect();
+            let members = members_of(&source, &layout.volumes);
             // Empty off Windows and when Windows lists nothing.
             let host = disk_atlas_lib::io::device::volumes().unwrap_or_default();
             let volumes = layout
@@ -1519,6 +1506,22 @@ fn prepare(found: Found, opened: Result<Arc<dyn BlockSource>, Availability>) -> 
             }
         }
     }
+}
+
+/// The volumes of `source` that are members of multi-device sets, each with its own bytes.
+fn members_of(source: &Arc<dyn BlockSource>, plans: &[VolumePlan]) -> Vec<sets::MemberAt> {
+    plans
+        .iter()
+        .filter_map(|plan| {
+            let member = plan.member.clone()?;
+            let bytes: Arc<dyn BlockSource> = if plan.start == 0 && plan.len == source.len() {
+                Arc::clone(source)
+            } else {
+                Arc::new(Slice::new(Arc::clone(source), plan.start, plan.len).ok()?)
+            };
+            Some((member, bytes))
+        })
+        .collect()
 }
 
 /// True while the Experimental features setting is on: Disk Atlas's own engine then reads a

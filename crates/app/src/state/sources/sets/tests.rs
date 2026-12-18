@@ -81,7 +81,7 @@ fn legs_on_two_disks_make_one_wanted_set_and_a_missing_leg_changes_its_signature
 #[test]
 fn a_set_nested_too_deep_is_not_put_together() {
     let set = |depth| DiskSet {
-        key: leg(0).0.key(),
+        key: leg(0).0.key().unwrap(),
         state: SetState::Complete,
         present: 2,
         slots: 2,
@@ -114,7 +114,7 @@ fn sets_and_members_are_described_in_words() {
     let (one, _) = leg(0);
     assert!(member_text(&one).contains("\u{201c}data\u{201d}"));
     let set = |present| DiskSet {
-        key: one.key(),
+        key: one.key().unwrap(),
         state: SetState::Degraded,
         present,
         slots: 2,
@@ -147,4 +147,70 @@ fn a_leg_is_never_mounted_as_the_filesystem_it_starts_with() {
     // With the search off (a disc), it is the plain probe again.
     let layout = lay_out(&source, "leg", false);
     assert!(layout.volumes.iter().all(|volume| volume.member.is_none()));
+}
+
+const PV0: &str = "PvZeroPvZeroPvZeroPvZeroPvZeroPv";
+const PV1: &str = "PvOneePvOneePvOneePvOneePvOneePv";
+
+/// A physical volume of the built group: one volume `data`, two extents on the first disk and one
+/// on the second. `fill` is what the disk's extents hold.
+fn pv(id: &str, fill: u8) -> MemberAt {
+    let text = atlas_lvm::testing::text(1, [PV0, PV1], 2, 1);
+    let image = atlas_lvm::testing::pv(id, &text, 4 << 20, fill);
+    let source: Arc<dyn BlockSource> = Arc::new(MemSource::new(image));
+    (layer::probe(&*source).unwrap().unwrap(), source)
+}
+
+#[test]
+fn a_volume_group_lists_its_volumes_and_says_when_a_disk_is_missing() {
+    let disks = [
+        disk(1, SourceGroup::DiskImages, None),
+        disk(2, SourceGroup::DiskImages, None),
+    ];
+    let mut members = HashMap::new();
+    members.insert(DiskId(1), vec![pv(PV0, 0xA1)]);
+    members.insert(DiskId(2), vec![pv(PV1, 0xB2)]);
+    let wanted = wanted_sets(&members, &disks);
+    assert_eq!(wanted.len(), 1);
+    let (prepared, set) = scan_set(&wanted[0]);
+    assert_eq!(prepared.found.label, "vg (LVM)");
+    assert_eq!(prepared.found.size, 3 << 20);
+    assert_eq!((set.present, set.slots), (2, 2));
+    let [row] = prepared.volumes.as_slice() else {
+        panic!("one volume, got {}", prepared.volumes.len());
+    };
+    assert_eq!(row.plan.label, "data");
+    assert_eq!((row.plan.start, row.plan.len), (0, 3 << 20));
+
+    members.remove(&DiskId(2));
+    let wanted = wanted_sets(&members, &disks);
+    let (prepared, set) = scan_set(&wanted[0]);
+    assert_eq!(set.state, SetState::Degraded);
+    assert_eq!(
+        missing_text(&set).as_deref(),
+        Some("1 of 2 members missing")
+    );
+    let [row] = prepared.volumes.as_slice() else {
+        panic!("one volume, got {}", prepared.volumes.len());
+    };
+    let Availability::Failed(why) = &row.availability else {
+        panic!("a volume with a disk missing has nothing to mount");
+    };
+    assert_eq!(
+        why.as_ref(),
+        "This volume cannot be read: a disk it uses is missing."
+    );
+}
+
+#[test]
+fn a_physical_volume_in_no_group_makes_no_set() {
+    // No metadata text: the label and an empty metadata area.
+    let image = atlas_lvm::testing::pv(PV0, "", 4 << 20, 0);
+    let source: Arc<dyn BlockSource> = Arc::new(MemSource::new(image));
+    let member = layer::probe(&*source).unwrap().unwrap();
+    assert!(member.key().is_none());
+    assert!(member_text(&member).starts_with("An LVM physical volume"));
+    let mut members = HashMap::new();
+    members.insert(DiskId(1), vec![(member, source)]);
+    assert!(wanted_sets(&members, &[disk(1, SourceGroup::DiskImages, None)]).is_empty());
 }

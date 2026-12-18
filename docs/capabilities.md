@@ -38,9 +38,9 @@ Each cell says how it is known, weakest first: **n/a** (the format has no such t
 | Windows Imaging (WIM) | archive | atlas-wim | generated images | no writer |
 | Archives (ZIP, TAR, 7z, RAR) | archive | atlas-archive | generated images | partial |
 | GPT, MBR and Apple Partition Map | partition map | atlas-partition | generated images | no writer |
+| Linux MD RAID | layer | atlas-raid | generated images | not supported |
+| LVM2 | layer | atlas-lvm | generated images | not supported |
 | Optical drives and burning | layer | atlas-optical | implemented | generated images |
-| LVM2 | layer | none yet | not supported | no writer |
-| Linux MD RAID | layer | none yet | not supported | no writer |
 | ZFS | filesystem | none yet | not supported | no writer |
 | Windows Storage Spaces | layer | none yet | not supported | no writer |
 | Windows Dynamic Disks (LDM) | layer | none yet | not supported | no writer |
@@ -688,6 +688,28 @@ Limits and unsupported features:
 
 - Writing partition tables is general disk management and is out of Y5 (P4).
 
+### Linux MD RAID
+
+**Linux MD RAID** (layer)
+
+| Feature | Read | Write |
+|---|---|---|
+| Read data | partial (`test:mdadm_arrays_match_what_mdadm_says`): RAID 1 only; other levels are recognised and reported, not read | - |
+| Multi-device | partial (`test:mdadm_arrays_match_what_mdadm_says`): superblocks 0.90, 1.0, 1.1 and 1.2; RAID 1 assembly, degraded too | - |
+| Check | generated images (`test:damaged_superblocks_stay_members_but_take_no_part`): superblock checksums, slot and data bounds, stale and rebuilding members | - |
+| Overwrite | - | not supported |
+
+### LVM2
+
+**LVM2** (layer)
+
+| Feature | Read | Write |
+|---|---|---|
+| Read data | generated images (`test:lvm_volumes_match_what_lvm_says`): linear, striped, legacy mirror and raid1 volumes, degraded mirrors too; thin pools and snapshots are listed, not read | - |
+| Multi-device | generated images (`test:lvm_volumes_match_what_lvm_says`): groups across several physical volumes; a missing one is named | - |
+| Check | generated images (`test:a_damaged_metadata_copy_gives_way_to_the_other`): label, area header and text checksums; the newest valid copy; extents checked against the disk | - |
+| Overwrite | - | not supported |
+
 ### Optical drives and burning
 
 **Optical drives and burning** (layer)
@@ -697,26 +719,6 @@ Limits and unsupported features:
 | Read discs through a drive | implemented | - |
 | Burn on an emulated drive | - | generated images (`release:burning (emulated drive)`): CD-RW, DVD-RW, DVD+RW, BD-RE and the write-once media |
 | Burn on a real drive | - | not supported: a real burner is a hand-check (no burner to test on) |
-
-### LVM2
-
-**LVM2** (layer)
-
-Not supported yet.
-
-Limits and unsupported features:
-
-- Planned: lane V (Y5). Starting point: the Linux device code in io/device.
-
-### Linux MD RAID
-
-**Linux MD RAID** (layer)
-
-Not supported yet.
-
-Limits and unsupported features:
-
-- Planned: lane V (Y5).
 
 ### ZFS
 
@@ -894,4 +896,8 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - QEMU qcow2 write Crash safety: partial (`release:qcow2`): qemu-img check reports leaks only after cuts (exit 3), as qemu's own writers do
 - Windows Imaging (WIM) read Symbolic links: partial: reparse points are listed with their target; never followed
 - Archives (ZIP, TAR, 7z, RAR) write Create: partial: creation exists in part (crates/lib/src/archive/write.rs): lane R finds out what, then builds ZIP, 7z and TAR
+- Linux MD RAID read Read data: partial (`test:mdadm_arrays_match_what_mdadm_says`): RAID 1 only; other levels are recognised and reported, not read
+- Linux MD RAID read Multi-device: partial (`test:mdadm_arrays_match_what_mdadm_says`): superblocks 0.90, 1.0, 1.1 and 1.2; RAID 1 assembly, degraded too
+- Linux MD RAID write Overwrite: not supported
+- LVM2 write Overwrite: not supported
 - Optical drives and burning write Burn on a real drive: not supported: a real burner is a hand-check (no burner to test on)
