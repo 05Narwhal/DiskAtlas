@@ -212,3 +212,7 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 
 - `EntryFlags::ENCRYPTED` (bit 5, "the filesystem encrypts the entry's content"), additive, on `atlas-fs-core` `main` (fc23965). Set by `atlas-ntfs` for EFS items; no other format sets it yet. The capability description of a format that can show encrypted entries (APFS per-file keys are not one) may use it.
 - unverified: the Btrfs `Acls` cell says "not applicable: POSIX ACLs are extended attributes"; Btrfs does carry POSIX ACLs as xattrs, so the cell should be `partial` or `implemented` (raw) like HFS+ -> L2
+
+## From M1 (2026-12-18): fs-core addition
+
+`atlas-fs-core` has `repair` (commit 32b9267, on `main`): the `RepairJournal` trait (`save` the old bytes, then `note` one line) and the contract for repair inside a confirmed write. The app side is `fs/repair.rs` (`FileJournal`, `set_journal`). FAT uses it; exFAT is M2, UDF M3.
