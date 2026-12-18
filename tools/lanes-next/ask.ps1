@@ -17,6 +17,11 @@ param(
     [Parameter(Mandatory)][string]$Text,
     [string[]]$Options = @(),
     [string]$Recommend = '', [string]$Because = '',
+    # What kind of decision it is, so the manager knows who settles it while Julian is away: technical (how to do it, ordering, merging,
+    # tooling, effort: the manager settles it with the advisor), or creative (look, wording, UX, naming), scope (add or drop a feature,
+    # unit or spec'd behaviour), bug (cause unclear, or data at risk), irreversible (publish, push, delete data, real disks, money):
+    # those four are always Julian's. Untagged: the manager judges.
+    [ValidateSet('', 'technical', 'creative', 'scope', 'bug', 'irreversible')][string]$Category = '',
     # -Kind admin: the script (repo-relative, under tools\) and its arguments, or a free command (always Julian's call).
     [string]$Script = '', [string[]]$ScriptArgs = @(), [string]$Command = '',
     [switch]$Blocking,
@@ -39,8 +44,10 @@ if (Test-Astera) {                                          # an Astera session 
 # filed by the manager: -Blocking and the -Recommend checks were silently off). So: $byManager, and $evPane.
 $byManager = [bool]$Pane
 $evPane = if ($byManager) { $Pane } elseif ($lane -eq 'Z' -and $p.Final) { Get-PaneName $p $p.Final.Pane }   # the final unit runs in a lane's pane, there is no <plan>-z
-          elseif ($lane -and $lane -ne 'M') { Get-PaneName $p $lane } else { $env:ORDO_PANE }
-if (-not $evPane -and (Test-Astera)) { throw 'Could not tell which lane this session is (run it from your lane worktree, or set DISK_ATLAS_PANE).' }
+          elseif ($lane -and $lane -ne 'MGR') { Get-PaneName $p $lane }
+          elseif (Test-Wmux) { if ($env:DISK_ATLAS_PANE) { $env:DISK_ATLAS_PANE } elseif ($lane -eq 'MGR') { Get-PaneName $p 'MGR' } else { '' } }   # the wmux manager has no ORDO_PANE: launch.ps1 sets DISK_ATLAS_PANE
+          else { $env:ORDO_PANE }
+if (-not $evPane -and ((Test-Astera) -or (Test-Wmux))) { throw 'Could not tell which lane this session is (run it from your lane worktree, or set DISK_ATLAS_PANE).' }
 if ($byManager) { $Blocking = $false }                     # the status belongs to the lane's pane, not the manager's
 $Options = @($Options | ForEach-Object { $_ -split '\|' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })   # "A|B" works through pwsh -File too
 if ($Options.Count -gt 4) { throw 'At most 4 options (Julian can always answer in his own words).' }
@@ -57,12 +64,13 @@ if (-not $byManager -and (($Kind -eq 'run' -and $Text -match $elevated) -or (@('
 }
 if ($Kind -eq 'admin' -and -not $Script -and -not $Command) { throw '-Kind admin needs -Script <tools/...ps1> [-ScriptArgs ...] or -Command "<command>".' }
 $extra = @{ unit = $unit; options = $Options; blocking = [bool]$Blocking; recommend = $Recommend; because = $Because }
+if ($Category) { $extra.category = $Category }
 if ($Kind -eq 'admin') { $extra.script = $Script; $extra.args = @($ScriptArgs | Where-Object { $_ }); $extra.command = $Command }
 $id = Add-Event $p $Kind $evPane $Text $extra
 if ($Blocking) {
     $short = if ($Text.Length -gt 60) { $Text.Substring(0, 60) + '…' } else { $Text }
     Set-LaneStatus $p $evPane "ASK $id $short"
-    $setw = if (Test-Astera) { "status.ps1 `"WORKING $unit`"" } else { "ordo status `"WORKING $unit`"" }
+    $setw = if (Test-FileStatus) { "status.ps1 `"WORKING $unit`"" } else { "ordo status `"WORKING $unit`"" }
     "Asked as $id (blocking). End your turn now; the answer arrives as a message '[Julian via manager, re $id] ...'. Then set $setw again."
 } elseif ($Kind -eq 'admin') {
     "Asked as $id. The manager queues it for the elevated admin runner (Julian's 'Run' first unless the plan allowlists the script). The result arrives as a message '[manager] admin job ... for $id ...'; go on with other work meanwhile."

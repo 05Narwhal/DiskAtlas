@@ -2,12 +2,11 @@
 #
 # What happens at a usage limit (Astera's %APPDATA%\Astera\rolling.log): "limit detected ... rolled <old> -> <new> account=<other>". The new
 # session starts Claude Code on the other account, which shows "This session belongs to another account" with three choices: "Exit Claude Code"
-# (pre-selected), "Change login", "Copy to <mail> and continue". Astera's auto-prompt presses Enter on it 10-30 s later and takes Exit, so the
-# session closes: every rolled lane died (2026-12-15) and had to be restarted by hand.
-# This process watches rolling.log (every second), and for each new session of this plan's lanes answers the dialog with "Copy to ... and
-# continue" (Invoke-AccountDialogRescue: Enter only on that choice, never on "Change login"). Once the session shows its input box again and
-# has not started working by itself, it is told to continue.
-# If the rescue does not work, nothing is lost: the supervisor relaunches a lane whose session is dead (supervise.ps1) on the account that has room.
+# (pre-selected), "Change login", "Copy to <mail> and continue". Astera's auto-prompt can leave it sitting there, and a person had to close it.
+# This process watches rolling.log (every second), and for each new session of this plan's sessions (lanes and the manager) closes the dialog
+# with "Exit Claude Code" (Invoke-AccountDialogRescue: Enter only on that choice, Esc otherwise, never Enter on "Change login" or "Copy").
+# Not "Copy to ... and continue" (Julian, 2026-12-16): that copies the whole conversation into the new session and burns tokens. The unit starts
+# again in a clear session instead: the supervisor sees the pane dead and relaunches it with the resume prompt on the account that has room.
 # Started by the supervisor (Ensure-Rescuer); one per plan; ends when the plan is complete.
 #   pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File tools\lanes-next\roll-rescue.ps1 -Plan tools\y5\plan.psd1 [-Once]
 param([Parameter(Mandatory)][string]$Plan, [switch]$Once, [string]$RollingLog = '')
@@ -67,24 +66,13 @@ try {
                     }
                     if (-not $s.alive) { Log "$($e.pane)  the rolled session ended before it could be answered; the supervisor relaunches the unit"; $pending.Remove($id); continue }
                     if ($e.phase -eq 'dialog') {
+                        # Exit, never copy (Julian, 2026-12-16): the copy carries the whole context over. The supervisor sees the pane dead and starts
+                        # the unit again in a clear session (resume prompt) on the account pick-profile.ps1 names, within about 15 s.
                         $r = Invoke-AccountDialogRescue $id
-                        if ($r -eq 'copied') { $e.phase = 'copied'; $e.copiedAt = Get-Date; Log "$($e.pane)  continues on $($e.acc) (Copy to the account and continue)" }
-                        elseif ($r -eq 'failed') { Log "$($e.pane)  could not answer the account dialog; the supervisor relaunches the unit if the session closes"; $pending.Remove($id) }
+                        if ($r -eq 'exited') { Log "$($e.pane)  rolled to $($e.acc): the copied session was closed; the supervisor starts the unit again in a clear session"; $pending.Remove($id) }
+                        elseif ($r -eq 'failed') { Log "$($e.pane)  could not close the account dialog (tried Enter and Esc); trying again"; if ($age -gt 120) { $pending.Remove($id) } }
                         elseif ($age -gt 60) { Log "$($e.pane)  no account dialog appeared in 60 s: nothing to do"; $pending.Remove($id) }
                         continue
-                    }
-                    if ($e.phase -eq 'copied') {
-                        # Give Astera's own "Continue the work" (rolling.json) a chance, then continue the session if it still sits at its input box.
-                        $since = ((Get-Date) - $e.copiedAt).TotalSeconds
-                        if ($since -lt 12) { continue }
-                        $t = Read-AsteraId $id 30
-                        $kind = if ($t) { Get-PaneKind $t $pat } else { '' }
-                        if ($kind -eq 'running' -or $kind -eq 'limit' -or $since -gt 120) { Log "$($e.pane)  after the roll: $(if ($kind) { $kind } else { 'unreadable' })"; $pending.Remove($id); continue }
-                        if ($kind -eq 'idle' -and $t -match '(?m)^\s*[>❯]') {
-                            [void](Invoke-Astera @('sessions', 'send', '--id', $id, '--text', '-') 'Continue the work')
-                            Log "$($e.pane)  idle after the roll: told to continue"
-                            $pending.Remove($id)
-                        }
                     }
                 }
             }

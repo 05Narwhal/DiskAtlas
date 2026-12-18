@@ -11,13 +11,13 @@ Import-Module (Join-Path $PSScriptRoot 'lanes.psm1') -Force
 $p = Import-Plan $Plan
 function Resolve-PaneName([string]$n) {
     if ($n -like "$($p.Name)-*") { return $n }
-    if ($n -eq 'M' -or $n -eq 'manager') { return (Get-PaneName $p 'M') }
+    if ($n -eq 'MGR' -or $n -eq 'manager') { return (Get-PaneName $p 'MGR') }      # 'M' is lane M, not the manager
     Get-PaneName $p $n
 }
 if ($List) {
     $fg = Get-Foregrounds; $st = Get-Statuses
     if ($null -eq $fg) { 'The session host does not answer.'; exit 1 }
-    $map = if (Test-Astera) { Read-AsteraMap } else { @{} }
+    $map = if (Test-Astera) { Read-AsteraMap } elseif (Test-Wmux) { $wm = (Read-WmuxMap).panes; $h = @{}; foreach ($k in $wm.Keys) { $h[$k] = $wm[$k].surface }; $h } else { @{} }     # wmux: pane -> surfaceId
     foreach ($k in ($fg.Keys | Sort-Object)) { '{0}  {1}  {2}  {3}' -f $k, $(if ($map.ContainsKey($k)) { $map[$k] } else { '-' }), $(if ($fg[$k] -eq 'node') { 'alive' } else { 'ended' }), $st[$k] }
     return
 }

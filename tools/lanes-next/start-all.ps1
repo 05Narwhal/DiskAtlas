@@ -18,13 +18,14 @@ if ($Fresh -and $Resume) { throw '-Fresh archives the run; -Resume continues it.
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lanes.psm1') -Force
 $p = Import-Plan $Plan
-if (-not (Test-Astera) -and -not $env:ORDO_PANE) { throw "Run this inside the ordo pane $(Get-PaneName $p 'M') (ORDO_PANE is not set)." }
+if (Test-Wmux) { throw "Transport 'wmux': use start.ps1 (same parameters: -Fresh, -Resume, -Units, -NoAdmin). This script is the ordo and Astera start and is deprecated." }
+if (-not (Test-Astera) -and -not $env:ORDO_PANE) { throw "Run this inside the ordo pane $(Get-PaneName $p 'MGR') (ORDO_PANE is not set)." }
 $launch = Join-Path $PSScriptRoot 'launch.ps1'
 
 if ($Fresh) {
     $old = Join-Path $p.Data ("archive-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
     New-Item -ItemType Directory -Force $old | Out-Null
-    foreach ($f in $p.Events, $p.Answers, $p.State, $p.Delivered, $p.Log, $p.Ledger, $p.FinalCheck, $p.Pid, $p.Heartbeat, (Join-Path $p.Data 'sessions.json'), (Join-Path $p.Data 'status')) { if (Test-Path $f) { Move-Item $f $old } }
+    foreach ($f in $p.Events, $p.Answers, $p.State, $p.Delivered, $p.Log, $p.Ledger, $p.FinalCheck, $p.Pid, $p.Heartbeat, (Join-Path $p.Data 'sessions.json'), (Join-Path $p.Data 'status'), (Join-Path $p.Data 'relayed.jsonl'), (Join-Path $p.Data 'decisions.md'), (Join-Path $p.Data 'sleep.json'), (Join-Path $p.Data 'sleep-status.txt')) { if (Test-Path $f) { Move-Item $f $old } }
 }
 
 $map = [ordered]@{}
@@ -32,17 +33,28 @@ if ($Resume -and $Units.Count -eq 0) {
     # Pick up where each lane left off. The supervisor's state knows best: a lane it has not marked done resumes at
     # the unit it last launched (a unit may have its progress entry and still lack its hand-off). Without state, the
     # first unit that has no progress entry (Get-DoneUnits: both checkouts); a lane with every entry is skipped.
+    # Work done while the supervisor and the manager were down is read from the lanes' own status files and progress files
+    # (Get-LaneResumeAction): a lane that handed off, said LANE-DONE, or finished its unit and ended before setting a status is
+    # NOT restarted at that unit; its status is set where needed and the supervisor, started below, runs the hand-off gate and
+    # launches whatever comes next in a clear session.
     $sv = Read-State $p
+    $stm = Get-Statuses
+    $viaSupervisor = @()
     foreach ($l in $p.LaneOrder) {
-        $ps = if ($sv.panes) { $sv.panes[(Get-PaneName $p $l)] } else { $null }
-        if ($ps -and $ps.done) { Write-Host "lane $l : LANE-DONE, not started"; continue }
-        if ($ps -and $ps.unit -and @($p.Lanes[$l].Units) -contains $ps.unit) { $map[$l] = $ps.unit; continue }
-        $done = @(Get-DoneUnits $p $l)
-        $next = @($p.Lanes[$l].Units) | Where-Object { $done -notcontains $_ } | Select-Object -First 1
-        if ($next) { $map[$l] = $next } else { Write-Host "lane $l : every unit has a progress entry, not started" }
+        $a = Get-LaneResumeAction $p $sv $l $stm
+        switch ($a.Action) {
+            'done' { Write-Host "lane $l : LANE-DONE, not started" }
+            'supervisor' {
+                $pn = Get-PaneName $p $l
+                if ($a.SetStatus) { Set-LaneStatus $p $pn $a.SetStatus; Write-Host "lane $l : $($a.Why): status set to '$($a.SetStatus)'; the supervisor judges it" }
+                else { Write-Host "lane $l : $($a.Why); the supervisor judges it" }
+                $viaSupervisor += $l
+            }
+            'launch' { $map[$l] = $a.Unit }
+        }
     }
-    if ($map.Count -eq 0) { throw 'Nothing to resume: every lane has finished its units (the final unit starts by itself).' }
-    Write-Host ("resume at: " + (($map.Keys | ForEach-Object { "$_=$($map[$_])" }) -join ', '))
+    if ($map.Count -eq 0 -and $viaSupervisor.Count -eq 0) { throw 'Nothing to resume: every lane has finished its units (the final unit starts by itself).' }
+    Write-Host ("resume at: " + (($map.Keys | ForEach-Object { "$_=$($map[$_])" }) -join ', ') + $(if ($viaSupervisor.Count) { "; settled by the supervisor: $($viaSupervisor -join ', ')" }))
 }
 elseif ($Units.Count -eq 0) { foreach ($l in $p.LaneOrder) { $map[$l] = $p.Lanes[$l].Units[0] } }
 else {
@@ -59,7 +71,7 @@ if ($Units.Count -eq 0 -and (Test-WavePlan $p)) {
     foreach ($l in @($map.Keys)) {
         $miss = @(@($p.Lanes[$l].StartAfter) | Where-Object { $_ -and $passed -notcontains $_ })
         if ($miss.Count) { Write-Host "lane $l : waits for $($miss -join ',') (the supervisor starts it)"; continue }
-        if ($p.MaxLanes -and $keep.Count -ge [int]$p.MaxLanes) { Write-Host "lane $l : waits for a free slot (MaxLanes $($p.MaxLanes); the supervisor starts it)"; continue }
+        if ($p.MaxLanes -and ($keep.Count + @($viaSupervisor).Count) -ge [int]$p.MaxLanes) { Write-Host "lane $l : waits for a free slot (MaxLanes $($p.MaxLanes); the supervisor starts it)"; continue }
         $keep[$l] = $map[$l]
     }
     $map = $keep
@@ -106,7 +118,7 @@ if (Test-Astera) {
         Start-Sleep -Seconds 20       # stagger the first builds
     }
     # The manager before the supervisor (the supervisor watches it), then the supervisor as a hidden process.
-    Write-Host (@(& pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File $launch -Plan $p.PlanFile -Lane M 2>&1) -join "`n")
+    Write-Host (@(& pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File $launch -Plan $p.PlanFile -Lane MGR 2>&1) -join "`n")
     if ($LASTEXITCODE -ne 0) { Write-Host 'manager: NOT confirmed (see above); the supervisor sends its prompt again within 3 minutes' }   # was ignored before 2026-12-15
     $sup = Start-SupervisorProcess $p
     Write-Host "supervisor: hidden pwsh pid $($sup.Id) (log $($p.Log))"
@@ -152,4 +164,4 @@ Open-Pane $sp
 try { Write-Host (Set-OrdoCenter $p) } catch { }        # again, now that every pane is tiled around it
 ordo send $sp "pwsh -NoLogo -ExecutionPolicy Bypass -File `"$launch`" -Plan `"$($p.PlanFile)`" -Lane S!" | Out-Null
 
-& $launch -Plan $p.PlanFile -Lane M
+& $launch -Plan $p.PlanFile -Lane MGR

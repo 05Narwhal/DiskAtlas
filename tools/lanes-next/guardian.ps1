@@ -24,10 +24,19 @@ function Get-BeatAge { if (Test-Path $p.Heartbeat) { try { return ((Get-Date) - 
 $restarts = [System.Collections.Generic.List[datetime]]::new()
 $graceUntil = (Get-Date).AddSeconds(45)                     # right after a start the supervisor needs a moment to beat
 $idleSince = $null; $lastAlert = [datetime]::MinValue; $lastIdleCheck = [datetime]::MinValue
+$lastTick = Get-Date
 Log 'started'
 try {
     while ($true) {
         try {
+            # This loop sleeps 20 s. A far longer gap means the PC slept (sleep mode, or Windows): the supervisor's heartbeat is as old as the
+            # sleep, which is not a hang. Give it time to beat again before judging it, and hold the idle alert off too.
+            $tickNow = Get-Date
+            if (($tickNow - $lastTick).TotalSeconds -gt 120) {
+                $graceUntil = $tickNow.AddMinutes(3); $idleSince = $null; $lastIdleCheck = $tickNow
+                Log "the PC was away for $([int](($tickNow - $lastTick).TotalMinutes)) min (sleep): the supervisor gets 3 min to beat again before it is judged"
+            }
+            $lastTick = $tickNow
             if (Test-PlanComplete $p) {
                 Set-Content -Path $doneFile -Value (Get-Date).ToString('o')
                 Log 'the plan is complete: the guardian ends'

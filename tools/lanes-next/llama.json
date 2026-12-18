@@ -1,0 +1,9 @@
+{
+  "_comment": "Measured 2026-12-16 on the RTX 3080 Ti 12 GB, 64 GB RAM, CUDA 12.4 build b13385, Qwen3.6-35B-A3B UD-Q4_K_M. 30 CPU-MoE layers, 2 slots of 64k: 10.2 GB VRAM, about 256 t/s prompt, 23.5 t/s generation. See WMUX-PLAN.md section 6.",
+  "Exe": "C:\\Users\\Julian\\llama-cuda-b13385\\bin\\llama-server.exe",
+  "NCpuMoe": 30,
+  "Ctx": 131072,
+  "Parallel": 2,
+  "Port": 8080,
+  "Threads": 12
+}

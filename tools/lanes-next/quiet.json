@@ -1,0 +1,15 @@
+{
+  "_comment": "Julian's game lists for quiet mode (2026-12-17); edit freely, the supervisor reads it every poll. Quiet = a heavy game (Minecraft with shaders): the local server stops (VRAM), the Qwen and tester lanes pause, the lanes drop to BelowNormal and cargo gets QuietJobs. Light = a light game: the server stays, only the tester lanes pause, the lanes drop to BelowNormal and cargo gets LightJobs. A name is a process name (any case, .exe optional). { Name, CommandLine } matches a generic host only when its command line contains the text: Minecraft Java runs as javaw.exe, and a launcher (ATLauncher, Dawn) is a javaw too, even with 'minecraft' in its path (the first try matched them all, 2026-12-17); the game is the javaw that has the --accessToken argument every launcher passes to the client, which launchers and servers never have. A dedicated server (java.exe, fabric-server-launch.jar) is not matched. Checked 2026-12-17 against a running client (net.minecraft.client.main.Main, started by Dawn): it is the only javaw matched. Minecraft Bedrock is Minecraft.Windows.exe. 'Supermarket Together' is the Steam game installed here; 'Supermarket Simulator' is listed in case the other title is installed later. LeaveMinutes: how long no process of a tier may run before the mode relaxes (a launcher restarts its exe).",
+  "Quiet": [
+    "Minecraft.Windows",
+    { "Name": "javaw", "CommandLine": "--accesstoken" }
+  ],
+  "Light": [
+    "GeometryDash",
+    "Supermarket Together",
+    "Supermarket Simulator"
+  ],
+  "LeaveMinutes": 5,
+  "QuietJobs": 6,
+  "LightJobs": 12
+}

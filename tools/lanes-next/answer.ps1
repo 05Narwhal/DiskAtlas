@@ -7,9 +7,16 @@
 # A permission event's answer is sent as typed (e.g. "1" or "2"), every other answer as
 # "[Julian via manager, re <id>: "<the question>"] <answer>". A hand-off gate's Proceed / Accept / Move is not sent
 # (the supervisor lifts its hold); its "Fix now" is.
+#   ... -Id e1128... -Answer "Move to Z" -DecidedBy advisor -Because "why"    (the manager settled a TECHNICAL event itself: run option autonomy=auto,
+#       and never a creative / scope / bug / irreversible one, a run or a review; the lane is told who decided; logged to decisions.md)
+#   ... -Id e1128... -Resolve "deferred to the hand-check list" -DecidedBy manager -Because "why"   (closes and logs the same way)
+#   ... -Relayed e1128...                  (the manager has put this event to Julian while he is away: it stays open, no more nudges for it)
+#   ... -Decisions [-Last 30]              (what the manager decided on its own, newest last)
 param(
     [Parameter(Mandatory)][string]$Plan,
     [string]$Id, [string]$Show, [string]$Answer, [string]$Resolve, [switch]$Open, [switch]$Left,
+    [ValidateSet('', 'advisor', 'recommendation', 'manager')][string]$DecidedBy = '', [string]$Because = '',
+    [string]$Relayed = '', [switch]$Decisions, [int]$Last = 30,
     # Julian's own words beside the option he picked (AskUserQuestion's notes or his "Other" text), verbatim.
     [string]$Notes = '',
     # Answer an event that already has an answer (Julian changed his mind). Never for a re-emitted event.
@@ -19,8 +26,30 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lanes.psm1') -Force
 $p = Import-Plan $Plan
 
+$decisionsFile = Join-Path $p.Data 'decisions.md'
+function Add-Decision($ev, [string]$what, [string]$by, [string]$why) {
+    # One bullet per decision the manager made without Julian: Julian reads it when he is back (answer.ps1 -Decisions).
+    $q = "$($ev.text)" -replace '\s+', ' '; if ($q.Length -gt 220) { $q = $q.Substring(0, 220) + '…' }
+    $line = '- {0}  {1}  {2} {3}  [{4}{5}]  {6}  =>  {7}  ({8}: {9})' -f (Get-Date -Format 'yyyy-MM-dd HH:mm'), $ev.id, $ev.pane, $ev.unit, $ev.kind, $(if ($ev.gate) { "/$($ev.gate)" }), $q, $what, $by, $why
+    Add-Content -Path $decisionsFile -Value $line -Encoding utf8
+}
+if ($Decisions) {
+    if (-not (Test-Path $decisionsFile)) { 'No decisions were made without Julian yet.'; return }
+    Get-Content $decisionsFile -Encoding utf8 -Tail $Last
+    return
+}
+if ($Relayed) {
+    $rev = @(Read-JsonLines $p.Events | Where-Object { $_.id -eq $Relayed }) | Select-Object -First 1
+    if (-not $rev) { throw "No event '$Relayed' in $($p.Events)" }
+    if (@(Read-JsonLines $p.Answers | Where-Object { $_.id -eq $Relayed }).Count) { "$Relayed is already closed."; return }
+    Add-JsonLine (Join-Path $p.Data 'relayed.jsonl') ([ordered]@{ id = $rev.id; time = (Get-Date -Format 's') })
+    Write-Log $p "RELAYED $($rev.id) to Julian (stays open until he answers)"
+    "Marked $($rev.id) as put to Julian: it stays open, and the supervisor stops nudging for it."
+    return
+}
 if ($Open) {
-    foreach ($e in (Get-OpenEvents $p)) { '{0} {1} {2} {3}: {4}' -f $e.id, $e.kind, $e.pane, $e.unit, $e.text }
+    $rel = Get-RelayedIds $p
+    foreach ($e in (Get-OpenEvents $p)) { '{0} {1} {2} {3}: {4}{5}' -f $e.id, $e.kind, $e.pane, $e.unit, $e.text, $(if ($rel.ContainsKey("$($e.id)")) { "  [relayed to Julian $($rel["$($e.id)"])]" }) }
     return
 }
 if ($Left) {
@@ -63,11 +92,25 @@ if ($PSBoundParameters.ContainsKey('Answer')) {
     } elseif ($opts.Count -and -not ($opts | Where-Object { $_ -eq $Answer }) -and $Answer -notmatch '^Other: ') {
         throw "'$Answer' is not one of $($ev.id)'s options: $($opts -join ' | '). Pass the option exactly, or 'Other: <Julian''s words verbatim>' when he typed his own answer. If his reply is about something else, do not answer this event: leave it open and act on what he said."
     }
+    if ($DecidedBy) {
+        # The manager settles it (with the advisor). Code-enforced limits, so a manager that misjudges cannot take Julian's decisions:
+        $ro = Get-RunOptions $p
+        if ($ro.autonomy -ne 'auto') { throw "Run option autonomy is '$($ro.autonomy)': Julian decides every event. Put this one to him." }
+        if ($ev.kind -in 'run', 'review') { throw "A $($ev.kind) event needs Julian's hands or eyes: do not answer it. Defer it: answer.ps1 -Id $($ev.id) -Resolve 'deferred to the hand-check list' -DecidedBy manager -Because '...', and tell the lane to list it as an Open item owned by hand-check." }
+        if ($ev.category -in 'creative', 'scope', 'bug', 'irreversible') { throw "The lane tagged this event '$($ev.category)': that is Julian's decision, not the manager's." }
+        if (-not $Because -or $Because.Trim().Length -lt 10) { throw '-Because needs the reason in a sentence (what the advisor said): it goes into decisions.md for Julian.' }
+        if ($ev.kind -eq 'permission') {
+            $line = @($ev.options | Where-Object { "$_" -match "^\s*$([regex]::Escape($Answer))\." }) | Select-Object -First 1
+            if ("$line" -match "(?i)don.t ask again|always|all (edits|commands)|allow all") { throw "Never pick a standing permission ('$line'): choose the single-use option, or put it to Julian." }
+        }
+    } elseif ($Because) { throw '-Because belongs with -DecidedBy.' }
     if ($Notes) { $Answer = "$Answer. Julian's note: $($Notes.Trim())" }
     # The question goes with the answer: the session that reads it may not be the one that asked (a new unit,
     # a resume, a cleared context).
     $q = "$($ev.text)"; if ($q.Length -gt 300) { $q = $q.Substring(0, 300) + '…' }
-    $msg = if ($ev.kind -eq 'permission') { $Answer } else { "[Julian via manager, re $($ev.id): `"$q`"] $Answer" }
+    $msg = if ($ev.kind -eq 'permission') { $Answer }
+           elseif ($DecidedBy) { "[manager decision ($DecidedBy), Julian is away, re $($ev.id): `"$q`"] $Answer. Why: $Because" }
+           else { "[Julian via manager, re $($ev.id): `"$q`"] $Answer" }
     # A gate's Proceed / Accept / Move only lifts the supervisor's hold; the lane is not told (it would start a turn).
     # An admin event's Run / Refuse is for the runner: the lane gets the job's result instead (typing "Run" into it
     # could make it run the script itself, unelevated).
@@ -76,14 +119,20 @@ if ($PSBoundParameters.ContainsKey('Answer')) {
         if ($ev.gate -and $Answer -match '^\s*Fix') { $msg += " Fix the items in this session, rewrite your Open block, commit and fast-forward, then set your status again." }
         if (-not (Send-Pane $ev.pane $msg)) { throw "could not send to $($ev.pane) ($($p.Transport)); the event stays open" }
     }
-    Add-JsonLine $p.Answers ([ordered]@{ id = $ev.id; time = (Get-Date -Format 's'); answer = $Answer })
-    Write-Log $p "ANSWER $($ev.id) -> $(if ($silent) { 'supervisor only' } else { $ev.pane }): $Answer"
+    $al = [ordered]@{ id = $ev.id; time = (Get-Date -Format 's'); answer = $Answer }
+    if ($DecidedBy) { $al.decidedBy = $DecidedBy; $al.because = $Because }
+    Add-JsonLine $p.Answers $al
+    if ($DecidedBy) { Add-Decision $ev $Answer $DecidedBy $Because }
+    Write-Log $p "ANSWER $($ev.id) -> $(if ($silent) { 'supervisor only' } else { $ev.pane }): $Answer$(if ($DecidedBy) { " (decided by $DecidedBy)" })"
     $qs = "$($ev.text)"; if ($qs.Length -gt 140) { $qs = $qs.Substring(0, 140) + '…' }
     # Echoed so the manager can see at once whether this answer belongs to this question.
     if ($silent) { "Closed $($ev.id) ($($ev.pane) $($ev.unit); no message to a lane: the supervisor or the runner acts on it). Q: $qs  A: $Answer" }
     else { "Sent to $($ev.pane) ($($ev.unit)) and closed $($ev.id). Q: $qs  A: $Answer" }
 } elseif ($Resolve) {
-    Add-JsonLine $p.Answers ([ordered]@{ id = $ev.id; time = (Get-Date -Format 's'); resolved = $Resolve })
+    $rl = [ordered]@{ id = $ev.id; time = (Get-Date -Format 's'); resolved = $Resolve }
+    if ($DecidedBy) { $rl.decidedBy = $DecidedBy; $rl.because = $Because }
+    Add-JsonLine $p.Answers $rl
+    if ($DecidedBy) { Add-Decision $ev $Resolve $DecidedBy $Because }
     Write-Log $p "RESOLVED $($ev.id): $Resolve"
     "Closed $($ev.id)."
 } else { throw 'Give -Answer, -Resolve or -Show.' }

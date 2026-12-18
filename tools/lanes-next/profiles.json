@@ -1,0 +1,37 @@
+{
+  "_comment": "Claude Code profiles for the wmux lanes. 'main' is the source: sync-profiles.ps1 makes every other profile share its skills, agents, plugins, project memory and settings. 'own' keys stay per profile. 'overlay' is applied last and 'remove' deletes keys. See WMUX-PLAN.md section 2.",
+  "source": "main",
+  "shared": ["skills", "agents", "plugins", "projects", "commands", "cc-plugin-buddy"],
+  "own": ["model", "effortLevel", "advisorModel", "modelSettings"],
+  "profiles": {
+    "main": { "dir": "~/.claude", "kind": "claude", "label": "acct1" },
+    "alt": { "dir": "~/.claude-account-2", "kind": "claude", "label": "acct2" },
+    "local": {
+      "dir": "~/.claude-local",
+      "kind": "local",
+      "label": "Qwen 3.6",
+      "overlay": {
+        "model": "qwen3.6",
+        "env": {
+          "ANTHROPIC_BASE_URL": "http://127.0.0.1:8080",
+          "ANTHROPIC_AUTH_TOKEN": "local-llama-server",
+          "ANTHROPIC_MODEL": "qwen3.6",
+          "ANTHROPIC_DEFAULT_OPUS_MODEL": "qwen3.6",
+          "ANTHROPIC_DEFAULT_SONNET_MODEL": "qwen3.6",
+          "ANTHROPIC_DEFAULT_HAIKU_MODEL": "qwen3.6",
+          "CLAUDE_CODE_SUBAGENT_MODEL": "qwen3.6",
+          "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
+          "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+          "API_TIMEOUT_MS": "900000",
+          "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "60000"
+        },
+        "enabledPlugins": {
+          "ecc@ecc": false,
+          "vercel@claude-plugins-official": false,
+          "geoai-skills@geoai-skills": false
+        }
+      },
+      "remove": ["advisorModel", "modelSettings", "effortLevel"]
+    }
+  }
+}

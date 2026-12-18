@@ -7,6 +7,10 @@
     # Not "Ran 1 shell command": that is Claude's own tool summary and sits in the last lines after almost every turn. Found 2026-12-15: it made every
     # hand-off wait the 4 min grace for a "background task" that did not exist. The footer form ("1 shell", "2 background tasks") still matches.
     Background  = '(?<!Ran )\d+\s+(background\s+)?(tasks?|shells?|bash(es)?)\b(?!\s+commands?\b)|background task'
+    # Claude Code's "do you trust this folder" dialog (a profile that has not seen the repo yet). "No, exit" is pre-selected, and the
+    # screen has a "> " cursor line, so without its own kind it reads as an idle input box and a nudge would quit the session.
+    # The supervisor answers it (Resolve-TrustDialog: Down, Enter). Checked over the last 25 lines: the dialog is tall.
+    Trust       = 'Quick safety check: Is this a project you created or one you trust|Yes, I trust this folder'
     # A permission or confirmation prompt in a lane. Never answered by the supervisor: it goes to Julian.
     Permission  = 'Do you want to (proceed|make this edit|create|run|allow|overwrite|delete|fetch)|Allow (once|always)|\byes, and don.t ask again|\(y/n\)|Press Enter to continue|Would you like to'
     # Subscription or rate limits. ResetTime pulls "3pm", "5:30 pm", "17:00" out of the same text.

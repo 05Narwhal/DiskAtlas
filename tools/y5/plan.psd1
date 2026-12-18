@@ -8,7 +8,7 @@
     Progress  = '.claude/docs/y5-progress'
     Transport = 'astera'                   # lanes and the manager are Astera sessions on the profile tools\astera\pick-profile.ps1 picks
     Model     = 'sonnet'
-    Manager   = @{ Model = 'sonnet'; Effort = 'low' }
+    Manager   = @{ Model = 'sonnet'; Effort = 'medium' }   # medium from 2026-12-15: it sorts events (technical vs Julian's) and drives the advisor
     Env       = @{ CARGO_BUILD_JOBS = '3' }  # six lanes on 24 threads
     MinFreeGB = 6
     DevBranch = 'dev'
@@ -17,13 +17,16 @@
     # Two waves, six at a time (Julian, 2026-12-14). Wave 2 lanes wait for A1 (the capability matrix and gap list) and a free slot.
     MaxLanes  = 6
 
+    # Queued for the admin runner after every planned sleep (sleep mode): restarts Windows audio, which sometimes dies on a wake (Julian's PC).
+    AfterWake = 'tools/y5/fix-audio.ps1'
+
     Admin     = @{
         Allow      = @('tools/y5/*.ps1', 'X:/disk-atlas-testing/y5-*/*.ps1', 'tools/y4/check-win.ps1', 'tools/y3/check-ntfs.ps1')
         Roots      = @('X:\disk-atlas-testing')
         TimeoutMin = 90
     }
 
-    LaneOrder = @('A', 'H', 'U', 'S', 'Q', 'R', 'N', 'L', 'M', 'V', 'W')
+    LaneOrder = @('A', 'H', 'U', 'S', 'Q', 'R', 'N', 'L', 'F', 'V', 'W')
     Lanes     = @{
         A = @{ Branch = 'y5-a-audit';   Units = @('A1', 'A2', 'A3', 'A4', 'A5') }
         H = @{ Branch = 'y5-h-hop';     Units = @('H0', 'H1', 'H2', 'H3', 'H4') }
@@ -33,7 +36,9 @@
         R = @{ Branch = 'y5-r-formats'; Units = @('R1', 'R2', 'R3') }
         N = @{ Branch = 'y5-n-ntfs';    Units = @('N1', 'N2', 'N3', 'N4', 'N5'); Wave = 2; StartAfter = @('A1') }
         L = @{ Branch = 'y5-l-linux';   Units = @('L1', 'L2', 'L3', 'L4', 'L5'); Wave = 2; StartAfter = @('A1') }
-        M = @{ Branch = 'y5-m-small';   Units = @('M1', 'M2', 'M3');             Wave = 2; StartAfter = @('A1') }
+        # F is the doc's "Lane M" (its units are M1..M3). Since 2026-12-16 the tooling no longer reserves the letter M (the manager's key is MGR),
+        # so a lane may be called M or Y; F keeps its letter in this run only because its sessions, worktree and progress file already carry it.
+        F = @{ Branch = 'y5-m-small';   Units = @('M1', 'M2', 'M3');             Wave = 2; StartAfter = @('A1') }
         V = @{ Branch = 'y5-v-layers';  Units = @('V1', 'V2', 'V3', 'V4');       Wave = 2; StartAfter = @('A1') }
         W = @{ Branch = 'y5-w-layers';  Units = @('W1', 'W2', 'W3', 'W4');       Wave = 2; StartAfter = @('A1') }
     }
@@ -56,7 +61,7 @@
 
     # {lane} {lower} {unit} {doc} {progress} are filled in by launch.ps1.
     Prompts   = @{
-        Unit   = 'Lane {lane} of {doc}. Do unit {unit} only. Read the Rules there, then {progress}/lane-{lower}.md if it exists, then your lane''s section and the files your unit names. The plan is approved: no process skills. Use the advisor only at the moments the plan names. Questions and reviews for Julian go through tools\lanes-next\ask.ps1 as the Rules say (never astera ask); elevated work goes to the admin runner (ask.ps1 -Kind admin), never to Julian. Set your status with tools\lanes-next\status.ps1. No Claude co-author or session lines in any commit. First session of the lane: create the worktree with git worktree add .worktrees/y5-{lower} -b <your branch> dev. End with your progress entry and its Open block, the hand-off block and the status the Rules name.'
+        Unit   = 'Lane {lane} of {doc}. Do unit {unit} only. Read the Rules there, then {progress}/lane-{lower}.md if it exists, then your lane''s section and the files your unit names. The plan is approved: no process skills. Use the advisor only at the moments the plan names. Questions and reviews for Julian go through tools\lanes-next\ask.ps1 as the Rules say (never astera ask), each with -Category: technical (how to do it: ordering, merging, tooling, effort, which unit owns work; the manager settles it with the advisor), or creative (look, wording, UX, names), scope (add or drop a feature, unit or spec''d behaviour), bug (cause unclear, or data at risk), irreversible (push, publish, delete data, real disks, money), which are Julian''s; Julian may be away for hours, so never end your turn waiting for an answer to a non-blocking question: go on with the reversible rest of your unit; elevated work goes to the admin runner (ask.ps1 -Kind admin), never to Julian. Set your status with tools\lanes-next\status.ps1. No Claude co-author or session lines in any commit. First session of the lane: create the worktree with git worktree add .worktrees/y5-{lower} -b <your branch> dev. End with your progress entry and its Open block, the hand-off block and the status the Rules name.'
         Resume = 'The previous session of unit {unit} ended without a hand-off (a crash, a usage limit or a full context). Start with git status (in your worktree and in your sibling atlas-* worktrees under Libraries\Rust, which may hold uncommitted work) and the last entry of {progress}/lane-{lower}.md: keep what is committed and what is uncommitted, finish what is missing, and do not redo work that is done.'
         Z      = 'Unit Z of {doc}. Read the Rules and the Unit Z section there, then the last entry of each {progress}/lane-*.md, resolve every Open item as the Unit Z section says, then its steps in order. The plan is approved: no process skills. Questions for Julian go through tools\lanes-next\ask.ps1; nothing is pushed or published before Julian answers. No Claude co-author or session lines in any commit. End with the hand-off block and the status the Rules name.'
     }
