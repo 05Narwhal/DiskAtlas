@@ -66,3 +66,24 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 NEXT: M3
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## M3: UDF (2026-12-18, session 1 of M3, paused by the manager)
+
+**Done (crate `atlas-udf`, sibling worktree `atlas-udf-y5m`, branch `y5-m`, commit 6a26be5, NOT in `main`):**
+- Refusal of an unclosed or damaged UDF volume for writing: `write/mount.rs` has `forbidden()` and `damaged_descriptor()`, so a volume left open by another system, a damaged integrity descriptor, a damaged file entry or a bitmap/space finding is `Error::ReadOnly` (was `Unsupported`) at `write_check` and at the first write; `write/vat.rs` `mount_append` likewise. Doc of `mount_writable` corrected (write-once and virtual partitions refused).
+- Tests in `write/tests.rs`: `refused()` helper (both `write_check` and `create_dir` give `ReadOnly`, image bytes unchanged), `a_volume_left_open_by_another_system_is_refused` (rewritten), `a_volume_with_a_damaged_entry_or_bitmap_is_refused`, `a_damaged_integrity_descriptor_is_refused_at_the_mount`.
+
+**Gates:** `cargo test --lib` (CARGO_BUILD_JOBS=2): 91 passed, 1 failed, 12 ignored. The failure is the timing test `tests_ops::creating_many_files_with_data_is_not_quadratic` (300 creates 0.215 s, 2400 took 8.4 s) while the machine was short of memory and the run took 756 s; not touched by this change, to be re-run on a quiet machine. fmt and clippy not run yet.
+
+**Not done:** writer coverage clarified in the capability matrix (in-place, VAT, sparable, which revisions); compatibility with media written by Windows, macOS and Nero-style tools from images; re-running the `implemented` or `release.md`-only cells for UDF, FAT and exFAT; README, CHANGELOG; fmt, clippy `-D warnings` (all features and `--lib`); fuzz; rebase of `y5-m` on `main` and fast-forward; the app side (capability page regenerated, `y5-m-small` rebased on `dev` and fast-forwarded as the supervisor asked); the advisor call at commit time.
+
+**Open.**
+
+- missing: M3 remainder, the "Not done" list above (matrix coverage, Windows/macOS/Nero-style image compatibility, re-run of implemented cells, README/CHANGELOG, fmt/clippy, rebase and fast-forward of the crate and of `y5-m-small`, advisor call) -> M3
+- unverified: the timing test `creating_many_files_with_data_is_not_quadratic` failed under memory pressure, re-run on a quiet machine -> M3
+- missing: UDF `RepairInWrite` (stays not supported; nothing was built for it) -> M3
+- missing: the write preflight (`write_check`) of FAT and exFAT skips the whole-volume check -> M4
+- unverified: Windows `chkdsk` on a repaired FAT or exFAT image -> Z
+
+NEXT: M3
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
