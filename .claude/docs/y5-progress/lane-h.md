@@ -140,8 +140,8 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 - unverified: LAN throughput against iperf3 and robocopy to a share (90 % of the link; needs two machines and iperf3) -> hand-check
 - unverified: mDNS across two machines, and a send between two app instances on different profiles -> hand-check
 - unverified: macOS, sleep of the laptop, a real pulled cable -> hand-check
-- missing: small-file speed about half of robocopy (about 1,100 vs 2,170 files/s) -> later, receiver per-file create path
-- missing: a resume attempted within 15 s of a killed sender is told Busy; the receiver could drop a dead session when the same trusted sender returns -> later
+- missing: small-file speed about half of robocopy (about 1,100 vs 2,170 files/s) -> Z (scope: profile the receive path on a 50,000-file tree with the walk time taken out, then cut per-file create, set-time and rename cost in `recv.rs`; target at least 80 % of robocopy /MT:8 on the same disk)
+- missing: a resume attempted within 15 s of a killed sender is told Busy; the receiver could drop a dead session when the same trusted sender returns -> Z (scope: in `recv.rs`, a new Hello from the same fingerprint for the same transfer id closes the stale connection and takes the lock, advisor review, test with a killed sender)
 - unverified: nothing pushed or published, by rule -> Z
 
 ```
