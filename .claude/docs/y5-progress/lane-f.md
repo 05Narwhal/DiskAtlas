@@ -1,0 +1,19 @@
+# Y5 lane F progress (tooling lane running lane M, branch y5-m-small)
+
+## M1: repair inside a confirmed write, FAT (2026-12-18, closing session)
+
+**Done (all committed; crates fast-forwarded into their `main`):**
+- `atlas-fs-core` `repair.rs` (commit 32b9267): the contract, `RepairJournal` (`save` the old bytes first, `note` one line), the rule that a read-only check never repairs.
+- `atlas-fat` (f859524, 7427129): the whole volume is checked at mount for writing (cross-linked chains, lost clusters, size mismatches, both FATs, FSInfo); damage is refused in words; with a journal (`WriteOptions::with_repair`) the first change frees lost clusters and corrects a stale FSInfo count, after the journal kept the sectors. Nothing is freed without a journal, when the FATs differ, or when the walk may have missed a file. `fsck.fat` oracle test on `mkfs.fat` images, a cut-during-repair test, fuzz target and seeds extended. README, CHANGELOG, capability row (`Repair inside a write`: generated images, no chkdsk run on a repaired volume).
+- App (bbb85a61): `fs/repair.rs` `FileJournal` (backups under `repair-backups` in the config folder, one log line per repair), `set_repair_journal()` at start-up, FAT mounts (plain and under BitLocker) pass the journal; `docs/capabilities.md` regenerated.
+
+**Gates this session:** atlas-fat: fmt, clippy `-D warnings` (all features and `--lib`), `cargo test` 47 passed. App: fmt, clippy `-D warnings` for `disk-atlas-lib` and `disk-atlas` clean (one future-incompat note from `proc-macro-error2`, not ours), `repair` test passes.
+
+**Not run this session:** the 10-minute `fat_write` fuzz run (needs Linux or macOS nightly) and a `chkdsk` pass on a repaired volume (the matrix row says so).
+
+## Open
+
+- **exFAT `RepairInWrite`** (carried from A1, owner **M2**): bitmap against the chains and free-count mismatch, same contract (`RepairJournal`, nothing without one, nothing on a dirty volume). The app already hands the journal to FAT only: `open_exfat` in `crates/lib/src/fs/writable.rs` needs the same `with_repair` once the crate has it.
+- **UDF `RepairInWrite`** stays `not supported` (owner M3).
+- **Failing test, not M1's** (owner **A**, A2): `fs::capabilities::tests::every_proof_points_at_something_that_exists` fails with `squashfs: no test a_rebuilt_squashfs_that_reads_back_wrong_names_the_file_and_leaves_the_original`; the proof name in the squashfs capability data has no matching test in the crate checkout the app builds against. Seen at `bbb85a61`, untouched by M1.
+- `fat_write` fuzz 10 minutes and a Windows `chkdsk` on a repaired image: hand-check list for the Y4 release bar (owner Z).
