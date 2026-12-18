@@ -134,7 +134,11 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - unverified: no image with two keys or a recovery agent (`cipher /adduser` failed) -> N2c
 - unverified: DESX and 3DES files are named and refused, not tried on a real one -> N5
 - unverified: the ACL `icacls` wording against our rows -> Z
-- carried unchanged: version 1.1 log, index entries of a free record, alternate-stream cells, NTFS crash safety and RepairInWrite (N5); `health()` and `log_status()` in the app (N6). The Btrfs `Acls` cell N2 listed for L2 was corrected by L1 (b0231169).
+- missing: a version 1.1 NTFS log is reported and not replayed -> N5
+- unverified: the reader lists index entries whose MFT record is free (a torn copy); Windows hides them -> N5
+- missing: NTFS alternate-stream create and remove cells -> N5
+- missing: the NTFS crash-safety cell, and RepairInWrite for NTFS, HFS, HFS+ and APFS -> N5
+- missing: `health()` for a volume read through a replay, and `log_status()` shown in the app -> N6
 
 ```
 NEXT: N2c
