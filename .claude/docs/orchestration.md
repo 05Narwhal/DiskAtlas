@@ -32,6 +32,10 @@ Every lane plan runs on `tools/lanes` (its `README.md` is the reference) with on
 - **Persisted, never lost.** Events and answers are files; an event stays open until answered or resolved; the supervisor's state survives restarts.
 - **Change the patterns, not the code**, when a pane state is misread (`tools/lanes/patterns.psd1`).
 
+## Y6 planning starts in Spec Kit (Julian, 2026-12-17, from Y6 on)
+
+A new plan is written with the official Spec Kit CLI (`specify`, pinned to release v1.5.1 via `uv tool install specify-cli --from git+https://github.com/github/spec-kit.git@v1.5.1`). Run, in order: `/speckit-specify` (the idea as Julian means it), `/speckit-clarify` (it asks Julian questions until nothing is ambiguous), then `/speckit-plan`. Its output becomes the plan's design doc and lane list. Spec Kit is for planning only: **implementation stays on lanes, lean-build and the review gates, never `/speckit-implement`** (nor `/speckit-converge`). Notes: v1.5.1 names its skills with a hyphen and writes them to `.claude/skills/speckit-*`, not `.claude/commands`. `specify init` has not been run in this repo; when it is, it also writes `.specify/` (scripts, templates, a constitution), so run it in a lane worktree or a scratch folder first and copy only the design doc across.
+
 ## Lean build policy (Julian, 2026-11-15, overrides the designs' test lists and the gates below)
 
 The plan was spending more time on proof than on product. From now on:
