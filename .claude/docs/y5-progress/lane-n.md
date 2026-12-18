@@ -112,3 +112,31 @@ fs-core has new defaulted `FileSystem` methods (`link_count`, `volume_uuid`, `he
 NEXT: N2c
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## N2b: the carry from the host and the close (2026-12-18; the rest is unit N2c)
+
+**Done.**
+- Item (7): a copy from a host NTFS folder into an engine NTFS volume (`copy_in`) carries owner, explicit entries and the protected flag (no SACL), re-inherited from the new parent (d76e973a, 7b1d273e; `host_facts::security`, `HfsWriter::carried_security`). Where the host cannot give a folder's descriptor, its children now inherit from what creating the folder gave it, not from the parent's own (84583487; no test: the read failure cannot be provoked on a temp folder).
+- `unsafe` review (advisor, commit-time): `host_facts::security` is sound. The wide path is NUL-terminated and outlives the call, the buffer length passed is its own, the retry is bounded to two calls, the size is capped at `MAX_DESCRIPTOR`, any other error is `None`, and links never reach it.
+- `atlas-ntfs` `main`: the capability note says no Windows store provider has run and ECC, DESX and 3DES are not read (381034c); the test builds without `pfx` compile and lint clean (4c39ae3).
+- `y5-n-ntfs` rebased onto `dev`; `docs/capabilities.md` regenerated. It also holds the APFS, exFAT and Core Storage rows that lanes W and M already have in their crate mains (69b429bb).
+
+**Changes during build.** The crate mains move under the generated page while lanes run, so the page test passes only for the mains as they stand; a clash at merge is settled by regenerating.
+
+**Tests** (after the rebase): fmt and workspace clippy `-D warnings` clean; lib `efs` and `capab` 12 passed, 1 ignored (the Windows store); app `security_tests` 2 passed (`ntfs` filter, 3 image tests ignored); with `DISK_ATLAS_NTFS_BASES=X:\disk-atlas-testing\y3-bases` the ignored `copy_in_from_the_host_carries_the_descriptor`, the copy-within test and the other `ntfs_volume` tests, 4 passed. Crate: clippy with `efs`, with `pfx`, with no features (all targets) and `--lib`; 354 tests with `efs` and with `pfx`.
+
+**Open.**
+- missing: item (8), a direct volume-to-volume copy that carries permissions (Julian: build it, e12161643244bd) -> N2c
+- missing: the app side of EFS (state, certificate picker, `.pfx` password prompt, Settings and Properties lines, dark and light shots; drag-out, previews and Quick Look still refuse encrypted files) -> N2c
+- unverified: the Windows-store provider has not been run (`efs-import.ps1 add cng|capi`, the ignored `the_windows_store` test, `remove`) -> N2c
+- missing: the 10-minute `efs_parse` fuzz run in WSL -> N2c
+- unverified: Windows' `chkdsk` and `icacls` on an image after a copy-in and a copy inside the volume -> N2c
+- unverified: no image with two keys or a recovery agent (`cipher /adduser` failed) -> N2c
+- unverified: DESX and 3DES files are named and refused, not tried on a real one -> N5
+- unverified: the ACL `icacls` wording against our rows -> Z
+- carried unchanged: version 1.1 log, index entries of a free record, alternate-stream cells, NTFS crash safety and RepairInWrite (N5); `health()` and `log_status()` in the app (N6). The Btrfs `Acls` cell N2 listed for L2 was corrected by L1 (b0231169).
+
+```
+NEXT: N2c
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
