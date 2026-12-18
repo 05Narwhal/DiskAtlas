@@ -36,7 +36,7 @@ use disk_atlas_lib::fs::bin_items::{BinEntry, Clash, Restored};
 use disk_atlas_lib::fs::name_rules;
 use disk_atlas_lib::fs::ntfs::security::Descriptor as NtfsDescriptor;
 use disk_atlas_lib::fs::ntfs::security::below::{Below, BelowReport, apply_below};
-use disk_atlas_lib::fs::ntfs::security::inherit::reinherit;
+use disk_atlas_lib::fs::ntfs::security::inherit::{inherit, reinherit};
 use disk_atlas_lib::fs::pending::with_source;
 use disk_atlas_lib::fs::rebuild::Source;
 use disk_atlas_lib::fs::verify::{self, Fingerprint, Fingerprinter, Tee};
@@ -716,7 +716,12 @@ impl HfsWriter {
                             true,
                         );
                         Self::apply_carried(w, node, carried.as_ref());
-                        if let Some(effective) = carried.or_else(|| above.cloned()) {
+                        // Where the host could not say, the folder has what creating it gave:
+                        // what the one above passes on, or that one's own when it passes nothing.
+                        let effective = carried.or_else(|| {
+                            above.map(|a| inherit(a, true).unwrap_or_else(|| a.clone()))
+                        });
+                        if let Some(effective) = effective {
                             inherited.insert(index, effective);
                         }
                     }
