@@ -61,9 +61,9 @@
 **Not measured**: the sort change adds one byte check on the digit path; no benchmark.
 
 **Open.**
-- missing: the name rules live in `disk-atlas-lib` (`fs/name_rules.rs`), not in each crate's `CAPABILITIES` (`NameRule` is prose and not checkable); moving them there with a checkable `NameRule` is a change to `atlas-fs-core`'s capability type -> A
-- unverified: limits that depend on the volume are the common case (FAT without long names takes 8.3 only; littlefs's `name_max`; AFFS long-name volumes hold 107 bytes, not 30) and the table says so in its `note` but checks the common one; the writer's own `check_name` still refuses the rest -> N/M/L owners, or A
-- unverified: the writers' own acceptance of emoji was not differentially tested per format (the names_rules tests check the table, `check_name` on a real volume was exercised only through the mock) -> A2's harness
-- missing: ISO 9660 has no writer, so no rule row; a burn names files through atlas-optical -> R/M if it ever writes
-- missing: `cargo clippy -p disk-atlas-lib --all-targets` still fails on `fs/capabilities.rs:264` (collapsible `if`, A1's test code, listed in Q1) -> A
-- missing: names that the host walk already leaves out (not UTF-8, device-reserved) are counted as skipped by the copy but not offered a rename -> lead
+- missing: the name rules live in `disk-atlas-lib` (`fs/name_rules.rs`), not in each crate's `CAPABILITIES`; `NameRule` there is prose and not checkable, so moving them needs a checkable `NameRule` in `atlas-fs-core`'s capability type (A's crate) -> A6
+- unverified: FAT without long names takes 8.3 only and the table checks the common (long-name) case; the writer's `check_name` still refuses the rest -> M4
+- unverified: littlefs's `name_max` and AFFS long-name volumes (107 bytes, not 30) are volume-dependent and the table checks the common case -> A6
+- unverified: the writers' acceptance of emoji names was not differentially tested per format (the `name_rules` tests check the table; `check_name` on a real volume ran only through the mock) -> A6
+- missing: ISO 9660 has no writer, so no rule row; a burn names files through atlas-optical -> Z
+- missing: names that the host walk already leaves out (not UTF-8, device-reserved) are counted as skipped by the copy but not offered a rename -> Z
