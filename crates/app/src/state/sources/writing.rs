@@ -179,7 +179,8 @@ fn volume_target(
     let SourceKind::Volume { start, len, .. } = source.kind else {
         return None;
     };
-    if disk.optical {
+    // A set is assembled in memory: there is no path to open, and no layer writer yet.
+    if disk.optical || disk.set.is_some() {
         return None;
     }
     let format = writable_formats()
@@ -1566,6 +1567,7 @@ pub(super) fn reopen_read_only(
         format: content.format_name(),
         content,
         system: target.system,
+        member: None,
     };
     mount_again(base, plan, cache, merge_sidecars)
 }
@@ -1586,6 +1588,7 @@ fn reopen_unlocked_read_only(
         format: target.format,
         content,
         system: target.system,
+        member: None,
     };
     mount_again(reader, plan, cache, merge_sidecars)
 }
@@ -1672,6 +1675,7 @@ pub(super) fn fresh_unlocker(
         format: container.format_name(),
         content: container,
         system: target.system,
+        member: None,
     };
     let mut locked: Vec<_> = mount_volume(&base, plan)
         .into_iter()
@@ -1716,6 +1720,7 @@ fn reopen_apfs_read_only(
         format: Content::Apfs.format_name(),
         content: Content::Apfs,
         system: target.system,
+        member: None,
     };
     let mounted = mount_volume(&base, plan);
     // A container none of whose volumes mounted or came back locked could not be read. One whose volumes
@@ -1837,6 +1842,11 @@ impl Sources {
         if whole_disk {
             // A whole-disk row of an ordinary disk has no volume to write.
             return None;
+        }
+        if drive.set.is_some() {
+            return Some(WriteOffer::Blocked(
+                "Disk Atlas cannot write to a multi-device set yet".into(),
+            ));
         }
         let group = drive.group;
         Some(write_offer(&OfferFacts {
@@ -3414,6 +3424,7 @@ macOS will unmount the disk.",
             volumes: vec![SourceId(1)],
             whole: None,
             portable: None,
+            set: None,
         };
         // Every format a writer has, on a plain disk: a target (the control).
         let plain = volume_target(&source, &disk(false, false), Some("exFAT"), None);
@@ -4072,7 +4083,7 @@ macOS will unmount the disk.",
             let before = std::fs::read(&path).unwrap();
             // The partition the encrypted volume lies in, found as the app finds it.
             let whole = image::open(&path).unwrap().source;
-            let plan = super::super::lay_out(&whole, "disk").volumes;
+            let plan = super::super::lay_out(&whole, "disk", true).volumes;
             let (start, len, label) = plan
                 .iter()
                 .find(|volume| {

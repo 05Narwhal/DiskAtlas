@@ -839,6 +839,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-raid"
+version = "26.2.0-a"
+dependencies = [
+ "atlas-fs-core",
+]
+
+[[package]]
 name = "atlas-simg"
 version = "26.2.0-a"
 dependencies = [
@@ -2478,6 +2485,7 @@ dependencies = [
  "atlas-ext",
  "atlas-fat",
  "atlas-hop",
+ "atlas-raid",
  "atlas-squashfs",
  "chrono",
  "cpal",
@@ -2580,6 +2588,7 @@ dependencies = [
  "atlas-optical",
  "atlas-partition",
  "atlas-qcow2",
+ "atlas-raid",
  "atlas-simg",
  "atlas-sparsebundle",
  "atlas-squashfs",

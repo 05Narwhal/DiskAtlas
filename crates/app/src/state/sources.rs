@@ -52,6 +52,7 @@ use disk_atlas_lib::io::cache::{CachedSource, ChunkCache, DEFAULT_BUDGET};
 use disk_atlas_lib::io::device::{self, Bus, DeviceInfo, HostVolume};
 use disk_atlas_lib::io::file::FileSource;
 use disk_atlas_lib::ipc::{Device, HelperSession};
+use disk_atlas_lib::layer::{self, Member};
 use disk_atlas_lib::mac::sidecar_fs::SidecarFs;
 use disk_atlas_lib::mac::trash::{TrashFolder, TrashKind, find_trash};
 use disk_atlas_lib::partition::{self, Guid, Partition, PartitionType, Scheme, TypeHint};
@@ -64,6 +65,7 @@ use std::sync::{Mutex, OnceLock};
 mod disc;
 pub use disc::{BurnView, DiscOption, DiscOptions, Phase as BurnPhase};
 mod rebuild;
+mod sets;
 pub use rebuild::PendingState;
 mod writing;
 pub use writing::{WriteOffer, bin_context, confirm_text_for, experimental_on, write_error_text};
@@ -437,6 +439,8 @@ pub struct Disk {
     pub whole: Option<SourceId>,
     /// Set for a phone or camera read through WPD; `None` for every disk and image.
     pub portable: Option<Portable>,
+    /// Set for a multi-device set put together from members of other disks (`sets`).
+    pub set: Option<sets::DiskSet>,
 }
 
 /// What a portable device is, for its icon and the format shown on its storages.
@@ -1014,6 +1018,8 @@ struct VolumePlan {
     format: &'static str,
     content: Content,
     system: Option<SystemKind>,
+    /// Set when the bytes are a member of a multi-device set: they are never mounted.
+    member: Option<Member>,
 }
 
 /// A volume ready to be added: its plan, and its filesystem when one mounted.
@@ -1079,6 +1085,17 @@ fn mount_failure(error: &Error) -> Availability {
 /// takes the volume's own name when it has one. A container gives one volume per volume in it,
 /// all on the partition's bytes, in sidebar order. Blocking.
 fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<PreparedVolume> {
+    if let Some(member) = &plan.member {
+        return vec![PreparedVolume {
+            availability: Availability::Failed(sets::member_text(member).into()),
+            plan,
+            fs: None,
+            trash: Vec::new(),
+            role: None,
+            locked: None,
+            through: None,
+        }];
+    }
     let volume = if plan.start == 0 && plan.len == source.len() {
         Ok(Arc::clone(source))
     } else {
@@ -1200,6 +1217,15 @@ struct Layout {
     failure: Option<Availability>,
 }
 
+/// The member a probe found. A read that fails is logged and counts as not a member: a bad
+/// sector at the end of a disk must not hide the volumes on it.
+fn member_of(probed: disk_atlas_lib::error::Result<Option<Member>>) -> Option<Member> {
+    probed.unwrap_or_else(|error| {
+        tracing::warn!(%error, "could not look for a multi-device set member");
+        None
+    })
+}
+
 /// What `bytes` hold, or [`Content::Unknown`] when the probe cannot read them.
 fn content_of(bytes: &dyn BlockSource) -> Content {
     probe_content(bytes).unwrap_or(Content::Unknown)
@@ -1208,8 +1234,31 @@ fn content_of(bytes: &dyn BlockSource) -> Content {
 /// Works out the volumes of an opened disk: reads its partition map and probes each partition,
 /// or probes the whole disk when there is no map. `source` should already be cached, so the
 /// partitions share one set of chunks. Does blocking I/O.
-fn lay_out(source: &Arc<dyn BlockSource>, disk_label: &str) -> Layout {
-    match partition::read(source.as_ref()) {
+fn lay_out(source: &Arc<dyn BlockSource>, disk_label: &str, layers: bool) -> Layout {
+    let map = partition::read(source.as_ref());
+    // Looked for before the map and the filesystem: a mirror leg can start with the filesystem
+    // itself, and it must not be mounted or written as one.
+    if layers
+        && let Some(member) = member_of(layer::probe_whole(
+            source.as_ref(),
+            map.as_ref().ok().and_then(Option::as_ref),
+        ))
+    {
+        return Layout {
+            scheme: None,
+            volumes: vec![VolumePlan {
+                label: disk_label.to_owned(),
+                start: 0,
+                len: source.len(),
+                format: member.kind().member_format(),
+                content: Content::Unknown,
+                system: None,
+                member: Some(member),
+            }],
+            failure: None,
+        };
+    }
+    match map {
         Ok(Some(map)) => {
             let volumes = map
                 .partitions
@@ -1236,16 +1285,26 @@ fn lay_out(source: &Arc<dyn BlockSource>, disk_label: &str) -> Layout {
                             },
                             str::to_owned,
                         );
-                    let content = partition
-                        .slice(Arc::clone(source))
-                        .map_or(Content::Unknown, |slice| content_of(&slice));
+                    let slice = partition.slice(Arc::clone(source));
+                    let member = slice
+                        .as_ref()
+                        .ok()
+                        .filter(|_| layers)
+                        .and_then(|slice| member_of(layer::probe(slice)));
+                    let content = match (&member, &slice) {
+                        (None, Ok(slice)) => content_of(slice),
+                        _ => Content::Unknown,
+                    };
                     VolumePlan {
                         label,
                         start: partition.start,
                         len: partition.len,
-                        format: content.format_name(),
+                        format: member
+                            .as_ref()
+                            .map_or_else(|| content.format_name(), |m| m.kind().member_format()),
                         content,
                         system,
+                        member,
                     }
                 })
                 .collect();
@@ -1266,6 +1325,7 @@ fn lay_out(source: &Arc<dyn BlockSource>, disk_label: &str) -> Layout {
                     format: content.format_name(),
                     content,
                     system: None,
+                    member: None,
                 }],
                 failure: None,
             }
@@ -1409,6 +1469,8 @@ struct PreparedDisk {
     volumes: Vec<PreparedVolume>,
     /// Why the whole disk is unavailable, when it is.
     whole: Option<Availability>,
+    /// The volumes that are members of multi-device sets.
+    members: Vec<sets::MemberAt>,
 }
 
 /// Turns the outcome of opening a disk or image into what the sidebar lists. A disk that could
@@ -1421,9 +1483,25 @@ fn prepare(found: Found, opened: Result<Arc<dyn BlockSource>, Availability>) -> 
             scheme: None,
             volumes: Vec::new(),
             whole: Some(availability),
+            members: Vec::new(),
         },
         Ok(source) => {
-            let layout = lay_out(&source, &found.label);
+            // A disc is not searched for members: it would cost a seek to its far end.
+            let layout = lay_out(&source, &found.label, !found.optical);
+            let members = layout
+                .volumes
+                .iter()
+                .filter_map(|plan| {
+                    let member = plan.member.clone()?;
+                    let bytes: Arc<dyn BlockSource> = if plan.start == 0 && plan.len == source.len()
+                    {
+                        Arc::clone(&source)
+                    } else {
+                        Arc::new(Slice::new(Arc::clone(&source), plan.start, plan.len).ok()?)
+                    };
+                    Some((member, bytes))
+                })
+                .collect();
             // Empty off Windows and when Windows lists nothing.
             let host = disk_atlas_lib::io::device::volumes().unwrap_or_default();
             let volumes = layout
@@ -1437,6 +1515,7 @@ fn prepare(found: Found, opened: Result<Arc<dyn BlockSource>, Availability>) -> 
                 scheme: layout.scheme,
                 volumes,
                 whole: layout.failure,
+                members,
             }
         }
     }
@@ -1632,6 +1711,7 @@ fn scan_device(
             scheme: None,
             volumes: Vec::new(),
             whole: Some(Availability::NoDisc),
+            members: Vec::new(),
         };
     }
     // An emulated burner (cargo feature `emulated-burner`) answers its own path.
@@ -1881,6 +1961,10 @@ pub struct Sources {
     drive_roots: Vec<PathBuf>,
     /// The paths of `drive_roots` that are network or optical drives: never indexed at launch.
     remote_roots: Vec<PathBuf>,
+    /// The members of multi-device sets found on each listed disk.
+    members: HashMap<DiskId, Vec<sets::MemberAt>>,
+    /// The newest version of each set that was asked for; a build of another one is dropped.
+    set_requests: HashMap<disk_atlas_lib::layer::SetKey, String>,
     /// Folders the tests treat as whole drives.
     #[cfg(test)]
     test_drives: Vec<PathBuf>,
@@ -2042,7 +2126,11 @@ impl Sources {
                     Ok(devices) => devices,
                     Err(error) => {
                         tracing::warn!(%error, "could not list the physical disks");
-                        this.update(cx, |this, _| this.scanning = false).ok();
+                        this.update(cx, |this, cx| {
+                            this.scanning = false;
+                            this.reassemble(cx);
+                        })
+                        .ok();
                         return;
                     }
                 };
@@ -2076,6 +2164,7 @@ impl Sources {
                 // A grant that came while the disks were being read.
                 this.update(cx, |this, cx| {
                     this.scanning = false;
+                    this.reassemble(cx);
                     this.rescan_with_helper(cx);
                 })
                 .ok();
@@ -2260,6 +2349,8 @@ impl Sources {
             #[cfg(test)]
             test_drives: Vec::new(),
             failed_roots: Vec::new(),
+            members: HashMap::new(),
+            set_requests: HashMap::new(),
             scanning: true,
             polling: false,
             #[cfg(windows)]
@@ -2654,6 +2745,7 @@ impl Sources {
             volumes,
             whole,
             portable: Some(Portable { kind, device_id }),
+            set: None,
         });
         cx.emit(SourcesEvent::Changed);
         cx.notify();
@@ -2896,6 +2988,9 @@ impl Sources {
     /// The line under an iPhone that shows only through WPD because the Apple service is missing:
     /// it says what the row shows and what to install (`x2-look-reach-preview.md` 3.7).
     pub fn disk_hint(&self, disk: &Disk) -> Option<SharedString> {
+        if let Some(set) = &disk.set {
+            return sets::missing_text(set).map(Into::into);
+        }
         let wpd = disk
             .portable
             .as_ref()
@@ -3216,7 +3311,11 @@ impl Sources {
                     .disks
                     .iter()
                     // Phones and cameras have their own poll: `device::list` never lists them.
-                    .filter(|disk| disk.group == SourceGroup::Disks && disk.portable.is_none())
+                    .filter(|disk| {
+                        disk.group == SourceGroup::Disks
+                            && disk.portable.is_none()
+                            && disk.set.is_none()
+                    })
                     .map(|disk| DeviceKey {
                         path: disk.path.clone(),
                         size: disk.size,
@@ -3245,6 +3344,7 @@ impl Sources {
             cx.emit(SourcesEvent::Removed(gone));
             cx.emit(SourcesEvent::Changed);
             cx.notify();
+            self.reassemble(cx);
         }
         if to_scan.is_empty() {
             self.polling = false;
@@ -3288,6 +3388,8 @@ impl Sources {
             if !gone.is_empty() {
                 cx.emit(SourcesEvent::Removed(gone));
             }
+            // A set that used this disk holds it open: it must go before the eject.
+            self.reassemble(cx);
             cx.emit(SourcesEvent::Changed);
             cx.emit(SourcesEvent::Notice {
                 text: format!("Ejecting {label}\u{2026}"),
@@ -3417,7 +3519,16 @@ impl Sources {
         else {
             return Vec::new();
         };
+        self.remove_disk_at(at)
+    }
+
+    /// Removes the disk at index `at` of [`Sources::disks`] and its sources.
+    fn remove_disk_at(&mut self, at: usize) -> Vec<SourceId> {
+        if at >= self.disks.len() {
+            return Vec::new();
+        }
         let disk = self.disks.remove(at);
+        self.members.remove(&disk.id);
         let mut ids: Vec<SourceId> = disk.volumes.iter().copied().chain(disk.whole).collect();
         // The snapshots opened on its volumes go with it.
         let snapshots: Vec<SourceId> = self
@@ -4106,11 +4217,24 @@ impl Sources {
     /// already listed (the same image opened twice while the first was still being read) is not
     /// added again. Returns the first source of the disk, new or existing.
     fn add_disk(&mut self, prepared: PreparedDisk, cx: &mut Context<Self>) -> Option<SourceId> {
+        let first = self.add_disk_as(prepared, None, cx);
+        self.reassemble(cx);
+        first
+    }
+
+    /// [`Sources::add_disk`] without looking at the sets again, for a disk that is itself a set.
+    fn add_disk_as(
+        &mut self,
+        prepared: PreparedDisk,
+        set: Option<sets::DiskSet>,
+        cx: &mut Context<Self>,
+    ) -> Option<SourceId> {
         let PreparedDisk {
             found,
             scheme,
             volumes,
             whole,
+            members,
         } = prepared;
         if let Some(existing) = self
             .disks
@@ -4215,7 +4339,11 @@ impl Sources {
             unallocated,
             whole,
             portable: None,
+            set,
         });
+        if !members.is_empty() {
+            self.members.insert(disk, members);
+        }
         let first = self.disks.last().and_then(Disk::first_source);
         let listed = self
             .disks
@@ -4605,7 +4733,7 @@ mod tests {
             ],
         );
         put_hfs_plus(&mut disk, 64 * SS);
-        let layout = lay_out(&mem(disk), "Samsung T7");
+        let layout = lay_out(&mem(disk), "Samsung T7", true);
         assert_eq!(layout.scheme, Some(Scheme::Gpt));
         assert_eq!(layout.failure, None);
         assert_eq!(
@@ -4618,6 +4746,7 @@ mod tests {
                     format: "HFS+",
                     content: Content::HfsPlus,
                     system: None,
+                    member: None,
                 },
                 // No name in the map: a system partition takes its kind's name. All zeros: Empty.
                 VolumePlan {
@@ -4627,6 +4756,7 @@ mod tests {
                     format: "Empty",
                     content: Content::Empty,
                     system: Some(SystemKind::Efi),
+                    member: None,
                 },
             ]
         );
@@ -4669,7 +4799,7 @@ mod tests {
                 entry(Guid::LINUX_DATA, 300, 999, "Data"),
             ],
         );
-        let layout = lay_out(&mem(disk), "disk");
+        let layout = lay_out(&mem(disk), "disk", true);
         let kinds: Vec<_> = layout.volumes.iter().map(|v| v.system).collect();
         assert_eq!(
             kinds,
@@ -4724,7 +4854,7 @@ mod tests {
             ],
         );
         disk[64 * SS + 5] = 0x42;
-        let layout = lay_out(&mem(disk), "disk");
+        let layout = lay_out(&mem(disk), "disk", true);
         let formats: Vec<_> = layout.volumes.iter().map(|v| v.format).collect();
         assert_eq!(formats, ["Unknown", "Empty"]);
     }
@@ -4755,7 +4885,7 @@ mod tests {
 
     #[test]
     fn apm_not_data_partitions_are_skipped() {
-        let layout = lay_out(&mem(apm_disk()), "Old disk");
+        let layout = lay_out(&mem(apm_disk()), "Old disk", true);
         assert_eq!(layout.scheme, Some(Scheme::Apm));
         assert_eq!(layout.failure, None);
         assert_eq!(
@@ -4767,6 +4897,7 @@ mod tests {
                 format: "HFS+",
                 content: Content::HfsPlus,
                 system: None,
+                member: None,
             }]
         );
     }
@@ -4775,7 +4906,7 @@ mod tests {
     fn a_bare_volume_is_one_volume_named_for_the_disk() {
         let mut bytes = vec![0u8; 1 << 20];
         put_hfs_plus(&mut bytes, 0);
-        let layout = lay_out(&mem(bytes), "floppy.img");
+        let layout = lay_out(&mem(bytes), "floppy.img", true);
         assert_eq!(layout.scheme, None);
         assert_eq!(layout.failure, None);
         assert_eq!(
@@ -4787,6 +4918,7 @@ mod tests {
                 format: "HFS+",
                 content: Content::HfsPlus,
                 system: None,
+                member: None,
             }]
         );
     }
@@ -4797,7 +4929,7 @@ mod tests {
         // Spoil both headers' CRCs.
         disk[SS + 48] ^= 0xFF;
         disk[2047 * SS + 48] ^= 0xFF;
-        let layout = lay_out(&mem(disk), "Samsung T7");
+        let layout = lay_out(&mem(disk), "Samsung T7", true);
         assert!(layout.volumes.is_empty());
         assert_eq!(layout.scheme, None);
         let Some(Availability::Failed(text)) = layout.failure else {
@@ -4892,6 +5024,7 @@ mod tests {
                         scheme: None,
                         volumes: Vec::new(),
                         whole: None,
+                        members: Vec::new(),
                     },
                     cx,
                 );
@@ -5055,6 +5188,7 @@ mod tests {
             format: "APFS",
             content: Content::Apfs,
             system: None,
+            member: None,
         }
     }
 
@@ -5078,6 +5212,7 @@ mod tests {
                 format: "NTFS",
                 content: Content::Unknown,
                 system: None,
+                member: None,
             },
             fs: Some(Unavailable::arc("reader")),
             availability: Availability::Browsable,
@@ -5166,7 +5301,7 @@ mod tests {
                 entry(Guid::MICROSOFT_BASIC_DATA, 100, 199, "Basic data partition"),
             ],
         );
-        let layout = lay_out(&mem(disk), "Disk");
+        let layout = lay_out(&mem(disk), "Disk", true);
         let labels: Vec<&str> = layout.volumes.iter().map(|v| v.label.as_str()).collect();
         assert_eq!(labels, ["EFI System", "Basic data partition"]);
     }
@@ -5383,6 +5518,7 @@ mod tests {
                             through: None,
                         }],
                         whole: None,
+                        members: Vec::new(),
                     },
                     cx,
                 )

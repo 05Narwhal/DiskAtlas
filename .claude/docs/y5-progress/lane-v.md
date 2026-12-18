@@ -1,0 +1,9 @@
+## V1: the layer stack (2026-12-16, session ended at a usage limit; not finished)
+
+Built (uncommitted in `.worktrees/y5-v`, compiles, tests pass): `crates/lib/src/layer/` (probe members before the partition map and the filesystem; `probe_whole` ignores a superblock inside a partition; `assemble` into a block source; 3 tests); `crates/app/src/state/sources/sets.rs` (members grouped by set key across every listed disk and image, one disk per set under `layer://md/<id>`, rebuilt when a member's fingerprint changes, degraded text, depth limit 3, no writing offered; 4 tests in `sets/tests.rs`) and the `member` field and `layers` flag in `sources.rs`; `atlas-raid` (new crate, `Libraries\Rust\atlas-raid`, on `main`: 0.90 and 1.x superblocks, RAID 1 read, 11 tests, clippy clean, 10-minute fuzz run logged in `X:\disk-atlas-testing\y5-v\fuzz-raid.log`; mdadm-made images in `X:\disk-atlas-testing\y5-v\md`). `MD RAID` moved from PLANNED to `atlas_raid::CAPABILITIES` in `fs/capabilities.rs`.
+
+**Open.**
+- missing: `docs/capabilities.md` not regenerated (it picks up other lanes' crate changes too; run `DISK_ATLAS_UPDATE_CAPABILITIES=1 cargo test -p disk-atlas-lib --lib capabilities` after rebasing on `dev`). The proof test `every_proof_points_at_something_that_exists` fails on `a_rebuilt_squashfs_that_reads_back_wrong_names_the_file_and_leaves_the_original` (lane A's A6 row, not V's) -> A
+- missing: gates (fmt, clippy -D warnings for `disk-atlas-lib` and `disk-atlas`, `--lib` with no features), then commit of the worktree and a rebase on `dev`
+- missing: screenshots, dark and light, of a RAID 1 set (the images in `y5-v\md`) and of a degraded one in the sidebar and disk view; README/CHANGELOG of atlas-raid already carry the table
+- unverified: the sidebar and disk view with a set (never run in the window) -> V

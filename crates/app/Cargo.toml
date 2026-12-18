@@ -115,6 +115,8 @@ atlas-fat = { workspace = true, features = ["test-util"] }
 # Sample SquashFS and cramfs images for the tests of writing them through the pending view (Y4 B5).
 atlas-cramfs = { workspace = true, features = ["test-util"] }
 atlas-squashfs = { workspace = true, features = ["test-util"] }
+# Hand-built MD RAID members for the tests of the set grouping (Y5 V1); already a workspace crate.
+atlas-raid = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

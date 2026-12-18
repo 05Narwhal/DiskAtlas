@@ -27,6 +27,8 @@ homepage = "https://github.com/05Narwhal/DiskAtlas"
 disk-atlas-lib = { path = "crates/lib" }
 disk-atlas-libarchive-sys = { path = "crates/libarchive-sys" }
 
+# Linux MD RAID members and arrays (Y5 V1: rule 10, MIT OR Apache-2.0; crate lives outside this repo).
+atlas-raid = { version = "26.2.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-raid" }
 # Core traits and types of the filesystem readers (K1: extracted from the engine; crate lives outside this repo).
 atlas-fs-core = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-fs-core" }
 # HFS+ and HFSX reader (K1: extracted from the engine; crate lives outside this repo).

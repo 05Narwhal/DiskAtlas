@@ -31,8 +31,6 @@ use atlas_fs_core::capability::Kind;
 pub const PLANNED: &[Capabilities] = &[
     Capabilities::planned("lvm2", "LVM2", Kind::Layer)
         .limits(&["Planned: lane V (Y5). Starting point: the Linux device code in io/device."]),
-    Capabilities::planned("md-raid", "Linux MD RAID", Kind::Layer)
-        .limits(&["Planned: lane V (Y5)."]),
     Capabilities::planned("zfs", "ZFS", Kind::Filesystem).limits(&[
         "Planned: pool and vdev discovery only, lane V (Y5); the filesystem is a P3 study (A5).",
     ]),
@@ -61,7 +59,7 @@ pub const PLANNED: &[Capabilities] = &[
 /// then [`PLANNED`].
 #[must_use]
 pub fn all() -> Vec<&'static Capabilities> {
-    let crates: [&'static [Capabilities]; 33] = [
+    let crates: [&'static [Capabilities]; 34] = [
         atlas_hfs::CAPABILITIES,
         atlas_hfsplus::CAPABILITIES,
         atlas_apfs::CAPABILITIES,
@@ -94,6 +92,7 @@ pub fn all() -> Vec<&'static Capabilities> {
         atlas_wim::CAPABILITIES,
         atlas_archive::CAPABILITIES,
         atlas_partition::CAPABILITIES,
+        atlas_raid::CAPABILITIES,
         atlas_optical::CAPABILITIES,
     ];
     crates
