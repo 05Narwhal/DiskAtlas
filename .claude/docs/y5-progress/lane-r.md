@@ -113,3 +113,5 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 ```
 
 **From A6 (2026-12-16):** `ArchiveFs::open` on a link now returns the stored target path (the rule of `FileSystem::open`), so a link no longer fails with `Unsupported` (`archive/mod.rs`, tests in `archive/tests.rs`). Open for R if it reopens: archives report owner 0 where nothing is stored, and `tar.rs` lists a tar hard link as `Symlink`, so it opens as its path text.
+
+**Stop for tooling restart (2026-12-18).** The manager asked for a stop. No work was in progress: the worktree was clean at commit `400ac402`, and nothing was half-written. Lane R is still done as described above; the only thing left is the Open list. No new work was started and the app was not opened.
