@@ -21,7 +21,7 @@ Rule for a new crate: **plumbing, disk images, encryption and the small or embed
 
 | Licence | Crates |
 |---|---|
-| `MIT OR Apache-2.0` | atlas-fs-core, atlas-partition, atlas-casefold, atlas-dsstore, atlas-picker, atlas-archive, atlas-dc42, atlas-vdi, atlas-vhd, atlas-vmdk, atlas-qcow2, atlas-luks, atlas-bitlocker, atlas-veracrypt, atlas-corestorage, atlas-squashfs, atlas-cramfs, atlas-littlefs, atlas-affs |
+| `MIT OR Apache-2.0` | atlas-fs-core, atlas-partition, atlas-casefold, atlas-dsstore, atlas-picker, atlas-archive, atlas-dc42, atlas-vdi, atlas-vhd, atlas-vmdk, atlas-qcow2, atlas-luks, atlas-bitlocker, atlas-veracrypt, atlas-corestorage, atlas-ldm, atlas-squashfs, atlas-cramfs, atlas-littlefs, atlas-affs |
 | `MPL-2.0` | atlas-apfs, atlas-ntfs, atlas-hfs, atlas-hfsplus, atlas-btrfs, atlas-xfs, atlas-ext, atlas-f2fs, atlas-fat, atlas-exfat, atlas-iso9660, atlas-udf, atlas-optical, atlas-dmg, atlas-sparsebundle |
 
 Files: an MIT/Apache crate has `LICENSE-MIT` and `LICENSE-APACHE`; an MPL crate has `LICENSE` (the MPL 2.0 text). The
