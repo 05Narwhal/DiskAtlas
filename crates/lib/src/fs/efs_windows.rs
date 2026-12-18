@@ -70,7 +70,9 @@ fn find(thumbprint: &[u8]) -> Option<Cert> {
             CERT_STORE_PROV_SYSTEM_W,
             0,
             0,
-            CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_OPEN_EXISTING_FLAG | CERT_STORE_READONLY_FLAG,
+            CERT_SYSTEM_STORE_CURRENT_USER
+                | CERT_STORE_OPEN_EXISTING_FLAG
+                | CERT_STORE_READONLY_FLAG,
             name.as_ptr().cast(),
         )
     };
@@ -78,7 +80,10 @@ fn find(thumbprint: &[u8]) -> Option<Cert> {
         return None;
     }
     let mut hash = thumbprint.to_vec();
-    let blob = CRYPT_INTEGER_BLOB { cbData: len, pbData: hash.as_mut_ptr() };
+    let blob = CRYPT_INTEGER_BLOB {
+        cbData: len,
+        pbData: hash.as_mut_ptr(),
+    };
     // SAFETY: `store` is open; `blob` points at `hash`, which is live and `len` bytes long,
     // for the whole call; a null previous context starts the search.
     let cert = unsafe {
@@ -100,7 +105,9 @@ fn find(thumbprint: &[u8]) -> Option<Cert> {
 }
 
 fn failed(what: &str) -> Error {
-    Error::Unsupported(format!("the Windows certificate store could not unwrap the EFS key ({what})").into())
+    Error::Unsupported(
+        format!("the Windows certificate store could not unwrap the EFS key ({what})").into(),
+    )
 }
 
 impl KeyProvider for StoreKeys {
@@ -111,7 +118,14 @@ impl KeyProvider for StoreKeys {
         let mut size = 0u32;
         // SAFETY: `c.cert` is a live context; a null buffer with a live size asks only
         // whether the property (a key container is associated) exists.
-        unsafe { CertGetCertificateContextProperty(c.cert, CERT_KEY_PROV_INFO_PROP_ID, null_mut(), &mut size) != 0 }
+        unsafe {
+            CertGetCertificateContextProperty(
+                c.cert,
+                CERT_KEY_PROV_INFO_PROP_ID,
+                null_mut(),
+                &mut size,
+            ) != 0
+        }
     }
 
     fn unwrap_key(&self, thumbprint: &[u8], wrapped: &[u8]) -> Result<Option<Vec<u8>>> {

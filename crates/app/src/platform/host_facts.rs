@@ -43,6 +43,59 @@ pub fn open_folder(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 
+/// The permissions of a host item as a self-relative security descriptor: owner, group and the
+/// access entries, with the protected flag in its control word. No auditing entries (they need a
+/// privilege, and a copy does not carry them; Y5 N2b item 7). `None` where the host has no such
+/// thing (macOS and Linux), where the item is on FAT or another volume without descriptors, or
+/// where the read is refused: the copy then keeps what creating it gave.
+pub fn security(path: &Path) -> Option<Vec<u8>> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Security::{
+            DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, GetFileSecurityW,
+            OWNER_SECURITY_INFORMATION,
+        };
+        // No descriptor is larger than this (the engine's own bound); a bigger answer is refused.
+        const MAX: usize = disk_atlas_lib::fs::ntfs::security::MAX_DESCRIPTOR;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let info =
+            OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+        let mut buffer = vec![0u8; 1024];
+        // The first call may say how much it needs; a second call with that. Bounded: twice.
+        for _ in 0..2 {
+            let mut needed = 0u32;
+            // SAFETY: `wide` is a NUL-terminated UTF-16 string that outlives the call; `buffer`
+            // is writable for the length passed, and `needed` is a valid out pointer.
+            #[allow(unsafe_code)]
+            let ok = unsafe {
+                GetFileSecurityW(
+                    wide.as_ptr(),
+                    info,
+                    buffer.as_mut_ptr().cast(),
+                    u32::try_from(buffer.len()).ok()?,
+                    &mut needed,
+                )
+            };
+            if ok != 0 {
+                buffer.truncate(usize::try_from(needed).ok()?.min(buffer.len()));
+                return (!buffer.is_empty()).then_some(buffer);
+            }
+            let needed = usize::try_from(needed).ok()?;
+            if needed <= buffer.len() || needed > MAX {
+                return None;
+            }
+            buffer = vec![0u8; needed];
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// The creation, modification, access and record-change dates of an open item. A date the host
 /// does not give is `None`.
 pub fn times(file: &File) -> SetTimes {
@@ -782,5 +835,25 @@ mod tests {
         // A folder answers too.
         let folder = open_folder(&std::env::temp_dir()).unwrap();
         assert!(super::times(&folder).modified.is_some());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod security_tests {
+    use super::security;
+    use disk_atlas_lib::fs::ntfs::security::Descriptor;
+
+    /// Y5 N2b item 7: the host's descriptor of a temp file comes back as bytes the engine parses,
+    /// with an owner and access entries; a missing path says `None`.
+    #[test]
+    fn a_host_item_gives_a_descriptor_the_engine_parses() {
+        let path = std::env::temp_dir().join(format!("da-sec-{}", std::process::id()));
+        std::fs::write(&path, b"x").unwrap();
+        let raw = security(&path).expect("the host reads its own temp file");
+        std::fs::remove_file(&path).unwrap();
+        let parsed = Descriptor::parse(&raw).expect("self-relative, parsed by the engine");
+        assert!(parsed.owner.is_some());
+        assert!(parsed.dacl.acl().is_some_and(|acl| !acl.aces.is_empty()));
+        assert!(security(&std::env::temp_dir().join("da-sec-missing-xyz")).is_none());
     }
 }

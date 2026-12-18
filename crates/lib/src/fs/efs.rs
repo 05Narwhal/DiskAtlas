@@ -117,12 +117,24 @@ pub fn attach_write(fs: &atlas_ntfs::write::NtfsWrite) {
 }
 
 impl Keyring {
-    fn push(&self, label: String, kind: SourceKind, provider: Arc<dyn KeyProvider>, thumbprints: Vec<Vec<u8>>) -> u64 {
+    fn push(
+        &self,
+        label: String,
+        kind: SourceKind,
+        provider: Arc<dyn KeyProvider>,
+        thumbprints: Vec<Vec<u8>>,
+    ) -> u64 {
         let id = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.sources
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(Source { id, label, kind, provider, thumbprints });
+            .push(Source {
+                id,
+                label,
+                kind,
+                provider,
+                thumbprints,
+            });
         id
     }
 
@@ -131,8 +143,18 @@ impl Keyring {
     pub fn add_pfx(&self, label: &str, data: &[u8], password: &str) -> Result<SourceInfo> {
         let keys = atlas_ntfs::efs_pfx::PfxKeys::from_pkcs12(data, password)?;
         let thumbprints: Vec<Vec<u8>> = keys.thumbprints().map(<[u8]>::to_vec).collect();
-        let id = self.push(label.to_string(), SourceKind::Pfx, Arc::new(keys), thumbprints.clone());
-        Ok(SourceInfo { id, label: label.to_string(), kind: SourceKind::Pfx, thumbprints })
+        let id = self.push(
+            label.to_string(),
+            SourceKind::Pfx,
+            Arc::new(keys),
+            thumbprints.clone(),
+        );
+        Ok(SourceInfo {
+            id,
+            label: label.to_string(),
+            kind: SourceKind::Pfx,
+            thumbprints,
+        })
     }
 
     /// Adds the user's own certificate store (Windows); `Unsupported` elsewhere. Adding it
@@ -140,16 +162,32 @@ impl Keyring {
     pub fn add_windows_store(&self) -> Result<SourceInfo> {
         #[cfg(windows)]
         {
-            if let Some(have) = self.sources().into_iter().find(|s| s.kind == SourceKind::WindowsStore) {
+            if let Some(have) = self
+                .sources()
+                .into_iter()
+                .find(|s| s.kind == SourceKind::WindowsStore)
+            {
                 return Ok(have);
             }
             let label = "Windows certificates".to_string();
-            let id = self.push(label.clone(), SourceKind::WindowsStore, Arc::new(super::efs_windows::StoreKeys), Vec::new());
-            Ok(SourceInfo { id, label, kind: SourceKind::WindowsStore, thumbprints: Vec::new() })
+            let id = self.push(
+                label.clone(),
+                SourceKind::WindowsStore,
+                Arc::new(super::efs_windows::StoreKeys),
+                Vec::new(),
+            );
+            Ok(SourceInfo {
+                id,
+                label,
+                kind: SourceKind::WindowsStore,
+                thumbprints: Vec::new(),
+            })
         }
         #[cfg(not(windows))]
         {
-            Err(Error::Unsupported("the Windows certificate store is only on Windows".into()))
+            Err(Error::Unsupported(
+                "the Windows certificate store is only on Windows".into(),
+            ))
         }
     }
 
@@ -175,7 +213,12 @@ impl Keyring {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .map(|s| SourceInfo { id: s.id, label: s.label.clone(), kind: s.kind.clone(), thumbprints: s.thumbprints.clone() })
+            .map(|s| SourceInfo {
+                id: s.id,
+                label: s.label.clone(),
+                kind: s.kind.clone(),
+                thumbprints: s.thumbprints.clone(),
+            })
             .collect()
     }
 
@@ -192,10 +235,17 @@ impl KeyProvider for Keyring {
     fn unwrap_key(&self, thumbprint: &[u8], wrapped: &[u8]) -> Result<Option<Vec<u8>>> {
         if !is_granted() {
             return Err(Error::Unsupported(
-                format!("{}this is not read without being asked to", efs::KEY_ERROR_PREFIX).into(),
+                format!(
+                    "{}this is not read without being asked to",
+                    efs::KEY_ERROR_PREFIX
+                )
+                .into(),
             ));
         }
-        let sources = self.sources.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sources = self
+            .sources
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for s in sources.iter() {
             if let Some(key) = s.provider.unwrap_key(thumbprint, wrapped)? {
                 return Ok(Some(key));
@@ -238,6 +288,10 @@ mod tests {
         assert!(ring.is_empty() && !ring.has_key(&[1; 20]));
         let e = ring.unwrap_key(&[1; 20], &[0; 256]).unwrap_err();
         assert!(efs::is_key_error(&e), "{e}");
-        assert!(granted(true, || ring.unwrap_key(&[1; 20], &[0; 256])).unwrap().is_none());
+        assert!(
+            granted(true, || ring.unwrap_key(&[1; 20], &[0; 256]))
+                .unwrap()
+                .is_none()
+        );
     }
 }

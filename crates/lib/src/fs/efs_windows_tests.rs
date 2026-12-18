@@ -37,7 +37,8 @@ fn volume(dir: &Path) -> atlas_ntfs::Ntfs {
         .find(|&o| head.get(o + 3..o + 11) == Some(b"NTFS    "))
         .unwrap();
     let sectors = u64::from_le_bytes(head[at + 0x28..at + 0x30].try_into().unwrap());
-    let part: Arc<dyn BlockSource> = Arc::new(Slice::new(file, at as u64, (sectors + 1) * 512).unwrap());
+    let part: Arc<dyn BlockSource> =
+        Arc::new(Slice::new(file, at as u64, (sectors + 1) * 512).unwrap());
     let fs = atlas_ntfs::mount(part).unwrap();
     efs::attach(&fs);
     fs
@@ -63,7 +64,10 @@ fn the_windows_store_unwraps_the_key_only_inside_a_grant() {
     keyring().add_windows_store().unwrap();
     assert!(keyring().add_windows_store().is_ok() && keyring().sources().len() == 1);
     let e = fs.open(node, Stream::Data).err().unwrap();
-    assert!(atlas_ntfs::efs::is_key_error(&e) && e.to_string().contains("not read without"), "{e}");
+    assert!(
+        atlas_ntfs::efs::is_key_error(&e) && e.to_string().contains("not read without"),
+        "{e}"
+    );
     // Granted: the key is unwrapped by Windows and the content matches Windows' hash.
     let src = granted(true, || fs.open(node, Stream::Data)).unwrap();
     let mut all = vec![0u8; src.len() as usize];

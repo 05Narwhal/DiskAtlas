@@ -626,6 +626,15 @@ impl HfsWriter {
         // finished when a cancel or an error ends the loop is committed too.
         // Verify after write (Y5 A2): the files written, to read back once the batch committed.
         let mut written: Option<Vec<(NodeId, String, Expected)>> = self.verifies().then(Vec::new);
+        // The permissions of the host items carry over (Y5 N2b item 7): the descriptor each new
+        // item ends with, by plan index, for the items made below it. The target folder's own is
+        // the start. Only on an NTFS volume, and only where the host can say (Windows).
+        let dir_security = if ntfs {
+            self.ntfs_descriptor(dir)
+        } else {
+            None
+        };
+        let mut inherited: HashMap<usize, NtfsDescriptor> = HashMap::new();
         let batched = writer.batch(&mut |w| {
             let verifying = written.is_some();
             // Set once a folder is filled: a compressed folder's flag is inherited, and every
@@ -698,6 +707,18 @@ impl HfsWriter {
                     let node = w.create_dir(parent, name, &times)?;
                     if ntfs {
                         copy_streams(w, node, &item.path)?;
+                        let above = item.parent.map_or(dir_security.as_ref(), |p| {
+                            inherited.get(&p).or(dir_security.as_ref())
+                        });
+                        let carried = self.carried_security(
+                            host_facts::security(&item.path).as_deref(),
+                            above,
+                            true,
+                        );
+                        Self::apply_carried(w, node, carried.as_ref());
+                        if let Some(effective) = carried.or_else(|| above.cloned()) {
+                            inherited.insert(index, effective);
+                        }
                     }
                     if let Some(dates) = dates {
                         folder_times.push((node, dates));
@@ -808,6 +829,15 @@ impl HfsWriter {
                             node
                         };
                         copy_streams(w, node, &item.path)?;
+                        let above = item.parent.map_or(dir_security.as_ref(), |p| {
+                            inherited.get(&p).or(dir_security.as_ref())
+                        });
+                        let carried = self.carried_security(
+                            host_facts::security(&item.path).as_deref(),
+                            above,
+                            false,
+                        );
+                        Self::apply_carried(w, node, carried.as_ref());
                         set_dates(w, node, &dates)?;
                         if let Some(id) = identity {
                             linked.insert(id.id, node);
@@ -3089,6 +3119,60 @@ mod tests {
             assert!(has(&admins, true), "the new parent's entry comes in");
             assert!(!has(&everyone, true), "the old parent's entry goes");
         }
+
+        writer.close().unwrap();
+        let report = disk_atlas_lib::fs::ntfs::check::check(Arc::new(
+            disk_atlas_lib::io::block::MemSource::new(target.snapshot()),
+        ));
+        assert!(report.is_clean(), "{:?}", report.problems);
+    }
+
+    /// Y5 N2b item 7: a copy from a host NTFS folder into an engine NTFS volume carries the
+    /// host's owner and explicit entries (the host's inherited ones are re-derived from the new
+    /// parent). Windows only; on a copy of a Windows-made volume in memory, ours checks it.
+    #[test]
+    #[ignore = "needs the Windows-made bases: set DISK_ATLAS_NTFS_BASES"]
+    #[cfg(windows)]
+    fn copy_in_from_the_host_carries_the_descriptor() {
+        use disk_atlas_lib::fs::ntfs::security::Descriptor;
+        use disk_atlas_lib::io::block::{BlockTarget, MemTarget};
+
+        let Some(bases) = std::env::var_os("DISK_ATLAS_NTFS_BASES") else {
+            return;
+        };
+        let image = std::fs::read(std::path::Path::new(&bases).join("recycle-item.vhd")).unwrap();
+        let at = (0..image.len() / 512)
+            .map(|sector| sector * 512)
+            .find(|&o| image.get(o + 3..o + 11) == Some(b"NTFS    ".as_slice()))
+            .unwrap();
+        let target = Arc::new(MemTarget::new(image[at..image.len() - 512].to_vec()));
+        let as_target: Arc<dyn BlockTarget> = target.clone();
+        let fs = disk_atlas_lib::fs::writable::mount_writable(
+            as_target,
+            disk_atlas_lib::fs::probe::Content::Ntfs,
+            0,
+        )
+        .unwrap();
+        let writer = HfsWriter::new(Arc::clone(&fs)).expect("mounted for writing");
+
+        let host = std::env::temp_dir().join(format!("da-copyin-{}", std::process::id()));
+        std::fs::create_dir_all(host.join("dir")).unwrap();
+        std::fs::write(host.join("dir").join("a.txt"), b"carried").unwrap();
+        let host_owner = Descriptor::parse(&host_facts::security(&host.join("dir")).unwrap())
+            .unwrap()
+            .owner;
+        assert!(host_owner.is_some());
+
+        let to = writer.create_folder(fs.root(), "to").unwrap();
+        writer.copy_in(to, &[host.join("dir")], &|_| true).unwrap();
+        let dir = fs.lookup(to, "dir").unwrap().unwrap();
+        let file = fs.lookup(dir, "a.txt").unwrap().unwrap();
+        for node in [dir, file] {
+            let d = Descriptor::parse(&fs.security(node).unwrap().unwrap()).unwrap();
+            assert_eq!(d.owner, host_owner, "the host's owner comes along");
+            assert!(d.dacl.acl().is_some_and(|acl| !acl.aces.is_empty()));
+        }
+        std::fs::remove_dir_all(&host).unwrap();
 
         writer.close().unwrap();
         let report = disk_atlas_lib::fs::ntfs::check::check(Arc::new(
