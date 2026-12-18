@@ -300,11 +300,11 @@ Limits and unsupported features:
 | Read data | generated images (`release:Btrfs`) | - |
 | Compression | generated images (`release:Btrfs compressed`): zlib, LZO, zstd | generated images (`release:Btrfs compressed`) |
 | Snapshots | partial: subvolumes and snapshots are folders of the default subvolume; no snapshot list or read-only view | - |
-| Extended attributes | implemented (`test:attributes_are_set_replaced_listed_and_removed`): read and listed, in every namespace; written images only (no kernel-made image with attributes is read yet) | implemented (`test:attributes_are_set_replaced_listed_and_removed`): set, replaced and removed; the namespaces user., trusted. and security. |
-| Multi-device | not supported: one device only; RAID0, RAID5, RAID6, RAID10 profiles | - |
+| Extended attributes | generated images (`test:every_profile_reads_with_all_its_devices`): read and listed, in every namespace; checked on kernel-made images | implemented (`test:attributes_are_set_replaced_listed_and_removed`): set, replaced and removed; the namespaces user., trusted. and security. |
+| Multi-device | generated images (`test:every_profile_reads_with_all_its_devices`): RAID0, RAID1, RAID10, RAID1C3, RAID1C4, RAID5, RAID6, DUP and SINGLE read from kernel-made images, with devices missing where the profile allows it (RAID5 and RAID6: one); read only, writing a volume of several devices is refused | not supported: writing a volume of several devices is refused |
 | Journal | not supported: log tree replay: a volume not unmounted cleanly may show the state before its last changes | - |
 | Encryption | not supported | - |
-| ACLs | implemented (`test:access_control_lists_are_kept_in_the_form_the_kernel_reads`): POSIX ACLs are extended attributes, kept in the version 2 form programs see (the bytes of a measured setfacl); an invalid ACL is refused on write | implemented (`test:access_control_lists_are_kept_in_the_form_the_kernel_reads`): either POSIX ACL attribute, version 2 form, checked before it is stored |
+| ACLs | generated images (`test:every_profile_reads_with_all_its_devices`): POSIX ACLs are extended attributes, read in the version 2 form programs see (checked on a kernel-made setfacl); an invalid ACL is refused on write | implemented (`test:access_control_lists_are_kept_in_the_form_the_kernel_reads`): either POSIX ACL attribute, version 2 form, checked before it is stored |
 | Create | - | generated images (`release:Btrfs`): btrfs check and the kernel mount |
 | Rename and move | - | generated images (`release:Btrfs`) |
 | Remove | - | generated images (`release:Btrfs`) |
@@ -860,9 +860,9 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - XFS read Encryption: not supported
 - XFS write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - Btrfs read Snapshots: partial: subvolumes and snapshots are folders of the default subvolume; no snapshot list or read-only view
-- Btrfs read Multi-device: not supported: one device only; RAID0, RAID5, RAID6, RAID10 profiles
 - Btrfs read Journal: not supported: log tree replay: a volume not unmounted cleanly may show the state before its last changes
 - Btrfs read Encryption: not supported
+- Btrfs write Multi-device: not supported: writing a volume of several devices is refused
 - Btrfs write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - F2FS read Encryption: not supported: encrypted files do not open; names list as base64
 - F2FS write Crash safety: partial (`release:F2FS`): 140 old cut images judged by fsck exit code only; the stricter gate ran on 27 images and the casefold cuts
