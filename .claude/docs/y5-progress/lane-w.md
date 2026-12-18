@@ -68,3 +68,24 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - unverified: every image has a clean database: the transaction log and in-between record states are read from the documentation only -> hand-check
 - unverified: sector sizes other than 512 are refused; no image to measure -> hand-check
 - unverified: no dynamic disk made by Windows 10 or 11 has been read (the images are Server 2003 R2 and 2008 R2) -> hand-check
+## W2: Windows Dynamic Disks, part 2 (2026-12-18, PAUSED by Julian's message)
+
+**Done and committed** in `Libraries\Rust\atlas-ldm` (`main`, `4a274c7` and `26cfa98`, both found/finished after a crashed session; fmt, clippy all features and `--lib`, tests pass):
+- RAID-5 read, whole and with one disk gone (parity rebuilt; refused when the volume is not marked healthy or two columns are missing); `Volume::degraded`.
+- Mirrored volumes are refused for writing (Julian e1218135613e1e); RAID-5 too. Only simple, spanned and striped get a target.
+- Independent reader done: `ldmtool` 0.2.5 hashes (SHA-256 of every volume of both Windows releases, 6 + 5 volumes, RAID-5 included) are pinned in `tests/windows_images.rs` and asserted; the ignored test passes (160 s). Read cells are *real images* (`every_windows_made_set_reads`). The images are the libldm project's data, kept outside the repo.
+- Fuzz target `fuzz/fuzz_targets/ldm_assemble.rs` (patch list over a valid group: probe, assemble, assemble_writable, writes; asserts no write reaches the metadata). It compiles natively; **not run yet**.
+
+**Not done.** Chkdsk of the assembled volumes; the 10 minute fuzz run in WSL (Kali, nightly, cargo-fuzz 0.13.2 are present); write-through verification (atlas-ntfs writes onto copies, ldmtool/chkdsk check, crash cuts, commit-time advisor call), so the write cell stays *not supported*. The crate's `fuzz/seeds` are not written (the target builds its own base group, so none are needed). Not yet fast-forwarded anywhere: the crate repo has no `y5-w` worktree, work is on its `main`.
+
+**Open.**
+- missing: read-only chkdsk of each assembled volume (dump into a basic MBR VHD, `Assert-TestDisk`) -> W2
+- missing: 10 minute run of `ldm_assemble` in WSL (`cargo +nightly fuzz run` from the crate, `--fuzz-dir fuzz`) -> W2
+- missing: write-through of simple, spanned and striped volumes has no outside check; its cell stays *not supported* -> W2
+- missing: the app does not open dynamic disks, and `docs/capabilities.md` has no LDM row -> W4
+- unverified: clean database only; transaction log and in-between record states from documentation -> hand-check
+- unverified: sector sizes other than 512 are refused; no image to measure -> hand-check
+- unverified: no dynamic disk made by Windows 10 or 11 has been read -> hand-check
+
+NEXT: W2
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
