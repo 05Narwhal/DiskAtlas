@@ -144,3 +144,31 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: N2c
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## N2c: paused at the start (2026-12-18; Julian asked for a stop, nothing of the unit is built)
+
+**Done.** Only the reading and the approach (advisor, approach moment). The repository, `atlas-ntfs-y5n` and `atlas-fs-core-y5n` are clean; no code was changed.
+- Approach for item (8), decided and not yet written: generalise `HfsWriter::copy_within` into `copy_from(src: Option<&dyn FileSystem>, ...)` with a public `copy_between(from, dir, items, progress)`; `plan_within`, `ntfs_security_bytes`, `read_xattrs` and `children` read from the source; no `clone_file` across volumes (read-through branch with the `Tee` fingerprint); owners, xattrs and streams carried only when both formats are equal; names checked with `writer.check_name` while planning and a refused item left out and counted before the first write; EFS files left out and counted (never decrypted onto another volume: a policy change if wanted); `file_clipboard::plan` `(Held::Volume, Target::Volume{writable})` becomes a copy (cut refused), `paste()` gets a branch that queues `Work::CopyIn` with a new `from: Option<Arc<dyn FileSystem>>`; check drag and drop between volume tabs (`dnd.rs`) and that the source device is held in the queue; one ignored test on two in-memory copies of the Windows-made base; commit-time advisor call (writer path).
+- `X:\disk-atlas-testing\y5-n\fuzz-efs.sh` (WSL, from a native copy, 600 s, seeds from `fuzz\seeds\efs_parse`) was started in the background; when this entry was written `~/y5n-fuzz/efs_parse.log` did not exist yet, so the run is not known to have started.
+- The oracle plan: write the test's `MemTarget` snapshot back into a copy of the `.vhd` at the same offset, under `X:\disk-atlas-testing\y5-n\`, then an allowlisted admin script that dot-sources `tools\y5\vhd-only.ps1` (`Assert-TestDisk`) and runs `chkdsk` and `icacls`.
+- The app side of EFS is a session of its own (picker, `.pfx` strip modelled on `PasswordStrip` with the password never kept or logged, Settings and Properties lines, dark and light shots): split it as N2d if the budget is half used after item (8).
+
+**Open.**
+- missing: item (8), a direct volume-to-volume copy that carries permissions (Julian: build it, e12161643244bd) -> N2c
+- missing: the app side of EFS (state, certificate picker, `.pfx` password prompt, Settings and Properties lines, dark and light shots; drag-out, previews and Quick Look still refuse encrypted files) -> N2c
+- unverified: the Windows-store provider has not run on this PC (it needs a certificate import that raises a trust dialog) -> Z
+- missing: the 10-minute `efs_parse` fuzz run in WSL (`fuzz-efs.sh`; the log was not found, run it again and read the log) -> N2c
+- unverified: Windows' `chkdsk` and `icacls` on an image after a copy-in and a copy inside the volume -> N2c
+- unverified: no image with two keys or a recovery agent (`cipher /adduser` failed) -> N2c
+- unverified: DESX and 3DES files are named and refused, not tried on a real one -> N5
+- unverified: the ACL `icacls` wording against our rows -> Z
+- missing: a version 1.1 NTFS log is reported and not replayed -> N5
+- unverified: the reader lists index entries whose MFT record is free (a torn copy); Windows hides them -> N5
+- missing: NTFS alternate-stream create and remove cells -> N5
+- missing: the NTFS crash-safety cell, and RepairInWrite for NTFS, HFS, HFS+ and APFS -> N5
+- missing: `health()` for a volume read through a replay, and `log_status()` shown in the app -> N6
+
+```
+NEXT: N2c
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
