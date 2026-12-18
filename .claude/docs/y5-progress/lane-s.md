@@ -404,3 +404,20 @@ Gates: `cargo fmt --all --check`, clippy `-D warnings` for `disk-atlas` and the 
 NEXT: S5
 MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 ```
+
+## S5: the OS-driver fallback (2026-12-18, PAUSED: reading done, no code written)
+
+A1 is on `dev` (`docs/capabilities.md`, `crates/lib/src/fs/capabilities.rs`: `by_id`, `for_content`, `Capabilities::level/can_write`). Branch rebased on `dev`. Findings and the plan:
+
+- The machinery exists: `state/sources.rs` `through_windows` / `read_through` / `Through` already read an NTFS (and an unlockable BitLocker) partition through the Windows volume; `volume_for_extent(host, disk, start, len)` finds the host volume (`VolumeEntry.fs_name` says "ReFS" etc.). `Availability::Unsupported` is what a no-reader format (ReFS) gets today.
+- Plan: (1) lib `fs/capabilities.rs`: `is_finished(caps)` = Browse and ReadData read cells at least `GeneratedImages`, and if `can_write()` every Create/Rename/Remove/Overwrite write cell at least `GeneratedImages`; `content_is_finished(Content)` through `for_content` (no description = not finished); a test. (2) `through_windows`: a volume whose content is not finished (Unsupported, or engine-mounted but unfinished) and that the host mounted and has not locked goes through `read_through`, unless the existing Settings row `experimental.enabled` is on (it then keeps the engine; read once when the scan starts, e.g. a flag passed to `prepare`, applies to disks opened afterwards); show the host's `fs_name` as the format (small match to `&'static str`). Finished formats stay on the engine; NTFS stays through Windows as W1 decided (a recorded decision: say so in the Open block, not changed). (3) `Sources::read_by(id)` from the `through` vec; Properties volume row "Read by Windows" / "Read by Disk Atlas" (`state/properties.rs`, `VolumeRead`). (4) Tests: `is_finished` on ReFS-less cases, `read_through` for an unfinished format on a temp dir (existing test at `sources.rs` ~5000 is the model). (5) Screenshots dark and light of the Properties row on scratch profile `y5-s`.
+- Linux and macOS: `io::device::volumes()` is Windows only; a mountinfo-based lookup is not started.
+
+Carried items, to list again in the final Open block: background-tab folder not in the shell's list -> Z; sidebar shows the opened folder's name as a row above Local Disk (seen in `select-first.png`) -> U1.
+
+Next session: do (1) to (5), run the gates (fmt, clippy -D warnings for `disk-atlas-lib` and `disk-atlas`, focused tests), then the hand-off.
+
+```
+NEXT: S5 (resume)
+MODEL: sonnet   ADVISOR: opus   EFFORT: medium
+```
