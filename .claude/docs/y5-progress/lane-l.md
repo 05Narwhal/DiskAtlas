@@ -72,3 +72,41 @@ Crate commits (`atlas-ext`, branch `y5-l`, fast-forwarded into `main`; `atlas-fs
 
 NEXT: L2
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## L2 (2026-12-18, session 1 of L2; ended on an account limit): Btrfs depth
+
+Crate `atlas-btrfs`, branch `y5-l` (worktree `Libraries\Rust\atlas-btrfs-y5l`), commits `a3449f8` and `e919775`; **not yet fast-forwarded into `main`** (gates below not run).
+
+**Done**
+- Test that a volume with a non-zero log root is refused for writing and left byte-for-byte untouched (`write/extras_tests.rs`), and the same for `num_devices` > 1. Accepts `Unsupported` or `ReadOnly` so L6's change does not break it.
+- The Btrfs `Acls` cell (N2's item) was already corrected by L1 (`8930936`): `Implemented`, with test proofs. Closed.
+- **Multi-device read**, on images made by the Linux kernel (WSL as root, loop devices, `mount`, `cp -a`; generator `X:\disk-atlas-testing\y5-l\btrfs\gen.sh`, packer `pack.py`, fixtures `src/fixtures/multi/*.pack.zst`, 246 KB):
+  - `chunk.rs` keeps every stripe (devid, offset), `stripe_len` and `sub_stripes`, validated per profile; `piece()` maps a logical run to its copies (RAID0, RAID10, RAID1, RAID1C3, RAID1C4, DUP, SINGLE) or to a RAID5/6 stripe with its rebuild peers (rotation as the kernel's).
+  - `tree.rs`: `Devices` (by devid); `read_logical` loops over stripe pieces, skips a copy on a device that is not open or unreadable, rebuilds a RAID5/6 stripe by XOR of the row (one missing device); tree blocks fall back to the next copy when a copy fails its checks.
+  - `sb.rs` no longer refuses `num_devices` > 1 (the writer still does, `write/commit.rs`).
+  - API: `mount_devices(Vec<Arc<dyn BlockSource>>)`, `probe_member(&dyn BlockSource) -> Member {fsid, devid, num_devices, generation, label}`, `Btrfs::devices() -> &DeviceSet {fsid, expected, open, missing, stale}` with `is_complete()`. `mount(source)` is `mount_devices(vec![source])`.
+  - `file_runs` skips striped or multi-device chunks (an `Extent` has no device field).
+  - `multi_tests.rs` (7 tests, pass): every profile with all devices; mirrors with each single device left; RAID10 pairs; RAID5 and RAID6 with each device missing (so the rotation matches the kernel's); RAID0, RAID5 and RAID6 beyond what they can rebuild fail naming the device; mixed volumes and duplicate ids refused; probe.
+  - Tests changed for the new behaviour: `tests.rs` (`num_devices` 0 refused; a one-stripe RAID0 chunk refused), `write/tests.rs` (damage both DUP copies to see the checksum error).
+- Measured: `cargo test --lib` 53 passed before the three fixes above; after them each of the three was re-run and passes; the full lib run was not repeated (memory limit from the manager: `CARGO_BUILD_JOBS=2`, one test run at a time).
+
+**Next, in order**
+1. Gates: full `cargo test` (jobs=2), `clippy --all-targets --all-features -D warnings` and `clippy --lib` with no features (the new stripe arithmetic), `cargo fmt` done. Fuzz: add the chunk item with stripes (`piece()` over hostile stripe lists) to the existing fuzz target seeds (`fuzz_seeds.rs`), 600 s. Then fast-forward `y5-l` into `main` of `atlas-btrfs`.
+2. Matrix: `capabilities.rs` MultiDevice cell to `GeneratedImages`-or-better with `test:` proofs ("kernel-made images; read only, writing refused"), Journal row untouched; regenerate with `DISK_ATLAS_UPDATE_CAPABILITIES=1`; the page rows in the app repo; fix the module doc in `lib.rs` ("Not supported: more than one device ...", "File data is never checked").
+3. Kernel-made xattr/ACL proof: the fixtures already carry `user.color` and a `setfacl` ACL on `small.txt` (`check()` reads the xattr on every profile); add the ACL read (`system.posix_acl_access`) to `check()` and then set the Xattrs and Acls read cells to cite it ("a kernel-made image").
+4. Snapshots (read side): the fixtures hold `/vol`, `/vol-snap-ro` (read-only) and `/vol-snap` (kernel `btrfs subvolume snapshot`); `fs-core` already has `FileSystem::snapshots()` and `open_snapshot(id)` (`SnapshotInfo {id, name, created}`). Implement both for Btrfs from ROOT_ITEMs and ROOT_REFs (read-only flag, parent uuid, ctime), a read-only view of a snapshot, expected output in `X:\disk-atlas-testing\y5-l\btrfs\*.subvols.txt`.
+5. Data checksums on read with a report (csum tree, key type 128), falling back to another copy on a mismatch (`Trees::read_logical_from` already takes the copy number), error naming file and offset.
+
+**Open.**
+
+- missing: Btrfs snapshots: a list, a read-only view (trait methods exist in fs-core), restore, create and delete -> L2
+- missing: Btrfs data checksums verified on read, with a report naming file and offset; a bad copy replaced by another -> L2
+- missing: gates for the multi-device work: full test run, clippy (both forms), fuzz seeds with striped chunk items, fast-forward into atlas-btrfs `main`, matrix cells and page rows -> L2
+- unverified: Btrfs xattrs and ACLs on a kernel-made image: the fixtures carry them and xattrs are read on every profile, the ACL read is not yet asserted -> L2
+- missing: Btrfs multi-device writing (refused on any volume of more than one device; A1 shows nothing that makes it safe) -> L5
+- missing: RAID6 rebuild with two devices missing (Q parity, GF(2^8)); refused with a clear message today -> L5
+- missing: app wiring of multi-device Btrfs: group members by `probe_member().fsid`, open with `mount_devices`, show `devices().missing` as degraded -> V1
+- missing: Btrfs log tree replay (a volume not unmounted cleanly may show the state before its last changes; writing is refused) -> L5
+
+NEXT: L2
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
