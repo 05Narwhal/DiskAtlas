@@ -25,3 +25,5 @@ Done in `atlas-lvm` (committed; tests, clippy `--all-targets --all-features` and
 
 NEXT: V2
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+**Correction (later session, 2026-12-18): the Open block above is stale.** Done and committed: app integration (`950234b3`, now rebased), the 10-minute lvm fuzz run (atlas-lvm `da1d956`), screenshots of the VG (dark and light) and a degraded set in `X:\disk-atlas-testing\y5-v\shots`. Still open: thin pools and thin snapshots, copy-on-write snapshots, raid1 leg sync state, write-through, light screenshot of an MD set, capabilities regen.
