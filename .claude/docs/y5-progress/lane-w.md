@@ -36,3 +36,34 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - missing: the app does not open a Fusion Drive yet: `crates/lib` `fs/`, `io/`, the sidebar and disk view must group the two disks (APFS by `nx_fusion_uuid`'s low 127 bits, Core Storage by the group UUID in the header) and call `mount_fusion` / `mount_group`, and show a missing disk as degraded. This is the layer stack in the open path, owned by V (V1 is committed on `y5-v-layers`, not on `dev` yet on 2026-12-18; wire it after V1 is on `dev`) -> W4
 - missing: a test that a two-device APFS pair is refused by the explorer's write path in the app (the crate refuses; the app has no path to it yet) -> W4
 - unverified: 10 minutes of the new fuzz targets (`open_group` in atlas-corestorage, `apfs_fusion` in atlas-apfs): cargo-fuzz needs Linux or macOS nightly; run both in WSL -> W4
+
+## W2: Windows Dynamic Disks, part 1 (2026-12-18)
+
+**Done and committed.** New crate `Libraries\Rust\atlas-ldm` (own repo, branch `main`, `c0cbdee`; MIT OR Apache-2.0, depends on atlas-fs-core only): `probe`, `assemble`, `assemble_writable` (simple, spanned, striped, mirrored; RAID-5 volumes are listed with a reason), `src/{label,vmdb,group,mapped,testing,capabilities,bytes}.rs`, `tests/{ldm,capabilities,windows_images}.rs`. Tests, clippy (all features and `--lib`) and fmt pass. The write capability cell says *not supported*. Licence table row added here (`df28d58f`).
+
+**Measured, do not repeat these.**
+- Windows 11 Pro 26300 refuses `convert dynamic` on any VHD/VHDX (VDS dynamic provider, `C00000BB`), 128 MiB to 20 GB, MBR and GPT. An attached dynamic VHD shows as *Invalid* in diskpart and `Get-Disk` does not list it, so `vhd-only`'s `Assert-TestDisk` cannot see it: no script here attaches or imports one.
+- Windows-made images: the libldm project's `test/data/ldm-data.tar.xz` (Server 2003 R2 and 2008 R2; simple, spanned, striped, mirrored, RAID-5), in `X:\disk-atlas-testing\y5-w\libldm-data\img` (GPL repository's data: never commit it or make fuzz seeds of it; no libldm source was opened).
+- All images of one release are one disk group (10 and 9 disks). Both assemble Complete with every non-RAID-5 volume starting with an NTFS boot sector; 2008 R2 mixes MBR and GPT disks. Run: `DISK_ATLAS_LDM_IMAGES=<img> cargo test --test windows_images -- --ignored --nocapture`.
+- GPT dynamic disks keep `PRIVHEAD` in the last sector of the LDM metadata partition (LBA 2081 there); MBR ones at sector 6, the database at the disk's end. The binary disk GUID of record revision 4 has the byte order of the string in `PRIVHEAD`.
+
+**Next session, in order** (advisor's plan of 13:55):
+1. Independent reader: `ldmtool` in WSL Kali on read-only loop copies of the images (`ldmtool create all`, `sha256sum` each `/dev/mapper` device; if device-mapper is missing, compare `ldmtool show` extents and chunk sizes). Pin the agreeing hashes in `windows_images.rs`; the read cells then become *generated images* with that test as proof. Running the tool is allowed; its source is not to be read.
+2. RAID-5 read: find the parity rotation from the images (rows XOR to zero across the three columns; the rotation whose hash matches ldmtool, else whose NTFS holds up), degraded case by dropping one image. Both releases have a RAID-5 set.
+3. chkdsk: dump each assembled volume into a basic MBR VHD (one 0x07 partition at 1 MiB, `tools/y4/make-ref.ps1` has a fixed-VHD writer), read-only chkdsk through a script in `X:\disk-atlas-testing\y5-w\` with `Assert-TestDisk`.
+4. Fuzz target (seeds from `testing.rs`), 10 minutes in WSL.
+5. Write-through, as far as the answer to e1218135613e1e says (recommended: simple, spanned, striped; mirrored read only): atlas-ntfs writes onto copies, then ldmtool and chkdsk, a byte check that only volume data changed, `testkit` crash cuts, a flush between mirror copies if mirrors stay writable; commit-time advisor call first.
+
+NEXT: W2
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+**Open.**
+- missing: RAID-5 volumes are listed and refused; W2's spec reads them -> W2
+- missing: no independent reader has confirmed the volume bytes; hashes are printed, not asserted; read cells stay *partial* -> W2
+- missing: read-only chkdsk of each assembled volume -> W2
+- missing: write-through has no outside check; its cell stays *not supported*; scope question e1218135613e1e -> W2
+- missing: fuzz target for the LDM parser and its 10 minute run -> W2
+- missing: the app does not open dynamic disks, and `docs/capabilities.md` has no LDM row: layer probe in the open path once V1 is on `dev` -> W4
+- unverified: every image has a clean database: the transaction log and in-between record states are read from the documentation only -> hand-check
+- unverified: sector sizes other than 512 are refused; no image to measure -> hand-check
+- unverified: no dynamic disk made by Windows 10 or 11 has been read (the images are Server 2003 R2 and 2008 R2) -> hand-check
