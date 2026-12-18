@@ -142,3 +142,36 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 NEXT: L2
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## L2 (2026-12-18, session 3): paused by Julian; data checksums half built, not merged
+
+`atlas-btrfs` `main` is still at `72b5ac1`. Branch `y5-l` has one WIP commit on top, `383d52b` ("WIP ... not for main"); **do not fast-forward it until the 12 failing lib tests pass.**
+
+**State of the WIP (found uncommitted from the previous session, checked, committed as is)**
+- `src/datasum.rs` (new): checksum tree (id 7, key type 128) lookup per sector, `read_data()` used by `extent.rs` for plain and compressed extents (compressed: the compressed bytes), a bad sector is re-read from every other copy (`Trees::variants` / `read_variant`, RAID5/6 stored and rebuilt) and replaced in the returned bytes only; the error `mismatch()` names inode and file byte offset. Nothing is written to the device.
+- `crc.rs`: `crc32c` now calls `crc_fast::crc32_iscsi` (new dependency `crc-fast` 1.9, `std` only; MIT OR Apache-2.0, comment in `Cargo.toml`; rule 7: still to confirm the release date and the licence with `cargo deny` or by reading its manifest).
+- `tree.rs`/`sb.rs`/`inode.rs`: `TreeRoot` has `generation: Option<u64>`; a block below a pointer must carry the generation the pointer records (falls back to the next copy otherwise). The writer sets `None` (it moves roots itself).
+- Not yet done: a test for the checksum path (flip a byte in one DUP copy: read repairs; flip both: the error names file and offset), the benchmark (rule 5: read throughput with and without checks), the 600 s fuzz.
+
+**Why it does not merge yet:** `cargo test --lib`: 53 pass, 12 fail (took 544 s, a full run is slow). Seen: `write::tests::*` (e.g. `keys_added_in_order_leave_full_leaves`, `random_edits_match_a_model`, `wrong_addresses_and_chunks_are_refused`) fail with `tree block generation (parent disagrees)` after a writer commit, and `tests::damaged_synthetic_volumes_fail_without_panicking` has `mounted_ok > 0` false. Likely cause: the writer (or the synthetic image builder, `synth.rs`/`test_image.rs`) records a pointer generation that is not the block's own header generation (a COW'd block keeps the old pointer generation, or the superblock `generation`/`chunk_root_generation` offsets 0x48 / 0xA4 do not match the root block header on those images). Check by printing both values for one failing test; then either fix the writer to write matching pointer generations (real kernels do) or restrict the check to roots whose generation is known. The full list of the 12 is in the test output; rerun `cargo test --lib 2>&1 | rg FAILED`.
+
+**Next, in order**
+1. Make the 12 tests pass (above), add the checksum tests and the benchmark, fmt, clippy (all targets and `--lib` no features), 600 s fuzz of `btrfs_mount`, fast-forward `y5-l` into `main`, regenerate the matrix cell (checksums on read).
+2. Snapshots, read side, then write side, as in session 2's "Next" (items 2 and 3 there are unchanged).
+
+**Open.**
+
+- missing: Btrfs data checksums verified on read, with a report naming file and offset; a bad copy replaced by another (built in `383d52b`, tests failing, no checksum test yet) -> L2
+- missing: Btrfs snapshots: a list, a read-only view (trait methods exist in fs-core), restore, create and delete -> L2
+- missing: the Btrfs and ext cells A1 left `implemented` or `release.md`-only are not re-run yet (L2 row) -> L2
+- unverified: bytes that only a stale device holds are returned without a warning; the parent-generation check for tree blocks is in the WIP commit and breaks 12 tests -> L2
+- unverified: `crc-fast` dependency: licence and release date to confirm (rule 7) -> L2
+- missing: Btrfs multi-device writing (refused on any volume of more than one device) -> L5
+- missing: RAID6 rebuild with two devices missing (Q parity, GF(2^8)) -> L5
+- missing: app wiring of multi-device Btrfs: group members by `probe_member().fsid`, open with `mount_devices`, show `devices().missing` and `stale` as degraded -> V1
+- missing: Btrfs log tree replay (writing is refused) -> L5
+- unverified: `docs/capabilities.md` on this branch lags the merged APFS, exFAT, NTFS encryption and Core Storage crate rows (only the Btrfs rows were regenerated here) -> Z
+- missing: the app branch `y5-l-linux` has commits not on `dev` (supervisor note): rebase on dev and fast-forward from the main checkout per the Rules -> L2
+
+NEXT: L2
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
