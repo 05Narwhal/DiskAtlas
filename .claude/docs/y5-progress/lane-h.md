@@ -137,11 +137,11 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 - **Small files** (50,000 files, 160 MB, `tree50k`, Windows to Windows): 4 streams 372 to 484 files/s (the 135 s run of this session; H1's 53 s was the best case, Defender scanning makes it vary), **8 streams about 1,100 files/s, 16 streams about 1,000**, `robocopy /E /MT:8` 23 s (2,170 files/s) in the same session. Cause: per-file work (open, read or create, close, rename) is latency-bound under Defender and the sender only kept 4 reads in flight. **Default raised from 4 to 8 streams** (big files unchanged: 168 vs 164 MB/s at 4 vs 16). Still about half of robocopy; the rest is the per-file create, set-time, rename on the receiver.
 
 **Open.**
-- unverified: LAN throughput against iperf3 and robocopy to a share (90 % of the link): this PC has one machine, one 1 Gbit port; iperf3 is not installed. The raw ceiling (189 MB/s) is above 1 Gbit (125 MB/s), so a wire should be the limit, but it is not measured -> Julian (hand-check: `hop_peer` from the crate's examples on two machines, `listen` on one, `pair` and `send` on the other)
-- unverified: mDNS across two machines (same PC only), pairing and send between two *app* instances on different profiles (one app and one command-line peer were driven; the two are the same engine) -> Julian
-- unverified: macOS (hand-check line, as the plan says), sleep of the laptop, a real pulled cable (killed and frozen peers stood in for it)
+- unverified: LAN throughput against iperf3 and robocopy to a share (90 % of the link; needs two machines and iperf3) -> hand-check
+- unverified: mDNS across two machines, and a send between two app instances on different profiles -> hand-check
+- unverified: macOS, sleep of the laptop, a real pulled cable -> hand-check
 - missing: small-file speed about half of robocopy (about 1,100 vs 2,170 files/s) -> later, receiver per-file create path
-- missing: a resume attempted within 15 s of a killed sender is told Busy (a retry after the idle timeout works); the receiver could drop a dead session when the same trusted sender returns -> later
+- missing: a resume attempted within 15 s of a killed sender is told Busy; the receiver could drop a dead session when the same trusted sender returns -> later
 - unverified: nothing pushed or published, by rule -> Z
 
 ```
