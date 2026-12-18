@@ -1857,6 +1857,7 @@ impl Properties {
             self.load_permissions(Arc::clone(&fs), fs.root(), Vec::new(), cx);
         }
         let format = src.format.clone();
+        let read_by = self.env.sources.read(cx).read_by(source);
         let encryption = {
             let sources = self.env.sources.read(cx);
             sources.unlocked_container(source).map(|container| {
@@ -1894,6 +1895,7 @@ impl Properties {
                         partition,
                         format,
                         encryption,
+                        read_by,
                     },
                     generation,
                 );
@@ -1918,6 +1920,7 @@ impl Properties {
             partition,
             format,
             encryption,
+            read_by,
         } = read;
         let format_name: Option<&str> = info.format;
         self.header.subtitle = volume_subtitle(
@@ -1934,6 +1937,17 @@ impl Properties {
         let totals = inside.as_ref().map(|facts| facts.totals);
         let mut results =
             volume_sections(&info, identity.as_ref(), &state, totals, classes, partition);
+        if let Some(reader) = read_by {
+            // Who reads the volume: the host's driver or the engine (Y5 S5).
+            for (section, state) in &mut results {
+                if *section == SectionId::General
+                    && let SectionState::Ready(rows) = state
+                {
+                    let at = rows.len().min(1);
+                    rows.insert(at, Fact::new("Read by", reader.who()));
+                }
+            }
+        }
         if let Some(text) = &encryption {
             // After the format: what the bytes on the disk are wrapped in.
             for (section, state) in &mut results {
@@ -2268,6 +2282,8 @@ struct VolumeRead {
     format: Option<SharedString>,
     /// The encryption this volume was unlocked through (Y4 C6): "LUKS", "BitLocker", ...
     encryption: Option<SharedString>,
+    /// Who reads the volume (Y5 S5); `None` for a host drive.
+    read_by: Option<crate::state::sources::Reader>,
 }
 
 #[cfg(test)]

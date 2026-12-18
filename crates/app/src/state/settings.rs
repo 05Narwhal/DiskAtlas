@@ -1056,6 +1056,7 @@ impl Settings {
             tracing::warn!("{warning}");
         }
         settings.path = Some(path);
+        super::sources::set_engine_for_unfinished(settings.bool_of("experimental.enabled"));
         settings
     }
 
@@ -1247,6 +1248,9 @@ impl Settings {
             }
         }
         self.dirty.insert(def.key.to_owned());
+        if key == "experimental.enabled" {
+            super::sources::set_engine_for_unfinished(self.bool_of(key));
+        }
         true
     }
 
@@ -1262,6 +1266,9 @@ impl Settings {
             .any(|line| split_entry(line).is_some_and(|(k, _)| k == key));
         if had || in_file {
             self.dirty.insert(def.key.to_owned());
+        }
+        if key == "experimental.enabled" {
+            super::sources::set_engine_for_unfinished(self.bool_of(key));
         }
         had || in_file
     }

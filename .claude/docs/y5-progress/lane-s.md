@@ -421,3 +421,22 @@ Next session: do (1) to (5), run the gates (fmt, clippy -D warnings for `disk-at
 NEXT: S5 (resume)
 MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 ```
+
+## S5: the OS-driver fallback (2026-12-18, done)
+
+Built from the plan above. `fs/capabilities.rs`: `is_finished(caps)` (Browse and ReadData read at least `GeneratedImages`; a crate with a writer also needs Create/Rename/Remove/Overwrite at that level, "not applicable" is no gap) and `content_is_finished(Content)` (no description = not finished); tests. `state/sources.rs`: `through_windows` now also sends a volume the host mounted and names (`fs_name` not empty, not BitLocker-locked, no Disk Atlas unlock row) whose content is not finished through `read_through`; a finished format stays on the engine; the probe's "Unknown" takes the host's name (ReFS, FAT32, exFAT, UDF) via `swapped_format`. The Experimental features setting (`experimental.enabled`, off) keeps the engine for unfinished formats: `settings.rs` feeds an atomic (`set_engine_for_unfinished`) at load, set and reset, read once per disk scan, so it applies to disks opened afterwards. `Sources::read_by(id)` (Windows for the `through` vec, none for host drives, Disk Atlas otherwise) feeds a Properties volume row "Read by" = "Windows" / "Disk Atlas" (after Format). NTFS stays through Windows as W1 decided (recorded decision, unchanged).
+
+Gates: fmt; clippy `-D warnings` for `disk-atlas-lib` and `disk-atlas` all targets clean; `capabilities` tests (7) and the app's sources, properties and settings tests (163) pass. New tests: capabilities finished checks, `swapped_format`/`host_format_name`, the Reader words. The `through_windows` branch itself is not unit-tested: `VolumeEntry` is `#[non_exhaustive]`, so a test cannot build one outside the lib crate.
+
+**Open.**
+- unverified: the Properties "Read by" row on screen, dark and light, and a real ReFS or other host-only volume read through Windows (no screenshot taken; no ReFS volume here) -> hand-check
+- missing: Linux and macOS have no host-mount lookup (`io::device::volumes()` is Windows only); the fallback does nothing there -> Z
+- unverified: which formats the matrix calls finished decides what leaves the engine on a Windows-mounted disk (e.g. FAT/exFAT on a USB stick go through Windows if their write cells are below `GeneratedImages`); A1/Y4 owners should check the list on a real stick -> hand-check
+- missing: a folder that only a background tab shows is not in the shell's list (one folder per window, the active tab's); a call for it opens it here as before, with the shell's 20 s wait -> Z
+- unverified: the sidebar shows the opened folder's name as a row ("target folder", with the disk's size) above Local Disk when the app starts on a folder of X: (seen in `select-first.png`; not S's code) -> U1
+- carried, unchanged from S4: explorer.exe /select limit, AutoPlay with a real device, uninstaller `--undo-integrations`, macOS default viewer (see the S4 entry)
+
+```
+NEXT: LANE-DONE
+MODEL: sonnet   ADVISOR: opus   EFFORT: medium
+```

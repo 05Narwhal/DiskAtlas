@@ -140,6 +140,42 @@ pub fn for_content(content: Content) -> Option<&'static Capabilities> {
     by_id(id)
 }
 
+/// True when the format is finished: browsing and reading data are proven at least on generated
+/// images and, when the crate has a writer, so is every create, rename, remove and overwrite
+/// cell. Anything less is read by the host's own driver where the host mounted the volume
+/// (Y5 S5); the engine serves the formats that pass.
+#[must_use]
+pub fn is_finished(caps: &Capabilities) -> bool {
+    use atlas_fs_core::capability::{Feature, Level};
+    let proven = |feature: Feature, write: bool| {
+        caps.level(feature, write)
+            .is_some_and(|level| level >= Level::GeneratedImages)
+    };
+    if !proven(Feature::Browse, false) || !proven(Feature::ReadData, false) {
+        return false;
+    }
+    !caps.can_write()
+        || [
+            Feature::Create,
+            Feature::Rename,
+            Feature::Remove,
+            Feature::Overwrite,
+        ]
+        .into_iter()
+        .all(|feature| match caps.level(feature, true) {
+            // A write the format does not have (a read-only operation) is not a gap.
+            Some(Level::NotApplicable) => true,
+            level => level.is_some_and(|level| level >= Level::GeneratedImages),
+        })
+}
+
+/// [`is_finished`] for what the probe found. A content nobody describes (ReFS, an unknown
+/// format) is not finished.
+#[must_use]
+pub fn content_is_finished(content: Content) -> bool {
+    for_content(content).is_some_and(is_finished)
+}
+
 /// The text of `docs/capabilities.md`.
 #[must_use]
 pub fn render_page() -> String {
@@ -169,6 +205,25 @@ mod tests {
 
     fn workspace() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    #[test]
+    fn an_undescribed_content_is_not_finished() {
+        assert!(!content_is_finished(Content::Unknown));
+        assert!(!content_is_finished(Content::Empty));
+        // Described but without a reader: not finished either.
+        assert!(!content_is_finished(Content::Mfs));
+    }
+
+    #[test]
+    fn finished_follows_the_cells_and_agrees_with_the_matrix() {
+        for caps in all() {
+            if is_finished(caps) {
+                assert!(caps.can_read(), "{} is finished but cannot read", caps.id);
+            }
+        }
+        // A planned format claims nothing.
+        assert!(!is_finished(by_id("refs").expect("ReFS is listed")));
     }
 
     #[test]

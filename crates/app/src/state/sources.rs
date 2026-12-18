@@ -1032,6 +1032,25 @@ struct PreparedVolume {
     through: Option<Through>,
 }
 
+/// What reads a volume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reader {
+    /// The host's own driver, through the volume it mounted (Y5 S5).
+    Windows,
+    /// Disk Atlas's own engine.
+    DiskAtlas,
+}
+
+impl Reader {
+    /// The Properties row's value ("Windows"); the label is "Read by".
+    pub fn who(self) -> &'static str {
+        match self {
+            Self::Windows => "Windows",
+            Self::DiskAtlas => "Disk Atlas",
+        }
+    }
+}
+
 /// The Windows volume a source is read through: the same bytes the host source of its drive
 /// letter shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1411,7 +1430,7 @@ fn prepare(found: Found, opened: Result<Arc<dyn BlockSource>, Availability>) -> 
                 .volumes
                 .into_iter()
                 .flat_map(|plan| mount_volume(&source, plan))
-                .map(|volume| through_windows(volume, &found.path, &host))
+                .map(|volume| through_windows(volume, &found.path, &host, engine_for_unfinished()))
                 .collect();
             PreparedDisk {
                 found,
@@ -1423,25 +1442,73 @@ fn prepare(found: Found, opened: Result<Arc<dyn BlockSource>, Availability>) -> 
     }
 }
 
+/// True while the Experimental features setting is on: Disk Atlas's own engine then reads a
+/// volume of a format that is not finished even where the host mounted it (Y5 S5). Read when a
+/// disk is scanned, so it applies to disks opened afterwards.
+static ENGINE_FOR_UNFINISHED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Records the Experimental features setting for the scans that follow.
+pub fn set_engine_for_unfinished(on: bool) {
+    ENGINE_FOR_UNFINISHED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn engine_for_unfinished() -> bool {
+    ENGINE_FOR_UNFINISHED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The host's name for a filesystem as the sidebar shows it, for a format the probe has no name for.
+fn host_format_name(fs_name: &str) -> Option<&'static str> {
+    Some(match fs_name.to_ascii_lowercase().as_str() {
+        "refs" => "ReFS",
+        "fat" => "FAT",
+        "fat32" => "FAT32",
+        "exfat" => "exFAT",
+        "ntfs" => "NTFS",
+        "udf" => "UDF",
+        _ => return None,
+    })
+}
+
 /// An NTFS partition of a disk Windows has mounted is read through that volume (`x4` W1: the
 /// host's NTFS keeps reading and writing through Windows; the in-house reader serves images,
 /// unlocked containers, disks Windows did not mount and other hosts). A BitLocker partition no
 /// reader here can open is read the same way, and a locked one says so and how to unlock it.
-/// Anything else is returned unchanged.
+///
+/// Y5 S5: a volume Windows mounted whose format is not finished (the capability matrix,
+/// `fs::capabilities::is_finished`; a format with no reader, such as ReFS, is the plain case) is
+/// read through Windows too, unless `engine_for_unfinished` (the Experimental features setting)
+/// keeps the engine. A finished format stays on the engine. Anything else is returned unchanged.
 fn through_windows(
     mut volume: PreparedVolume,
     disk: &Path,
     host: &[disk_atlas_lib::io::device::VolumeEntry],
+    engine_for_unfinished: bool,
 ) -> PreparedVolume {
+    use disk_atlas_lib::fs::capabilities::content_is_finished;
     use disk_atlas_lib::io::device::{BitLockerState, volume_for_extent};
-    if !matches!(volume.plan.format, "NTFS" | "BitLocker")
-        || (volume.fs.is_some() && volume.plan.format != "NTFS")
-    {
+    let ntfs_family = matches!(volume.plan.format, "NTFS" | "BitLocker")
+        && !(volume.fs.is_some() && volume.plan.format != "NTFS");
+    let unfinished = !ntfs_family
+        && !engine_for_unfinished
+        && volume.locked.is_none()
+        && !matches!(volume.plan.content, Content::Empty)
+        && !content_is_finished(volume.plan.content);
+    if !ntfs_family && !unfinished {
         return volume;
     }
     let Some(entry) = volume_for_extent(host, disk, volume.plan.start, volume.plan.len) else {
         return volume;
     };
+    if unfinished {
+        // Only a volume Windows itself reads: it names the filesystem.
+        if entry.fs_name.is_empty() || entry.bitlocker == BitLockerState::Locked {
+            return volume;
+        }
+        let name = host_format_name(&entry.fs_name);
+        let swapped = read_through(volume, &entry.guid_path, &entry.mounts, &entry.label);
+        return swapped_format(swapped, name);
+    }
     if entry.bitlocker == BitLockerState::Locked {
         // Disk Atlas can unlock it itself (password or recovery password): keep that row.
         if volume.locked.is_some() {
@@ -1453,6 +1520,18 @@ fn through_windows(
         return volume;
     }
     read_through(volume, &entry.guid_path, &entry.mounts, &entry.label)
+}
+
+/// A volume that went through Windows takes the host's name for its format when the probe had
+/// none (it said "Unknown").
+fn swapped_format(mut volume: PreparedVolume, name: Option<&'static str>) -> PreparedVolume {
+    if volume.through.is_some()
+        && matches!(volume.plan.content, Content::Unknown)
+        && let Some(name) = name
+    {
+        volume.plan.format = name;
+    }
+    volume
 }
 
 /// `volume` read through the Windows volume at `guid_path`, mounted at `mounts` and labelled
@@ -2734,6 +2813,18 @@ impl Sources {
                 names_below(drive_root, root).map(|names| (*drive, names))
             })
             .min_by_key(|(_, names)| names.len())
+    }
+
+    /// Who reads the volume `id`: the host's driver ([`Reader::Windows`]) or Disk Atlas's own engine.
+    /// `None` for a host drive or folder, which only the host ever reads.
+    pub fn read_by(&self, id: SourceId) -> Option<Reader> {
+        if self.through.iter().any(|(have, _)| *have == id) {
+            Some(Reader::Windows)
+        } else if self.host_root(id).is_some() {
+            None
+        } else {
+            Some(Reader::DiskAtlas)
+        }
     }
 
     /// For a source read through a Windows volume (a Volumes row of a disk the host mounts): the
@@ -5009,6 +5100,36 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_volume_of_an_unfinished_format_read_through_windows_takes_the_hosts_format_name() {
+        // ReFS: the probe says "Unknown", no reader exists, Windows mounted it.
+        let (mut volume, _tree) = swapped_to_windows("Data", vec![PathBuf::from("/")]);
+        assert!(volume.through.is_some());
+        volume.plan.content = Content::Unknown;
+        volume.plan.format = "Unknown";
+        let volume = swapped_format(volume, host_format_name("ReFS"));
+        assert_eq!(volume.plan.format, "ReFS");
+        // A format the probe named keeps its own name.
+        let (mut volume, _tree) = swapped_to_windows("Data", vec![PathBuf::from("/")]);
+        volume.plan.content = Content::Fat;
+        volume.plan.format = "FAT";
+        assert_eq!(swapped_format(volume, Some("FAT32")).plan.format, "FAT");
+        assert_eq!(host_format_name("Something"), None);
+    }
+
+    #[test]
+    fn nothing_is_finished_that_the_matrix_does_not_describe() {
+        use disk_atlas_lib::fs::capabilities::content_is_finished;
+        // ReFS and unknown bytes have no reader: they go through the host.
+        assert!(!content_is_finished(Content::Unknown));
+    }
+
+    #[test]
+    fn the_reader_words_are_the_properties_row() {
+        assert_eq!(Reader::Windows.who(), "Windows");
+        assert_eq!(Reader::DiskAtlas.who(), "Disk Atlas");
     }
 
     #[test]
