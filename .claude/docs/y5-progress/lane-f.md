@@ -45,3 +45,24 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 NEXT: M2
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## M2: exFAT repair inside a confirmed write (2026-12-18, session 2 of M2, unit finished)
+
+**Done.**
+- Crate `atlas-exfat` (`main` fast-forwarded to 3d3d10d, from `y5-m`): `mount_writable` checks the whole volume first and refuses a damaged one. With a `RepairJournal`, the first change frees lost clusters, zeroes the FAT links of clusters nothing owns and marks used what files own but the bitmap has free, old bytes kept first. Without a journal nothing is repaired, and the last fault refuses the volume; with a journal that cannot keep the bytes, every write fails instead. Bad-marked and BitLocker clusters are never freed; nothing is freed when the walk may have missed a file. `PercentInUse` is the only free count (written at `close`, nothing more to repair).
+- Fixed while doing it (check, regression test each): the up-case table was taken for one run even when its FAT chain is in pieces; a bad-marked cluster was reported lost.
+- Matrix: the RepairInWrite row, and the writer's coverage (what it does and refuses) in the Create, Rename and Check notes. README, CHANGELOG.
+- App: both exFAT mounts (plain and BitLocker) pass the journal. `docs/capabilities.md` regenerated: it also picked up rows other lanes had changed in their crates (APFS Fusion, NTFS EFS, Core Storage).
+
+**Gates.** atlas-exfat: fmt, clippy `-D warnings` (all features and `--lib`), `cargo test` 65 passed (7 ignored). App: fmt, clippy `-D warnings` for `disk-atlas-lib`, tests `writable`, `repair`, `exfat` (32 passed) and the 7 capability tests (again after the rebase on `dev`). The `disk-atlas` app crate was not built (no change in it). A throwaway test ran one repair through the app's exFAT mount with a `FileJournal` (backup file and log line appeared), then was removed. Fuzz `exfat_write` (WSL, nightly): 115,124 runs in 602 s, no crash; only note text changed in the source after it started.
+
+**Oracle** (`repair_an_image_from_outside`, 64 MB `mkfs.exfat` image, exfatprogs 1.4.5). Unmarked cluster: `fsck.exfat -n` reports it and exits 4, clean after our repair. `fsck.exfat -p` changes exactly one byte, the bitmap bit (despite its prompt saying "Truncate"), so our repair is the checker's own fix. Lost clusters: `fsck.exfat` does not look for them (`-n` calls the image clean before the repair, `-p` changes nothing), so there it only confirms the result; only our check sees the fault. Freeing them is `chkdsk /f`'s fix and is named in the Rules. Mount and check 5 to 10 ms, first write with the repair under 4 ms on that image (a few files).
+
+**Open.**
+
+- missing: the write preflight (`write_check`) of FAT and exFAT skips the whole-volume check, so the app can offer Enable writing on a volume the mount then refuses as damaged (with the reason) -> M4
+- missing: UDF `RepairInWrite` (stays not supported) -> M3
+- unverified: Windows `chkdsk` on a repaired FAT or exFAT image (the matrix rows say no chkdsk run) -> Z
+
+NEXT: M3
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
