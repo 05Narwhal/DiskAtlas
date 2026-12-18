@@ -134,7 +134,7 @@ Names: up to 255 UTF-16 units, UTF-16, decomposed form on disk; refused: colon i
 | Encryption | implemented: software encryption: password or recovery key; Secure Enclave keys are reported unreadable | generated images (`release:APFS Encrypted`): judged by our check and libfsapfs; no outside checker can exist |
 | Case folding | implemented: case-sensitive and case-insensitive volumes | - |
 | Extended attributes | implemented | - |
-| Multi-device | not supported: Fusion Drive containers (lane W) | - |
+| Multi-device | generated images (`test:files_on_the_second_device_read_whichever_order_the_devices_come_in`): Fusion Drive: SSD and hard drive read as one container (second-tier addresses, the middle tree's newer copies); images built from Apple's reference, no oracle (no Mac); a write-back cache with entries not written back is refused | - |
 | Create | - | generated images (`release:APFS`): apfsck silent; Apple's own check has not run |
 | Rename and move | - | generated images (`release:APFS`) |
 | Remove | - | generated images (`release:APFS`) |
@@ -163,7 +163,7 @@ Limits and unsupported features:
 | Symbolic links | implemented: reported as stored, never followed | - |
 | Hard links | implemented | - |
 | ACLs | real images (`test:every_node_of_a_windows_made_volume_reads_back_a_valid_descriptor`): owner, group and every entry of the DACL and SACL are parsed (`security::Descriptor`); every item of a Windows-made volume with ACL folders reads back a valid descriptor, and `$Secure` is checked link by link; Properties shows them | real images (`release:NTFS`): a new item takes the parent's inheritable entries; `set_security` for one item and below a folder; Windows chkdsk clean with no event 55 on the images where the engine wrote `$Secure` (s5-inherit, s5-root, s5b-set, s5b-push, s5b-cross); a copy inside the volume keeps owner and explicit entries and re-inherits (the app, Y5 N2); reading the descriptors back with `icacls` was a hand check (y3 hand-check row 6) |
-| Encryption | real images (`test:windows_made_efs_files_decrypt_to_the_recorded_hashes`): EFS (AES-256) files are listed and marked (`EntryFlags::ENCRYPTED`) and read, with their alternate streams, through a `KeyProvider` (a `.pfx` file with feature `pfx`; the app also uses the Windows certificate store): every file of a Windows-made volume decrypts to the SHA-256 Windows recorded before encrypting; files made with DESX or 3DES, and the data recovery key path, are not read; a copy leaves encrypted files out | not supported (`test:nothing_is_written_into_an_encrypted_folder_and_an_encrypted_file_is_not_overwritten`): EFS is never written: an encrypted file's content and streams are not changed, nothing is made in an encrypted folder; renaming and removing them is allowed |
+| Encryption | real images (`test:windows_made_efs_files_decrypt_to_the_recorded_hashes`): EFS (AES-256) files are listed and marked (`EntryFlags::ENCRYPTED`) and read, with their alternate streams, through a `KeyProvider` (a `.pfx` file with feature `pfx`; a provider can also be written over a certificate store, and Disk Atlas has a Windows one that has not been run yet): every file of a Windows-made volume decrypts to the SHA-256 Windows recorded before encrypting; ECC keys and files made with DESX or 3DES are not read; the entry of a recovery agent is tried and has not been tested on a real one; a copy leaves encrypted files out | not supported (`test:nothing_is_written_into_an_encrypted_folder_and_an_encrypted_file_is_not_overwritten`): EFS is never written: an encrypted file's content and streams are not changed, nothing is made in an encrypted folder; renaming and removing them is allowed |
 | Journal | partial (`test:finished_changes_are_redone_and_unfinished_ones_taken_back`): an unclean $LogFile is replayed in memory: six crash images Windows 11 made (writers paused during the copy, 2 MiB logs only) match its own recovery file for file; a version 1.1 log or an operation not measured is not replayed and Ntfs::log_status says so | not supported: the writer adds no $LogFile records: it refuses an unclean log or hibernation and marks the volume dirty while it writes |
 | Create | - | real devices (`release:NTFS`): on Windows, proven on a real device (Julian) |
 | Rename and move | - | real devices (`release:NTFS`): on Windows, proven on a real device (Julian) |
@@ -219,14 +219,14 @@ Names: up to 255 UTF-16 units, UTF-16 long names plus an OEM code page 437 8.3 a
 | Hard links | n/a | n/a |
 | Symbolic links | n/a | n/a |
 | Compression | n/a | n/a |
-| Create | - | real images (`release:exFAT`): fsck.exfat and Windows chkdsk |
-| Rename and move | - | real images (`release:exFAT`) |
+| Create | - | real images (`release:exFAT`): fsck.exfat and Windows chkdsk; the mount for writing refuses, writing nothing: a volume left dirty or with a medium failure noted, TexFAT, a damaged up-case table, a medium shorter than the volume, and a volume its check finds damaged; also refused: a name Windows refuses, a folder over 256 MiB |
+| Rename and move | - | real images (`release:exFAT`): refused when one write cannot make it: an entry set or a folder's own set that straddles a sector (copy to a new name instead) |
 | Remove | - | real images (`release:exFAT`) |
 | Overwrite | - | real images (`release:exFAT`) |
-| Check | - | real images (`release:exFAT`) |
+| Check | - | real images (`release:exFAT`): reports, never writes |
 | Crash safety | - | real images (`release:exFAT`): a lost cluster is put right by chkdsk /f |
 | Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, in the app's writer); a difference stops the job and names the file; on by default except NTFS on Windows |
-| Repair inside a write | - | not supported: lost clusters, bitmap mismatch (lane M) |
+| Repair inside a write | - | generated images (`test:lost_clusters_are_freed_at_the_first_write_with_the_old_bytes_kept`): lost clusters, stale FAT entries and clusters that files own marked free, only with a repair journal that keeps the old bytes first (without one the last refuses the volume); not on a volume left dirty (refused); mkfs.exfat images: fsck.exfat -n flags a file's free cluster before the repair and is clean after (fsck.exfat -p fixes that one the same way, by setting the bit); it does not look for lost clusters, so there it confirms the result and not the fault; no chkdsk run on a repaired volume |
 
 Names: up to 255 UTF-16 units, UTF-16, folded by the volume's up-case table; refused: control characters and the characters Windows refuses.
 
@@ -562,7 +562,7 @@ Limits and unsupported features:
 | Browse | generated images (`release:CoreStorage HFS+`) | - |
 | Password unlock | implemented: FileVault 2 | - |
 | Encryption | implemented | - |
-| Multi-device | not supported: Fusion Drive (lane W) | - |
+| Multi-device | generated images (`test:a_group_reads_across_both_disks_whichever_holds_the_metadata_and_whatever_the_order`): Fusion Drive: the volume group over two disks, from the specification; no oracle, no Mac made the images; an encrypted Fusion boot volume (0x0505) is not read | not supported: a volume group over several disks is read only (Fusion Drive) |
 | Overwrite | - | generated images (`release:CoreStorage HFS+`): HFS+ inside |
 | Crash safety | - | generated images (`release:CoreStorage HFS+`): 330 and 126 cuts |
 | Writes into unmapped space | - | not supported: refused by decision (Julian e1214121156f96) |
@@ -845,7 +845,6 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - HFS (classic) write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - HFS+ and HFSX read ACLs: partial: the ACL is an extended attribute, readable raw and not interpreted
 - HFS+ and HFSX write Repair inside a write: not supported: contract in Y5 A1, engine work later
-- APFS read Multi-device: not supported: Fusion Drive containers (lane W)
 - APFS write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - NTFS read Journal: partial (`test:finished_changes_are_redone_and_unfinished_ones_taken_back`): an unclean $LogFile is replayed in memory: six crash images Windows 11 made (writers paused during the copy, 2 MiB logs only) match its own recovery file for file; a version 1.1 log or an operation not measured is not replayed and Ntfs::log_status says so
 - NTFS write Crash safety: partial (`release:NTFS`): 25 cuts on a Windows-made base: chkdsk clean on 9, the other 16 clean after chkdsk /f /x (the $MFTMirr lags the $MFT)
@@ -853,7 +852,6 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - NTFS write Alternate data streams: partial: lane N audits create and remove of streams
 - NTFS write Journal: not supported: the writer adds no $LogFile records: it refuses an unclean log or hibernation and marks the volume dirty while it writes
 - NTFS write Repair inside a write: not supported: contract in Y5 A1, engine work later
-- exFAT write Repair inside a write: not supported: lost clusters, bitmap mismatch (lane M)
 - ext2, ext3 and ext4 read Encryption: not supported: fscrypt folders are not opened
 - ext2, ext3 and ext4 write Crash safety: partial (`release:ext2`, `release:ext3`, `release:ext4`): a torn write of the 1 KiB superblock on a one-group volume has no backup and cannot be repaired (as for the kernel)
 - ext2, ext3 and ext4 write Repair inside a write: not supported: contract in Y5 A1, engine work later
@@ -887,7 +885,7 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - BitLocker write Create new: not supported: encrypting a volume is disk management (P4)
 - VeraCrypt and TrueCrypt read Serpent and Twofish TrueCrypt: partial: read back only; no outside check
 - VeraCrypt and TrueCrypt write Create new: not supported: creating a container is disk management (P4)
-- Core Storage read Multi-device: not supported: Fusion Drive (lane W)
+- Core Storage write Multi-device: not supported: a volume group over several disks is read only (Fusion Drive)
 - Core Storage write Writes into unmapped space: not supported: refused by decision (Julian e1214121156f96)
 - Apple disk images (UDIF .dmg) read Encryption: not supported: encrypted .dmg files
 - Apple disk images (UDIF .dmg) write Image compression: partial (`release:DMG (compressed)`): written images are tested as zlib only
