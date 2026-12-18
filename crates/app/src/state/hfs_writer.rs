@@ -3134,7 +3134,7 @@ mod tests {
     #[ignore = "needs the Windows-made bases: set DISK_ATLAS_NTFS_BASES"]
     #[cfg(windows)]
     fn copy_in_from_the_host_carries_the_descriptor() {
-        use disk_atlas_lib::fs::ntfs::security::Descriptor;
+        use disk_atlas_lib::fs::ntfs::security::{Descriptor, Sid, ace_flags, control, rights};
         use disk_atlas_lib::io::block::{BlockTarget, MemTarget};
 
         let Some(bases) = std::env::var_os("DISK_ATLAS_NTFS_BASES") else {
@@ -3162,16 +3162,65 @@ mod tests {
             .unwrap()
             .owner;
         assert!(host_owner.is_some());
+        // An explicit entry for Users on the folder, and the file cut off from its parent.
+        let icacls = |args: &[&str]| {
+            let out = std::process::Command::new("icacls")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "icacls {args:?}: {out:?}");
+        };
+        icacls(&[
+            host.join("dir").to_str().unwrap(),
+            "/grant",
+            "*S-1-5-32-545:(R)",
+        ]);
+        icacls(&[
+            host.join("dir").join("a.txt").to_str().unwrap(),
+            "/inheritance:d",
+        ]);
 
         let to = writer.create_folder(fs.root(), "to").unwrap();
+        let admins = Sid::parse_str("S-1-5-32-544").unwrap();
+        let users = Sid::parse_str("S-1-5-32-545").unwrap();
+        let inherit = ace_flags::OBJECT_INHERIT | ace_flags::CONTAINER_INHERIT;
+        let mut to_d = Descriptor::parse(&fs.security(to).unwrap().unwrap()).unwrap();
+        to_d.set_rights(&admins, true, rights::READ, inherit);
+        writer.set_security(to, &to_d.to_bytes().unwrap()).unwrap();
+
         writer.copy_in(to, &[host.join("dir")], &|_| true).unwrap();
         let dir = fs.lookup(to, "dir").unwrap().unwrap();
         let file = fs.lookup(dir, "a.txt").unwrap().unwrap();
+        let read = |node| Descriptor::parse(&fs.security(node).unwrap().unwrap()).unwrap();
+        let has = |d: &Descriptor, sid: &Sid, inherited: bool| {
+            d.dacl
+                .acl()
+                .unwrap()
+                .aces
+                .iter()
+                .any(|a| a.sid.as_ref() == Some(sid) && a.inherited() == inherited)
+        };
         for node in [dir, file] {
-            let d = Descriptor::parse(&fs.security(node).unwrap().unwrap()).unwrap();
+            let d = read(node);
             assert_eq!(d.owner, host_owner, "the host's owner comes along");
             assert!(d.dacl.acl().is_some_and(|acl| !acl.aces.is_empty()));
         }
+        let (d, f) = (read(dir), read(file));
+        assert!(has(&d, &users, false), "the explicit entry stays explicit");
+        assert!(
+            has(&d, &admins, true),
+            "the folder takes the new parent's entry"
+        );
+        assert_eq!(d.control & control::DACL_PROTECTED, 0);
+        assert_ne!(
+            f.control & control::DACL_PROTECTED,
+            0,
+            "the protected flag comes along"
+        );
+        assert!(
+            !has(&f, &admins, true),
+            "a protected file takes nothing from its parent"
+        );
         std::fs::remove_dir_all(&host).unwrap();
 
         writer.close().unwrap();
