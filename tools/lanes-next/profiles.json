@@ -23,7 +23,7 @@
           "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
           "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
           "API_TIMEOUT_MS": "900000",
-          "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "60000"
+          "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "64000"
         },
         "enabledPlugins": {
           "ecc@ecc": false,
