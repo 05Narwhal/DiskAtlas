@@ -1,4 +1,4 @@
-# Y5 plan for the lane tooling in tools/lanes-next (see its README, "Running on Astera (from Y5)"). Everything Y5-specific lives here.
+# Y5 plan for the lane tooling in tools/lanes-next (see its README, "Running on wmux"). Everything Y5-specific lives here.
 @{
     Name      = 'y5'                       # session titles y5-h, y5-manager ...; worktrees .worktrees/y5-<lane>
     Title     = 'Y5'
@@ -6,9 +6,11 @@
     Data      = 'X:\disk-atlas-testing\y5-run'   # supervisor log, events, answers, state, heartbeat, sessions.json, status\
     PlanDoc   = '.claude/docs/y5-lanes.md'
     Progress  = '.claude/docs/y5-progress'
-    Transport = 'astera'                   # lanes and the manager are Astera sessions on the profile tools\astera\pick-profile.ps1 picks
+    Transport = 'wmux'                     # lanes and the manager run in wmux panes; accounts and the Qwen fallback are the supervisor's (profiles.json)
     Model     = 'sonnet'
-    Manager   = @{ Model = 'sonnet'; Effort = 'medium' }   # medium from 2026-12-15: it sorts events (technical vs Julian's) and drives the advisor
+    AdvisorModel = 'opus'                  # the tab names say "adv Opus"
+    Manager   = @{ Model = 'sonnet'; Effort = 'medium'; Profile = 'main' }   # medium from 2026-12-15: it sorts events (technical vs Julian's) and drives the advisor
+    Wmux      = @{ Slots = 6; CoordinatorRatio = 0.35; Watch = 'tab' }       # six lane panes (= MaxLanes); more lanes become tabs in the last pane
     Env       = @{ CARGO_BUILD_JOBS = '3' }  # six lanes on 24 threads
     MinFreeGB = 6
     DevBranch = 'dev'
@@ -26,7 +28,7 @@
         TimeoutMin = 90
     }
 
-    LaneOrder = @('A', 'H', 'U', 'S', 'Q', 'R', 'N', 'L', 'F', 'V', 'W')
+    LaneOrder = @('A', 'H', 'U', 'S', 'Q', 'R', 'N', 'L', 'F', 'V', 'W', 'T')
     Lanes     = @{
         A = @{ Branch = 'y5-a-audit';   Units = @('A1', 'A2', 'A3', 'A4', 'A5') }
         H = @{ Branch = 'y5-h-hop';     Units = @('H0', 'H1', 'H2', 'H3', 'H4') }
@@ -41,8 +43,15 @@
         F = @{ Branch = 'y5-m-small';   Units = @('M1', 'M2', 'M3');             Wave = 2; StartAfter = @('A1') }
         V = @{ Branch = 'y5-v-layers';  Units = @('V1', 'V2', 'V3', 'V4');       Wave = 2; StartAfter = @('A1') }
         W = @{ Branch = 'y5-w-layers';  Units = @('W1', 'W2', 'W3', 'W4');       Wave = 2; StartAfter = @('A1') }
+        # The Qwen tester (WMUX-PLAN section 7): drives a debug build through the test pipe on scratch data and writes bug reports to <Data>\bugs\.
+        # It starts when the UI and quick-win lanes are done, so it tests their work too. The branch is never created (the hand-off gate counts a missing branch as on dev).
+        T = @{ Branch = 'y5-t-tester';  Units = @('T1');                          Wave = 2; StartAfter = @('U4', 'Q4'); Profile = 'local' }
     }
     Final     = @{ Units = @('Z'); Pane = 'A' }
+
+    # Units Qwen may take when both Claude accounts are spent (rule 2: nothing that touches an on-disk parser or writer, nothing in the GPUI app).
+    # Y5 has no runner or tests unit: its tests sit inside engine units. Only the tester unit is eligible.
+    Tags      = @{ T1 = 'tester' }
     Effort    = @{
         A1 = 'high'; A2 = 'high'; A3 = 'medium'; A4 = 'high'; A5 = 'medium'
         H0 = 'medium'; H1 = 'high'; H2 = 'high'; H3 = 'high'; H4 = 'medium'
@@ -55,13 +64,14 @@
         M1 = 'high'; M2 = 'high'; M3 = 'high'
         V1 = 'high'; V2 = 'high'; V3 = 'high'; V4 = 'medium'
         W1 = 'high'; W2 = 'high'; W3 = 'high'; W4 = 'medium'
+        T1 = 'medium'                        # Qwen has no effort setting; this is only for the tab name
         Z = 'high'
     }
     OpusUnits = @()
 
     # {lane} {lower} {unit} {doc} {progress} are filled in by launch.ps1.
     Prompts   = @{
-        Unit   = 'Lane {lane} of {doc}. Do unit {unit} only. Read the Rules there, then {progress}/lane-{lower}.md if it exists, then your lane''s section and the files your unit names. The plan is approved: no process skills. Use the advisor only at the moments the plan names. Questions and reviews for Julian go through tools\lanes-next\ask.ps1 as the Rules say (never astera ask), each with -Category: technical (how to do it: ordering, merging, tooling, effort, which unit owns work; the manager settles it with the advisor), or creative (look, wording, UX, names), scope (add or drop a feature, unit or spec''d behaviour), bug (cause unclear, or data at risk), irreversible (push, publish, delete data, real disks, money), which are Julian''s; Julian may be away for hours, so never end your turn waiting for an answer to a non-blocking question: go on with the reversible rest of your unit; elevated work goes to the admin runner (ask.ps1 -Kind admin), never to Julian. Set your status with tools\lanes-next\status.ps1. No Claude co-author or session lines in any commit. First session of the lane: create the worktree with git worktree add .worktrees/y5-{lower} -b <your branch> dev. End with your progress entry and its Open block, the hand-off block and the status the Rules name.'
+        Unit   = 'Lane {lane} of {doc}. Do unit {unit} only. Read the Rules there, then {progress}/lane-{lower}.md if it exists, then your lane''s section and the files your unit names. The plan is approved: no process skills. Use the advisor only at the moments the plan names. Questions and reviews for Julian go through tools\lanes-next\ask.ps1 as the Rules say (never astera ask), each with -Category: technical (how to do it: ordering, merging, tooling, effort, which unit owns work; the manager settles it with the advisor), or creative (look, wording, UX, names), scope (add or drop a feature, unit or spec''d behaviour), bug (cause unclear, or data at risk), irreversible (push, publish, delete data, real disks, money), which are Julian''s; Julian may be away for hours, so never end your turn waiting for an answer to a non-blocking question: go on with the reversible rest of your unit; elevated work goes to the admin runner (ask.ps1 -Kind admin), never to Julian. Set your status with tools\lanes-next\status.ps1. No Claude co-author or session lines in any commit. First session of the lane: create the worktree with git worktree add .worktrees/y5-{lower} -b <your branch> dev. Exception, lane T (unit T1) only: you are the tester lane. Your brief is tools\lanes-next\tester-brief.md and docs\test-pipe.md, not a lane section; make no worktree and no branch, work from the main checkout, change no source file; your only repository file is your progress entry in {progress}/lane-t.md; bug reports go to <Data>\bugs\ as the brief says. End with your progress entry and its Open block, the hand-off block and the status the Rules name.'
         Resume = 'The previous session of unit {unit} ended without a hand-off (a crash, a usage limit or a full context). Start with git status (in your worktree and in your sibling atlas-* worktrees under Libraries\Rust, which may hold uncommitted work) and the last entry of {progress}/lane-{lower}.md: keep what is committed and what is uncommitted, finish what is missing, and do not redo work that is done.'
         Z      = 'Unit Z of {doc}. Read the Rules and the Unit Z section there, then the last entry of each {progress}/lane-*.md, resolve every Open item as the Unit Z section says, then its steps in order. The plan is approved: no process skills. Questions for Julian go through tools\lanes-next\ask.ps1; nothing is pushed or published before Julian answers. No Claude co-author or session lines in any commit. End with the hand-off block and the status the Rules name.'
     }
