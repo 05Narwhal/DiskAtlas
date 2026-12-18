@@ -52,7 +52,7 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 2. RAID-5 read: find the parity rotation from the images (rows XOR to zero across the three columns; the rotation whose hash matches ldmtool, else whose NTFS holds up), degraded case by dropping one image. Both releases have a RAID-5 set.
 3. chkdsk: dump each assembled volume into a basic MBR VHD (one 0x07 partition at 1 MiB, `tools/y4/make-ref.ps1` has a fixed-VHD writer), read-only chkdsk through a script in `X:\disk-atlas-testing\y5-w\` with `Assert-TestDisk`.
 4. Fuzz target (seeds from `testing.rs`), 10 minutes in WSL.
-5. Write-through, as far as the answer to e1218135613e1e says (recommended: simple, spanned, striped; mirrored read only): atlas-ntfs writes onto copies, then ldmtool and chkdsk, a byte check that only volume data changed, `testkit` crash cuts, a flush between mirror copies if mirrors stay writable; commit-time advisor call first.
+5. Write-through. **Julian, e1218135613e1e: write simple, spanned and striped; mirrored stays read only.** First make `assemble_writable` refuse mirrored volumes (the code at `c0cbdee` still gives them a target; `tests/ldm.rs` writes to one and cuts a mirror write, so those tests change with it). Then atlas-ntfs writes onto copies, ldmtool and chkdsk check them, a byte check shows only volume data changed, `testkit` crash cuts; commit-time advisor call first.
 
 NEXT: W2
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
@@ -61,7 +61,8 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - missing: RAID-5 volumes are listed and refused; W2's spec reads them -> W2
 - missing: no independent reader has confirmed the volume bytes; hashes are printed, not asserted; read cells stay *partial* -> W2
 - missing: read-only chkdsk of each assembled volume -> W2
-- missing: write-through has no outside check; its cell stays *not supported*; scope question e1218135613e1e -> W2
+- missing: write-through of simple, spanned and striped volumes has no outside check; its cell stays *not supported*; mirrored volumes still get a write target in the code -> W2
+- missing: writing mirrored volumes is dropped from Y5 -> Julian e1218135613e1e
 - missing: fuzz target for the LDM parser and its 10 minute run -> W2
 - missing: the app does not open dynamic disks, and `docs/capabilities.md` has no LDM row: layer probe in the open path once V1 is on `dev` -> W4
 - unverified: every image has a clean database: the transaction log and in-between record states are read from the documentation only -> hand-check
