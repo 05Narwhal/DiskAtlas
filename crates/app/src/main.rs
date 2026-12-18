@@ -465,13 +465,6 @@ fn main() {
             }
         }
     };
-    // "Show in folder" from a browser or an editor runs the folder handler with the folder alone,
-    // then looks for a window of that folder to say what to select (Y5 S4).
-    #[cfg(windows)]
-    let show_in = match &first {
-        Request::Open(path) if pick.is_none() => Some(platform::shell_window::watch(path.clone())),
-        _ => None,
-    };
     let parent = pick.as_ref().and_then(|pick| pick.parent);
     if let Some(pick) = pick {
         picker::install(pick);
@@ -480,28 +473,23 @@ fn main() {
     let primary = own_mode
         && match single_instance::claim(&first, &sender) {
             Claim::Forwarded => {
-                // The running window has the folder; this launch stays, unseen, until the shell
-                // has said what to select in it, or has not.
-                #[cfg(windows)]
-                if let Some(item) = show_in.and_then(|watch| watch.wait().into_iter().next()) {
-                    single_instance::forward(&Request::Select(item)).ok();
-                }
                 return;
             }
             Claim::Primary => true,
             Claim::Unavailable => false,
         };
+    // "Show in folder" from a browser or an editor (`SHOpenFolderAndSelectItems`) looks for a
+    // window of the folder in the shell's list and tells it what to select: the running program
+    // keeps one listed for each folder its windows show, and a call is a `Select` request (Y5 S4).
     #[cfg(windows)]
-    if primary && let Some(watch) = show_in {
+    if primary && picker::active().is_none() {
         let sender = sender.clone();
-        std::thread::Builder::new()
-            .name("shell-window-select".into())
-            .spawn(move || {
-                if let Some(item) = watch.wait().into_iter().next() {
-                    sender.try_send(Request::Select(item)).ok();
-                }
-            })
-            .ok();
+        platform::shell_window::start(
+            move |item| {
+                sender.try_send(Request::Select(item)).ok();
+            },
+            platform::integration::lists_folder_windows,
+        );
     }
     // This process opens the first window itself: `--new-window` is then just a path to show.
     let first = match first {
@@ -587,6 +575,8 @@ fn main() {
         // thread takes its hook down.
         cx.on_app_quit(|_| async {
             platform::resident::shutdown();
+            #[cfg(windows)]
+            platform::shell_window::stop();
             state::settings::Settings::flush();
         })
         .detach();

@@ -748,6 +748,20 @@ pub fn refresh_folder_handler() {
     }
 }
 
+/// Whether this program answers for Explorer's windows now: it is the folder handler. Then (and
+/// only then) it keeps a window listed for each folder it shows, so a program's "Show in folder"
+/// selects the file here (Y5 S4). A tagged debug instance never does, unless
+/// `DISK_ATLAS_SHELL_WINDOWS` is set in a debug build (the live checks). Blocking.
+#[cfg(windows)]
+pub fn lists_folder_windows() -> bool {
+    if cfg!(debug_assertions) && std::env::var_os("DISK_ATLAS_SHELL_WINDOWS").is_some() {
+        return true;
+    }
+    crate::platform::single_instance::debug_instance_tag().is_empty()
+        && folder_handler_is_this_program()
+        && is_enabled(Toggle::Folders)
+}
+
 /// `--undo-integrations`, for the uninstaller: gives the folder handler (when it starts this
 /// program) and the AutoPlay choices back to what they were. Blocking.
 pub fn undo_for_uninstall() -> Result<(), String> {

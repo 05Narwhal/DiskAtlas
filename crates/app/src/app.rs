@@ -382,6 +382,14 @@ impl Workspace {
 
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.observe(&layout, |_, _, cx| cx.notify()));
+        // A closed window takes its folder out of the shell's window list.
+        #[cfg(windows)]
+        {
+            let owner = cx.entity_id().as_u64();
+            subscriptions.push(cx.on_release(move |_, _| {
+                crate::platform::shell_window::show(owner, None);
+            }));
+        }
 
         // The last folder shown on the host is what "Last location" opens at (X3 Z13).
         subscriptions.push(cx.observe(&navigation, |this, navigation, cx| {
@@ -392,6 +400,9 @@ impl Workspace {
             this.save_session_tabs(cx);
             let here = navigation.read(cx).current().cloned();
             let path = here.and_then(|here| this.sources.read(cx).host_path_of(&here));
+            // The shell's window list names the folder this window shows (Show in folder, Y5 S4).
+            #[cfg(windows)]
+            crate::platform::shell_window::show(cx.entity_id().as_u64(), path.clone());
             this.run_command_search(path.as_deref(), cx);
             if let Some(path) = path.and_then(|path| path.to_str().map(str::to_owned))
                 && crate::state::settings::Settings::get(cx).dynamic("start.last")

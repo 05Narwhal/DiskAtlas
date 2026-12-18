@@ -309,7 +309,7 @@ kept it, measured the claims it had not checked, fixed what that found, and wrot
 | the `explore` verb (`Directory\shell\explore`, `Drive\shell\explore`): some programs use it for "open folder" and got Explorer | Explorer | handled: both verbs are written with the other values, recorded and undone with them |
 | a drive root passed as `"X:\"` (the closing quote swallows the backslash, the argument arrives as `X:"`) | opened nothing sensible | `unquote_root` in `single_instance.rs` |
 | `explorer.exe /select,<file>` | Explorer, by name: no registry entry routes it | **not changed**: a program that starts `explorer.exe` itself gets Explorer (the Settings row now says so) |
-| `SHOpenFolderAndSelectItems` ("Show in folder" of browsers and editors) | folder opens here, nothing selected, the caller waits 20 s | folder opens here; selection works only for a call made while a window of ours is already listed (below) |
+| `SHOpenFolderAndSelectItems` ("Show in folder" of browsers and editors) | folder opens here, nothing selected, the caller waits 20 s | folder opens here; the file is selected whenever the folder is already shown here (the app keeps a window listed in `IShellWindows`, below) |
 | Linux `org.freedesktop.FileManager1` | Y2's `file_manager.rs` | unchanged, audited (`ShowFolders`, `ShowItems`, `ShowItemProperties`) |
 | macOS default viewer | not checked (no Mac) | not checked |
 
@@ -339,7 +339,7 @@ handler and AutoPlay back.
 - Fixed here: the row's help text was cut off mid-sentence (a long description next to the wide
   three-way control); it is now two lines.
 
-### Show in folder: what was measured, and what is not done
+### Show in folder: what was measured, and what was finished
 
 `platform/shell_window.rs` (unsafe COM, one short-lived STA thread) lists a hidden window for the
 launched folder in the shell's `IShellWindows` and answers `SelectItem`.
@@ -356,6 +356,34 @@ So the commit message of the first session ("Show in folder selects the file") w
 first row; the second case behaves as before S4 (the folder opens, the caller waits 20 s). The module
 doc says so now. No fix tried beyond the above (budget).
 
+#### Finished in a later session (2026-12-18): the window stays listed
+
+`shell_window` is now a hub, not a launch-time watcher. One thread (`shell-windows`, an STA with a
+message pump, started in `main` for the primary process outside the file picker) keeps a hidden
+window in the shell's `IShellWindows` list for the folder each main window shows: `Workspace`
+tells it on every navigation (`shell_window::show(owner, folder)`, cheap, never blocks, nothing
+sent for an unchanged folder) and on close; the thread revokes the old window and lists the new one.
+A `SelectItem` from another program (a burst of items counts once) becomes a `Request::Select`,
+so the running window goes to the folder and selects the item. A folder on a network share is not
+listed (parsing it could block the one thread); the app takes its windows out of the list at quit.
+It lists windows only when this program is the folder handler (`integration::lists_folder_windows`,
+read on the hub thread: handler value is this exe and the folder toggle is on); a tagged debug
+instance never does, except with `DISK_ATLAS_SHELL_WINDOWS` set in a debug build (the checks).
+The old launch-time `watch` is gone: it could not work (the shell never looks at a window that
+appears after its call began).
+
+Measured with `X:\disk-atlas-testing\y5-s\s4\e2e-hub.ps1` (this build as the folder handler on the
+scratch profile, handler value restored in `finally`, `SHOpenFolderAndSelectItems` from another
+process; the window already shows the folder): `alpha.txt` selected, answered in 75 ms and 159 ms
+(two runs); a second call for `zulu.txt` answered in 16 ms and 46 ms, one process throughout, the
+file selected (`hub-first.png`, `hub-running.png`, dark; the selection look is the list's own).
+In-process `live_shell_window_is_told_what_to_select` (ignored test) passes.
+Still the same: a call for a folder the app is **not** showing yet makes the shell run the folder
+handler and wait 20 s (`E_ABORT`, nothing selected), as before S4; the folder opens here, and calls
+after that select.
+Settings help (Folders row) now says an `explorer.exe /select,<path>` command stays in File Explorer.
+Gates: `cargo fmt --all --check`, clippy `-D warnings` for `disk-atlas` and the installer, `cargo test -p disk-atlas` for `shell_window`, `integration` (12) and `settings` (46). New feature on the existing `windows` dependency: `Win32_System_Threading` (no new crate).
+
 ### Checked
 
 - Dark and light, scratch profile `y5-s`: `X:\disk-atlas-testing\y5-s\s4\row-dark.png`,
@@ -365,12 +393,12 @@ doc says so now. No fix tried beyond the above (budget).
   `settings` (46); `cargo test -p disk-atlas-installer uninstall` (1).
 
 **Open.**
-- missing: Show in folder selects only when a window of ours is already listed. Next lead: keep a window listed in `IShellWindows` for every folder the running app shows (registered at open, `Revoke` at close, `SelectItem` forwarded to that tab), so the shell's first look finds it -> S4 (a later session)
+- missing: a folder that only a background tab shows is not in the shell's list (one folder per window, the active tab's); a call for it opens it here as before, with the shell's 20 s wait -> Z
+- unverified: an `explorer.exe /select,<path>` command from a program starts Explorer by name and no registry entry or window list reaches it; the Folders row's Settings help says so (not fixable) -> hand-check
 - unverified: AutoPlay with a real phone or USB stick (registry round trip checked; no device plugged in) -> hand-check
 - unverified: the uninstaller's `--undo-integrations` end to end (unit test of the call order only; an uninstall of a real install was not run) -> Z
-- unverified: an `explorer.exe /select,<path>` call from a program (it starts Explorer by name; no registry route exists) -> not fixable, noted in the Settings help
-- unverified: macOS default viewer -> not checked (no Mac)
-- unverified: the sidebar shows the opened folder's name as a row ("target folder", with the disk's size) above Local Disk when the app starts on a folder of X: (seen in `select-first.png`; not S4's code) -> lane U
+- unverified: the macOS default viewer (what the Settings row claims for macOS: this program as the file viewer other programs reveal items in) -> hand-check
+- unverified: the sidebar shows the opened folder's name as a row ("target folder", with the disk's size) above Local Disk when the app starts on a folder of X: (seen in `select-first.png`; not S4's code) -> U1
 
 ```
 NEXT: S5
