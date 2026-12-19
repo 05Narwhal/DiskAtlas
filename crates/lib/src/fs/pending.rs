@@ -447,6 +447,16 @@ impl FileSystem for PendingFs {
         self.base.capabilities()
     }
 
+    /// The image's own count for a name the overlay has not touched; a name it created or
+    /// replaced has no count yet (the trait's `None`).
+    fn link_count(&self, node: NodeId) -> Result<Option<u32>> {
+        let item = lock(&self.state).get(node.0)?.item.clone();
+        match item {
+            Item::Base(n) => self.base.link_count(n),
+            Item::Dir | Item::File { .. } => Ok(None),
+        }
+    }
+
     fn root(&self) -> NodeId {
         self.base.root()
     }

@@ -275,6 +275,10 @@ impl FileSystem for SidecarFs {
     fn capabilities(&self) -> Option<&'static atlas_fs_core::capability::Capabilities> {
         self.inner.capabilities()
     }
+
+    fn link_count(&self, node: NodeId) -> Result<Option<u32>> {
+        self.inner.link_count(node)
+    }
 }
 
 #[cfg(test)]
@@ -357,6 +361,9 @@ mod tests {
         fn security(&self, node: NodeId) -> Result<Option<Arc<[u8]>>> {
             Ok(Some(Arc::from(node.0.to_le_bytes().as_slice())))
         }
+        fn link_count(&self, node: NodeId) -> Result<Option<u32>> {
+            Ok(Some(u32::try_from(node.0).unwrap_or(0) + 10))
+        }
         fn open(&self, node: NodeId, _stream: Stream) -> Result<Arc<dyn BlockSource>> {
             let (_, _, bytes) = self
                 .files
@@ -372,6 +379,12 @@ mod tests {
         let wrapped = SidecarFs::wrap(Arc::new(volume(false)));
         let got = wrapped.security(NodeId(7)).unwrap().unwrap();
         assert_eq!(got.as_ref(), 7u64.to_le_bytes().as_slice());
+    }
+
+    #[test]
+    fn the_link_count_of_the_volume_inside_is_passed_through() {
+        let wrapped = SidecarFs::wrap(Arc::new(volume(false)));
+        assert_eq!(wrapped.link_count(NodeId(4)).unwrap(), Some(14));
     }
 
     fn volume(forks: bool) -> Flat {

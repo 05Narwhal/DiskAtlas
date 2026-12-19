@@ -374,3 +374,70 @@ fn ids_of_another_view_or_of_the_reader_find_nothing() {
     assert_eq!(two.root(), reader.root());
     assert_eq!(find(&two, reader.root(), "a"), a2);
 }
+
+/// A volume with one file that has three names, to see what the overlay says of it.
+struct Linked;
+
+impl FileSystem for Linked {
+    fn info(&self) -> crate::fs::VolumeInfo {
+        crate::fs::VolumeInfo::new("linked")
+    }
+    fn root(&self) -> NodeId {
+        NodeId(1)
+    }
+    fn metadata(&self, node: NodeId) -> atlas_fs_core::error::Result<crate::fs::Metadata> {
+        let dir = node.0 == 1;
+        Ok(crate::fs::Metadata {
+            node,
+            kind: if dir {
+                NodeKind::Directory
+            } else {
+                NodeKind::File
+            },
+            size: (!dir).then_some(3),
+            resource_size: None,
+            created: None,
+            modified: None,
+            accessed: None,
+            flags: crate::fs::EntryFlags::EMPTY,
+            link_target: None,
+            finder_codes: None,
+            owner: None,
+            attributes: None,
+            finder_info: None,
+        })
+    }
+    fn lookup(&self, _: NodeId, name: &str) -> atlas_fs_core::error::Result<Option<NodeId>> {
+        Ok((name == "f").then_some(NodeId(2)))
+    }
+    fn read_dir(&self, _: NodeId) -> atlas_fs_core::error::Result<Box<dyn crate::fs::DirStream>> {
+        struct Empty;
+        impl crate::fs::DirStream for Empty {
+            fn next_batch(
+                &mut self,
+                _: &mut crate::fs::DirBatch,
+                _: usize,
+            ) -> atlas_fs_core::error::Result<crate::fs::DirProgress> {
+                Ok(crate::fs::DirProgress::Done)
+            }
+        }
+        Ok(Box::new(Empty))
+    }
+    fn link_count(&self, node: NodeId) -> atlas_fs_core::error::Result<Option<u32>> {
+        Ok((node.0 == 2).then_some(3))
+    }
+}
+
+#[test]
+fn the_link_count_is_the_images_for_a_name_the_overlay_has_not_touched_and_unknown_for_a_new_one() {
+    let fs = PendingFs::new(Arc::new(Linked), RebuildFormat::Squashfs);
+    let root = fs.root();
+    let f = find(&fs, root, "f");
+    assert_eq!(fs.link_count(f).unwrap(), Some(3));
+    let w = fs.writer().unwrap();
+    let made = add(w, root, "made", Source::Bytes(b"abc".to_vec().into()));
+    assert_eq!(fs.link_count(made).unwrap(), None);
+    let dir = w.create_dir(root, "d", &NewTimes::default()).unwrap();
+    assert_eq!(fs.link_count(dir).unwrap(), None);
+    assert!(fs.link_count(NodeId(9999)).is_err());
+}
