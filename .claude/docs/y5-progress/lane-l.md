@@ -175,3 +175,40 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 NEXT: L2
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## L2 (2026-12-19, session 4; ended early on an account limit): checksums fixed, snapshot reading built, neither merged yet
+
+`atlas-btrfs` `main` is still at `72b5ac1`. Branch `y5-l` (worktree `Libraries/Rust/atlas-btrfs-y5l`) is committed up to `776223c` and is a fast-forward of `main`.
+
+**Done**
+- **The 12 failing tests** were the test images, not the reader: `synth.rs` and `write/tests.rs` never wrote block generations or `chunk_root_generation`, which a kernel always writes and checks. Fixed. The writer now also refuses a commit that did not rewrite the root tree.
+- **Data checksums on read** tested on kernel-made images (DUP, RAID1, RAID5, RAID6, RAID0: a bad copy replaced or rebuilt, none left = error with inode and offset); mutation-checked. Test that a tree block left from an earlier generation is passed over. A read that ends inside a sector no longer bounces the whole request (1335 to 6647 MiB/s).
+- **Benchmark** (rule 5): `cargo test --release --lib -- --ignored bench_checked_read --nocapture`, image in memory: checked 3622 / 7305 / 6647 MiB/s at 4 KiB / 128 KiB / whole file, unchecked 8528 / 27879 / 22757.
+- **`crc-fast` 1.9.0**: MIT OR Apache-2.0, released 2025-12-23, not yanked (rule 7 holds).
+- **Snapshots, read side** (`src/snapshot.rs`): list with path and creation time, matching `btrfs subvolume list -s` and `show` on a new kernel-made fixture (`src/fixtures/snaps.pack.zst`; generator output `X:/disk-atlas-testing/y5-l/btrfs/snaps.oracle.txt`, image in `img/`); read-only view (shares the live state, so a writable snapshot follows commits); a subvolume a snapshot does not hold is an empty folder, as in the kernel, and the writer refuses it. Restore = copying out of the view. The app already lists snapshots of every volume (`sources.rs` `list_snapshots`), so no app change is needed (not yet seen in the window).
+- **Gates on `776223c`**: 75 lib tests, fmt, clippy `-D warnings` all targets; `--lib` no-features clippy passed before the last commit. Writer on a kernel-made volume: `btrfs check --check-data-csum` clean, the kernel reads 1533 files with matching hashes.
+- **Fuzz**: `btrfs_mount` 601 s, 486 323 runs, no finding (checksum code, before snapshots). `btrfs_write` ran with `lim: 17` (useless); `fuzz.sh` now passes `-len_control=0`. **A second run of both targets on `776223c` was started at about 18:15 and may not have finished**: its results are in WSL `~/y5l-fuzz/btrfs/run-btrfs_*.log`.
+- **ext cells re-run** (crate unchanged since L1): `ops_probe` seed 1, 600 operations on ext2, ext3 and ext4: `e2fsck -fn` clean, kernel reads 245 files each, 0 wrong (`X:/disk-atlas-testing/y5-l/ext/rerun/`). Read cells Xattrs, SymLinks, HardLinks, SparseFiles and CaseFolding got `test:` proofs and `generated images`: **uncommitted in `atlas-ext-y5l` (`src/capabilities.rs`, maybe `README.md`)**, its test run not yet read.
+- App branch `y5-l-linux` rebased onto `dev` (not yet fast-forwarded into `dev`).
+
+**Next, in order**
+1. Read the second fuzz run (`Done` and `lim:` lines of both targets); rerun `TARGETS="btrfs_mount btrfs_write"` if it did not finish. Then fast-forward `y5-l` into `atlas-btrfs` `main`.
+2. In `atlas-ext-y5l`: `cargo test --all-features` (with `DISK_ATLAS_UPDATE_CAPABILITIES=1`), clippy, commit, fast-forward into `atlas-ext` `main`.
+3. App: regenerate the Btrfs and ext rows of `docs/capabilities.md`, run the `disk-atlas-lib` btrfs and capability tests, commit, fast-forward `dev` from the main checkout (it has uncommitted `tools/` changes of the manager's: leave them).
+4. Snapshot create and delete: the plan says "if the writer can do it safely". Not started. No trait method in fs-core and no app UI exist for it, and delete needs a whole-tree reference walk. Recommendation: move to L5 as its own item; ask with `-Category scope` if it is to be dropped.
+
+**Open.**
+
+- unverified: the second fuzz run (snapshot code; writer target at full length) has not been read; `atlas-btrfs` `y5-l` is not in `main` until it has -> L2
+- unverified: ext read-cell proofs are uncommitted in `atlas-ext-y5l` -> L2
+- missing: `docs/capabilities.md` Btrfs and ext rows, and the fast-forward of `y5-l-linux` into `dev` -> L2
+- missing: Btrfs snapshot create, delete and rollback -> L2
+- unverified: a stale device holding an older valid block of data with no checksum is read without a warning -> L2
+- missing: Btrfs multi-device writing (refused on any volume of more than one device) -> L5
+- missing: RAID6 rebuild with two devices missing (Q parity, GF(2^8)) -> L5
+- missing: app wiring of multi-device Btrfs: group members by `probe_member().fsid`, open with `mount_devices`, show `devices().missing` and `stale` as degraded -> V1
+- missing: Btrfs log tree replay (writing is refused) -> L5
+- unverified: `docs/capabilities.md` on this branch may lag other lanes' crate rows (only this lane's rows are regenerated here) -> Z
+
+NEXT: L2
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
