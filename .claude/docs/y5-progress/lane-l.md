@@ -262,7 +262,8 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - missing: XFS realtime volume read (needs a second device) -> L3
 - missing: replay of a log the kernel wrote (inode, buffer, inode-create and intent items; today reported `NotReplayed`, the volume reads as it is on the disk) -> L5
 - missing: XFS repair inside a confirmed write (after M1's contract) -> L5
-- missing: XFS realtime writing; XFS `capabilities()`, `volume_uuid()`, `link_count()` and `health()` on the trait -> L5, L6
+- missing: XFS realtime writing -> L5
+- missing: XFS `capabilities()`, `volume_uuid()`, `link_count()`, `health()` on the trait -> L6
 - unverified: the read-side log scan on a log with no record header reads the whole log in 64 KiB steps (bounded by the log's size, up to 2 GiB); not measured -> L3
 
 NEXT: L3
