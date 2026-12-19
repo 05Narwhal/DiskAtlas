@@ -109,3 +109,39 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - unverified: every image has a clean database: the transaction log and in-between record states are read from the documentation only -> hand-check
 - unverified: sector sizes other than 512 are refused; no image to measure -> hand-check
 - unverified: no dynamic disk made by Windows 10 or 11 has been read; write-through has only been run on copies of the Server 2003 R2 and 2008 R2 images, never on a real disk -> hand-check
+
+## W3: Storage Spaces, measured facts (2026-12-19; do not repeat these)
+
+- This PC (Windows 11 26300, pool version 29) pools attached VHD and VHDX files. A pool holds its members' files open (`detach vdisk` fails silently): copy dynamic VHDs while attached (VHDX would leave a log), and remove the pool before detaching. Scripts and analysis tools in `X:\disk-atlas-testing\y5-w\spaces\` (`make-spaces.ps1 [-Set ...]`, `vhdx.py` (reads VHD), `dump.py`, `db.py`, `mapping.py`, `csum.py`). Data words written into a space: `(tag << 56) | (sector << 8) | word`.
+- Member: GPT, MSR partition and a partition of type `e75caf8f-f680-4cee-afa3-b001e56efc2d`. At its start `SPACEDB ` (512 bytes: version u32 at 8, CRC-32 at 12 over the 512 bytes with the field zeroed, sequence u64 at 16, FILETIME u64 at 24, pool GUID at 32, disk GUID at 48; all big-endian, GUIDs in string order).
+- At +0x1000 `SDBC    ` (512 bytes: CRC-32 at 12 as above, pool GUID at 16, database area u32 at 32 (0x7fff80), block size u32 at 36 (64), sequence u64 at 56 and 64, FILETIME at 72). Then 64-byte blocks from number 8: `SDBB`, u32 block number, u32 record id (first block's number, 0 = free), u16 part, u16 parts, 48 payload bytes. A record: u8 type, u8 version, u16 0, u32 length, data.
+- Numbers in records: one length byte, then that many big-endian bytes (length 0 = 0). Strings: u16 count, UTF-16BE, NUL counted.
+- Type 1 pool (v0x10): vint, vint, GUID, name, ..., u32 pool version, u8 log2 logical sector, u8 log2 physical sector, ..., u64 slab size (0x10000000).
+- Type 2 disk (v8): vint id, vint, GUID (= SPACEDB disk GUID), ..., two strings, ..., vint size, vint usable capacity. Data area starts `partition length - usable capacity` into the partition (0x20000000 here).
+- Type 3 space (v0x11): vint id, vint, GUID, name, description, u32, vint size, vint, u8, vint bytes per column, 6 bytes, u8 resiliency (2 mirror, 3 parity), vint redundancy, vint copies, vint (1), vint columns, u8 log2 interleave. Records without a name are internal (journal, the metadata space).
+- Type 4 extent (v6): u8 0, vint, u8 0, u8 flags (0 data, 4 journal), vint slab count, vint space id, vint first slab of the column, vint column, vint copy, vint -1, vint disk id, vint physical slab. Byte = data area + slab * 256 MiB.
+- Type 6 (v5): a journal space; not needed to read.
+- Placement: mirror stripe `s` goes to column `s % columns`, row `s / columns`, every copy. Parity with 3 columns: one parity strip per row, rotating by one column per row.
+
+## W3: `atlas-spaces`, part 1 (2026-12-19; handed over at an account limit)
+
+**Done.**
+- Feasibility, images and measurements (the block above). Pools in `X:\disk-atlas-testing\y5-w\spaces\<set>\snap-*\d<n>.vhd`: `mirror2` (4 KiB sectors), `mirror4` (2 columns x 2 copies), `parity3` (two 3-column spaces) are complete; `set.json` has Windows' SHA-256 of every filled space; `report-mirror-parity.txt` is their log. The last completed run reported `pools left: 0` and `files still attached: 0`.
+- New crate `Libraries\Rust\atlas-spaces` (own repo, `main`, committed): probe, database, records, spaces (simple, two-way mirror, 3-column single parity, degraded reads), read only; `testing.rs` builder; `cargo test --features test-util` passes (5 tests and the capability table). Licence table row added. Disk guard used by the script: `Assert-TestDisk` on every member before pooling; a space (BusType Spaces) is not a VHD, so it is written only after the pool's members are checked to be exactly the set's VHD files.
+
+**Next, in order.**
+1. **The image test fails**: `DISK_ATLAS_SPACES_IMAGES=X:\disk-atlas-testing\y5-w\spaces cargo test --release --test windows_images -- --ignored --nocapture` gives "a Storage Spaces database that does not add up" from `assemble`. Find which check in `database.rs` / `records.rs` / `pool.rs` real records fail (the Python `db.py` in that folder reads them fine). Then the hashes decide: whether parity rotation restarts at each slab, and whether a journal or write-back cache holds newer data.
+2. `simple3` (simple spaces, a removed and re-made space, fragmented extents): admin job e1219181921145 (`make-simple3.ps1`) was queued; read `report.txt`, confirm the resiliency byte 1 and "first slab" in extents, add its two spaces to `SPACES` in `tests/windows_images.rs` (a simple space is *Unavailable* without a disk: the test expects *Degraded*, adjust). `ask.ps1 -ScriptArgs` joins an array into one argument: use a wrapper script.
+3. `hostile_pools_are_refused` takes 150 s in a debug build: flip fewer bytes or shrink the built disks.
+4. Fuzz target `spaces_assemble` with seeds from `testing.rs` (10 minutes in WSL, `-len_control=0`); clippy `-D warnings` (all features and `--lib` no features); capability cells must match what the image test proves.
+
+NEXT: W3
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+**Open.**
+- missing: `atlas-spaces` does not read the Windows-made pools yet, so its *real images* cells are not true until step 1 passes -> W3
+- missing: simple spaces not measured against Windows; fuzz target and run; clippy not run -> W3
+- missing: thin provisioning, tiers, three-way mirror, dual parity and parity with more than three columns are refused, not measured -> Julian
+- missing: the app does not open Storage Spaces pools; `docs/capabilities.md` still shows the planned row -> W4
+- unverified: only pool version 29 made by Windows 11 26300 on virtual disks with 10 GB members; the data area offset (partition length minus the disk record's capacity) was seen at one disk size -> hand-check
+- unverified: a space with data only in its write-back cache or journal may read stale -> hand-check
