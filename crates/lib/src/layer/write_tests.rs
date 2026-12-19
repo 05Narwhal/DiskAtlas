@@ -233,3 +233,68 @@ fn a_cut_during_a_write_through_a_striped_volume_leaves_no_state_a_plain_disk_do
     }
     assert!(cuts > 100, "{cuts}");
 }
+
+/// A physical volume inside a GPT partition: every write goes through the partition's offset, so
+/// both copies of the partition table and everything around the partition must stay as they were.
+#[test]
+fn a_volume_on_a_partition_writes_inside_the_partition_and_nowhere_else() {
+    let Ok(dir) = std::env::var("DISK_ATLAS_LVM_FIXTURES") else {
+        return;
+    };
+    let before = std::fs::read(PathBuf::from(dir).join("gptpv-0.img")).unwrap();
+    let le64 = |at: usize| u64::from_le_bytes(before[at..at + 8].try_into().unwrap());
+    assert_eq!(&before[512..520], b"EFI PART");
+    let entries = usize::try_from(le64(512 + 72)).unwrap() * 512;
+    let (first, last) = (le64(entries + 32), le64(entries + 40));
+    let (start, len) = (first * 512, (last - first + 1) * 512);
+    assert!(start > 0 && start + len < before.len() as u64);
+
+    let target = Arc::new(MemTarget::new(before.clone()));
+    let disk: Arc<dyn BlockTarget> = target.clone();
+    let pv: Arc<dyn BlockTarget> = Arc::new(WritableSlice::new(disk, start, len).unwrap());
+    let member = probe(&*pv).unwrap().expect("a PV");
+    let set = assemble_writable(&[(member, pv)]).unwrap();
+    assert_eq!(set.state, SetState::Complete);
+    let volume = set.volumes.into_iter().find(|v| v.name == "data").unwrap();
+    assert_eq!(volume.read_only, None);
+    let volume = volume.target.expect("a target");
+    let original = all_of(&*volume);
+
+    let op = writes(3 << 20);
+    let fs = mount_writable(Arc::clone(&volume), Content::Ext, 0).unwrap();
+    let own = ops::top_names(fs.as_ref()).unwrap();
+    op.run(fs.as_ref()).unwrap();
+    fs.writer().unwrap().close().unwrap();
+    drop(fs);
+
+    let after = target.snapshot();
+    let at = usize::try_from(start).unwrap();
+    let lv = at + DATA_AT..at + DATA_AT + original.len();
+    assert!(after[..lv.start] == before[..lv.start], "before the volume");
+    assert!(after[lv.end..] == before[lv.end..], "after the volume");
+    assert!(
+        after[lv.clone()] != before[lv.clone()],
+        "nothing was written"
+    );
+    let read = crate::fs::ext::mount(Arc::new(
+        Slice::new(
+            Arc::new(MemSource::new(after.clone())),
+            lv.start as u64,
+            original.len() as u64,
+        )
+        .unwrap(),
+    ) as Arc<dyn BlockSource>)
+    .unwrap();
+    let problems = ops::verify(&read, &op.after(), true, &own);
+    assert!(problems.is_empty(), "{problems:?}");
+    if let Ok(out) = std::env::var("DISK_ATLAS_LVM_OUT") {
+        let out = PathBuf::from(out);
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("gptpv-0.img"), &after).unwrap();
+    }
+    volume.write_at(0, &original).unwrap();
+    assert!(
+        target.snapshot() == before,
+        "a byte outside the volume moved"
+    );
+}

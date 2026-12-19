@@ -1910,6 +1910,20 @@ impl Sources {
             {
                 return Some(WriteOffer::Blocked(why));
             }
+            // One volume of a group at a time: each writer opens the group's images itself,
+            // and two writers on one image that allocates (qcow2, sparse) would each hold
+            // their own copy of its tables.
+            if !self.writing.contains_key(&id)
+                && let Some(other) = self.writing.keys().find_map(|other| {
+                    let source = self.source(*other)?;
+                    matches!(source.kind, SourceKind::Volume { disk: on, .. } if on == disk)
+                        .then(|| source.label.clone())
+                })
+            {
+                return Some(WriteOffer::Blocked(format!(
+                    "Writing is on for \u{201c}{other}\u{201d} of this volume group: turn it off first"
+                )));
+            }
             // What is written are the images the group lies on.
             group = SourceGroup::DiskImages;
         }
