@@ -70,9 +70,9 @@ Left on purpose (recorded, safe by refusal):
 - Fuzz recency: the write target's 601 s run (`fuzz-lvm-write2.log`, 40562 runs) started after the last source change; the read target was re-run after the raid1 and group changes: 601 s, 1472411 runs, clean (`fuzz-lvm2.log`). Clippy `-D warnings`: atlas-lvm `--lib`, atlas-lvm all targets and features, `disk-atlas-lib` and `disk-atlas` all targets and features: clean. fmt clean. Commit `df2fa72d`.
 - Not done: the hover tooltip with the reason (needs the real mouse; the greyed item is visible without it), the light MD-set screenshot.
 
-**Open (current, 2026-12-19).**
-- unverified: a physical disk or real device is never written (decision); a VHDX/qcow2 member write through a group has not been tried (the one-volume-at-a-time rule is why that is safe, but no such image was written) -> hand-check
-- later (not blocking): PV with no metadata copy (`--pvmetadatacopies 0`), TearSector crash cut on the striped volume, blocked-item tooltip screenshot, light MD set screenshot
+**Open.** (2026-12-19; nothing blocks V2, the items are unverified or later)
+- unverified: a physical disk or real device is never written (decision); a VHDX/qcow2 member write through a group has not been tried (the one-volume-at-a-time rule is why that is safe, but no such image was written) -> hand-check (Julian, after the lanes merge)
+- later (not blocking, owner V2 follow-up or Z): PV with no metadata copy (`--pvmetadatacopies 0`), TearSector crash cut on the striped volume, blocked-item tooltip screenshot, light MD set screenshot
 
 NEXT: V3
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
