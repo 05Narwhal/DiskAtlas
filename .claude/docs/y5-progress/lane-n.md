@@ -229,6 +229,8 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - **Crate gates for `atlas-ntfs` `38a477a`** (`read_xattr("$EFS")`): `cargo fmt --check`, clippy `-D warnings` with all features and with `--lib` and no features, all clean; the commit changes no capability (a new way to read the same record), so the matrix and README are unchanged.
 - Question e121920270612e (technical, not blocking): who adds a drop on a tab and on a volume row for one-window use; it is unfinished N2c spec (\"between tabs\"), not a new feature. **Answered** (advisor, 20:29): lane N owns it, as the new unit **N2e** (in the plan).
 
+**Finishing session (same day).** The last wording change (`91476643`) passes fmt, clippy `-D warnings` and the 5 EFS tests, and Quick Look's new sentence is seen dark and light (`shots-n2d\words-*-quicklook.png`). `atlas-ntfs` and `atlas-fs-core` worktrees are clean and equal to their `main`.
+
 **Found and not fixed.**
 - In one window a drag from a volume's listing onto a sidebar volume row or the other tab's header copies nothing and says nothing (the sidebar's rows accept drops only for Hop devices, the tab strip has none): question e121920270612e.
 - Ctrl+V pressed right after a click in the sidebar did nothing (focus was in the sidebar); the toolbar's Paste worked.
@@ -238,6 +240,7 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - unverified: the paste in light theme and the Transfers row of a disk-to-disk copy in flight (finished before a capture) -> N5
 - missing: drag-out of an encrypted file (`virtual_files.rs`), and a preview of one when its certificate is loaded (a deliberate refusal today) -> N5
 - unverified: the Windows-store provider run on this PC and the `icacls` wording -> Z
+- unverified: the wrong-certificate sentence in a copy's notice after its one-word fix ("the owner's certificate in Settings"; seen dark before the fix, not in light) -> N5
 - carried unchanged from the N2c block: two keys or a recovery agent (N5); attributes beyond hidden, holes, folder dates and the ungated source in a copy of rows (N5); DESX and 3DES on a real file (N5); version 1.1 log, index entries of a free record, alternate-stream cells, NTFS crash safety and RepairInWrite (N5); `health()` and `log_status()` in the app (N6)
 
 ```
