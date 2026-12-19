@@ -41,8 +41,9 @@ fn fixture(case: &str) -> Option<Vec<Vec<u8>>> {
     )
 }
 
-/// The volume `name` of the two physical volumes that lie one after the other on `disk`.
-fn writable_volume(disk: &Arc<dyn BlockTarget>, name: &str) -> Arc<dyn BlockTarget> {
+/// The volume `name` of the two physical volumes that lie one after the other on `disk`, put
+/// together for writing.
+fn assembled_for_writing(disk: &Arc<dyn BlockTarget>, name: &str) -> SetVolume {
     let members: Vec<(Member, Arc<dyn BlockTarget>)> = (0..2)
         .map(|n| {
             let pv: Arc<dyn BlockTarget> =
@@ -54,7 +55,11 @@ fn writable_volume(disk: &Arc<dyn BlockTarget>, name: &str) -> Arc<dyn BlockTarg
     adopt_orphans(&mut members.iter_mut().map(|(m, _)| m).collect::<Vec<_>>());
     let set = assemble_writable(&members).unwrap();
     assert_eq!(set.state, SetState::Complete);
-    let volume = set.volumes.into_iter().find(|v| v.name == name).unwrap();
+    set.volumes.into_iter().find(|v| v.name == name).unwrap()
+}
+
+fn writable_volume(disk: &Arc<dyn BlockTarget>, name: &str) -> Arc<dyn BlockTarget> {
+    let volume = assembled_for_writing(disk, name);
     assert_eq!(volume.read_only, None, "{name}");
     volume.target.expect("a target")
 }
@@ -104,19 +109,14 @@ fn writes(big: u64) -> Op {
 #[test]
 fn ext4_written_through_lvm_reads_back_and_changes_nothing_else() {
     // (case, the other volume of the group, size of the big file)
-    for (case, other, big) in [
-        ("lin2", "second", 12 << 20),
-        ("str2", "plain", 6 << 20),
-        // The second PV keeps no metadata copy: it joins the group through the first's text.
-        ("nomda", "", 6 << 20),
-    ] {
+    for (case, other, big) in [("lin2", "second", 12 << 20), ("str2", "plain", 6 << 20)] {
         let Some(pvs) = fixture(case) else { return };
         let before: Vec<u8> = pvs.concat();
         let target = Arc::new(MemTarget::new(before.clone()));
         let disk: Arc<dyn BlockTarget> = target.clone();
         let volume = writable_volume(&disk, "data");
         let original = all_of(&*volume);
-        let neighbour = (!other.is_empty()).then(|| all_of(&*readable_volume(&before, other)));
+        let neighbour = all_of(&*readable_volume(&before, other));
 
         let op = writes(big);
         let fs = mount_writable(Arc::clone(&volume), Content::Ext, 0).unwrap();
@@ -129,12 +129,10 @@ fn ext4_written_through_lvm_reads_back_and_changes_nothing_else() {
         let read = crate::fs::ext::mount(readable_volume(&after, "data")).unwrap();
         let problems = ops::verify(&read, &op.after(), true, &own);
         assert!(problems.is_empty(), "{case}: {problems:?}");
-        if let Some(neighbour) = &neighbour {
-            assert!(
-                all_of(&*readable_volume(&after, other)) == *neighbour,
-                "{case}: the other volume"
-            );
-        }
+        assert!(
+            all_of(&*readable_volume(&after, other)) == neighbour,
+            "{case}: the other volume"
+        );
         for n in 0..2 {
             let start = n * PV_LEN as usize;
             assert!(
@@ -143,7 +141,7 @@ fn ext4_written_through_lvm_reads_back_and_changes_nothing_else() {
             );
         }
         // Both disks were written, so both legs were used.
-        for n in 0..if other.is_empty() { 1 } else { 2 } {
+        for n in 0..2 {
             let range = n * PV_LEN as usize..(n + 1) * PV_LEN as usize;
             assert!(after[range.clone()] != before[range], "{case}: PV {n}");
         }
@@ -477,4 +475,17 @@ fn a_group_on_qcow2_members_is_written_through_and_reads_back() {
         .unwrap();
     }
     std::fs::remove_dir_all(&work).unwrap();
+}
+
+/// The second physical volume keeps no metadata copy: the group reads through the first's text,
+/// and none of it is written, since nothing on the second shows that it still belongs there.
+#[test]
+fn a_group_with_a_pv_that_keeps_no_metadata_reads_and_is_not_written() {
+    let Some(pvs) = fixture("nomda") else { return };
+    let image = pvs.concat();
+    crate::fs::ext::mount(readable_volume(&image, "data")).unwrap();
+    let disk: Arc<dyn BlockTarget> = Arc::new(MemTarget::new(image));
+    let volume = assembled_for_writing(&disk, "data");
+    assert!(volume.target.is_none());
+    assert!(volume.read_only.expect("a reason").contains("no copy"));
 }

@@ -230,6 +230,9 @@ fn a_physical_volume_with_no_metadata_copy_is_listed_under_its_group() {
     let (_, set) = scan_set(&wanted[0], &no_cache());
     assert_eq!((set.present, set.slots), (2, 2));
     assert_eq!(set.state, SetState::Complete);
+    // It reads; nothing on that disk shows it still belongs to the group.
+    let why = write_in(&set, 0, Some("ext"), false).unwrap_err();
+    assert!(why.contains("no copy"), "{why}");
 }
 
 #[test]

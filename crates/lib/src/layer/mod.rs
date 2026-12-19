@@ -162,8 +162,8 @@ impl Member {
 }
 
 /// Places the LVM physical volumes that keep no metadata copy (`pvcreate --pvmetadatacopies 0`)
-/// into the groups whose metadata lists them ([`atlas_lvm::adopt_orphans`]). `members` is every
-/// member at hand, whatever disk it is on.
+/// into the groups whose metadata lists them ([`atlas_lvm::adopt_orphans`]), for reading: a group
+/// with such a PV is never written. `members` is every member at hand, whatever disk it is on.
 pub fn adopt_orphans(members: &mut [&mut Member]) {
     let mut pvs: Vec<&mut atlas_lvm::Member> = members
         .iter_mut()
