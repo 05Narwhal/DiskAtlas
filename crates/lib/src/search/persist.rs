@@ -955,6 +955,53 @@ mod tests {
         assert_eq!(saved(&loaded), bytes);
     }
 
+    /// FAT, exFAT and UDF volumes have an identity (Y5 M4), so their index is saved and loaded
+    /// back for the volume it was built from, and not for the volume after a change.
+    #[test]
+    fn the_small_filesystems_save_an_index_and_load_it_back() {
+        use crate::fs::FileSystem;
+        use crate::io::block::MemSource;
+        use std::sync::Arc;
+        let fat = atlas_fat::mount(Arc::new(MemSource::new(
+            atlas_fat::test_volume::standard(atlas_fat::boot::FatKind::Fat16).image,
+        )))
+        .unwrap();
+        let exfat = atlas_exfat::mount(Arc::new(MemSource::new(
+            atlas_exfat::test_volume::standard().image,
+        )))
+        .unwrap();
+        let udf = atlas_udf::mount(Arc::new(MemSource::new(atlas_udf::test_image::build(
+            &[atlas_udf::test_image::Entry::file("a.txt", b"hello")],
+            &atlas_udf::test_image::Opts::default(),
+        ))))
+        .unwrap();
+        let volumes: [(&str, &dyn FileSystem); 3] =
+            [("FAT", &fat), ("exFAT", &exfat), ("UDF", &udf)];
+        for (name, fs) in volumes {
+            let identity = fs
+                .identity()
+                .unwrap_or_else(|| panic!("{name}: no identity"));
+            let index = crate::search::build::build(fs, &AtomicBool::new(false), &mut |_| {})
+                .unwrap()
+                .unwrap();
+            assert_eq!(index.identity(), Some(identity), "{name}");
+            let bytes = saved(&index);
+            let len = bytes.len() as u64;
+            let loaded = load(&mut Cursor::new(&bytes), len, identity)
+                .unwrap()
+                .unwrap_or_else(|| panic!("{name}: the saved index was not loaded"));
+            assert_same(&index, &loaded);
+            let mut changed = identity;
+            changed.change[0] ^= 1;
+            assert!(
+                load(&mut Cursor::new(&bytes), len, changed)
+                    .unwrap()
+                    .is_none(),
+                "{name}: an index of another state is not used"
+            );
+        }
+    }
+
     #[test]
     fn round_trip_generated() {
         let index = with_identity(&fixtures::index(&fixtures::generated(10_000, 0xD15C)));

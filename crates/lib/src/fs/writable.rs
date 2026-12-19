@@ -1001,17 +1001,24 @@ pub fn udf_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result
 
 /// Why the FAT12, FAT16 or FAT32 volume in `source` cannot be written (not removed cleanly, a
 /// FAT32 version the writer does not know, a second FAT kept as the active one, a medium shorter
-/// than the volume), by reading only: the mark the real mount writes is not written. `Ok` when
-/// writing can be turned on.
+/// than the volume, damage the whole-volume check finds), by reading only: the mark the real mount
+/// writes is not written. `Ok` when writing can be turned on. It runs the check the mount runs
+/// (with the repair journal, as the mount has it), so a volume the mount would refuse as damaged is
+/// not offered for writing.
 pub fn fat_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result<()> {
-    atlas_fat::write::write_check(source)
+    atlas_fat::write::write_check_with(source, fat_options(atlas_fat::write::WriteOptions::new(0)))
 }
 
 /// Why the exFAT volume in `source` cannot be written (not removed cleanly or a medium failure,
-/// TexFAT, a damaged up-case table, a medium shorter than the volume), by reading only. `Ok` when
-/// writing can be turned on.
+/// TexFAT, a damaged up-case table, a medium shorter than the volume, damage the whole-volume check
+/// finds), by reading only. `Ok` when writing can be turned on. It runs the check the mount runs,
+/// with the repair journal the mount has (a volume whose only fault is clusters that files own
+/// marked free is refused without one and allowed with one).
 pub fn exfat_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result<()> {
-    atlas_exfat::write::write_check(source)
+    atlas_exfat::write::write_check_with(
+        source,
+        exfat_options(atlas_exfat::write::WriteOptions::new(0)),
+    )
 }
 
 #[cfg(test)]

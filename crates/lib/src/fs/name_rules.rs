@@ -20,8 +20,7 @@
 //! a name does not fit ("😀 has no place in Mac OS Roman"), counts the length in the unit the
 //! format uses, and suggests a name that does fit (every grapheme the format cannot hold becomes
 //! `_`, the rest is cut by grapheme, never through an emoji). The limits come from each writer's
-//! own validation (read in Y5 Q4); a limit that depends on the volume (FAT without long names,
-//! littlefs's `name_max`, an AFFS volume with long names) is the common case and is named in the
+//! own validation (read in Y5 Q4); a limit that depends on the volume (littlefs's `name_max`, an AFFS volume with long names) is the common case and is named in the
 //! rule's `note`. The `atlas-fs-core` `NameRule` is prose; moving this table into each crate's
 //! `CAPABILITIES` is on the open list of Q4's progress entry.
 
@@ -206,7 +205,7 @@ pub const RULES: &[Rule] = &[
         Repertoire::Unicode,
         WINDOWS,
         true,
-        "A volume without long names takes 8.3 names only.",
+        "A name that needs it gets long-name entries beside its 8.3 alias (as Windows writes them); an 8.3-only reader sees the alias.",
     ),
     rule("ext", 255, Unit::Bytes, Repertoire::Unicode, "/", false, ""),
     rule("XFS", 255, Unit::Bytes, Repertoire::Unicode, "/", false, ""),
