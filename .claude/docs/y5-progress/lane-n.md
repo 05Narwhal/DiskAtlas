@@ -184,16 +184,13 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - Tests: APFS to APFS (data, fork, attribute, link, hard link, our checker clean), ext to APFS (case clash, attribute counted), both devices held; ignored NTFS test on the Windows-made base (permissions, stream, ext names). Gates: fmt, clippy `-D warnings` with all features, focused tests (31 and 3 ignored NTFS tests run by hand).
 - **Windows** (admin job `20261219-175154-afc`, `X:\disk-atlas-testing\y5-n\oracle\summary.md`): the untouched base, a copy inside a volume, a copy in from a host folder and a copy between volumes are all CLEAN (`chkdsk` exit 0, 0 event 55, the file, stream and `icacls` expectations passed). Images made before the two fixes above; neither changes what those images hold.
 - **Fuzz:** `efs_parse`, WSL, 13,593,508 runs in 601 s, rc 0, no crash.
+- **Julian's answer to e12191806137c3** ("Note on a finished row"): what could not go with a copied item is a sentence on the finished row, not a Problems row.
 
 **Changes during build.** The app side of EFS did not fit: split off as **N2d** (row in the plan, added with `ctl.ps1 -Do add-unit`). Julian's question e12191806137c3 (creative, not blocking): how a finished copy shows what could not go.
 
 **Open.**
-- fixed (2026-12-19): item (8), a direct volume-to-volume copy that carries permissions
-- fixed (2026-12-19): the 10-minute `efs_parse` fuzz run
-- fixed (2026-12-19): Windows' `chkdsk` and `icacls` on an image after a copy-in and a copy inside the volume
 - missing: the app side of EFS (state, certificate picker, `.pfx` password prompt, Settings and Properties lines, dark and light shots; drag-out, previews and Quick Look still refuse encrypted files) -> N2d
 - unverified: paste and drag and drop between volume tabs in the running app (no screenshot; the copy itself is tested below the window) -> N2d
-- missing: Julian's answer to e12191806137c3 applied -> N2d
 - unverified: no image with two keys or a recovery agent (`cipher /adduser` failed) -> N5
 - missing: a copy between or inside NTFS volumes carries only the hidden attribute: read-only, system, archive and compressed are not in `metadata()`, and the loss is not counted (a copy in from the host carries them) -> N5
 - missing: a copy between disks does not keep holes (a sparse file becomes fully allocated: space and speed, rule 11) -> N5

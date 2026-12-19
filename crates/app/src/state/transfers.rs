@@ -452,8 +452,9 @@ pub struct Notice {
     pub details: Option<Details>,
 }
 
-/// The notice for a finished job. Housekeeping files left behind on purpose are mentioned but do
-/// not make the copy a problem; failures, links and other skipped entries do.
+/// The notice for a finished job. Housekeeping files left behind on purpose, and attributes or
+/// streams that could not go with a copied item, are mentioned but do not make the copy a problem;
+/// failures, links and other skipped entries do.
 pub fn notice_for(kind: Kind, job: JobId, dest: &Path, summary: &CopySummary) -> Notice {
     let copied = summary.files.saturating_add(summary.folders);
     let reveal = summary.created.first().cloned();
@@ -478,11 +479,11 @@ pub fn notice_for(kind: Kind, job: JobId, dest: &Path, summary: &CopySummary) ->
         .failed
         .saturating_add(summary.skipped_links)
         .saturating_add(summary.skipped_other)
-        .saturating_add(summary.without_extras)
         > 0;
     if !problems {
         let mut text = format!("{} {} to {place}.", kind.done(), items_text(copied));
-        if summary.skipped_system > 0 {
+        // What was left behind on purpose or could not go with an item that did arrive is a note.
+        if summary.skipped_system > 0 || summary.without_extras > 0 {
             text.push(' ');
             text.push_str(&capitalised(&parts.join(", ")));
             text.push('.');
@@ -2731,6 +2732,19 @@ mod tests {
                 .text
                 .starts_with("Copied 12 of 16 items. 1 could not be read, 3 housekeeping")
         );
+    }
+
+    #[test]
+    fn attributes_that_did_not_go_are_a_note_on_a_finished_row() {
+        let mut result = summary(3, 0);
+        result.without_extras = 2;
+        let notice = notice_for(Kind::CopyIn, JobId(4), Path::new("/d/Disk"), &result);
+        assert_eq!(notice.kind, NoticeKind::Done);
+        assert_eq!(
+            notice.text,
+            "Copied 3 items to Disk. 2 items were copied without some attributes or streams."
+        );
+        assert!(notice.details.is_none());
     }
 
     #[test]
