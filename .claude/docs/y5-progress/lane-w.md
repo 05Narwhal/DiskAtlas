@@ -145,3 +145,23 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - missing: the app does not open Storage Spaces pools; `docs/capabilities.md` still shows the planned row -> W4
 - unverified: only pool version 29 made by Windows 11 26300 on virtual disks with 10 GB members; the data area offset (partition length minus the disk record's capacity) was seen at one disk size -> hand-check
 - unverified: a space with data only in its write-back cache or journal may read stale -> hand-check
+
+## W3: `atlas-spaces`, part 2 (2026-12-19)
+
+**Done.**
+- **The image test passes.** The two reader bugs were in the records, not in the checksums: in the pool record and the space record the field after the name is one number byte (0) and then a big-endian u32, not an empty string; the old reader skipped one byte too many and the builder in `testing.rs` had the same mistake, so the unit tests agreed with themselves. Both are fixed (`records.rs`, `testing.rs`).
+- `every_windows_made_space_reads` (`DISK_ATLAS_SPACES_IMAGES=X:\disk-atlas-testing\y5-w\spaces cargo test --release --test windows_images -- --ignored`, 71 s) reads six spaces of four Windows-made pools and every SHA-256 equals the one Windows computed: `mirror-one` (2 disks, 4 KiB sectors), `mirror-stripe` (4 disks, 2 columns x 2 copies), `parity-one` and `parity-two` (3 disks, interleave 256 KiB and 64 KiB) and the simple spaces `bravo-two` (2 columns) and `charlie-three` (3 columns, made after `alpha-one` was removed, so fragmented extents). Each is read whole and with every single disk taken away: mirror and parity read *Degraded* with the same hash; a simple space is *Unavailable* (no source) when a disk of its columns is gone. So the parity rotation does not restart at a slab edge, mirror stripes go by `stripe % columns`, and the removed space does not show.
+- `hostile_pools_are_refused` takes 15 s in a debug build (was 150 s): built disks have 5 slabs, fewer positions, no whole-disk copy of the source.
+- Fuzz target `fuzz/fuzz_targets/spaces_assemble.rs` in the crate (patches on a shared valid three-space pool: partition table, both headers, records; optional re-seal of the checksums so a patch reaches the record parsers; up to three disks dropped; reads from every space). 10 minutes in WSL (`-len_control=0 -max_len=2048`): 24,044 runs, no crash, coverage 1205 and still growing; slow (about 40 runs a second, the PC was shared). Corpus and seeds in `X:\disk-atlas-testing\y5-w\fuzz\`.
+- Gates: `cargo fmt`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo clippy --lib -- -D warnings` (no features), `cargo test --features test-util` (5 tests and the capability table) all clean. The capability cells (*real images* for read data and multi-device, *partial* for check) now match what the image test proves; the README table is generated from them.
+- Commits are on `main` of `Libraries\Rust\atlas-spaces` (new crate, own repo; no sibling worktree was needed): `e74ff74` (records, image test, simple3, faster hostile test), `2afba70` (fuzz target), `3310820` (clippy), and the fuzz-overlay commit after it. Nothing pushed.
+
+NEXT: W4
+MODEL: sonnet   ADVISOR: opus   EFFORT: medium
+
+**Open.**
+- missing: thin provisioning, storage tiers, three-way mirror, dual parity and parity with more than three columns are refused, not measured -> Julian
+- missing: the app does not open Storage Spaces pools (the open path and the layer probe wait for V1) and `docs/capabilities.md` / `crates/lib/src/fs/capabilities.rs` still show the planned row: add `atlas-spaces` as a dependency of the lib and its `CAPABILITIES` to the registry -> W4
+- unverified: only pool version 29 made by Windows 11 26300 on virtual disks with 10 GB members; the data area offset (partition length minus the disk record's capacity) was seen at one disk size -> hand-check
+- unverified: a space with data only in its write-back cache or journal may read stale (every hash here matched Windows' own, but the spaces were filled and flushed, then snapshot); a pool member older than the newest database is treated as absent, tested on built images only -> hand-check
+- unverified: a pool on real (not virtual) disks, a pool with a disk added after spaces were made, and a space that was resized -> hand-check
