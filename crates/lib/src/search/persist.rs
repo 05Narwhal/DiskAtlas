@@ -955,10 +955,10 @@ mod tests {
         assert_eq!(saved(&loaded), bytes);
     }
 
-    /// FAT, exFAT and UDF volumes have an identity (Y5 M4), so their index is saved and loaded
+    /// FAT and exFAT volumes have an identity (Y5 M4), so their index is saved and loaded
     /// back for the volume it was built from, and not for the volume after a change.
     #[test]
-    fn the_small_filesystems_save_an_index_and_load_it_back() {
+    fn fat_and_exfat_save_an_index_and_load_it_back() {
         use crate::fs::FileSystem;
         use crate::io::block::MemSource;
         use std::sync::Arc;
@@ -970,13 +970,9 @@ mod tests {
             atlas_exfat::test_volume::standard().image,
         )))
         .unwrap();
-        let udf = atlas_udf::mount(Arc::new(MemSource::new(atlas_udf::test_image::build(
-            &[atlas_udf::test_image::Entry::file("a.txt", b"hello")],
-            &atlas_udf::test_image::Opts::default(),
-        ))))
-        .unwrap();
-        let volumes: [(&str, &dyn FileSystem); 3] =
-            [("FAT", &fat), ("exFAT", &exfat), ("UDF", &udf)];
+        // UDF is not here: its identity needs an integrity descriptor, which the crate's own test
+        // volumes (`test_image`) do not have; `atlas-udf`'s tests cover it on `mkudffs` and Windows images.
+        let volumes: [(&str, &dyn FileSystem); 2] = [("FAT", &fat), ("exFAT", &exfat)];
         for (name, fs) in volumes {
             let identity = fs
                 .identity()

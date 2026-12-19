@@ -202,7 +202,9 @@ Names: up to 255 UTF-16 units, UTF-16, case-insensitive through $UpCase; refused
 
 Limits and unsupported features:
 
-- Names get Windows-style 8.3 aliases and NT case bits; volumes without long names are not refused yet (Q4 adds the check).
+- Names get Windows-style 8.3 aliases and NT case bits. A name that needs one also gets long-name entries, as Windows writes them: a reader that knows only 8.3 (DOS) sees the alias, so a volume it uses is never damaged, and nothing on the volume says whether its readers know long names, so none is refused for lacking them.
+- The search-index marker (`identity`, on a read mount; a write mount has none) is a best effort: it covers the FAT (the first and last 64 KiB of one over 64 MiB) and the root folder's first 512 entries, so a file rewritten in place in a subfolder, with the same number of clusters, is not noticed.
+- The health verdict reads the boot sector and the FAT's marks (dirty, FAT32 version, active FAT, a short medium); damage inside the tree is found by the check, which `write::write_check_with` and the write mount both run.
 
 Names: up to 255 UTF-16 units, UTF-16 long names plus an OEM code page 437 8.3 alias; refused: control characters and \ / : * ? " < > |.
 
@@ -227,6 +229,11 @@ Names: up to 255 UTF-16 units, UTF-16 long names plus an OEM code page 437 8.3 a
 | Crash safety | - | real images (`release:exFAT`): a lost cluster is put right by chkdsk /f |
 | Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, in the app's writer); a difference stops the job and names the file; on by default except NTFS on Windows |
 | Repair inside a write | - | generated images (`test:lost_clusters_are_freed_at_the_first_write_with_the_old_bytes_kept`): lost clusters, stale FAT entries and clusters that files own marked free, only with a repair journal that keeps the old bytes first (without one the last refuses the volume); not on a volume left dirty (refused); mkfs.exfat images: fsck.exfat -n flags a file's free cluster before the repair and is clean after (fsck.exfat -p fixes that one the same way, by setting the bit); it does not look for lost clusters, so there it confirms the result and not the fault; no chkdsk run on a repaired volume |
+
+Limits and unsupported features:
+
+- The search-index marker (`identity`, on a read mount; a write mount has none) is a best effort: it covers the allocation bitmap (its two ends when it is over 1 MiB) and the root folder's first 64 KiB, so a file rewritten in place in a subfolder, with the same number of clusters, is not noticed.
+- The health verdict reads the boot sector (dirty, medium failure, TexFAT, active FAT, a short medium); damage inside the tree, a wrong up-case checksum and bitmap faults are found by the check, which `write::write_check_with` and the write mount both run.
 
 Names: up to 255 UTF-16 units, UTF-16, folded by the volume's up-case table; refused: control characters and the characters Windows refuses.
 
@@ -372,6 +379,9 @@ Limits and unsupported features:
 
 - In-place writing is for rewritable media and images; mastered (write-protected) discs, write-once volumes, strategy 4096, a revision above 2.60 and a volume that is damaged or that another system left open are read-only for it.
 - A power cut during a rename or move of a file can leave it under both names, with no data lost: either can be removed, and neither is renamed until one is.
+- The volume UUID is the first 16 characters of the volume set identifier when they are hexadecimal digits (a 64-bit number), as UDF asks; a volume whose identifier starts otherwise has none.
+- The search-index marker (`identity`) comes from the integrity descriptor's recording time, next unique ID and counts (and a write-once disc's VAT length): a system that changes a disc without recording it there is not noticed. A volume without a readable integrity descriptor has no identity.
+- The health verdict reads the logical volume descriptor's write-protect flags, each partition's access type and the integrity descriptor (left open by another system: refused as unfinished; by Disk Atlas: allowed after its replay). A write-once volume has no verdict. Damage in the tree is found by `write_check`, which the first write repeats.
 
 ### ISO 9660
 
