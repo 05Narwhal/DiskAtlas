@@ -235,3 +235,35 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 NEXT: L3
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## L3 (2026-12-19, session 1): XFS log looked at on read, a damaged log refused; not merged
+
+`atlas-xfs` branch `y5-l` (worktree `Libraries/Rust/atlas-xfs-y5l`) is at `d0aae29`, 5 commits over `main` (`cf8cfe0`). **Not in `main`**: the log-path fuzz and the commit-time review of the final state are still to do (below).
+
+**Done**
+- **A2's carried test**: a kernel-made volume with an unclosed log (fixture `l_dirty`, made with `xfs_io shutdown -f`, `xfs_logprint` shows `<DIRTY>`, inode, buffer and inode-create items) is refused for writing with `ReadOnly` and not one byte changes (`a_volume_with_a_log_only_linux_can_replay_is_refused_and_left_untouched`).
+- **A real bug found by the advisor's review and fixed**: a log record that failed its checksum *before the head* ended the replay walk quietly, `recover()` applied nothing and `mark_clean()` wrote the unmount record over a damaged log (a repair nobody asked for). Now such a record is damage (`ReadOnly` for the writer, `NotReplayed` for the reader); only a record that reaches the head is a cut (`reaches_head`). Test `a_damaged_record_inside_the_log_is_refused_and_not_cleaned` failed first, passes now; the crash-cut tests (144 cuts) still pass.
+- **Read side**: `mount` now looks at the log (`write/replay.rs`) and sets `VolumeInfo::journal`: `Clean`, `Replayed{transactions, stopped_early:false}` for this crate's own unclosed log (taken in in memory, an overlay over the source, capped at 64 MiB, nothing written), `NotReplayed{reason}` for a kernel-written log, an external log, a damaged log or version 4 with anything after the unmount record. `Geo::for_log` is `Geo::parse` without the writer-only refusals. Tests: `the_reader_reports_a_log_only_linux_can_replay_and_takes_in_its_own`, and `logs_closed_by_a_real_unmount_are_clean` over five **new kernel-made fixtures that keep their log** (`l_clean5`, `_su` (log stripe 32k), `_4k`, v4 `l_clean4`, v4 with 512 B blocks; the WSL kernel cannot mount v4, so mkfs alone made those). Before this, every fixture had a zeroed log, so nothing had ever checked what a real clean log reports.
+- Capability cell XFS read Journal: `partial` (test-proved) and README and CHANGELOG changed in the same commits. Gates: fmt, clippy `-D warnings` all targets and `--lib`, 44 lib tests and the capabilities test pass. Images and logprint output: `X:\disk-atlas-testing\y5-l\xfs\`. Fixture scripts: `src/fixtures/make_log_fixtures.sh`, `pack.py --keep-log`.
+
+**Next, in order**
+1. **Fuzz the log path before merging to `main`.** The `xfs_mount` target cuts inputs to 1 MiB, so it never reaches a log (the log sits at 150 MB). Add a target `xfs_log` that lays the input over the log of a small fixture (sparse overlay on `w_default`, input as log content, header seeded from `l_dirty` and a `commit_stage(1)` log) and mounts for reading and writing; 10 minutes each of `xfs_log`, `xfs_write` (`log.rs` changed) with `-len_control=0`. Then commit-time advisor call, rebase on `atlas-xfs` `main`, fast-forward.
+2. **Extended attributes on read** (the read mount reads none; `write/attr.rs` is `Space`-bound and refuses the node form): read side for shortform, leaf and node forms, v4 and v5, remote values. **Check first on a kernel `setfacl` fixture what `full_name` shows for a kernel-set ACL** (XFS stores it in its own form; if it appears as a raw name, an XFS to ext copy writes an XFS blob: a bug with a regression test). Then ACLs both ways in the version 2 form (reuse the helper in `atlas-fs-core` or `atlas-ext` if there is one), `namespace()` accepts `system.posix_acl_*`, `i_mode` kept in step; oracles `getfattr -d -m -`, `getfacl`, `xfs_repair -n`, `xfs_db` against a kernel `setfacl`. Release bar for the writer change (our check, `xfs_repair -n`, crash cuts, 10 min `xfs_write`).
+3. Metadata validation audit on read (magic, CRC, owner, blkno of directory data, leaf, node, bmbt, attribute and remote blocks; what `superblock_checksum_ok` lets through): one hostile-input test per gap, 10 minutes of `xfs_mount`.
+4. Realtime read: needs a second device, so an API like `mount_with_realtime(data, rt)` (shape as Btrfs `mount_devices`); fixture `mkfs.xfs -r rtdev=`.
+5. A1 cells: XFS Encryption read is `NotSupported`; XFS has no encryption feature, so it should be `NotApplicable`.
+6. Then the app: regenerate the XFS rows of `docs/capabilities.md`, fast-forward `y5-l-linux` into `dev`.
+
+**Open.**
+
+- unverified: the log path under fuzzing (no target reaches it today); `atlas-xfs` `y5-l` is not in `main` until it has -> L3
+- missing: XFS read side reads no extended attributes or ACLs; the writer refuses `system.posix_acl_*` and the attribute node form (a file with many attributes) -> L3
+- missing: XFS metadata validation audit on read -> L3
+- missing: XFS realtime volume read (needs a second device) -> L3
+- missing: replay of a log the kernel wrote (inode, buffer, inode-create and intent items; today reported `NotReplayed`, the volume reads as it is on the disk) -> L5
+- missing: XFS repair inside a confirmed write (after M1's contract) -> L5
+- missing: XFS realtime writing; XFS `capabilities()`, `volume_uuid()`, `link_count()` and `health()` on the trait -> L5, L6
+- unverified: the read-side log scan on a log with no record header reads the whole log in 64 KiB steps (bounded by the log's size, up to 2 GiB); not measured -> L3
+
+NEXT: L3
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
